@@ -1,0 +1,32 @@
+* text=auto eol=lf
+
+# The format checker selects paths with the origo-format attribute.
+*.h   text origo-format
+*.hh  text origo-format
+*.hpp text origo-format
+*.hxx text origo-format
+*.inl text origo-format
+*.cc  text origo-format
+*.cpp text origo-format
+*.cxx text origo-format
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.npy binary !eol
+*.spv binary !eol
+*.bin binary !eol
+*.glb binary !eol
+*.dds binary !eol
+*.png binary !eol
+
+# Preserve upstream, generated and byte-exact fixture contents on checkout.
+external/**              -origo-format -text !eol
+**/third_party/**        -origo-format -text !eol
+**/generated/**          -origo-format -text !eol
+**/fixtures/byte-exact/** -origo-format -text !eol
+
+build/**          -origo-format
+out/**            -origo-format
+cmake-build-*/**  -origo-format
+**/CMakeFiles/**  -origo-format
