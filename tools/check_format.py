@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "19.1.5"
+MAJOR_VERSION = 22
 
 
 def formatter_candidates():
@@ -19,7 +19,7 @@ def formatter_candidates():
         yield override
         return
 
-    for name in ("clang-format", "clang-format-19"):
+    for name in ("clang-format", f"clang-format-{MAJOR_VERSION}"):
         executable = shutil.which(name)
         if executable:
             yield executable
@@ -38,13 +38,13 @@ def formatter_candidates():
 def find_formatter():
     observed = []
     for executable in formatter_candidates():
-        version = subprocess.check_output([executable, "--version"], text=True).strip()
-        match = re.search(r"\bclang-format version (\S+)", version)
-        if match and match.group(1) == VERSION:
-            return executable
-        observed.append(f"{executable}: {version}")
+        output = subprocess.check_output([executable, "--version"], text=True).strip()
+        match = re.search(r"\bclang-format version ((\d+)\.\d+\.\d+)", output)
+        if match and int(match.group(2)) == MAJOR_VERSION:
+            return executable, match.group(1)
+        observed.append(f"{executable}: {output}")
     raise RuntimeError(
-        f"clang-format {VERSION} is required. Set ORIGO_CLANG_FORMAT to its executable."
+        f"clang-format {MAJOR_VERSION}.x is required. Set ORIGO_CLANG_FORMAT to its executable."
         + "".join(f"\n  Found {item}" for item in observed)
     )
 
@@ -82,7 +82,7 @@ def source_text_error(path):
 
 
 def main():
-    formatter = find_formatter()
+    formatter, version = find_formatter()
     style = f"--style=file:{ROOT / '.clang-format'}"
     # Validate the configuration even before the first C++ file is added.
     subprocess.run(
@@ -100,7 +100,7 @@ def main():
         result = subprocess.run([formatter, style, "--dry-run", "--Werror", path], cwd=ROOT)
         if result.returncode:
             failed += 1
-    print(f"clang-format {VERSION}: checked {checked} C++ file(s), {failed} failed.")
+    print(f"clang-format {version}: checked {checked} C++ file(s), {failed} failed.")
     return 1 if failed else 0
 
 
