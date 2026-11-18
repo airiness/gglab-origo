@@ -1,5 +1,6 @@
 """Check the working tree with Origo's pinned C++ formatter."""
 
+import codecs
 import os
 import re
 import shutil
@@ -67,6 +68,19 @@ def cpp_files():
             yield path
 
 
+def source_text_error(path):
+    data = path.read_bytes()
+    if data.startswith(codecs.BOM_UTF8):
+        return "UTF-8 BOM is not allowed"
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        return f"invalid UTF-8 at byte offset {error.start}"
+    if data and not data.endswith(b"\n"):
+        return "missing final newline"
+    return None
+
+
 def main():
     formatter = find_formatter()
     style = f"--style=file:{ROOT / '.clang-format'}"
@@ -77,8 +91,13 @@ def main():
     checked = 0
     failed = 0
     for path in cpp_files():
-        result = subprocess.run([formatter, style, "--dry-run", "--Werror", path], cwd=ROOT)
         checked += 1
+        error = source_text_error(path)
+        if error:
+            print(f"{path.relative_to(ROOT)}: {error}", file=sys.stderr)
+            failed += 1
+            continue
+        result = subprocess.run([formatter, style, "--dry-run", "--Werror", path], cwd=ROOT)
         if result.returncode:
             failed += 1
     print(f"clang-format {VERSION}: checked {checked} C++ file(s), {failed} failed.")

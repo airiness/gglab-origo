@@ -19,12 +19,12 @@ Choose verbs that communicate the observable state. A successful `Submit` means 
 
 - Use four spaces, Allman braces and one statement per line. Give every control body braces, even for a single statement. Short inline accessors may stay on one line. Attach pointers and references to the type (`Device*`, `const TextureDesc&`).
 - Aim for 100 columns. Keep short uniform table records together when that helps readers compare fields. For an intentionally aligned table, a narrow pair of `// clang-format off` and `// clang-format on` markers can preserve its rows.
-- Use UTF-8 without BOM and LF for authored source. Git attributes define checkout exceptions, including CRLF for Windows batch files. Preserve literal bytes in raw strings and fixtures. Put byte-exact fixtures under `fixtures/byte-exact/` or mark their paths explicitly in [.gitattributes](.gitattributes).
+- Use UTF-8 without BOM and LF for authored source. End each nonempty source file with a newline. Git attributes define checkout exceptions, including CRLF for Windows batch files. Preserve literal bytes in raw strings and fixtures. Put byte-exact fixtures under `fixtures/byte-exact/` or mark their paths explicitly in [.gitattributes](.gitattributes).
 
 ## Format check
 
 From the repository root, run `python tools/check_format.py` (or `python3 tools/check_format.py`). People, agents and CI use the same read-only check. It needs Python 3.8+, Git and **clang-format 19.1.5**. It looks on PATH and in Visual Studio's x64 LLVM installations on Windows. Set `ORIGO_CLANG_FORMAT` to an executable path to select it explicitly.
 
-The check validates [.clang-format](.clang-format) and checks tracked files and non-ignored new files marked `origo-format` in [.gitattributes](.gitattributes). It reports the count and exits nonzero on a tool error or a formatting difference. Keep vendor code in `external/` or `third_party/` and generated code in `generated/`, or mark other such paths explicitly. Keep these paths and byte-exact fixtures out of editor format-on-save as well. Slang layout will be evaluated on actual shaders.
+The check validates [.clang-format](.clang-format) and checks tracked files and non-ignored new files marked `origo-format` in [.gitattributes](.gitattributes). It checks UTF-8 encoding, BOM and the final newline before running clang-format on each file. It reports the count and exits nonzero on a tool error or a formatting difference. Keep vendor code in `external/` or `third_party/` and generated code in `generated/`, or mark other such paths explicitly. Keep these paths and byte-exact fixtures out of editor format-on-save as well. Slang layout will be evaluated on actual shaders.
 
 For corrections, use the pinned formatter in your editor on the changed lines, or run `clang-format -i path/to/NewFile.cpp` on a complete new file. Review the diff for naming, control braces and literal contents alongside the automatic check.

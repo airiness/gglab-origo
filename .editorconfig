@@ -17,7 +17,7 @@ trim_trailing_whitespace = false
 [*.{bat,cmd}]
 end_of_line = crlf
 
-[{external/**,**/third_party/**,**/generated/**,**/fixtures/byte-exact/**}]
+[{external/**,third_party/**,**/third_party/**,generated/**,**/generated/**,fixtures/byte-exact/**,**/fixtures/byte-exact/**}]
 charset = unset
 end_of_line = unset
 insert_final_newline = unset
