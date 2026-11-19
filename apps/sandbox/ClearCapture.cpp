@@ -1,51 +1,42 @@
 #include "ClearCapture.h"
 
+#include <nlohmann/json.hpp>
+
 #include <format>
 #include <iostream>
-#include <string_view>
 
 namespace origo::sandbox
 {
     namespace
     {
-        std::string JsonString(std::string_view value)
+        using Json = nlohmann::json;
+
+        void PrintCaptureRecord(const Json& record)
         {
-            std::string result = "\"";
-            for (char c : value)
-            {
-                if (c == '"' || c == '\\')
-                {
-                    result += '\\';
-                }
-                else if (static_cast<unsigned char>(c) < 0x20)
-                {
-                    result += std::format("\\u{:04x}", static_cast<unsigned char>(c));
-                    continue;
-                }
-                result += c;
-            }
-            result += '"';
-            return result;
+            std::cout << "ORIGO_CAPTURE "
+                      << record.dump(-1, ' ', false, Json::error_handler_t::replace) << std::endl;
         }
 
         void ReportDevice(const rhi::AdapterInfo& adapter)
         {
-            std::string driver = "null";
+            Json driver = nullptr;
             if (adapter.driver)
             {
                 const auto& info = *adapter.driver;
-                driver = std::format(R"({{"name":{},"info":{},"id":{},"conformanceVersion":{}}})",
-                                     JsonString(info.name), JsonString(info.info), info.id,
-                                     JsonString(info.conformanceVersion));
+                driver = {{"name", info.name},
+                          {"info", info.info},
+                          {"id", info.id},
+                          {"conformanceVersion", info.conformanceVersion}};
             }
-            std::cout
-                << std::format(
-                       R"(ORIGO_CAPTURE {{"type":"device","build":{},"uuid":{},"name":{},"apiVersion":{},"driverVersionRaw":{},"driver":{},"graphicsQueueFamily":{},"queueIndex":0}})",
-                       JsonString(ORIGO_BUILD_CONFIGURATION),
-                       JsonString(FormatUuid(adapter.deviceUuid)), JsonString(adapter.name),
-                       JsonString(FormatVersion(adapter.apiVersion)), adapter.driverVersion, driver,
-                       *adapter.graphicsQueueFamilyIndex)
-                << std::endl;
+            PrintCaptureRecord({{"type", "device"},
+                                {"build", ORIGO_BUILD_CONFIGURATION},
+                                {"uuid", FormatUuid(adapter.deviceUuid)},
+                                {"name", adapter.name},
+                                {"apiVersion", FormatVersion(adapter.apiVersion)},
+                                {"driverVersionRaw", adapter.driverVersion},
+                                {"driver", driver},
+                                {"graphicsQueueFamily", *adapter.graphicsQueueFamilyIndex},
+                                {"queueIndex", 0}});
         }
     }
 
@@ -70,13 +61,11 @@ namespace origo::sandbox
 
     void ReportCaptureError(const rhi::RhiError& error, std::optional<size_t> frameIndex)
     {
-        std::cout
-            << std::format(
-                   R"(ORIGO_CAPTURE {{"type":"error","operation":{},"message":{},"backendCode":{},"frameIndex":{}}})",
-                   JsonString(error.operation), JsonString(error.message),
-                   error.backendCode ? std::to_string(*error.backendCode) : "null",
-                   frameIndex ? std::to_string(*frameIndex) : "null")
-            << std::endl;
+        PrintCaptureRecord({{"type", "error"},
+                            {"operation", error.operation},
+                            {"message", error.message},
+                            {"backendCode", error.backendCode},
+                            {"frameIndex", frameIndex}});
     }
 
     int CaptureFrames(rhi::OffscreenDevice& device, const ClearPair& colors)
@@ -98,12 +87,15 @@ namespace origo::sandbox
                     std::format("{:02x}{:02x}{:02x}{:02x}", pixel[0], pixel[1], pixel[2], pixel[3]);
             }
             // This RHI readback owns tightly packed RGBA8 rows (bufferRowLength = 0).
-            std::cout
-                << std::format(
-                       R"(ORIGO_CAPTURE {{"type":"frame","index":{},"width":{},"height":{},"format":"RGBA8_UNORM","offsetBytes":0,"rowPitchBytes":{},"graphicsTimelineValue":{},"bytes":"{}"}})",
-                       i, frame.kWidth, frame.kHeight, frame.kWidth * sizeof(frame.pixels.front()),
-                       frame.graphicsTimelineValue, bytes)
-                << std::endl;
+            PrintCaptureRecord({{"type", "frame"},
+                                {"index", i},
+                                {"width", frame.kWidth},
+                                {"height", frame.kHeight},
+                                {"format", "RGBA8_UNORM"},
+                                {"offsetBytes", 0},
+                                {"rowPitchBytes", frame.kWidth * sizeof(frame.pixels.front())},
+                                {"graphicsTimelineValue", frame.graphicsTimelineValue},
+                                {"bytes", bytes}});
         }
         return 0;
     }

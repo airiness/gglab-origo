@@ -6,6 +6,12 @@ to generate `build/windows-vs2026-x64/Origo.slnx` and open it in VS 2026.
 For VS 2022, run `.\open-vs.bat windows-x64` to generate and open
 `build/windows-x64/Origo.sln`. Each solution contains all three configurations.
 
+The standalone sandbox fetches the SHA-256-pinned nlohmann/json v3.12.0
+release at first configure. For an offline build, pass
+`-DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=<local-v3.12.0-source-directory>`
+to CMake. A parent project can also provide the v3.12.0
+`nlohmann_json::nlohmann_json` target.
+
 The launcher uses the selected Visual Studio installation's CMake. It honors a
 compatible `VULKAN_SDK`, then looks for a compatible SDK alongside the selected
 SDK and under `%SystemDrive%\VulkanSDK`. For manual configuration, set
