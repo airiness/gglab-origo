@@ -15,6 +15,8 @@ target_compile_definitions(origo_core INTERFACE "ORIGO_DEVELOPMENT_BUILD=$<CONFI
 add_library(origo_rhi STATIC
     src/rhi/vulkan/EnumerateAdapters.cpp
     src/rhi/vulkan/OffscreenDevice.cpp
+    src/rhi/vulkan/OffscreenTarget.cpp
+    src/rhi/vulkan/OffscreenTarget.h
     src/rhi/vulkan/VulkanAdapters.h
 )
 add_library(origo::rhi ALIAS origo_rhi)

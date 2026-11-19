@@ -72,11 +72,21 @@ device, driver, queue family and target format. The device enables timeline
 semaphores, synchronization2 and dynamic rendering. Initialization checks the
 7×5 single-sample RGBA8 color-attachment/transfer-source image format and
 matches a transfer-destination buffer's memory requirements to a host-visible
-memory type. This milestone ends when the host obtains the graphics queue.
+memory type.
 
 An unknown or ineligible UUID exits with code 1. For a negative smoke test,
 pass `--adapter 00000000-0000-0000-0000-000000000000` after confirming that
 UUID is absent from the inventory. A malformed UUID exits with code 2.
+
+## One-frame GPU readback
+
+Run `origo-sandbox --clear-red` to clear a 7×5 RGBA8 attachment to opaque red
+and copy it to a host-visible buffer in one graphics submission. Add
+`--adapter <uuid>` to select a specific GPU. The sandbox waits for the signaled
+timeline value and checks all four mapped bytes of every pixel. A passing run
+prints `35/35 pixels match` and the completed timeline value. A Vulkan error
+or pixel mismatch returns exit code 1. A mismatch also reports the first
+failing coordinate and the actual RGBA bytes.
 
 ## Adapter inventory
 

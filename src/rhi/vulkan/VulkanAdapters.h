@@ -29,4 +29,7 @@ namespace origo::rhi::vulkan
     };
 
     [[nodiscard]] std::variant<AdapterInventory, RhiError> EnumeratePhysicalAdapters();
+    [[nodiscard]] std::optional<uint32_t>
+    FindMemoryType(const VkPhysicalDeviceMemoryProperties& memory, uint32_t allowedTypes,
+                   VkMemoryPropertyFlags required);
 }

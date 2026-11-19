@@ -100,9 +100,38 @@ namespace
         return 0;
     }
 
-    int InitializeOffscreen(std::optional<origo::rhi::AdapterUuid> requested)
+    int CheckRedFrame(origo::rhi::OffscreenDevice& device)
     {
-        const auto result = origo::rhi::OffscreenDevice::Create(requested);
+        const auto result = device.ClearAndReadBack({1.0f, 0.0f, 0.0f, 1.0f});
+        if (const auto* error = std::get_if<origo::rhi::RhiError>(&result))
+        {
+            return PrintError(*error);
+        }
+        const auto& frame = std::get<origo::rhi::OffscreenReadback>(result);
+        constexpr origo::rhi::OffscreenReadback::Pixel kRed{255, 0, 0, 255};
+        for (size_t index = 0; index < frame.pixels.size(); ++index)
+        {
+            const auto& pixel = frame.pixels[index];
+            if (pixel != kRed)
+            {
+                std::cerr << std::format(
+                    "Red readback mismatch at ({}, {}): expected [255, 0, 0, 255], "
+                    "got [{}, {}, {}, {}] at graphics timeline {}\n",
+                    index % frame.kWidth, index / frame.kWidth, pixel[0], pixel[1], pixel[2],
+                    pixel[3], frame.graphicsTimelineValue);
+                return 1;
+            }
+        }
+        std::cout << std::format(
+            "Red readback: {}/{} pixels match [255, 0, 0, 255] ({}x{}, graphics timeline {})\n",
+            frame.pixels.size(), frame.pixels.size(), frame.kWidth, frame.kHeight,
+            frame.graphicsTimelineValue);
+        return 0;
+    }
+
+    int RunOffscreen(std::optional<origo::rhi::AdapterUuid> requested, bool clearRed)
+    {
+        auto result = origo::rhi::OffscreenDevice::Create(requested);
         std::cout << "Step 0 offscreen initialization\nRequested adapter: "
                   << (requested ? FormatUuid(*requested) : "auto") << '\n';
         for (const auto& candidate : result.candidates)
@@ -118,7 +147,7 @@ namespace
         {
             return PrintError(*error);
         }
-        const auto& device = std::get<origo::rhi::OffscreenDevice>(result.outcome);
+        auto& device = std::get<origo::rhi::OffscreenDevice>(result.outcome);
         std::cout << "Selected adapter:";
         PrintAdapter(device.GetAdapterInfo());
         std::cout << "Target format: RGBA8_UNORM\n"
@@ -126,28 +155,40 @@ namespace
                      "Enabled features: timelineSemaphore, synchronization2, dynamicRendering\n"
                      "Graphics queue: acquired (index 0)\n"
                      "Renderer features (mesh/task, bindless, AS, RayQuery): not checked\n";
-        return 0;
+        return clearRed ? CheckRedFrame(device) : 0;
     }
 }
 
 int main(int argc, char** argv)
 {
-    if (argc == 1)
-    {
-        return InitializeOffscreen({});
-    }
     if (argc == 2 && std::string_view(argv[1]) == "--list-adapters")
     {
         return ListAdapters();
     }
-    if (argc == 3 && std::string_view(argv[1]) == "--adapter")
+    std::optional<origo::rhi::AdapterUuid> requested;
+    bool clearRed = false;
+    for (int i = 1; i < argc; ++i)
     {
-        if (auto uuid = ParseUuid(argv[2]))
+        const std::string_view arg = argv[i];
+        if (arg == "--clear-red" && !clearRed)
         {
-            return InitializeOffscreen(uuid);
+            clearRed = true;
         }
-        std::cerr << "Invalid adapter UUID (expected 8-4-4-4-12 hexadecimal digits).\n";
+        else if (arg == "--adapter" && !requested && i + 1 < argc)
+        {
+            requested = ParseUuid(argv[++i]);
+            if (!requested)
+            {
+                std::cerr << "Invalid adapter UUID (expected 8-4-4-4-12 hexadecimal digits).\n";
+                return 2;
+            }
+        }
+        else
+        {
+            std::cerr
+                << "Usage: origo-sandbox --list-adapters | [--clear-red] [--adapter <uuid>]\n";
+            return 2;
+        }
     }
-    std::cerr << "Usage: origo-sandbox [--list-adapters | --adapter <uuid>]\n";
-    return 2;
+    return RunOffscreen(requested, clearRed);
 }

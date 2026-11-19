@@ -14,6 +14,16 @@ namespace origo::rhi
 
     struct OffscreenDeviceResult;
 
+    // CPU-owned pixels from the fixed Step 0 RGBA8 target, in row-major order.
+    struct OffscreenReadback
+    {
+        static constexpr uint32_t kWidth = 7;
+        static constexpr uint32_t kHeight = 5;
+        using Pixel = std::array<uint8_t, 4>;
+        std::array<Pixel, kWidth * kHeight> pixels;
+        uint64_t graphicsTimelineValue;
+    };
+
     class OffscreenDevice
     {
     public:
@@ -23,6 +33,8 @@ namespace origo::rhi
         OffscreenDevice(OffscreenDevice&&) noexcept;
         ~OffscreenDevice();
         [[nodiscard]] const AdapterInfo& GetAdapterInfo() const;
+        [[nodiscard]] std::variant<OffscreenReadback, RhiError>
+        ClearAndReadBack(const std::array<float, 4>& clearColor);
 
     private:
         struct State;

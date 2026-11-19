@@ -1,10 +1,12 @@
 #include <origo/rhi/OffscreenDevice.h>
 
 #include "VulkanAdapters.h"
+#include "OffscreenTarget.h"
 
 #include <origo/core/DevAssert.h>
 
 #include <algorithm>
+#include <cstdio>
 #if ORIGO_DEVELOPMENT_BUILD
 #include <thread>
 #endif
@@ -13,25 +15,29 @@
 
 namespace origo::rhi
 {
+    std::optional<uint32_t> vulkan::FindMemoryType(const VkPhysicalDeviceMemoryProperties& memory,
+                                                   uint32_t allowedTypes,
+                                                   VkMemoryPropertyFlags required)
+    {
+        for (uint32_t i = 0; i < memory.memoryTypeCount; ++i)
+        {
+            if ((allowedTypes & (1u << i)) &&
+                (memory.memoryTypes[i].propertyFlags & required) == required)
+            {
+                return i;
+            }
+        }
+        return {};
+    }
+
     namespace
     {
-        constexpr uint32_t kWidth = 7;
-        constexpr uint32_t kHeight = 5;
-        constexpr VkDeviceSize kReadbackBytes = kWidth * kHeight * 4;
-
         bool HasHostVisibleMemory(VkPhysicalDevice gpu, uint32_t allowedTypes)
         {
             VkPhysicalDeviceMemoryProperties memory{};
             vkGetPhysicalDeviceMemoryProperties(gpu, &memory);
-            for (uint32_t i = 0; i < memory.memoryTypeCount; ++i)
-            {
-                if ((allowedTypes & (1u << i)) &&
-                    (memory.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
-                {
-                    return true;
-                }
-            }
-            return false;
+            return vulkan::FindMemoryType(memory, allowedTypes, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+                .has_value();
         }
 
         std::optional<RhiError> CheckCapabilities(const vulkan::PhysicalAdapter& gpu,
@@ -78,8 +84,9 @@ namespace origo::rhi
                 return RhiError{"vkGetPhysicalDeviceImageFormatProperties", gpu.info.name, result};
             }
             if (result == VK_ERROR_FORMAT_NOT_SUPPORTED ||
-                !(image.sampleCounts & VK_SAMPLE_COUNT_1_BIT) || image.maxExtent.width < kWidth ||
-                image.maxExtent.height < kHeight)
+                !(image.sampleCounts & VK_SAMPLE_COUNT_1_BIT) ||
+                image.maxExtent.width < OffscreenReadback::kWidth ||
+                image.maxExtent.height < OffscreenReadback::kHeight)
             {
                 reasons.emplace_back(
                     "7x5 single-sample RGBA8_UNORM color attachment / transfer source unavailable");
@@ -124,7 +131,7 @@ namespace origo::rhi
                                                          VkDevice device)
         {
             VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-            info.size = kReadbackBytes;
+            info.size = sizeof(OffscreenReadback::pixels);
             info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
             info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             VkBuffer buffer = VK_NULL_HANDLE;
@@ -144,8 +151,10 @@ namespace origo::rhi
     struct OffscreenDevice::State
     {
         vulkan::Instance instance;
+        VkPhysicalDevice gpu = VK_NULL_HANDLE;
         VkDevice device = VK_NULL_HANDLE;
         VkQueue graphicsQueue = VK_NULL_HANDLE;
+        std::unique_ptr<vulkan::OffscreenTarget> target;
         AdapterInfo adapter;
 #if ORIGO_DEVELOPMENT_BUILD
         std::thread::id ownerThread = std::this_thread::get_id();
@@ -153,6 +162,21 @@ namespace origo::rhi
         ~State()
         {
             ORIGO_DEV_ASSERT(ownerThread == std::this_thread::get_id());
+            if (target)
+            {
+                const VkResult drained = target->DrainPendingWork();
+                if (drained != VK_SUCCESS && drained != VK_ERROR_DEVICE_LOST)
+                {
+                    // A failed final drain leaves these Vulkan objects in use until process exit.
+                    std::fprintf(stderr,
+                                 "offscreen teardown: completion unconfirmed (VkResult %d)\n",
+                                 static_cast<int>(drained));
+                    target.release();
+                    instance.release();
+                    return;
+                }
+                target.reset();
+            }
             if (device)
             {
                 vkDestroyDevice(device, nullptr);
@@ -170,6 +194,23 @@ namespace origo::rhi
     {
         ORIGO_DEV_ASSERT(m_State->ownerThread == std::this_thread::get_id());
         return m_State->adapter;
+    }
+
+    std::variant<OffscreenReadback, RhiError>
+    OffscreenDevice::ClearAndReadBack(const std::array<float, 4>& clearColor)
+    {
+        ORIGO_DEV_ASSERT(m_State->ownerThread == std::this_thread::get_id());
+        if (!m_State->target)
+        {
+            auto target = std::make_unique<vulkan::OffscreenTarget>(m_State->device);
+            if (auto error =
+                    target->Initialize(m_State->gpu, *m_State->adapter.graphicsQueueFamilyIndex))
+            {
+                return std::move(*error);
+            }
+            m_State->target = std::move(target);
+        }
+        return m_State->target->ClearAndReadBack(m_State->graphicsQueue, clearColor);
     }
 
     OffscreenDeviceResult OffscreenDevice::Create(std::optional<AdapterUuid> requested)
@@ -236,6 +277,7 @@ namespace origo::rhi
                                  {}}};
             }
             state->adapter = gpu.info;
+            state->gpu = gpu.handle;
             state->instance = std::move(inventory.instance);
             return {std::move(candidates), OffscreenDevice(std::move(state))};
         }
