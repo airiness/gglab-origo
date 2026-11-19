@@ -25,6 +25,14 @@ namespace origo::rhi
         Other
     };
 
+    struct DriverInfo
+    {
+        std::string name;
+        std::string info;
+        uint32_t id;
+        std::string conformanceVersion;
+    };
+
     struct AdapterInfo
     {
         std::string name;
@@ -33,6 +41,7 @@ namespace origo::rhi
         uint32_t driverVersion;
         std::optional<uint32_t> graphicsQueueFamilyIndex;
         AdapterKind kind = AdapterKind::Other;
+        std::optional<DriverInfo> driver;
     };
 
     struct AdapterList

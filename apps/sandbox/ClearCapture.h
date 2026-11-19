@@ -1,0 +1,14 @@
+#pragma once
+
+#include <origo/rhi/OffscreenDevice.h>
+
+namespace origo::sandbox
+{
+    using ClearColor = std::array<float, 4>;
+    using ClearPair = std::array<ClearColor, 2>;
+
+    std::string FormatVersion(rhi::ApiVersion version);
+    std::string FormatUuid(const rhi::AdapterUuid& uuid);
+    void ReportCaptureError(const rhi::RhiError& error, std::optional<size_t> frameIndex = {});
+    int CaptureFrames(rhi::OffscreenDevice& device, const ClearPair& colors);
+}

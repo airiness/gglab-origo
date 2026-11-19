@@ -27,6 +27,18 @@ namespace origo::rhi
             std::copy_n(identity.deviceUUID, adapter.deviceUuid.size(), adapter.deviceUuid.begin());
             adapter.apiVersion = UnpackVersion(properties.properties.apiVersion);
             adapter.driverVersion = properties.properties.driverVersion;
+            if (properties.properties.apiVersion >= VK_API_VERSION_1_2)
+            {
+                VkPhysicalDeviceDriverProperties driver{
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+                properties.pNext = &driver;
+                vkGetPhysicalDeviceProperties2(device, &properties);
+                const auto& version = driver.conformanceVersion;
+                adapter.driver = DriverInfo{driver.driverName, driver.driverInfo,
+                                            static_cast<uint32_t>(driver.driverID),
+                                            std::format("{}.{}.{}.{}", version.major, version.minor,
+                                                        version.subminor, version.patch)};
+            }
             if (properties.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
             {
                 adapter.kind = AdapterKind::Discrete;

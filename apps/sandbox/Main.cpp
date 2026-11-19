@@ -1,30 +1,15 @@
-#include <origo/rhi/OffscreenDevice.h>
+#include "ClearCapture.h"
 
 #include <charconv>
+#include <cmath>
 #include <format>
 #include <iostream>
 #include <string_view>
 
 namespace
 {
-    std::string FormatVersion(origo::rhi::ApiVersion version)
-    {
-        return std::format("{}.{}.{}", version.major, version.minor, version.patch);
-    }
-
-    std::string FormatUuid(const origo::rhi::AdapterUuid& uuid)
-    {
-        std::string text;
-        for (size_t index = 0; index < uuid.size(); ++index)
-        {
-            if (index == 4 || index == 6 || index == 8 || index == 10)
-            {
-                text += '-';
-            }
-            text += std::format("{:02x}", uuid[index]);
-        }
-        return text;
-    }
+    using origo::sandbox::FormatUuid;
+    using origo::sandbox::FormatVersion;
 
     std::optional<origo::rhi::AdapterUuid> ParseUuid(std::string_view text)
     {
@@ -70,8 +55,13 @@ namespace
         std::cout << "\nName: " << adapter.name
                   << "\nDevice UUID: " << FormatUuid(adapter.deviceUuid)
                   << "\nVulkan API: " << FormatVersion(adapter.apiVersion)
-                  << "\nDriver version (raw): " << adapter.driverVersion
-                  << "\nGraphics queue family: ";
+                  << "\nDriver version (raw): " << adapter.driverVersion;
+        if (adapter.driver)
+        {
+            std::cout << "\nDriver: " << adapter.driver->name << " (" << adapter.driver->info
+                      << ')';
+        }
+        std::cout << "\nGraphics queue family: ";
         if (adapter.graphicsQueueFamilyIndex)
         {
             std::cout << *adapter.graphicsQueueFamilyIndex;
@@ -129,7 +119,8 @@ namespace
         return 0;
     }
 
-    int RunOffscreen(std::optional<origo::rhi::AdapterUuid> requested, bool clearRed)
+    int RunOffscreen(std::optional<origo::rhi::AdapterUuid> requested, bool clearRed,
+                     const std::optional<origo::sandbox::ClearPair>& capture)
     {
         auto result = origo::rhi::OffscreenDevice::Create(requested);
         std::cout << "Step 0 offscreen initialization\nRequested adapter: "
@@ -145,6 +136,10 @@ namespace
         }
         if (const auto* error = std::get_if<origo::rhi::RhiError>(&result.outcome))
         {
+            if (capture)
+            {
+                origo::sandbox::ReportCaptureError(*error);
+            }
             return PrintError(*error);
         }
         auto& device = std::get<origo::rhi::OffscreenDevice>(result.outcome);
@@ -155,6 +150,10 @@ namespace
                      "Enabled features: timelineSemaphore, synchronization2, dynamicRendering\n"
                      "Graphics queue: acquired (index 0)\n"
                      "Renderer features (mesh/task, bindless, AS, RayQuery): not checked\n";
+        if (capture)
+        {
+            return origo::sandbox::CaptureFrames(device, *capture);
+        }
         return clearRed ? CheckRedFrame(device) : 0;
     }
 }
@@ -167,12 +166,31 @@ int main(int argc, char** argv)
     }
     std::optional<origo::rhi::AdapterUuid> requested;
     bool clearRed = false;
+    std::optional<origo::sandbox::ClearPair> capture;
     for (int i = 1; i < argc; ++i)
     {
         const std::string_view arg = argv[i];
-        if (arg == "--clear-red" && !clearRed)
+        if (arg == "--clear-red" && !clearRed && !capture)
         {
             clearRed = true;
+        }
+        else if (arg == "--capture-clears" && !clearRed && !capture && argc - i > 8)
+        {
+            for (auto& color : capture.emplace())
+            {
+                for (auto& channel : color)
+                {
+                    const std::string_view text = argv[++i];
+                    const char* end = text.data() + text.size();
+                    const auto parsed = std::from_chars(text.data(), end, channel);
+                    if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(channel) ||
+                        channel < 0.0f || channel > 1.0f)
+                    {
+                        std::cerr << "Expected a clear channel in [0, 1].\n";
+                        return 2;
+                    }
+                }
+            }
         }
         else if (arg == "--adapter" && !requested && i + 1 < argc)
         {
@@ -185,10 +203,10 @@ int main(int argc, char** argv)
         }
         else
         {
-            std::cerr
-                << "Usage: origo-sandbox --list-adapters | [--clear-red] [--adapter <uuid>]\n";
+            std::cerr << "Usage: origo-sandbox --list-adapters | [--clear-red | --capture-clears R "
+                         "G B A R G B A] [--adapter <uuid>]\n";
             return 2;
         }
     }
-    return RunOffscreen(requested, clearRed);
+    return RunOffscreen(requested, clearRed, capture);
 }

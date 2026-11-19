@@ -95,3 +95,38 @@ loader version and each physical device's name, UUID, API version, raw driver
 version and first graphics-capable queue family. An empty inventory has count
 zero. The command exits with 0 on successful enumeration, 1 on a Vulkan
 initialization or enumeration error, and 2 on invalid arguments.
+
+## Two-frame offscreen acceptance
+
+From the repository root, build the Develop sandbox, then run the checked-in
+[red/cyan recipe](recipes/step0-red-cyan.json) with Python 3.8 or newer.
+
+```powershell
+python tools/run_clear_recipe.py --output build/runs/red-cyan
+python tools/run_clear_recipe.py --verify build/runs/red-cyan
+```
+
+The runner defaults to the VS 2026 Develop executable. Use `--sandbox <exe>`
+for another build, `--adapter <uuid>` for a specific GPU, and `--recipe <path>`
+to select the input file. Give each capture its own result directory. Offline
+verification opens the published arrays and uses the same recipe. Both
+commands exit nonzero on failure.
+
+The runner starts one sandbox process with both clear colors. The host reuses
+the same device and color attachment, records one graphics submission per
+step, waits for its timeline point, and copies the mapped bytes before the
+next clear. The expected colors stay in the runner. It writes `red.npy` and
+`cyan.npy` as `uint8[5,7,4]` in RGBA order and compares all 35 pixels in each
+file. The same exporter also checks a 2×2 CPU fixture with a four-byte offset
+and a twelve-byte row pitch.
+
+`manifest.json` records the recipe and executable hashes, build configuration,
+GPU UUID and driver details, readback layout, timeline points, and comparison
+results. The runner adds layer tracing to the child process's `VK_LOADER_DEBUG`
+and inherits the configured layer filters. `loader.log` contains the run's
+diagnostics. The manifest lists the instance and device layers the loader
+reported inserting. A null list means that scope was unreported.
+
+To test stale data, copy a completed result directory, replace its `cyan.npy`
+with its `red.npy`, and run `--verify` on the copy. The expected outcome is
+exit code 1 at cyan pixel (0, 0), with actual RGBA [255, 0, 0, 255].
