@@ -1,0 +1,30 @@
+# Origo coding style
+
+## Names
+
+| C++ element | Convention | Example |
+|---|---|---|
+| Module | Use the module's lowercase name in the namespace, public include path and CMake alias. | `origo::rhi`, `<origo/rhi/CommandList.h>` |
+| Type, enum value, source file | Use PascalCase. Name a type's header and implementation after the type. | `CommandList.h`, `CommandList.cpp`, `WaitStatus::Timeout` |
+| Function | Use a PascalCase verb that describes the operation. | `queue.Submit()`, `RequestCapture()` |
+| Parameter, local, public data field | Use lowerCamelCase. Include units and the kind of index where relevant. | `result.frameSerial`, `rowPitchBytes`, `swapchainImageIndex` |
+| Private data member | Prefix a PascalCase name with `m_`. | `m_Fence` |
+| Named constant, project macro | Use `kPascalCase` for constants and `ORIGO_UPPER_SNAKE_CASE` for macros and CMake options. | `kDefaultFrameSlotCount`, `ORIGO_BUILD_TESTS` |
+
+Use lasting domain names such as `TextureReadback`. A module namespace gives public types their context (`rhi::Device`). Keep the backend name where it distinguishes a concrete implementation (`VulkanDevice`). Spell acronyms as words in Origo identifiers (`GpuBuffer`, `TlasBuildInfo`, `sceneId`) and retain the spelling of native APIs.
+
+Choose verbs that communicate the observable state. A successful `Submit` means the work entered the queue. GPU completion has its own query or wait result. Give serialized fields, algorithm IDs and named capture operations explicit spellings such as `schemaVersion`, `ray-query` and `CullInstances`. Recipes can then survive a C++ rename or a translated viewer label.
+
+## Layout and file contents
+
+- Use four spaces, Allman braces and one statement per line. Give every control body braces, even for a single statement. Short inline accessors may stay on one line. Attach pointers and references to the type (`Device*`, `const TextureDesc&`).
+- Aim for 100 columns. Keep short uniform table records together when that helps readers compare fields. For an intentionally aligned table, a narrow pair of `// clang-format off` and `// clang-format on` markers can preserve its rows.
+- Use UTF-8 without BOM and LF for authored source. End each nonempty source file with a newline. Git attributes define checkout exceptions, including CRLF for Windows batch files. Preserve literal bytes in raw strings and fixtures. Put byte-exact fixtures under `fixtures/byte-exact/` or mark their paths explicitly in [.gitattributes](.gitattributes).
+
+## Format check
+
+From the repository root, run `python tools/check_format.py` (or `python3 tools/check_format.py`). People, agents and CI use the same read-only check. It needs Python 3.8+, Git and **clang-format 22** (any 22.x release; Visual Studio 2026 includes one). It looks on PATH and in Visual Studio's x64 LLVM installations on Windows, and reports the exact version it used. Set `ORIGO_CLANG_FORMAT` to an executable path to select it explicitly. A move to a new major version is its own change: update the check and reformat all sources in one commit.
+
+The check validates [.clang-format](.clang-format) and checks tracked files and non-ignored new files marked `origo-format` in [.gitattributes](.gitattributes). It checks UTF-8 encoding, BOM and the final newline before running clang-format on each file. It reports the count and exits nonzero on a tool error or a formatting difference. Keep vendor code in `external/` or `third_party/` and generated code in `generated/`, or mark other such paths explicitly. Keep these paths and byte-exact fixtures out of editor format-on-save as well. Slang layout will be evaluated on actual shaders.
+
+For corrections, use the pinned formatter in your editor on the changed lines, or run `clang-format -i path/to/NewFile.cpp` on a complete new file. Review the diff for naming, control braces and literal contents alongside the automatic check.
