@@ -1,0 +1,22 @@
+cmake_minimum_required(VERSION 3.24)
+project(Origo LANGUAGES CXX)
+
+find_package(Vulkan 1.4 REQUIRED)
+
+add_library(origo_rhi STATIC src/rhi/vulkan/EnumerateAdapters.cpp)
+add_library(origo::rhi ALIAS origo_rhi)
+target_compile_features(origo_rhi PUBLIC cxx_std_20)
+target_sources(origo_rhi PUBLIC
+    FILE_SET HEADERS
+    BASE_DIRS src/rhi/include
+    FILES src/rhi/include/origo/rhi/AdapterInfo.h
+)
+target_link_libraries(origo_rhi PRIVATE Vulkan::Vulkan)
+
+option(ORIGO_BUILD_SANDBOX "Build the Origo sandbox application" ${PROJECT_IS_TOP_LEVEL})
+if(ORIGO_BUILD_SANDBOX)
+    add_executable(origo-sandbox apps/sandbox/Main.cpp)
+    target_link_libraries(origo-sandbox PRIVATE origo::rhi)
+    set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-sandbox)
+    set_property(TARGET origo-sandbox PROPERTY VS_DEBUGGER_COMMAND_ARGUMENTS "--list-adapters")
+endif()
