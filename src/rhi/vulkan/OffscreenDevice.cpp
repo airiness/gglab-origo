@@ -2,9 +2,12 @@
 
 #include "VulkanAdapters.h"
 
+#include <origo/core/DevAssert.h>
+
 #include <algorithm>
-#include <cassert>
+#if ORIGO_DEVELOPMENT_BUILD
 #include <thread>
+#endif
 #include <tuple>
 #include <utility>
 
@@ -144,12 +147,12 @@ namespace origo::rhi
         VkDevice device = VK_NULL_HANDLE;
         VkQueue graphicsQueue = VK_NULL_HANDLE;
         AdapterInfo adapter;
-#ifndef NDEBUG
+#if ORIGO_DEVELOPMENT_BUILD
         std::thread::id ownerThread = std::this_thread::get_id();
 #endif
         ~State()
         {
-            assert(ownerThread == std::this_thread::get_id());
+            ORIGO_DEV_ASSERT(ownerThread == std::this_thread::get_id());
             if (device)
             {
                 vkDestroyDevice(device, nullptr);
@@ -165,7 +168,7 @@ namespace origo::rhi
 
     const AdapterInfo& OffscreenDevice::GetAdapterInfo() const
     {
-        assert(m_State->ownerThread == std::this_thread::get_id());
+        ORIGO_DEV_ASSERT(m_State->ownerThread == std::this_thread::get_id());
         return m_State->adapter;
     }
 

@@ -3,6 +3,15 @@ project(Origo LANGUAGES CXX)
 
 find_package(Vulkan 1.4 REQUIRED)
 
+add_library(origo_core INTERFACE)
+add_library(origo::core ALIAS origo_core)
+target_sources(origo_core PUBLIC
+    FILE_SET HEADERS
+    BASE_DIRS src/core/include
+    FILES src/core/include/origo/core/DevAssert.h
+)
+target_compile_definitions(origo_core INTERFACE "ORIGO_DEVELOPMENT_BUILD=$<CONFIG:Debug,Develop>")
+
 add_library(origo_rhi STATIC
     src/rhi/vulkan/EnumerateAdapters.cpp
     src/rhi/vulkan/OffscreenDevice.cpp
@@ -17,12 +26,12 @@ target_sources(origo_rhi PUBLIC
         src/rhi/include/origo/rhi/AdapterInfo.h
         src/rhi/include/origo/rhi/OffscreenDevice.h
 )
-target_link_libraries(origo_rhi PRIVATE Vulkan::Vulkan)
+target_link_libraries(origo_rhi PRIVATE origo::core Vulkan::Vulkan)
 
 option(ORIGO_BUILD_SANDBOX "Build the Origo sandbox application" ${PROJECT_IS_TOP_LEVEL})
 if(ORIGO_BUILD_SANDBOX)
     add_executable(origo-sandbox apps/sandbox/Main.cpp)
-    target_link_libraries(origo-sandbox PRIVATE origo::rhi)
+    target_link_libraries(origo-sandbox PRIVATE origo::core origo::rhi)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-sandbox)
     set_property(TARGET origo-sandbox PROPERTY VS_DEBUGGER_COMMAND_ARGUMENTS "--list-adapters")
 endif()
