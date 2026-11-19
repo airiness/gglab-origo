@@ -3,6 +3,13 @@ project(Origo LANGUAGES CXX)
 
 find_package(Vulkan 1.4 REQUIRED)
 
+function(origo_set_msvc_options target)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        target_compile_options(${target} PRIVATE /W4 /utf-8 /Zc:__cplusplus)
+        set_property(TARGET ${target} PROPERTY COMPILE_WARNING_AS_ERROR ON)
+    endif()
+endfunction()
+
 add_library(origo_core INTERFACE)
 add_library(origo::core ALIAS origo_core)
 target_sources(origo_core PUBLIC
@@ -20,6 +27,7 @@ add_library(origo_rhi STATIC
     src/rhi/vulkan/VulkanAdapters.h
 )
 add_library(origo::rhi ALIAS origo_rhi)
+origo_set_msvc_options(origo_rhi)
 target_compile_features(origo_rhi PUBLIC cxx_std_20)
 target_sources(origo_rhi PUBLIC
     FILE_SET HEADERS
@@ -33,6 +41,7 @@ target_link_libraries(origo_rhi PRIVATE origo::core Vulkan::Vulkan)
 option(ORIGO_BUILD_SANDBOX "Build the Origo sandbox application" ${PROJECT_IS_TOP_LEVEL})
 if(ORIGO_BUILD_SANDBOX)
     add_executable(origo-sandbox apps/sandbox/Main.cpp)
+    origo_set_msvc_options(origo-sandbox)
     target_link_libraries(origo-sandbox PRIVATE origo::core origo::rhi)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-sandbox)
     set_property(TARGET origo-sandbox PROPERTY VS_DEBUGGER_COMMAND_ARGUMENTS "--list-adapters")
