@@ -16,13 +16,23 @@ namespace origo::rhi
         uint32_t patch;
     };
 
+    using AdapterUuid = std::array<uint8_t, 16>;
+
+    enum class AdapterKind
+    {
+        Discrete,
+        Integrated,
+        Other
+    };
+
     struct AdapterInfo
     {
         std::string name;
-        std::array<uint8_t, 16> deviceUuid;
+        AdapterUuid deviceUuid;
         ApiVersion apiVersion;
         uint32_t driverVersion;
         std::optional<uint32_t> graphicsQueueFamilyIndex;
+        AdapterKind kind = AdapterKind::Other;
     };
 
     struct AdapterList
@@ -31,12 +41,14 @@ namespace origo::rhi
         std::vector<AdapterInfo> adapters;
     };
 
-    struct AdapterEnumerationError
+    struct RhiError
     {
         std::string operation;
         std::string message;
         std::optional<int32_t> backendCode;
     };
 
-    [[nodiscard]] std::variant<AdapterList, AdapterEnumerationError> EnumerateAdapters();
+    using AdapterEnumerationError = RhiError;
+
+    [[nodiscard]] std::variant<AdapterList, RhiError> EnumerateAdapters();
 }

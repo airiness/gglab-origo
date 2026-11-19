@@ -1,10 +1,8 @@
-#include <origo/rhi/AdapterInfo.h>
-
-#include <vulkan/vulkan.h>
+#include "VulkanAdapters.h"
 
 #include <algorithm>
 #include <format>
-#include <memory>
+#include <utility>
 
 namespace origo::rhi
 {
@@ -29,6 +27,14 @@ namespace origo::rhi
             std::copy_n(identity.deviceUUID, adapter.deviceUuid.size(), adapter.deviceUuid.begin());
             adapter.apiVersion = UnpackVersion(properties.properties.apiVersion);
             adapter.driverVersion = properties.properties.driverVersion;
+            if (properties.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+            {
+                adapter.kind = AdapterKind::Discrete;
+            }
+            else if (properties.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+            {
+                adapter.kind = AdapterKind::Integrated;
+            }
 
             uint32_t count = 0;
             vkGetPhysicalDeviceQueueFamilyProperties(device, &count, nullptr);
@@ -47,7 +53,7 @@ namespace origo::rhi
         }
     }
 
-    std::variant<AdapterList, AdapterEnumerationError> EnumerateAdapters()
+    std::variant<vulkan::AdapterInventory, RhiError> vulkan::EnumeratePhysicalAdapters()
     {
         uint32_t version = VK_API_VERSION_1_0;
         auto enumerateVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
@@ -83,8 +89,7 @@ namespace origo::rhi
             return AdapterEnumerationError{"vkCreateInstance", "Headless instance creation failed",
                                            result};
         }
-        const auto destroy = [](VkInstance handle) { vkDestroyInstance(handle, nullptr); };
-        const std::unique_ptr<VkInstance_T, decltype(destroy)> owner(instance, destroy);
+        AdapterInventory inventory{Instance(instance), loaderVersion, {}};
 
         // The set of physical devices may change between the count and fill calls.
         constexpr unsigned kMaxEnumerationAttempts = 4;
@@ -97,10 +102,9 @@ namespace origo::rhi
                 return AdapterEnumerationError{"vkEnumeratePhysicalDevices",
                                                "Device count query failed", result};
             }
-            AdapterList list{loaderVersion, {}};
             if (count == 0)
             {
-                return list;
+                return inventory;
             }
             std::vector<VkPhysicalDevice> devices(count);
             result = vkEnumeratePhysicalDevices(instance, &count, devices.data());
@@ -113,14 +117,31 @@ namespace origo::rhi
                 return AdapterEnumerationError{"vkEnumeratePhysicalDevices",
                                                "Device enumeration failed", result};
             }
-            list.adapters.reserve(count);
+            inventory.adapters.reserve(count);
             for (uint32_t index = 0; index < count; ++index)
             {
-                list.adapters.push_back(DescribeAdapter(devices[index]));
+                inventory.adapters.push_back({devices[index], DescribeAdapter(devices[index])});
             }
-            return list;
+            return inventory;
         }
         return AdapterEnumerationError{"vkEnumeratePhysicalDevices", "Device list kept changing",
                                        VK_INCOMPLETE};
+    }
+
+    std::variant<AdapterList, RhiError> EnumerateAdapters()
+    {
+        auto result = vulkan::EnumeratePhysicalAdapters();
+        if (auto* error = std::get_if<RhiError>(&result))
+        {
+            return std::move(*error);
+        }
+        auto& inventory = std::get<vulkan::AdapterInventory>(result);
+        AdapterList list{inventory.loaderVersion, {}};
+        list.adapters.reserve(inventory.adapters.size());
+        for (auto& adapter : inventory.adapters)
+        {
+            list.adapters.push_back(std::move(adapter.info));
+        }
+        return list;
     }
 }

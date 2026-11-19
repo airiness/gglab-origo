@@ -3,13 +3,19 @@ project(Origo LANGUAGES CXX)
 
 find_package(Vulkan 1.4 REQUIRED)
 
-add_library(origo_rhi STATIC src/rhi/vulkan/EnumerateAdapters.cpp)
+add_library(origo_rhi STATIC
+    src/rhi/vulkan/EnumerateAdapters.cpp
+    src/rhi/vulkan/OffscreenDevice.cpp
+    src/rhi/vulkan/VulkanAdapters.h
+)
 add_library(origo::rhi ALIAS origo_rhi)
 target_compile_features(origo_rhi PUBLIC cxx_std_20)
 target_sources(origo_rhi PUBLIC
     FILE_SET HEADERS
     BASE_DIRS src/rhi/include
-    FILES src/rhi/include/origo/rhi/AdapterInfo.h
+    FILES
+        src/rhi/include/origo/rhi/AdapterInfo.h
+        src/rhi/include/origo/rhi/OffscreenDevice.h
 )
 target_link_libraries(origo_rhi PRIVATE Vulkan::Vulkan)
 

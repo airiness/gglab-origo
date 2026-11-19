@@ -51,6 +51,33 @@ The `release` preset writes to `Release/` in the same build directory.
 For optimized code with debug symbols, use `cmake --build --preset develop`
 and run the executable under `Develop/`.
 
+## Step 0 offscreen initialization
+
+Run the sandbox without arguments to select an adapter and create a headless
+logical device and graphics queue. Automatic selection tries discrete GPUs,
+then integrated GPUs, then other devices. Within each group it sorts by UUID.
+Use an exact UUID from the inventory to repeat a run on the same adapter.
+
+```powershell
+$sandbox = './build/windows-vs2026-x64/Develop/origo-sandbox.exe'
+& $sandbox --list-adapters
+& $sandbox
+$first = & $sandbox --list-adapters | Select-String '^Device UUID: (.+)$' | Select-Object -First 1
+& $sandbox --adapter $first.Matches[0].Groups[1].Value
+```
+
+Pass any inventoried UUID in 8-4-4-4-12 hexadecimal form. The report
+lists candidates and rejection reasons, followed on success by the selected
+device, driver, queue family and target format. The device enables timeline
+semaphores, synchronization2 and dynamic rendering. Initialization checks the
+7×5 single-sample RGBA8 color-attachment/transfer-source image format and
+matches a transfer-destination buffer's memory requirements to a host-visible
+memory type. This milestone ends when the host obtains the graphics queue.
+
+An unknown or ineligible UUID exits with code 1. For a negative smoke test,
+pass `--adapter 00000000-0000-0000-0000-000000000000` after confirming that
+UUID is absent from the inventory. A malformed UUID exits with code 2.
+
 ## Adapter inventory
 
 `--list-adapters` uses the installed Vulkan loader and drivers. It reports the
