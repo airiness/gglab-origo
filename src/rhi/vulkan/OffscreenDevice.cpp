@@ -1,16 +1,14 @@
 #include <origo/rhi/OffscreenDevice.h>
 
-#include "VulkanAdapters.h"
 #include "OffscreenTarget.h"
+#include "VulkanGraphics.h"
 
 #include <origo/core/DevAssert.h>
 
-#include <algorithm>
 #include <cstdio>
 #if ORIGO_DEVELOPMENT_BUILD
 #include <thread>
 #endif
-#include <tuple>
 #include <utility>
 
 namespace origo::rhi
@@ -43,36 +41,10 @@ namespace origo::rhi
         std::optional<RhiError> CheckCapabilities(const vulkan::PhysicalAdapter& gpu,
                                                   std::vector<std::string>& reasons)
         {
-            if (!gpu.info.graphicsQueueFamilyIndex)
+            vulkan::CheckGraphicsCapabilities(gpu, reasons);
+            if (!reasons.empty())
             {
-                reasons.emplace_back("no graphics queue family");
-            }
-            const auto version = gpu.info.apiVersion;
-            if (version.major < 1 || (version.major == 1 && version.minor < 4))
-            {
-                reasons.emplace_back("Vulkan 1.4 required");
                 return {};
-            }
-
-            VkPhysicalDeviceVulkan12Features features12{
-                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-            VkPhysicalDeviceVulkan13Features features13{
-                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-            VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-            features.pNext = &features12;
-            features12.pNext = &features13;
-            vkGetPhysicalDeviceFeatures2(gpu.handle, &features);
-            if (!features12.timelineSemaphore)
-            {
-                reasons.emplace_back("timelineSemaphore unavailable");
-            }
-            if (!features13.synchronization2)
-            {
-                reasons.emplace_back("synchronization2 unavailable");
-            }
-            if (!features13.dynamicRendering)
-            {
-                reasons.emplace_back("dynamicRendering unavailable");
             }
 
             VkImageFormatProperties image{};
@@ -96,35 +68,6 @@ namespace origo::rhi
                 reasons.emplace_back("no host-visible memory type");
             }
             return {};
-        }
-
-        std::variant<VkDevice, RhiError> CreateLogicalDevice(const vulkan::PhysicalAdapter& gpu)
-        {
-            const float priority = 1.0f;
-            VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-            queue.queueFamilyIndex = *gpu.info.graphicsQueueFamilyIndex;
-            queue.queueCount = 1;
-            queue.pQueuePriorities = &priority;
-
-            VkPhysicalDeviceVulkan13Features enabled13{
-                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-            enabled13.synchronization2 = VK_TRUE;
-            enabled13.dynamicRendering = VK_TRUE;
-            VkPhysicalDeviceVulkan12Features enabled12{
-                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-            enabled12.timelineSemaphore = VK_TRUE;
-            enabled12.pNext = &enabled13;
-            VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-            info.pNext = &enabled12;
-            info.queueCreateInfoCount = 1;
-            info.pQueueCreateInfos = &queue;
-            VkDevice device = VK_NULL_HANDLE;
-            const VkResult result = vkCreateDevice(gpu.handle, &info, nullptr, &device);
-            if (result != VK_SUCCESS)
-            {
-                return RhiError{"vkCreateDevice", gpu.info.name, result};
-            }
-            return device;
         }
 
         std::variant<bool, RhiError> CheckReadbackMemory(const vulkan::PhysicalAdapter& gpu,
@@ -221,8 +164,7 @@ namespace origo::rhi
             return {{}, std::move(*error)};
         }
         auto& inventory = std::get<vulkan::AdapterInventory>(enumeration);
-        std::ranges::sort(inventory.adapters, {}, [](const vulkan::PhysicalAdapter& gpu)
-                          { return std::tie(gpu.info.kind, gpu.info.deviceUuid); });
+        vulkan::SortGraphicsCandidates(inventory.adapters);
 
         std::vector<OffscreenCandidate> candidates;
         candidates.reserve(inventory.adapters.size());
@@ -250,7 +192,7 @@ namespace origo::rhi
                 continue;
             }
             auto state = std::make_unique<State>();
-            auto created = CreateLogicalDevice(gpu);
+            auto created = vulkan::CreateGraphicsDevice(gpu, *gpu.info.graphicsQueueFamilyIndex);
             if (auto* error = std::get_if<RhiError>(&created))
             {
                 return {std::move(candidates), std::move(*error)};

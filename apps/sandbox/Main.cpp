@@ -1,5 +1,6 @@
 #include "ClearCapture.h"
 #include "CommandLine.h"
+#include "WindowHost.h"
 
 #include <format>
 #include <iostream>
@@ -144,6 +145,16 @@ int main(int argc, char** argv)
     if (std::holds_alternative<origo::sandbox::ListAdaptersCommand>(parsed))
     {
         return ListAdapters();
+    }
+    if (const auto* window = std::get_if<origo::sandbox::WindowOptions>(&parsed))
+    {
+#if defined(_WIN32)
+        return origo::sandbox::RunWindow(window->requestedAdapter);
+#else
+        static_cast<void>(window);
+        std::cerr << "Window mode is only available on Windows.\n";
+        return 1;
+#endif
     }
     return RunOffscreen(std::get<origo::sandbox::OffscreenOptions>(parsed));
 }

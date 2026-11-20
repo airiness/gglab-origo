@@ -57,6 +57,29 @@ The `release` preset writes to `Release/` in the same build directory.
 For optimized code with debug symbols, use `cmake --build --preset develop`
 and run the executable under `Develop/`.
 
+## Step 0 window smoke test
+
+From a Windows desktop session, run the Develop build with `--window`:
+
+```powershell
+$sandbox = './build/windows-vs2026-x64/Develop/origo-sandbox.exe'
+& $sandbox --window
+```
+
+Add `--adapter <uuid>` to select a specific GPU from `--list-adapters`.
+
+The fixed-size window shows red for about one second, then stays cyan until
+closed with Escape or the close button. The sandbox reports the selected GPU,
+actual swapchain size and format, FIFO presentation mode, and the acquired
+image index and graphics timeline value for each presented color. Window mode
+checks for a graphics queue that can present to this surface; it does not
+change the default offscreen mode.
+
+This is the normal presentation path only. Swapchain recreation for resize or
+minimize/restore, and acquired-image cancellation and fault injection, are not
+implemented yet. Final teardown uses device idle with base WSI, not a separate
+completion fence for the final present.
+
 ## Step 0 offscreen initialization
 
 Run the sandbox without arguments to select an adapter and create a headless

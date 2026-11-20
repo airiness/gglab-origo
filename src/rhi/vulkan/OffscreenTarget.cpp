@@ -1,8 +1,7 @@
 #include "OffscreenTarget.h"
 
-#include "VulkanAdapters.h"
+#include "VulkanGraphics.h"
 
-#include <algorithm>
 #include <cstring>
 #include <format>
 
@@ -12,7 +11,6 @@ namespace origo::rhi::vulkan
     {
         constexpr VkExtent2D kExtent{OffscreenReadback::kWidth, OffscreenReadback::kHeight};
         constexpr VkImageSubresourceRange kColorRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        constexpr uint64_t kWaitTimeoutNs = 5'000'000'000;
         static_assert(sizeof(OffscreenReadback::pixels) == kExtent.width * kExtent.height * 4);
 
         std::optional<RhiError>
@@ -40,45 +38,6 @@ namespace origo::rhi::vulkan
             return {};
         }
 
-        void TransitionImage(VkCommandBuffer commands, VkImage image, VkImageLayout oldLayout,
-                             VkImageLayout newLayout, VkPipelineStageFlags2 srcStage,
-                             VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage,
-                             VkAccessFlags2 dstAccess)
-        {
-            VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-            barrier.srcStageMask = srcStage;
-            barrier.srcAccessMask = srcAccess;
-            barrier.dstStageMask = dstStage;
-            barrier.dstAccessMask = dstAccess;
-            barrier.oldLayout = oldLayout;
-            barrier.newLayout = newLayout;
-            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            barrier.image = image;
-            barrier.subresourceRange = kColorRange;
-            VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-            dependency.imageMemoryBarrierCount = 1;
-            dependency.pImageMemoryBarriers = &barrier;
-            vkCmdPipelineBarrier2(commands, &dependency);
-        }
-
-        void RecordAttachmentClear(VkCommandBuffer commands, VkImageView view, VkExtent2D extent,
-                                   const std::array<float, 4>& color)
-        {
-            VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-            attachment.imageView = view;
-            attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            std::ranges::copy(color, attachment.clearValue.color.float32);
-            VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-            rendering.renderArea.extent = extent;
-            rendering.layerCount = 1;
-            rendering.colorAttachmentCount = 1;
-            rendering.pColorAttachments = &attachment;
-            vkCmdBeginRendering(commands, &rendering);
-            vkCmdEndRendering(commands);
-        }
     }
 
     OffscreenTarget::~OffscreenTarget()
@@ -214,11 +173,7 @@ namespace origo::rhi::vulkan
         {
             return RhiError{"vkAllocateCommandBuffers", "offscreen clear and copy", result};
         }
-        VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
-        type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-        VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        semaphore.pNext = &type;
-        result = vkCreateSemaphore(m_Device, &semaphore, nullptr, &m_Timeline);
+        result = CreateGraphicsTimeline(m_Device, &m_Timeline);
         if (result != VK_SUCCESS)
         {
             m_Timeline = VK_NULL_HANDLE;
@@ -244,19 +199,20 @@ namespace origo::rhi::vulkan
         }
 
         const bool firstUse = m_SubmittedValue == 0;
-        TransitionImage(m_Commands, m_Image,
-                        firstUse ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                        firstUse ? VK_PIPELINE_STAGE_2_NONE : VK_PIPELINE_STAGE_2_COPY_BIT,
-                        firstUse ? VK_ACCESS_2_NONE : VK_ACCESS_2_TRANSFER_READ_BIT,
-                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        TransitionColorImage(m_Commands, m_Image,
+                             firstUse ? VK_IMAGE_LAYOUT_UNDEFINED
+                                      : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                             firstUse ? VK_PIPELINE_STAGE_2_NONE : VK_PIPELINE_STAGE_2_COPY_BIT,
+                             firstUse ? VK_ACCESS_2_NONE : VK_ACCESS_2_TRANSFER_READ_BIT,
+                             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
         RecordAttachmentClear(m_Commands, m_View, kExtent, clearColor);
-        TransitionImage(m_Commands, m_Image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
-                        VK_ACCESS_2_TRANSFER_READ_BIT);
+        TransitionColorImage(m_Commands, m_Image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
+                             VK_ACCESS_2_TRANSFER_READ_BIT);
 
         // Zero buffer offsets and strides pack the RGBA8 rows consecutively.
         VkBufferImageCopy copy{};
@@ -284,18 +240,8 @@ namespace origo::rhi::vulkan
 
     std::optional<RhiError> OffscreenTarget::Submit(VkQueue queue)
     {
-        VkCommandBufferSubmitInfo commands{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-        commands.commandBuffer = m_Commands;
-        VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-        signal.semaphore = m_Timeline;
-        signal.value = m_SubmittedValue + 1;
-        signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-        submit.commandBufferInfoCount = 1;
-        submit.pCommandBufferInfos = &commands;
-        submit.signalSemaphoreInfoCount = 1;
-        submit.pSignalSemaphoreInfos = &signal;
-        const VkResult result = vkQueueSubmit2(queue, 1, &submit, VK_NULL_HANDLE);
+        const uint64_t signalValue = m_SubmittedValue + 1;
+        const VkResult result = SubmitGraphics(queue, m_Commands, m_Timeline, signalValue);
         if (result != VK_SUCCESS)
         {
             // OOM leaves the submission untouched. Other failures can leave its state unknown.
@@ -305,18 +251,14 @@ namespace origo::rhi::vulkan
             }
             return RhiError{"vkQueueSubmit2", "offscreen clear and copy", result};
         }
-        m_SubmittedValue = signal.value;
+        m_SubmittedValue = signalValue;
         m_SubmissionState = SubmissionState::Submitted;
         return {};
     }
 
     VkResult OffscreenTarget::WaitForCompletion()
     {
-        VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
-        wait.semaphoreCount = 1;
-        wait.pSemaphores = &m_Timeline;
-        wait.pValues = &m_SubmittedValue;
-        const VkResult result = vkWaitSemaphores(m_Device, &wait, kWaitTimeoutNs);
+        const VkResult result = WaitForGraphics(m_Device, m_Timeline, m_SubmittedValue);
         if (result == VK_SUCCESS)
         {
             m_SubmissionState = SubmissionState::Idle;

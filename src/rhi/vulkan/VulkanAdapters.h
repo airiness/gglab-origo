@@ -5,6 +5,7 @@
 #include <vulkan/vulkan.h>
 
 #include <memory>
+#include <span>
 
 namespace origo::rhi::vulkan
 {
@@ -28,7 +29,8 @@ namespace origo::rhi::vulkan
         std::vector<PhysicalAdapter> adapters;
     };
 
-    [[nodiscard]] std::variant<AdapterInventory, RhiError> EnumeratePhysicalAdapters();
+    [[nodiscard]] std::variant<AdapterInventory, RhiError>
+    EnumeratePhysicalAdapters(std::span<const char* const> extensions = {});
     [[nodiscard]] std::optional<uint32_t>
     FindMemoryType(const VkPhysicalDeviceMemoryProperties& memory, uint32_t allowedTypes,
                    VkMemoryPropertyFlags required);

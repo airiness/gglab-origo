@@ -20,6 +20,11 @@ namespace origo::sandbox
     {
     };
 
+    struct WindowOptions
+    {
+        std::optional<rhi::AdapterUuid> requestedAdapter;
+    };
+
     struct OffscreenOptions
     {
         std::optional<rhi::AdapterUuid> requestedAdapter;
@@ -31,7 +36,8 @@ namespace origo::sandbox
         std::string_view message;
     };
 
-    using CommandLineResult = std::variant<ListAdaptersCommand, OffscreenOptions, CommandLineError>;
+    using CommandLineResult =
+        std::variant<ListAdaptersCommand, OffscreenOptions, WindowOptions, CommandLineError>;
 
     [[nodiscard]] CommandLineResult ParseCommandLine(int argc, const char* const* argv);
 }

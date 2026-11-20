@@ -65,7 +65,8 @@ namespace origo::rhi
         }
     }
 
-    std::variant<vulkan::AdapterInventory, RhiError> vulkan::EnumeratePhysicalAdapters()
+    std::variant<vulkan::AdapterInventory, RhiError>
+    vulkan::EnumeratePhysicalAdapters(std::span<const char* const> extensions)
     {
         uint32_t version = VK_API_VERSION_1_0;
         auto enumerateVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
@@ -94,11 +95,15 @@ namespace origo::rhi
         app.apiVersion = VK_API_VERSION_1_4;
         VkInstanceCreateInfo createInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         createInfo.pApplicationInfo = &app;
+        createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+        createInfo.ppEnabledExtensionNames = extensions.data();
         VkInstance instance = VK_NULL_HANDLE;
         VkResult result = vkCreateInstance(&createInfo, nullptr, &instance);
         if (result != VK_SUCCESS)
         {
-            return AdapterEnumerationError{"vkCreateInstance", "Headless instance creation failed",
+            return AdapterEnumerationError{"vkCreateInstance",
+                                           extensions.empty() ? "Headless instance creation failed"
+                                                              : "Window instance creation failed",
                                            result};
         }
         AdapterInventory inventory{Instance(instance), loaderVersion, {}};

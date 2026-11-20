@@ -25,6 +25,8 @@ add_library(origo_rhi STATIC
     src/rhi/vulkan/OffscreenTarget.cpp
     src/rhi/vulkan/OffscreenTarget.h
     src/rhi/vulkan/VulkanAdapters.h
+    src/rhi/vulkan/VulkanGraphics.cpp
+    src/rhi/vulkan/VulkanGraphics.h
 )
 add_library(origo::rhi ALIAS origo_rhi)
 origo_set_msvc_options(origo_rhi)
@@ -37,6 +39,12 @@ target_sources(origo_rhi PUBLIC
         src/rhi/include/origo/rhi/OffscreenDevice.h
 )
 target_link_libraries(origo_rhi PRIVATE origo::core Vulkan::Vulkan)
+if(WIN32)
+    target_sources(origo_rhi PRIVATE src/rhi/vulkan/WindowDevice.cpp)
+    target_sources(origo_rhi PUBLIC
+        FILE_SET HEADERS FILES src/rhi/include/origo/rhi/WindowDevice.h
+    )
+endif()
 
 option(ORIGO_BUILD_SANDBOX "Build the Origo sandbox application" ${PROJECT_IS_TOP_LEVEL})
 if(ORIGO_BUILD_SANDBOX)
@@ -57,6 +65,10 @@ if(ORIGO_BUILD_SANDBOX)
     target_compile_definitions(origo-sandbox PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
     origo_set_msvc_options(origo-sandbox)
     target_link_libraries(origo-sandbox PRIVATE origo::core origo::rhi nlohmann_json::nlohmann_json)
+    if(WIN32)
+        target_sources(origo-sandbox PRIVATE apps/sandbox/WindowHost.cpp)
+        target_link_libraries(origo-sandbox PRIVATE user32)
+    endif()
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-sandbox)
     set_property(TARGET origo-sandbox PROPERTY VS_DEBUGGER_COMMAND_ARGUMENTS "--list-adapters")
 endif()

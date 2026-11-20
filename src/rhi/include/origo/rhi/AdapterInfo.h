@@ -44,6 +44,12 @@ namespace origo::rhi
         std::optional<DriverInfo> driver;
     };
 
+    struct AdapterCandidate
+    {
+        AdapterInfo adapter;
+        std::vector<std::string> rejectionReasons;
+    };
+
     struct AdapterList
     {
         ApiVersion loaderVersion;

@@ -8,7 +8,7 @@ namespace origo::sandbox
     namespace
     {
         constexpr std::string_view kUsage =
-            "Usage: origo-sandbox --list-adapters | [--clear-red | --capture-clears R "
+            "Usage: origo-sandbox --list-adapters | [--window | --clear-red | --capture-clears R "
             "G B A R G B A] [--adapter <uuid>]";
         constexpr int kCaptureChannelCount =
             static_cast<int>(ClearPair{}.size() * ClearColor{}.size());
@@ -50,11 +50,17 @@ namespace origo::sandbox
         }
 
         OffscreenOptions options;
+        bool window = false;
         for (int i = 1; i < argc; ++i)
         {
             const std::string_view arg = argv[i];
-            const bool canSetAction = std::holds_alternative<InitializeOnly>(options.action);
-            if (arg == "--clear-red" && canSetAction)
+            const bool canSetAction =
+                !window && std::holds_alternative<InitializeOnly>(options.action);
+            if (arg == "--window" && canSetAction)
+            {
+                window = true;
+            }
+            else if (arg == "--clear-red" && canSetAction)
             {
                 options.action = ClearRed{};
             }
@@ -90,6 +96,10 @@ namespace origo::sandbox
             {
                 return CommandLineError{kUsage};
             }
+        }
+        if (window)
+        {
+            return WindowOptions{options.requestedAdapter};
         }
         return options;
     }

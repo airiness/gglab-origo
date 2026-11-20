@@ -6,11 +6,7 @@
 
 namespace origo::rhi
 {
-    struct OffscreenCandidate
-    {
-        AdapterInfo adapter;
-        std::vector<std::string> rejectionReasons;
-    };
+    using OffscreenCandidate = AdapterCandidate;
 
     struct OffscreenDeviceResult;
 
