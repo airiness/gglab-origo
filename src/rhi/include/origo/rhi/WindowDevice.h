@@ -30,19 +30,31 @@ namespace origo::rhi
         std::string_view presentFenceExtension;
     };
 
+    enum class WindowAcquireStatus
+    {
+        Retry,
+        OutOfDate
+    };
+
+    struct AcquiredWindowImage
+    {
+        uint64_t acquisitionId;
+        uint64_t generation;
+        uint32_t imageIndex;
+        bool operator==(const AcquiredWindowImage&) const = default;
+    };
+
     enum class WindowFrameStatus
     {
         Presented,
         Suboptimal,
-        Retry,
         OutOfDate
     };
 
     struct WindowFrame
     {
         WindowFrameStatus status;
-        uint32_t imageIndex = 0;
-        uint64_t graphicsTimelineValue = 0; // Zero if acquire did not return an image.
+        uint64_t graphicsTimelineValue;
     };
 
     enum class SwapchainRebuildStatus
@@ -66,9 +78,19 @@ namespace origo::rhi
         [[nodiscard]] SwapchainInfo GetSwapchainInfo() const;
         [[nodiscard]] std::variant<SwapchainRebuildStatus, RhiError>
         RebuildSwapchain(WindowExtent clientExtent);
-        // A recoverable status leaves the device usable. RhiError ends the window run.
+        // At most one image may be outstanding. Consume it before acquiring again, rebuilding,
+        // or shutting down normally. An acquire status (rather than an image) needs no return.
+        [[nodiscard]] std::variant<AcquiredWindowImage, WindowAcquireStatus, RhiError>
+        AcquireImage();
+        // Reserves a value for the batch; it is not a completion point until it is submitted.
+        [[nodiscard]] std::variant<uint64_t, RhiError>
+        RecordClear(AcquiredWindowImage image, const std::array<float, 4>& color);
         [[nodiscard]] std::variant<WindowFrame, RhiError>
-        ClearAndPresent(const std::array<float, 4>& color);
+        SubmitAndPresent(AcquiredWindowImage image);
+        // Discards the normal batch, then returns the image with a cleanup submit and present.
+        [[nodiscard]] std::variant<WindowFrame, RhiError> CancelAcquired(AcquiredWindowImage image);
+        // Rejects unsubmitted reservations without calling the backend wait.
+        [[nodiscard]] std::optional<RhiError> WaitForSubmittedGraphics(uint64_t value);
 
     private:
         struct State;

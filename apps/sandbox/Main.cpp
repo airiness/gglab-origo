@@ -149,7 +149,7 @@ int main(int argc, char** argv)
     if (const auto* window = std::get_if<origo::sandbox::WindowOptions>(&parsed))
     {
 #if defined(_WIN32)
-        return origo::sandbox::RunWindow(window->requestedAdapter);
+        return origo::sandbox::RunWindow(*window);
 #else
         static_cast<void>(window);
         std::cerr << "Window mode is only available on Windows.\n";

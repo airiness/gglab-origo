@@ -11,6 +11,7 @@
 #include <vulkan/vulkan_win32.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <format>
 #if ORIGO_DEVELOPMENT_BUILD
@@ -25,6 +26,8 @@ namespace origo::rhi
         constexpr size_t kFrameSlotCount = 2;
         constexpr uint64_t kAcquireTimeoutNs = 50'000'000;
         constexpr auto kColorOutput = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        constexpr std::array<float, 4> kCleanupColor{0.0f, 0.0f, 0.0f, 1.0f};
+        std::atomic<uint64_t> nextAcquisitionId{1};
 
         struct SurfaceFormat
         {
@@ -283,10 +286,20 @@ namespace origo::rhi
         struct FrameSlot
         {
             VkCommandPool pool = VK_NULL_HANDLE;
-            VkCommandBuffer commands = VK_NULL_HANDLE;
+            VkCommandBuffer clearCommands = VK_NULL_HANDLE;
+            VkCommandBuffer cleanupCommands = VK_NULL_HANDLE;
             VkSemaphore acquired = VK_NULL_HANDLE;
             VkFence acquireFence = VK_NULL_HANDLE;
             uint64_t completion = 0;
+        };
+
+        struct PendingWindowFrame
+        {
+            AcquiredWindowImage image;
+            size_t slotIndex;
+            bool acquiredSuboptimal;
+            uint64_t reservedValue = 0;
+            bool clearRecorded = false;
         };
     }
 
@@ -305,7 +318,7 @@ namespace origo::rhi
         AdapterInfo adapter;
         std::array<FrameSlot, kFrameSlotCount> slots;
         uint64_t submitted = 0;
-        VkFence unsubmittedAcquire = VK_NULL_HANDLE;
+        std::optional<PendingWindowFrame> pending;
         bool failed = false;
 #if ORIGO_DEVELOPMENT_BUILD
         std::thread::id ownerThread = std::this_thread::get_id();
@@ -318,12 +331,13 @@ namespace origo::rhi
             {
                 // An acquire that never reached a graphics submit is not covered by a timeline point.
                 VkResult drained = VK_SUCCESS;
-                if (unsubmittedAcquire)
+                if (pending)
                 {
-                    drained = vkWaitForFences(device, 1, &unsubmittedAcquire, VK_TRUE,
-                                              vulkan::kGraphicsWaitTimeoutNs);
+                    const auto fence = slots[pending->slotIndex].acquireFence;
+                    drained =
+                        vkWaitForFences(device, 1, &fence, VK_TRUE, vulkan::kGraphicsWaitTimeoutNs);
                 }
-                if (drained == VK_SUCCESS && (submitted || unsubmittedAcquire))
+                if (drained == VK_SUCCESS && (submitted || pending))
                 {
                     // For final shutdown, base WSI has no separate fence for the last present.
                     drained = vkDeviceWaitIdle(device);
@@ -395,12 +409,15 @@ namespace origo::rhi
                     VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
                 commands.commandPool = slot.pool;
                 commands.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-                commands.commandBufferCount = 1;
-                const VkResult result = vkAllocateCommandBuffers(device, &commands, &slot.commands);
+                VkCommandBuffer buffers[2]{};
+                commands.commandBufferCount = 2;
+                const VkResult result = vkAllocateCommandBuffers(device, &commands, buffers);
                 if (result != VK_SUCCESS)
                 {
                     return RhiError{"vkAllocateCommandBuffers", "window frame slot", result};
                 }
+                slot.clearCommands = buffers[0];
+                slot.cleanupCommands = buffers[1];
                 VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
                 if (auto error =
                         CreateWindowObject(device, semaphore, slot.acquired, vkCreateSemaphore,
@@ -494,13 +511,14 @@ namespace origo::rhi
             return SwapchainRebuildStatus::Rebuilt;
         }
 
-        std::variant<WindowFrame, RhiError> ClearAndPresent(const std::array<float, 4>& color)
+        std::variant<AcquiredWindowImage, WindowAcquireStatus, RhiError> AcquireImage()
         {
             if (auto error = CollectRetiredSwapchains())
             {
                 return *error;
             }
-            auto& slot = slots[submitted % slots.size()];
+            const auto slotIndex = static_cast<size_t>(submitted % slots.size());
+            auto& slot = slots[slotIndex];
             if (slot.completion)
             {
                 const VkResult result = vulkan::WaitForGraphics(device, timeline, slot.completion);
@@ -527,30 +545,25 @@ namespace origo::rhi
             {
                 return RhiError{"vkResetCommandPool", "window frame slot", reset};
             }
-            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            if (const auto result = vkBeginCommandBuffer(slot.commands, &begin);
-                result != VK_SUCCESS)
-            {
-                return RhiError{"vkBeginCommandBuffer", "window clear", result};
-            }
-
             uint32_t index = 0;
             const auto acquired =
                 swapchain->Acquire(kAcquireTimeoutNs, slot.acquired, slot.acquireFence, index);
             if (acquired == VK_TIMEOUT || acquired == VK_NOT_READY)
             {
-                return WindowFrame{WindowFrameStatus::Retry};
+                return WindowAcquireStatus::Retry;
             }
             if (acquired == VK_ERROR_OUT_OF_DATE_KHR)
             {
-                return WindowFrame{WindowFrameStatus::OutOfDate};
+                return WindowAcquireStatus::OutOfDate;
             }
             if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR)
             {
                 return RhiError{"vkAcquireNextImageKHR", "window swapchain", acquired};
             }
-            unsubmittedAcquire = slot.acquireFence;
+            const AcquiredWindowImage acquiredImage{
+                nextAcquisitionId.fetch_add(1, std::memory_order_relaxed), generation, index};
+            pending.emplace(
+                PendingWindowFrame{acquiredImage, slotIndex, acquired == VK_SUBOPTIMAL_KHR});
             const auto& image = swapchain->GetImage(index);
             if (!presentFenceExtension && !retiredSwapchains.empty() && image.wasPresented)
             {
@@ -568,53 +581,125 @@ namespace origo::rhi
                                     proof};
                 }
             }
-            if (const auto ready = swapchain->PreparePresent(index, vulkan::kGraphicsWaitTimeoutNs);
-                ready != VK_SUCCESS)
+            return acquiredImage;
+        }
+
+        std::optional<RhiError> RecordCommands(VkCommandBuffer commands, uint32_t index,
+                                               const std::array<float, 4>& color,
+                                               const char* operation)
+        {
+            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            if (const auto result = vkBeginCommandBuffer(commands, &begin); result != VK_SUCCESS)
             {
-                return RhiError{"prepare present", "reuse image present fence", ready};
+                return RhiError{"vkBeginCommandBuffer", operation, result};
             }
+            const auto& image = swapchain->GetImage(index);
             // Full-attachment clear discards old contents. Chain the layout transition after the
             // acquire semaphore wait at COLOR_ATTACHMENT_OUTPUT, even when discarding.
-            vulkan::TransitionColorImage(slot.commands, image.image, VK_IMAGE_LAYOUT_UNDEFINED,
+            vulkan::TransitionColorImage(commands, image.image, VK_IMAGE_LAYOUT_UNDEFINED,
                                          VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, kColorOutput,
                                          VK_ACCESS_2_NONE, kColorOutput,
                                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-            vulkan::RecordAttachmentClear(slot.commands, image.view, swapchain->GetExtent(), color);
+            vulkan::RecordAttachmentClear(commands, image.view, swapchain->GetExtent(), color);
             vulkan::TransitionColorImage(
-                slot.commands, image.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                commands, image.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, kColorOutput,
                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE);
-            if (const auto result = vkEndCommandBuffer(slot.commands); result != VK_SUCCESS)
+            if (const auto result = vkEndCommandBuffer(commands); result != VK_SUCCESS)
             {
-                return RhiError{"vkEndCommandBuffer", "window clear", result};
+                return RhiError{"vkEndCommandBuffer", operation, result};
             }
-            const uint64_t next = submitted + 1;
+            return {};
+        }
+
+        std::optional<RhiError> CheckPending(AcquiredWindowImage image, const char* operation) const
+        {
+            if (failed)
+            {
+                return RhiError{operation, "the window presentation path has stopped", {}};
+            }
+            if (!pending || pending->image != image)
+            {
+                return RhiError{operation, "the acquired image is not the outstanding image", {}};
+            }
+            return {};
+        }
+
+        std::variant<uint64_t, RhiError> RecordClear(const std::array<float, 4>& color)
+        {
+            auto& frame = *pending;
+            frame.reservedValue = submitted + 1;
+            if (auto error = RecordCommands(slots[frame.slotIndex].clearCommands,
+                                            frame.image.imageIndex, color, "window clear"))
+            {
+                return std::move(*error);
+            }
+            frame.clearRecorded = true;
+            return frame.reservedValue;
+        }
+
+        std::variant<WindowFrame, RhiError> CancelPending()
+        {
+            auto& frame = *pending;
+            // Invalidate the clear without resetting the pool shared with cleanup. Slot reuse
+            // waits for the cleanup's actual timeline signal before resetting either buffer.
+            frame.clearRecorded = false;
+            if (!frame.reservedValue)
+            {
+                frame.reservedValue = submitted + 1;
+            }
+            const auto commands = slots[frame.slotIndex].cleanupCommands;
+            if (auto error = RecordCommands(commands, frame.image.imageIndex, kCleanupColor,
+                                            "window cleanup"))
+            {
+                return std::move(*error);
+            }
+            return SubmitPending(commands, "window cleanup");
+        }
+
+        std::variant<WindowFrame, RhiError> SubmitPending(VkCommandBuffer commands,
+                                                          const char* frameKind)
+        {
+            auto& frame = *pending;
+            auto& slot = slots[frame.slotIndex];
+            const auto index = frame.image.imageIndex;
+            if (const auto ready = swapchain->PreparePresent(index, vulkan::kGraphicsWaitTimeoutNs);
+                ready != VK_SUCCESS)
+            {
+                return RhiError{"prepare present", frameKind, ready};
+            }
+            const auto& image = swapchain->GetImage(index);
+            const auto next = frame.reservedValue;
+            const bool acquiredSuboptimal = frame.acquiredSuboptimal;
             const auto queued =
-                vulkan::SubmitGraphics(queue, slot.commands, timeline, next,
+                vulkan::SubmitGraphics(queue, commands, timeline, next,
                                        vulkan::PresentSync{slot.acquired, image.readyToPresent});
             if (queued != VK_SUCCESS)
             {
-                return RhiError{"vkQueueSubmit2", std::format("window image {}", index), queued};
+                return RhiError{"vkQueueSubmit2", std::format("{} for image {}", frameKind, index),
+                                queued};
             }
             submitted = next;
             slot.completion = next;
-            unsubmittedAcquire = VK_NULL_HANDLE;
+            pending.reset();
 
             const auto presented = swapchain->Present(queue, index);
             if (presented == VK_ERROR_OUT_OF_DATE_KHR)
             {
-                return WindowFrame{WindowFrameStatus::OutOfDate, index, next};
+                return WindowFrame{WindowFrameStatus::OutOfDate, next};
             }
             if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR)
             {
-                return RhiError{"vkQueuePresentKHR",
-                                std::format("window image {} (submitted timeline {})", index, next),
-                                presented};
+                return RhiError{
+                    "vkQueuePresentKHR",
+                    std::format("{} for image {} (submitted timeline {})", frameKind, index, next),
+                    presented};
             }
-            const auto status = acquired == VK_SUBOPTIMAL_KHR || presented == VK_SUBOPTIMAL_KHR
+            const auto status = acquiredSuboptimal || presented == VK_SUBOPTIMAL_KHR
                                     ? WindowFrameStatus::Suboptimal
                                     : WindowFrameStatus::Presented;
-            return WindowFrame{status, index, next};
+            return WindowFrame{status, next};
         }
     };
 
@@ -651,22 +736,104 @@ namespace origo::rhi
         {
             return RhiError{"rebuild swapchain", "the window presentation path has stopped", {}};
         }
+        if (m_State->pending)
+        {
+            return RhiError{
+                "rebuild swapchain", "return the outstanding image before rebuilding", {}};
+        }
         auto result = m_State->RebuildSwapchain(clientExtent);
         m_State->failed = std::holds_alternative<RhiError>(result);
         return result;
     }
 
-    std::variant<WindowFrame, RhiError>
-    WindowDevice::ClearAndPresent(const std::array<float, 4>& color)
+    std::variant<AcquiredWindowImage, WindowAcquireStatus, RhiError> WindowDevice::AcquireImage()
     {
         ORIGO_DEV_ASSERT(m_State->ownerThread == std::this_thread::get_id());
         if (m_State->failed)
         {
-            return RhiError{"clear and present", "the window presentation path has stopped", {}};
+            return RhiError{"acquire window image", "the window presentation path has stopped", {}};
         }
-        auto frame = m_State->ClearAndPresent(color);
-        m_State->failed = std::holds_alternative<RhiError>(frame);
-        return frame;
+        if (m_State->pending)
+        {
+            return RhiError{"acquire window image",
+                            "return the outstanding image before acquiring another",
+                            {}};
+        }
+        auto acquired = m_State->AcquireImage();
+        m_State->failed = std::holds_alternative<RhiError>(acquired);
+        return acquired;
+    }
+
+    std::variant<uint64_t, RhiError> WindowDevice::RecordClear(AcquiredWindowImage image,
+                                                               const std::array<float, 4>& color)
+    {
+        ORIGO_DEV_ASSERT(m_State->ownerThread == std::this_thread::get_id());
+        if (auto error = m_State->CheckPending(image, "record clear"))
+        {
+            return std::move(*error);
+        }
+        if (m_State->pending->reservedValue)
+        {
+            return RhiError{"record clear", "a batch has already been prepared for this image", {}};
+        }
+        auto result = m_State->RecordClear(color);
+        if (const auto* error = std::get_if<RhiError>(&result))
+        {
+            // Other recording failures leave the image cancellable with its reserved value.
+            m_State->failed = error->backendCode == VK_ERROR_DEVICE_LOST;
+        }
+        return result;
+    }
+
+    std::variant<WindowFrame, RhiError> WindowDevice::SubmitAndPresent(AcquiredWindowImage image)
+    {
+        ORIGO_DEV_ASSERT(m_State->ownerThread == std::this_thread::get_id());
+        if (auto error = m_State->CheckPending(image, "submit window clear"))
+        {
+            return std::move(*error);
+        }
+        if (!m_State->pending->clearRecorded)
+        {
+            return RhiError{"submit window clear", "the clear batch has not been recorded", {}};
+        }
+        const auto commands = m_State->slots[m_State->pending->slotIndex].clearCommands;
+        auto result = m_State->SubmitPending(commands, "window clear");
+        m_State->failed = std::holds_alternative<RhiError>(result);
+        return result;
+    }
+
+    std::variant<WindowFrame, RhiError> WindowDevice::CancelAcquired(AcquiredWindowImage image)
+    {
+        ORIGO_DEV_ASSERT(m_State->ownerThread == std::this_thread::get_id());
+        if (auto error = m_State->CheckPending(image, "cancel acquired image"))
+        {
+            return std::move(*error);
+        }
+        auto result = m_State->CancelPending();
+        m_State->failed = std::holds_alternative<RhiError>(result);
+        return result;
+    }
+
+    std::optional<RhiError> WindowDevice::WaitForSubmittedGraphics(uint64_t value)
+    {
+        ORIGO_DEV_ASSERT(m_State->ownerThread == std::this_thread::get_id());
+        if (!value || value > m_State->submitted)
+        {
+            return RhiError{"wait for window graphics",
+                            "the requested timeline value has not been submitted",
+                            {}};
+        }
+        if (const auto result = vulkan::WaitForGraphics(m_State->device, m_State->timeline, value);
+            result != VK_SUCCESS)
+        {
+            if (result == VK_ERROR_DEVICE_LOST)
+            {
+                m_State->failed = true;
+            }
+            return RhiError{"vkWaitSemaphores", std::format("window graphics timeline {}", value),
+                            result};
+        }
+        return {};
     }
 
     WindowDeviceResult WindowDevice::Create(Win32WindowHandle window, WindowExtent clientExtent,

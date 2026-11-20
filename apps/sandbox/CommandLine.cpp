@@ -8,8 +8,9 @@ namespace origo::sandbox
     namespace
     {
         constexpr std::string_view kUsage =
-            "Usage: origo-sandbox --list-adapters | [--window | --clear-red | --capture-clears R "
-            "G B A R G B A] [--adapter <uuid>]";
+            "Usage: origo-sandbox --list-adapters | [--window [--test-cancel acquire|record "
+            "continue|rebuild|close] | --clear-red | --capture-clears R G B A R G B A] "
+            "[--adapter <uuid>]";
         constexpr int kCaptureChannelCount =
             static_cast<int>(ClearPair{}.size() * ClearColor{}.size());
 
@@ -40,6 +41,30 @@ namespace origo::sandbox
             }
             return uuid;
         }
+
+        std::optional<WindowCancelTest> ParseCancelTest(std::string_view point,
+                                                        std::string_view after)
+        {
+            if (point != "acquire" && point != "record")
+            {
+                return {};
+            }
+            const auto when =
+                point == "acquire" ? WindowCancelPoint::Acquired : WindowCancelPoint::Recorded;
+            if (after == "continue")
+            {
+                return WindowCancelTest{when, WindowAfterCancel::Continue};
+            }
+            if (after == "rebuild")
+            {
+                return WindowCancelTest{when, WindowAfterCancel::Rebuild};
+            }
+            if (after == "close")
+            {
+                return WindowCancelTest{when, WindowAfterCancel::Close};
+            }
+            return {};
+        }
     }
 
     CommandLineResult ParseCommandLine(int argc, const char* const* argv)
@@ -51,6 +76,7 @@ namespace origo::sandbox
 
         OffscreenOptions options;
         bool window = false;
+        std::optional<WindowCancelTest> cancelTest;
         for (int i = 1; i < argc; ++i)
         {
             const std::string_view arg = argv[i];
@@ -83,6 +109,15 @@ namespace origo::sandbox
                 }
                 options.action = colors;
             }
+            else if (arg == "--test-cancel" && !cancelTest && argc - i > 2)
+            {
+                cancelTest = ParseCancelTest(argv[i + 1], argv[i + 2]);
+                if (!cancelTest)
+                {
+                    return CommandLineError{kUsage};
+                }
+                i += 2;
+            }
             else if (arg == "--adapter" && !options.requestedAdapter && i + 1 < argc)
             {
                 options.requestedAdapter = ParseUuid(argv[++i]);
@@ -99,7 +134,11 @@ namespace origo::sandbox
         }
         if (window)
         {
-            return WindowOptions{options.requestedAdapter};
+            return WindowOptions{options.requestedAdapter, cancelTest};
+        }
+        if (cancelTest)
+        {
+            return CommandLineError{kUsage};
         }
         return options;
     }

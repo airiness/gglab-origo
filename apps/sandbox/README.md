@@ -69,10 +69,10 @@ $sandbox = './build/windows-vs2026-x64/Develop/origo-sandbox.exe'
 Add `--adapter <uuid>` to select a specific GPU from `--list-adapters`.
 
 The window shows red for about one second, then stays cyan until closed with
-Escape or the close button. Resize it, then minimize and restore it. There
-should be no frame submissions while minimized. On resize or restore, the
-sandbox rebuilds the swapchain on the same device and surface and redraws the
-current color. Interactive dragging is coalesced by the Win32 message loop;
+Escape or the close button. Resize it, then minimize and restore it. Once any
+already-acquired image has been returned, no new frames are acquired or
+submitted while minimized. On resize or restore, the sandbox rebuilds the
+swapchain on the same device and surface and redraws the current color. Interactive dragging is coalesced by the Win32 message loop;
 the new extent is applied after the drag ends.
 
 The log reports the selected GPU, the actual extent and FIFO mode of each
@@ -86,8 +86,39 @@ settled. The log identifies the retirement method: present fences when
 or a signaled reacquire fence for a previously presented image of the new
 generation with base WSI. In the latter case the sandbox may redraw the same
 color to obtain that proof. At final shutdown, base WSI still uses device idle
-without a separate completion fence for the last present. Acquired-image
-cancellation and fault injection are not implemented yet.
+without a separate completion fence for the last present.
+
+### Cancel an acquired image
+
+If the window closes or changes size between acquire and submit, the sandbox
+returns the acquired image with a separate `cleanup` submit and present. It
+never submits the discarded clear recording. A cleanup may briefly show black
+and does not advance the red/cyan sequence.
+
+To exercise the same cleanup deterministically in a Windows desktop session:
+
+```powershell
+& $sandbox --window --test-cancel acquire continue
+& $sandbox --window --test-cancel record rebuild
+& $sandbox --window --test-cancel record close
+```
+
+Both cancellation points (`acquire` or `record`) can be combined with all
+three follow-ups. `continue` runs enough iterations to reuse frame slots;
+`rebuild` recreates the swapchain after cleanup; `close` exits after cleanup.
+The first two cases run the normal red/cyan sequence before exiting. In the
+`record` case a caller-owned CPU test retirement item waits for the reserved
+value. The test rejects waiting on that value before submission and releases
+the item only after the cleanup signals it. The log identifies the acquisition,
+swapchain generation, image index and actual timeline value of each cleanup.
+To enable Vulkan synchronization validation for these runs, set:
+
+```powershell
+$env:VK_LOADER_LAYERS_ENABLE = 'VK_LAYER_KHRONOS_validation'
+$env:VK_KHRONOS_VALIDATION_VALIDATE_SYNC = 'true'
+```
+
+Submit failure, wait timeout and device-loss injection are not implemented yet.
 
 ## Step 0 offscreen initialization
 

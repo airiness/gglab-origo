@@ -20,9 +20,29 @@ namespace origo::sandbox
     {
     };
 
+    enum class WindowCancelPoint
+    {
+        Acquired,
+        Recorded
+    };
+
+    enum class WindowAfterCancel
+    {
+        Continue,
+        Rebuild,
+        Close
+    };
+
+    struct WindowCancelTest
+    {
+        WindowCancelPoint point;
+        WindowAfterCancel after;
+    };
+
     struct WindowOptions
     {
         std::optional<rhi::AdapterUuid> requestedAdapter;
+        std::optional<WindowCancelTest> cancelTest;
     };
 
     struct OffscreenOptions
