@@ -645,7 +645,15 @@ namespace origo::sandbox
         const auto& adapter = device.GetAdapterInfo();
         const auto swapchain = device.GetSwapchainInfo();
         std::cout << "Selected adapter: " << adapter.name << " (" << FormatUuid(adapter.deviceUuid)
-                  << ")\nGraphics/present queue family: " << *adapter.graphicsQueueFamilyIndex
+                  << ")\nBuild configuration: " << ORIGO_BUILD_CONFIGURATION
+                  << "\nVulkan API: " << FormatVersion(adapter.apiVersion)
+                  << "\nDriver version (raw): " << adapter.driverVersion;
+        if (adapter.driver)
+        {
+            std::cout << "\nDriver: " << adapter.driver->name << " (" << adapter.driver->info
+                      << ')';
+        }
+        std::cout << "\nGraphics/present queue family: " << *adapter.graphicsQueueFamilyIndex
                   << "\nSwapchain retirement: ";
         if (swapchain.presentFenceExtension.empty())
         {

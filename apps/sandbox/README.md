@@ -93,6 +93,41 @@ without activating it. The window is neither hidden nor minimized, so the
 runs still exercise Win32 WSI. The logs do not verify desktop pixels; use
 plain `--window` to check the on-screen colors.
 
+### Run the automated window checks
+
+From a Windows desktop session with the Vulkan SDK installed, build the
+sandbox and run the checks from the repository root with Python 3.8 or newer:
+
+```powershell
+python tools/run_window_checks.py --output build/runs/window
+python tools/run_window_checks.py --output build/runs/window-trace --api-dump
+```
+
+Each invocation uses one adapter and a new output directory. The default
+executable is the VS 2026 Develop build. Use `--sandbox <exe>` for a different
+build, `--adapter <uuid>` for a specific GPU, or repeat `--case <name>` to
+select individual checks (see `--help`). The per-process deadline is 30 seconds
+by default; override it with `--timeout <seconds>`.
+
+The default run covers the six cancellation and seven injected-fault cases
+with synchronization validation. `--api-dump` repeats the selected cases in
+separate processes with only the API dump layer of the two test layers. It
+checks the native acquire, submit, present and wait calls against the sandbox
+records. The required layer must be observed in each run; a missing layer
+is a failure, not a clean result.
+
+The output contains a merged log for each case and mode and `manifest.json`
+with the executable hash, build configuration, GPU UUID and driver, actual
+retirement path and per-case results. Timed-out or failed cases keep their
+logs and cause a nonzero runner exit. A terminal fault passes its check only
+if the sandbox returns the expected error and records the correct stop.
+
+These checks do not cover Win32 resize/minimize/restore events, desktop
+pixels or offscreen readback. Verify those separately; the cancellation
+rebuild cases exercise swapchain replacement directly, not a Win32 resize.
+The runner's own log and failure checks can be tested without a GPU with
+`python -m unittest discover -s tools`.
+
 ### Cancel an acquired image
 
 If the window closes or changes size between acquire and submit, the sandbox
