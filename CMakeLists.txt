@@ -77,6 +77,7 @@ if(ORIGO_BUILD_SANDBOX)
         apps/sandbox/ClearCapture.h
         apps/sandbox/CommandLine.cpp
         apps/sandbox/CommandLine.h
+        apps/sandbox/ExitCode.h
         apps/sandbox/WindowHost.h
     )
     target_compile_definitions(origo-sandbox PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")

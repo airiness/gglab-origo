@@ -14,7 +14,7 @@ namespace origo::sandbox
     inline constexpr ClearColor kCyan{0.0f, 1.0f, 1.0f, 1.0f};
 
     bool PumpMessages();
-    int PrintWindowError(const rhi::RhiError& error);
+    ExitCode PrintWindowError(const rhi::RhiError& error);
     void PrintSwapchain(rhi::SwapchainInfo info);
     void PrintAcquired(rhi::AcquiredWindowImage image);
 

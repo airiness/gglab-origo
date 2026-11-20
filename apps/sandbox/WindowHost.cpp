@@ -73,11 +73,11 @@ namespace origo::sandbox
                                                MWMO_INPUTAVAILABLE) != WAIT_FAILED;
         }
 
-        int PrintWin32Error(std::string_view operation)
+        ExitCode PrintWin32Error(std::string_view operation)
         {
             const DWORD error = GetLastError();
             std::cerr << operation << ": Win32 error " << error << '\n';
-            return 1;
+            return ExitCode::Failure;
         }
     }
 
@@ -96,7 +96,7 @@ namespace origo::sandbox
         return true;
     }
 
-    int PrintWindowError(const rhi::RhiError& error)
+    ExitCode PrintWindowError(const rhi::RhiError& error)
     {
         std::cerr << error.operation << ": " << error.message;
         if (error.backendCode)
@@ -104,7 +104,7 @@ namespace origo::sandbox
             std::cerr << " (VkResult " << *error.backendCode << ')';
         }
         std::cerr << '\n';
-        return 1;
+        return ExitCode::Failure;
     }
 
     void PrintSwapchain(rhi::SwapchainInfo info)
@@ -208,8 +208,8 @@ namespace origo::sandbox
             return WindowFrameAttempt{action, std::get<rhi::WindowFrame>(result)};
         }
 
-        int RunWindowLoop(HWND window, WindowEvents& events, rhi::WindowDevice& device,
-                          rhi::WindowExtent lastClientExtent, bool exitAfterCyan)
+        ExitCode RunWindowLoop(HWND window, WindowEvents& events, rhi::WindowDevice& device,
+                               rhi::WindowExtent lastClientExtent, bool exitAfterCyan)
         {
             bool paused = false;
             bool rebuild = false;
@@ -310,7 +310,7 @@ namespace origo::sandbox
                         const auto& [action, frame] = std::get<WindowFrameAttempt>(finished);
                         if (action == WindowFrameAction::Close)
                         {
-                            return 0;
+                            return ExitCode::Success;
                         }
                         if (action == WindowFrameAction::Rebuild)
                         {
@@ -360,7 +360,7 @@ namespace origo::sandbox
                 }
                 if (exitAfterCyan && cyan && !redraw && !rebuild && pending == 0)
                 {
-                    return 0;
+                    return ExitCode::Success;
                 }
                 DWORD wait = rebuild || redraw || pending ? kRetryMs : INFINITE;
                 if (!cyan && cyanAt)
@@ -374,11 +374,11 @@ namespace origo::sandbox
                     return PrintWin32Error("MsgWaitForMultipleObjectsEx");
                 }
             }
-            return 0;
+            return ExitCode::Success;
         }
     }
 
-    int RunWindow(const WindowOptions& options, const WindowScript& script)
+    ExitCode RunWindow(const WindowOptions& options, const WindowScript& script)
     {
         const auto& requestedAdapter = options.requestedAdapter;
         const bool showWithoutActivation = options.background || static_cast<bool>(script);
@@ -467,15 +467,16 @@ namespace origo::sandbox
         {
             ShowWindow(window.handle, SW_SHOWNORMAL);
         }
-        const auto scripted = script ? script(device, clientExtent)
-                                     : WindowScriptResult{0, WindowLoopMode::Interactive};
-        int status = scripted.status;
-        if (!status && scripted.loopMode != WindowLoopMode::Skip)
+        const auto scripted =
+            script ? script(device, clientExtent)
+                   : WindowScriptResult{ExitCode::Success, WindowLoopMode::Interactive};
+        auto status = scripted.status;
+        if (status == ExitCode::Success && scripted.loopMode != WindowLoopMode::Skip)
         {
             status = RunWindowLoop(window.handle, events, device, clientExtent,
                                    scripted.loopMode == WindowLoopMode::ExitAfterCyan);
         }
-        if (!status)
+        if (status == ExitCode::Success)
         {
             if (auto error = std::move(device).Shutdown())
             {

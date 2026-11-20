@@ -68,7 +68,7 @@ namespace origo::sandbox
                             {"frameIndex", frameIndex}});
     }
 
-    int CaptureFrames(rhi::OffscreenDevice& device, const ClearPair& colors)
+    ExitCode CaptureFrames(rhi::OffscreenDevice& device, const ClearPair& colors)
     {
         ReportDevice(device.GetAdapterInfo());
         for (size_t i = 0; i < colors.size(); ++i)
@@ -77,7 +77,7 @@ namespace origo::sandbox
             if (const auto* error = std::get_if<rhi::RhiError>(&result))
             {
                 ReportCaptureError(*error, i);
-                return 1;
+                return ExitCode::Failure;
             }
             const auto& frame = std::get<rhi::OffscreenReadback>(result);
             std::string bytes;
@@ -97,6 +97,6 @@ namespace origo::sandbox
                                 {"graphicsTimelineValue", frame.graphicsTimelineValue},
                                 {"bytes", bytes}});
         }
-        return 0;
+        return ExitCode::Success;
     }
 }

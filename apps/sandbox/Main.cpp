@@ -1,5 +1,6 @@
 #include "ClearCapture.h"
 #include "CommandLine.h"
+#include "ExitCode.h"
 #include "WindowHost.h"
 #include "tests/WindowTests.h"
 
@@ -9,10 +10,11 @@
 
 namespace
 {
+    using origo::sandbox::ExitCode;
     using origo::sandbox::FormatUuid;
     using origo::sandbox::FormatVersion;
 
-    int PrintError(const origo::rhi::RhiError& error)
+    ExitCode PrintError(const origo::rhi::RhiError& error)
     {
         std::cerr << error.operation << ": " << error.message;
         if (error.backendCode)
@@ -20,7 +22,7 @@ namespace
             std::cerr << " (VkResult " << *error.backendCode << ')';
         }
         std::cerr << '\n';
-        return 1;
+        return ExitCode::Failure;
     }
 
     void PrintAdapter(const origo::rhi::AdapterInfo& adapter)
@@ -46,7 +48,7 @@ namespace
         std::cout << '\n';
     }
 
-    int ListAdapters()
+    ExitCode ListAdapters()
     {
         const auto result = origo::rhi::EnumerateAdapters();
         if (const auto* error = std::get_if<origo::rhi::RhiError>(&result))
@@ -60,10 +62,10 @@ namespace
         {
             PrintAdapter(adapter);
         }
-        return 0;
+        return ExitCode::Success;
     }
 
-    int RunOffscreen(const origo::sandbox::OffscreenOptions& options)
+    ExitCode RunOffscreen(const origo::sandbox::OffscreenOptions& options)
     {
         const auto& requested = options.requestedAdapter;
         const auto* capture = std::get_if<origo::sandbox::ClearPair>(&options.action);
@@ -99,32 +101,38 @@ namespace
         {
             return origo::sandbox::CaptureFrames(device, *capture);
         }
-        return 0;
+        return ExitCode::Success;
+    }
+
+    ExitCode Run(int argc, char** argv)
+    {
+        const auto parsed = origo::sandbox::ParseCommandLine(argc, argv);
+        if (const auto* error = std::get_if<origo::sandbox::CommandLineError>(&parsed))
+        {
+            std::cerr << error->message << '\n';
+            return ExitCode::InvalidArguments;
+        }
+        if (std::holds_alternative<origo::sandbox::ListAdaptersCommand>(parsed))
+        {
+            return ListAdapters();
+        }
+        if (const auto* window = std::get_if<origo::sandbox::WindowOptions>(&parsed))
+        {
+#if ORIGO_PLATFORM(WINDOWS)
+            // The host runs whatever script it is given; the command line picks the test here.
+            return origo::sandbox::RunWindow(*window,
+                                             origo::sandbox::tests::SelectWindowTest(*window));
+#else
+            static_cast<void>(window);
+            std::cerr << "Window mode is only available on Windows.\n";
+            return ExitCode::Failure;
+#endif
+        }
+        return RunOffscreen(std::get<origo::sandbox::OffscreenOptions>(parsed));
     }
 }
 
 int main(int argc, char** argv)
 {
-    const auto parsed = origo::sandbox::ParseCommandLine(argc, argv);
-    if (const auto* error = std::get_if<origo::sandbox::CommandLineError>(&parsed))
-    {
-        std::cerr << error->message << '\n';
-        return 2;
-    }
-    if (std::holds_alternative<origo::sandbox::ListAdaptersCommand>(parsed))
-    {
-        return ListAdapters();
-    }
-    if (const auto* window = std::get_if<origo::sandbox::WindowOptions>(&parsed))
-    {
-#if ORIGO_PLATFORM(WINDOWS)
-        // The host runs whatever script it is given; the command line picks the test here.
-        return origo::sandbox::RunWindow(*window, origo::sandbox::tests::SelectWindowTest(*window));
-#else
-        static_cast<void>(window);
-        std::cerr << "Window mode is only available on Windows.\n";
-        return 1;
-#endif
-    }
-    return RunOffscreen(std::get<origo::sandbox::OffscreenOptions>(parsed));
+    return static_cast<int>(Run(argc, argv));
 }

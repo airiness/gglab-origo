@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ExitCode.h"
+
 #include <origo/rhi/WindowDevice.h>
 
 #include <functional>
@@ -18,7 +20,7 @@ namespace origo::sandbox
 
     struct WindowScriptResult
     {
-        int status;
+        ExitCode status;
         WindowLoopMode loopMode;
     };
 
@@ -28,5 +30,5 @@ namespace origo::sandbox
 
     // Without a script the window runs interactively. A script runs unattended, so the window
     // does not take focus.
-    int RunWindow(const WindowOptions& options, const WindowScript& script = {});
+    ExitCode RunWindow(const WindowOptions& options, const WindowScript& script = {});
 }

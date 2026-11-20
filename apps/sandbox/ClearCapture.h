@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ExitCode.h"
+
 #include <origo/rhi/OffscreenDevice.h>
 
 namespace origo::sandbox
@@ -10,5 +12,5 @@ namespace origo::sandbox
     std::string FormatVersion(rhi::ApiVersion version);
     std::string FormatUuid(const rhi::AdapterUuid& uuid);
     void ReportCaptureError(const rhi::RhiError& error, std::optional<size_t> frameIndex = {});
-    int CaptureFrames(rhi::OffscreenDevice& device, const ClearPair& colors);
+    ExitCode CaptureFrames(rhi::OffscreenDevice& device, const ClearPair& colors);
 }

@@ -14,8 +14,8 @@ namespace origo::sandbox::tests
 {
     namespace
     {
-        int RunWindowCancelTest(rhi::WindowDevice& device, rhi::WindowExtent clientExtent,
-                                WindowCancelTest test)
+        ExitCode RunWindowCancelTest(rhi::WindowDevice& device, rhi::WindowExtent clientExtent,
+                                     WindowCancelTest test)
         {
             // Run past the image and frame-slot counts so command pools and fences are reused.
             const auto count = test.after == WindowAfterCancel::Continue
@@ -27,7 +27,7 @@ namespace origo::sandbox::tests
                 if (!PumpMessages())
                 {
                     std::cerr << "Window cancellation test interrupted.\n";
-                    return 1;
+                    return ExitCode::Failure;
                 }
                 const auto acquired = device.AcquireImage();
                 if (const auto* error = std::get_if<rhi::RhiError>(&acquired))
@@ -41,7 +41,7 @@ namespace origo::sandbox::tests
                         continue;
                     }
                     std::cerr << "Window cancellation test could not acquire an image.\n";
-                    return 1;
+                    return ExitCode::Failure;
                 }
                 retries = 0;
                 const auto image = std::get<rhi::AcquiredWindowImage>(acquired);
@@ -50,7 +50,7 @@ namespace origo::sandbox::tests
                     !std::holds_alternative<rhi::RhiError>(device.RebuildSwapchain(clientExtent)))
                 {
                     std::cerr << "Outstanding image did not block acquire and rebuild.\n";
-                    return 1;
+                    return ExitCode::Failure;
                 }
 
                 // The CPU fixture depends on the reserved value, not on which batch signals it.
@@ -75,7 +75,7 @@ namespace origo::sandbox::tests
                         !wait || wait->backendCode)
                     {
                         std::cerr << "Unsubmitted reservation was treated as a completion point.\n";
-                        return 1;
+                        return ExitCode::Failure;
                     }
                     std::cout << "Cancel test after record: retirement fixture queued for reserved "
                                  "timeline "
@@ -86,7 +86,7 @@ namespace origo::sandbox::tests
                     if (!std::holds_alternative<rhi::RhiError>(device.SubmitAndPresent(image)))
                     {
                         std::cerr << "The device allowed a clear submit without a recording.\n";
-                        return 1;
+                        return ExitCode::Failure;
                     }
                     std::cout << "Cancel test after acquire: no clear batch recorded" << std::endl;
                 }
@@ -101,7 +101,7 @@ namespace origo::sandbox::tests
                     !std::holds_alternative<rhi::RhiError>(device.CancelAcquired(image)))
                 {
                     std::cerr << "Cleanup changed the reservation or allowed a second return.\n";
-                    return 1;
+                    return ExitCode::Failure;
                 }
                 if (const auto error = device.WaitForSubmittedGraphics(frame.graphicsTimelineValue))
                 {
@@ -127,17 +127,17 @@ namespace origo::sandbox::tests
                     rhi::SwapchainRebuildStatus::Rebuilt)
                 {
                     std::cerr << "Window cancellation test could not rebuild the swapchain.\n";
-                    return 1;
+                    return ExitCode::Failure;
                 }
                 PrintSwapchain(device.GetSwapchainInfo());
             }
             std::cout << "Window cancellation test passed: " << count << " cleanup submissions"
                       << std::endl;
-            return 0;
+            return ExitCode::Success;
         }
 
-        int ReportFaultTestStop(rhi::WindowDevice& device, rhi::AcquiredWindowImage image,
-                                const rhi::RhiError& error, std::string_view expectedOperation)
+        ExitCode ReportFaultTestStop(rhi::WindowDevice& device, rhi::AcquiredWindowImage image,
+                                     const rhi::RhiError& error, std::string_view expectedOperation)
         {
             PrintWindowError(error);
             const auto stopped = [](const auto& result)
@@ -154,10 +154,10 @@ namespace origo::sandbox::tests
                     << "Fault test stopped as expected; further acquire, submit and cleanup blocked"
                     << std::endl;
             }
-            return 1;
+            return ExitCode::Failure;
         }
 
-        int RunWindowFaultTest(rhi::WindowDevice& device, rhi::WindowFaultTest test)
+        ExitCode RunWindowFaultTest(rhi::WindowDevice& device, rhi::WindowFaultTest test)
         {
             using Test = rhi::WindowFaultTest;
             for (uint64_t value = 1; value <= 2; ++value)
@@ -165,7 +165,7 @@ namespace origo::sandbox::tests
                 if (!PumpMessages())
                 {
                     std::cerr << "Window fault test interrupted.\n";
-                    return 1;
+                    return ExitCode::Failure;
                 }
                 const auto acquired = device.AcquireImage();
                 if (const auto* error = std::get_if<rhi::RhiError>(&acquired))
@@ -176,7 +176,7 @@ namespace origo::sandbox::tests
                 if (!image)
                 {
                     std::cerr << "Window fault test could not acquire an image.\n";
-                    return 1;
+                    return ExitCode::Failure;
                 }
                 PrintAcquired(*image);
                 const auto recorded = RecordOrCancel(device, *image, value == 1 ? kRed : kCyan);
@@ -204,7 +204,7 @@ namespace origo::sandbox::tests
                     frame.graphicsTimelineValue != value)
                 {
                     std::cerr << "Unexpected submit or present outcome during window fault test.\n";
-                    return 1;
+                    return ExitCode::Failure;
                 }
                 std::cout << "Fault test: submitted timeline " << value << "; present accepted"
                           << std::endl;
@@ -218,12 +218,12 @@ namespace origo::sandbox::tests
                 {
                     std::cerr
                         << "Window fault test did not stop after the wait budget was exhausted.\n";
-                    return 1;
+                    return ExitCode::Failure;
                 }
                 std::cout << "Fault test: confirmed timeline " << value << std::endl;
             }
             std::cout << "Window fault test recovered" << std::endl;
-            return 0;
+            return ExitCode::Success;
         }
     }
 
@@ -254,7 +254,7 @@ namespace origo::sandbox::tests
         {
             // The device injects this fault at shutdown, after normal red and cyan frames.
             return [](rhi::WindowDevice&, rhi::WindowExtent)
-            { return WindowScriptResult{0, WindowLoopMode::ExitAfterCyan}; };
+            { return WindowScriptResult{ExitCode::Success, WindowLoopMode::ExitAfterCyan}; };
         }
         return {};
     }
