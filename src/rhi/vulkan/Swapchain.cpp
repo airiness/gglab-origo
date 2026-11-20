@@ -14,6 +14,7 @@ namespace origo::rhi::vulkan
     {
         for (const auto& image : m_Images)
         {
+            vkDestroyFence(m_Device, image.presentFence, nullptr);
             vkDestroySemaphore(m_Device, image.readyToPresent, nullptr);
             vkDestroyImageView(m_Device, image.view, nullptr);
         }
@@ -22,7 +23,7 @@ namespace origo::rhi::vulkan
 
     std::variant<std::unique_ptr<Swapchain>, RhiError>
     Swapchain::Create(VkDevice device, VkSurfaceKHR surface, const SwapchainSupport& support,
-                      VkExtent2D clientExtent, const Swapchain* previous)
+                      VkExtent2D clientExtent, const Swapchain* previous, bool usePresentFences)
     {
         const auto& caps = support.capabilities;
         auto extent = caps.currentExtent;
@@ -69,14 +70,14 @@ namespace origo::rhi::vulkan
             return RhiError{"vkCreateSwapchainKHR", "window surface", result};
         }
         swapchain->m_Handle = handle;
-        if (auto error = swapchain->CreateImages(support.format))
+        if (auto error = swapchain->CreateImages(support.format, usePresentFences))
         {
             return *error;
         }
         return swapchain;
     }
 
-    std::optional<RhiError> Swapchain::CreateImages(VkFormat format)
+    std::optional<RhiError> Swapchain::CreateImages(VkFormat format, bool usePresentFences)
     {
         uint32_t count = 0;
         auto result = vkGetSwapchainImagesKHR(m_Device, m_Handle, &count, nullptr);
@@ -121,6 +122,17 @@ namespace origo::rhi::vulkan
                 return RhiError{"vkCreateSemaphore", "swapchain image present wait", result};
             }
             image.readyToPresent = readyToPresent;
+            if (usePresentFences)
+            {
+                VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+                VkFence presentFence = VK_NULL_HANDLE;
+                result = vkCreateFence(m_Device, &fence, nullptr, &presentFence);
+                if (result != VK_SUCCESS)
+                {
+                    return RhiError{"vkCreateFence", "swapchain image present completion", result};
+                }
+                image.presentFence = presentFence;
+            }
         }
         return {};
     }
@@ -141,14 +153,59 @@ namespace origo::rhi::vulkan
         return vkAcquireNextImageKHR(m_Device, m_Handle, timeoutNs, acquired, fence, &imageIndex);
     }
 
-    VkResult Swapchain::Present(VkQueue queue, uint32_t imageIndex) const
+    VkResult Swapchain::PreparePresent(uint32_t imageIndex, uint64_t timeoutNs)
     {
+        auto& image = m_Images[imageIndex];
+        if (!image.presentFencePending)
+        {
+            return VK_SUCCESS;
+        }
+        auto result = vkWaitForFences(m_Device, 1, &image.presentFence, VK_TRUE, timeoutNs);
+        if (result == VK_SUCCESS)
+        {
+            result = vkResetFences(m_Device, 1, &image.presentFence);
+            image.presentFencePending = result != VK_SUCCESS;
+        }
+        return result;
+    }
+
+    VkResult Swapchain::Present(VkQueue queue, uint32_t imageIndex)
+    {
+        auto& image = m_Images[imageIndex];
+        VkSwapchainPresentFenceInfoEXT fence{VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT};
+        fence.swapchainCount = 1;
+        fence.pFences = &image.presentFence;
         VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+        present.pNext = image.presentFence ? &fence : nullptr;
         present.waitSemaphoreCount = 1;
-        present.pWaitSemaphores = &GetImage(imageIndex).readyToPresent;
+        present.pWaitSemaphores = &image.readyToPresent;
         present.swapchainCount = 1;
         present.pSwapchains = &m_Handle;
         present.pImageIndices = &imageIndex;
-        return vkQueuePresentKHR(queue, &present);
+        const auto result = vkQueuePresentKHR(queue, &present);
+        image.wasPresented = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
+        // Even an out-of-date or lost surface may have a queued present semaphore wait.
+        const bool enqueued = image.wasPresented || result == VK_ERROR_OUT_OF_DATE_KHR ||
+                              result == VK_ERROR_SURFACE_LOST_KHR;
+        m_HasQueuedPresent |= enqueued;
+        image.presentFencePending = image.presentFence && enqueued;
+        return result;
+    }
+
+    VkResult Swapchain::WaitForPresents(uint64_t timeoutNs) const
+    {
+        for (const auto& image : m_Images)
+        {
+            if (image.presentFencePending)
+            {
+                const auto result =
+                    vkWaitForFences(m_Device, 1, &image.presentFence, VK_TRUE, timeoutNs);
+                if (result != VK_SUCCESS)
+                {
+                    return result;
+                }
+            }
+        }
+        return VK_SUCCESS;
     }
 }

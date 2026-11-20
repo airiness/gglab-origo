@@ -22,10 +22,8 @@ namespace origo::rhi
 {
     namespace
     {
-        constexpr const char* kInstanceExtensions[] = {VK_KHR_SURFACE_EXTENSION_NAME,
-                                                       VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
-        constexpr const char* kDeviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
         constexpr size_t kFrameSlotCount = 2;
+        constexpr uint64_t kAcquireTimeoutNs = 50'000'000;
         constexpr auto kColorOutput = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
 
         struct SurfaceFormat
@@ -43,6 +41,7 @@ namespace origo::rhi
         {
             uint32_t queueFamilyIndex;
             vulkan::SwapchainSupport swapchain;
+            const char* presentFenceExtension = nullptr;
         };
 
         template <class Value, class Query>
@@ -77,8 +76,127 @@ namespace origo::rhi
             return RhiError{operation, context + ": list kept changing", VK_INCOMPLETE};
         }
 
+        bool HasExtension(std::span<const VkExtensionProperties> extensions, std::string_view name)
+        {
+            return std::ranges::any_of(extensions, [name](const auto& extension)
+                                       { return extension.extensionName == name; });
+        }
+
+        std::variant<std::vector<const char*>, RhiError> GetWindowInstanceExtensions()
+        {
+            auto queried = QueryWindowList<VkExtensionProperties>(
+                [](uint32_t* count, VkExtensionProperties* entries)
+                { return vkEnumerateInstanceExtensionProperties(nullptr, count, entries); },
+                "vkEnumerateInstanceExtensionProperties", "window presentation");
+            if (auto* error = std::get_if<RhiError>(&queried))
+            {
+                return std::move(*error);
+            }
+            const auto& available = std::get<std::vector<VkExtensionProperties>>(queried);
+            std::vector<const char*> names{VK_KHR_SURFACE_EXTENSION_NAME,
+                                           VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+            if (HasExtension(available, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME))
+            {
+                if (HasExtension(available, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME))
+                {
+                    names.push_back(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+                }
+#if defined(VK_KHR_swapchain_maintenance1) && defined(VK_KHR_surface_maintenance1)
+                if (HasExtension(available, VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME))
+                {
+                    names.push_back(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+                }
+#endif
+                if (names.size() > 2)
+                {
+                    names.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+                }
+            }
+            return names;
+        }
+
+        const char*
+        GetPresentFenceExtension(VkPhysicalDevice gpu,
+                                 std::span<const VkExtensionProperties> deviceExtensions,
+                                 std::span<const char* const> instanceExtensions)
+        {
+            const auto hasInstance = [&](std::string_view name)
+            {
+                return std::ranges::any_of(instanceExtensions, [name](const char* extension)
+                                           { return extension == name; });
+            };
+            const char* extension = nullptr;
+            if (hasInstance(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME) &&
+                HasExtension(deviceExtensions, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
+            {
+                extension = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+            }
+#if defined(VK_KHR_swapchain_maintenance1) && defined(VK_KHR_surface_maintenance1)
+            if (hasInstance(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME) &&
+                HasExtension(deviceExtensions, VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
+            {
+                extension = VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+            }
+#endif
+            if (extension)
+            {
+                VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance{
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
+                VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+                features.pNext = &maintenance;
+                vkGetPhysicalDeviceFeatures2(gpu, &features);
+                if (maintenance.swapchainMaintenance1)
+                {
+                    return extension;
+                }
+            }
+            return nullptr;
+        }
+
+        std::variant<vulkan::SwapchainSupport, RhiError>
+        ProbeSwapchain(VkPhysicalDevice gpu, VkSurfaceKHR surface, const std::string& name)
+        {
+            VkSurfaceCapabilitiesKHR caps{};
+            const VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, surface, &caps);
+            if (result != VK_SUCCESS)
+            {
+                return RhiError{"vkGetPhysicalDeviceSurfaceCapabilitiesKHR", name, result};
+            }
+            if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
+            {
+                return RhiError{"swapchain support",
+                                "swapchain images cannot be used as color attachments",
+                                {}};
+            }
+            auto formats = QueryWindowList<VkSurfaceFormatKHR>(
+                [&](uint32_t* count, VkSurfaceFormatKHR* entries)
+                { return vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, count, entries); },
+                "vkGetPhysicalDeviceSurfaceFormatsKHR", name);
+            if (auto* error = std::get_if<RhiError>(&formats))
+            {
+                return std::move(*error);
+            }
+            for (const auto& preferred : kSurfaceFormats)
+            {
+                if (std::ranges::any_of(std::get<std::vector<VkSurfaceFormatKHR>>(formats),
+                                        [&](const VkSurfaceFormatKHR& candidate)
+                                        {
+                                            return candidate.format == preferred.format &&
+                                                   candidate.colorSpace ==
+                                                       VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+                                        }))
+                {
+                    return vulkan::SwapchainSupport{caps, preferred.format, preferred.name};
+                }
+            }
+            return RhiError{"swapchain support",
+                            "no RGBA8 or BGRA8 surface format in the sRGB nonlinear color space",
+                            {}};
+        }
+
         std::variant<SurfaceSetup, std::monostate, RhiError>
         ProbeSurface(const vulkan::PhysicalAdapter& gpu, VkSurfaceKHR surface,
+                     std::span<const char* const> instanceExtensions,
                      std::vector<std::string>& reasons)
         {
             const auto& name = gpu.info.name;
@@ -93,9 +211,8 @@ namespace origo::rhi
             {
                 return *error;
             }
-            if (std::ranges::none_of(
-                    std::get<std::vector<VkExtensionProperties>>(extensions), [](const auto& entry)
-                    { return std::string_view(entry.extensionName) == kDeviceExtensions[0]; }))
+            const auto& available = std::get<std::vector<VkExtensionProperties>>(extensions);
+            if (!HasExtension(available, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
             {
                 reasons.emplace_back("VK_KHR_swapchain unavailable");
                 return std::monostate{};
@@ -133,46 +250,19 @@ namespace origo::rhi
                 return std::monostate{};
             }
 
-            VkSurfaceCapabilitiesKHR caps{};
-            const VkResult result =
-                vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu.handle, surface, &caps);
-            if (result != VK_SUCCESS)
+            auto swapchain = ProbeSwapchain(gpu.handle, surface, name);
+            if (auto* error = std::get_if<RhiError>(&swapchain))
             {
-                return RhiError{"vkGetPhysicalDeviceSurfaceCapabilitiesKHR", name, result};
-            }
-            if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
-            {
-                reasons.emplace_back("swapchain images cannot be used as color attachments");
+                if (error->backendCode)
+                {
+                    return std::move(*error);
+                }
+                reasons.push_back(std::move(error->message));
                 return std::monostate{};
             }
-            const auto formats = QueryWindowList<VkSurfaceFormatKHR>(
-                [&](uint32_t* formatCount, VkSurfaceFormatKHR* entries)
-                {
-                    return vkGetPhysicalDeviceSurfaceFormatsKHR(gpu.handle, surface, formatCount,
-                                                                entries);
-                },
-                "vkGetPhysicalDeviceSurfaceFormatsKHR", name);
-            if (const auto* error = std::get_if<RhiError>(&formats))
-            {
-                return *error;
-            }
-            for (const auto& preferred : kSurfaceFormats)
-            {
-                if (std::ranges::any_of(std::get<std::vector<VkSurfaceFormatKHR>>(formats),
-                                        [&](const VkSurfaceFormatKHR& candidate)
-                                        {
-                                            return candidate.format == preferred.format &&
-                                                   candidate.colorSpace ==
-                                                       VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-                                        }))
-                {
-                    return SurfaceSetup{*graphicsPresentFamily,
-                                        {caps, preferred.format, preferred.name}};
-                }
-            }
-            reasons.emplace_back(
-                "no RGBA8 or BGRA8 surface format in the sRGB nonlinear color space");
-            return std::monostate{};
+            return SurfaceSetup{
+                *graphicsPresentFamily, std::get<vulkan::SwapchainSupport>(swapchain),
+                GetPresentFenceExtension(gpu.handle, available, instanceExtensions)};
         }
 
         template <class Handle, class Info, class Create>
@@ -204,9 +294,13 @@ namespace origo::rhi
     {
         vulkan::Instance instance;
         VkSurfaceKHR surface = VK_NULL_HANDLE;
+        VkPhysicalDevice gpu = VK_NULL_HANDLE;
         VkDevice device = VK_NULL_HANDLE;
         VkQueue queue = VK_NULL_HANDLE;
         std::unique_ptr<vulkan::Swapchain> swapchain;
+        std::vector<std::unique_ptr<vulkan::Swapchain>> retiredSwapchains;
+        uint64_t generation = 1;
+        const char* presentFenceExtension = nullptr;
         VkSemaphore timeline = VK_NULL_HANDLE;
         AdapterInfo adapter;
         std::array<FrameSlot, kFrameSlotCount> slots;
@@ -231,8 +325,23 @@ namespace origo::rhi
                 }
                 if (drained == VK_SUCCESS && (submitted || unsubmittedAcquire))
                 {
-                    // Base WSI does not give us a fence for the last presentation.
+                    // For final shutdown, base WSI has no separate fence for the last present.
                     drained = vkDeviceWaitIdle(device);
+                }
+                if (drained == VK_SUCCESS && presentFenceExtension)
+                {
+                    for (const auto& retired : retiredSwapchains)
+                    {
+                        drained = retired->WaitForPresents(vulkan::kGraphicsWaitTimeoutNs);
+                        if (drained != VK_SUCCESS)
+                        {
+                            break;
+                        }
+                    }
+                    if (drained == VK_SUCCESS && swapchain)
+                    {
+                        drained = swapchain->WaitForPresents(vulkan::kGraphicsWaitTimeoutNs);
+                    }
                 }
                 if (drained != VK_SUCCESS && drained != VK_ERROR_DEVICE_LOST)
                 {
@@ -240,6 +349,10 @@ namespace origo::rhi
                                  static_cast<int>(drained));
                     // Retain unconfirmed Vulkan objects until process exit.
                     swapchain.release();
+                    for (auto& retired : retiredSwapchains)
+                    {
+                        retired.release();
+                    }
                     instance.release();
                     return;
                 }
@@ -250,6 +363,7 @@ namespace origo::rhi
                     vkDestroyCommandPool(device, slot.pool, nullptr);
                 }
                 vkDestroySemaphore(device, timeline, nullptr);
+                retiredSwapchains.clear();
                 swapchain.reset();
                 vkDestroyDevice(device, nullptr);
             }
@@ -304,8 +418,88 @@ namespace origo::rhi
             return {};
         }
 
+        std::optional<RhiError> CollectRetiredSwapchains()
+        {
+            if (presentFenceExtension)
+            {
+                for (auto it = retiredSwapchains.begin(); it != retiredSwapchains.end();)
+                {
+                    const auto result = (*it)->WaitForPresents(0);
+                    if (result == VK_SUCCESS)
+                    {
+                        it = retiredSwapchains.erase(it);
+                    }
+                    else if (result == VK_TIMEOUT)
+                    {
+                        ++it;
+                    }
+                    else
+                    {
+                        return RhiError{"vkWaitForFences", "retired swapchain present completion",
+                                        result};
+                    }
+                }
+            }
+            return {};
+        }
+
+        std::variant<SwapchainRebuildStatus, RhiError> RebuildSwapchain(WindowExtent clientExtent)
+        {
+            if (!clientExtent.width || !clientExtent.height)
+            {
+                return SwapchainRebuildStatus::Deferred;
+            }
+            auto probed = ProbeSwapchain(gpu, surface, adapter.name);
+            if (auto* error = std::get_if<RhiError>(&probed))
+            {
+                return std::move(*error);
+            }
+            const auto& support = std::get<vulkan::SwapchainSupport>(probed);
+            if (!support.capabilities.currentExtent.width ||
+                !support.capabilities.currentExtent.height ||
+                !support.capabilities.maxImageExtent.width ||
+                !support.capabilities.maxImageExtent.height)
+            {
+                return SwapchainRebuildStatus::Deferred;
+            }
+            if (submitted)
+            {
+                const auto result = vulkan::WaitForGraphics(device, timeline, submitted);
+                if (result != VK_SUCCESS)
+                {
+                    return RhiError{
+                        "vkWaitSemaphores",
+                        std::format("graphics timeline {} before swapchain rebuild", submitted),
+                        result};
+                }
+            }
+            auto replacement = vulkan::Swapchain::Create(
+                device, surface, support, {clientExtent.width, clientExtent.height},
+                swapchain.get(), presentFenceExtension != nullptr);
+            if (auto* error = std::get_if<RhiError>(&replacement))
+            {
+                // oldSwapchain may already be retired; never acquire from it again after an error.
+                return std::move(*error);
+            }
+            if (swapchain->HasQueuedPresent())
+            {
+                retiredSwapchains.push_back(std::move(swapchain));
+            }
+            swapchain = std::get<std::unique_ptr<vulkan::Swapchain>>(std::move(replacement));
+            ++generation;
+            if (auto error = CollectRetiredSwapchains())
+            {
+                return *error;
+            }
+            return SwapchainRebuildStatus::Rebuilt;
+        }
+
         std::variant<WindowFrame, RhiError> ClearAndPresent(const std::array<float, 4>& color)
         {
+            if (auto error = CollectRetiredSwapchains())
+            {
+                return *error;
+            }
             auto& slot = slots[submitted % slots.size()];
             if (slot.completion)
             {
@@ -316,11 +510,18 @@ namespace origo::rhi
                                     std::format("window graphics timeline {}", slot.completion),
                                     result};
                 }
+                const auto acquired = vkWaitForFences(device, 1, &slot.acquireFence, VK_TRUE,
+                                                      vulkan::kGraphicsWaitTimeoutNs);
+                if (acquired != VK_SUCCESS)
+                {
+                    return RhiError{"vkWaitForFences", "window frame acquire", acquired};
+                }
                 if (const auto reset = vkResetFences(device, 1, &slot.acquireFence);
                     reset != VK_SUCCESS)
                 {
                     return RhiError{"vkResetFences", "window frame acquire", reset};
                 }
+                slot.completion = 0;
             }
             if (const auto reset = vkResetCommandPool(device, slot.pool, 0); reset != VK_SUCCESS)
             {
@@ -335,14 +536,43 @@ namespace origo::rhi
             }
 
             uint32_t index = 0;
-            const auto acquired = swapchain->Acquire(vulkan::kGraphicsWaitTimeoutNs, slot.acquired,
-                                                     slot.acquireFence, index);
+            const auto acquired =
+                swapchain->Acquire(kAcquireTimeoutNs, slot.acquired, slot.acquireFence, index);
+            if (acquired == VK_TIMEOUT || acquired == VK_NOT_READY)
+            {
+                return WindowFrame{WindowFrameStatus::Retry};
+            }
+            if (acquired == VK_ERROR_OUT_OF_DATE_KHR)
+            {
+                return WindowFrame{WindowFrameStatus::OutOfDate};
+            }
             if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR)
             {
                 return RhiError{"vkAcquireNextImageKHR", "window swapchain", acquired};
             }
             unsubmittedAcquire = slot.acquireFence;
             const auto& image = swapchain->GetImage(index);
+            if (!presentFenceExtension && !retiredSwapchains.empty() && image.wasPresented)
+            {
+                // A signaled reacquire fence proves the earlier present of this image finished.
+                // Presents on this FIFO queue are processed in order, so older generations are done.
+                const auto proof =
+                    vkWaitForFences(device, 1, &slot.acquireFence, VK_TRUE, kAcquireTimeoutNs);
+                if (proof == VK_SUCCESS)
+                {
+                    retiredSwapchains.clear();
+                }
+                else if (proof != VK_TIMEOUT)
+                {
+                    return RhiError{"vkWaitForFences", "reacquire proof for retired swapchains",
+                                    proof};
+                }
+            }
+            if (const auto ready = swapchain->PreparePresent(index, vulkan::kGraphicsWaitTimeoutNs);
+                ready != VK_SUCCESS)
+            {
+                return RhiError{"prepare present", "reuse image present fence", ready};
+            }
             // Full-attachment clear discards old contents. Chain the layout transition after the
             // acquire semaphore wait at COLOR_ATTACHMENT_OUTPUT, even when discarding.
             vulkan::TransitionColorImage(slot.commands, image.image, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -371,14 +601,20 @@ namespace origo::rhi
             unsubmittedAcquire = VK_NULL_HANDLE;
 
             const auto presented = swapchain->Present(queue, index);
+            if (presented == VK_ERROR_OUT_OF_DATE_KHR)
+            {
+                return WindowFrame{WindowFrameStatus::OutOfDate, index, next};
+            }
             if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR)
             {
                 return RhiError{"vkQueuePresentKHR",
                                 std::format("window image {} (submitted timeline {})", index, next),
                                 presented};
             }
-            return WindowFrame{index, next,
-                               acquired == VK_SUBOPTIMAL_KHR || presented == VK_SUBOPTIMAL_KHR};
+            const auto status = acquired == VK_SUBOPTIMAL_KHR || presented == VK_SUBOPTIMAL_KHR
+                                    ? WindowFrameStatus::Suboptimal
+                                    : WindowFrameStatus::Presented;
+            return WindowFrame{status, index, next};
         }
     };
 
@@ -399,8 +635,25 @@ namespace origo::rhi
         ORIGO_DEV_ASSERT(m_State->ownerThread == std::this_thread::get_id());
         const auto& swapchain = *m_State->swapchain;
         const auto extent = swapchain.GetExtent();
-        return {
-            {extent.width, extent.height}, swapchain.GetImageCount(), swapchain.GetFormatName()};
+        return {{extent.width, extent.height},
+                swapchain.GetImageCount(),
+                swapchain.GetFormatName(),
+                m_State->generation,
+                m_State->retiredSwapchains.size(),
+                m_State->presentFenceExtension ? m_State->presentFenceExtension : ""};
+    }
+
+    std::variant<SwapchainRebuildStatus, RhiError>
+    WindowDevice::RebuildSwapchain(WindowExtent clientExtent)
+    {
+        ORIGO_DEV_ASSERT(m_State->ownerThread == std::this_thread::get_id());
+        if (m_State->failed)
+        {
+            return RhiError{"rebuild swapchain", "the window presentation path has stopped", {}};
+        }
+        auto result = m_State->RebuildSwapchain(clientExtent);
+        m_State->failed = std::holds_alternative<RhiError>(result);
+        return result;
     }
 
     std::variant<WindowFrame, RhiError>
@@ -419,7 +672,13 @@ namespace origo::rhi
     WindowDeviceResult WindowDevice::Create(Win32WindowHandle window, WindowExtent clientExtent,
                                             std::optional<AdapterUuid> requested)
     {
-        auto enumerated = vulkan::EnumeratePhysicalAdapters(kInstanceExtensions);
+        auto extensions = GetWindowInstanceExtensions();
+        if (auto* error = std::get_if<RhiError>(&extensions))
+        {
+            return {{}, std::move(*error)};
+        }
+        const auto& instanceExtensions = std::get<std::vector<const char*>>(extensions);
+        auto enumerated = vulkan::EnumeratePhysicalAdapters(instanceExtensions);
         if (auto* error = std::get_if<RhiError>(&enumerated))
         {
             return {{}, std::move(*error)};
@@ -454,7 +713,8 @@ namespace origo::rhi
             {
                 continue;
             }
-            const auto probed = ProbeSurface(gpu, state->surface, candidate.rejectionReasons);
+            const auto probed =
+                ProbeSurface(gpu, state->surface, instanceExtensions, candidate.rejectionReasons);
             if (const auto* error = std::get_if<RhiError>(&probed))
             {
                 return {std::move(candidates), *error};
@@ -480,12 +740,21 @@ namespace origo::rhi
             }
             return {std::move(candidates), RhiError{"adapter selection", std::move(reason), {}}};
         }
-        auto logical = vulkan::CreateGraphicsDevice(*selected, selectedSetup.queueFamilyIndex,
-                                                    kDeviceExtensions);
+        state->presentFenceExtension = selectedSetup.presentFenceExtension;
+        const char* deviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+                                          state->presentFenceExtension};
+        VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
+        maintenance.swapchainMaintenance1 = VK_TRUE;
+        auto logical = vulkan::CreateGraphicsDevice(
+            *selected, selectedSetup.queueFamilyIndex,
+            std::span(deviceExtensions, state->presentFenceExtension ? 2u : 1u),
+            state->presentFenceExtension ? &maintenance : nullptr);
         if (auto* error = std::get_if<RhiError>(&logical))
         {
             return {std::move(candidates), std::move(*error)};
         }
+        state->gpu = selected->handle;
         state->device = std::get<VkDevice>(logical);
         vkGetDeviceQueue(state->device, selectedSetup.queueFamilyIndex, 0, &state->queue);
         if (!state->queue)
@@ -497,7 +766,8 @@ namespace origo::rhi
         state->adapter.graphicsQueueFamilyIndex = selectedSetup.queueFamilyIndex;
         auto swapchain =
             vulkan::Swapchain::Create(state->device, state->surface, selectedSetup.swapchain,
-                                      {clientExtent.width, clientExtent.height});
+                                      {clientExtent.width, clientExtent.height}, nullptr,
+                                      state->presentFenceExtension != nullptr);
         if (auto* error = std::get_if<RhiError>(&swapchain))
         {
             return {std::move(candidates), std::move(*error)};

@@ -17,6 +17,7 @@ namespace origo::rhi
     {
         uint32_t width;
         uint32_t height;
+        bool operator==(const WindowExtent&) const = default;
     };
 
     struct SwapchainInfo
@@ -24,13 +25,30 @@ namespace origo::rhi
         WindowExtent extent;
         uint32_t imageCount;
         std::string_view format;
+        uint64_t generation;
+        size_t retiredGenerationCount;
+        std::string_view presentFenceExtension;
+    };
+
+    enum class WindowFrameStatus
+    {
+        Presented,
+        Suboptimal,
+        Retry,
+        OutOfDate
     };
 
     struct WindowFrame
     {
-        uint32_t imageIndex;
-        uint64_t graphicsTimelineValue;
-        bool suboptimal;
+        WindowFrameStatus status;
+        uint32_t imageIndex = 0;
+        uint64_t graphicsTimelineValue = 0; // Zero if acquire did not return an image.
+    };
+
+    enum class SwapchainRebuildStatus
+    {
+        Rebuilt,
+        Deferred
     };
 
     struct WindowDeviceResult;
@@ -46,7 +64,9 @@ namespace origo::rhi
         ~WindowDevice();
         [[nodiscard]] const AdapterInfo& GetAdapterInfo() const;
         [[nodiscard]] SwapchainInfo GetSwapchainInfo() const;
-        // An error ends this fixed-size smoke test; recreation is not yet supported.
+        [[nodiscard]] std::variant<SwapchainRebuildStatus, RhiError>
+        RebuildSwapchain(WindowExtent clientExtent);
+        // A recoverable status leaves the device usable. RhiError ends the window run.
         [[nodiscard]] std::variant<WindowFrame, RhiError>
         ClearAndPresent(const std::array<float, 4>& color);
 

@@ -48,7 +48,8 @@ namespace origo::rhi::vulkan
 
     std::variant<VkDevice, RhiError> CreateGraphicsDevice(const PhysicalAdapter& gpu,
                                                           uint32_t queueFamilyIndex,
-                                                          std::span<const char* const> extensions)
+                                                          std::span<const char* const> extensions,
+                                                          void* additionalFeatures)
     {
         const float priority = 1.0f;
         VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -60,6 +61,7 @@ namespace origo::rhi::vulkan
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
         enabled13.synchronization2 = VK_TRUE;
         enabled13.dynamicRendering = VK_TRUE;
+        enabled13.pNext = additionalFeatures;
         VkPhysicalDeviceVulkan12Features enabled12{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
         enabled12.timelineSemaphore = VK_TRUE;

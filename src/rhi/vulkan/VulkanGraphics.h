@@ -10,7 +10,8 @@ namespace origo::rhi::vulkan
     void CheckGraphicsCapabilities(const PhysicalAdapter& gpu, std::vector<std::string>& reasons);
     [[nodiscard]] std::variant<VkDevice, RhiError>
     CreateGraphicsDevice(const PhysicalAdapter& gpu, uint32_t queueFamilyIndex,
-                         std::span<const char* const> extensions = {});
+                         std::span<const char* const> extensions = {},
+                         void* additionalFeatures = nullptr);
 
     void TransitionColorImage(VkCommandBuffer commands, VkImage image, VkImageLayout oldLayout,
                               VkImageLayout newLayout, VkPipelineStageFlags2 srcStage,

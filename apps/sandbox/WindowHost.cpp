@@ -8,6 +8,7 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <algorithm>
 #include <iostream>
 #include <string_view>
 
@@ -17,13 +18,35 @@ namespace origo::sandbox
     {
         constexpr wchar_t kWindowClass[] = L"OrigoSandboxWindow";
         constexpr wchar_t kWindowTitle[] = L"Origo Step 0 - Window Clear";
-        constexpr DWORD kWindowStyle = WS_CAPTION | WS_SYSMENU;
+        constexpr DWORD kWindowStyle = WS_OVERLAPPEDWINDOW;
         constexpr DWORD kRedHoldMs = 1000;
+        constexpr DWORD kRetryMs = 16;
         constexpr ClearColor kRed{1.0f, 0.0f, 0.0f, 1.0f};
         constexpr ClearColor kCyan{0.0f, 1.0f, 1.0f, 1.0f};
 
+        struct WindowEvents
+        {
+            // Remember a minimize even if restore arrives in the same message pump.
+            bool restoreNeedsRebuild = false;
+        };
+
         LRESULT CALLBACK HandleMessage(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
         {
+            if (message == WM_NCCREATE)
+            {
+                const auto* created = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+                SetWindowLongPtrW(window, GWLP_USERDATA,
+                                  reinterpret_cast<LONG_PTR>(created->lpCreateParams));
+            }
+            if (message == WM_SIZE && wparam == SIZE_MINIMIZED)
+            {
+                auto* events =
+                    reinterpret_cast<WindowEvents*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+                if (events)
+                {
+                    events->restoreNeedsRebuild = true;
+                }
+            }
             if (message == WM_CLOSE || (message == WM_KEYDOWN && wparam == VK_ESCAPE))
             {
                 // Keep the HWND alive until the host has torn down its swapchain and surface.
@@ -40,45 +63,25 @@ namespace origo::sandbox
             ~WindowOwner() { DestroyWindow(handle); }
         };
 
-        enum class WindowWait
+        bool PumpMessages()
         {
-            Closed,
-            Elapsed,
-            Failed
-        };
-
-        WindowWait WaitForWindow(DWORD durationMs)
-        {
-            const auto deadline = GetTickCount64() + durationMs;
-            for (;;)
+            MSG message{};
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
             {
-                MSG message{};
-                while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+                if (message.message == WM_QUIT)
                 {
-                    if (message.message == WM_QUIT)
-                    {
-                        return WindowWait::Closed;
-                    }
-                    TranslateMessage(&message);
-                    DispatchMessageW(&message);
+                    return false;
                 }
-                DWORD remaining = INFINITE;
-                if (durationMs != INFINITE)
-                {
-                    const auto now = GetTickCount64();
-                    if (now >= deadline)
-                    {
-                        return WindowWait::Elapsed;
-                    }
-                    remaining = static_cast<DWORD>(deadline - now);
-                }
-                const auto wait = MsgWaitForMultipleObjectsEx(0, nullptr, remaining, QS_ALLINPUT,
-                                                              MWMO_INPUTAVAILABLE);
-                if (wait == WAIT_FAILED)
-                {
-                    return WindowWait::Failed;
-                }
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
             }
+            return true;
+        }
+
+        bool WaitForMessages(DWORD timeoutMs)
+        {
+            return MsgWaitForMultipleObjectsEx(0, nullptr, timeoutMs, QS_ALLINPUT,
+                                               MWMO_INPUTAVAILABLE) != WAIT_FAILED;
         }
 
         int PrintWin32Error(std::string_view operation)
@@ -99,32 +102,154 @@ namespace origo::sandbox
             return 1;
         }
 
-        int ShowColor(HWND window, rhi::WindowDevice& device, const ClearColor& color,
-                      std::string_view label)
+        void PrintSwapchain(rhi::SwapchainInfo info)
         {
-            RECT client{};
-            if (!GetClientRect(window, &client))
+            std::cout << "Swapchain generation " << info.generation << ": " << info.extent.width
+                      << 'x' << info.extent.height << ", " << info.format << ", " << info.imageCount
+                      << " images, FIFO; " << info.retiredGenerationCount
+                      << " old generations pending" << std::endl;
+        }
+
+        int RunWindowLoop(HWND window, WindowEvents& events, rhi::WindowDevice& device,
+                          rhi::WindowExtent lastClientExtent)
+        {
+            bool paused = false;
+            bool rebuild = false;
+            bool triedSuboptimalRebuild = false;
+            bool redraw = true;
+            bool cyan = false;
+            ULONGLONG cyanAt = 0;
+            while (PumpMessages())
             {
-                return PrintWin32Error("GetClientRect");
+                RECT client{};
+                if (!GetClientRect(window, &client))
+                {
+                    return PrintWin32Error("GetClientRect");
+                }
+                if (IsIconic(window) || client.right <= 0 || client.bottom <= 0)
+                {
+                    if (!paused)
+                    {
+                        std::cout << "Window paused: no drawable area" << std::endl;
+                        paused = true;
+                    }
+                    if (!WaitForMessages(INFINITE))
+                    {
+                        return PrintWin32Error("MsgWaitForMultipleObjectsEx");
+                    }
+                    continue;
+                }
+
+                const rhi::WindowExtent clientExtent{static_cast<uint32_t>(client.right),
+                                                     static_cast<uint32_t>(client.bottom)};
+                if (paused || events.restoreNeedsRebuild || clientExtent != lastClientExtent)
+                {
+                    rebuild = true;
+                    triedSuboptimalRebuild = false;
+                    events.restoreNeedsRebuild = false;
+                }
+                if (paused)
+                {
+                    std::cout << "Window resumed" << std::endl;
+                    paused = false;
+                }
+                if (rebuild)
+                {
+                    const auto result = device.RebuildSwapchain(clientExtent);
+                    if (const auto* error = std::get_if<rhi::RhiError>(&result))
+                    {
+                        return PrintWindowError(*error);
+                    }
+                    if (std::get<rhi::SwapchainRebuildStatus>(result) ==
+                        rhi::SwapchainRebuildStatus::Deferred)
+                    {
+                        if (!WaitForMessages(kRetryMs))
+                        {
+                            return PrintWin32Error("MsgWaitForMultipleObjectsEx");
+                        }
+                        continue;
+                    }
+                    PrintSwapchain(device.GetSwapchainInfo());
+                    lastClientExtent = clientExtent;
+                    redraw = true;
+                    rebuild = false;
+                }
+
+                if (!cyan && cyanAt && GetTickCount64() >= cyanAt)
+                {
+                    cyan = true;
+                    redraw = true;
+                }
+                const auto before = device.GetSwapchainInfo();
+                if (redraw || before.retiredGenerationCount != 0)
+                {
+                    const auto result = device.ClearAndPresent(cyan ? kCyan : kRed);
+                    if (const auto* error = std::get_if<rhi::RhiError>(&result))
+                    {
+                        return PrintWindowError(*error);
+                    }
+                    const auto& frame = std::get<rhi::WindowFrame>(result);
+                    if (frame.status == rhi::WindowFrameStatus::Retry)
+                    {
+                        redraw = true;
+                    }
+                    else if (frame.status == rhi::WindowFrameStatus::OutOfDate)
+                    {
+                        if (frame.graphicsTimelineValue)
+                        {
+                            std::cout << "Present out of date: generation " << before.generation
+                                      << ", image " << frame.imageIndex
+                                      << ", submitted graphics timeline "
+                                      << frame.graphicsTimelineValue << std::endl;
+                        }
+                        else
+                        {
+                            std::cout << "Acquire out of date: generation " << before.generation
+                                      << std::endl;
+                        }
+                        rebuild = true;
+                    }
+                    else
+                    {
+                        std::cout << "Presented " << (cyan ? "cyan" : "red") << ": image "
+                                  << frame.imageIndex << ", graphics timeline "
+                                  << frame.graphicsTimelineValue << ", generation "
+                                  << before.generation << std::endl;
+                        if (!cyanAt)
+                        {
+                            cyanAt = GetTickCount64() + kRedHoldMs;
+                        }
+                        redraw = false;
+                        if (frame.status == rhi::WindowFrameStatus::Suboptimal &&
+                            !triedSuboptimalRebuild)
+                        {
+                            // Some surfaces remain suboptimal at the same size. Retry once per size.
+                            std::cout << "Suboptimal swapchain; scheduling rebuild" << std::endl;
+                            rebuild = true;
+                            triedSuboptimalRebuild = true;
+                        }
+                    }
+                }
+
+                const auto pending = device.GetSwapchainInfo().retiredGenerationCount;
+                if (pending < before.retiredGenerationCount)
+                {
+                    std::cout << "Released " << before.retiredGenerationCount - pending
+                              << " old swapchain generations; " << pending << " pending"
+                              << std::endl;
+                }
+                DWORD wait = rebuild || redraw || pending ? kRetryMs : INFINITE;
+                if (!cyan && cyanAt)
+                {
+                    const auto now = GetTickCount64();
+                    const auto remaining = now < cyanAt ? static_cast<DWORD>(cyanAt - now) : 0;
+                    wait = std::min(wait, remaining);
+                }
+                if (!WaitForMessages(wait))
+                {
+                    return PrintWin32Error("MsgWaitForMultipleObjectsEx");
+                }
             }
-            if (IsIconic(window) || client.right <= 0 || client.bottom <= 0)
-            {
-                std::cerr << "Cannot present to a minimized or empty window.\n";
-                return 1;
-            }
-            const auto result = device.ClearAndPresent(color);
-            if (const auto* error = std::get_if<rhi::RhiError>(&result))
-            {
-                return PrintWindowError(*error);
-            }
-            const auto& frame = std::get<rhi::WindowFrame>(result);
-            std::cout << "Presented " << label << ": image " << frame.imageIndex
-                      << ", graphics timeline " << frame.graphicsTimelineValue;
-            if (frame.suboptimal)
-            {
-                std::cout << " (suboptimal swapchain; recreation not implemented)";
-            }
-            std::cout << std::endl;
             return 0;
         }
     }
@@ -146,10 +271,11 @@ namespace origo::sandbox
         {
             return PrintWin32Error("AdjustWindowRectEx");
         }
+        WindowEvents events;
         const HWND handle =
             CreateWindowExW(0, kWindowClass, kWindowTitle, kWindowStyle, CW_USEDEFAULT,
                             CW_USEDEFAULT, bounds.right - bounds.left, bounds.bottom - bounds.top,
-                            nullptr, nullptr, instance, nullptr);
+                            nullptr, nullptr, instance, &events);
         if (!handle)
         {
             return PrintWin32Error("CreateWindowExW");
@@ -184,32 +310,17 @@ namespace origo::sandbox
         const auto swapchain = device.GetSwapchainInfo();
         std::cout << "Selected adapter: " << adapter.name << " (" << FormatUuid(adapter.deviceUuid)
                   << ")\nGraphics/present queue family: " << *adapter.graphicsQueueFamilyIndex
-                  << "\nSwapchain: " << swapchain.extent.width << 'x' << swapchain.extent.height
-                  << ", " << swapchain.format << ", " << swapchain.imageCount << " images, FIFO\n";
+                  << "\nSwapchain retirement: ";
+        if (swapchain.presentFenceExtension.empty())
+        {
+            std::cout << "base WSI (reacquire fence; device idle at shutdown)\n";
+        }
+        else
+        {
+            std::cout << swapchain.presentFenceExtension << " present fences\n";
+        }
+        PrintSwapchain(swapchain);
         ShowWindow(window.handle, SW_SHOWNORMAL);
-        if (WaitForWindow(0) == WindowWait::Closed)
-        {
-            return 0;
-        }
-        if (const auto status = ShowColor(window.handle, device, kRed, "red"); status != 0)
-        {
-            return status;
-        }
-        const auto next = WaitForWindow(kRedHoldMs);
-        if (next == WindowWait::Failed)
-        {
-            return PrintWin32Error("MsgWaitForMultipleObjectsEx");
-        }
-        if (next == WindowWait::Closed)
-        {
-            return 0;
-        }
-        if (const auto status = ShowColor(window.handle, device, kCyan, "cyan"); status != 0)
-        {
-            return status;
-        }
-        return WaitForWindow(INFINITE) == WindowWait::Failed
-                   ? PrintWin32Error("MsgWaitForMultipleObjectsEx")
-                   : 0;
+        return RunWindowLoop(window.handle, events, device, clientExtent);
     }
 }

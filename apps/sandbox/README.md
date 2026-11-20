@@ -68,17 +68,26 @@ $sandbox = './build/windows-vs2026-x64/Develop/origo-sandbox.exe'
 
 Add `--adapter <uuid>` to select a specific GPU from `--list-adapters`.
 
-The fixed-size window shows red for about one second, then stays cyan until
-closed with Escape or the close button. The sandbox reports the selected GPU,
-actual swapchain size and format, FIFO presentation mode, and the acquired
-image index and graphics timeline value for each presented color. Window mode
-checks for a graphics queue that can present to this surface; it does not
-change the default offscreen mode.
+The window shows red for about one second, then stays cyan until closed with
+Escape or the close button. Resize it, then minimize and restore it. There
+should be no frame submissions while minimized. On resize or restore, the
+sandbox rebuilds the swapchain on the same device and surface and redraws the
+current color. Interactive dragging is coalesced by the Win32 message loop;
+the new extent is applied after the drag ends.
 
-This is the normal presentation path only. Swapchain recreation for resize or
-minimize/restore, and acquired-image cancellation and fault injection, are not
-implemented yet. Final teardown uses device idle with base WSI, not a separate
-completion fence for the final present.
+The log reports the selected GPU, the actual extent and FIFO mode of each
+swapchain generation, and the image index and graphics timeline value of each
+presented frame. The timeline does not restart when the swapchain changes.
+Window mode does not change the default offscreen mode.
+
+Old generations are kept until their graphics work and presentation use have
+settled. The log identifies the retirement method: present fences when
+`VK_KHR_swapchain_maintenance1` or `VK_EXT_swapchain_maintenance1` is available,
+or a signaled reacquire fence for a previously presented image of the new
+generation with base WSI. In the latter case the sandbox may redraw the same
+color to obtain that proof. At final shutdown, base WSI still uses device idle
+without a separate completion fence for the last present. Acquired-image
+cancellation and fault injection are not implemented yet.
 
 ## Step 0 offscreen initialization
 
