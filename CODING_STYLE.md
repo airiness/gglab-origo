@@ -21,6 +21,21 @@ Choose verbs that communicate the observable state. A successful `Submit` means 
 - Aim for 100 columns. Keep short uniform table records together when that helps readers compare fields. For an intentionally aligned table, a narrow pair of `// clang-format off` and `// clang-format on` markers can preserve its rows.
 - Use UTF-8 without BOM and LF for authored source. End each nonempty source file with a newline. Git attributes define checkout exceptions, including CRLF for Windows batch files. Preserve literal bytes in raw strings and fixtures. Put byte-exact fixtures under `fixtures/byte-exact/` or mark their paths explicitly in [.gitattributes](.gitattributes).
 
+## Folders and targets
+
+Choose a file's folder by its role. Visual Studio filters mirror the folders under each target's root, so the folder is also where readers find the file. Don't define filters by hand.
+
+| Folder | Contents |
+|---|---|
+| `src/<module>/include/origo/<module>/` | Public API of the module |
+| `src/<module>/<backend>/` | Backend implementation and its private headers, such as `vulkan/` |
+| `src/<module>/tests/`, `apps/<app>/tests/` | Tests of that module or application |
+| `apps/<app>/` | Application sources |
+| `apps/<app>/tools/` | Scripts that people run directly |
+| `apps/<app>/recipes/` | Input data such as capture recipes |
+
+Each target registers its root with `origo_source_tree()` in `CMakeLists.txt`. On Windows, configure fails when a C++ file under a registered root belongs to no target.
+
 ## Development checks
 
 Use `ORIGO_DEV_ASSERT` for internal contracts such as thread ownership. Debug and Develop evaluate

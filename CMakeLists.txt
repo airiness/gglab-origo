@@ -2,6 +2,12 @@ cmake_minimum_required(VERSION 3.24)
 project(Origo LANGUAGES CXX)
 
 find_package(Vulkan 1.4 REQUIRED)
+include(cmake/SourceTree.cmake)
+# Group CMake's own ALL_BUILD and ZERO_CHECK projects in a solution folder.
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+# Dependencies such as nlohmann_json add their debugger visualizers to every target that links
+# them. Files listed through origo_source_tree() keep their folder filter.
+source_group("Natvis" REGULAR_EXPRESSION [[\.natvis$]])
 
 function(origo_set_msvc_options target)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
@@ -18,6 +24,7 @@ target_sources(origo_core PUBLIC
     FILES src/core/include/origo/core/DevAssert.h
 )
 target_compile_definitions(origo_core INTERFACE "ORIGO_DEVELOPMENT_BUILD=$<CONFIG:Debug,Develop>")
+origo_source_tree(origo_core src/core)
 
 add_library(origo_rhi STATIC
     src/rhi/vulkan/EnumerateAdapters.cpp
@@ -49,6 +56,7 @@ if(WIN32)
         FILE_SET HEADERS FILES src/rhi/include/origo/rhi/WindowDevice.h
     )
 endif()
+origo_source_tree(origo_rhi src/rhi)
 
 option(ORIGO_BUILD_SANDBOX "Build the Origo sandbox application" ${PROJECT_IS_TOP_LEVEL})
 if(ORIGO_BUILD_SANDBOX)
@@ -64,7 +72,10 @@ if(ORIGO_BUILD_SANDBOX)
     add_executable(origo-sandbox
         apps/sandbox/Main.cpp
         apps/sandbox/ClearCapture.cpp
+        apps/sandbox/ClearCapture.h
         apps/sandbox/CommandLine.cpp
+        apps/sandbox/CommandLine.h
+        apps/sandbox/WindowHost.h
     )
     target_compile_definitions(origo-sandbox PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
     origo_set_msvc_options(origo-sandbox)
@@ -78,6 +89,13 @@ if(ORIGO_BUILD_SANDBOX)
         )
         target_link_libraries(origo-sandbox PRIVATE user32)
     endif()
+    origo_source_tree(origo-sandbox apps/sandbox)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-sandbox)
     set_property(TARGET origo-sandbox PROPERTY VS_DEBUGGER_COMMAND_ARGUMENTS "--list-adapters")
+endif()
+
+# Platform-only files are listed only when their platform is configured. Check on Windows, where
+# every list is active, and only when Origo is the top-level project.
+if(PROJECT_IS_TOP_LEVEL AND WIN32)
+    origo_check_source_trees()
 endif()
