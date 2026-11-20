@@ -55,6 +55,10 @@ namespace origo::sandbox
             if (message == WM_CLOSE || (message == WM_KEYDOWN && wparam == VK_ESCAPE))
             {
                 // Keep the HWND alive until the host has torn down its swapchain and surface.
+                if (message == WM_CLOSE)
+                {
+                    std::cout << "Window close requested: WM_CLOSE" << std::endl;
+                }
                 PostQuitMessage(0);
                 return 0;
             }
@@ -592,6 +596,8 @@ namespace origo::sandbox
     int RunWindow(const WindowOptions& options)
     {
         const auto& requestedAdapter = options.requestedAdapter;
+        const bool showWithoutActivation = options.background || options.cancelTest ||
+                                           options.faultTest != rhi::WindowFaultTest::None;
         const HINSTANCE instance = GetModuleHandleW(nullptr);
         WNDCLASSW windowClass{};
         windowClass.lpfnWndProc = HandleMessage;
@@ -608,10 +614,10 @@ namespace origo::sandbox
             return PrintWin32Error("AdjustWindowRectEx");
         }
         WindowEvents events;
-        const HWND handle =
-            CreateWindowExW(0, kWindowClass, kWindowTitle, kWindowStyle, CW_USEDEFAULT,
-                            CW_USEDEFAULT, bounds.right - bounds.left, bounds.bottom - bounds.top,
-                            nullptr, nullptr, instance, &events);
+        const HWND handle = CreateWindowExW(
+            showWithoutActivation ? WS_EX_NOACTIVATE : 0, kWindowClass, kWindowTitle, kWindowStyle,
+            CW_USEDEFAULT, CW_USEDEFAULT, bounds.right - bounds.left, bounds.bottom - bounds.top,
+            nullptr, nullptr, instance, &events);
         if (!handle)
         {
             return PrintWin32Error("CreateWindowExW");
@@ -664,13 +670,13 @@ namespace origo::sandbox
             std::cout << swapchain.presentFenceExtension << " present fences\n";
         }
         PrintSwapchain(swapchain);
-        if (options.cancelTest || options.faultTest != rhi::WindowFaultTest::None)
+        if (showWithoutActivation)
         {
             // Keep the window drawable for Win32 WSI without activating it.
             if (!SetWindowPos(window.handle, HWND_BOTTOM, 0, 0, 0, 0,
                               SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE))
             {
-                return PrintWin32Error("SetWindowPos (window test)");
+                return PrintWin32Error("SetWindowPos (background window)");
             }
         }
         else

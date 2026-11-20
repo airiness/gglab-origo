@@ -9,7 +9,8 @@ namespace origo::sandbox
     namespace
     {
         constexpr std::string_view kUsage =
-            "Usage: origo-sandbox --list-adapters | [--window [--test-cancel acquire|record "
+            "Usage: origo-sandbox --list-adapters | [--window [--background] [--test-cancel "
+            "acquire|record "
             "continue|rebuild|close | --test-fault submit-not-enqueued|cleanup-not-enqueued|"
             "cleanup-exhausted|present-not-enqueued|wait-timeout|wait-exhausted|device-lost] "
             "| --clear-red | --capture-clears R G B A R G B A] [--adapter <uuid>]";
@@ -99,6 +100,7 @@ namespace origo::sandbox
 
         OffscreenOptions options;
         bool window = false;
+        bool background = false;
         std::optional<WindowCancelTest> cancelTest;
         auto faultTest = rhi::WindowFaultTest::None;
         for (int i = 1; i < argc; ++i)
@@ -132,6 +134,10 @@ namespace origo::sandbox
                     }
                 }
                 options.action = colors;
+            }
+            else if (arg == "--background" && !background)
+            {
+                background = true;
             }
             else if (arg == "--test-cancel" && !cancelTest &&
                      faultTest == rhi::WindowFaultTest::None && argc - i > 2)
@@ -168,9 +174,9 @@ namespace origo::sandbox
         }
         if (window)
         {
-            return WindowOptions{options.requestedAdapter, cancelTest, faultTest};
+            return WindowOptions{options.requestedAdapter, cancelTest, faultTest, background};
         }
-        if (cancelTest || faultTest != rhi::WindowFaultTest::None)
+        if (background || cancelTest || faultTest != rhi::WindowFaultTest::None)
         {
             return CommandLineError{kUsage};
         }

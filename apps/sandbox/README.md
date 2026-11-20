@@ -72,8 +72,9 @@ The window shows red for about one second, then stays cyan until closed with
 Escape or the close button. Resize it, then minimize and restore it. Once any
 already-acquired image has been returned, no new frames are acquired or
 submitted while minimized. On resize or restore, the sandbox rebuilds the
-swapchain on the same device and surface and redraws the current color. Interactive dragging is coalesced by the Win32 message loop;
-the new extent is applied after the drag ends.
+swapchain on the same device and surface and redraws the current color.
+Interactive dragging is coalesced by the Win32 message loop; the new extent
+is applied after the drag ends.
 
 The log reports the selected GPU, the actual extent and FIFO mode of each
 swapchain generation, and the image index and graphics timeline value of each
@@ -88,10 +89,10 @@ generation with base WSI. In the latter case the sandbox may redraw the same
 color to obtain that proof. At final shutdown, base WSI still uses device idle
 without a separate completion fence for the last present.
 
-`--test-cancel` and `--test-fault` show the window at the bottom of the Z order
-without activating it. The window is neither hidden nor minimized, so the
-runs still exercise Win32 WSI. The logs do not verify desktop pixels; use
-plain `--window` to check the on-screen colors.
+`--window --background` runs the normal window loop without activating the
+window and starts it at the bottom of the Z order. `--test-cancel` and
+`--test-fault` also start without activation. The logs do not verify desktop
+pixels; use plain `--window` to check the on-screen colors.
 
 ### Run the automated window checks
 
@@ -109,12 +110,22 @@ build, `--adapter <uuid>` for a specific GPU, or repeat `--case <name>` to
 select individual checks (see `--help`). The per-process deadline is 30 seconds
 by default; override it with `--timeout <seconds>`.
 
-The default run covers the six cancellation and seven injected-fault cases
-with synchronization validation. `--api-dump` repeats the selected cases in
-separate processes with only the API dump layer of the two test layers. It
-checks the native acquire, submit, present and wait calls against the sandbox
-records. The required layer must be observed in each run; a missing layer
-is a failure, not a clean result.
+The default run covers two Win32 lifecycle cases, six cancellation cases and
+seven injected-fault cases with synchronization validation. `--api-dump`
+repeats the selected cases in separate processes with only the API dump layer
+of the two test layers. It checks the native acquire, submit, present and wait
+calls against the sandbox records. The required layer must be observed in
+each run; a missing layer is a failure, not a clean result.
+
+`resize-minimize-restore` drives the normal loop from a separate process:
+it resizes the client, minimizes before the scheduled cyan frame, holds the
+window minimized across that deadline, restores at the previous client
+extent, resizes twice more, and sends `WM_CLOSE`. `close-minimized` sends
+`WM_CLOSE` without restoring. The runner verifies the observed client sizes,
+frame timeline, generation replacement and retirement. The API dump pass
+also checks that no acquire, submit or present call occurred while minimized,
+that swapchain replacements reused the same device and surface, and that
+old generations were destroyed before close.
 
 The output contains a merged log for each case and mode and `manifest.json`
 with the executable hash, build configuration, GPU UUID and driver, actual
@@ -122,11 +133,9 @@ retirement path and per-case results. Timed-out or failed cases keep their
 logs and cause a nonzero runner exit. A terminal fault passes its check only
 if the sandbox returns the expected error and records the correct stop.
 
-These checks do not cover Win32 resize/minimize/restore events, desktop
-pixels or offscreen readback. Verify those separately; the cancellation
-rebuild cases exercise swapchain replacement directly, not a Win32 resize.
-The runner's own log and failure checks can be tested without a GPU with
-`python -m unittest discover -s tools`.
+The background window checks do not verify desktop pixels or offscreen
+readback; verify those separately. The runner's own log and failure checks
+can be tested without a GPU with `python -m unittest discover -s tools`.
 
 ### Cancel an acquired image
 

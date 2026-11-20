@@ -21,6 +21,17 @@ cleanup: acquisition 1, generation 1, image 0, graphics timeline 1, present acce
 Retirement fixture released at graphics timeline 1
 Window cancellation test passed: 1 cleanup submissions
 """
+MINIMIZED_CLOSE = """\
+Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO; 0 old generations pending
+Acquired window image: acquisition 1, generation 1, image 0
+Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
+Swapchain generation 2: 752x448, BGRA8_SRGB, 2 images, FIFO; 1 old generations pending
+Acquired window image: acquisition 2, generation 2, image 0
+Presented red: image 0, graphics timeline 2, generation 2, acquisition 2
+Released 1 old swapchain generations; 0 pending
+Window paused: no drawable area
+Window close requested: WM_CLOSE
+"""
 DEVICE_LOST = """\
 Acquired window image: acquisition 1, generation 1, image 0
 Fault test: submitted timeline 1; present accepted
@@ -42,6 +53,50 @@ class WindowChecksTests(unittest.TestCase):
         ):
             with self.subTest(after=after), self.assertRaisesRegex(ValueError, error):
                 runner.check_cancellation(RECORDED_CLOSE.replace(before, after), "record", "close")
+
+    def test_close_minimized_requires_no_dispatch_and_no_pending_generation(self):
+        events = [{"event": "open", "clientExtent": [640, 360], "generation": 1},
+                  {"event": "resize", "requestedClientExtent": [752, 448],
+                   "clientExtent": [752, 448], "generation": 2},
+                  {"event": "minimize", "iconic": True, "pausedMilliseconds": 1300},
+                  {"event": "close", "iconic": True}]
+        result = runner.check_lifecycle(MINIMIZED_CLOSE, events, close_minimized=True)
+        self.assertTrue(result["closeAcknowledged"])
+        self.assertEqual([frame["graphicsTimelineValue"] for frame in result["frames"]], [1, 2])
+        for before, after, error in (
+            (runner.PAUSED, runner.PAUSED + "\nAcquired window image: acquisition 3, generation 2, image 1",
+             "while paused"),
+            ("Released 1 old swapchain generations; 0 pending", "", "not drawn and retired"),
+            (runner.CLOSE_REQUEST, "", "WM_CLOSE acknowledgement"),
+        ):
+            with self.subTest(before=before), self.assertRaisesRegex(ValueError, error):
+                runner.check_lifecycle(MINIMIZED_CLOSE.replace(before, after), events, close_minimized=True)
+
+    def test_lifecycle_trace_rejects_even_unsuccessful_acquire_while_minimized(self):
+        def create(old, handle, width, height):
+            return ("vkCreateSwapchainKHR(...) returns VkResult VK_SUCCESS (0):\n"
+                    "    device: VkDevice = D\n    surface: VkSurfaceKHR = F\n"
+                    f"    width: uint32_t = {width}\n    height: uint32_t = {height}\n"
+                    f"    oldSwapchain: VkSwapchainKHR = {old}\n    pSwapchain: VkSwapchainKHR* = {handle}\n")
+
+        def destroy(handle):
+            return f"vkDestroySwapchainKHR(...) returns void:\n    swapchain: VkSwapchainKHR = {handle}\n"
+
+        text = create("0", "A", 640, 360) + MINIMIZED_CLOSE
+        text = text.replace("Swapchain generation 2:",
+                            create("A", "B", 752, 448) + destroy("A") + "Swapchain generation 2:")
+        text += destroy("B")
+        result = runner.check_lifecycle_api_dump(text, close_minimized=True)
+        self.assertEqual(result["swapchainDestroys"], 2)
+        self.assertEqual(result["acquireCallsWhileMinimized"], 0)
+        work = "vkAcquireNextImageKHR(...) returns VkResult VK_TIMEOUT (2):\n"
+        with self.assertRaisesRegex(ValueError, "vkAcquireNextImageKHR was called while minimized"):
+            runner.check_lifecycle_api_dump(text.replace(runner.CLOSE_REQUEST, work + runner.CLOSE_REQUEST),
+                                            close_minimized=True)
+        with self.assertRaisesRegex(ValueError, "retire its predecessor"):
+            runner.check_lifecycle_api_dump(text.replace("oldSwapchain: VkSwapchainKHR = A",
+                                                         "oldSwapchain: VkSwapchainKHR = 0"),
+                                            close_minimized=True)
 
     def test_terminal_fault_records_reservation_but_not_a_second_submit(self):
         fault = runner.FAULTS["device-lost"]
