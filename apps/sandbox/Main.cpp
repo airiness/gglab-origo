@@ -3,7 +3,6 @@
 #include "WindowHost.h"
 #include "tests/WindowTests.h"
 
-#include <format>
 #include <iostream>
 
 namespace
@@ -62,41 +61,12 @@ namespace
         return 0;
     }
 
-    int CheckRedFrame(origo::rhi::OffscreenDevice& device)
-    {
-        const auto result = device.ClearAndReadBack({1.0f, 0.0f, 0.0f, 1.0f});
-        if (const auto* error = std::get_if<origo::rhi::RhiError>(&result))
-        {
-            return PrintError(*error);
-        }
-        const auto& frame = std::get<origo::rhi::OffscreenReadback>(result);
-        constexpr origo::rhi::OffscreenReadback::Pixel kRed{255, 0, 0, 255};
-        for (size_t index = 0; index < frame.pixels.size(); ++index)
-        {
-            const auto& pixel = frame.pixels[index];
-            if (pixel != kRed)
-            {
-                std::cerr << std::format(
-                    "Red readback mismatch at ({}, {}): expected [255, 0, 0, 255], "
-                    "got [{}, {}, {}, {}] at graphics timeline {}\n",
-                    index % frame.kWidth, index / frame.kWidth, pixel[0], pixel[1], pixel[2],
-                    pixel[3], frame.graphicsTimelineValue);
-                return 1;
-            }
-        }
-        std::cout << std::format(
-            "Red readback: {}/{} pixels match [255, 0, 0, 255] ({}x{}, graphics timeline {})\n",
-            frame.pixels.size(), frame.pixels.size(), frame.kWidth, frame.kHeight,
-            frame.graphicsTimelineValue);
-        return 0;
-    }
-
     int RunOffscreen(const origo::sandbox::OffscreenOptions& options)
     {
         const auto& requested = options.requestedAdapter;
         const auto* capture = std::get_if<origo::sandbox::ClearPair>(&options.action);
         auto result = origo::rhi::OffscreenDevice::Create(requested);
-        std::cout << "Step 0 offscreen initialization\nRequested adapter: "
+        std::cout << "Offscreen initialization\nRequested adapter: "
                   << (requested ? FormatUuid(*requested) : "auto") << '\n';
         for (const auto& candidate : result.candidates)
         {
@@ -126,10 +96,6 @@ namespace
         if (capture)
         {
             return origo::sandbox::CaptureFrames(device, *capture);
-        }
-        if (std::holds_alternative<origo::sandbox::ClearRed>(options.action))
-        {
-            return CheckRedFrame(device);
         }
         return 0;
     }

@@ -223,11 +223,11 @@ namespace origo::rhi
             state->instance = std::move(inventory.instance);
             return {std::move(candidates), OffscreenDevice(std::move(state))};
         }
-        std::string reason = "no adapter meets the Step 0 offscreen requirements";
+        std::string reason = "no adapter meets the offscreen device requirements";
         if (requested)
         {
             reason = foundRequested
-                         ? "requested adapter does not meet the Step 0 offscreen requirements"
+                         ? "requested adapter does not meet the offscreen device requirements"
                          : "requested adapter UUID not found";
         }
         return {std::move(candidates), RhiError{"adapter selection", std::move(reason), {}}};

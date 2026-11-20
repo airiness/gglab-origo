@@ -10,7 +10,7 @@ namespace origo::rhi
 
     struct OffscreenDeviceResult;
 
-    // CPU-owned pixels from the fixed Step 0 RGBA8 target, in row-major order.
+    // CPU-owned pixels from the fixed-size RGBA8 target, in row-major order.
     struct OffscreenReadback
     {
         static constexpr uint32_t kWidth = 7;

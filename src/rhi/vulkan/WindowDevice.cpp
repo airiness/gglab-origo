@@ -1163,11 +1163,11 @@ namespace origo::rhi
         }
         if (!selected)
         {
-            std::string reason = "no adapter meets the Step 0 window requirements";
+            std::string reason = "no adapter meets the window device requirements";
             if (requested)
             {
                 reason = foundRequested
-                             ? "requested adapter does not meet the Step 0 window requirements"
+                             ? "requested adapter does not meet the window device requirements"
                              : "requested adapter UUID not found";
             }
             return {std::move(candidates), RhiError{"adapter selection", std::move(reason), {}}};

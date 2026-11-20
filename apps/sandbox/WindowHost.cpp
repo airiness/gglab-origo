@@ -17,7 +17,7 @@ namespace origo::sandbox
     namespace
     {
         constexpr wchar_t kWindowClass[] = L"OrigoSandboxWindow";
-        constexpr wchar_t kWindowTitle[] = L"Origo Step 0 - Window Clear";
+        constexpr wchar_t kWindowTitle[] = L"Origo Sandbox";
         constexpr DWORD kWindowStyle = WS_OVERLAPPEDWINDOW;
         constexpr DWORD kRedHoldMs = 1000;
         constexpr DWORD kRetryMs = 16;
@@ -416,7 +416,7 @@ namespace origo::sandbox
                                              static_cast<uint32_t>(client.bottom)};
         auto result = rhi::WindowDevice::Create({window.handle, instance}, clientExtent,
                                                 requestedAdapter, options.faultTest);
-        std::cout << "Step 0 window initialization\nRequested adapter: "
+        std::cout << "Window initialization\nRequested adapter: "
                   << (requestedAdapter ? FormatUuid(*requestedAdapter) : "auto") << '\n';
         for (const auto& candidate : result.candidates)
         {

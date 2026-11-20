@@ -14,7 +14,7 @@ namespace origo::sandbox
             "continue|rebuild|close | --test-fault submit-not-enqueued|cleanup-not-enqueued|"
             "cleanup-exhausted|present-not-enqueued|wait-timeout|wait-exhausted|device-lost|"
             "shutdown-wait-timeout|shutdown-device-lost] "
-            "| --clear-red | --capture-clears R G B A R G B A] [--adapter <uuid>]";
+            "| --capture-clears R G B A R G B A] [--adapter <uuid>]";
         constexpr int kCaptureChannelCount =
             static_cast<int>(ClearPair{}.size() * ClearColor{}.size());
 
@@ -114,10 +114,6 @@ namespace origo::sandbox
             if (arg == "--window" && canSetAction)
             {
                 window = true;
-            }
-            else if (arg == "--clear-red" && canSetAction)
-            {
-                options.action = ClearRed{};
             }
             else if (arg == "--capture-clears" && canSetAction && argc - i > kCaptureChannelCount)
             {

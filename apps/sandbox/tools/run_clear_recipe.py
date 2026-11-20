@@ -1,4 +1,4 @@
-"""Run or independently verify the two-frame Step 0 offscreen recipe."""
+"""Run or independently verify the two-frame offscreen clear recipe."""
 
 import argparse
 import ast
@@ -21,7 +21,7 @@ if not __package__:  # Allow direct execution as well as python -m.
 from apps.sandbox.tools.vulkan_layers import check_layers, layer_environment, layer_settings
 
 
-DEFAULT_RECIPE = ROOT / "apps/sandbox/recipes/step0-red-cyan.json"
+DEFAULT_RECIPE = ROOT / "apps/sandbox/recipes/red-cyan.json"
 DEFAULT_SANDBOX = ROOT / "build/windows-vs2026-x64/Develop/origo-sandbox.exe"
 FRAME_IDS = ("red", "cyan")
 NPY_MAGIC = b"\x93NUMPY\x01\x00"
@@ -31,9 +31,9 @@ def read_recipe(path):
     source = path.read_bytes()
     recipe = json.loads(source)
     setup = {"target": "offscreen", "format": "RGBA8_UNORM", "resolution": [7, 5]}
-    if (recipe["recipeVersion"] != 1 or recipe["fixture"] != "step0-clear/v1"
+    if (recipe["recipeVersion"] != 1 or recipe["fixture"] != "offscreen-clear/v1"
             or recipe["setup"] != setup):
-        raise ValueError("Expected step0-clear/v1 with a 7x5 offscreen RGBA8_UNORM target")
+        raise ValueError("Expected offscreen-clear/v1 with a 7x5 offscreen RGBA8_UNORM target")
     steps = recipe["steps"]
     if [step["id"] for step in steps] != list(FRAME_IDS):
         raise ValueError("Expected the red and cyan steps in that order")

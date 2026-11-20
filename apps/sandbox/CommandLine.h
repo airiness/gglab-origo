@@ -18,10 +18,6 @@ namespace origo::sandbox
     {
     };
 
-    struct ClearRed
-    {
-    };
-
     enum class WindowCancelPoint
     {
         Acquired,
@@ -52,7 +48,7 @@ namespace origo::sandbox
     struct OffscreenOptions
     {
         std::optional<rhi::AdapterUuid> requestedAdapter;
-        std::variant<InitializeOnly, ClearRed, ClearPair> action;
+        std::variant<InitializeOnly, ClearPair> action;
     };
 
     struct CommandLineError
