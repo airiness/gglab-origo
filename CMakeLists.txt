@@ -49,7 +49,11 @@ if(ORIGO_BUILD_SANDBOX)
         FetchContent_MakeAvailable(nlohmann_json)
     endif()
 
-    add_executable(origo-sandbox apps/sandbox/Main.cpp apps/sandbox/ClearCapture.cpp)
+    add_executable(origo-sandbox
+        apps/sandbox/Main.cpp
+        apps/sandbox/ClearCapture.cpp
+        apps/sandbox/CommandLine.cpp
+    )
     target_compile_definitions(origo-sandbox PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
     origo_set_msvc_options(origo-sandbox)
     target_link_libraries(origo-sandbox PRIVATE origo::core origo::rhi nlohmann_json::nlohmann_json)

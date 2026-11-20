@@ -1,43 +1,13 @@
 #include "ClearCapture.h"
+#include "CommandLine.h"
 
-#include <charconv>
-#include <cmath>
 #include <format>
 #include <iostream>
-#include <string_view>
 
 namespace
 {
     using origo::sandbox::FormatUuid;
     using origo::sandbox::FormatVersion;
-
-    std::optional<origo::rhi::AdapterUuid> ParseUuid(std::string_view text)
-    {
-        if (text.size() != 36)
-        {
-            return {};
-        }
-        origo::rhi::AdapterUuid uuid{};
-        size_t offset = 0;
-        for (auto& byte : uuid)
-        {
-            if (offset == 8 || offset == 13 || offset == 18 || offset == 23)
-            {
-                if (text[offset++] != '-')
-                {
-                    return {};
-                }
-            }
-            const char* start = text.data() + offset;
-            const auto [end, error] = std::from_chars(start, start + 2, byte, 16);
-            if (error != std::errc{} || end != start + 2)
-            {
-                return {};
-            }
-            offset += 2;
-        }
-        return uuid;
-    }
 
     int PrintError(const origo::rhi::RhiError& error)
     {
@@ -119,9 +89,10 @@ namespace
         return 0;
     }
 
-    int RunOffscreen(std::optional<origo::rhi::AdapterUuid> requested, bool clearRed,
-                     const std::optional<origo::sandbox::ClearPair>& capture)
+    int RunOffscreen(const origo::sandbox::OffscreenOptions& options)
     {
+        const auto& requested = options.requestedAdapter;
+        const auto* capture = std::get_if<origo::sandbox::ClearPair>(&options.action);
         auto result = origo::rhi::OffscreenDevice::Create(requested);
         std::cout << "Step 0 offscreen initialization\nRequested adapter: "
                   << (requested ? FormatUuid(*requested) : "auto") << '\n';
@@ -154,59 +125,25 @@ namespace
         {
             return origo::sandbox::CaptureFrames(device, *capture);
         }
-        return clearRed ? CheckRedFrame(device) : 0;
+        if (std::holds_alternative<origo::sandbox::ClearRed>(options.action))
+        {
+            return CheckRedFrame(device);
+        }
+        return 0;
     }
 }
 
 int main(int argc, char** argv)
 {
-    if (argc == 2 && std::string_view(argv[1]) == "--list-adapters")
+    const auto parsed = origo::sandbox::ParseCommandLine(argc, argv);
+    if (const auto* error = std::get_if<origo::sandbox::CommandLineError>(&parsed))
+    {
+        std::cerr << error->message << '\n';
+        return 2;
+    }
+    if (std::holds_alternative<origo::sandbox::ListAdaptersCommand>(parsed))
     {
         return ListAdapters();
     }
-    std::optional<origo::rhi::AdapterUuid> requested;
-    bool clearRed = false;
-    std::optional<origo::sandbox::ClearPair> capture;
-    for (int i = 1; i < argc; ++i)
-    {
-        const std::string_view arg = argv[i];
-        if (arg == "--clear-red" && !clearRed && !capture)
-        {
-            clearRed = true;
-        }
-        else if (arg == "--capture-clears" && !clearRed && !capture && argc - i > 8)
-        {
-            for (auto& color : capture.emplace())
-            {
-                for (auto& channel : color)
-                {
-                    const std::string_view text = argv[++i];
-                    const char* end = text.data() + text.size();
-                    const auto parsed = std::from_chars(text.data(), end, channel);
-                    if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(channel) ||
-                        channel < 0.0f || channel > 1.0f)
-                    {
-                        std::cerr << "Expected a clear channel in [0, 1].\n";
-                        return 2;
-                    }
-                }
-            }
-        }
-        else if (arg == "--adapter" && !requested && i + 1 < argc)
-        {
-            requested = ParseUuid(argv[++i]);
-            if (!requested)
-            {
-                std::cerr << "Invalid adapter UUID (expected 8-4-4-4-12 hexadecimal digits).\n";
-                return 2;
-            }
-        }
-        else
-        {
-            std::cerr << "Usage: origo-sandbox --list-adapters | [--clear-red | --capture-clears R "
-                         "G B A R G B A] [--adapter <uuid>]\n";
-            return 2;
-        }
-    }
-    return RunOffscreen(requested, clearRed, capture);
+    return RunOffscreen(std::get<origo::sandbox::OffscreenOptions>(parsed));
 }
