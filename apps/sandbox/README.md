@@ -57,7 +57,7 @@ The `release` preset writes to `Release/` in the same build directory.
 For optimized code with debug symbols, use `cmake --build --preset develop`
 and run the executable under `Develop/`.
 
-See the [Step 0 acceptance record](acceptance.md) for the tested builds, adapters, results and limits.
+The tested builds, adapters, results and limits are recorded in the branch notes of the [Origo design documents](https://github.com/airiness/gglab-origo-docs) (`worklog/0003-vulkan-sandbox.md`).
 
 ## Step 0 window smoke test
 
