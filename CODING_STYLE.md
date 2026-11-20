@@ -21,6 +21,32 @@ Choose verbs that communicate the observable state. A successful `Submit` means 
 - Aim for 100 columns. Keep short uniform table records together when that helps readers compare fields. For an intentionally aligned table, a narrow pair of `// clang-format off` and `// clang-format on` markers can preserve its rows.
 - Use UTF-8 without BOM and LF for authored source. End each nonempty source file with a newline. Git attributes define checkout exceptions, including CRLF for Windows batch files. Preserve literal bytes in raw strings and fixtures. Put byte-exact fixtures under `fixtures/byte-exact/` or mark their paths explicitly in [.gitattributes](.gitattributes).
 
+## Folders and targets
+
+Choose a file's folder by its role. Visual Studio filters mirror the folders under each target's root, so the folder is also where readers find the file. Don't define filters by hand.
+
+| Folder | Contents |
+|---|---|
+| `src/<module>/include/origo/<module>/` | Public API of the module |
+| `src/<module>/<backend>/` | Backend implementation and its private headers, such as `vulkan/` |
+| `src/<module>/tests/`, `apps/<app>/tests/` | Tests of that module or application |
+| `apps/<app>/` | Application sources |
+| `apps/<app>/tools/` | Scripts that people run directly |
+| `apps/<app>/recipes/` | Input data such as capture recipes |
+
+Each target registers its root with `origo_source_tree()` in `CMakeLists.txt`. On Windows, configure fails when a C++ file under a registered root belongs to no target.
+
+## Platform code
+
+Put platform-only code in its own files and select them in `CMakeLists.txt`. When a shared file must branch, test `#if ORIGO_PLATFORM(WINDOWS)` from `<origo/core/Platform.h>` instead of compiler-defined macros such as `_WIN32`. Give each supported platform its own branch. An `#else` means unsupported, never a particular other platform. Platform, compiler and graphics backend are separate choices; don't infer one from another. Include `<windows.h>` only in the source files that call Win32, with `WIN32_LEAN_AND_MEAN` and `NOMINMAX` defined just before it.
+
+## Development checks
+
+Use `ORIGO_DEV_ASSERT` for internal contracts such as thread ownership. Debug and Develop evaluate
+the expression once and report a violation to stderr before terminating. Release skips the
+expression. Keep required work outside assertions and guard any check-only state with
+`#if ORIGO_DEVELOPMENT_BUILD`.
+
 ## Format check
 
 From the repository root, run `python tools/check_format.py` (or `python3 tools/check_format.py`). People, agents and CI use the same read-only check. It needs Python 3.8+, Git and **clang-format 22** (any 22.x release; Visual Studio 2026 includes one). It looks on PATH and in Visual Studio's x64 LLVM installations on Windows, and reports the exact version it used. Set `ORIGO_CLANG_FORMAT` to an executable path to select it explicitly. A move to a new major version is its own change: update the check and reformat all sources in one commit.

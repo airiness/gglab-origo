@@ -1,0 +1,80 @@
+# Visual Studio filters that mirror source folders, and a configure check for C++ files that
+# belong to no target.
+
+# Mirrors the folders under ROOT as filters for the files of TARGET, and registers ROOT for
+# origo_check_source_trees(). Call it after the last target_sources() of the target.
+function(origo_source_tree target root)
+    cmake_path(ABSOLUTE_PATH root BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE
+               OUTPUT_VARIABLE rootPath)
+    get_target_property(targetDir ${target} SOURCE_DIR)
+    get_target_property(sources ${target} SOURCES)
+    if(NOT sources)
+        set(sources)
+    endif()
+    get_target_property(headerSets ${target} HEADER_SETS)
+    get_target_property(interfaceHeaderSets ${target} INTERFACE_HEADER_SETS)
+    foreach(setName IN LISTS headerSets interfaceHeaderSets)
+        if(NOT setName)
+            continue()
+        endif()
+        # The default set is named HEADERS and is stored in HEADER_SET.
+        if(setName STREQUAL "HEADERS")
+            get_target_property(headers ${target} HEADER_SET)
+        else()
+            get_target_property(headers ${target} HEADER_SET_${setName})
+        endif()
+        if(headers)
+            list(APPEND sources ${headers})
+        endif()
+    endforeach()
+
+    set(files)
+    foreach(source IN LISTS sources)
+        # Generator expressions are resolved only at generation time; list such files plainly.
+        if(source MATCHES [[\$<]])
+            continue()
+        endif()
+        cmake_path(ABSOLUTE_PATH source BASE_DIRECTORY "${targetDir}" NORMALIZE
+                   OUTPUT_VARIABLE file)
+        cmake_path(IS_PREFIX rootPath "${file}" NORMALIZE underRoot)
+        if(underRoot)
+            list(APPEND files "${file}")
+        endif()
+    endforeach()
+    if(NOT files)
+        message(FATAL_ERROR "${target} has no files under ${root}")
+    endif()
+    list(REMOVE_DUPLICATES files)
+    source_group(TREE "${rootPath}" FILES ${files})
+    set_property(GLOBAL APPEND PROPERTY ORIGO_SOURCE_TREE_ROOTS "${rootPath}")
+    set_property(GLOBAL APPEND PROPERTY ORIGO_SOURCE_TREE_FILES ${files})
+endfunction()
+
+# Fails configure when a C++ file under a registered root belongs to no registered target. The
+# glob only finds candidates; target source lists stay explicit. CONFIGURE_DEPENDS repeats the
+# glob on every build, so a new unlisted file is reported on the next build. Add an extension here
+# when a new kind of compiled source appears.
+function(origo_check_source_trees)
+    get_property(roots GLOBAL PROPERTY ORIGO_SOURCE_TREE_ROOTS)
+    get_property(listed GLOBAL PROPERTY ORIGO_SOURCE_TREE_FILES)
+    set(patterns)
+    foreach(root IN LISTS roots)
+        foreach(extension IN ITEMS h hpp inl cpp)
+            list(APPEND patterns "${root}/*.${extension}")
+        endforeach()
+    endforeach()
+    file(GLOB_RECURSE found LIST_DIRECTORIES false CONFIGURE_DEPENDS ${patterns})
+    list(REMOVE_DUPLICATES found)
+    set(unlisted)
+    foreach(file IN LISTS found)
+        if(NOT file IN_LIST listed)
+            cmake_path(RELATIVE_PATH file BASE_DIRECTORY "${PROJECT_SOURCE_DIR}"
+                       OUTPUT_VARIABLE relative)
+            string(APPEND unlisted "\n  ${relative}")
+        endif()
+    endforeach()
+    if(unlisted)
+        message(FATAL_ERROR "These C++ files belong to no target. List each one in its target in "
+                            "CMakeLists.txt:${unlisted}")
+    endif()
+endfunction()
