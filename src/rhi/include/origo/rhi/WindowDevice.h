@@ -73,7 +73,9 @@ namespace origo::rhi
         PresentNotEnqueued,
         WaitTimeout,
         WaitExhausted,
-        DeviceLost
+        DeviceLost,
+        ShutdownWaitTimeout,
+        ShutdownDeviceLost
     };
 
     struct WindowDeviceResult;
@@ -88,6 +90,8 @@ namespace origo::rhi
                WindowFaultTest faultTest = WindowFaultTest::None);
         WindowDevice(WindowDevice&&) noexcept;
         ~WindowDevice();
+        // Consume the device after returning the last image. Success includes the final WSI drain.
+        [[nodiscard]] std::optional<RhiError> Shutdown() &&;
         [[nodiscard]] const AdapterInfo& GetAdapterInfo() const;
         [[nodiscard]] SwapchainInfo GetSwapchainInfo() const;
         [[nodiscard]] std::variant<SwapchainRebuildStatus, RhiError>

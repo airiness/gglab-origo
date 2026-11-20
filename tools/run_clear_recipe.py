@@ -14,6 +14,8 @@ import sys
 import tempfile
 import uuid
 
+from vulkan_layers import check_layers, layer_environment, layer_settings
+
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RECIPE = ROOT / "apps/sandbox/recipes/step0-red-cyan.json"
@@ -102,13 +104,14 @@ def require_match(frame_id, comparison):
 
 
 def capture_records(args, recipe, report):
-    env = os.environ.copy()
+    strict_settings = layer_settings("sync") if args.strict_validation else {}
+    env = layer_environment(strict_settings) if strict_settings else os.environ.copy()
     debug = list(filter(None, env.get("VK_LOADER_DEBUG", "").split(",")))
     if "layer" not in debug and "all" not in debug:
         debug.append("layer")
     env["VK_LOADER_DEBUG"] = ",".join(debug)
     settings = ("VK_LOADER_DEBUG", "VK_INSTANCE_LAYERS", "VK_LOADER_LAYERS_ENABLE",
-                "VK_LOADER_LAYERS_DISABLE", "VK_LOADER_LAYERS_ALLOW", "VK_LAYER_PATH", "VK_ADD_LAYER_PATH")
+                "VK_LOADER_LAYERS_DISABLE", "VK_LOADER_LAYERS_ALLOW", "VK_LAYER_PATH", "VK_ADD_LAYER_PATH", *strict_settings)
     loader = {"log": "loader.log", "environment": {k: env[k] for k in settings if k in env}}
     report["loader"] = loader
     command = [str(args.sandbox.resolve()), "--capture-clears"]
@@ -203,6 +206,15 @@ def process_frames(args, recipe, report, records):
         raise ValueError(f"Incomplete capture (sandbox exit {report['sandboxExitCode']}); see loader.log")
 
 
+def sync_evidence(directory):
+    text = (directory / "loader.log").read_text(encoding="utf-8", errors="replace")
+    try:
+        layers = check_layers(text, "sync")
+    except ValueError as error:
+        return {"mode": "sync", "status": "failed", "error": str(error)}
+    return {"mode": "sync", "status": "passed", "observedDeviceLayers": layers}
+
+
 def capture(args):
     args.output.mkdir(parents=True, exist_ok=True)
     manifest = args.output / "manifest.json"
@@ -210,7 +222,8 @@ def capture(args):
     with manifest.open("x", encoding="utf-8") as stream:
         json.dump({"schemaVersion": 1, "status": "running"}, stream)
     report = {"schemaVersion": 1, "status": "failed", "stage": "recipe",
-              "requestedAdapter": str(args.adapter) if args.adapter else "auto", "frames": []}
+              "requestedAdapter": str(args.adapter) if args.adapter else "auto", "frames": [],
+              "validation": {"mode": "sync" if args.strict_validation else "not-required", "status": "not-checked"}}
     try:
         recipe, digest = read_recipe(args.recipe)
         report["recipe"] = {"version": recipe["recipeVersion"], "fixture": recipe["fixture"], "sha256": digest}
@@ -222,8 +235,14 @@ def capture(args):
         report["build"] = {"executable": args.sandbox.name,
                            "sha256": hashlib.sha256(args.sandbox.read_bytes()).hexdigest()}
         records = capture_records(args, recipe, report)
+        if args.strict_validation:
+            report["stage"] = "synchronization validation"
+            report["validation"] = sync_evidence(args.output)
         report["stage"] = "sandbox capture"
         process_frames(args, recipe, report, records)
+        if report["validation"]["status"] == "failed":
+            report["stage"] = "synchronization validation"
+            raise ValueError(report["validation"]["error"])
         report["status"] = "passed"
         del report["stage"]
     except (OSError, ValueError, KeyError, TypeError, SyntaxError, subprocess.TimeoutExpired) as error:
@@ -244,6 +263,13 @@ def verify(args):
     if (report["schemaVersion"] != 1 or report["status"] != "passed" or report["recipe"]["sha256"] != digest
             or report["setup"] != recipe["setup"] or len(report["frames"]) != len(FRAME_IDS)):
         raise ValueError("Expected a completed run of this recipe")
+    validation = report.get("validation", {})
+    if args.strict_validation or validation.get("mode") == "sync":
+        if validation.get("mode") != "sync" or validation.get("status") != "passed":
+            raise ValueError("Expected a capture with passing synchronization validation")
+        observed = sync_evidence(args.verify)
+        if observed != validation:
+            raise ValueError(observed.get("error", "Recorded validation differs from loader.log"))
     width, height = recipe["setup"]["resolution"]
     previous = 0
     for frame, step in zip(report["frames"], recipe["steps"]):
@@ -269,6 +295,8 @@ def main():
     parser.add_argument("--sandbox", type=Path, help="sandbox executable for capture")
     parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
     parser.add_argument("--adapter", type=uuid.UUID)
+    parser.add_argument("--strict-validation", action="store_true",
+                        help="require observed synchronization validation and a clean diagnostic log")
     args = parser.parse_args()
     if args.verify and (args.adapter or args.sandbox):
         parser.error("--adapter and --sandbox apply to capture only")

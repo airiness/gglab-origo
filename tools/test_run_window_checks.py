@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 import run_window_checks as runner
+from vulkan_layers import VALIDATION_LAYER
 
 
 RECORDED_CLOSE = """\
@@ -109,10 +110,25 @@ class WindowChecksTests(unittest.TestCase):
             runner.check_fault(DEVICE_LOST.replace("unresolved acquisition 2", "unresolved acquisition 3"),
                                "device-lost", fault)
 
+    def test_shutdown_only_fault_must_follow_successful_presentations(self):
+        frames = ("Acquired window image: acquisition 1, generation 1, image 0\n"
+                  "Presented red: image 0, graphics timeline 1, generation 1, acquisition 1\n"
+                  "Acquired window image: acquisition 2, generation 1, image 1\n"
+                  "Presented cyan: image 1, graphics timeline 2, generation 1, acquisition 2\n")
+        sim = "[simulation] vkDeviceWaitIdle: window shutdown at timeline 2, attempt 1; skipped Vulkan call (VkResult -4)\n"
+        diagnostic = ("vkDeviceWaitIdle: window shutdown: device idle; last submitted timeline 2, "
+                      "last confirmed timeline 2; no unresolved acquisition (VkResult -4)\n")
+        case = "shutdown-device-lost"
+        self.assertEqual(runner.check_shutdown_fault(frames + sim + diagnostic, case)["confirmedTimelineValue"], 2)
+        with self.assertRaisesRegex(ValueError, "final drain failure diagnostic"):
+            runner.check_shutdown_fault(frames + sim, case)
+        with self.assertRaisesRegex(ValueError, "only during final drain"):
+            runner.check_shutdown_fault(sim + frames + diagnostic, case)
+
     def test_sync_requires_layer_and_feature_evidence(self):
         layer = '[Vulkan Loader] INFO | LAYER: Inserted device layer "VK_LAYER_KHRONOS_validation"\n'
         text = layer + "  - Synchronization\n"
-        self.assertEqual(runner.check_layers(text, "sync"), [runner.VALIDATION_LAYER])
+        self.assertEqual(runner.check_layers(text, "sync"), [VALIDATION_LAYER])
         with self.assertRaisesRegex(ValueError, "not reported enabled"):
             runner.check_layers(layer, "sync")
         with self.assertRaisesRegex(ValueError, "Expected only"):

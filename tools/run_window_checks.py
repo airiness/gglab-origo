@@ -14,13 +14,12 @@ import time
 from typing import NamedTuple
 import uuid
 
+from vulkan_layers import check_layers, layer_environment, layer_settings
 from win32_sandbox_window import SandboxWindow
 
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SANDBOX = ROOT / "build/windows-vs2026-x64/Develop/origo-sandbox.exe"
-VALIDATION_LAYER = "VK_LAYER_KHRONOS_validation"
-API_DUMP_LAYER = "VK_LAYER_LUNARG_api_dump"
 
 
 class Fault(NamedTuple):
@@ -47,7 +46,9 @@ FAULTS = {
 }
 CASES = {f"cancel-{point}-{after}": ("--test-cancel", point, after)
          for point in ("acquire", "record") for after in ("continue", "rebuild", "close")}
-CASES.update((name, ("--test-fault", name)) for name in FAULTS)
+SHUTDOWN_FAULTS = {"shutdown-wait-timeout": ("vkWaitSemaphores", 2),
+                   "shutdown-device-lost": ("vkDeviceWaitIdle", -4)}
+CASES.update((name, ("--test-fault", name)) for name in (*FAULTS, *SHUTDOWN_FAULTS))
 LIFECYCLE_CASES = ("resize-minimize-restore", "close-minimized")
 CASES.update((name, ("--background",)) for name in LIFECYCLE_CASES)
 
@@ -331,6 +332,23 @@ def check_fault(text, case, fault):
     return evidence
 
 
+def check_shutdown_fault(text, case):
+    events = read_completed_frames(text)
+    require([event[3] for event in events] == ["red", "cyan"], "Shutdown fault requires two normal presentations")
+    operation, code = SHUTDOWN_FAULTS[case]
+    simulation = lines(text, SIMULATION)
+    require(len(simulation) == 1 and simulation[0].groups() == (operation, "window shutdown", "2", "1", str(code))
+            and events[-1][0] < simulation[0].start(), "Expected fault only during final drain")
+    confirmed = 0 if operation == "vkWaitSemaphores" else 2
+    error = lines(text, rf"{operation}: window shutdown: .+; last submitted timeline 2, last confirmed timeline "
+                        rf"{confirmed}; no unresolved acquisition \(VkResult {code}\)")
+    require(len(error) == 1 and error[0].start() > simulation[0].start(), "Missing final drain failure diagnostic")
+    return {"frames": [frame_record(image, value, batch) for _, image, value, batch in events],
+            "terminalDiagnostic": error[0][0], "lastSubmittedTimelineValue": 2, "confirmedTimelineValue": confirmed,
+            "simulations": [{"operation": operation, "context": "window shutdown", "timelineValue": 2,
+                             "attempt": 1, "backendCode": code, "vulkanCallSkipped": True}]}
+
+
 class ApiCall(NamedTuple):
     position: int
     result: str
@@ -555,38 +573,8 @@ def drive_window_lifecycle(command, env, log, log_path, run, timeout):
                 process.wait()
 
 
-def layer_settings(mode):
-    chosen, excluded = ((VALIDATION_LAYER, API_DUMP_LAYER) if mode == "sync" else (API_DUMP_LAYER, VALIDATION_LAYER))
-    settings = {"VK_LOADER_DEBUG": "layer", "VK_LOADER_LAYERS_ENABLE": chosen, "VK_LOADER_LAYERS_DISABLE": excluded}
-    if mode == "sync":
-        settings.update(VK_KHRONOS_VALIDATION_VALIDATE_SYNC="true",
-                        VK_KHRONOS_VALIDATION_REPORT_FLAGS="info,warn,perf,error",
-                        VK_KHRONOS_VALIDATION_DEBUG_ACTION="VK_DBG_LAYER_ACTION_LOG_MSG")
-    else:
-        settings.update(VK_APIDUMP_DETAILED="true", VK_APIDUMP_FLUSH="true", VK_APIDUMP_NO_ADDR="false",
-                        VK_APIDUMP_OUTPUT_FORMAT="text", VK_APIDUMP_OUTPUT_RANGE="0-0",
-                        VK_LUNARG_API_DUMP_FILE="false", VK_APIDUMP_PRE_DUMP="false")
-    return settings
-
-
-def check_layers(text, mode):
-    layers = re.findall(r'Insert(?:ed)? device layer "([^"]+)"', text)
-    expected, excluded = ((VALIDATION_LAYER, API_DUMP_LAYER) if mode == "sync" else (API_DUMP_LAYER, VALIDATION_LAYER))
-    require(expected in layers and not re.search(rf'Insert(?:ed)? (?:instance|device) layer "{excluded}"', text),
-            f"Expected only {expected} of the two test layers")
-    if mode == "sync":
-        require(lines(text, r" +-[ \t]+Synchronization[ \t]*"), "Synchronization validation was not reported enabled")
-    diagnostic = re.search(r"^.*(?:\bVUID-|SYNC-HAZARD|Validation (?:Error|Warning)|completion unconfirmed).*$",
-                           text, re.MULTILINE | re.IGNORECASE)
-    require(not diagnostic, diagnostic[0] if diagnostic else "")
-    return list(dict.fromkeys(layers))
-
-
 def run_case(args, report, run):
-    env = os.environ.copy()
-    for key in ("VK_INSTANCE_LAYERS", "VK_LOADER_LAYERS_ALLOW", "VK_APIDUMP_LOG_FILENAME"):
-        env.pop(key, None)
-    env.update(report["layerEnvironment"][run["mode"]])
+    env = layer_environment(report["layerEnvironment"][run["mode"]])
     log_path = args.output / run["log"]
     command = [report["build"]["executable"], *run["arguments"]]
     case = run["case"]
@@ -611,6 +599,8 @@ def run_case(args, report, run):
     fault = FAULTS.get(case)
     if lifecycle:
         evidence = check_lifecycle(text, run["windowEvents"], case == "close-minimized")
+    elif case in SHUTDOWN_FAULTS:
+        evidence = check_shutdown_fault(text, case)
     elif fault:
         evidence = check_fault(text, case, fault)
     else:
@@ -620,6 +610,14 @@ def run_case(args, report, run):
         calls = check_api_dump(text, evidence["frames"], fault)
         if lifecycle:
             calls.update(check_lifecycle_api_dump(text, case == "close-minimized"))
+        if case in SHUTDOWN_FAULTS:
+            operation, _ = SHUTDOWN_FAULTS[case]
+            simulated = lines(text, SIMULATION)[0].start()
+            fallback = api_calls(text, operation)
+            destroy = api_calls(text, "vkDestroyDevice")
+            require(len(fallback) == len(destroy) == 1 and simulated < fallback[0].position < destroy[0].position
+                    and fallback[0].result == "VkResult VK_SUCCESS (0)", "Missing real fallback drain before destroy")
+            calls["fallbackDrain"] = operation
         run["realVulkanCalls"] = calls
 
 
@@ -647,7 +645,7 @@ def run_checks(args):
         for case in cases:
             report["runs"].append({"case": case, "mode": mode, "status": "not-run", "log": f"{case}.{mode}.log",
                                    "arguments": ["--window", *CASES[case], *adapter],
-                                   "expectedSandboxExitCode": FAULTS[case].exit_code if case in FAULTS else 0})
+                                   "expectedSandboxExitCode": FAULTS[case].exit_code if case in FAULTS else int(case in SHUTDOWN_FAULTS)})
     write_manifest(manifest, report)
     report["status"] = "failed"
     try:

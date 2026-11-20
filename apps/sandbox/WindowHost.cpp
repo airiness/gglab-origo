@@ -683,19 +683,34 @@ namespace origo::sandbox
         {
             ShowWindow(window.handle, SW_SHOWNORMAL);
         }
-        if (options.faultTest != rhi::WindowFaultTest::None)
+        using Test = rhi::WindowFaultTest;
+        const bool testShutdown = options.faultTest == Test::ShutdownWaitTimeout ||
+                                  options.faultTest == Test::ShutdownDeviceLost;
+        int status = 0;
+        if (options.faultTest != Test::None && !testShutdown)
         {
-            return RunWindowFaultTest(device, options.faultTest);
+            status = RunWindowFaultTest(device, options.faultTest);
         }
-        if (options.cancelTest)
+        else
         {
-            const auto status = RunWindowCancelTest(device, clientExtent, *options.cancelTest);
-            if (status != 0 || options.cancelTest->after == WindowAfterCancel::Close)
+            if (options.cancelTest)
             {
-                return status;
+                status = RunWindowCancelTest(device, clientExtent, *options.cancelTest);
+            }
+            if (!status &&
+                (!options.cancelTest || options.cancelTest->after != WindowAfterCancel::Close))
+            {
+                status = RunWindowLoop(window.handle, events, device, clientExtent,
+                                       testShutdown || options.cancelTest.has_value());
             }
         }
-        return RunWindowLoop(window.handle, events, device, clientExtent,
-                             options.cancelTest.has_value());
+        if (!status)
+        {
+            if (auto error = std::move(device).Shutdown())
+            {
+                return PrintWindowError(*error);
+            }
+        }
+        return status;
     }
 }

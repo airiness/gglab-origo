@@ -12,7 +12,8 @@ namespace origo::sandbox
             "Usage: origo-sandbox --list-adapters | [--window [--background] [--test-cancel "
             "acquire|record "
             "continue|rebuild|close | --test-fault submit-not-enqueued|cleanup-not-enqueued|"
-            "cleanup-exhausted|present-not-enqueued|wait-timeout|wait-exhausted|device-lost] "
+            "cleanup-exhausted|present-not-enqueued|wait-timeout|wait-exhausted|device-lost|"
+            "shutdown-wait-timeout|shutdown-device-lost] "
             "| --clear-red | --capture-clears R G B A R G B A] [--adapter <uuid>]";
         constexpr int kCaptureChannelCount =
             static_cast<int>(ClearPair{}.size() * ClearColor{}.size());
@@ -79,7 +80,9 @@ namespace origo::sandbox
                 {"present-not-enqueued", Test::PresentNotEnqueued},
                 {"wait-timeout", Test::WaitTimeout},
                 {"wait-exhausted", Test::WaitExhausted},
-                {"device-lost", Test::DeviceLost}};
+                {"device-lost", Test::DeviceLost},
+                {"shutdown-wait-timeout", Test::ShutdownWaitTimeout},
+                {"shutdown-device-lost", Test::ShutdownDeviceLost}};
             for (const auto& [name, test] : cases)
             {
                 if (text == name)

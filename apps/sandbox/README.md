@@ -57,6 +57,8 @@ The `release` preset writes to `Release/` in the same build directory.
 For optimized code with debug symbols, use `cmake --build --preset develop`
 and run the executable under `Develop/`.
 
+See the [Step 0 acceptance record](acceptance.md) for the tested builds, adapters, results and limits.
+
 ## Step 0 window smoke test
 
 From a Windows desktop session, run the Develop build with `--window`:
@@ -111,7 +113,7 @@ select individual checks (see `--help`). The per-process deadline is 30 seconds
 by default; override it with `--timeout <seconds>`.
 
 The default run covers two Win32 lifecycle cases, six cancellation cases and
-seven injected-fault cases with synchronization validation. `--api-dump`
+nine injected-fault cases with synchronization validation. `--api-dump`
 repeats the selected cases in separate processes with only the API dump layer
 of the two test layers. It checks the native acquire, submit, present and wait
 calls against the sandbox records. The required layer must be observed in
@@ -177,8 +179,9 @@ Use one `--test-fault` case at a time, without `--test-cancel`:
 & $sandbox --window --test-fault device-lost
 ```
 
-The test submits and confirms a real first frame, then injects the fault on
-frame 2. A `[simulation]` line names the skipped Vulkan call, attempt and
+The frame-fault tests confirm a real first frame, then inject the fault on
+frame 2. The two `shutdown-*` cases instead run the normal window loop through
+both presentations and inject only during explicit shutdown. A `[simulation]` line names the skipped Vulkan call, attempt and
 substituted `VkResult`. The layer settings above still validate every real
 call. Collect API dumps in a separate run from synchronization validation.
 The simulation does not reset the GPU, exhaust driver memory, or delay an
@@ -193,11 +196,15 @@ actual Vulkan wait.
 | `wait-timeout` | Retry waiting for the same real timeline signal within the wait budget. Exit 0. |
 | `wait-exhausted` | Both normal waits time out. Stop dispatch, report the last confirmed point and keep the in-flight objects for teardown. Exit 1. |
 | `device-lost` | Treat the second submit as lost, not as retryable. Stop dispatch without submitting cleanup or waiting for the reservation. Exit 1. |
+| `shutdown-wait-timeout` | Both frames presented; the final graphics wait times out. Report `vkWaitSemaphores`, submitted 2, confirmed 0, and exit 1. |
+| `shutdown-device-lost` | Both frames presented and graphics completed; only the final idle wait reports device loss. Report `vkDeviceWaitIdle`, submitted and confirmed 2, and exit 1. |
 
-Expected terminal runs print `Fault test stopped as expected` and return
-nonzero, not a success result. Teardown is not injected: it uses real Vulkan
-calls to settle submissions and acquires before destroying resources. If
-completion cannot be confirmed, objects are kept until process exit. The
+A normal window exit includes the result of `WindowDevice::Shutdown()`. Earlier
+terminal frame faults print `Fault test stopped as expected` and return nonzero.
+Destructor fallback uses real Vulkan calls, never a simulated result, to decide
+whether objects can be destroyed. A successful fallback does not turn the
+reported shutdown failure into success. If completion is unconfirmed and the
+device is not known lost, objects are kept until process exit. The
 ordinary base-WSI shutdown limitation above still applies. This fixture is
 window-only and does not change offscreen capture behavior.
 
@@ -252,8 +259,8 @@ From the repository root, build the Develop sandbox, then run the checked-in
 [red/cyan recipe](recipes/step0-red-cyan.json) with Python 3.8 or newer.
 
 ```powershell
-python tools/run_clear_recipe.py --output build/runs/red-cyan
-python tools/run_clear_recipe.py --verify build/runs/red-cyan
+python tools/run_clear_recipe.py --strict-validation --output build/runs/red-cyan
+python tools/run_clear_recipe.py --strict-validation --verify build/runs/red-cyan
 ```
 
 The runner defaults to the VS 2026 Develop executable. Use `--sandbox <exe>`
@@ -272,10 +279,17 @@ and a twelve-byte row pitch.
 
 `manifest.json` records the recipe and executable hashes, build configuration,
 GPU UUID and driver details, readback layout, timeline points, and comparison
-results. The runner adds layer tracing to the child process's `VK_LOADER_DEBUG`
-and inherits the configured layer filters. `loader.log` contains the run's
-diagnostics. The manifest lists the instance and device layers the loader
-reported inserting. A null list means that scope was unreported.
+results. `--strict-validation` selects the same synchronization-validation
+settings as the window suite. Even if both arrays match, missing validation
+layer or synchronization-enable evidence, a VUID, sync hazard, or validation
+warning/error fails publication. Inspect `validation`, per-frame `comparison`,
+and `loader.log` separately. Offline verification of a strict capture rechecks
+its saved log; passing the flag to `--verify` also rejects pixel-only captures.
+
+Omit the flag on capture for the original pixel-only smoke test. It inherits
+the configured layer filters and does not require the SDK validation layer;
+`validation.status: not-checked` is not a clean validation result. Both modes
+record the layers the loader reported inserting (null means unreported).
 
 To test stale data, copy a completed result directory, replace its `cyan.npy`
 with its `red.npy`, and run `--verify` on the copy. The expected outcome is

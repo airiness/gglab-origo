@@ -367,56 +367,97 @@ namespace origo::rhi
         WindowFaultTest faultTest = WindowFaultTest::None;
         bool failed = false;
         bool queueExecutionUnknown = false;
+        bool drainedForShutdown = false;
 #if ORIGO_DEVELOPMENT_BUILD
         std::thread::id ownerThread = std::this_thread::get_id();
 #endif
+
+        std::optional<RhiError> DrainForShutdown(WindowFaultTest test)
+        {
+            if (queueExecutionUnknown)
+            {
+                return RhiError{"window shutdown", "queue execution unknown", {}};
+            }
+            if (submitted > completed)
+            {
+                const auto result = test == WindowFaultTest::ShutdownWaitTimeout
+                                        ? InjectResult("vkWaitSemaphores", "window shutdown",
+                                                       submitted, 1, VK_TIMEOUT)
+                                        : vulkan::WaitForGraphics(device, timeline, submitted);
+                if (result != VK_SUCCESS)
+                {
+                    return RhiError{"vkWaitSemaphores", "window shutdown: graphics timeline",
+                                    result};
+                }
+                completed = submitted;
+            }
+            // An acquire not consumed by a submit has no timeline completion point.
+            for (size_t index = 0; index < slots.size(); ++index)
+            {
+                const auto& slot = slots[index];
+                if (slot.completion || (pending && pending->slotIndex == index))
+                {
+                    const auto result = vkWaitForFences(device, 1, &slot.acquireFence, VK_TRUE,
+                                                        vulkan::kGraphicsWaitTimeoutNs);
+                    if (result != VK_SUCCESS)
+                    {
+                        return RhiError{"vkWaitForFences", "window shutdown: acquire fence",
+                                        result};
+                    }
+                }
+            }
+            if (submitted || pending)
+            {
+                // Base WSI has no separate fence for the last present.
+                const auto result = test == WindowFaultTest::ShutdownDeviceLost
+                                        ? InjectResult("vkDeviceWaitIdle", "window shutdown",
+                                                       submitted, 1, VK_ERROR_DEVICE_LOST)
+                                        : vkDeviceWaitIdle(device);
+                if (result != VK_SUCCESS)
+                {
+                    return RhiError{"vkDeviceWaitIdle", "window shutdown: device idle", result};
+                }
+            }
+            if (presentFenceExtension)
+            {
+                for (const auto& retired : retiredSwapchains)
+                {
+                    if (const auto result =
+                            retired->WaitForPresents(vulkan::kGraphicsWaitTimeoutNs);
+                        result != VK_SUCCESS)
+                    {
+                        return RhiError{"vkWaitForFences", "window shutdown: retired presents",
+                                        result};
+                    }
+                }
+                if (swapchain)
+                {
+                    if (const auto result =
+                            swapchain->WaitForPresents(vulkan::kGraphicsWaitTimeoutNs);
+                        result != VK_SUCCESS)
+                    {
+                        return RhiError{"vkWaitForFences", "window shutdown: current presents",
+                                        result};
+                    }
+                }
+            }
+            drainedForShutdown = true;
+            return {};
+        }
 
         ~State()
         {
             ORIGO_DEV_ASSERT(ownerThread == std::this_thread::get_id());
             if (device)
             {
-                // Never wait for a reservation or reuse storage with unconfirmed queue execution.
-                auto drained = queueExecutionUnknown ? VK_ERROR_UNKNOWN : VK_SUCCESS;
-                if (drained == VK_SUCCESS && submitted > completed)
+                // A failed explicit drain (including a simulation) is not permission to free
+                // live objects. Only the real fallback result governs fault teardown.
+                const auto error =
+                    drainedForShutdown ? std::nullopt : DrainForShutdown(WindowFaultTest::None);
+                if (error && error->backendCode != VK_ERROR_DEVICE_LOST)
                 {
-                    drained = vulkan::WaitForGraphics(device, timeline, submitted);
-                }
-                // Track WSI acquire fences separately from the graphics timeline. In particular,
-                // an acquire that never reached a submit has no timeline completion point.
-                for (size_t index = 0; drained == VK_SUCCESS && index < slots.size(); ++index)
-                {
-                    const auto& slot = slots[index];
-                    if (slot.completion || (pending && pending->slotIndex == index))
-                    {
-                        drained = vkWaitForFences(device, 1, &slot.acquireFence, VK_TRUE,
-                                                  vulkan::kGraphicsWaitTimeoutNs);
-                    }
-                }
-                if (drained == VK_SUCCESS && (submitted || pending))
-                {
-                    // For final shutdown, base WSI has no separate fence for the last present.
-                    drained = vkDeviceWaitIdle(device);
-                }
-                if (drained == VK_SUCCESS && presentFenceExtension)
-                {
-                    for (const auto& retired : retiredSwapchains)
-                    {
-                        drained = retired->WaitForPresents(vulkan::kGraphicsWaitTimeoutNs);
-                        if (drained != VK_SUCCESS)
-                        {
-                            break;
-                        }
-                    }
-                    if (drained == VK_SUCCESS && swapchain)
-                    {
-                        drained = swapchain->WaitForPresents(vulkan::kGraphicsWaitTimeoutNs);
-                    }
-                }
-                if (drained != VK_SUCCESS && drained != VK_ERROR_DEVICE_LOST)
-                {
-                    std::fprintf(stderr, "window teardown: completion unconfirmed (VkResult %d)\n",
-                                 static_cast<int>(drained));
+                    std::fprintf(stderr, "window teardown: completion unconfirmed (%s: %s)\n",
+                                 error->operation.c_str(), error->message.c_str());
                     // Retain unconfirmed Vulkan objects until process exit.
                     swapchain.release();
                     for (auto& retired : retiredSwapchains)
@@ -901,6 +942,22 @@ namespace origo::rhi
     }
     WindowDevice::WindowDevice(WindowDevice&&) noexcept = default;
     WindowDevice::~WindowDevice() = default;
+
+    std::optional<RhiError> WindowDevice::Shutdown() &&
+    {
+        auto state = std::move(m_State);
+        ORIGO_DEV_ASSERT(state->ownerThread == std::this_thread::get_id());
+        if (state->failed || state->pending)
+        {
+            return state->Stop(
+                RhiError{"window shutdown", "presentation stopped or image still outstanding", {}});
+        }
+        if (auto error = state->DrainForShutdown(state->faultTest))
+        {
+            return state->Stop(std::move(*error));
+        }
+        return {};
+    }
 
     const AdapterInfo& WindowDevice::GetAdapterInfo() const
     {
