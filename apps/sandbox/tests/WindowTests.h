@@ -1,32 +1,9 @@
 #pragma once
 
-namespace origo::rhi
-{
-    class WindowDevice;
-    struct WindowExtent;
-}
-
-namespace origo::sandbox
-{
-    struct WindowOptions;
-}
+#include "../WindowHost.h"
 
 namespace origo::sandbox::tests
 {
-    enum class WindowLoopMode
-    {
-        Interactive,
-        ExitAfterCyan,
-        Skip
-    };
-
-    struct WindowTestResult
-    {
-        int status;
-        WindowLoopMode loopMode;
-    };
-
-    bool HasWindowTests(const WindowOptions& options);
-    WindowTestResult RunWindowTests(rhi::WindowDevice& device, rhi::WindowExtent clientExtent,
-                                    const WindowOptions& options);
+    // Returns the window test requested on the command line, or an empty script.
+    [[nodiscard]] WindowScript SelectWindowTest(const WindowOptions& options);
 }

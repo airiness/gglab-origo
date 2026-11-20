@@ -1,6 +1,7 @@
 #include "ClearCapture.h"
 #include "CommandLine.h"
 #include "WindowHost.h"
+#include "tests/WindowTests.h"
 
 #include <format>
 #include <iostream>
@@ -149,7 +150,8 @@ int main(int argc, char** argv)
     if (const auto* window = std::get_if<origo::sandbox::WindowOptions>(&parsed))
     {
 #if defined(_WIN32)
-        return origo::sandbox::RunWindow(*window);
+        // The host runs whatever script it is given; the command line picks the test here.
+        return origo::sandbox::RunWindow(*window, origo::sandbox::tests::SelectWindowTest(*window));
 #else
         static_cast<void>(window);
         std::cerr << "Window mode is only available on Windows.\n";

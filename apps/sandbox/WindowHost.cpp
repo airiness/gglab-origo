@@ -2,7 +2,6 @@
 
 #include "CommandLine.h"
 #include "WindowHostSupport.h"
-#include "tests/WindowTests.h"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -379,10 +378,10 @@ namespace origo::sandbox
         }
     }
 
-    int RunWindow(const WindowOptions& options)
+    int RunWindow(const WindowOptions& options, const WindowScript& script)
     {
         const auto& requestedAdapter = options.requestedAdapter;
-        const bool showWithoutActivation = options.background || tests::HasWindowTests(options);
+        const bool showWithoutActivation = options.background || static_cast<bool>(script);
         const HINSTANCE instance = GetModuleHandleW(nullptr);
         WNDCLASSW windowClass{};
         windowClass.lpfnWndProc = HandleMessage;
@@ -468,12 +467,13 @@ namespace origo::sandbox
         {
             ShowWindow(window.handle, SW_SHOWNORMAL);
         }
-        const auto test = tests::RunWindowTests(device, clientExtent, options);
-        int status = test.status;
-        if (!status && test.loopMode != tests::WindowLoopMode::Skip)
+        const auto scripted = script ? script(device, clientExtent)
+                                     : WindowScriptResult{0, WindowLoopMode::Interactive};
+        int status = scripted.status;
+        if (!status && scripted.loopMode != WindowLoopMode::Skip)
         {
             status = RunWindowLoop(window.handle, events, device, clientExtent,
-                                   test.loopMode == tests::WindowLoopMode::ExitAfterCyan);
+                                   scripted.loopMode == WindowLoopMode::ExitAfterCyan);
         }
         if (!status)
         {

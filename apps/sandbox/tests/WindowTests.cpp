@@ -227,28 +227,35 @@ namespace origo::sandbox::tests
         }
     }
 
-    bool HasWindowTests(const WindowOptions& options)
-    {
-        return options.cancelTest || options.faultTest != rhi::WindowFaultTest::None;
-    }
-
-    WindowTestResult RunWindowTests(rhi::WindowDevice& device, rhi::WindowExtent clientExtent,
-                                    const WindowOptions& options)
+    WindowScript SelectWindowTest(const WindowOptions& options)
     {
         using Test = rhi::WindowFaultTest;
-        const bool shutdownOnly = options.faultTest == Test::ShutdownWaitTimeout ||
-                                  options.faultTest == Test::ShutdownDeviceLost;
-        if (options.faultTest != Test::None && !shutdownOnly)
+        const auto fault = options.faultTest;
+        const bool shutdownOnly =
+            fault == Test::ShutdownWaitTimeout || fault == Test::ShutdownDeviceLost;
+        if (fault != Test::None && !shutdownOnly)
         {
-            return {RunWindowFaultTest(device, options.faultTest), WindowLoopMode::Skip};
+            return [fault](rhi::WindowDevice& device, rhi::WindowExtent)
+            { return WindowScriptResult{RunWindowFaultTest(device, fault), WindowLoopMode::Skip}; };
         }
         if (options.cancelTest)
         {
-            const auto& test = *options.cancelTest;
-            const int status = RunWindowCancelTest(device, clientExtent, test);
-            return {status, test.after == WindowAfterCancel::Close ? WindowLoopMode::Skip
-                                                                   : WindowLoopMode::ExitAfterCyan};
+            return [test = *options.cancelTest](rhi::WindowDevice& device,
+                                                rhi::WindowExtent clientExtent)
+            {
+                const auto loopMode = test.after == WindowAfterCancel::Close
+                                          ? WindowLoopMode::Skip
+                                          : WindowLoopMode::ExitAfterCyan;
+                return WindowScriptResult{RunWindowCancelTest(device, clientExtent, test),
+                                          loopMode};
+            };
         }
-        return {0, shutdownOnly ? WindowLoopMode::ExitAfterCyan : WindowLoopMode::Interactive};
+        if (shutdownOnly)
+        {
+            // The device injects this fault at shutdown, after normal red and cyan frames.
+            return [](rhi::WindowDevice&, rhi::WindowExtent)
+            { return WindowScriptResult{0, WindowLoopMode::ExitAfterCyan}; };
+        }
+        return {};
     }
 }
