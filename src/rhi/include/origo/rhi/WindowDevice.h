@@ -63,15 +63,29 @@ namespace origo::rhi
         Deferred
     };
 
+    // Sandbox-only fault cases. Injection never calls Vulkan for the simulated attempt.
+    enum class WindowFaultTest
+    {
+        None,
+        SubmitNotEnqueued,
+        CleanupNotEnqueued,
+        CleanupExhausted,
+        PresentNotEnqueued,
+        WaitTimeout,
+        WaitExhausted,
+        DeviceLost
+    };
+
     struct WindowDeviceResult;
 
     class WindowDevice
     {
     public:
         // The calling thread owns the device. The native window must outlive it.
-        [[nodiscard]] static WindowDeviceResult Create(Win32WindowHandle window,
-                                                       WindowExtent clientExtent,
-                                                       std::optional<AdapterUuid> requested = {});
+        [[nodiscard]] static WindowDeviceResult
+        Create(Win32WindowHandle window, WindowExtent clientExtent,
+               std::optional<AdapterUuid> requested = {},
+               WindowFaultTest faultTest = WindowFaultTest::None);
         WindowDevice(WindowDevice&&) noexcept;
         ~WindowDevice();
         [[nodiscard]] const AdapterInfo& GetAdapterInfo() const;

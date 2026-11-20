@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <utility>
 
 namespace origo::sandbox
 {
@@ -9,8 +10,9 @@ namespace origo::sandbox
     {
         constexpr std::string_view kUsage =
             "Usage: origo-sandbox --list-adapters | [--window [--test-cancel acquire|record "
-            "continue|rebuild|close] | --clear-red | --capture-clears R G B A R G B A] "
-            "[--adapter <uuid>]";
+            "continue|rebuild|close | --test-fault submit-not-enqueued|cleanup-not-enqueued|"
+            "cleanup-exhausted|present-not-enqueued|wait-timeout|wait-exhausted|device-lost] "
+            "| --clear-red | --capture-clears R G B A R G B A] [--adapter <uuid>]";
         constexpr int kCaptureChannelCount =
             static_cast<int>(ClearPair{}.size() * ClearColor{}.size());
 
@@ -65,6 +67,27 @@ namespace origo::sandbox
             }
             return {};
         }
+
+        rhi::WindowFaultTest ParseFaultTest(std::string_view text)
+        {
+            using Test = rhi::WindowFaultTest;
+            constexpr std::pair<std::string_view, Test> cases[] = {
+                {"submit-not-enqueued", Test::SubmitNotEnqueued},
+                {"cleanup-not-enqueued", Test::CleanupNotEnqueued},
+                {"cleanup-exhausted", Test::CleanupExhausted},
+                {"present-not-enqueued", Test::PresentNotEnqueued},
+                {"wait-timeout", Test::WaitTimeout},
+                {"wait-exhausted", Test::WaitExhausted},
+                {"device-lost", Test::DeviceLost}};
+            for (const auto& [name, test] : cases)
+            {
+                if (text == name)
+                {
+                    return test;
+                }
+            }
+            return Test::None;
+        }
     }
 
     CommandLineResult ParseCommandLine(int argc, const char* const* argv)
@@ -77,6 +100,7 @@ namespace origo::sandbox
         OffscreenOptions options;
         bool window = false;
         std::optional<WindowCancelTest> cancelTest;
+        auto faultTest = rhi::WindowFaultTest::None;
         for (int i = 1; i < argc; ++i)
         {
             const std::string_view arg = argv[i];
@@ -109,7 +133,8 @@ namespace origo::sandbox
                 }
                 options.action = colors;
             }
-            else if (arg == "--test-cancel" && !cancelTest && argc - i > 2)
+            else if (arg == "--test-cancel" && !cancelTest &&
+                     faultTest == rhi::WindowFaultTest::None && argc - i > 2)
             {
                 cancelTest = ParseCancelTest(argv[i + 1], argv[i + 2]);
                 if (!cancelTest)
@@ -117,6 +142,15 @@ namespace origo::sandbox
                     return CommandLineError{kUsage};
                 }
                 i += 2;
+            }
+            else if (arg == "--test-fault" && !cancelTest &&
+                     faultTest == rhi::WindowFaultTest::None && i + 1 < argc)
+            {
+                faultTest = ParseFaultTest(argv[++i]);
+                if (faultTest == rhi::WindowFaultTest::None)
+                {
+                    return CommandLineError{kUsage};
+                }
             }
             else if (arg == "--adapter" && !options.requestedAdapter && i + 1 < argc)
             {
@@ -134,9 +168,9 @@ namespace origo::sandbox
         }
         if (window)
         {
-            return WindowOptions{options.requestedAdapter, cancelTest};
+            return WindowOptions{options.requestedAdapter, cancelTest, faultTest};
         }
-        if (cancelTest)
+        if (cancelTest || faultTest != rhi::WindowFaultTest::None)
         {
             return CommandLineError{kUsage};
         }

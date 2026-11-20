@@ -57,7 +57,7 @@ namespace origo::rhi::vulkan
         info.compositeAlpha =
             static_cast<VkCompositeAlphaFlagBitsKHR>(alphaModes & (0u - alphaModes));
         info.presentMode = VK_PRESENT_MODE_FIFO_KHR; // Required by Vulkan for window surfaces.
-        // Step 0 only draws each color once, even when parts of the window are hidden.
+        // Keep obscured pixels defined: exposing the window does not trigger a redraw.
         info.clipped = VK_FALSE;
         info.oldSwapchain = previous ? previous->m_Handle : VK_NULL_HANDLE;
 
@@ -169,6 +169,13 @@ namespace origo::rhi::vulkan
         return result;
     }
 
+    bool IsPresentEnqueued(VkResult result)
+    {
+        // Even an out-of-date or lost surface has a queued present semaphore wait.
+        return result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR ||
+               result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR;
+    }
+
     VkResult Swapchain::Present(VkQueue queue, uint32_t imageIndex)
     {
         auto& image = m_Images[imageIndex];
@@ -183,12 +190,12 @@ namespace origo::rhi::vulkan
         present.pSwapchains = &m_Handle;
         present.pImageIndices = &imageIndex;
         const auto result = vkQueuePresentKHR(queue, &present);
-        image.wasPresented = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
-        // Even an out-of-date or lost surface may have a queued present semaphore wait.
-        const bool enqueued = image.wasPresented || result == VK_ERROR_OUT_OF_DATE_KHR ||
-                              result == VK_ERROR_SURFACE_LOST_KHR;
-        m_HasQueuedPresent |= enqueued;
-        image.presentFencePending = image.presentFence && enqueued;
+        if (IsPresentEnqueued(result))
+        {
+            image.wasPresented = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
+            m_HasQueuedPresent = true;
+            image.presentFencePending = image.presentFence != VK_NULL_HANDLE;
+        }
         return result;
     }
 

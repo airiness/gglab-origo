@@ -27,7 +27,8 @@ namespace origo::rhi::vulkan
     };
 
     [[nodiscard]] VkResult CreateGraphicsTimeline(VkDevice device, VkSemaphore* timeline);
-    [[nodiscard]] VkResult WaitForGraphics(VkDevice device, VkSemaphore timeline, uint64_t value);
+    [[nodiscard]] VkResult WaitForGraphics(VkDevice device, VkSemaphore timeline, uint64_t value,
+                                           uint64_t timeoutNs = kGraphicsWaitTimeoutNs);
     [[nodiscard]] VkResult SubmitGraphics(VkQueue queue, VkCommandBuffer commands,
                                           VkSemaphore timeline, uint64_t value,
                                           std::optional<PresentSync> present = {});

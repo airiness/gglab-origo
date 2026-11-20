@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <format>
 #if ORIGO_DEVELOPMENT_BUILD
@@ -26,6 +27,8 @@ namespace origo::rhi
         constexpr size_t kFrameSlotCount = 2;
         constexpr uint64_t kAcquireTimeoutNs = 50'000'000;
         constexpr auto kColorOutput = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        constexpr unsigned kQueueAttemptCount = 2;
+        constexpr uint64_t kFaultTestTimelineValue = 2;
         constexpr std::array<float, 4> kCleanupColor{0.0f, 0.0f, 0.0f, 1.0f};
         std::atomic<uint64_t> nextAcquisitionId{1};
 
@@ -293,6 +296,12 @@ namespace origo::rhi
             uint64_t completion = 0;
         };
 
+        enum class WindowBatchKind
+        {
+            Clear,
+            Cleanup
+        };
+
         struct PendingWindowFrame
         {
             AcquiredWindowImage image;
@@ -300,7 +309,42 @@ namespace origo::rhi
             bool acquiredSuboptimal;
             uint64_t reservedValue = 0;
             bool clearRecorded = false;
+            bool graphicsSubmitted = false;
         };
+
+        bool IsDefinitelyNotEnqueued(VkResult result)
+        {
+            // Both queue submit and queue present guarantee no state change for these errors.
+            return result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        }
+
+        VkResult InjectResult(const char* operation, const char* context, uint64_t value,
+                              unsigned attempt, VkResult result)
+        {
+            const auto message =
+                std::format("[simulation] {}: {} at timeline {}, attempt {}; skipped Vulkan call "
+                            "(VkResult {})\n",
+                            operation, context, value, attempt, static_cast<int>(result));
+            std::fputs(message.c_str(), stderr);
+            return result;
+        }
+
+        template <class QueueCall>
+        VkResult TryEnqueue(const char* operation, const char* context, uint64_t value,
+                            QueueCall call)
+        {
+            auto result = call(1u);
+            for (unsigned attempt = 2;
+                 attempt <= kQueueAttemptCount && IsDefinitelyNotEnqueued(result); ++attempt)
+            {
+                const auto message = std::format(
+                    "{}: {} definitely not enqueued (VkResult {}); retry {} at timeline {}\n",
+                    operation, context, static_cast<int>(result), attempt, value);
+                std::fputs(message.c_str(), stderr);
+                result = call(attempt);
+            }
+            return result;
+        }
     }
 
     struct WindowDevice::State
@@ -318,8 +362,11 @@ namespace origo::rhi
         AdapterInfo adapter;
         std::array<FrameSlot, kFrameSlotCount> slots;
         uint64_t submitted = 0;
+        uint64_t completed = 0;
         std::optional<PendingWindowFrame> pending;
+        WindowFaultTest faultTest = WindowFaultTest::None;
         bool failed = false;
+        bool queueExecutionUnknown = false;
 #if ORIGO_DEVELOPMENT_BUILD
         std::thread::id ownerThread = std::this_thread::get_id();
 #endif
@@ -329,13 +376,22 @@ namespace origo::rhi
             ORIGO_DEV_ASSERT(ownerThread == std::this_thread::get_id());
             if (device)
             {
-                // An acquire that never reached a graphics submit is not covered by a timeline point.
-                VkResult drained = VK_SUCCESS;
-                if (pending)
+                // Never wait for a reservation or reuse storage with unconfirmed queue execution.
+                auto drained = queueExecutionUnknown ? VK_ERROR_UNKNOWN : VK_SUCCESS;
+                if (drained == VK_SUCCESS && submitted > completed)
                 {
-                    const auto fence = slots[pending->slotIndex].acquireFence;
-                    drained =
-                        vkWaitForFences(device, 1, &fence, VK_TRUE, vulkan::kGraphicsWaitTimeoutNs);
+                    drained = vulkan::WaitForGraphics(device, timeline, submitted);
+                }
+                // Track WSI acquire fences separately from the graphics timeline. In particular,
+                // an acquire that never reached a submit has no timeline completion point.
+                for (size_t index = 0; drained == VK_SUCCESS && index < slots.size(); ++index)
+                {
+                    const auto& slot = slots[index];
+                    if (slot.completion || (pending && pending->slotIndex == index))
+                    {
+                        drained = vkWaitForFences(device, 1, &slot.acquireFence, VK_TRUE,
+                                                  vulkan::kGraphicsWaitTimeoutNs);
+                    }
                 }
                 if (drained == VK_SUCCESS && (submitted || pending))
                 {
@@ -385,6 +441,71 @@ namespace origo::rhi
             {
                 vkDestroySurfaceKHR(instance.get(), surface, nullptr);
             }
+        }
+
+        RhiError Stop(RhiError error)
+        {
+            failed = true;
+            error.message += std::format("; last submitted timeline {}, last confirmed timeline {}",
+                                         submitted, completed);
+            if (pending)
+            {
+                const auto& image = pending->image;
+                error.message += std::format(
+                    "; unresolved acquisition {} (generation {}, image {}, {} timeline {})",
+                    image.acquisitionId, image.generation, image.imageIndex,
+                    pending->graphicsSubmitted ? "submitted"
+                                               : "reserved but not confirmed submitted",
+                    pending->reservedValue);
+            }
+            else
+            {
+                error.message += "; no unresolved acquisition";
+            }
+            return error;
+        }
+
+        VkResult WaitForCompletion(uint64_t value)
+        {
+            ORIGO_DEV_ASSERT(value != 0 && value <= submitted);
+            if (value <= completed)
+            {
+                return VK_SUCCESS;
+            }
+            using Clock = std::chrono::steady_clock;
+            using Nanoseconds = std::chrono::nanoseconds;
+            const auto deadline = Clock::now() + Nanoseconds(vulkan::kGraphicsWaitTimeoutNs);
+            const auto wait = [&](unsigned attempt, uint64_t timeoutNs)
+            {
+                if (value == kFaultTestTimelineValue &&
+                    (faultTest == WindowFaultTest::WaitExhausted ||
+                     (faultTest == WindowFaultTest::WaitTimeout && attempt == 1)))
+                {
+                    return InjectResult("vkWaitSemaphores", "window graphics wait", value, attempt,
+                                        VK_TIMEOUT);
+                }
+                return vulkan::WaitForGraphics(device, timeline, value, timeoutNs);
+            };
+            auto result = wait(1, vulkan::kGraphicsWaitTimeoutNs / 2);
+            if (result == VK_TIMEOUT)
+            {
+                const auto remaining =
+                    std::chrono::duration_cast<Nanoseconds>(deadline - Clock::now()).count();
+                if (remaining > 0)
+                {
+                    const auto message =
+                        std::format("vkWaitSemaphores: timeout waiting for submitted timeline {} "
+                                    "(VkResult {}); retry within deadline\n",
+                                    value, static_cast<int>(result));
+                    std::fputs(message.c_str(), stderr);
+                    result = wait(2, static_cast<uint64_t>(remaining));
+                }
+            }
+            if (result == VK_SUCCESS)
+            {
+                completed = value;
+            }
+            return result;
         }
 
         std::optional<RhiError> CreateFrameSlots(uint32_t queueFamilyIndex)
@@ -481,7 +602,7 @@ namespace origo::rhi
             }
             if (submitted)
             {
-                const auto result = vulkan::WaitForGraphics(device, timeline, submitted);
+                const auto result = WaitForCompletion(submitted);
                 if (result != VK_SUCCESS)
                 {
                     return RhiError{
@@ -521,7 +642,7 @@ namespace origo::rhi
             auto& slot = slots[slotIndex];
             if (slot.completion)
             {
-                const VkResult result = vulkan::WaitForGraphics(device, timeline, slot.completion);
+                const VkResult result = WaitForCompletion(slot.completion);
                 if (result != VK_SUCCESS)
                 {
                     return RhiError{"vkWaitSemaphores",
@@ -655,36 +776,108 @@ namespace origo::rhi
             {
                 return std::move(*error);
             }
-            return SubmitPending(commands, "window cleanup");
+            return SubmitPending(commands, WindowBatchKind::Cleanup);
+        }
+
+        VkResult SubmitWindowGraphics(VkCommandBuffer commands, WindowBatchKind batch,
+                                      vulkan::PresentSync sync, uint64_t value, unsigned attempt)
+        {
+            if (value == kFaultTestTimelineValue)
+            {
+                if (batch == WindowBatchKind::Clear && attempt == 1)
+                {
+                    if (faultTest == WindowFaultTest::SubmitNotEnqueued)
+                    {
+                        return InjectResult("vkQueueSubmit2", "window clear", value, attempt,
+                                            VK_ERROR_OUT_OF_HOST_MEMORY);
+                    }
+                    if (faultTest == WindowFaultTest::DeviceLost)
+                    {
+                        return InjectResult("vkQueueSubmit2", "window clear", value, attempt,
+                                            VK_ERROR_DEVICE_LOST);
+                    }
+                }
+                if (batch == WindowBatchKind::Cleanup &&
+                    (faultTest == WindowFaultTest::CleanupExhausted ||
+                     (faultTest == WindowFaultTest::CleanupNotEnqueued && attempt == 1)))
+                {
+                    return InjectResult("vkQueueSubmit2", "window cleanup", value, attempt,
+                                        VK_ERROR_OUT_OF_HOST_MEMORY);
+                }
+            }
+            return vulkan::SubmitGraphics(queue, commands, timeline, value, sync);
         }
 
         std::variant<WindowFrame, RhiError> SubmitPending(VkCommandBuffer commands,
-                                                          const char* frameKind)
+                                                          WindowBatchKind batch)
         {
             auto& frame = *pending;
             auto& slot = slots[frame.slotIndex];
             const auto index = frame.image.imageIndex;
+            const auto frameKind =
+                batch == WindowBatchKind::Cleanup ? "window cleanup" : "window clear";
             if (const auto ready = swapchain->PreparePresent(index, vulkan::kGraphicsWaitTimeoutNs);
                 ready != VK_SUCCESS)
             {
                 return RhiError{"prepare present", frameKind, ready};
             }
-            const auto& image = swapchain->GetImage(index);
+            const vulkan::PresentSync sync{slot.acquired,
+                                           swapchain->GetImage(index).readyToPresent};
             const auto next = frame.reservedValue;
-            const bool acquiredSuboptimal = frame.acquiredSuboptimal;
             const auto queued =
-                vulkan::SubmitGraphics(queue, commands, timeline, next,
-                                       vulkan::PresentSync{slot.acquired, image.readyToPresent});
+                TryEnqueue("vkQueueSubmit2", frameKind, next, [&](unsigned attempt)
+                           { return SubmitWindowGraphics(commands, batch, sync, next, attempt); });
             if (queued != VK_SUCCESS)
             {
+                if (IsDefinitelyNotEnqueued(queued) && batch == WindowBatchKind::Clear)
+                {
+                    // The original batch cannot run. Return the same image with the same value.
+                    auto cleanup = CancelPending();
+                    if (auto* error = std::get_if<RhiError>(&cleanup))
+                    {
+                        error->message +=
+                            std::format("; clear submit retry exhausted (VkResult {})",
+                                        static_cast<int>(queued));
+                        return std::move(*error);
+                    }
+                    return RhiError{
+                        "vkQueueSubmit2",
+                        std::format(
+                            "clear retry exhausted; image {} returned by cleanup at timeline {}",
+                            index, next),
+                        queued};
+                }
+                queueExecutionUnknown =
+                    !IsDefinitelyNotEnqueued(queued) && queued != VK_ERROR_DEVICE_LOST;
                 return RhiError{"vkQueueSubmit2", std::format("{} for image {}", frameKind, index),
                                 queued};
             }
             submitted = next;
             slot.completion = next;
-            pending.reset();
+            frame.graphicsSubmitted = true;
 
-            const auto presented = swapchain->Present(queue, index);
+            const bool acquiredSuboptimal = frame.acquiredSuboptimal;
+            const auto presented =
+                TryEnqueue("vkQueuePresentKHR", frameKind, next,
+                           [&](unsigned attempt)
+                           {
+                               if (faultTest == WindowFaultTest::PresentNotEnqueued &&
+                                   next == kFaultTestTimelineValue && attempt == 1)
+                               {
+                                   return InjectResult("vkQueuePresentKHR", frameKind, next,
+                                                       attempt, VK_ERROR_OUT_OF_HOST_MEMORY);
+                               }
+                               return swapchain->Present(queue, index);
+                           });
+            if (vulkan::IsPresentEnqueued(presented))
+            {
+                pending.reset();
+            }
+            else
+            {
+                queueExecutionUnknown =
+                    !IsDefinitelyNotEnqueued(presented) && presented != VK_ERROR_DEVICE_LOST;
+            }
             if (presented == VK_ERROR_OUT_OF_DATE_KHR)
             {
                 return WindowFrame{WindowFrameStatus::OutOfDate, next};
@@ -742,7 +935,10 @@ namespace origo::rhi
                 "rebuild swapchain", "return the outstanding image before rebuilding", {}};
         }
         auto result = m_State->RebuildSwapchain(clientExtent);
-        m_State->failed = std::holds_alternative<RhiError>(result);
+        if (auto* error = std::get_if<RhiError>(&result))
+        {
+            return m_State->Stop(std::move(*error));
+        }
         return result;
     }
 
@@ -760,7 +956,10 @@ namespace origo::rhi
                             {}};
         }
         auto acquired = m_State->AcquireImage();
-        m_State->failed = std::holds_alternative<RhiError>(acquired);
+        if (auto* error = std::get_if<RhiError>(&acquired))
+        {
+            return m_State->Stop(std::move(*error));
+        }
         return acquired;
     }
 
@@ -777,10 +976,11 @@ namespace origo::rhi
             return RhiError{"record clear", "a batch has already been prepared for this image", {}};
         }
         auto result = m_State->RecordClear(color);
-        if (const auto* error = std::get_if<RhiError>(&result))
+        if (auto* error = std::get_if<RhiError>(&result);
+            error && error->backendCode == VK_ERROR_DEVICE_LOST)
         {
             // Other recording failures leave the image cancellable with its reserved value.
-            m_State->failed = error->backendCode == VK_ERROR_DEVICE_LOST;
+            return m_State->Stop(std::move(*error));
         }
         return result;
     }
@@ -797,8 +997,11 @@ namespace origo::rhi
             return RhiError{"submit window clear", "the clear batch has not been recorded", {}};
         }
         const auto commands = m_State->slots[m_State->pending->slotIndex].clearCommands;
-        auto result = m_State->SubmitPending(commands, "window clear");
-        m_State->failed = std::holds_alternative<RhiError>(result);
+        auto result = m_State->SubmitPending(commands, WindowBatchKind::Clear);
+        if (auto* error = std::get_if<RhiError>(&result))
+        {
+            return m_State->Stop(std::move(*error));
+        }
         return result;
     }
 
@@ -810,7 +1013,10 @@ namespace origo::rhi
             return std::move(*error);
         }
         auto result = m_State->CancelPending();
-        m_State->failed = std::holds_alternative<RhiError>(result);
+        if (auto* error = std::get_if<RhiError>(&result))
+        {
+            return m_State->Stop(std::move(*error));
+        }
         return result;
     }
 
@@ -823,21 +1029,22 @@ namespace origo::rhi
                             "the requested timeline value has not been submitted",
                             {}};
         }
-        if (const auto result = vulkan::WaitForGraphics(m_State->device, m_State->timeline, value);
-            result != VK_SUCCESS)
+        if (m_State->failed)
         {
-            if (result == VK_ERROR_DEVICE_LOST)
-            {
-                m_State->failed = true;
-            }
-            return RhiError{"vkWaitSemaphores", std::format("window graphics timeline {}", value),
-                            result};
+            return RhiError{
+                "wait for window graphics", "the window presentation path has stopped", {}};
+        }
+        if (const auto result = m_State->WaitForCompletion(value); result != VK_SUCCESS)
+        {
+            return m_State->Stop(RhiError{
+                "vkWaitSemaphores", std::format("window graphics timeline {}", value), result});
         }
         return {};
     }
 
     WindowDeviceResult WindowDevice::Create(Win32WindowHandle window, WindowExtent clientExtent,
-                                            std::optional<AdapterUuid> requested)
+                                            std::optional<AdapterUuid> requested,
+                                            WindowFaultTest faultTest)
     {
         auto extensions = GetWindowInstanceExtensions();
         if (auto* error = std::get_if<RhiError>(&extensions))
@@ -852,6 +1059,7 @@ namespace origo::rhi
         }
         auto& inventory = std::get<vulkan::AdapterInventory>(enumerated);
         auto state = std::make_unique<State>();
+        state->faultTest = faultTest;
         state->instance = std::move(inventory.instance);
         VkWin32SurfaceCreateInfoKHR surface{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
         surface.hwnd = static_cast<HWND>(window.hwnd);

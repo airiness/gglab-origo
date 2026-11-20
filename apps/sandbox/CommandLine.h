@@ -2,6 +2,8 @@
 
 #include "ClearCapture.h"
 
+#include <origo/rhi/WindowDevice.h>
+
 #include <optional>
 #include <string_view>
 #include <variant>
@@ -43,6 +45,7 @@ namespace origo::sandbox
     {
         std::optional<rhi::AdapterUuid> requestedAdapter;
         std::optional<WindowCancelTest> cancelTest;
+        rhi::WindowFaultTest faultTest = rhi::WindowFaultTest::None;
     };
 
     struct OffscreenOptions

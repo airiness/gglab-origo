@@ -130,13 +130,14 @@ namespace origo::rhi::vulkan
         return vkCreateSemaphore(device, &info, nullptr, timeline);
     }
 
-    VkResult WaitForGraphics(VkDevice device, VkSemaphore timeline, uint64_t value)
+    VkResult WaitForGraphics(VkDevice device, VkSemaphore timeline, uint64_t value,
+                             uint64_t timeoutNs)
     {
         VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
         wait.semaphoreCount = 1;
         wait.pSemaphores = &timeline;
         wait.pValues = &value;
-        return vkWaitSemaphores(device, &wait, kGraphicsWaitTimeoutNs);
+        return vkWaitSemaphores(device, &wait, timeoutNs);
     }
 
     VkResult SubmitGraphics(VkQueue queue, VkCommandBuffer commands, VkSemaphore timeline,

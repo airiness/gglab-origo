@@ -246,8 +246,8 @@ namespace origo::sandbox
                     return 1;
                 }
 
-                // A CPU-only retirement item tests that the caller can keep a dependency on the
-                // reservation. The real GPU storage is the slot's command pool, kept by the backend.
+                // The CPU fixture depends on the reserved value, not on which batch signals it.
+                // The backend tracks the command pool's GPU lifetime separately.
                 struct TestRetirement
                 {
                     uint64_t value;
@@ -326,6 +326,96 @@ namespace origo::sandbox
             }
             std::cout << "Window cancellation test passed: " << count << " cleanup submissions"
                       << std::endl;
+            return 0;
+        }
+
+        int ReportFaultTestStop(rhi::WindowDevice& device, rhi::AcquiredWindowImage image,
+                                const rhi::RhiError& error, std::string_view expectedOperation)
+        {
+            PrintWindowError(error);
+            const auto stopped = [](const auto& result)
+            {
+                const auto* error = std::get_if<rhi::RhiError>(&result);
+                return error && !error->backendCode &&
+                       error->message == "the window presentation path has stopped";
+            };
+            if (error.backendCode && error.operation == expectedOperation &&
+                stopped(device.AcquireImage()) && stopped(device.SubmitAndPresent(image)) &&
+                stopped(device.CancelAcquired(image)))
+            {
+                std::cout
+                    << "Fault test stopped as expected; further acquire, submit and cleanup blocked"
+                    << std::endl;
+            }
+            return 1;
+        }
+
+        int RunWindowFaultTest(rhi::WindowDevice& device, rhi::WindowFaultTest test)
+        {
+            using Test = rhi::WindowFaultTest;
+            for (uint64_t value = 1; value <= 2; ++value)
+            {
+                if (!PumpMessages())
+                {
+                    std::cerr << "Window fault test interrupted.\n";
+                    return 1;
+                }
+                const auto acquired = device.AcquireImage();
+                if (const auto* error = std::get_if<rhi::RhiError>(&acquired))
+                {
+                    return PrintWindowError(*error);
+                }
+                const auto* image = std::get_if<rhi::AcquiredWindowImage>(&acquired);
+                if (!image)
+                {
+                    std::cerr << "Window fault test could not acquire an image.\n";
+                    return 1;
+                }
+                PrintAcquired(*image);
+                const auto recorded = RecordOrCancel(device, *image, value == 1 ? kRed : kCyan);
+                if (const auto* error = std::get_if<rhi::RhiError>(&recorded))
+                {
+                    return PrintWindowError(*error);
+                }
+                const bool target = value == 2;
+                const bool cleanup =
+                    target && (test == Test::CleanupNotEnqueued || test == Test::CleanupExhausted);
+                const bool expectSubmitStop =
+                    target && (test == Test::DeviceLost || test == Test::CleanupExhausted);
+                const bool expectWaitStop = target && test == Test::WaitExhausted;
+                const auto submitted =
+                    cleanup ? CancelAndReport(device, *image) : device.SubmitAndPresent(*image);
+                if (const auto* error = std::get_if<rhi::RhiError>(&submitted))
+                {
+                    return expectSubmitStop
+                               ? ReportFaultTestStop(device, *image, *error, "vkQueueSubmit2")
+                               : PrintWindowError(*error);
+                }
+                const auto& frame = std::get<rhi::WindowFrame>(submitted);
+                if (frame.status == rhi::WindowFrameStatus::OutOfDate || expectSubmitStop ||
+                    frame.graphicsTimelineValue != std::get<uint64_t>(recorded) ||
+                    frame.graphicsTimelineValue != value)
+                {
+                    std::cerr << "Unexpected submit or present outcome during window fault test.\n";
+                    return 1;
+                }
+                std::cout << "Fault test: submitted timeline " << value << "; present accepted"
+                          << std::endl;
+                if (auto error = device.WaitForSubmittedGraphics(value))
+                {
+                    return expectWaitStop
+                               ? ReportFaultTestStop(device, *image, *error, "vkWaitSemaphores")
+                               : PrintWindowError(*error);
+                }
+                if (expectWaitStop)
+                {
+                    std::cerr
+                        << "Window fault test did not stop after the wait budget was exhausted.\n";
+                    return 1;
+                }
+                std::cout << "Fault test: confirmed timeline " << value << std::endl;
+            }
+            std::cout << "Window fault test recovered" << std::endl;
             return 0;
         }
 
@@ -534,8 +624,8 @@ namespace origo::sandbox
         }
         const rhi::WindowExtent clientExtent{static_cast<uint32_t>(client.right),
                                              static_cast<uint32_t>(client.bottom)};
-        auto result =
-            rhi::WindowDevice::Create({window.handle, instance}, clientExtent, requestedAdapter);
+        auto result = rhi::WindowDevice::Create({window.handle, instance}, clientExtent,
+                                                requestedAdapter, options.faultTest);
         std::cout << "Step 0 window initialization\nRequested adapter: "
                   << (requestedAdapter ? FormatUuid(*requestedAdapter) : "auto") << '\n';
         for (const auto& candidate : result.candidates)
@@ -566,7 +656,23 @@ namespace origo::sandbox
             std::cout << swapchain.presentFenceExtension << " present fences\n";
         }
         PrintSwapchain(swapchain);
-        ShowWindow(window.handle, SW_SHOWNORMAL);
+        if (options.cancelTest || options.faultTest != rhi::WindowFaultTest::None)
+        {
+            // Keep the window drawable for Win32 WSI without activating it.
+            if (!SetWindowPos(window.handle, HWND_BOTTOM, 0, 0, 0, 0,
+                              SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE))
+            {
+                return PrintWin32Error("SetWindowPos (window test)");
+            }
+        }
+        else
+        {
+            ShowWindow(window.handle, SW_SHOWNORMAL);
+        }
+        if (options.faultTest != rhi::WindowFaultTest::None)
+        {
+            return RunWindowFaultTest(device, options.faultTest);
+        }
         if (options.cancelTest)
         {
             const auto status = RunWindowCancelTest(device, clientExtent, *options.cancelTest);

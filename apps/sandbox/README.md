@@ -88,6 +88,11 @@ generation with base WSI. In the latter case the sandbox may redraw the same
 color to obtain that proof. At final shutdown, base WSI still uses device idle
 without a separate completion fence for the last present.
 
+`--test-cancel` and `--test-fault` show the window at the bottom of the Z order
+without activating it. The window is neither hidden nor minimized, so the
+runs still exercise Win32 WSI. The logs do not verify desktop pixels; use
+plain `--window` to check the on-screen colors.
+
 ### Cancel an acquired image
 
 If the window closes or changes size between acquire and submit, the sandbox
@@ -118,7 +123,39 @@ $env:VK_LOADER_LAYERS_ENABLE = 'VK_LAYER_KHRONOS_validation'
 $env:VK_KHRONOS_VALIDATION_VALIDATE_SYNC = 'true'
 ```
 
-Submit failure, wait timeout and device-loss injection are not implemented yet.
+### Inject a window fault
+
+Use one `--test-fault` case at a time, without `--test-cancel`:
+
+```powershell
+& $sandbox --window --test-fault submit-not-enqueued
+& $sandbox --window --test-fault wait-timeout
+& $sandbox --window --test-fault device-lost
+```
+
+The test submits and confirms a real first frame, then injects the fault on
+frame 2. A `[simulation]` line names the skipped Vulkan call, attempt and
+substituted `VkResult`. The layer settings above still validate every real
+call. Collect API dumps in a separate run from synchronization validation.
+The simulation does not reset the GPU, exhaust driver memory, or delay an
+actual Vulkan wait.
+
+| Case | Expected result |
+|---|---|
+| `submit-not-enqueued` | Retry the same clear batch and reservation once, then present. Exit 0. |
+| `cleanup-not-enqueued` | Retry the same cleanup batch once and return the original image. Exit 0. |
+| `cleanup-exhausted` | Both cleanup attempts fail before enqueue. Do not present or wait for the reservation; report the unresolved image and exit 1. |
+| `present-not-enqueued` | Retry only present; the clear is already submitted. Exit 0. |
+| `wait-timeout` | Retry waiting for the same real timeline signal within the wait budget. Exit 0. |
+| `wait-exhausted` | Both normal waits time out. Stop dispatch, report the last confirmed point and keep the in-flight objects for teardown. Exit 1. |
+| `device-lost` | Treat the second submit as lost, not as retryable. Stop dispatch without submitting cleanup or waiting for the reservation. Exit 1. |
+
+Expected terminal runs print `Fault test stopped as expected` and return
+nonzero, not a success result. Teardown is not injected: it uses real Vulkan
+calls to settle submissions and acquires before destroying resources. If
+completion cannot be confirmed, objects are kept until process exit. The
+ordinary base-WSI shutdown limitation above still applies. This fixture is
+window-only and does not change offscreen capture behavior.
 
 ## Step 0 offscreen initialization
 

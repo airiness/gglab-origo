@@ -16,6 +16,8 @@ namespace origo::rhi::vulkan
         std::string_view formatName;
     };
 
+    [[nodiscard]] bool IsPresentEnqueued(VkResult result);
+
     // Owns a single generation. The device and surface are borrowed and must outlive it.
     class Swapchain
     {
