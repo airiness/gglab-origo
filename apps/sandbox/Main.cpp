@@ -3,6 +3,8 @@
 #include "WindowHost.h"
 #include "tests/WindowTests.h"
 
+#include <origo/core/Platform.h>
+
 #include <iostream>
 
 namespace
@@ -115,7 +117,7 @@ int main(int argc, char** argv)
     }
     if (const auto* window = std::get_if<origo::sandbox::WindowOptions>(&parsed))
     {
-#if defined(_WIN32)
+#if ORIGO_PLATFORM(WINDOWS)
         // The host runs whatever script it is given; the command line picks the test here.
         return origo::sandbox::RunWindow(*window, origo::sandbox::tests::SelectWindowTest(*window));
 #else
