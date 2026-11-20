@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-import run_window_checks as runner
-from vulkan_layers import VALIDATION_LAYER
+from apps.sandbox.tests import run_window_checks as runner
+from apps.sandbox.tools.vulkan_layers import VALIDATION_LAYER
 
 
 RECORDED_CLOSE = """\

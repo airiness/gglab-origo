@@ -70,7 +70,12 @@ if(ORIGO_BUILD_SANDBOX)
     origo_set_msvc_options(origo-sandbox)
     target_link_libraries(origo-sandbox PRIVATE origo::core origo::rhi nlohmann_json::nlohmann_json)
     if(WIN32)
-        target_sources(origo-sandbox PRIVATE apps/sandbox/WindowHost.cpp)
+        target_sources(origo-sandbox PRIVATE
+            apps/sandbox/WindowHost.cpp
+            apps/sandbox/WindowHostSupport.h
+            apps/sandbox/tests/WindowTests.cpp
+            apps/sandbox/tests/WindowTests.h
+        )
         target_link_libraries(origo-sandbox PRIVATE user32)
     endif()
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-sandbox)

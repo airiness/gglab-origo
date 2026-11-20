@@ -1,6 +1,6 @@
 # Step 0 acceptance record
 
-Scope: Windows x64, Vulkan 1.4, VS 2026 Develop, the checked-in [red/cyan recipe](recipes/step0-red-cyan.json) and [window checks](../../tools/run_window_checks.py). Each window/offscreen pair used the same explicit UUID. These are execution results, not capability predictions.
+Scope: Windows x64, Vulkan 1.4, VS 2026 Develop, the checked-in [red/cyan recipe](recipes/step0-red-cyan.json) and [window checks](tests/run_window_checks.py). Each window/offscreen pair used the same explicit UUID. These are execution results, not capability predictions.
 
 | Adapter (UUID) | Vulkan / driver | Window: sync + API dump | Present retirement observed | Strict offscreen + offline verify |
 |---|---|---|---|---|
@@ -30,8 +30,8 @@ From the repository root in a Windows desktop session with Vulkan SDK layers, ch
 cmake --build --preset vs2026-develop
 $gpu = '18b9c71a-164e-2c97-1590-b88d840f7049'
 $out = 'build/runs/replay-rtx3060'
-python tools/run_window_checks.py --adapter $gpu --output "$out/window" --api-dump
-python tools/run_clear_recipe.py --strict-validation --adapter $gpu --output "$out/offscreen"
-python tools/run_clear_recipe.py --strict-validation --verify "$out/offscreen"
-python -m unittest discover -s tools
+python apps/sandbox/tests/run_window_checks.py --adapter $gpu --output "$out/window" --api-dump
+python apps/sandbox/tools/run_clear_recipe.py --strict-validation --adapter $gpu --output "$out/offscreen"
+python apps/sandbox/tools/run_clear_recipe.py --strict-validation --verify "$out/offscreen"
+python -m unittest discover -s apps/sandbox/tests
 ```

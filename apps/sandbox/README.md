@@ -102,8 +102,8 @@ From a Windows desktop session with the Vulkan SDK installed, build the
 sandbox and run the checks from the repository root with Python 3.8 or newer:
 
 ```powershell
-python tools/run_window_checks.py --output build/runs/window
-python tools/run_window_checks.py --output build/runs/window-trace --api-dump
+python apps/sandbox/tests/run_window_checks.py --output build/runs/window
+python apps/sandbox/tests/run_window_checks.py --output build/runs/window-trace --api-dump
 ```
 
 Each invocation uses one adapter and a new output directory. The default
@@ -136,8 +136,8 @@ logs and cause a nonzero runner exit. A terminal fault passes its check only
 if the sandbox returns the expected error and records the correct stop.
 
 The background window checks do not verify desktop pixels or offscreen
-readback; verify those separately. The runner's own log and failure checks
-can be tested without a GPU with `python -m unittest discover -s tools`.
+readback; verify those separately. The window and recipe runners' log and failure
+checks can be tested without a GPU with `python -m unittest discover -s apps/sandbox/tests`.
 
 ### Cancel an acquired image
 
@@ -259,8 +259,8 @@ From the repository root, build the Develop sandbox, then run the checked-in
 [red/cyan recipe](recipes/step0-red-cyan.json) with Python 3.8 or newer.
 
 ```powershell
-python tools/run_clear_recipe.py --strict-validation --output build/runs/red-cyan
-python tools/run_clear_recipe.py --strict-validation --verify build/runs/red-cyan
+python apps/sandbox/tools/run_clear_recipe.py --strict-validation --output build/runs/red-cyan
+python apps/sandbox/tools/run_clear_recipe.py --strict-validation --verify build/runs/red-cyan
 ```
 
 The runner defaults to the VS 2026 Develop executable. Use `--sandbox <exe>`

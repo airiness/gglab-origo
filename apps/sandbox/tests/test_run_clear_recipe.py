@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-import run_clear_recipe as runner
+from apps.sandbox.tools import run_clear_recipe as runner
 
 
 SYNC = '[Vulkan Loader] INFO | LAYER: Inserted device layer "VK_LAYER_KHRONOS_validation"\n  - Synchronization\n'
