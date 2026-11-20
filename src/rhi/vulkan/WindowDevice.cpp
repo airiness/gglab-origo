@@ -1,5 +1,6 @@
 #include <origo/rhi/WindowDevice.h>
 
+#include "Swapchain.h"
 #include "VulkanGraphics.h"
 
 #include <origo/core/DevAssert.h>
@@ -12,7 +13,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <format>
-#include <limits>
 #if ORIGO_DEVELOPMENT_BUILD
 #include <thread>
 #endif
@@ -42,8 +42,7 @@ namespace origo::rhi
         struct SurfaceSetup
         {
             uint32_t queueFamilyIndex;
-            VkSurfaceCapabilitiesKHR capabilities;
-            SurfaceFormat format;
+            vulkan::SwapchainSupport swapchain;
         };
 
         template <class Value, class Query>
@@ -167,7 +166,8 @@ namespace origo::rhi
                                                        VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
                                         }))
                 {
-                    return SurfaceSetup{*graphicsPresentFamily, caps, preferred};
+                    return SurfaceSetup{*graphicsPresentFamily,
+                                        {caps, preferred.format, preferred.name}};
                 }
             }
             reasons.emplace_back(
@@ -198,13 +198,6 @@ namespace origo::rhi
             VkFence acquireFence = VK_NULL_HANDLE;
             uint64_t completion = 0;
         };
-
-        struct SwapchainImage
-        {
-            VkImage image;
-            VkImageView view = VK_NULL_HANDLE;
-            VkSemaphore readyToPresent = VK_NULL_HANDLE;
-        };
     }
 
     struct WindowDevice::State
@@ -213,12 +206,9 @@ namespace origo::rhi
         VkSurfaceKHR surface = VK_NULL_HANDLE;
         VkDevice device = VK_NULL_HANDLE;
         VkQueue queue = VK_NULL_HANDLE;
-        VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+        std::unique_ptr<vulkan::Swapchain> swapchain;
         VkSemaphore timeline = VK_NULL_HANDLE;
         AdapterInfo adapter;
-        VkExtent2D extent{};
-        std::string_view format;
-        std::vector<SwapchainImage> images;
         std::array<FrameSlot, kFrameSlotCount> slots;
         uint64_t submitted = 0;
         VkFence unsubmittedAcquire = VK_NULL_HANDLE;
@@ -248,6 +238,8 @@ namespace origo::rhi
                 {
                     std::fprintf(stderr, "window teardown: completion unconfirmed (VkResult %d)\n",
                                  static_cast<int>(drained));
+                    // Retain unconfirmed Vulkan objects until process exit.
+                    swapchain.release();
                     instance.release();
                     return;
                 }
@@ -258,95 +250,13 @@ namespace origo::rhi
                     vkDestroyCommandPool(device, slot.pool, nullptr);
                 }
                 vkDestroySemaphore(device, timeline, nullptr);
-                for (const auto& image : images)
-                {
-                    vkDestroySemaphore(device, image.readyToPresent, nullptr);
-                    vkDestroyImageView(device, image.view, nullptr);
-                }
-                vkDestroySwapchainKHR(device, swapchain, nullptr);
+                swapchain.reset();
                 vkDestroyDevice(device, nullptr);
             }
             if (surface)
             {
                 vkDestroySurfaceKHR(instance.get(), surface, nullptr);
             }
-        }
-
-        std::optional<RhiError> CreateSwapchain(const SurfaceSetup& setup,
-                                                WindowExtent clientExtent)
-        {
-            const auto& caps = setup.capabilities;
-            extent = caps.currentExtent;
-            if (extent.width == std::numeric_limits<uint32_t>::max())
-            {
-                extent.width = std::clamp(clientExtent.width, caps.minImageExtent.width,
-                                          caps.maxImageExtent.width);
-                extent.height = std::clamp(clientExtent.height, caps.minImageExtent.height,
-                                           caps.maxImageExtent.height);
-            }
-            if (!extent.width || !extent.height)
-            {
-                return RhiError{"create swapchain", "window has an empty drawable extent", {}};
-            }
-            format = setup.format.name;
-            VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
-            info.surface = surface;
-            info.minImageCount = std::max(caps.minImageCount, 2u);
-            if (caps.maxImageCount != 0)
-            {
-                info.minImageCount = std::min(info.minImageCount, caps.maxImageCount);
-            }
-            info.imageFormat = setup.format.format;
-            info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-            info.imageExtent = extent;
-            info.imageArrayLayers = 1;
-            info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-            info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            info.preTransform = caps.currentTransform;
-            const auto alphaModes = caps.supportedCompositeAlpha;
-            // Prefer opaque (the low bit), otherwise use the first supported mode.
-            info.compositeAlpha =
-                static_cast<VkCompositeAlphaFlagBitsKHR>(alphaModes & (0u - alphaModes));
-            info.presentMode = VK_PRESENT_MODE_FIFO_KHR; // Required by Vulkan for window surfaces.
-            // This smoke test only draws each color once, even when parts of the window are hidden.
-            info.clipped = VK_FALSE;
-            if (auto error = CreateWindowObject(device, info, swapchain, vkCreateSwapchainKHR,
-                                                "vkCreateSwapchainKHR", "window surface"))
-            {
-                return error;
-            }
-            const auto handles = QueryWindowList<VkImage>(
-                [&](uint32_t* count, VkImage* entries)
-                { return vkGetSwapchainImagesKHR(device, swapchain, count, entries); },
-                "vkGetSwapchainImagesKHR", "window swapchain");
-            if (const auto* error = std::get_if<RhiError>(&handles))
-            {
-                return *error;
-            }
-            for (auto handle : std::get<std::vector<VkImage>>(handles))
-            {
-                auto& image = images.emplace_back(SwapchainImage{handle});
-                VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-                view.image = handle;
-                view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-                view.format = info.imageFormat;
-                view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-                if (auto error =
-                        CreateWindowObject(device, view, image.view, vkCreateImageView,
-                                           "vkCreateImageView", "swapchain color attachment"))
-                {
-                    return error;
-                }
-                // The next acquire wait for this image orders reuse after the previous present.
-                VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-                if (auto error = CreateWindowObject(device, semaphore, image.readyToPresent,
-                                                    vkCreateSemaphore, "vkCreateSemaphore",
-                                                    "swapchain image present wait"))
-                {
-                    return error;
-                }
-            }
-            return {};
         }
 
         std::optional<RhiError> CreateFrameSlots(uint32_t queueFamilyIndex)
@@ -425,22 +335,21 @@ namespace origo::rhi
             }
 
             uint32_t index = 0;
-            const auto acquired =
-                vkAcquireNextImageKHR(device, swapchain, vulkan::kGraphicsWaitTimeoutNs,
-                                      slot.acquired, slot.acquireFence, &index);
+            const auto acquired = swapchain->Acquire(vulkan::kGraphicsWaitTimeoutNs, slot.acquired,
+                                                     slot.acquireFence, index);
             if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR)
             {
                 return RhiError{"vkAcquireNextImageKHR", "window swapchain", acquired};
             }
             unsubmittedAcquire = slot.acquireFence;
-            const auto& image = images[index];
+            const auto& image = swapchain->GetImage(index);
             // Full-attachment clear discards old contents. Chain the layout transition after the
             // acquire semaphore wait at COLOR_ATTACHMENT_OUTPUT, even when discarding.
             vulkan::TransitionColorImage(slot.commands, image.image, VK_IMAGE_LAYOUT_UNDEFINED,
                                          VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, kColorOutput,
                                          VK_ACCESS_2_NONE, kColorOutput,
                                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-            vulkan::RecordAttachmentClear(slot.commands, image.view, extent, color);
+            vulkan::RecordAttachmentClear(slot.commands, image.view, swapchain->GetExtent(), color);
             vulkan::TransitionColorImage(
                 slot.commands, image.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, kColorOutput,
@@ -461,13 +370,7 @@ namespace origo::rhi
             slot.completion = next;
             unsubmittedAcquire = VK_NULL_HANDLE;
 
-            VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-            present.waitSemaphoreCount = 1;
-            present.pWaitSemaphores = &image.readyToPresent;
-            present.swapchainCount = 1;
-            present.pSwapchains = &swapchain;
-            present.pImageIndices = &index;
-            const auto presented = vkQueuePresentKHR(queue, &present);
+            const auto presented = swapchain->Present(queue, index);
             if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR)
             {
                 return RhiError{"vkQueuePresentKHR",
@@ -494,9 +397,10 @@ namespace origo::rhi
     SwapchainInfo WindowDevice::GetSwapchainInfo() const
     {
         ORIGO_DEV_ASSERT(m_State->ownerThread == std::this_thread::get_id());
-        return {{m_State->extent.width, m_State->extent.height},
-                static_cast<uint32_t>(m_State->images.size()),
-                m_State->format};
+        const auto& swapchain = *m_State->swapchain;
+        const auto extent = swapchain.GetExtent();
+        return {
+            {extent.width, extent.height}, swapchain.GetImageCount(), swapchain.GetFormatName()};
     }
 
     std::variant<WindowFrame, RhiError>
@@ -591,10 +495,14 @@ namespace origo::rhi
         }
         state->adapter = selected->info;
         state->adapter.graphicsQueueFamilyIndex = selectedSetup.queueFamilyIndex;
-        if (auto error = state->CreateSwapchain(selectedSetup, clientExtent))
+        auto swapchain =
+            vulkan::Swapchain::Create(state->device, state->surface, selectedSetup.swapchain,
+                                      {clientExtent.width, clientExtent.height});
+        if (auto* error = std::get_if<RhiError>(&swapchain))
         {
             return {std::move(candidates), std::move(*error)};
         }
+        state->swapchain = std::get<std::unique_ptr<vulkan::Swapchain>>(std::move(swapchain));
         if (auto error = state->CreateFrameSlots(selectedSetup.queueFamilyIndex))
         {
             return {std::move(candidates), std::move(*error)};

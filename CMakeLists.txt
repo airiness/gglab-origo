@@ -40,7 +40,11 @@ target_sources(origo_rhi PUBLIC
 )
 target_link_libraries(origo_rhi PRIVATE origo::core Vulkan::Vulkan)
 if(WIN32)
-    target_sources(origo_rhi PRIVATE src/rhi/vulkan/WindowDevice.cpp)
+    target_sources(origo_rhi PRIVATE
+        src/rhi/vulkan/Swapchain.cpp
+        src/rhi/vulkan/Swapchain.h
+        src/rhi/vulkan/WindowDevice.cpp
+    )
     target_sources(origo_rhi PUBLIC
         FILE_SET HEADERS FILES src/rhi/include/origo/rhi/WindowDevice.h
     )
