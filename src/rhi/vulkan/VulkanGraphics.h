@@ -24,6 +24,8 @@ namespace origo::rhi::vulkan
                               VkAccessFlags2 dstAccess);
     void RecordAttachmentClear(VkCommandBuffer commands, VkImageView view, VkExtent2D extent,
                                const std::array<float, 4>& color);
+    void BeginAttachmentClear(VkCommandBuffer commands, VkImageView view, VkExtent2D extent,
+                              const std::array<float, 4>& color);
 
     struct PresentSync
     {

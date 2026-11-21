@@ -96,8 +96,8 @@ namespace origo::rhi::vulkan
         vkCmdPipelineBarrier2(commands, &dependency);
     }
 
-    void RecordAttachmentClear(VkCommandBuffer commands, VkImageView view, VkExtent2D extent,
-                               const std::array<float, 4>& color)
+    void BeginAttachmentClear(VkCommandBuffer commands, VkImageView view, VkExtent2D extent,
+                              const std::array<float, 4>& color)
     {
         VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         attachment.imageView = view;
@@ -111,6 +111,12 @@ namespace origo::rhi::vulkan
         rendering.colorAttachmentCount = 1;
         rendering.pColorAttachments = &attachment;
         vkCmdBeginRendering(commands, &rendering);
+    }
+
+    void RecordAttachmentClear(VkCommandBuffer commands, VkImageView view, VkExtent2D extent,
+                               const std::array<float, 4>& color)
+    {
+        BeginAttachmentClear(commands, view, extent, color);
         vkCmdEndRendering(commands);
     }
 

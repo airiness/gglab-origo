@@ -1,5 +1,5 @@
-#include "OffscreenTarget.h"
 #include "SurfaceSupport.h"
+#include "VulkanDevice.h"
 #include "VulkanGraphics.h"
 #include "VulkanInstance.h"
 
@@ -117,6 +117,11 @@ namespace origo::rhi
     Instance::EnumerateAdapters(const AdapterQuery& query)
     {
         ORIGO_DEV_ASSERT(m_State->ownerThread == std::this_thread::get_id());
+        if (query.colorReadback && !vulkan::IsColorTexture(*query.colorReadback))
+        {
+            return vulkan::UsageError("enumerate adapters",
+                                      "unsupported readback texture description");
+        }
         VkSurfaceKHR surface = VK_NULL_HANDLE;
         if (query.surface)
         {
@@ -141,7 +146,7 @@ namespace origo::rhi
             vulkan::CheckGraphicsCapabilities(gpu, reasons);
             if (reasons.empty() && query.colorReadback)
             {
-                if (auto error = vulkan::CheckColorReadback(gpu, reasons))
+                if (auto error = vulkan::CheckColorReadback(gpu, *query.colorReadback, reasons))
                 {
                     return std::move(*error);
                 }

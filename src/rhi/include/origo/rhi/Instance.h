@@ -1,8 +1,10 @@
 #pragma once
 
-#include <origo/rhi/AdapterInfo.h>
+#include <origo/rhi/AdapterSelection.h>
+#include <origo/rhi/Device.h>
 
 #include <memory>
+#include <optional>
 #include <variant>
 #include <vector>
 
@@ -23,7 +25,7 @@ namespace origo::rhi
         // instance that runs the query.
         const Surface* surface = nullptr;
         // An RGBA8 color target that can be copied into host-visible memory.
-        bool colorReadback = false;
+        std::optional<TextureDesc> colorReadback;
     };
 
     class Instance
@@ -42,9 +44,12 @@ namespace origo::rhi
         [[nodiscard]] std::variant<std::vector<AdapterCandidate>, RhiError>
         EnumerateAdapters(const AdapterQuery& query = {});
 
+        [[nodiscard]] std::variant<Device, AdapterRejection, RhiError>
+        CreateDevice(const AdapterId& adapter, const DeviceDesc& desc = {});
+
     private:
         // Objects created from an instance borrow its native state.
-        friend class OffscreenDevice;
+        friend class Device;
         friend class Surface;
         friend class WindowDevice;
 

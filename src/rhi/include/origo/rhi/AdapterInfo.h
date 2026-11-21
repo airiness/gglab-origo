@@ -1,5 +1,7 @@
 #pragma once
 
+#include <origo/rhi/RhiError.h>
+
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -82,10 +84,4 @@ namespace origo::rhi
         std::vector<std::string> rejectionReasons;
     };
 
-    struct RhiError
-    {
-        std::string operation;
-        std::string message;
-        std::optional<int32_t> backendCode;
-    };
 }

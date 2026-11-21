@@ -124,6 +124,8 @@ def capture_records(args, recipe, report):
     command = [str(args.sandbox.resolve()), "--capture-clears"]
     for step in recipe["steps"]:
         command.extend(str(c) for c in step["clear"])
+    if args.row_alignment is not None:
+        command.extend(["--readback-row-alignment", str(args.row_alignment)])
     if args.adapter:
         command.extend(["--adapter", str(args.adapter)])
     log_path = args.output / loader["log"]
@@ -193,6 +195,8 @@ def process_frames(args, recipe, report, records):
         report["stage"] = f"{name}: readback"
         if (record["width"], record["height"], record["format"]) != (width, height, recipe["setup"]["format"]):
             raise ValueError("Readback geometry or format differs from the recipe")
+        if args.row_alignment is not None and record["rowPitchBytes"] % args.row_alignment:
+            raise ValueError("Readback row pitch does not satisfy the requested alignment")
         if type(point) is not int or point <= previous:
             raise ValueError(f"Graphics completion point {point} did not advance past {previous}")
         previous = point
@@ -303,11 +307,16 @@ def main():
     parser.add_argument("--sandbox", type=Path, help="sandbox executable for capture")
     parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
     parser.add_argument("--adapter", type=uuid.UUID)
+    parser.add_argument("--row-alignment", type=int, help="require this readback row alignment in bytes")
     parser.add_argument("--strict-validation", action="store_true",
                         help="require observed synchronization validation and a clean diagnostic log")
     args = parser.parse_args()
-    if args.verify and (args.adapter or args.sandbox):
-        parser.error("--adapter and --sandbox apply to capture only")
+    if args.verify and (args.adapter or args.sandbox or args.row_alignment is not None):
+        parser.error("--adapter, --sandbox and --row-alignment apply to capture only")
+    if args.row_alignment is not None:
+        alignment = args.row_alignment
+        if alignment <= 0 or alignment > 0xFFFFFFFF or alignment & (alignment - 1):
+            parser.error("--row-alignment must be a nonzero power of two in the uint32 range")
     if args.sandbox is None:
         args.sandbox = DEFAULT_SANDBOX
     try:

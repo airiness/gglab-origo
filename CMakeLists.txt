@@ -30,15 +30,17 @@ origo_source_tree(origo_core src/core)
 
 add_library(origo_rhi STATIC
     src/rhi/AdapterSelection.cpp
+    src/rhi/vulkan/CommandList.cpp
+    src/rhi/vulkan/Device.cpp
     src/rhi/vulkan/EnumerateAdapters.cpp
     src/rhi/vulkan/Instance.cpp
-    src/rhi/vulkan/OffscreenDevice.cpp
-    src/rhi/vulkan/OffscreenTarget.cpp
-    src/rhi/vulkan/OffscreenTarget.h
+    src/rhi/vulkan/Queue.cpp
+    src/rhi/vulkan/Resources.cpp
     src/rhi/vulkan/SurfaceSupport.cpp
     src/rhi/vulkan/SurfaceSupport.h
     src/rhi/vulkan/Swapchain.h
     src/rhi/vulkan/VulkanAdapters.h
+    src/rhi/vulkan/VulkanDevice.h
     src/rhi/vulkan/VulkanGraphics.cpp
     src/rhi/vulkan/VulkanGraphics.h
     src/rhi/vulkan/VulkanInstance.h
@@ -52,8 +54,13 @@ target_sources(origo_rhi PUBLIC
     FILES
         src/rhi/include/origo/rhi/AdapterInfo.h
         src/rhi/include/origo/rhi/AdapterSelection.h
+        src/rhi/include/origo/rhi/Buffer.h
+        src/rhi/include/origo/rhi/CommandList.h
+        src/rhi/include/origo/rhi/Device.h
         src/rhi/include/origo/rhi/Instance.h
-        src/rhi/include/origo/rhi/OffscreenDevice.h
+        src/rhi/include/origo/rhi/Queue.h
+        src/rhi/include/origo/rhi/RhiError.h
+        src/rhi/include/origo/rhi/Texture.h
 )
 target_link_libraries(origo_rhi PRIVATE origo::core Vulkan::Vulkan)
 if(WIN32)
@@ -131,6 +138,21 @@ if(ORIGO_BUILD_SANDBOX)
     origo_source_tree(origo-sandbox apps/sandbox)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-sandbox)
     set_property(TARGET origo-sandbox PROPERTY VS_DEBUGGER_COMMAND_ARGUMENTS "--list-adapters")
+endif()
+
+if(PROJECT_IS_TOP_LEVEL)
+    option(BUILD_TESTING "Build and register Origo tests" ON)
+    add_executable(origo-rhi-readback-tests EXCLUDE_FROM_ALL src/rhi/tests/ReadbackTests.cpp)
+    origo_set_msvc_options(origo-rhi-readback-tests)
+    target_link_libraries(origo-rhi-readback-tests PRIVATE origo::rhi)
+    set_property(TARGET origo-rhi-readback-tests PROPERTY FOLDER "Tests")
+    origo_source_tree(origo-rhi-readback-tests src/rhi/tests)
+    if(BUILD_TESTING)
+        enable_testing()
+        set_property(TARGET origo-rhi-readback-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+        add_test(NAME origo-rhi-readback COMMAND origo-rhi-readback-tests)
+        set_tests_properties(origo-rhi-readback PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 endif()
 
 # Platform-only files are listed only when their platform is configured. Check on Windows, where

@@ -5,8 +5,11 @@
 #include "tests/WindowTests.h"
 
 #include <origo/core/Platform.h>
+#include <origo/rhi/AdapterSelection.h>
+#include <origo/rhi/Instance.h>
 
 #include <iostream>
+#include <utility>
 
 namespace
 {
@@ -92,16 +95,17 @@ namespace
             return fail(*error);
         }
         auto& instance = std::get<rhi::Instance>(created);
-        auto enumerated = instance.EnumerateAdapters({.colorReadback = true});
+        constexpr auto target = origo::sandbox::kCaptureTarget;
+        auto enumerated = instance.EnumerateAdapters({.colorReadback = target});
         if (const auto* error = std::get_if<rhi::RhiError>(&enumerated))
         {
             return fail(*error);
         }
         auto selection = rhi::SelectAdapters(
             std::get<std::vector<rhi::AdapterCandidate>>(std::move(enumerated)), requested);
-        auto outcome = rhi::CreateOnSelectedAdapter<rhi::OffscreenDevice>(
+        auto outcome = rhi::CreateOnSelectedAdapter<rhi::Device>(
             selection, "offscreen device", [&](const rhi::AdapterId& adapter)
-            { return rhi::OffscreenDevice::Create(instance, adapter); });
+            { return instance.CreateDevice(adapter, {.colorReadback = target}); });
         for (const auto& candidate : selection.candidates)
         {
             std::cout << "Candidate: " << FormatUuid(candidate.adapter.deviceUuid) << " ("
@@ -115,7 +119,7 @@ namespace
         {
             return fail(*error);
         }
-        auto& device = std::get<rhi::OffscreenDevice>(outcome);
+        auto& device = std::get<rhi::Device>(outcome);
         std::cout << "Selected adapter:";
         PrintAdapter(device.GetAdapterInfo());
         std::cout << "Target format: RGBA8_UNORM\n"
@@ -123,11 +127,14 @@ namespace
                      "Enabled features: timelineSemaphore, synchronization2, dynamicRendering\n"
                      "Graphics queue: acquired (index 0)\n"
                      "Renderer features (mesh/task, bindless, AS, RayQuery): not checked\n";
-        if (capture)
+        const auto exitCode =
+            capture ? origo::sandbox::CaptureFrames(device, *capture, options.readbackRowAlignment)
+                    : ExitCode::Success;
+        if (auto error = std::move(device).Shutdown())
         {
-            return origo::sandbox::CaptureFrames(device, *capture);
+            return exitCode == ExitCode::Success ? fail(*error) : PrintError(*error);
         }
-        return ExitCode::Success;
+        return exitCode;
     }
 
     ExitCode Run(int argc, char** argv)

@@ -49,6 +49,7 @@ namespace origo::sandbox
     {
         std::optional<rhi::AdapterUuid> requestedAdapter;
         std::variant<InitializeOnly, ClearPair> action;
+        uint32_t readbackRowAlignment = 1;
     };
 
     struct CommandLineError

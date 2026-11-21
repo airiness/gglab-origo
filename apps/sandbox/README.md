@@ -83,6 +83,7 @@ From the repository root:
 ```powershell
 python apps/sandbox/tools/run_clear_recipe.py --strict-validation --output build/runs/red-cyan
 python apps/sandbox/tools/run_clear_recipe.py --strict-validation --verify build/runs/red-cyan
+python apps/sandbox/tools/run_clear_recipe.py --strict-validation --row-alignment 256 --output build/runs/red-cyan-padded
 ```
 
 The runner reads [recipes/red-cyan.json](recipes/red-cyan.json), starts the
@@ -101,10 +102,17 @@ To confirm that verification catches stale data, copy a result directory,
 replace its `cyan.npy` with its `red.npy` and run `--verify` on the copy. It
 must fail at cyan pixel (0, 0).
 
-## CPU tests
+## Tests
 
 The log checks and failure handling of both runners run without a GPU:
 
 ```powershell
 python -m unittest discover -s apps/sandbox/tests
+```
+
+The RHI readback contract test runs on each eligible Vulkan adapter. From a
+top-level build with `BUILD_TESTING=ON`:
+
+```powershell
+ctest --test-dir build/windows-vs2026-x64 -C Develop -R origo-rhi-readback --output-on-failure
 ```

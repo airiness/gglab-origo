@@ -1,5 +1,6 @@
 #include "CommandLine.h"
 
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <utility>
@@ -14,7 +15,8 @@ namespace origo::sandbox
             "continue|rebuild|close | --test-fault submit-not-enqueued|cleanup-not-enqueued|"
             "cleanup-exhausted|present-not-enqueued|wait-timeout|wait-exhausted|device-lost|"
             "shutdown-wait-timeout|shutdown-device-lost] "
-            "| --capture-clears R G B A R G B A] [--adapter <uuid>]";
+            "| --capture-clears R G B A R G B A [--readback-row-alignment <bytes>]] "
+            "[--adapter <uuid>]";
         constexpr int kCaptureChannelCount =
             static_cast<int>(ClearPair{}.size() * ClearColor{}.size());
 
@@ -104,6 +106,7 @@ namespace origo::sandbox
         OffscreenOptions options;
         bool window = false;
         bool background = false;
+        bool rowAlignmentSet = false;
         std::optional<WindowCancelTest> cancelTest;
         auto faultTest = rhi::WindowFaultTest::None;
         for (int i = 1; i < argc; ++i)
@@ -133,6 +136,18 @@ namespace origo::sandbox
                     }
                 }
                 options.action = colors;
+            }
+            else if (arg == "--readback-row-alignment" && !rowAlignmentSet && i + 1 < argc)
+            {
+                const std::string_view text = argv[++i];
+                const char* end = text.data() + text.size();
+                const auto parsed = std::from_chars(text.data(), end, options.readbackRowAlignment);
+                if (parsed.ec != std::errc{} || parsed.ptr != end ||
+                    !std::has_single_bit(options.readbackRowAlignment))
+                {
+                    return CommandLineError{"Expected a nonzero power-of-two row alignment."};
+                }
+                rowAlignmentSet = true;
             }
             else if (arg == "--background" && !background)
             {
@@ -170,6 +185,10 @@ namespace origo::sandbox
             {
                 return CommandLineError{kUsage};
             }
+        }
+        if (rowAlignmentSet && !std::holds_alternative<ClearPair>(options.action))
+        {
+            return CommandLineError{kUsage};
         }
         if (window)
         {
