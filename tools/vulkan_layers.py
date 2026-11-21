@@ -37,8 +37,12 @@ def check_layers(text, mode):
         raise ValueError(f"Expected only {expected} of the two test layers")
     if mode == "sync" and not re.search(r"^ +-[ \t]+Synchronization[ \t]*$", text, re.MULTILINE):
         raise ValueError("Synchronization validation was not reported enabled")
+    check_diagnostics(text)
+    return list(dict.fromkeys(layers))
+
+
+def check_diagnostics(text):
     diagnostic = re.search(r"^.*(?:\bVUID-|SYNC-HAZARD|Validation (?:Error|Warning)|completion unconfirmed).*$",
                            text, re.MULTILINE | re.IGNORECASE)
     if diagnostic:
         raise ValueError(diagnostic[0])
-    return list(dict.fromkeys(layers))

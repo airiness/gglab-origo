@@ -36,42 +36,6 @@ namespace origo::rhi
             vulkan::AddSwapchainRetirementDetail(adapter, presentFenceExtension);
         }
 
-#if ORIGO_DEVELOPMENT_BUILD
-        // Each case replaces calls by operation and per-operation call number, so it does not
-        // depend on timeline values. The window fault tests present one frame before the
-        // target.
-        vulkan::FaultPlan MakeFaultPlan(WindowFaultTest test)
-        {
-            using vulkan::FaultOperation;
-            using vulkan::FaultPlan;
-            constexpr auto kNotEnqueued = VK_ERROR_OUT_OF_HOST_MEMORY;
-            switch (test)
-            {
-            case WindowFaultTest::None:
-                return {};
-            case WindowFaultTest::SubmitNotEnqueued:
-            case WindowFaultTest::CleanupNotEnqueued:
-                return FaultPlan{{FaultOperation::Submit, 2, kNotEnqueued}};
-            case WindowFaultTest::CleanupExhausted:
-                return FaultPlan{{FaultOperation::Submit, 2, kNotEnqueued, true}};
-            case WindowFaultTest::PresentNotEnqueued:
-            case WindowFaultTest::CleanupPresentNotEnqueued:
-                return FaultPlan{{FaultOperation::Present, 2, kNotEnqueued}};
-            case WindowFaultTest::WaitTimeout:
-                return FaultPlan{{FaultOperation::TimelineWait, 2, VK_TIMEOUT}};
-            case WindowFaultTest::WaitExhausted:
-                return FaultPlan{{FaultOperation::TimelineWait, 2, VK_TIMEOUT, true},
-                                 {FaultOperation::ShutdownTimelineWait, 1, VK_TIMEOUT}};
-            case WindowFaultTest::DeviceLost:
-                return FaultPlan{{FaultOperation::Submit, 2, VK_ERROR_DEVICE_LOST}};
-            case WindowFaultTest::ShutdownWaitTimeout:
-                return FaultPlan{{FaultOperation::ShutdownTimelineWait, 1, VK_TIMEOUT}};
-            case WindowFaultTest::ShutdownDeviceLost:
-                return FaultPlan{{FaultOperation::ShutdownIdleWait, 1, VK_ERROR_DEVICE_LOST}};
-            }
-            return {};
-        }
-#endif
     }
 
     uint64_t vulkan::TakeObjectId()
@@ -309,13 +273,6 @@ namespace origo::rhi
         {
             return vulkan::UsageError("create device", "unsupported readback texture description");
         }
-#if !ORIGO_DEVELOPMENT_BUILD
-        if (desc.faultTest != WindowFaultTest::None)
-        {
-            return vulkan::UsageError("create device",
-                                      "fault simulation requires a development build");
-        }
-#endif
         auto found = owner.FindAdapter(adapter);
         if (auto* error = std::get_if<RhiError>(&found))
         {
@@ -378,9 +335,6 @@ namespace origo::rhi
         {
             SetPresentationDetails(state->adapter, queue.familyIndex, presentFenceExtension);
         }
-#if ORIGO_DEVELOPMENT_BUILD
-        state->faults = MakeFaultPlan(desc.faultTest);
-#endif
         vkGetPhysicalDeviceMemoryProperties(gpu.handle, &state->memory);
         VkPhysicalDeviceVulkan13Properties vulkan13{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};

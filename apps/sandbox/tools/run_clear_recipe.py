@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[3]
 if not __package__:  # Allow direct execution as well as python -m.
     sys.path.insert(0, str(ROOT))
 
-from apps.sandbox.tools.vulkan_layers import check_layers, layer_environment, layer_settings
+from tools.vulkan_layers import check_layers, layer_environment, layer_settings
 
 
 DEFAULT_RECIPE = ROOT / "apps/sandbox/recipes/red-cyan.json"

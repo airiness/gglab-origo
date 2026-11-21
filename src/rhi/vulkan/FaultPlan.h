@@ -44,7 +44,7 @@ namespace origo::rhi::vulkan
         FaultPlan() = default;
         explicit FaultPlan(std::initializer_list<FaultRule> rules) : m_Rules(rules) {}
 
-        // Each operation counts its native calls from device creation, starting at one, including
+        // Each operation counts its native calls after the plan is installed, starting at one, including
         // the calls this plan skips. The timeline value is only used for diagnostics.
         [[nodiscard]] std::optional<VkResult> TryInject(FaultOperation operation, const char* api,
                                                         const char* context,

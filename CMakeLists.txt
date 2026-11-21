@@ -32,6 +32,7 @@ add_library(origo_rhi STATIC
     src/rhi/AdapterSelection.cpp
     src/rhi/vulkan/CommandList.cpp
     src/rhi/vulkan/Device.cpp
+    src/rhi/vulkan/DeviceTestAccess.h
     src/rhi/vulkan/EnumerateAdapters.cpp
     src/rhi/vulkan/FaultPlan.cpp
     src/rhi/vulkan/FaultPlan.h
@@ -86,6 +87,12 @@ if(PROJECT_IS_TOP_LEVEL)
     foreach(header IN LISTS origo_rhi_public_headers)
         cmake_path(ABSOLUTE_PATH header BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE
                    OUTPUT_VARIABLE headerPath)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${headerPath}")
+        file(STRINGS "${headerPath}" faultInjection
+             REGEX "(WindowFaultTest|faultTest|FaultPlan|FaultRule|FaultOperation)")
+        if(faultInjection)
+            message(FATAL_ERROR "Fault injection belongs in private RHI headers: ${header}")
+        endif()
         cmake_path(GET headerPath STEM name)
         set(check "${CMAKE_CURRENT_BINARY_DIR}/rhi_public_headers/${name}.cpp")
         cmake_path(RELATIVE_PATH headerPath
@@ -128,9 +135,6 @@ if(ORIGO_BUILD_SANDBOX)
     if(WIN32)
         target_sources(origo-sandbox PRIVATE
             apps/sandbox/WindowHost.cpp
-            apps/sandbox/WindowHostSupport.h
-            apps/sandbox/tests/WindowTests.cpp
-            apps/sandbox/tests/WindowTests.h
         )
         target_link_libraries(origo-sandbox PRIVATE user32)
     endif()
@@ -151,6 +155,41 @@ if(PROJECT_IS_TOP_LEVEL)
         set_property(TARGET origo-rhi-readback-tests PROPERTY EXCLUDE_FROM_ALL OFF)
         add_test(NAME origo-rhi-readback COMMAND origo-rhi-readback-tests)
         set_tests_properties(origo-rhi-readback PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+    if(WIN32)
+        add_executable(origo-rhi-swapchain-tests EXCLUDE_FROM_ALL src/rhi/tests/SwapchainTests.cpp)
+        origo_set_msvc_options(origo-rhi-swapchain-tests)
+        target_compile_definitions(origo-rhi-swapchain-tests PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
+        target_include_directories(origo-rhi-swapchain-tests PRIVATE src/rhi/vulkan)
+        target_link_libraries(origo-rhi-swapchain-tests PRIVATE origo::core origo::rhi Vulkan::Headers user32)
+        set_property(TARGET origo-rhi-swapchain-tests PROPERTY FOLDER "Tests")
+        origo_source_tree(origo-rhi-swapchain-tests src/rhi/tests)
+        if(BUILD_TESTING)
+            find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+            set_property(TARGET origo-rhi-swapchain-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+            function(origo_add_swapchain_test scenario)
+                set(name "origo-rhi-swapchain-${scenario}")
+                add_test(NAME "${name}"
+                    COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/src/rhi/tests/run_swapchain_checks.py"
+                        --test-program "$<TARGET_FILE:origo-rhi-swapchain-tests>" --ctest-case "${scenario}"
+                    ${ARGN}
+                )
+                set_tests_properties("${name}" PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+            endfunction()
+            foreach(scenario IN ITEMS
+                    cancel-acquire-continue cancel-acquire-rebuild cancel-acquire-close
+                    cancel-record-continue cancel-record-rebuild cancel-record-close
+                    rebuild-chain-fifo rebuild-chain-mailbox)
+                origo_add_swapchain_test("${scenario}")
+            endforeach()
+            foreach(scenario IN ITEMS
+                    submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
+                    present-not-enqueued cleanup-present-not-enqueued wait-timeout wait-exhausted
+                    device-lost shutdown-wait-timeout shutdown-device-lost)
+                origo_add_swapchain_test("${scenario}" CONFIGURATIONS Debug Develop)
+            endforeach()
+        endif()
     endif()
 endif()
 

@@ -2,7 +2,6 @@
 #include "CommandLine.h"
 #include "ExitCode.h"
 #include "WindowHost.h"
-#include "tests/WindowTests.h"
 
 #include <origo/core/Platform.h>
 #include <origo/rhi/AdapterSelection.h>
@@ -152,9 +151,7 @@ namespace
         if (const auto* window = std::get_if<origo::sandbox::WindowOptions>(&parsed))
         {
 #if ORIGO_PLATFORM(WINDOWS)
-            // The host runs whatever script it is given; the command line picks the test here.
-            return origo::sandbox::RunWindow(*window,
-                                             origo::sandbox::tests::SelectWindowTest(*window));
+            return origo::sandbox::RunWindow(*window);
 #else
             static_cast<void>(window);
             std::cerr << "Window mode is only available on Windows.\n";

@@ -1,0 +1,272 @@
+"""Swapchain log, Vulkan trace and manifest checks shared by the window runners."""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from typing import NamedTuple
+import uuid
+
+from tools.vulkan_layers import layer_settings
+
+ACQUIRED = (r"Acquired window image: acquisition (\d+), generation (\d+), image (\d+)")
+CLEANUP = (r"cleanup: acquisition (\d+), generation (\d+), image (\d+), graphics timeline (\d+), "
+           r"present (accepted|suboptimal|out of date)")
+PRESENTED = r"Presented (red|cyan): image (\d+), graphics timeline (\d+), generation (\d+), acquisition (\d+)"
+# The presentation engine took the image back without showing it.
+OUT_OF_DATE = (r"Present out of date \((red|cyan)\): image (\d+), graphics timeline (\d+), generation (\d+), "
+               r"acquisition (\d+)")
+SWAPCHAIN = r"Swapchain generation (\d+): (\d+)x(\d+), ([^,]+), (\d+) images, (FIFO|MAILBOX)"
+RELEASED = r"Released swapchain generation (\d+): (present fences|reacquire proof|no queued present|shutdown)"
+
+# The sandbox records with two frame slots, so at most one more batch is being recorded.
+MAX_COMMAND_POOLS = 3
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def lines(text, pattern):
+    return list(re.finditer(f"^{pattern}$", text, re.MULTILINE))
+
+
+def read_identity(text):
+    def one(pattern, field):
+        found = lines(text, pattern)
+        require(len(found) == 1, f"Expected one {field} record")
+        return found[0].groups()
+
+    name, device_uuid = one(r"Selected adapter: (.+) \(([0-9a-fA-F-]{36})\)", "selected adapter")
+    configuration, = one(r"Build configuration: (.+)", "build configuration")
+    api, = one(r"Vulkan API: (\d+\.\d+\.\d+)", "Vulkan API")
+    driver_version, = one(r"Driver version \(raw\): (\d+)", "driver version")
+    driver = lines(text, r"Driver: (.+)")
+    family, = one(r"Graphics/present queue family: (\d+)", "graphics/present queue family")
+    retirement, = one(r"Swapchain retirement: (.+)", "swapchain retirement")
+    require(retirement.startswith("base WSI (") or
+            retirement in ("VK_EXT_swapchain_maintenance1 present fences",
+                           "VK_KHR_swapchain_maintenance1 present fences"),
+            f"Unrecognized swapchain retirement path: {retirement}")
+    device = {"name": name, "uuid": str(uuid.UUID(device_uuid)), "apiVersion": api,
+              "driverVersionRaw": int(driver_version), "driver": driver[0][1] if driver else None,
+              "graphicsPresentQueueFamily": int(family)}
+    return configuration, device, retirement
+
+
+def read_acquisitions(text):
+    images = [tuple(map(int, match.groups())) for match in lines(text, ACQUIRED)]
+    require(images and [image[0] for image in images] == sorted({image[0] for image in images}),
+            "Acquisition identifiers are missing, duplicated or out of order")
+    return images
+
+
+def read_presentations(text):
+    events = []
+    for match in lines(text, CLEANUP):
+        acquisition, generation, index, value = map(int, match.groups()[:4])
+        require(match[5] in ("accepted", "suboptimal"), "Cleanup present did not return an image")
+        events.append((match.start(), (acquisition, generation, index), value, "cleanup"))
+    for match in lines(text, PRESENTED) + lines(text, OUT_OF_DATE):
+        index, value, generation, acquisition = map(int, match.groups()[1:])
+        events.append((match.start(), (acquisition, generation, index), value, match[1]))
+    return sorted(events)
+
+
+def frame_record(image, value, color):
+    acquisition, generation, index = image
+    return {"acquisition": acquisition, "generation": generation, "imageIndex": index,
+            "graphicsTimelineValue": value, "batch": color}
+
+
+def read_completed_frames(text):
+    acquisitions = read_acquisitions(text)
+    presentations = read_presentations(text)
+    require([event[1] for event in presentations] == acquisitions,
+            "Each acquired image must have one matching cleanup or present in acquire order")
+    require([event[2] for event in presentations] == list(range(1, len(acquisitions) + 1)),
+            "Graphics timeline did not advance once per returned image")
+    acquire_records = lines(text, ACQUIRED)
+    for i, event in enumerate(presentations):
+        require(acquire_records[i].start() < event[0] and
+                (i + 1 == len(acquisitions) or event[0] < acquire_records[i + 1].start()),
+                "Image was not returned between its acquire and the next acquire")
+    return presentations
+
+
+def read_releases(text):
+    released = lines(text, RELEASED)
+    numbers = [int(match[1]) for match in released]
+    require(len(set(numbers)) == len(numbers), "A swapchain generation was released twice")
+    return {number: match for number, match in zip(numbers, released)}
+
+
+def check_releases(text, retirement, old_in_run=False, before=None):
+    """Each generation is released once, by the device's path, and the current one at shutdown."""
+    records = lines(text, SWAPCHAIN)
+    created = {int(record[1]): record.start() for record in records}
+    released = read_releases(text)
+    require(sorted(released) == sorted(created), "Each swapchain generation must be released exactly once")
+    proof = "reacquire proof" if retirement.startswith("base WSI (") else "present fences"
+    current = max(created, default=0)
+    for generation, match in released.items():
+        reason = match[2]
+        require(reason in (proof, "no queued present", "shutdown"),
+                f"Generation {generation} was released by {reason} on a {retirement} device")
+        require(created[generation] < match.start(), "A generation was released before it was created")
+        if generation == current:
+            require(reason == "shutdown", "The current generation was released before shutdown")
+        elif old_in_run:
+            require(reason != "shutdown" and (before is None or match.start() < before),
+                    f"Old generation {generation} was not released while the window still presented")
+    return [{"generation": generation, "release": released[generation][2]} for generation in sorted(released)]
+
+class ApiCall(NamedTuple):
+    position: int
+    result: str
+    body: str
+
+    def fields(self, name):
+        return re.findall(rf"^\s*{re.escape(name)}:\s+[^\n=]*=\s+([^\s:]+)", self.body, re.MULTILINE)
+
+    def field(self, name):
+        values = self.fields(name)
+        require(len(values) == 1, f"Expected one API dump field: {name}")
+        return values[0]
+
+
+def api_calls(text, name):
+    pattern = rf"^{name}\([^\n]*\) returns ([^:\n]+):\n((?:[ \t]+[^\n]+\n)*)"
+    return [ApiCall(match.start(), match[1], match[2]) for match in re.finditer(pattern, text, re.MULTILINE)]
+
+
+def check_api_dump(text, frames, *, max_command_pools=MAX_COMMAND_POOLS):
+    acquire_calls = api_calls(text, "vkAcquireNextImageKHR")
+    accepted = ("VkResult VK_SUCCESS (0)", "VkResult VK_SUBOPTIMAL_KHR (1000001003)")
+    out_of_date = "VkResult VK_ERROR_OUT_OF_DATE_KHR (-1000001004)"
+    acquired = [call for call in acquire_calls if call.result in accepted]
+    submits = api_calls(text, "vkQueueSubmit2")
+    presents = api_calls(text, "vkQueuePresentKHR")
+    waits = api_calls(text, "vkWaitSemaphores")
+    renders = api_calls(text, "vkCmdBeginRendering")
+    resets = api_calls(text, "vkResetCommandPool")
+    pools = api_calls(text, "vkCreateCommandPool")
+    require(len(acquired) == len(lines(text, ACQUIRED)) and len(submits) == len(presents) == len(frames),
+            "Real acquire, submit or present count differs from the reported window work")
+    require(all(call.result == accepted[0] for call in submits + waits) and
+            all(call.result in (*accepted, out_of_date) for call in presents), "A real submit, present or wait failed")
+    require(all(call in acquired or call.result in ("VkResult VK_NOT_READY (1)", "VkResult VK_TIMEOUT (2)", out_of_date)
+                for call in acquire_calls), "An unexpected real acquire failure occurred")
+    require(len(pools) <= max_command_pools,
+            f"Created {len(pools)} command pools; this test permits {max_command_pools}")
+
+    colors = {"red": [1, 0, 0, 1], "cyan": [0, 1, 1, 1], "cleanup": [0, 0, 0, 1]}
+    timeline = None
+    for i, (image, submit, present, frame) in enumerate(zip(acquired, submits, presents, frames)):
+        value = str(frame["graphicsTimelineValue"])
+        require(image.position < submit.position < present.position and
+                (i + 1 == len(acquired) or present.position < acquired[i + 1].position),
+                "Vulkan did not acquire, submit and present the frame in order")
+        require(submit.field("submitCount") == "1" and submit.field("commandBufferInfoCount") == "1" and
+                submit.field("waitSemaphoreInfoCount") == "1" and submit.field("signalSemaphoreInfoCount") == "2",
+                "The frame did not use a single graphics batch with acquire, timeline and present sync")
+        semaphores = submit.fields("semaphore")
+        require(len(semaphores) == 3 and submit.fields("value") == ["0", value, "0"] and
+                semaphores[0] == image.field("semaphore") and semaphores[2] == present.field("pWaitSemaphores[0]"),
+                "Acquire, timeline or present semaphore differs from the submitted batch")
+        if timeline is None:
+            timeline = semaphores[1]
+        require(timeline == semaphores[1] and image.field("swapchain") == present.field("pSwapchains[0]") and
+                image.field("pImageIndex") == present.field("pImageIndices[0]") == str(frame["imageIndex"]),
+                "The batch used a different timeline or returned the wrong swapchain image")
+        commands = submit.field("commandBuffer")
+        recording = [call for call in renders if image.position < call.position < submit.position and
+                     call.field("commandBuffer") == commands]
+        require(recording and [float(recording[-1].field(f"float32[{c}]")) for c in range(4)] ==
+                colors[frame["batch"]], "The submitted command buffer recorded the wrong clear (or was not recorded)")
+        # An image return replaces the list's commands; the pool reset discards the earlier recording.
+        require(all(any(earlier.position < reset.position < later.position for reset in resets)
+                    for earlier, later in zip(recording, recording[1:])),
+                "A replaced recording was not reset before it was recorded again")
+
+    waited = [int(call.field("pValues[0]")) for call in waits]
+    for call, value in zip(waits, waited):
+        require(1 <= value <= len(submits) and call.field("pSemaphores[0]") == timeline and
+                submits[value - 1].position < call.position,
+                "Vulkan waited for a timeline value that was not submitted")
+    for i, (present, frame) in enumerate(zip(presents, frames)):
+        if frame["batch"] == "cleanup":
+            value = frame["graphicsTimelineValue"]
+            deadline = acquired[i + 1].position if i + 1 < len(acquired) else len(text)
+            require(any(point == value and present.position < call.position < deadline
+                        for point, call in zip(waited, waits)),
+                    "Cleanup was not waited on before acquiring the next image")
+    return {"acquireCalls": len(acquire_calls), "successfulAcquires": len(acquired),
+            "submitCalls": len(submits), "presentCalls": len(presents), "commandPools": len(pools),
+            "waitedTimelineValues": waited}
+
+def read_log(path):
+    return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()) + "\n"
+
+def record_identity(args, report, run, configuration, device, retirement):
+    run.update(configuration=configuration, deviceUuid=device["uuid"], swapchainRetirement=retirement)
+    require(not args.adapter or device["uuid"] == str(args.adapter), "Process selected a different adapter")
+    require(report["build"].setdefault("configuration", configuration) == configuration and
+            report.setdefault("device", device) == device and report.setdefault("swapchainRetirement", retirement) == retirement,
+            "Device, build configuration or swapchain retirement path changed across cases")
+
+def write_manifest(path, report):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8") as stream:
+        json.dump(report, stream, indent=2, ensure_ascii=False)
+        stream.write("\n")
+    os.replace(stream.name, path)
+
+def run_suite(args, executable, suite, cases, run_case, exit_code_key):
+    args.output.mkdir(parents=True)
+    manifest = args.output / "manifest.json"
+    modes = ("sync", "api-dump") if args.api_dump else ("sync",)
+    executable = executable.resolve()
+    selected = tuple(dict.fromkeys(args.case or cases))
+    report = {"schemaVersion": 1, "suite": suite, "status": "running",
+              "build": {"executable": str(executable)},
+              "requestedAdapter": str(args.adapter) if args.adapter else "auto",
+              "timeoutSeconds": args.timeout,
+              "notRun": ["desktop-pixels", "offscreen", *(case for case in cases if case not in selected)],
+              "layerEnvironment": {mode: layer_settings(mode) for mode in modes}, "runs": []}
+    for mode in modes:
+        for case in selected:
+            report["runs"].append({"case": case, "mode": mode, "status": "not-run",
+                                   "log": f"{case}.{mode}.log", **cases[case]})
+    write_manifest(manifest, report)
+    report["status"] = "failed"
+    try:
+        report["build"]["sha256"] = hashlib.sha256(executable.read_bytes()).hexdigest()
+        for run in report["runs"]:
+            run["status"] = "failed"
+            try:
+                run_case(args, report, run)
+                run["status"] = "passed"
+            except subprocess.TimeoutExpired:
+                run[exit_code_key] = None
+                run["error"] = f"Process timed out after {args.timeout:g} seconds"
+                if "windowPhase" in run:
+                    run["error"] += f" while waiting for {run['windowPhase']}"
+            except (OSError, ValueError) as error:
+                run["error"] = str(error)
+            message = f"{run['case']} [{run['mode']}]: {run['status']}"
+            if "error" in run:
+                message += f" ({run['error']})"
+            print(message, flush=True)
+        if all(run["status"] == "passed" for run in report["runs"]):
+            report["status"] = "passed"
+    except (OSError, KeyboardInterrupt) as error:
+        report["error"] = str(error) or "Interrupted"
+        print(f"Window checks failed: {report['error']}", file=sys.stderr)
+    finally:
+        write_manifest(manifest, report)
+    print(manifest)
+    return int(report["status"] != "passed")
