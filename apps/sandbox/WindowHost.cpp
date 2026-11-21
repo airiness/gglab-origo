@@ -414,11 +414,36 @@ namespace origo::sandbox
         }
         const rhi::WindowExtent clientExtent{static_cast<uint32_t>(client.right),
                                              static_cast<uint32_t>(client.bottom)};
-        auto result = rhi::WindowDevice::Create({window.handle, instance}, clientExtent,
-                                                requestedAdapter, options.faultTest);
         std::cout << "Window initialization\nRequested adapter: "
                   << (requestedAdapter ? FormatUuid(*requestedAdapter) : "auto") << '\n';
-        for (const auto& candidate : result.candidates)
+        // The instance and surface are declared before the device, so they outlive it.
+        auto createdInstance = rhi::Instance::Create({.presentation = true});
+        if (const auto* error = std::get_if<rhi::RhiError>(&createdInstance))
+        {
+            return PrintWindowError(*error);
+        }
+        auto& rhiInstance = std::get<rhi::Instance>(createdInstance);
+        auto createdSurface = rhi::Surface::Create(rhiInstance, {window.handle, instance});
+        if (const auto* error = std::get_if<rhi::RhiError>(&createdSurface))
+        {
+            return PrintWindowError(*error);
+        }
+        auto& surface = std::get<rhi::Surface>(createdSurface);
+        auto enumerated = rhiInstance.EnumerateAdapters({.surface = &surface});
+        if (const auto* error = std::get_if<rhi::RhiError>(&enumerated))
+        {
+            return PrintWindowError(*error);
+        }
+        auto selection = rhi::SelectAdapters(
+            std::get<std::vector<rhi::AdapterCandidate>>(std::move(enumerated)), requestedAdapter);
+        auto result = rhi::CreateOnSelectedAdapter<rhi::WindowDevice>(
+            selection, "window device",
+            [&](const rhi::AdapterId& adapter)
+            {
+                return rhi::WindowDevice::Create(rhiInstance, surface, adapter, clientExtent,
+                                                 options.faultTest);
+            });
+        for (const auto& candidate : selection.candidates)
         {
             std::cout << "Candidate: " << FormatUuid(candidate.adapter.deviceUuid) << " ("
                       << candidate.adapter.name << ")\n";
@@ -427,24 +452,26 @@ namespace origo::sandbox
                 std::cout << "  Rejected: " << reason << '\n';
             }
         }
-        if (const auto* error = std::get_if<rhi::RhiError>(&result.outcome))
+        if (const auto* error = std::get_if<rhi::RhiError>(&result))
         {
             return PrintWindowError(*error);
         }
-        auto& device = std::get<rhi::WindowDevice>(result.outcome);
+        auto& device = std::get<rhi::WindowDevice>(result);
         const auto& adapter = device.GetAdapterInfo();
         const auto swapchain = device.GetSwapchainInfo();
         std::cout << "Selected adapter: " << adapter.name << " (" << FormatUuid(adapter.deviceUuid)
                   << ")\nBuild configuration: " << ORIGO_BUILD_CONFIGURATION
-                  << "\nVulkan API: " << FormatVersion(adapter.apiVersion)
-                  << "\nDriver version (raw): " << adapter.driverVersion;
+                  << "\nVulkan API: " << FormatVersion(adapter.apiVersion);
         if (adapter.driver)
         {
             std::cout << "\nDriver: " << adapter.driver->name << " (" << adapter.driver->info
                       << ')';
         }
-        std::cout << "\nGraphics/present queue family: " << *adapter.graphicsQueueFamilyIndex
-                  << "\nSwapchain retirement: ";
+        for (const auto& detail : adapter.backendDetails)
+        {
+            std::cout << '\n' << detail.label << ": " << detail.value;
+        }
+        std::cout << "\nSwapchain retirement: ";
         if (swapchain.presentFenceExtension.empty())
         {
             std::cout << "base WSI (reacquire fence; device idle at shutdown)\n";

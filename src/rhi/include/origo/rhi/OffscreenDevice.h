@@ -1,15 +1,12 @@
 #pragma once
 
-#include <origo/rhi/AdapterInfo.h>
+#include <origo/rhi/AdapterSelection.h>
+#include <origo/rhi/Instance.h>
 
 #include <memory>
 
 namespace origo::rhi
 {
-    using OffscreenCandidate = AdapterCandidate;
-
-    struct OffscreenDeviceResult;
-
     // CPU-owned pixels from the fixed-size RGBA8 target, in row-major order.
     struct OffscreenReadback
     {
@@ -23,9 +20,11 @@ namespace origo::rhi
     class OffscreenDevice
     {
     public:
-        // The calling thread owns the device and its graphics queue.
-        [[nodiscard]] static OffscreenDeviceResult
-        Create(std::optional<AdapterUuid> requested = {});
+        // Pass the id of a candidate that a colorReadback query on this instance left without
+        // rejection reasons. The instance must outlive the device, and the calling thread owns
+        // both.
+        [[nodiscard]] static std::variant<OffscreenDevice, AdapterRejection, RhiError>
+        Create(Instance& instance, const AdapterId& adapter);
         OffscreenDevice(OffscreenDevice&&) noexcept;
         ~OffscreenDevice();
         [[nodiscard]] const AdapterInfo& GetAdapterInfo() const;
@@ -36,11 +35,5 @@ namespace origo::rhi
         struct State;
         explicit OffscreenDevice(std::unique_ptr<State> state);
         std::unique_ptr<State> m_State;
-    };
-
-    struct OffscreenDeviceResult
-    {
-        std::vector<OffscreenCandidate> candidates;
-        std::variant<OffscreenDevice, RhiError> outcome;
     };
 }

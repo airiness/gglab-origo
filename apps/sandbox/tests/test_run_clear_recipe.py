@@ -72,6 +72,20 @@ class ClearRecipeTests(unittest.TestCase):
         self.assertEqual(manifest["stage"], "cyan: compare")
         self.assertEqual(manifest["validation"]["status"], "passed")
 
+    def test_verify_accepts_both_schema_versions_and_nothing_newer(self):
+        self.assertEqual(self.capture(SYNC)["schemaVersion"], 2)
+        manifest_path = self.args.output / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for version, accepted in ((1, True), (2, True), (3, False)):
+            with self.subTest(version=version):
+                manifest["schemaVersion"] = version
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                if accepted:
+                    self.assertEqual(runner.verify(self.args)["status"], "passed")
+                else:
+                    with self.assertRaisesRegex(ValueError, "Expected a completed run"):
+                        runner.verify(self.args)
+
     def test_pixel_only_capture_needs_no_layer_but_is_not_strict_evidence(self):
         self.args.strict_validation = False
         self.assertEqual(self.capture("")["validation"]["status"], "not-checked")

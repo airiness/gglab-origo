@@ -2,11 +2,16 @@
 
 #include "VulkanAdapters.h"
 
+#include <array>
+#include <span>
+#include <string>
+
 namespace origo::rhi::vulkan
 {
     constexpr uint64_t kGraphicsWaitTimeoutNs = 5'000'000'000;
 
-    void SortGraphicsCandidates(std::vector<PhysicalAdapter>& adapters);
+    // The base requirements of every device: Vulkan 1.4, a graphics queue family, timeline
+    // semaphores, synchronization2 and dynamic rendering.
     void CheckGraphicsCapabilities(const PhysicalAdapter& gpu, std::vector<std::string>& reasons);
     [[nodiscard]] std::variant<VkDevice, RhiError>
     CreateGraphicsDevice(const PhysicalAdapter& gpu, uint32_t queueFamilyIndex,

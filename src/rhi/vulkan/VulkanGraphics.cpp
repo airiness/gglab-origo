@@ -1,19 +1,12 @@
 #include "VulkanGraphics.h"
 
 #include <algorithm>
-#include <tuple>
 
 namespace origo::rhi::vulkan
 {
-    void SortGraphicsCandidates(std::vector<PhysicalAdapter>& adapters)
-    {
-        std::ranges::sort(adapters, {}, [](const PhysicalAdapter& gpu)
-                          { return std::tie(gpu.info.kind, gpu.info.deviceUuid); });
-    }
-
     void CheckGraphicsCapabilities(const PhysicalAdapter& gpu, std::vector<std::string>& reasons)
     {
-        if (!gpu.info.graphicsQueueFamilyIndex)
+        if (!gpu.graphicsQueueFamilyIndex)
         {
             reasons.emplace_back("no graphics queue family");
         }

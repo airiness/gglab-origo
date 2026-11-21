@@ -1,14 +1,9 @@
 #include <origo/rhi/WindowDevice.h>
 
+#include "SurfaceSupport.h"
 #include "Swapchain.h"
 #include "VulkanGraphics.h"
-
-#include <origo/core/DevAssert.h>
-
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#include <vulkan/vulkan_win32.h>
+#include "VulkanInstance.h"
 
 #include <algorithm>
 #include <atomic>
@@ -31,245 +26,6 @@ namespace origo::rhi
         constexpr uint64_t kFaultTestTimelineValue = 2;
         constexpr std::array<float, 4> kCleanupColor{0.0f, 0.0f, 0.0f, 1.0f};
         std::atomic<uint64_t> nextAcquisitionId{1};
-
-        struct SurfaceFormat
-        {
-            VkFormat format;
-            std::string_view name;
-        };
-
-        constexpr SurfaceFormat kSurfaceFormats[] = {{VK_FORMAT_B8G8R8A8_SRGB, "BGRA8_SRGB"},
-                                                     {VK_FORMAT_R8G8B8A8_SRGB, "RGBA8_SRGB"},
-                                                     {VK_FORMAT_B8G8R8A8_UNORM, "BGRA8_UNORM"},
-                                                     {VK_FORMAT_R8G8B8A8_UNORM, "RGBA8_UNORM"}};
-
-        struct SurfaceSetup
-        {
-            uint32_t queueFamilyIndex;
-            vulkan::SwapchainSupport swapchain;
-            const char* presentFenceExtension = nullptr;
-        };
-
-        template <class Value, class Query>
-        std::variant<std::vector<Value>, RhiError>
-        QueryWindowList(Query query, const char* operation, const std::string& context)
-        {
-            constexpr int kMaxAttempts = 4;
-            for (int attempt = 0; attempt < kMaxAttempts; ++attempt)
-            {
-                uint32_t count = 0;
-                VkResult result = query(&count, nullptr);
-                if (result != VK_SUCCESS)
-                {
-                    return RhiError{operation, context, result};
-                }
-                std::vector<Value> values(count);
-                if (count == 0)
-                {
-                    return values;
-                }
-                result = query(&count, values.data());
-                if (result == VK_SUCCESS)
-                {
-                    values.resize(count);
-                    return values;
-                }
-                if (result != VK_INCOMPLETE)
-                {
-                    return RhiError{operation, context, result};
-                }
-            }
-            return RhiError{operation, context + ": list kept changing", VK_INCOMPLETE};
-        }
-
-        bool HasExtension(std::span<const VkExtensionProperties> extensions, std::string_view name)
-        {
-            return std::ranges::any_of(extensions, [name](const auto& extension)
-                                       { return extension.extensionName == name; });
-        }
-
-        std::variant<std::vector<const char*>, RhiError> GetWindowInstanceExtensions()
-        {
-            auto queried = QueryWindowList<VkExtensionProperties>(
-                [](uint32_t* count, VkExtensionProperties* entries)
-                { return vkEnumerateInstanceExtensionProperties(nullptr, count, entries); },
-                "vkEnumerateInstanceExtensionProperties", "window presentation");
-            if (auto* error = std::get_if<RhiError>(&queried))
-            {
-                return std::move(*error);
-            }
-            const auto& available = std::get<std::vector<VkExtensionProperties>>(queried);
-            std::vector<const char*> names{VK_KHR_SURFACE_EXTENSION_NAME,
-                                           VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
-            if (HasExtension(available, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME))
-            {
-                if (HasExtension(available, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME))
-                {
-                    names.push_back(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
-                }
-#if defined(VK_KHR_swapchain_maintenance1) && defined(VK_KHR_surface_maintenance1)
-                if (HasExtension(available, VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME))
-                {
-                    names.push_back(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
-                }
-#endif
-                if (names.size() > 2)
-                {
-                    names.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
-                }
-            }
-            return names;
-        }
-
-        const char*
-        GetPresentFenceExtension(VkPhysicalDevice gpu,
-                                 std::span<const VkExtensionProperties> deviceExtensions,
-                                 std::span<const char* const> instanceExtensions)
-        {
-            const auto hasInstance = [&](std::string_view name)
-            {
-                return std::ranges::any_of(instanceExtensions, [name](const char* extension)
-                                           { return extension == name; });
-            };
-            const char* extension = nullptr;
-            if (hasInstance(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME) &&
-                HasExtension(deviceExtensions, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
-            {
-                extension = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
-            }
-#if defined(VK_KHR_swapchain_maintenance1) && defined(VK_KHR_surface_maintenance1)
-            if (hasInstance(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME) &&
-                HasExtension(deviceExtensions, VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
-            {
-                extension = VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
-            }
-#endif
-            if (extension)
-            {
-                VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance{
-                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
-                VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-                features.pNext = &maintenance;
-                vkGetPhysicalDeviceFeatures2(gpu, &features);
-                if (maintenance.swapchainMaintenance1)
-                {
-                    return extension;
-                }
-            }
-            return nullptr;
-        }
-
-        std::variant<vulkan::SwapchainSupport, RhiError>
-        ProbeSwapchain(VkPhysicalDevice gpu, VkSurfaceKHR surface, const std::string& name)
-        {
-            VkSurfaceCapabilitiesKHR caps{};
-            const VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, surface, &caps);
-            if (result != VK_SUCCESS)
-            {
-                return RhiError{"vkGetPhysicalDeviceSurfaceCapabilitiesKHR", name, result};
-            }
-            if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
-            {
-                return RhiError{"swapchain support",
-                                "swapchain images cannot be used as color attachments",
-                                {}};
-            }
-            auto formats = QueryWindowList<VkSurfaceFormatKHR>(
-                [&](uint32_t* count, VkSurfaceFormatKHR* entries)
-                { return vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, count, entries); },
-                "vkGetPhysicalDeviceSurfaceFormatsKHR", name);
-            if (auto* error = std::get_if<RhiError>(&formats))
-            {
-                return std::move(*error);
-            }
-            for (const auto& preferred : kSurfaceFormats)
-            {
-                if (std::ranges::any_of(std::get<std::vector<VkSurfaceFormatKHR>>(formats),
-                                        [&](const VkSurfaceFormatKHR& candidate)
-                                        {
-                                            return candidate.format == preferred.format &&
-                                                   candidate.colorSpace ==
-                                                       VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-                                        }))
-                {
-                    return vulkan::SwapchainSupport{caps, preferred.format, preferred.name};
-                }
-            }
-            return RhiError{"swapchain support",
-                            "no RGBA8 or BGRA8 surface format in the sRGB nonlinear color space",
-                            {}};
-        }
-
-        std::variant<SurfaceSetup, std::monostate, RhiError>
-        ProbeSurface(const vulkan::PhysicalAdapter& gpu, VkSurfaceKHR surface,
-                     std::span<const char* const> instanceExtensions,
-                     std::vector<std::string>& reasons)
-        {
-            const auto& name = gpu.info.name;
-            const auto extensions = QueryWindowList<VkExtensionProperties>(
-                [&](uint32_t* count, VkExtensionProperties* entries)
-                {
-                    return vkEnumerateDeviceExtensionProperties(gpu.handle, nullptr, count,
-                                                                entries);
-                },
-                "vkEnumerateDeviceExtensionProperties", name);
-            if (const auto* error = std::get_if<RhiError>(&extensions))
-            {
-                return *error;
-            }
-            const auto& available = std::get<std::vector<VkExtensionProperties>>(extensions);
-            if (!HasExtension(available, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
-            {
-                reasons.emplace_back("VK_KHR_swapchain unavailable");
-                return std::monostate{};
-            }
-
-            uint32_t count = 0;
-            vkGetPhysicalDeviceQueueFamilyProperties(gpu.handle, &count, nullptr);
-            std::vector<VkQueueFamilyProperties> families(count);
-            vkGetPhysicalDeviceQueueFamilyProperties(gpu.handle, &count, families.data());
-            std::optional<uint32_t> graphicsPresentFamily;
-            for (uint32_t index = 0; index < count; ++index)
-            {
-                if (!families[index].queueCount ||
-                    !(families[index].queueFlags & VK_QUEUE_GRAPHICS_BIT))
-                {
-                    continue;
-                }
-                VkBool32 present = VK_FALSE;
-                const VkResult result =
-                    vkGetPhysicalDeviceSurfaceSupportKHR(gpu.handle, index, surface, &present);
-                if (result != VK_SUCCESS)
-                {
-                    return RhiError{"vkGetPhysicalDeviceSurfaceSupportKHR", name, result};
-                }
-                if (present)
-                {
-                    graphicsPresentFamily = index;
-                    break;
-                }
-            }
-            if (!graphicsPresentFamily)
-            {
-                reasons.emplace_back(
-                    "no queue family supports both graphics and presentation to this window");
-                return std::monostate{};
-            }
-
-            auto swapchain = ProbeSwapchain(gpu.handle, surface, name);
-            if (auto* error = std::get_if<RhiError>(&swapchain))
-            {
-                if (error->backendCode)
-                {
-                    return std::move(*error);
-                }
-                reasons.push_back(std::move(error->message));
-                return std::monostate{};
-            }
-            return SurfaceSetup{
-                *graphicsPresentFamily, std::get<vulkan::SwapchainSupport>(swapchain),
-                GetPresentFenceExtension(gpu.handle, available, instanceExtensions)};
-        }
 
         template <class Handle, class Info, class Create>
         std::optional<RhiError> CreateWindowObject(VkDevice device, const Info& info,
@@ -349,8 +105,14 @@ namespace origo::rhi
 
     struct WindowDevice::State
     {
-        vulkan::Instance instance;
-        VkSurfaceKHR surface = VK_NULL_HANDLE;
+        State(Instance::State& instanceOwner, Surface::State& surfaceOwner)
+            : instance(instanceOwner), surfaceState(surfaceOwner), surface(surfaceOwner.surface)
+        {
+        }
+
+        vulkan::Borrowed<Instance::State> instance;
+        vulkan::Borrowed<Surface::State> surfaceState;
+        VkSurfaceKHR surface;
         VkPhysicalDevice gpu = VK_NULL_HANDLE;
         VkDevice device = VK_NULL_HANDLE;
         VkQueue queue = VK_NULL_HANDLE;
@@ -464,7 +226,8 @@ namespace origo::rhi
                     {
                         retired.release();
                     }
-                    instance.release();
+                    // The surface and instance stay alive with them.
+                    instance->retainUntilExit = true;
                     return;
                 }
                 for (const auto& slot : slots)
@@ -477,10 +240,6 @@ namespace origo::rhi
                 retiredSwapchains.clear();
                 swapchain.reset();
                 vkDestroyDevice(device, nullptr);
-            }
-            if (surface)
-            {
-                vkDestroySurfaceKHR(instance.get(), surface, nullptr);
             }
         }
 
@@ -628,7 +387,7 @@ namespace origo::rhi
             {
                 return SwapchainRebuildStatus::Deferred;
             }
-            auto probed = ProbeSwapchain(gpu, surface, adapter.name);
+            auto probed = vulkan::ProbeSwapchain(gpu, surface, adapter.name);
             if (auto* error = std::get_if<RhiError>(&probed))
             {
                 return std::move(*error);
@@ -1099,116 +858,72 @@ namespace origo::rhi
         return {};
     }
 
-    WindowDeviceResult WindowDevice::Create(Win32WindowHandle window, WindowExtent clientExtent,
-                                            std::optional<AdapterUuid> requested,
-                                            WindowFaultTest faultTest)
+    std::variant<WindowDevice, AdapterRejection, RhiError>
+    WindowDevice::Create(Instance& instance, Surface& surface, const AdapterId& adapter,
+                         WindowExtent clientExtent, WindowFaultTest faultTest)
     {
-        auto extensions = GetWindowInstanceExtensions();
-        if (auto* error = std::get_if<RhiError>(&extensions))
+        auto& instanceOwner = *instance.m_State;
+        auto& surfaceOwner = *surface.m_State;
+        ORIGO_DEV_ASSERT(instanceOwner.ownerThread == std::this_thread::get_id());
+        ORIGO_DEV_ASSERT(&*surfaceOwner.instance == &instanceOwner);
+        auto found = instanceOwner.FindAdapter(adapter);
+        if (auto* error = std::get_if<RhiError>(&found))
         {
-            return {{}, std::move(*error)};
+            return std::move(*error);
         }
-        const auto& instanceExtensions = std::get<std::vector<const char*>>(extensions);
-        auto enumerated = vulkan::EnumeratePhysicalAdapters(instanceExtensions);
-        if (auto* error = std::get_if<RhiError>(&enumerated))
+        const auto& gpu = std::get<vulkan::PhysicalAdapter>(found);
+        // Enumeration keeps no presentation setup. Probe again for the queue family, swapchain
+        // support and present fences, which may also have changed with the window since then.
+        AdapterRejection rejection;
+        const auto probed = vulkan::ProbePresentation(gpu, surfaceOwner.surface,
+                                                      instanceOwner.extensions, rejection.reasons);
+        if (const auto* error = std::get_if<RhiError>(&probed))
         {
-            return {{}, std::move(*error)};
+            return *error;
         }
-        auto& inventory = std::get<vulkan::AdapterInventory>(enumerated);
-        auto state = std::make_unique<State>();
-        state->faultTest = faultTest;
-        state->instance = std::move(inventory.instance);
-        VkWin32SurfaceCreateInfoKHR surface{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
-        surface.hwnd = static_cast<HWND>(window.hwnd);
-        surface.hinstance = static_cast<HINSTANCE>(window.hinstance);
-        VkSurfaceKHR createdSurface = VK_NULL_HANDLE;
-        const auto created =
-            vkCreateWin32SurfaceKHR(state->instance.get(), &surface, nullptr, &createdSurface);
-        if (created != VK_SUCCESS)
+        const auto* setup = std::get_if<vulkan::PresentationSetup>(&probed);
+        if (!setup)
         {
-            return {{}, RhiError{"vkCreateWin32SurfaceKHR", "sandbox window", created}};
+            return rejection;
         }
-        state->surface = createdSurface;
 
-        vulkan::SortGraphicsCandidates(inventory.adapters);
-        std::vector<AdapterCandidate> candidates;
-        bool foundRequested = false;
-        const vulkan::PhysicalAdapter* selected = nullptr;
-        SurfaceSetup selectedSetup{};
-        for (const auto& gpu : inventory.adapters)
-        {
-            const bool matches = !requested || gpu.info.deviceUuid == *requested;
-            foundRequested |= matches;
-            auto& candidate = candidates.emplace_back(AdapterCandidate{gpu.info, {}});
-            vulkan::CheckGraphicsCapabilities(gpu, candidate.rejectionReasons);
-            if (!candidate.rejectionReasons.empty())
-            {
-                continue;
-            }
-            const auto probed =
-                ProbeSurface(gpu, state->surface, instanceExtensions, candidate.rejectionReasons);
-            if (const auto* error = std::get_if<RhiError>(&probed))
-            {
-                return {std::move(candidates), *error};
-            }
-            if (const auto* setup = std::get_if<SurfaceSetup>(&probed))
-            {
-                candidate.adapter.graphicsQueueFamilyIndex = setup->queueFamilyIndex;
-                if (!selected && matches)
-                {
-                    selected = &gpu;
-                    selectedSetup = *setup;
-                }
-            }
-        }
-        if (!selected)
-        {
-            std::string reason = "no adapter meets the window device requirements";
-            if (requested)
-            {
-                reason = foundRequested
-                             ? "requested adapter does not meet the window device requirements"
-                             : "requested adapter UUID not found";
-            }
-            return {std::move(candidates), RhiError{"adapter selection", std::move(reason), {}}};
-        }
-        state->presentFenceExtension = selectedSetup.presentFenceExtension;
+        auto state = std::make_unique<State>(instanceOwner, surfaceOwner);
+        state->faultTest = faultTest;
+        state->presentFenceExtension = setup->presentFenceExtension;
         const char* deviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME,
                                           state->presentFenceExtension};
         VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
         maintenance.swapchainMaintenance1 = VK_TRUE;
         auto logical = vulkan::CreateGraphicsDevice(
-            *selected, selectedSetup.queueFamilyIndex,
+            gpu, setup->queueFamilyIndex,
             std::span(deviceExtensions, state->presentFenceExtension ? 2u : 1u),
             state->presentFenceExtension ? &maintenance : nullptr);
         if (auto* error = std::get_if<RhiError>(&logical))
         {
-            return {std::move(candidates), std::move(*error)};
+            return std::move(*error);
         }
-        state->gpu = selected->handle;
+        state->gpu = gpu.handle;
         state->device = std::get<VkDevice>(logical);
-        vkGetDeviceQueue(state->device, selectedSetup.queueFamilyIndex, 0, &state->queue);
+        vkGetDeviceQueue(state->device, setup->queueFamilyIndex, 0, &state->queue);
         if (!state->queue)
         {
-            return {std::move(candidates),
-                    RhiError{"vkGetDeviceQueue", "no window graphics queue returned", {}}};
+            return RhiError{"vkGetDeviceQueue", "no window graphics queue returned", {}};
         }
-        state->adapter = selected->info;
-        state->adapter.graphicsQueueFamilyIndex = selectedSetup.queueFamilyIndex;
+        state->adapter = gpu.info;
         auto swapchain =
-            vulkan::Swapchain::Create(state->device, state->surface, selectedSetup.swapchain,
+            vulkan::Swapchain::Create(state->device, state->surface, setup->swapchain,
                                       {clientExtent.width, clientExtent.height}, nullptr,
                                       state->presentFenceExtension != nullptr);
         if (auto* error = std::get_if<RhiError>(&swapchain))
         {
-            return {std::move(candidates), std::move(*error)};
+            return std::move(*error);
         }
         state->swapchain = std::get<std::unique_ptr<vulkan::Swapchain>>(std::move(swapchain));
-        if (auto error = state->CreateFrameSlots(selectedSetup.queueFamilyIndex))
+        if (auto error = state->CreateFrameSlots(setup->queueFamilyIndex))
         {
-            return {std::move(candidates), std::move(*error)};
+            return std::move(*error);
         }
-        return {std::move(candidates), WindowDevice(std::move(state))};
+        return WindowDevice(std::move(state));
     }
 }

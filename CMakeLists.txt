@@ -29,13 +29,19 @@ target_compile_definitions(origo_core INTERFACE "ORIGO_DEVELOPMENT_BUILD=$<CONFI
 origo_source_tree(origo_core src/core)
 
 add_library(origo_rhi STATIC
+    src/rhi/AdapterSelection.cpp
     src/rhi/vulkan/EnumerateAdapters.cpp
+    src/rhi/vulkan/Instance.cpp
     src/rhi/vulkan/OffscreenDevice.cpp
     src/rhi/vulkan/OffscreenTarget.cpp
     src/rhi/vulkan/OffscreenTarget.h
+    src/rhi/vulkan/SurfaceSupport.cpp
+    src/rhi/vulkan/SurfaceSupport.h
+    src/rhi/vulkan/Swapchain.h
     src/rhi/vulkan/VulkanAdapters.h
     src/rhi/vulkan/VulkanGraphics.cpp
     src/rhi/vulkan/VulkanGraphics.h
+    src/rhi/vulkan/VulkanInstance.h
 )
 add_library(origo::rhi ALIAS origo_rhi)
 origo_set_msvc_options(origo_rhi)
@@ -45,20 +51,48 @@ target_sources(origo_rhi PUBLIC
     BASE_DIRS src/rhi/include
     FILES
         src/rhi/include/origo/rhi/AdapterInfo.h
+        src/rhi/include/origo/rhi/AdapterSelection.h
+        src/rhi/include/origo/rhi/Instance.h
         src/rhi/include/origo/rhi/OffscreenDevice.h
 )
 target_link_libraries(origo_rhi PRIVATE origo::core Vulkan::Vulkan)
 if(WIN32)
     target_sources(origo_rhi PRIVATE
+        src/rhi/vulkan/Surface.cpp
         src/rhi/vulkan/Swapchain.cpp
-        src/rhi/vulkan/Swapchain.h
         src/rhi/vulkan/WindowDevice.cpp
     )
     target_sources(origo_rhi PUBLIC
-        FILE_SET HEADERS FILES src/rhi/include/origo/rhi/WindowDevice.h
+        FILE_SET HEADERS FILES
+            src/rhi/include/origo/rhi/Surface.h
+            src/rhi/include/origo/rhi/WindowDevice.h
     )
 endif()
 origo_source_tree(origo_rhi src/rhi)
+
+# Compiles each public RHI header in its own translation unit without the Vulkan include path, so
+# a header that needs a backend type or another header it does not include fails the build.
+if(PROJECT_IS_TOP_LEVEL)
+    get_target_property(origo_rhi_public_headers origo_rhi HEADER_SET)
+    set(origo_rhi_header_checks)
+    foreach(header IN LISTS origo_rhi_public_headers)
+        cmake_path(ABSOLUTE_PATH header BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE
+                   OUTPUT_VARIABLE headerPath)
+        cmake_path(GET headerPath STEM name)
+        set(check "${CMAKE_CURRENT_BINARY_DIR}/rhi_public_headers/${name}.cpp")
+        cmake_path(RELATIVE_PATH headerPath
+                   BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/src/rhi/include"
+                   OUTPUT_VARIABLE include)
+        file(CONFIGURE OUTPUT "${check}" CONTENT "#include <${include}>\n")
+        list(APPEND origo_rhi_header_checks "${check}")
+    endforeach()
+    add_library(origo_rhi_public_headers OBJECT ${origo_rhi_header_checks})
+    origo_set_msvc_options(origo_rhi_public_headers)
+    target_compile_features(origo_rhi_public_headers PRIVATE cxx_std_20)
+    target_include_directories(origo_rhi_public_headers PRIVATE src/rhi/include)
+    target_link_libraries(origo_rhi_public_headers PRIVATE origo::core)
+    set_property(TARGET origo_rhi_public_headers PROPERTY FOLDER "Checks")
+endif()
 
 option(ORIGO_BUILD_SANDBOX "Build the Origo sandbox application" ${PROJECT_IS_TOP_LEVEL})
 if(ORIGO_BUILD_SANDBOX)

@@ -14,7 +14,7 @@ keep the console open without the debugger.
 
 | Arguments | Effect |
 |---|---|
-| `--list-adapters` | List the Vulkan loader version and each GPU's name, UUID, API and driver version and graphics queue family. |
+| `--list-adapters` | List the Vulkan loader version and each GPU's name, UUID, LUID when the driver reports one, API version and driver, then the Vulkan details: raw driver version, driver ID, conformance version and graphics queue family. |
 | none | Select an adapter, create the offscreen device and queue, and exit. |
 | `--capture-clears R G B A R G B A` | Clear the 7×5 RGBA8 target to two colors in turn and print both readbacks for the recipe runner. Channels are in [0, 1]. |
 | `--window` | Show red for about one second, then cyan until the window is closed. |

@@ -11,6 +11,8 @@ namespace origo::sandbox
 
     std::string FormatVersion(rhi::ApiVersion version);
     std::string FormatUuid(const rhi::AdapterUuid& uuid);
+    // Hexadecimal bytes in memory order.
+    std::string FormatLuid(const rhi::AdapterLuid& luid);
     void ReportCaptureError(const rhi::RhiError& error, std::optional<size_t> frameIndex = {});
     ExitCode CaptureFrames(rhi::OffscreenDevice& device, const ClearPair& colors);
 }

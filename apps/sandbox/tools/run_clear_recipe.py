@@ -25,6 +25,10 @@ DEFAULT_RECIPE = ROOT / "apps/sandbox/recipes/red-cyan.json"
 DEFAULT_SANDBOX = ROOT / "build/windows-vs2026-x64/Develop/origo-sandbox.exe"
 FRAME_IDS = ("red", "cyan")
 NPY_MAGIC = b"\x93NUMPY\x01\x00"
+# Version 2 describes the device with backend-neutral fields and a "backend" object of strings.
+# Verification reads no device fields, so it also accepts version 1 captures.
+SCHEMA_VERSION = 2
+VERIFIABLE_SCHEMA_VERSIONS = (1, 2)
 
 
 def read_recipe(path):
@@ -223,8 +227,8 @@ def capture(args):
     manifest = args.output / "manifest.json"
     # Claim a run before writing its artifacts, including when two runners start together.
     with manifest.open("x", encoding="utf-8") as stream:
-        json.dump({"schemaVersion": 1, "status": "running"}, stream)
-    report = {"schemaVersion": 1, "status": "failed", "stage": "recipe",
+        json.dump({"schemaVersion": SCHEMA_VERSION, "status": "running"}, stream)
+    report = {"schemaVersion": SCHEMA_VERSION, "status": "failed", "stage": "recipe",
               "requestedAdapter": str(args.adapter) if args.adapter else "auto", "frames": [],
               "validation": {"mode": "sync" if args.strict_validation else "not-required", "status": "not-checked"}}
     try:
@@ -263,7 +267,8 @@ def capture(args):
 def verify(args):
     recipe, digest = read_recipe(args.recipe)
     report = json.loads((args.verify / "manifest.json").read_text(encoding="utf-8"))
-    if (report["schemaVersion"] != 1 or report["status"] != "passed" or report["recipe"]["sha256"] != digest
+    if (report["schemaVersion"] not in VERIFIABLE_SCHEMA_VERSIONS or report["status"] != "passed"
+            or report["recipe"]["sha256"] != digest
             or report["setup"] != recipe["setup"] or len(report["frames"]) != len(FRAME_IDS)):
         raise ValueError("Expected a completed run of this recipe")
     validation = report.get("validation", {})

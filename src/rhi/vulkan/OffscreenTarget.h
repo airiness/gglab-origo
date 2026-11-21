@@ -2,10 +2,20 @@
 
 #include <origo/rhi/OffscreenDevice.h>
 
+#include "VulkanAdapters.h"
+
 #include <vulkan/vulkan.h>
+
+#include <string>
+#include <vector>
 
 namespace origo::rhi::vulkan
 {
+    // Checks the fixed RGBA8 target and a host-visible memory type before device creation. Missing
+    // capabilities go to `reasons`; a failed native query is an error.
+    [[nodiscard]] std::optional<RhiError> CheckColorReadback(const PhysicalAdapter& gpu,
+                                                             std::vector<std::string>& reasons);
+
     class OffscreenTarget
     {
     public:

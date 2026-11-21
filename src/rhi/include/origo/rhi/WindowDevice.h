@@ -1,18 +1,13 @@
 #pragma once
 
-#include <origo/rhi/AdapterInfo.h>
+#include <origo/rhi/AdapterSelection.h>
+#include <origo/rhi/Surface.h>
 
 #include <memory>
 #include <string_view>
 
 namespace origo::rhi
 {
-    struct Win32WindowHandle
-    {
-        void* hwnd;
-        void* hinstance;
-    };
-
     struct WindowExtent
     {
         uint32_t width;
@@ -78,16 +73,15 @@ namespace origo::rhi
         ShutdownDeviceLost
     };
 
-    struct WindowDeviceResult;
-
     class WindowDevice
     {
     public:
-        // The calling thread owns the device. The native window must outlive it.
-        [[nodiscard]] static WindowDeviceResult
-        Create(Win32WindowHandle window, WindowExtent clientExtent,
-               std::optional<AdapterUuid> requested = {},
-               WindowFaultTest faultTest = WindowFaultTest::None);
+        // Pass the id of a candidate that a query for this surface left without rejection
+        // reasons. The instance and surface must outlive the device, and the calling thread owns
+        // all three.
+        [[nodiscard]] static std::variant<WindowDevice, AdapterRejection, RhiError>
+        Create(Instance& instance, Surface& surface, const AdapterId& adapter,
+               WindowExtent clientExtent, WindowFaultTest faultTest = WindowFaultTest::None);
         WindowDevice(WindowDevice&&) noexcept;
         ~WindowDevice();
         // Consume the device after returning the last image. Success includes the final WSI drain.
@@ -114,11 +108,5 @@ namespace origo::rhi
         struct State;
         explicit WindowDevice(std::unique_ptr<State> state);
         std::unique_ptr<State> m_State;
-    };
-
-    struct WindowDeviceResult
-    {
-        std::vector<AdapterCandidate> candidates;
-        std::variant<WindowDevice, RhiError> outcome;
     };
 }

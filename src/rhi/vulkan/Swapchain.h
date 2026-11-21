@@ -5,7 +5,10 @@
 #include <vulkan/vulkan.h>
 
 #include <memory>
+#include <optional>
 #include <string_view>
+#include <variant>
+#include <vector>
 
 namespace origo::rhi::vulkan
 {

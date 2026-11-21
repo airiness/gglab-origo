@@ -22,21 +22,23 @@ namespace origo::sandbox
             Json driver = nullptr;
             if (adapter.driver)
             {
-                const auto& info = *adapter.driver;
-                driver = {{"name", info.name},
-                          {"info", info.info},
-                          {"id", info.id},
-                          {"conformanceVersion", info.conformanceVersion}};
+                driver = {{"name", adapter.driver->name}, {"info", adapter.driver->info}};
             }
-            PrintCaptureRecord({{"type", "device"},
-                                {"build", ORIGO_BUILD_CONFIGURATION},
-                                {"uuid", FormatUuid(adapter.deviceUuid)},
-                                {"name", adapter.name},
-                                {"apiVersion", FormatVersion(adapter.apiVersion)},
-                                {"driverVersionRaw", adapter.driverVersion},
-                                {"driver", driver},
-                                {"graphicsQueueFamily", *adapter.graphicsQueueFamilyIndex},
-                                {"queueIndex", 0}});
+            Json backend = Json::object();
+            for (const auto& detail : adapter.backendDetails)
+            {
+                backend[detail.key] = detail.value;
+            }
+            PrintCaptureRecord(
+                {{"type", "device"},
+                 {"build", ORIGO_BUILD_CONFIGURATION},
+                 {"uuid", FormatUuid(adapter.deviceUuid)},
+                 {"luid", adapter.deviceLuid ? Json(FormatLuid(*adapter.deviceLuid)) : Json()},
+                 {"name", adapter.name},
+                 {"apiVersion", FormatVersion(adapter.apiVersion)},
+                 {"driver", driver},
+                 {"backend", backend},
+                 {"queueIndex", 0}});
         }
     }
 
@@ -55,6 +57,16 @@ namespace origo::sandbox
                 text += '-';
             }
             text += std::format("{:02x}", uuid[i]);
+        }
+        return text;
+    }
+
+    std::string FormatLuid(const rhi::AdapterLuid& luid)
+    {
+        std::string text;
+        for (const uint8_t byte : luid)
+        {
+            text += std::format("{:02x}", byte);
         }
         return text;
     }
