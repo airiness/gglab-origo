@@ -3,11 +3,14 @@
 #include "CommandLine.h"
 #include "WindowHostSupport.h"
 
+#include <origo/rhi/AdapterSelection.h>
+#include <origo/rhi/Instance.h>
+#include <origo/rhi/Surface.h>
+
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 
-#include <algorithm>
 #include <iostream>
 #include <string_view>
 #include <utility>
@@ -19,14 +22,13 @@ namespace origo::sandbox
         constexpr wchar_t kWindowClass[] = L"OrigoSandboxWindow";
         constexpr wchar_t kWindowTitle[] = L"Origo Sandbox";
         constexpr DWORD kWindowStyle = WS_OVERLAPPEDWINDOW;
-        constexpr DWORD kRedHoldMs = 1000;
+        constexpr ULONGLONG kRedHoldMs = 1000;
         constexpr DWORD kRetryMs = 16;
 
         struct WindowEvents
         {
             // Remember a minimize even if restore arrives in the same message pump.
             bool restoreNeedsRebuild = false;
-            uint64_t sizeVersion = 0;
         };
 
         LRESULT CALLBACK HandleMessage(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -37,14 +39,13 @@ namespace origo::sandbox
                 SetWindowLongPtrW(window, GWLP_USERDATA,
                                   reinterpret_cast<LONG_PTR>(created->lpCreateParams));
             }
-            if (message == WM_SIZE)
+            if (message == WM_SIZE && wparam == SIZE_MINIMIZED)
             {
                 auto* events =
                     reinterpret_cast<WindowEvents*>(GetWindowLongPtrW(window, GWLP_USERDATA));
                 if (events)
                 {
-                    ++events->sizeVersion;
-                    events->restoreNeedsRebuild |= wparam == SIZE_MINIMIZED;
+                    events->restoreNeedsRebuild = true;
                 }
             }
             if (message == WM_CLOSE || (message == WM_KEYDOWN && wparam == VK_ESCAPE))
@@ -79,6 +80,36 @@ namespace origo::sandbox
             std::cerr << operation << ": Win32 error " << error << '\n';
             return ExitCode::Failure;
         }
+
+        const char* GetFormatName(rhi::TextureFormat format)
+        {
+            switch (format)
+            {
+            case rhi::TextureFormat::Rgba8Unorm:
+                return "RGBA8_UNORM";
+            case rhi::TextureFormat::Rgba8Srgb:
+                return "RGBA8_SRGB";
+            case rhi::TextureFormat::Bgra8Unorm:
+                return "BGRA8_UNORM";
+            case rhi::TextureFormat::Bgra8Srgb:
+                return "BGRA8_SRGB";
+            }
+            return "unknown format";
+        }
+
+        const char* GetPresentStatusName(rhi::PresentStatus status)
+        {
+            switch (status)
+            {
+            case rhi::PresentStatus::Presented:
+                return "accepted";
+            case rhi::PresentStatus::Suboptimal:
+                return "suboptimal";
+            case rhi::PresentStatus::OutOfDate:
+                return "out of date";
+            }
+            return "unknown";
+        }
     }
 
     bool PumpMessages()
@@ -107,114 +138,156 @@ namespace origo::sandbox
         return ExitCode::Failure;
     }
 
-    void PrintSwapchain(rhi::SwapchainInfo info)
+    void PrintSwapchain(const rhi::SwapchainInfo& info)
     {
         std::cout << "Swapchain generation " << info.generation << ": " << info.extent.width << 'x'
-                  << info.extent.height << ", " << info.format << ", " << info.imageCount
-                  << " images, FIFO; " << info.retiredGenerationCount << " old generations pending"
+                  << info.extent.height << ", " << GetFormatName(info.format) << ", "
+                  << info.imageCount << " images, "
+                  << (info.presentMode == rhi::PresentMode::Mailbox ? "MAILBOX" : "FIFO")
                   << std::endl;
     }
 
-    void PrintAcquired(rhi::AcquiredWindowImage image)
+    void PrintAcquired(const rhi::AcquiredImage& image)
     {
-        std::cout << "Acquired window image: acquisition " << image.acquisitionId << ", generation "
-                  << image.generation << ", image " << image.imageIndex << std::endl;
+        std::cout << "Acquired window image: acquisition " << image.GetAcquisitionId()
+                  << ", generation " << image.GetGeneration() << ", image " << image.GetImageIndex()
+                  << std::endl;
     }
 
-    std::variant<rhi::WindowFrame, rhi::RhiError> CancelAndReport(rhi::WindowDevice& device,
-                                                                  rhi::AcquiredWindowImage image)
+    ImageRecord DescribeImage(const rhi::PresentableImage& image, rhi::SyncPoint point)
     {
-        auto result = device.CancelAcquired(image);
-        if (const auto* frame = std::get_if<rhi::WindowFrame>(&result))
-        {
-            const auto* present = "accepted";
-            if (frame->status == rhi::WindowFrameStatus::OutOfDate)
-            {
-                present = "out of date";
-            }
-            else if (frame->status == rhi::WindowFrameStatus::Suboptimal)
-            {
-                present = "suboptimal";
-            }
-            std::cout << "cleanup: acquisition " << image.acquisitionId << ", generation "
-                      << image.generation << ", image " << image.imageIndex
-                      << ", graphics timeline " << frame->graphicsTimelineValue << ", present "
-                      << present << std::endl;
-        }
-        return result;
+        return {image.GetAcquisitionId(), image.GetGeneration(), image.GetImageIndex(),
+                point.GetValue()};
     }
 
-    std::variant<uint64_t, rhi::RhiError> RecordOrCancel(rhi::WindowDevice& device,
-                                                         rhi::AcquiredWindowImage image,
-                                                         const ClearColor& color)
+    void PrintPresented(const char* color, const ImageRecord& image)
     {
-        auto recorded = device.RecordClear(image, color);
-        if (std::holds_alternative<rhi::RhiError>(recorded))
+        std::cout << "Presented " << color << ": image " << image.index << ", graphics timeline "
+                  << image.timelineValue << ", generation " << image.generation << ", acquisition "
+                  << image.acquisition << std::endl;
+    }
+
+    void PrintReturned(const ImageRecord& image, rhi::PresentStatus status)
+    {
+        std::cout << "cleanup: acquisition " << image.acquisition << ", generation "
+                  << image.generation << ", image " << image.index << ", graphics timeline "
+                  << image.timelineValue << ", present " << GetPresentStatusName(status)
+                  << std::endl;
+    }
+
+    bool IsUsageError(const rhi::RhiError* error)
+    {
+        return error && error->kind == rhi::RhiErrorKind::InvalidUsage;
+    }
+
+    std::variant<rhi::CommandList, rhi::RhiError>
+    RecordFrame(rhi::Queue& queue, rhi::AcquiredImage& image, const ClearColor& color)
+    {
+        auto begun = queue.Begin();
+        if (auto* error = std::get_if<rhi::RhiError>(&begun))
         {
-            const auto cancelled = CancelAndReport(device, image);
-            if (const auto* cleanupError = std::get_if<rhi::RhiError>(&cancelled))
+            return std::move(*error);
+        }
+        auto& list = std::get<rhi::CommandList>(begun);
+        if (auto error = RecordClear(list, image.GetTexture(), rhi::ImageLayout::Undefined,
+                                     rhi::ImageLayout::Present, color))
+        {
+            return std::move(*error);
+        }
+        return std::move(list);
+    }
+
+    std::variant<FrameOutcome, rhi::RhiError> RunFrame(rhi::Queue& queue, rhi::Swapchain& swapchain,
+                                                       FrameSlots& slots, bool cyan)
+    {
+        auto& slot = slots.lastUse[slots.serial % slots.lastUse.size()];
+        if (slot)
+        {
+            const auto waited = queue.Wait(*slot, kFrameWaitNs);
+            if (const auto* error = std::get_if<rhi::RhiError>(&waited))
             {
-                PrintWindowError(*cleanupError);
+                return *error;
+            }
+            if (std::get<rhi::CompletionStatus>(waited) != rhi::CompletionStatus::Completed)
+            {
+                return rhi::RhiError{
+                    "frame slot", "the slot's previous frame did not complete", {}};
             }
         }
-        return recorded;
+
+        const auto generation = swapchain.GetInfo().generation;
+        auto acquired = swapchain.Acquire(kAcquireTimeoutNs);
+        if (auto* error = std::get_if<rhi::RhiError>(&acquired))
+        {
+            return std::move(*error);
+        }
+        if (const auto* status = std::get_if<rhi::AcquireStatus>(&acquired))
+        {
+            if (*status != rhi::AcquireStatus::OutOfDate)
+            {
+                return FrameOutcome::Retry;
+            }
+            std::cout << "Acquire out of date: generation " << generation << std::endl;
+            return FrameOutcome::Rebuild;
+        }
+        auto& image = std::get<rhi::AcquiredImage>(acquired);
+        PrintAcquired(image);
+        const bool suboptimal = image.IsSuboptimal();
+        auto recorded = RecordFrame(queue, image, cyan ? kCyan : kRed);
+        if (auto* error = std::get_if<rhi::RhiError>(&recorded))
+        {
+            return std::move(*error);
+        }
+        auto submitted =
+            queue.Submit(std::get<rhi::CommandList>(std::move(recorded)), std::move(image));
+        if (auto* failed = std::get_if<rhi::ImageNotEnqueued>(&submitted))
+        {
+            return std::move(failed->error);
+        }
+        if (auto* error = std::get_if<rhi::RhiError>(&submitted))
+        {
+            return std::move(*error);
+        }
+        auto& [point, presentable] = std::get<rhi::SubmittedImage>(submitted);
+        slot = point;
+        ++slots.serial;
+
+        const auto record = DescribeImage(presentable, point);
+        auto presented = swapchain.Present(std::move(presentable));
+        if (auto* failed = std::get_if<rhi::PresentNotEnqueued>(&presented))
+        {
+            return std::move(failed->error);
+        }
+        if (auto* error = std::get_if<rhi::RhiError>(&presented))
+        {
+            return std::move(*error);
+        }
+        const auto status = std::get<rhi::PresentStatus>(presented);
+        const char* color = cyan ? "cyan" : "red";
+        if (status == rhi::PresentStatus::OutOfDate)
+        {
+            // The presentation engine took the image back without showing it.
+            std::cout << "Present out of date (" << color << "): image " << record.index
+                      << ", graphics timeline " << record.timelineValue << ", generation "
+                      << record.generation << ", acquisition " << record.acquisition << std::endl;
+            return FrameOutcome::Rebuild;
+        }
+        PrintPresented(color, record);
+        return suboptimal || status == rhi::PresentStatus::Suboptimal ? FrameOutcome::Suboptimal
+                                                                      : FrameOutcome::Presented;
     }
 
     namespace
     {
-        enum class WindowFrameAction
+        // Renders continuously. The frame slots and the FIFO acquire pace the loop.
+        ExitCode RunWindowLoop(HWND window, WindowEvents& events, rhi::Queue& queue,
+                               rhi::Swapchain& swapchain, rhi::Extent2D lastClientExtent,
+                               bool exitAfterCyan)
         {
-            Present,
-            Rebuild,
-            Close
-        };
-
-        WindowFrameAction CheckFrameEvents(const WindowEvents& events, uint64_t sizeVersion)
-        {
-            if (!PumpMessages())
-            {
-                return WindowFrameAction::Close;
-            }
-            return events.sizeVersion == sizeVersion ? WindowFrameAction::Present
-                                                     : WindowFrameAction::Rebuild;
-        }
-
-        struct WindowFrameAttempt
-        {
-            WindowFrameAction action;
-            rhi::WindowFrame frame;
-        };
-
-        std::variant<WindowFrameAttempt, rhi::RhiError>
-        FinishWindowFrame(rhi::WindowDevice& device, rhi::AcquiredWindowImage image,
-                          const ClearColor& color, const WindowEvents& events, uint64_t sizeVersion)
-        {
-            auto action = CheckFrameEvents(events, sizeVersion);
-            if (action == WindowFrameAction::Present)
-            {
-                auto recorded = RecordOrCancel(device, image, color);
-                if (auto* error = std::get_if<rhi::RhiError>(&recorded))
-                {
-                    return std::move(*error);
-                }
-                action = CheckFrameEvents(events, sizeVersion);
-            }
-            auto result = action == WindowFrameAction::Present ? device.SubmitAndPresent(image)
-                                                               : CancelAndReport(device, image);
-            if (auto* error = std::get_if<rhi::RhiError>(&result))
-            {
-                return std::move(*error);
-            }
-            return WindowFrameAttempt{action, std::get<rhi::WindowFrame>(result)};
-        }
-
-        ExitCode RunWindowLoop(HWND window, WindowEvents& events, rhi::WindowDevice& device,
-                               rhi::WindowExtent lastClientExtent, bool exitAfterCyan)
-        {
+            FrameSlots slots;
             bool paused = false;
             bool rebuild = false;
             bool triedSuboptimalRebuild = false;
-            bool redraw = true;
             bool cyan = false;
             ULONGLONG cyanAt = 0;
             while (PumpMessages())
@@ -238,8 +311,8 @@ namespace origo::sandbox
                     continue;
                 }
 
-                const rhi::WindowExtent clientExtent{static_cast<uint32_t>(client.right),
-                                                     static_cast<uint32_t>(client.bottom)};
+                const rhi::Extent2D clientExtent{static_cast<uint32_t>(client.right),
+                                                 static_cast<uint32_t>(client.bottom)};
                 if (paused || events.restoreNeedsRebuild || clientExtent != lastClientExtent)
                 {
                     rebuild = true;
@@ -253,13 +326,12 @@ namespace origo::sandbox
                 }
                 if (rebuild)
                 {
-                    const auto result = device.RebuildSwapchain(clientExtent);
+                    const auto result = swapchain.Rebuild(clientExtent);
                     if (const auto* error = std::get_if<rhi::RhiError>(&result))
                     {
                         return PrintWindowError(*error);
                     }
-                    if (std::get<rhi::SwapchainRebuildStatus>(result) ==
-                        rhi::SwapchainRebuildStatus::Deferred)
+                    if (std::get<rhi::RebuildStatus>(result) == rhi::RebuildStatus::Deferred)
                     {
                         if (!WaitForMessages(kRetryMs))
                         {
@@ -267,114 +339,93 @@ namespace origo::sandbox
                         }
                         continue;
                     }
-                    PrintSwapchain(device.GetSwapchainInfo());
+                    PrintSwapchain(swapchain.GetInfo());
                     lastClientExtent = clientExtent;
-                    redraw = true;
                     rebuild = false;
                 }
 
                 if (!cyan && cyanAt && GetTickCount64() >= cyanAt)
                 {
                     cyan = true;
-                    redraw = true;
                 }
-                const auto before = device.GetSwapchainInfo();
-                if (redraw || before.retiredGenerationCount != 0)
+                const auto frame = RunFrame(queue, swapchain, slots, cyan);
+                if (const auto* error = std::get_if<rhi::RhiError>(&frame))
                 {
-                    const auto sizeVersion = events.sizeVersion;
-                    const auto acquired = device.AcquireImage();
-                    if (const auto* error = std::get_if<rhi::RhiError>(&acquired))
-                    {
-                        return PrintWindowError(*error);
-                    }
-                    if (const auto* status = std::get_if<rhi::WindowAcquireStatus>(&acquired))
-                    {
-                        redraw = true;
-                        if (*status == rhi::WindowAcquireStatus::OutOfDate)
-                        {
-                            std::cout << "Acquire out of date: generation " << before.generation
-                                      << std::endl;
-                            rebuild = true;
-                        }
-                    }
-                    else
-                    {
-                        const auto image = std::get<rhi::AcquiredWindowImage>(acquired);
-                        PrintAcquired(image);
-                        const auto finished = FinishWindowFrame(device, image, cyan ? kCyan : kRed,
-                                                                events, sizeVersion);
-                        if (const auto* error = std::get_if<rhi::RhiError>(&finished))
-                        {
-                            return PrintWindowError(*error);
-                        }
-                        const auto& [action, frame] = std::get<WindowFrameAttempt>(finished);
-                        if (action == WindowFrameAction::Close)
-                        {
-                            return ExitCode::Success;
-                        }
-                        if (action == WindowFrameAction::Rebuild)
-                        {
-                            rebuild = true;
-                            triedSuboptimalRebuild = false;
-                        }
-                        else if (frame.status == rhi::WindowFrameStatus::OutOfDate)
-                        {
-                            std::cout << "Present out of date: generation " << image.generation
-                                      << ", image " << image.imageIndex
-                                      << ", submitted graphics timeline "
-                                      << frame.graphicsTimelineValue << ", acquisition "
-                                      << image.acquisitionId << std::endl;
-                            rebuild = true;
-                        }
-                        else
-                        {
-                            std::cout << "Presented " << (cyan ? "cyan" : "red") << ": image "
-                                      << image.imageIndex << ", graphics timeline "
-                                      << frame.graphicsTimelineValue << ", generation "
-                                      << image.generation << ", acquisition " << image.acquisitionId
-                                      << std::endl;
-                            if (!cyanAt)
-                            {
-                                cyanAt = GetTickCount64() + kRedHoldMs;
-                            }
-                            redraw = false;
-                            if (frame.status == rhi::WindowFrameStatus::Suboptimal &&
-                                !triedSuboptimalRebuild)
-                            {
-                                // Some surfaces remain suboptimal at the same size. Retry once per size.
-                                std::cout << "Suboptimal swapchain; scheduling rebuild"
-                                          << std::endl;
-                                rebuild = true;
-                                triedSuboptimalRebuild = true;
-                            }
-                        }
-                    }
+                    return PrintWindowError(*error);
                 }
-
-                const auto pending = device.GetSwapchainInfo().retiredGenerationCount;
-                if (pending < before.retiredGenerationCount)
+                const auto outcome = std::get<FrameOutcome>(frame);
+                if (outcome == FrameOutcome::Rebuild)
                 {
-                    std::cout << "Released " << before.retiredGenerationCount - pending
-                              << " old swapchain generations; " << pending << " pending"
-                              << std::endl;
+                    rebuild = true;
+                    continue;
                 }
-                if (exitAfterCyan && cyan && !redraw && !rebuild && pending == 0)
+                if (outcome == FrameOutcome::Retry)
+                {
+                    continue;
+                }
+                if (!cyanAt)
+                {
+                    cyanAt = GetTickCount64() + kRedHoldMs;
+                }
+                if (outcome == FrameOutcome::Suboptimal && !triedSuboptimalRebuild)
+                {
+                    // Some surfaces remain suboptimal at the same size. Retry once per size.
+                    std::cout << "Suboptimal swapchain; scheduling rebuild" << std::endl;
+                    rebuild = true;
+                    triedSuboptimalRebuild = true;
+                }
+                if (exitAfterCyan && cyan && !rebuild)
                 {
                     return ExitCode::Success;
                 }
-                DWORD wait = rebuild || redraw || pending ? kRetryMs : INFINITE;
-                if (!cyan && cyanAt)
-                {
-                    const auto now = GetTickCount64();
-                    const auto remaining = now < cyanAt ? static_cast<DWORD>(cyanAt - now) : 0;
-                    wait = std::min(wait, remaining);
-                }
-                if (!WaitForMessages(wait))
-                {
-                    return PrintWin32Error("MsgWaitForMultipleObjectsEx");
-                }
             }
             return ExitCode::Success;
+        }
+
+        // The swapchain lives inside this scope, so it is gone before the device shuts down.
+        ExitCode RunSwapchain(HWND window, WindowEvents& events, bool showWithoutActivation,
+                              rhi::Device& device, rhi::Surface& surface,
+                              rhi::Extent2D clientExtent, const WindowOptions& options,
+                              const WindowScript& script)
+        {
+            auto& queue = device.GetGraphicsQueue();
+            auto created =
+                rhi::Swapchain::Create(device, queue, surface, {clientExtent, options.presentMode});
+            if (const auto* error = std::get_if<rhi::RhiError>(&created))
+            {
+                return PrintWindowError(*error);
+            }
+            auto& swapchain = std::get<rhi::Swapchain>(created);
+            PrintSwapchain(swapchain.GetInfo());
+            if (showWithoutActivation)
+            {
+                // Keep the window drawable for Win32 WSI without activating it.
+                if (!SetWindowPos(window, HWND_BOTTOM, 0, 0, 0, 0,
+                                  SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE))
+                {
+                    return PrintWin32Error("SetWindowPos (background window)");
+                }
+            }
+            else
+            {
+                ShowWindow(window, SW_SHOWNORMAL);
+            }
+
+            WindowContext context{queue, swapchain, clientExtent};
+            const auto scripted =
+                script ? script(context)
+                       : WindowScriptResult{ExitCode::Success, WindowLoopMode::Interactive};
+            auto status = scripted.status;
+            if (status == ExitCode::Success && scripted.loopMode != WindowLoopMode::Skip)
+            {
+                status = RunWindowLoop(window, events, queue, swapchain, clientExtent,
+                                       scripted.loopMode == WindowLoopMode::ExitAfterCyan);
+            }
+            if (auto error = std::move(swapchain).Shutdown())
+            {
+                status = PrintWindowError(*error);
+            }
+            return status;
         }
     }
 
@@ -412,8 +463,8 @@ namespace origo::sandbox
         {
             return PrintWin32Error("GetClientRect");
         }
-        const rhi::WindowExtent clientExtent{static_cast<uint32_t>(client.right),
-                                             static_cast<uint32_t>(client.bottom)};
+        const rhi::Extent2D clientExtent{static_cast<uint32_t>(client.right),
+                                         static_cast<uint32_t>(client.bottom)};
         std::cout << "Window initialization\nRequested adapter: "
                   << (requestedAdapter ? FormatUuid(*requestedAdapter) : "auto") << '\n';
         // The instance and surface are declared before the device, so they outlive it.
@@ -436,12 +487,12 @@ namespace origo::sandbox
         }
         auto selection = rhi::SelectAdapters(
             std::get<std::vector<rhi::AdapterCandidate>>(std::move(enumerated)), requestedAdapter);
-        auto result = rhi::CreateOnSelectedAdapter<rhi::WindowDevice>(
+        auto result = rhi::CreateOnSelectedAdapter<rhi::Device>(
             selection, "window device",
             [&](const rhi::AdapterId& adapter)
             {
-                return rhi::WindowDevice::Create(rhiInstance, surface, adapter, clientExtent,
-                                                 options.faultTest);
+                return rhiInstance.CreateDevice(
+                    adapter, {.presentation = &surface, .faultTest = options.faultTest});
             });
         for (const auto& candidate : selection.candidates)
         {
@@ -456,9 +507,8 @@ namespace origo::sandbox
         {
             return PrintWindowError(*error);
         }
-        auto& device = std::get<rhi::WindowDevice>(result);
+        auto& device = std::get<rhi::Device>(result);
         const auto& adapter = device.GetAdapterInfo();
-        const auto swapchain = device.GetSwapchainInfo();
         std::cout << "Selected adapter: " << adapter.name << " (" << FormatUuid(adapter.deviceUuid)
                   << ")\nBuild configuration: " << ORIGO_BUILD_CONFIGURATION
                   << "\nVulkan API: " << FormatVersion(adapter.apiVersion);
@@ -471,44 +521,12 @@ namespace origo::sandbox
         {
             std::cout << '\n' << detail.label << ": " << detail.value;
         }
-        std::cout << "\nSwapchain retirement: ";
-        if (swapchain.presentFenceExtension.empty())
+        std::cout << std::endl;
+        auto status = RunSwapchain(window.handle, events, showWithoutActivation, device, surface,
+                                   clientExtent, options, script);
+        if (auto error = std::move(device).Shutdown())
         {
-            std::cout << "base WSI (reacquire fence; device idle at shutdown)\n";
-        }
-        else
-        {
-            std::cout << swapchain.presentFenceExtension << " present fences\n";
-        }
-        PrintSwapchain(swapchain);
-        if (showWithoutActivation)
-        {
-            // Keep the window drawable for Win32 WSI without activating it.
-            if (!SetWindowPos(window.handle, HWND_BOTTOM, 0, 0, 0, 0,
-                              SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE))
-            {
-                return PrintWin32Error("SetWindowPos (background window)");
-            }
-        }
-        else
-        {
-            ShowWindow(window.handle, SW_SHOWNORMAL);
-        }
-        const auto scripted =
-            script ? script(device, clientExtent)
-                   : WindowScriptResult{ExitCode::Success, WindowLoopMode::Interactive};
-        auto status = scripted.status;
-        if (status == ExitCode::Success && scripted.loopMode != WindowLoopMode::Skip)
-        {
-            status = RunWindowLoop(window.handle, events, device, clientExtent,
-                                   scripted.loopMode == WindowLoopMode::ExitAfterCyan);
-        }
-        if (status == ExitCode::Success)
-        {
-            if (auto error = std::move(device).Shutdown())
-            {
-                return PrintWindowError(*error);
-            }
+            status = PrintWindowError(*error);
         }
         return status;
     }

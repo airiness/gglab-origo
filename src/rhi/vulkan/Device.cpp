@@ -1,6 +1,6 @@
 #include "VulkanDevice.h"
 
-#include "VulkanGraphics.h"
+#include "SurfaceSupport.h"
 
 #include <algorithm>
 #include <atomic>
@@ -19,6 +19,59 @@ namespace origo::rhi
                 gpu, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
                 vulkan::kColorTargetUsage, 0, &properties);
         }
+
+        // Replaces the queue family and retirement details from enumeration with what the
+        // device actually uses.
+        void SetPresentationDetails(AdapterInfo& adapter, uint32_t queueFamilyIndex,
+                                    const char* presentFenceExtension)
+        {
+            std::erase_if(adapter.backendDetails,
+                          [](const AdapterDetail& detail)
+                          {
+                              return detail.key == "graphicsQueueFamily" ||
+                                     detail.key == "graphicsPresentQueueFamily" ||
+                                     detail.key == "swapchainRetirement";
+                          });
+            vulkan::AddQueueFamilyDetail(adapter, queueFamilyIndex, true);
+            vulkan::AddSwapchainRetirementDetail(adapter, presentFenceExtension);
+        }
+
+#if ORIGO_DEVELOPMENT_BUILD
+        // Each case replaces calls by operation and per-operation call number, so it does not
+        // depend on timeline values. The window fault tests present one frame before the
+        // target.
+        vulkan::FaultPlan MakeFaultPlan(WindowFaultTest test)
+        {
+            using vulkan::FaultOperation;
+            using vulkan::FaultPlan;
+            constexpr auto kNotEnqueued = VK_ERROR_OUT_OF_HOST_MEMORY;
+            switch (test)
+            {
+            case WindowFaultTest::None:
+                return {};
+            case WindowFaultTest::SubmitNotEnqueued:
+            case WindowFaultTest::CleanupNotEnqueued:
+                return FaultPlan{{FaultOperation::Submit, 2, kNotEnqueued}};
+            case WindowFaultTest::CleanupExhausted:
+                return FaultPlan{{FaultOperation::Submit, 2, kNotEnqueued, true}};
+            case WindowFaultTest::PresentNotEnqueued:
+            case WindowFaultTest::CleanupPresentNotEnqueued:
+                return FaultPlan{{FaultOperation::Present, 2, kNotEnqueued}};
+            case WindowFaultTest::WaitTimeout:
+                return FaultPlan{{FaultOperation::TimelineWait, 2, VK_TIMEOUT}};
+            case WindowFaultTest::WaitExhausted:
+                return FaultPlan{{FaultOperation::TimelineWait, 2, VK_TIMEOUT, true},
+                                 {FaultOperation::ShutdownTimelineWait, 1, VK_TIMEOUT}};
+            case WindowFaultTest::DeviceLost:
+                return FaultPlan{{FaultOperation::Submit, 2, VK_ERROR_DEVICE_LOST}};
+            case WindowFaultTest::ShutdownWaitTimeout:
+                return FaultPlan{{FaultOperation::ShutdownTimelineWait, 1, VK_TIMEOUT}};
+            case WindowFaultTest::ShutdownDeviceLost:
+                return FaultPlan{{FaultOperation::ShutdownIdleWait, 1, VK_ERROR_DEVICE_LOST}};
+            }
+            return {};
+        }
+#endif
     }
 
     uint64_t vulkan::TakeObjectId()
@@ -124,24 +177,27 @@ namespace origo::rhi
     std::optional<RhiError> Device::State::Drain()
     {
         drained = true;
+        auto& queue = *graphics.m_State;
         if (fault)
         {
             retainNative = fault->kind == RhiErrorKind::ExecutionUnknown;
-            return fault;
+            return queue.DescribeCompletion(*fault);
         }
-        auto& queue = *graphics.m_State;
-        if (queue.submitted > queue.completed)
+        if (queue.submitted)
         {
-            auto waited = queue.Wait(queue.submitted, vulkan::kGraphicsWaitTimeoutNs);
+            auto waited =
+                queue.WaitNative(queue.submitted, vulkan::kGraphicsWaitTimeoutNs,
+                                 vulkan::FaultOperation::ShutdownTimelineWait, "device shutdown");
             if (const auto* error = std::get_if<RhiError>(&waited))
             {
                 retainNative = error->kind != RhiErrorKind::DeviceLost;
-                return *error;
+                return queue.DescribeCompletion(*error);
             }
             if (std::get<CompletionStatus>(waited) == CompletionStatus::Timeout)
             {
                 retainNative = true;
-                return RhiError{"device shutdown", "graphics completion unconfirmed", VK_TIMEOUT};
+                return queue.DescribeCompletion(
+                    {"vkWaitSemaphores", "device shutdown: graphics timeline", VK_TIMEOUT});
             }
         }
         return {};
@@ -153,10 +209,14 @@ namespace origo::rhi
         ORIGO_DEV_ASSERT(liveChildren == 0 && !graphics.m_State->pending);
         if (!drained)
         {
+            // Only real results decide whether native objects can be freed.
+            DisableFaults();
             if (const auto error = Drain())
             {
-                std::fprintf(stderr, "device teardown: %s: %s\n", error->operation.c_str(),
-                             error->message.c_str());
+                // The checks treat this marker as a failure: real results could not confirm
+                // completion either.
+                std::fprintf(stderr, "device teardown: completion unconfirmed (%s: %s)\n",
+                             error->operation.c_str(), error->message.c_str());
             }
         }
         graphics.m_State.reset();
@@ -239,27 +299,78 @@ namespace origo::rhi
         {
             return vulkan::UsageError("create device", "unsupported readback texture description");
         }
+#if !ORIGO_DEVELOPMENT_BUILD
+        if (desc.faultTest != WindowFaultTest::None)
+        {
+            return vulkan::UsageError("create device",
+                                      "fault simulation requires a development build");
+        }
+#endif
         auto found = owner.FindAdapter(adapter);
         if (auto* error = std::get_if<RhiError>(&found))
         {
             return std::move(*error);
         }
         const auto& gpu = std::get<vulkan::PhysicalAdapter>(found);
-        if (!gpu.graphicsQueueFamilyIndex)
+        std::optional<vulkan::PresentationSetup> presentation;
+        if (desc.presentation)
         {
-            return RhiError{"offscreen device", gpu.info.name + ": no graphics queue family", {}};
+            const auto& target = *desc.presentation->m_State;
+            if (&*target.instance != &owner)
+            {
+                return vulkan::UsageError("create device",
+                                          "the presentation surface comes from another instance");
+            }
+            // Enumeration keeps no presentation setup. Probe again for the queue family,
+            // swapchain support and present fences, which may have changed with the window.
+            AdapterRejection rejection;
+            auto probed =
+                vulkan::ProbePresentation(gpu, target.surface, owner.extensions, rejection.reasons);
+            if (auto* error = std::get_if<RhiError>(&probed))
+            {
+                return std::move(*error);
+            }
+            if (!std::holds_alternative<vulkan::PresentationSetup>(probed))
+            {
+                return rejection;
+            }
+            presentation = std::get<vulkan::PresentationSetup>(probed);
+        }
+        else if (!gpu.graphicsQueueFamilyIndex)
+        {
+            return RhiError{"create device", gpu.info.name + ": no graphics queue family", {}};
         }
 
         auto state = std::make_unique<Device::State>(owner);
         auto& queue = *state->graphics.m_State;
-        queue.familyIndex = *gpu.graphicsQueueFamilyIndex;
-        auto created = vulkan::CreateGraphicsDevice(gpu, queue.familyIndex);
+        queue.familyIndex =
+            presentation ? presentation->queueFamilyIndex : *gpu.graphicsQueueFamilyIndex;
+        const char* presentFenceExtension =
+            presentation ? presentation->presentFenceExtension : nullptr;
+        const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, presentFenceExtension};
+        const size_t extensionCount = presentation ? (presentFenceExtension ? 2 : 1) : 0;
+        VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
+        maintenance.swapchainMaintenance1 = VK_TRUE;
+        auto created = vulkan::CreateGraphicsDevice(gpu, queue.familyIndex,
+                                                    std::span(extensions, extensionCount),
+                                                    presentFenceExtension ? &maintenance : nullptr);
         if (auto* error = std::get_if<RhiError>(&created))
         {
             return std::move(*error);
         }
+        state->gpu = gpu.handle;
         state->device = std::get<VkDevice>(created);
         state->adapter = gpu.info;
+        state->presentation = presentation.has_value();
+        state->presentFenceExtension = presentFenceExtension;
+        if (presentation)
+        {
+            SetPresentationDetails(state->adapter, queue.familyIndex, presentFenceExtension);
+        }
+#if ORIGO_DEVELOPMENT_BUILD
+        state->faults = MakeFaultPlan(desc.faultTest);
+#endif
         vkGetPhysicalDeviceMemoryProperties(gpu.handle, &state->memory);
         VkPhysicalDeviceVulkan13Properties vulkan13{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};

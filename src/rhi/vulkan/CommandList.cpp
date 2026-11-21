@@ -31,6 +31,12 @@ namespace origo::rhi
                     return NativeScope{VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                                        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT};
                 }
+                if (scope.access == Access::None)
+                {
+                    // Orders a later write after a wait at this stage, such as an acquire.
+                    return NativeScope{VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                       VK_ACCESS_2_NONE};
+                }
                 break;
             case PipelineStage::Copy:
                 if (scope.access == Access::CopyRead)
@@ -63,8 +69,42 @@ namespace origo::rhi
                 return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             case ImageLayout::CopySource:
                 return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            case ImageLayout::Present:
+                return VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
             }
             return VK_IMAGE_LAYOUT_MAX_ENUM;
+        }
+
+        // Swapchain images present but are never copied; offscreen textures are the reverse.
+        template <class TextureState>
+        bool IsTextureLayout(const TextureState& texture, ImageLayout layout)
+        {
+            const auto excluded =
+                texture.swapchainImage ? ImageLayout::CopySource : ImageLayout::Present;
+            return layout != excluded;
+        }
+
+        // A swapchain image is writable only while acquired, and a batch writes at most one.
+        template <class Batch, class TextureState>
+        std::optional<RhiError> UseTexture(Batch& batch,
+                                           const std::shared_ptr<TextureState>& texture,
+                                           const char* operation)
+        {
+            if (texture->swapchainImage)
+            {
+                if (!texture->acquired)
+                {
+                    return vulkan::UsageError(operation, "the swapchain image is not acquired");
+                }
+                if (batch.swapchainTarget && batch.swapchainTarget != texture.get())
+                {
+                    return vulkan::UsageError(operation,
+                                              "the batch already writes another swapchain image");
+                }
+                batch.swapchainTarget = texture.get();
+            }
+            batch.Use(texture);
+            return {};
         }
 
         bool IsColorTextureAccess(Access access)
@@ -134,11 +174,16 @@ namespace origo::rhi
         if (before == VK_IMAGE_LAYOUT_MAX_ENUM || after == VK_IMAGE_LAYOUT_MAX_ENUM ||
             after == VK_IMAGE_LAYOUT_UNDEFINED || !source || !destination ||
             !IsColorTextureAccess(transition.source.access) ||
-            !IsColorTextureAccess(transition.destination.access))
+            !IsColorTextureAccess(transition.destination.access) ||
+            !IsTextureLayout(*texture.m_State, transition.before) ||
+            !IsTextureLayout(*texture.m_State, transition.after))
         {
             return vulkan::UsageError(operation, "unsupported texture transition");
         }
-        queue.batches.back().Use(texture.m_State);
+        if (auto error = UseTexture(queue.batches.back(), texture.m_State, operation))
+        {
+            return error;
+        }
         vulkan::TransitionColorImage(queue.Commands(), texture.m_State->image, before, after,
                                      source->stage, source->access, destination->stage,
                                      destination->access);
@@ -207,7 +252,10 @@ namespace origo::rhi
             return vulkan::UsageError(operation, "target does not belong to this device");
         }
         auto& batch = queue.batches.back();
-        batch.Use(target.m_State);
+        if (auto error = UseTexture(batch, target.m_State, operation))
+        {
+            return error;
+        }
         const auto& desc = target.m_State->desc;
         vulkan::BeginAttachmentClear(queue.Commands(), target.m_State->view,
                                      {desc.width, desc.height}, color);
@@ -240,6 +288,10 @@ namespace origo::rhi
             &destination.m_State->owner != &queue.owner)
         {
             return vulkan::UsageError(operation, "copy resources must belong to this device");
+        }
+        if (source.m_State->swapchainImage)
+        {
+            return vulkan::UsageError(operation, "swapchain images cannot be copied");
         }
         auto& buffer = *destination.m_State;
         if (buffer.mapped)

@@ -17,10 +17,11 @@ keep the console open without the debugger.
 | `--list-adapters` | List the Vulkan loader version and each GPU's name, UUID, LUID when the driver reports one, API version and driver, then the Vulkan details: raw driver version, driver ID, conformance version and graphics queue family. |
 | none | Select an adapter, create the offscreen device and queue, and exit. |
 | `--capture-clears R G B A R G B A` | Clear the 7×5 RGBA8 target to two colors in turn and print both readbacks for the recipe runner. Channels are in [0, 1]. |
-| `--window` | Show red for about one second, then cyan until the window is closed. |
+| `--window` | Render red for about one second, then cyan until the window is closed. |
 | `--window --background` | Run the same window without activating it. |
-| `--window --test-cancel <acquire\|record> <continue\|rebuild\|close>` | Cancel a frame after acquire or after recording, then continue, rebuild the swapchain or close. |
+| `--window --test-cancel <acquire\|record> <continue\|rebuild\|close>` | Return an acquired image after acquire or after recording, then continue, rebuild the swapchain or close. |
 | `--window --test-fault <case>` | Inject one fault. An invalid argument prints the usage line with every case name. |
+| `--window --test-rebuild-chain <fifo\|mailbox>` | Present once on each of two generations and rebuild after each, then run the window. |
 
 Add `--adapter <uuid>` to any mode except `--list-adapters` to use that GPU.
 Without it, the sandbox tries discrete GPUs, then integrated GPUs, then other
@@ -40,10 +41,11 @@ $sandbox = './build/windows-vs2026-x64/Develop/origo-sandbox.exe'
 ```
 
 Resize, minimize and restore the window, then close it with Escape or the close
-button. No frames are acquired while the window is minimized. A resize or
-restore rebuilds the swapchain on the same device and surface. The log reports
-each swapchain generation, the image index and graphics timeline value of each
-presented frame, and how old generations were released.
+button. The sandbox renders continuously with two frame slots, and FIFO paces
+it to the display. No frames are acquired while the window is minimized. A
+resize or restore rebuilds the swapchain on the same device and surface. The
+log reports each swapchain generation, the image index and graphics timeline
+value of each presented frame, and how and when each generation was released.
 
 ### Automated window checks
 
@@ -55,10 +57,14 @@ python apps/sandbox/tests/run_window_checks.py --output build/runs/window
 python apps/sandbox/tests/run_window_checks.py --output build/runs/window-trace --api-dump
 ```
 
-The first command drives two Win32 lifecycle sequences, six cancellations and
-nine injected faults under synchronization validation. The second repeats them
-with the API dump layer and compares the native Vulkan calls with the sandbox
-log. Each invocation tests one adapter and needs a new output directory. See
+The first command drives two Win32 lifecycle sequences, six cancellations, ten
+injected faults and the FIFO and MAILBOX rebuild chains under synchronization
+validation. The second repeats them with the API dump layer, compares the
+native Vulkan calls with the sandbox log and checks that at most three command
+pools exist. A rebuild chain passes only if both replaced generations are
+released while the window still presents. Without present fences, MAILBOX must
+be rejected when the swapchain is created. Each invocation tests one adapter
+and needs a new output directory. See
 `--help` for `--sandbox`, `--adapter`, `--case` and `--timeout`. A required
 layer that does not load fails the run. The output holds a log per case and a
 `manifest.json`. These checks do not look at desktop pixels; use plain
@@ -74,7 +80,8 @@ $env:VK_KHRONOS_VALIDATION_VALIDATE_SYNC = 'true'
 ```
 
 Fault cases require a Debug or Develop build. A fault case prints a `[simulation]`
-line naming the Vulkan call it skipped and the `VkResult` it substituted.
+line naming the Vulkan call it skipped, which call of that kind it was and the
+`VkResult` it substituted.
 
 ## Offscreen red/cyan recipe
 

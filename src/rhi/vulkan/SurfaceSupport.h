@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Swapchain.h"
+#include "SwapchainGeneration.h"
 #include "VulkanAdapters.h"
 
 #include <span>
@@ -19,6 +19,8 @@ namespace origo::rhi::vulkan
         const char* presentFenceExtension = nullptr;
     };
 
+    // Reports how old swapchain generations are released on this adapter.
+    void AddSwapchainRetirementDetail(AdapterInfo& adapter, const char* presentFenceExtension);
     // The instance extensions for presenting through the platform's surface extension.
     [[nodiscard]] std::variant<std::vector<const char*>, RhiError>
     GetPresentationInstanceExtensions(const char* platformSurfaceExtension);

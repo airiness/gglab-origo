@@ -1,23 +1,17 @@
 #include "SurfaceSupport.h"
 
 #include <algorithm>
+#include <iterator>
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace origo::rhi
 {
     namespace
     {
-        struct SurfaceFormat
-        {
-            VkFormat format;
-            std::string_view name;
-        };
-
-        constexpr SurfaceFormat kSurfaceFormats[] = {{VK_FORMAT_B8G8R8A8_SRGB, "BGRA8_SRGB"},
-                                                     {VK_FORMAT_R8G8B8A8_SRGB, "RGBA8_SRGB"},
-                                                     {VK_FORMAT_B8G8R8A8_UNORM, "BGRA8_UNORM"},
-                                                     {VK_FORMAT_R8G8B8A8_UNORM, "RGBA8_UNORM"}};
+        constexpr VkFormat kSurfaceFormats[] = {VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_SRGB,
+                                                VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM};
 
         template <class Value, class Query>
         std::variant<std::vector<Value>, RhiError> QueryList(Query query, const char* operation,
@@ -96,6 +90,15 @@ namespace origo::rhi
         }
     }
 
+    void vulkan::AddSwapchainRetirementDetail(AdapterInfo& adapter,
+                                              const char* presentFenceExtension)
+    {
+        adapter.backendDetails.push_back(
+            {"swapchainRetirement", "Swapchain retirement",
+             presentFenceExtension ? std::string(presentFenceExtension) + " present fences"
+                                   : "base WSI (reacquire proof; device idle at shutdown)"});
+    }
+
     std::variant<std::vector<const char*>, RhiError>
     vulkan::GetPresentationInstanceExtensions(const char* platformSurfaceExtension)
     {
@@ -151,22 +154,37 @@ namespace origo::rhi
         {
             return std::move(*error);
         }
-        for (const auto& preferred : kSurfaceFormats)
-        {
-            if (std::ranges::any_of(std::get<std::vector<VkSurfaceFormatKHR>>(formats),
-                                    [&](const VkSurfaceFormatKHR& candidate)
-                                    {
-                                        return candidate.format == preferred.format &&
-                                               candidate.colorSpace ==
-                                                   VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-                                    }))
+        const auto& available = std::get<std::vector<VkSurfaceFormatKHR>>(formats);
+        const auto preferred = std::ranges::find_if(
+            kSurfaceFormats,
+            [&](VkFormat format)
             {
-                return SwapchainSupport{caps, preferred.format, preferred.name};
-            }
+                return std::ranges::any_of(available,
+                                           [format](const VkSurfaceFormatKHR& candidate)
+                                           {
+                                               return candidate.format == format &&
+                                                      candidate.colorSpace ==
+                                                          VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+                                           });
+            });
+        if (preferred == std::end(kSurfaceFormats))
+        {
+            return RhiError{"swapchain support",
+                            "no RGBA8 or BGRA8 surface format in the sRGB nonlinear color space",
+                            {}};
         }
-        return RhiError{"swapchain support",
-                        "no RGBA8 or BGRA8 surface format in the sRGB nonlinear color space",
-                        {}};
+        const auto modes = QueryList<VkPresentModeKHR>(
+            [&](uint32_t* count, VkPresentModeKHR* entries)
+            { return vkGetPhysicalDeviceSurfacePresentModesKHR(gpu, surface, count, entries); },
+            "vkGetPhysicalDeviceSurfacePresentModesKHR", name);
+        if (const auto* error = std::get_if<RhiError>(&modes))
+        {
+            return *error;
+        }
+        const auto& presentModes = std::get<std::vector<VkPresentModeKHR>>(modes);
+        const bool mailbox =
+            std::ranges::find(presentModes, VK_PRESENT_MODE_MAILBOX_KHR) != presentModes.end();
+        return SwapchainSupport{caps, *preferred, mailbox};
     }
 
     std::variant<vulkan::PresentationSetup, std::monostate, RhiError>

@@ -14,19 +14,19 @@ namespace origo::rhi
     };
 
     // The presentation target of one native window. The window must outlive the surface, and the
-    // surface must outlive every device that presents to it.
+    // surface must outlive every device and swapchain that presents to it.
     class Surface
     {
     public:
         [[nodiscard]] static std::variant<Surface, RhiError> Create(Instance& instance,
                                                                     Win32WindowHandle window);
         Surface(Surface&&) noexcept;
-        // Development builds check that no device still presents to the surface.
+        // Development builds check that no swapchain still presents to the surface.
         ~Surface();
 
     private:
         friend class Instance;
-        friend class WindowDevice;
+        friend class Swapchain;
 
         struct State;
         explicit Surface(std::unique_ptr<State> state);

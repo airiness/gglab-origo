@@ -38,7 +38,10 @@ namespace origo::rhi
     {
         Undefined,
         ColorAttachment,
-        CopySource
+        // Offscreen textures only.
+        CopySource,
+        // Acquired swapchain images only.
+        Present
     };
 
     struct TextureTransition

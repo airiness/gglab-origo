@@ -27,7 +27,7 @@ namespace origo::rhi
 
     Texture::State::~State()
     {
-        if (!owner.retainNative)
+        if (!owner.retainNative && !swapchainImage)
         {
             vkDestroyImageView(owner.device, view, nullptr);
             vkDestroyImage(owner.device, image, nullptr);

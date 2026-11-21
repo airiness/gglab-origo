@@ -13,6 +13,12 @@ namespace origo::sandbox
 
     constexpr rhi::TextureDesc kCaptureTarget{7, 5};
 
+    // Clears the whole target and leaves it in `after`. The window and offscreen paths both
+    // record their frames with it.
+    std::optional<rhi::RhiError> RecordClear(rhi::CommandList& list, rhi::Texture& target,
+                                             rhi::ImageLayout before, rhi::ImageLayout after,
+                                             const ClearColor& color);
+
     std::string FormatVersion(rhi::ApiVersion version);
     std::string FormatUuid(const rhi::AdapterUuid& uuid);
     // Hexadecimal bytes in memory order.

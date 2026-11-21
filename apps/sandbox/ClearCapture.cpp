@@ -13,6 +13,10 @@ namespace origo::sandbox
         using Json = nlohmann::json;
 
         constexpr rhi::AccessScope kNoAccess{rhi::PipelineStage::None, rhi::Access::None};
+        // Discarded contents need no access, but the first write still follows the swapchain
+        // acquire wait at color attachment output.
+        constexpr rhi::AccessScope kAcquireOrder{rhi::PipelineStage::ColorAttachmentOutput,
+                                                 rhi::Access::None};
         constexpr rhi::AccessScope kColorWrite{rhi::PipelineStage::ColorAttachmentOutput,
                                                rhi::Access::ColorAttachmentWrite};
         constexpr rhi::AccessScope kCopyRead{rhi::PipelineStage::Copy, rhi::Access::CopyRead};
@@ -20,26 +24,19 @@ namespace origo::sandbox
         constexpr rhi::AccessScope kHostRead{rhi::PipelineStage::Host, rhi::Access::HostRead};
         constexpr uint64_t kCaptureWaitNs = 5'000'000'000;
 
-        std::optional<rhi::RhiError> RecordClear(rhi::CommandList& list, rhi::Texture& texture,
-                                                 rhi::ImageLayout before, const ClearColor& color)
+        // The access that uses or used the target in `layout` outside the clear.
+        rhi::AccessScope GetLayoutAccess(rhi::ImageLayout layout)
         {
-            using rhi::ImageLayout;
-            const auto source = before == ImageLayout::Undefined ? kNoAccess : kCopyRead;
-            if (auto error = list.Barrier(
-                    texture, {before, ImageLayout::ColorAttachment, source, kColorWrite}))
+            switch (layout)
             {
-                return error;
+            case rhi::ImageLayout::Undefined:
+                return kAcquireOrder;
+            case rhi::ImageLayout::CopySource:
+                return kCopyRead;
+            default:
+                // Presentation is ordered by the submission's semaphore signal.
+                return kNoAccess;
             }
-            if (auto error = list.BeginRendering(texture, color))
-            {
-                return error;
-            }
-            if (auto error = list.EndRendering())
-            {
-                return error;
-            }
-            return list.Barrier(texture, {ImageLayout::ColorAttachment, ImageLayout::CopySource,
-                                          kColorWrite, kCopyRead});
         }
 
         struct CaptureFrame
@@ -58,7 +55,8 @@ namespace origo::sandbox
                 return std::move(*error);
             }
             auto& list = std::get<rhi::CommandList>(begun);
-            if (auto error = RecordClear(list, texture, before, color))
+            if (auto error =
+                    RecordClear(list, texture, before, rhi::ImageLayout::CopySource, color))
             {
                 return std::move(*error);
             }
@@ -154,6 +152,28 @@ namespace origo::sandbox
                  {"backend", backend},
                  {"queueIndex", 0}});
         }
+    }
+
+    std::optional<rhi::RhiError> RecordClear(rhi::CommandList& list, rhi::Texture& target,
+                                             rhi::ImageLayout before, rhi::ImageLayout after,
+                                             const ClearColor& color)
+    {
+        using rhi::ImageLayout;
+        if (auto error = list.Barrier(target, {before, ImageLayout::ColorAttachment,
+                                               GetLayoutAccess(before), kColorWrite}))
+        {
+            return error;
+        }
+        if (auto error = list.BeginRendering(target, color))
+        {
+            return error;
+        }
+        if (auto error = list.EndRendering())
+        {
+            return error;
+        }
+        return list.Barrier(
+            target, {ImageLayout::ColorAttachment, after, kColorWrite, GetLayoutAccess(after)});
     }
 
     std::string FormatVersion(rhi::ApiVersion version)

@@ -51,7 +51,6 @@ namespace origo::rhi
         // Objects created from an instance borrow its native state.
         friend class Device;
         friend class Surface;
-        friend class WindowDevice;
 
         struct State;
         explicit Instance(std::unique_ptr<State> state);

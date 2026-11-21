@@ -13,8 +13,9 @@ namespace origo::sandbox
             "Usage: origo-sandbox --list-adapters | [--window [--background] [--test-cancel "
             "acquire|record "
             "continue|rebuild|close | --test-fault submit-not-enqueued|cleanup-not-enqueued|"
-            "cleanup-exhausted|present-not-enqueued|wait-timeout|wait-exhausted|device-lost|"
-            "shutdown-wait-timeout|shutdown-device-lost] "
+            "cleanup-exhausted|present-not-enqueued|cleanup-present-not-enqueued|wait-timeout|"
+            "wait-exhausted|device-lost|shutdown-wait-timeout|shutdown-device-lost | "
+            "--test-rebuild-chain fifo|mailbox] "
             "| --capture-clears R G B A R G B A [--readback-row-alignment <bytes>]] "
             "[--adapter <uuid>]";
         constexpr int kCaptureChannelCount =
@@ -80,6 +81,7 @@ namespace origo::sandbox
                 {"cleanup-not-enqueued", Test::CleanupNotEnqueued},
                 {"cleanup-exhausted", Test::CleanupExhausted},
                 {"present-not-enqueued", Test::PresentNotEnqueued},
+                {"cleanup-present-not-enqueued", Test::CleanupPresentNotEnqueued},
                 {"wait-timeout", Test::WaitTimeout},
                 {"wait-exhausted", Test::WaitExhausted},
                 {"device-lost", Test::DeviceLost},
@@ -109,11 +111,14 @@ namespace origo::sandbox
         bool rowAlignmentSet = false;
         std::optional<WindowCancelTest> cancelTest;
         auto faultTest = rhi::WindowFaultTest::None;
+        std::optional<rhi::PresentMode> rebuildChain;
         for (int i = 1; i < argc; ++i)
         {
             const std::string_view arg = argv[i];
             const bool canSetAction =
                 !window && std::holds_alternative<InitializeOnly>(options.action);
+            const bool canSetTest =
+                !cancelTest && faultTest == rhi::WindowFaultTest::None && !rebuildChain;
             if (arg == "--window" && canSetAction)
             {
                 window = true;
@@ -153,8 +158,7 @@ namespace origo::sandbox
             {
                 background = true;
             }
-            else if (arg == "--test-cancel" && !cancelTest &&
-                     faultTest == rhi::WindowFaultTest::None && argc - i > 2)
+            else if (arg == "--test-cancel" && canSetTest && argc - i > 2)
             {
                 cancelTest = ParseCancelTest(argv[i + 1], argv[i + 2]);
                 if (!cancelTest)
@@ -163,14 +167,23 @@ namespace origo::sandbox
                 }
                 i += 2;
             }
-            else if (arg == "--test-fault" && !cancelTest &&
-                     faultTest == rhi::WindowFaultTest::None && i + 1 < argc)
+            else if (arg == "--test-fault" && canSetTest && i + 1 < argc)
             {
                 faultTest = ParseFaultTest(argv[++i]);
                 if (faultTest == rhi::WindowFaultTest::None)
                 {
                     return CommandLineError{kUsage};
                 }
+            }
+            else if (arg == "--test-rebuild-chain" && canSetTest && i + 1 < argc)
+            {
+                const std::string_view mode = argv[++i];
+                if (mode != "fifo" && mode != "mailbox")
+                {
+                    return CommandLineError{kUsage};
+                }
+                rebuildChain =
+                    mode == "mailbox" ? rhi::PresentMode::Mailbox : rhi::PresentMode::Fifo;
             }
             else if (arg == "--adapter" && !options.requestedAdapter && i + 1 < argc)
             {
@@ -192,9 +205,14 @@ namespace origo::sandbox
         }
         if (window)
         {
-            return WindowOptions{options.requestedAdapter, cancelTest, faultTest, background};
+            return WindowOptions{options.requestedAdapter,
+                                 cancelTest,
+                                 faultTest,
+                                 rebuildChain.has_value(),
+                                 rebuildChain.value_or(rhi::PresentMode::Fifo),
+                                 background};
         }
-        if (background || cancelTest || faultTest != rhi::WindowFaultTest::None)
+        if (background || cancelTest || faultTest != rhi::WindowFaultTest::None || rebuildChain)
         {
             return CommandLineError{kUsage};
         }

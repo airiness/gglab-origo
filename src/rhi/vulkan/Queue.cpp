@@ -1,21 +1,12 @@
-#include "VulkanDevice.h"
-
-#include "VulkanGraphics.h"
+#include "VulkanSwapchain.h"
 
 #include <algorithm>
+#include <format>
 #include <limits>
 #include <utility>
 
 namespace origo::rhi
 {
-    namespace
-    {
-        bool IsDefinitelyNotEnqueued(VkResult result)
-        {
-            return result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
-        }
-    }
-
     void Queue::State::Batch::Use(const std::shared_ptr<vulkan::ResourceUse>& resource)
     {
         if (std::ranges::find(uses, resource) == uses.end())
@@ -109,14 +100,26 @@ namespace origo::rhi
         {
             return CompletionStatus::Completed;
         }
-        const auto result = vulkan::WaitForGraphics(owner.device, timeline, value, timeoutNs);
-        if (result == VK_TIMEOUT)
+        return WaitNative(value, timeoutNs, vulkan::FaultOperation::TimelineWait,
+                          "graphics timeline");
+    }
+
+    std::variant<CompletionStatus, RhiError>
+    Queue::State::WaitNative(uint64_t value, uint64_t timeoutNs, vulkan::FaultOperation operation,
+                             const char* context)
+    {
+        auto result = owner.Simulate(operation, "vkWaitSemaphores", context, value);
+        if (!result)
+        {
+            result = vulkan::WaitForGraphics(owner.device, timeline, value, timeoutNs);
+        }
+        if (*result == VK_TIMEOUT)
         {
             return CompletionStatus::Timeout;
         }
-        if (result != VK_SUCCESS)
+        if (*result != VK_SUCCESS)
         {
-            return owner.Error("vkWaitSemaphores", "graphics timeline", result);
+            return owner.Error("vkWaitSemaphores", context, *result);
         }
         CompleteThrough(value);
         return CompletionStatus::Completed;
@@ -125,6 +128,74 @@ namespace origo::rhi
     VkCommandBuffer Queue::State::Commands() const
     {
         return storages[batches.back().storage].commands;
+    }
+
+    std::optional<RhiError> Queue::State::RestartBatch()
+    {
+        auto& batch = batches.back();
+        for (auto* buffer : batch.readbacks)
+        {
+            buffer->latestCopy.reset();
+        }
+        batch.readbacks.clear();
+        // The discarded commands never run. Earlier submissions keep their own references.
+        batch.uses.clear();
+        batch.swapchainTarget = nullptr;
+        batch.rendering = false;
+        batch.recording = Recording::Invalid;
+        const auto& storage = storages[batch.storage];
+        auto result = vkResetCommandPool(owner.device, storage.pool, 0);
+        if (result != VK_SUCCESS)
+        {
+            return owner.Error("vkResetCommandPool", "graphics command storage", result);
+        }
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        result = vkBeginCommandBuffer(storage.commands, &begin);
+        if (result != VK_SUCCESS)
+        {
+            return owner.Error("vkBeginCommandBuffer", "graphics command list", result);
+        }
+        batch.recording = Recording::Open;
+        return {};
+    }
+
+    Queue::State::SubmitOutcome
+    Queue::State::SubmitPending(std::optional<vulkan::PresentSync> present, const char* context,
+                                RhiError& error)
+    {
+        auto& batch = batches.back();
+        const auto commands = Commands();
+        if (batch.recording == Recording::Open)
+        {
+            const auto result = vkEndCommandBuffer(commands);
+            if (result != VK_SUCCESS)
+            {
+                batch.recording = Recording::Invalid;
+                error = owner.Error("vkEndCommandBuffer", "graphics command list", result);
+                return SubmitOutcome::Unfinished;
+            }
+            batch.recording = Recording::Executable;
+        }
+        auto result =
+            owner.Simulate(vulkan::FaultOperation::Submit, "vkQueueSubmit2", context, batch.value);
+        if (!result)
+        {
+            result = vulkan::SubmitGraphics(queue, commands, timeline, batch.value, present);
+        }
+        if (vulkan::IsDefinitelyNotEnqueued(*result))
+        {
+            error = owner.Error("vkQueueSubmit2", context, *result);
+            return SubmitOutcome::NotEnqueued;
+        }
+        if (*result != VK_SUCCESS)
+        {
+            Quarantine();
+            error = owner.Error("vkQueueSubmit2", context, *result, true);
+            return SubmitOutcome::Lost;
+        }
+        Settle(true);
+        return SubmitOutcome::Enqueued;
     }
 
     void Queue::State::Settle(bool enqueued)
@@ -162,6 +233,13 @@ namespace origo::rhi
         // Keep the command storage and every resource reference until device teardown. The
         // abandoned value must never become a public completion point.
         pending = false;
+    }
+
+    RhiError Queue::State::DescribeCompletion(RhiError error) const
+    {
+        error.message += std::format("; last submitted timeline {}, last confirmed timeline {}",
+                                     submitted, completed);
+        return error;
     }
 
     Queue::Queue(std::unique_ptr<State> state) : m_State(std::move(state))
@@ -211,9 +289,9 @@ namespace origo::rhi
         return CommandList(*this);
     }
 
-    std::variant<SyncPoint, NotEnqueued, RhiError> Queue::Submit(CommandList&& list)
+    std::optional<RhiError> Queue::CheckSubmission(const CommandList& list) const
     {
-        auto& state = *m_State;
+        const auto& state = *m_State;
         state.owner.CheckThread();
         if (state.owner.fault)
         {
@@ -223,37 +301,88 @@ namespace origo::rhi
         {
             return vulkan::UsageError("submit", "the list is not this queue's pending batch");
         }
-        auto& batch = state.batches.back();
+        const auto& batch = state.batches.back();
         if (batch.rendering || batch.recording == State::Recording::Invalid)
         {
             return vulkan::UsageError("submit", "the list cannot be ended in its current state");
         }
-        const auto commands = state.Commands();
-        if (batch.recording == State::Recording::Open)
+        return {};
+    }
+
+    std::variant<SyncPoint, NotEnqueued, RhiError> Queue::Submit(CommandList&& list)
+    {
+        if (auto error = CheckSubmission(list))
         {
-            const auto result = vkEndCommandBuffer(commands);
-            if (result != VK_SUCCESS)
-            {
-                batch.recording = State::Recording::Invalid;
-                return state.owner.Error("vkEndCommandBuffer", "graphics command list", result);
-            }
-            batch.recording = State::Recording::Executable;
+            return std::move(*error);
         }
-        const auto result =
-            vulkan::SubmitGraphics(state.queue, commands, state.timeline, batch.value);
-        if (IsDefinitelyNotEnqueued(result))
+        auto& state = *m_State;
+        if (state.batches.back().swapchainTarget)
         {
-            return NotEnqueued{state.owner.Error("vkQueueSubmit2", "graphics command list", result),
-                               std::move(list)};
+            return vulkan::UsageError(
+                "submit", "the batch writes an acquired swapchain image; submit it with the image");
         }
-        list.m_Queue = nullptr;
-        if (result != VK_SUCCESS)
+        RhiError error;
+        switch (state.SubmitPending({}, "graphics batch", error))
         {
-            state.Quarantine();
-            return state.owner.Error("vkQueueSubmit2", "graphics command list", result, true);
+        case State::SubmitOutcome::Enqueued:
+            list.m_Queue = nullptr;
+            return SyncPoint(state.id, state.submitted);
+        case State::SubmitOutcome::NotEnqueued:
+            return NotEnqueued{std::move(error), std::move(list)};
+        case State::SubmitOutcome::Lost:
+            list.m_Queue = nullptr;
+            break;
+        case State::SubmitOutcome::Unfinished:
+            break;
         }
-        state.Settle(true);
-        return SyncPoint(state.id, state.submitted);
+        return error;
+    }
+
+    std::variant<SubmittedImage, ImageNotEnqueued, RhiError> Queue::Submit(CommandList&& list,
+                                                                           AcquiredImage&& image)
+    {
+        if (auto error = CheckSubmission(list))
+        {
+            return std::move(*error);
+        }
+        auto& state = *m_State;
+        auto* swapchain = image.m_Owner;
+        if (!swapchain || &swapchain->queue != &state ||
+            !swapchain->Holds(image.m_AcquisitionId, Swapchain::State::Stage::Acquired))
+        {
+            return vulkan::UsageError("submit",
+                                      "the image is not an outstanding acquire for this queue");
+        }
+        const auto* target = swapchain->Target();
+        const auto* written = state.batches.back().swapchainTarget;
+        if (written && written != target)
+        {
+            return vulkan::UsageError("submit", "the batch writes a different swapchain image");
+        }
+        auto sync = swapchain->PrepareSubmission();
+        if (auto* error = std::get_if<RhiError>(&sync))
+        {
+            return std::move(*error);
+        }
+        RhiError error;
+        switch (state.SubmitPending(std::get<vulkan::PresentSync>(sync), "swapchain frame", error))
+        {
+        case State::SubmitOutcome::Enqueued:
+            list.m_Queue = nullptr;
+            image.m_Owner = nullptr;
+            return SubmittedImage{SyncPoint(state.id, state.submitted),
+                                  swapchain->Submitted(state.submitted)};
+        case State::SubmitOutcome::NotEnqueued:
+            return ImageNotEnqueued{std::move(error), std::move(list), std::move(image)};
+        case State::SubmitOutcome::Lost:
+            list.m_Queue = nullptr;
+            image.m_Owner = nullptr;
+            swapchain->Lose();
+            break;
+        case State::SubmitOutcome::Unfinished:
+            break;
+        }
+        return error;
     }
 
     std::variant<std::optional<SyncPoint>, NotEnqueued, RhiError> Queue::Cancel(CommandList&& list)

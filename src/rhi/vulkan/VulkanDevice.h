@@ -2,6 +2,8 @@
 
 #include <origo/rhi/Device.h>
 
+#include "FaultPlan.h"
+#include "VulkanGraphics.h"
 #include "VulkanInstance.h"
 
 #include <list>
@@ -47,8 +49,28 @@ namespace origo::rhi
         [[nodiscard]] RhiError Error(const char* operation, const char* message, VkResult result,
                                      bool executionUnknown = false);
         [[nodiscard]] std::optional<RhiError> Drain();
+        // Returns the simulated result when the development fault plan replaces this call.
+        [[nodiscard]] std::optional<VkResult>
+        Simulate([[maybe_unused]] vulkan::FaultOperation operation,
+                 [[maybe_unused]] const char* api, [[maybe_unused]] const char* context,
+                 [[maybe_unused]] uint64_t timelineValue)
+        {
+#if ORIGO_DEVELOPMENT_BUILD
+            return faults.TryInject(operation, api, context, timelineValue);
+#else
+            return {};
+#endif
+        }
+        // Teardown fallbacks decide from real results only.
+        void DisableFaults()
+        {
+#if ORIGO_DEVELOPMENT_BUILD
+            faults.Disable();
+#endif
+        }
 
         vulkan::Borrowed<Instance::State> instance;
+        VkPhysicalDevice gpu = VK_NULL_HANDLE;
         VkDevice device = VK_NULL_HANDLE;
         VkPhysicalDeviceMemoryProperties memory{};
         VkExtent2D maxColorExtent{};
@@ -58,6 +80,13 @@ namespace origo::rhi
         std::optional<RhiError> fault;
         bool drained = false;
         bool retainNative = false;
+        // Swapchains are enabled, and the graphics queue presents to the creation surface.
+        bool presentation = false;
+        // A swapchain_maintenance1 extension name when present fences are enabled.
+        const char* presentFenceExtension = nullptr;
+#if ORIGO_DEVELOPMENT_BUILD
+        vulkan::FaultPlan faults;
+#endif
         Queue graphics;
     };
 
@@ -71,6 +100,11 @@ namespace origo::rhi
         VkImage image = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
+        // The swapchain owns a swapchain image's native objects and destroys them only after
+        // its presentation has finished.
+        bool swapchainImage = false;
+        // Command lists may write a swapchain image only between acquire and its submission.
+        bool acquired = false;
     };
 
     struct Buffer::State : vulkan::ResourceUse
@@ -117,9 +151,23 @@ namespace origo::rhi
             std::vector<std::shared_ptr<vulkan::ResourceUse>> uses;
             // These pointers are kept alive by uses and are only consumed at batch settlement.
             std::vector<Buffer::State*> readbacks;
+            // The acquired swapchain image the batch writes, if any.
+            vulkan::ResourceUse* swapchainTarget = nullptr;
 
             void Use(const std::shared_ptr<vulkan::ResourceUse>& resource);
             [[nodiscard]] bool Uses(const vulkan::ResourceUse* resource) const;
+        };
+
+        enum class SubmitOutcome
+        {
+            // Settled at the reserved value.
+            Enqueued,
+            // Finalizing the commands failed before anything was submitted.
+            Unfinished,
+            // The backend guarantees nothing changed. The batch keeps its reservation.
+            NotEnqueued,
+            // Execution unknown or device lost. The batch is quarantined.
+            Lost
         };
 
         explicit State(Device::State& owner) : owner(owner) {}
@@ -130,9 +178,20 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> Poll();
         [[nodiscard]] std::variant<CompletionStatus, RhiError> Wait(uint64_t value,
                                                                     uint64_t timeoutNs);
+        // Always calls the native wait, even for a value already seen complete, so that
+        // shutdown confirms its point through the backend.
+        [[nodiscard]] std::variant<CompletionStatus, RhiError>
+        WaitNative(uint64_t value, uint64_t timeoutNs, vulkan::FaultOperation operation,
+                   const char* context);
         [[nodiscard]] VkCommandBuffer Commands() const;
+        // Discards what the pending batch recorded and opens its command storage again.
+        [[nodiscard]] std::optional<RhiError> RestartBatch();
+        [[nodiscard]] SubmitOutcome SubmitPending(std::optional<vulkan::PresentSync> present,
+                                                  const char* context, RhiError& error);
         void Settle(bool enqueued);
         void Quarantine();
+        // Appends the last submitted and confirmed points to a shutdown error.
+        [[nodiscard]] RhiError DescribeCompletion(RhiError error) const;
 
         Device::State& owner;
         VkQueue queue = VK_NULL_HANDLE;

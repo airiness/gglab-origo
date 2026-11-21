@@ -9,6 +9,11 @@
 
 namespace origo::rhi
 {
+    // Swapchain.h defines these.
+    class AcquiredImage;
+    struct SubmittedImage;
+    struct ImageNotEnqueued;
+
     class SyncPoint
     {
     public:
@@ -16,6 +21,7 @@ namespace origo::rhi
 
     private:
         friend class Queue;
+        friend class Swapchain;
         SyncPoint(uint64_t queueId, uint64_t value) : m_QueueId(queueId), m_Value(value) {}
 
         uint64_t m_QueueId;
@@ -45,6 +51,12 @@ namespace origo::rhi
         [[nodiscard]] std::variant<CommandList, RhiError> Begin();
         // A usage or command-finalization error leaves the input list with the caller.
         [[nodiscard]] std::variant<SyncPoint, NotEnqueued, RhiError> Submit(CommandList&& list);
+        // Submits a batch that writes an acquired swapchain image. The batch waits for the
+        // acquire and leaves the image ready to present. A definite not-enqueued result returns
+        // both the list and the image with the same reservation; any other error leaves them
+        // with the caller only when nothing was submitted.
+        [[nodiscard]] std::variant<SubmittedImage, ImageNotEnqueued, RhiError>
+        Submit(CommandList&& list, AcquiredImage&& image);
         // Releases the reservation without GPU work. A point is returned only when retirement
         // targets the reserved value; resource uses recorded in the list never need one.
         [[nodiscard]] std::variant<std::optional<SyncPoint>, NotEnqueued, RhiError>
@@ -59,9 +71,14 @@ namespace origo::rhi
         friend class Device;
         friend class CommandList;
         friend class Buffer;
+        friend class Swapchain;
 
         struct State;
         explicit Queue(std::unique_ptr<State> state);
+        [[nodiscard]] bool IsPending(const CommandList& list) const { return list.m_Queue == this; }
+        [[nodiscard]] std::optional<RhiError> CheckSubmission(const CommandList& list) const;
+        // The list no longer names a pending batch.
+        static void Detach(CommandList& list) { list.m_Queue = nullptr; }
         [[nodiscard]] std::optional<RhiError> CheckPoint(SyncPoint point);
         void Abandon();
 

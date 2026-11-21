@@ -10,10 +10,33 @@
 
 namespace origo::rhi
 {
+    class Surface;
+
+    // Development-build fault cases that the sandbox window checks select. A simulated call
+    // skips the Vulkan call.
+    enum class WindowFaultTest
+    {
+        None,
+        SubmitNotEnqueued,
+        CleanupNotEnqueued,
+        CleanupExhausted,
+        PresentNotEnqueued,
+        CleanupPresentNotEnqueued,
+        WaitTimeout,
+        WaitExhausted,
+        DeviceLost,
+        ShutdownWaitTimeout,
+        ShutdownDeviceLost
+    };
+
     struct DeviceDesc
     {
         // Probe a readback allocation after logical device creation for this target.
         std::optional<TextureDesc> colorReadback;
+        // Use a graphics queue that also presents to this surface, and enable swapchains. The
+        // surface must come from the instance that creates the device.
+        const Surface* presentation = nullptr;
+        WindowFaultTest faultTest = WindowFaultTest::None;
     };
 
     struct CopyFootprint
@@ -45,6 +68,7 @@ namespace origo::rhi
         friend class Queue;
         friend class Texture;
         friend class Buffer;
+        friend class Swapchain;
 
         struct State;
         explicit Device(std::unique_ptr<State> state);

@@ -2,7 +2,7 @@
 
 #include "ExitCode.h"
 
-#include <origo/rhi/WindowDevice.h>
+#include <origo/rhi/Swapchain.h>
 
 #include <functional>
 
@@ -14,7 +14,7 @@ namespace origo::sandbox
     enum class WindowLoopMode
     {
         Interactive,   // Present until the window is closed.
-        ExitAfterCyan, // Exit once cyan is presented and old swapchains are released.
+        ExitAfterCyan, // Exit once cyan is presented.
         Skip           // Shut down without entering the loop.
     };
 
@@ -24,9 +24,17 @@ namespace origo::sandbox
         WindowLoopMode loopMode;
     };
 
-    // Runs once on the new device, after the window is shown and before the frame loop.
-    using WindowScript = std::function<WindowScriptResult(rhi::WindowDevice& device,
-                                                          rhi::WindowExtent clientExtent)>;
+    // The present queue and swapchain outlive the script. A script returns every image it
+    // acquires, or leaves it for shutdown to report.
+    struct WindowContext
+    {
+        rhi::Queue& queue;
+        rhi::Swapchain& swapchain;
+        rhi::Extent2D clientExtent;
+    };
+
+    // Runs once on the new swapchain, after the window is shown and before the frame loop.
+    using WindowScript = std::function<WindowScriptResult(WindowContext& window)>;
 
     // Without a script the window runs interactively. A script runs unattended, so the window
     // does not take focus.

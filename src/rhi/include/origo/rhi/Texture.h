@@ -5,9 +5,13 @@
 
 namespace origo::rhi
 {
+    // Created textures are Rgba8Unorm. A swapchain may also report the other formats.
     enum class TextureFormat
     {
-        Rgba8Unorm
+        Rgba8Unorm,
+        Rgba8Srgb,
+        Bgra8Unorm,
+        Bgra8Srgb
     };
 
     struct TextureDesc
@@ -28,6 +32,7 @@ namespace origo::rhi
     private:
         friend class Device;
         friend class CommandList;
+        friend class Swapchain;
 
         struct State;
         explicit Texture(std::shared_ptr<State> state);

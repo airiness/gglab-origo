@@ -1,4 +1,4 @@
-"""Run the sandbox's Win32 lifecycle, cancellation and injected window fault checks."""
+"""Run the sandbox's Win32 lifecycle, cancellation, rebuild chain and injected window fault checks."""
 
 import argparse
 import hashlib
@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 import uuid
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -26,12 +26,18 @@ DEFAULT_SANDBOX = ROOT / "build/windows-vs2026-x64/Develop/origo-sandbox.exe"
 
 
 class Fault(NamedTuple):
+    """A fault on the second frame's native call. Retried calls use the following call numbers."""
     operation: str
     context: str
     backend_code: int
     attempts: int
     submitted: int
     confirmed: int
+    # The line that ends a test that gives up, and the swapchain shutdown diagnostic it leads to.
+    stop: Optional[str] = None
+    diagnostic: Optional[str] = None
+    diagnostic_code: Optional[int] = None
+    shutdown_simulations: tuple = ()
 
     @property
     def exit_code(self):
@@ -39,19 +45,30 @@ class Fault(NamedTuple):
 
 
 FAULTS = {
-    "submit-not-enqueued": Fault("vkQueueSubmit2", "window clear", -1, 1, 2, 2),
-    "cleanup-not-enqueued": Fault("vkQueueSubmit2", "window cleanup", -1, 1, 2, 2),
-    "cleanup-exhausted": Fault("vkQueueSubmit2", "window cleanup", -1, 2, 1, 1),
-    "present-not-enqueued": Fault("vkQueuePresentKHR", "window clear", -1, 1, 2, 2),
-    "wait-timeout": Fault("vkWaitSemaphores", "window graphics wait", 2, 1, 2, 2),
-    "wait-exhausted": Fault("vkWaitSemaphores", "window graphics wait", 2, 2, 2, 1),
-    "device-lost": Fault("vkQueueSubmit2", "window clear", -4, 1, 1, 1),
+    "submit-not-enqueued": Fault("vkQueueSubmit2", "swapchain frame", -1, 1, 2, 2),
+    "cleanup-not-enqueued": Fault("vkQueueSubmit2", "swapchain image return", -1, 1, 2, 2),
+    "cleanup-exhausted": Fault("vkQueueSubmit2", "swapchain image return", -1, 2, 1, 1,
+                               "Fault test gave up returning the image after 2 attempts",
+                               "swapchain shutdown: an acquired image was never returned"),
+    "present-not-enqueued": Fault("vkQueuePresentKHR", "swapchain present", -1, 1, 2, 2),
+    "cleanup-present-not-enqueued": Fault("vkQueuePresentKHR", "swapchain present", -1, 1, 2, 2),
+    "wait-timeout": Fault("vkWaitSemaphores", "graphics timeline", 2, 1, 2, 2),
+    "wait-exhausted": Fault("vkWaitSemaphores", "graphics timeline", 2, 2, 2, 1,
+                            "Fault test gave up waiting after 2 timeouts",
+                            "vkWaitSemaphores: swapchain shutdown: graphics timeline", 2,
+                            (("vkWaitSemaphores", "swapchain shutdown", "2", "1", "2"),)),
+    "device-lost": Fault("vkQueueSubmit2", "swapchain frame", -4, 1, 1, 1,
+                         "Fault test stopped: the device fault blocks further acquire and begin",
+                         "vkQueueSubmit2: swapchain frame", -4),
 }
+CLEANUP_FAULTS = ("cleanup-not-enqueued", "cleanup-exhausted", "cleanup-present-not-enqueued")
 CASES = {f"cancel-{point}-{after}": ("--test-cancel", point, after)
          for point in ("acquire", "record") for after in ("continue", "rebuild", "close")}
 SHUTDOWN_FAULTS = {"shutdown-wait-timeout": ("vkWaitSemaphores", 2),
                    "shutdown-device-lost": ("vkDeviceWaitIdle", -4)}
 CASES.update((name, ("--test-fault", name)) for name in (*FAULTS, *SHUTDOWN_FAULTS))
+REBUILD_CHAIN_CASES = {"rebuild-chain-fifo": "fifo", "rebuild-chain-mailbox": "mailbox"}
+CASES.update((name, ("--test-rebuild-chain", mode)) for name, mode in REBUILD_CHAIN_CASES.items())
 LIFECYCLE_CASES = ("resize-minimize-restore", "close-minimized")
 CASES.update((name, ("--background",)) for name in LIFECYCLE_CASES)
 
@@ -65,10 +82,18 @@ ACQUIRED = (r"Acquired window image: acquisition (\d+), generation (\d+), image 
 CLEANUP = (r"cleanup: acquisition (\d+), generation (\d+), image (\d+), graphics timeline (\d+), "
            r"present (accepted|suboptimal|out of date)")
 PRESENTED = r"Presented (red|cyan): image (\d+), graphics timeline (\d+), generation (\d+), acquisition (\d+)"
-SWAPCHAIN = r"Swapchain generation (\d+): (\d+)x(\d+), ([^,]+), (\d+) images, FIFO; (\d+) old generations pending"
-SIMULATION = (r"\[simulation\] (vk\w+): (.+) at timeline (\d+), attempt (\d+); "
+# The presentation engine took the image back without showing it.
+OUT_OF_DATE = (r"Present out of date \((red|cyan)\): image (\d+), graphics timeline (\d+), generation (\d+), "
+               r"acquisition (\d+)")
+SWAPCHAIN = r"Swapchain generation (\d+): (\d+)x(\d+), ([^,]+), (\d+) images, (FIFO|MAILBOX)"
+RELEASED = r"Released swapchain generation (\d+): (present fences|reacquire proof|no queued present|shutdown)"
+SIMULATION = (r"\[simulation\] (vk\w+): (.+) at timeline (\d+), call (\d+); "
               r"skipped Vulkan call \(VkResult (-?\d+)\)")
-TERMINAL = "Fault test stopped as expected; further acquire, submit and cleanup blocked"
+REBUILD_CHAIN = "Rebuild chain test: generations 1 and 2 presented once before rebuilding to generation 3"
+MAILBOX_REJECTED = ("create swapchain: MAILBOX needs present fences to release old generations, "
+                    "and this device has none")
+# The sandbox records with two frame slots, so at most one more batch is being recorded.
+MAX_COMMAND_POOLS = 3
 
 
 def require(condition, message):
@@ -116,7 +141,7 @@ def read_presentations(text):
         acquisition, generation, index, value = map(int, match.groups()[:4])
         require(match[5] in ("accepted", "suboptimal"), "Cleanup present did not return an image")
         events.append((match.start(), (acquisition, generation, index), value, "cleanup"))
-    for match in lines(text, PRESENTED):
+    for match in lines(text, PRESENTED) + lines(text, OUT_OF_DATE):
         index, value, generation, acquisition = map(int, match.groups()[1:])
         events.append((match.start(), (acquisition, generation, index), value, match[1]))
     return sorted(events)
@@ -143,35 +168,58 @@ def read_completed_frames(text):
     return presentations
 
 
-def check_cancellation(text, point, after):
+def read_releases(text):
+    released = lines(text, RELEASED)
+    numbers = [int(match[1]) for match in released]
+    require(len(set(numbers)) == len(numbers), "A swapchain generation was released twice")
+    return {number: match for number, match in zip(numbers, released)}
+
+
+def check_releases(text, retirement, old_in_run=False, before=None):
+    """Each generation is released once, by the device's path, and the current one at shutdown."""
+    records = lines(text, SWAPCHAIN)
+    created = {int(record[1]): record.start() for record in records}
+    released = read_releases(text)
+    require(sorted(released) == sorted(created), "Each swapchain generation must be released exactly once")
+    proof = "reacquire proof" if retirement.startswith("base WSI (") else "present fences"
+    current = max(created, default=0)
+    for generation, match in released.items():
+        reason = match[2]
+        require(reason in (proof, "no queued present", "shutdown"),
+                f"Generation {generation} was released by {reason} on a {retirement} device")
+        require(created[generation] < match.start(), "A generation was released before it was created")
+        if generation == current:
+            require(reason == "shutdown", "The current generation was released before shutdown")
+        elif old_in_run:
+            require(reason != "shutdown" and (before is None or match.start() < before),
+                    f"Old generation {generation} was not released while the window still presented")
+    return [{"generation": generation, "release": released[generation][2]} for generation in sorted(released)]
+
+
+def check_cancellation(text, point, after, retirement):
     presentations = read_completed_frames(text)
     generations = lines(text, SWAPCHAIN)
     require(generations and int(generations[0][1]) == 1 and int(generations[0][5]) > 0,
             "Missing initial swapchain geometry")
     expected = 2 * int(generations[0][5]) + 2 if after == "continue" else 1
     passed = lines(text, r"Window cancellation test passed: (\d+) cleanup submissions")
-    require(len(passed) == 1 and int(passed[0][1]) == expected, "Unexpected cancellation fixture result")
+    require(len(passed) == 1 and int(passed[0][1]) == expected, "Unexpected cancellation test result")
     batches = [event[3] for event in presentations]
     require(batches.count("cleanup") == expected and batches[:expected] == ["cleanup"] * expected,
             "Cleanup did not run before the clear sequence or had an unexpected count")
 
-    reservations = lines(text, r"Cancel test after record: retirement fixture queued for reserved timeline (\d+)")
-    released = lines(text, r"Retirement fixture released at graphics timeline (\d+)")
-    early_cancels = lines(text, r"Cancel test after acquire: no clear batch recorded")
-    if point == "record":
-        require(not early_cancels and len(reservations) == len(released) == expected,
-                "Missing retirement fixture evidence")
-        for event, reserve, release in zip(presentations, reservations, released):
-            require(int(reserve[1]) == event[2] == int(release[1]) and
-                    reserve.start() < event[0] < release.start() < passed[0].start(),
-                    "Cleanup did not satisfy and release its original reservation")
-    else:
-        require(not reservations and not released and len(early_cancels) == expected,
-                "An acquire-only cancellation unexpectedly recorded a clear")
+    recorded = lines(text, r"Cancel test after record: returning the image with the recorded list")
+    acquire_only = lines(text, r"Cancel test after acquire: no command list recorded")
+    returns, other = (recorded, acquire_only) if point == "record" else (acquire_only, recorded)
+    require(len(returns) == expected and not other, "The cancellation did not take the requested return path")
+    acquires = lines(text, ACQUIRED)
+    for acquire, announced, event in zip(acquires, returns, presentations):
+        require(acquire.start() < announced.start() < event[0],
+                "An image return was not announced between its acquire and its cleanup present")
 
     require(presentations[expected - 1][0] < passed[0].start() and
             (len(presentations) == expected or passed[0].start() < presentations[expected][0]),
-            "Cancellation fixture did not complete before the follow-up")
+            "Cancellation test did not complete before the follow-up")
     if after == "close":
         require(len(generations) == 1 and len(presentations) == expected,
                 "Close test drew or rebuilt after cleanup")
@@ -184,14 +232,13 @@ def check_cancellation(text, point, after):
                     presentations[0][0] < generations[1].start() < presentations[expected][0] and
                     presentations[0][1][1] == 1 and presentations[expected][1][1] == 2,
                     "Replacement did not follow cleanup on the previous generation")
-            if int(generations[-1][6]) > 0:
-                require(lines(text[generations[-1].start():], r"Released \d+ old swapchain generations; 0 pending"),
-                        "Retired swapchain generations were not released")
     return {"frames": [frame_record(image, value, batch) for _, image, value, batch in presentations],
-            "cleanupCount": expected}
+            "cleanupCount": expected,
+            "generationReleases": check_releases(text, retirement, old_in_run=after == "rebuild")}
 
 
 def settled_generation(text, extent, color, previous=0):
+    """The latest generation presented `color` at `extent` and every older one was released."""
     generations = lines(text, SWAPCHAIN)
     if not generations:
         return None
@@ -202,12 +249,11 @@ def settled_generation(text, extent, color, previous=0):
     tail = text[latest.end():]
     if not any(match[1] == color and int(match[4]) == generation for match in lines(tail, PRESENTED)):
         return None
-    releases = lines(tail, r"Released \d+ old swapchain generations; (\d+) pending")
-    pending = int(releases[-1][1]) if releases else int(latest[6])
-    return generation if pending == 0 else None
+    released = {int(match[1]) for match in lines(text, RELEASED) if match[2] != "shutdown"}
+    return generation if released.issuperset(range(1, generation)) else None
 
 
-def check_lifecycle(text, events, close_minimized):
+def check_lifecycle(text, events, close_minimized, retirement):
     expected = ["open", "resize", "minimize"]
     if not close_minimized:
         expected.extend(("restore", "resize", "resize"))
@@ -227,7 +273,8 @@ def check_lifecycle(text, events, close_minimized):
     quiet_end = resume[0].start() if resume else len(text)
     quiet = text[pause[0].end():quiet_end]
     require(not lines(quiet, ACQUIRED) and not lines(quiet, PRESENTED) and not lines(quiet, CLEANUP) and
-            not lines(quiet, SWAPCHAIN) and not lines(quiet, r"Acquire out of date: .+"),
+            not lines(quiet, OUT_OF_DATE) and not lines(quiet, SWAPCHAIN) and
+            not lines(quiet, r"Acquire out of date: .+"),
             "Sandbox dispatched window work while paused")
 
     frames = read_completed_frames(text)
@@ -271,85 +318,135 @@ def check_lifecycle(text, events, close_minimized):
     require(settled_generation(text, tuple(last["clientExtent"]), "cyan" if resume else "red") == last["generation"],
             "An old swapchain generation remained pending at close")
     return {"frames": [frame_record(image, value, batch) for _, image, value, batch in frames],
-            "swapchainGenerations": [{"generation": int(record[1]), "extent": [int(record[2]), int(record[3])],
-                                      "oldGenerationsPendingAtCreation": int(record[6])} for record in records],
+            "swapchainGenerations": [{"generation": int(record[1]), "extent": [int(record[2]), int(record[3])]}
+                                     for record in records],
+            "generationReleases": check_releases(text, retirement, old_in_run=True, before=close[0].start()),
             "closeAcknowledged": True}
+
+
+def simulation_record(match):
+    return {"operation": match[1], "context": match[2], "timelineValue": int(match[3]), "call": int(match[4]),
+            "backendCode": int(match[5]), "vulkanCallSkipped": True}
 
 
 def check_fault(text, case, fault):
     images = read_acquisitions(text)
     require(len(images) == 2, "Expected exactly a warm-up acquire and a fault target acquire")
     simulation = lines(text, SIMULATION)
+    target = simulation[:fault.attempts]
     require([match.groups() for match in simulation] ==
-            [(fault.operation, fault.context, "2", str(attempt), str(fault.backend_code))
-             for attempt in range(1, fault.attempts + 1)],
-            "Injected operation, attempt, reserved point or native result differs from the case")
+            [(fault.operation, fault.context, "2", str(call), str(fault.backend_code))
+             for call in range(2, fault.attempts + 2)] + list(fault.shutdown_simulations),
+            "Injected operation, call number, timeline value or native result differs from the case")
     submitted = lines(text, r"Fault test: submitted timeline (\d+); present accepted")
     confirmed = lines(text, r"Fault test: confirmed timeline (\d+)")
     require([int(match[1]) for match in submitted] == list(range(1, fault.submitted + 1)) and
             [int(match[1]) for match in confirmed] == list(range(1, fault.confirmed + 1)),
             "Unexpected submitted or confirmed timeline points in the fault test")
-    require(submitted[0].start() < confirmed[0].start() < simulation[0].start(),
+    require(submitted[0].start() < confirmed[0].start() < target[0].start(),
             "Fault was not preceded by a confirmed warm-up frame")
     if fault.submitted == 2:
         if fault.operation == "vkWaitSemaphores":
-            require(submitted[1].start() < simulation[0].start(), "Wait fault preceded submit")
+            require(submitted[1].start() < target[0].start(), "Wait fault preceded submit")
         else:
-            require(simulation[-1].start() < submitted[1].start(), "Fault was reported after recovery")
+            require(target[-1].start() < submitted[1].start(), "Fault was reported after recovery")
     if fault.confirmed == 2:
-        require(max(submitted[1].start(), simulation[-1].start()) < confirmed[1].start(),
+        require(max(submitted[1].start(), target[-1].start()) < confirmed[1].start(),
                 "Target completion was reported before submission or fault injection")
 
     recovered = lines(text, "Window fault test recovered")
-    stopped = lines(text, TERMINAL)
+    stopped = lines(text, re.escape(fault.stop)) if fault.stop else []
     require((len(recovered), len(stopped)) == ((0, 1) if fault.exit_code else (1, 0)),
-            "Fault test did not report the expected recovery or terminal stop")
-    evidence = {"simulations": [{"operation": fault.operation, "context": fault.context,
-                                  "timelineValue": 2, "attempt": int(match[4]),
-                                  "backendCode": fault.backend_code, "vulkanCallSkipped": True}
-                                 for match in simulation], "confirmedTimelineValue": fault.confirmed}
+            "Fault test did not report the expected recovery or stop")
+    evidence = {"simulations": [simulation_record(match) for match in simulation],
+                "confirmedTimelineValue": fault.confirmed}
     if fault.exit_code:
         acquisition, generation, index = images[1]
-        unresolved = (f"unresolved acquisition {acquisition} (generation {generation}, image {index}, "
-                      "reserved but not confirmed submitted timeline 2)" if fault.submitted == 1 else
-                      "no unresolved acquisition")
-        tail = (f"; last submitted timeline {fault.submitted}, last confirmed timeline {fault.confirmed}; "
-                f"{unresolved} (VkResult {fault.backend_code})")
-        error = lines(text, rf"{fault.operation}: .+{re.escape(tail)}")
-        require(len(error) == 1 and simulation[-1].start() < error[0].start() < stopped[0].start(),
-                "Terminal diagnostic is missing the operation, native result or unresolved acquisition")
-        evidence["terminalDiagnostic"] = error[0][0]
-        evidence["unresolvedAcquisition"] = (
-            {"acquisition": acquisition, "generation": generation, "imageIndex": index, "reservedTimelineValue": 2}
+        unreturned = (f"unreturned acquisition {acquisition} (generation {generation}, image {index}, acquired)"
+                      if fault.submitted == 1 else "no unreturned image")
+        code = "" if fault.diagnostic_code is None else f" (VkResult {fault.diagnostic_code})"
+        diagnostic = (f"{fault.diagnostic}; last submitted timeline {fault.submitted}, "
+                      f"last confirmed timeline {fault.confirmed}; {unreturned}{code}")
+        error = lines(text, re.escape(diagnostic))
+        require(len(error) == 1 and stopped[0].start() < error[0].start(),
+                "Shutdown diagnostic is missing the fault, the last points or the unreturned image")
+        evidence["shutdownDiagnostic"] = error[0][0]
+        evidence["unreturnedAcquisition"] = (
+            {"acquisition": acquisition, "generation": generation, "imageIndex": index}
             if fault.submitted == 1 else None)
         evidence["lastSubmittedTimelineValue"] = fault.submitted
     else:
         require(confirmed[-1].start() < recovered[0].start(), "Recovery was reported before completion")
 
-    cleanup = case == "cleanup-not-enqueued"
+    second = "cleanup" if case in CLEANUP_FAULTS else "cyan"
     presentations = read_presentations(text)
     require([(event[1], event[2], event[3]) for event in presentations] ==
-            ([(images[1], 2, "cleanup")] if cleanup else []), "Unexpected image return in the fault test")
-    evidence["frames"] = [frame_record(image, i, "red" if i == 1 else "cleanup" if cleanup else "cyan")
-                          for i, image in enumerate(images[:fault.submitted], 1)]
+            [(images[0], 1, "red"), (images[1], 2, second)][:fault.submitted],
+            "Unexpected presentations in the fault test")
+    evidence["frames"] = [frame_record(image, value, batch) for _, image, value, batch in presentations]
     return evidence
 
 
 def check_shutdown_fault(text, case):
     events = read_completed_frames(text)
-    require([event[3] for event in events] == ["red", "cyan"], "Shutdown fault requires two normal presentations")
+    colors = [event[3] for event in events]
+    require(colors and colors[0] == "red" and colors[-1] == "cyan" and
+            "red" not in colors[colors.index("cyan"):], "Shutdown fault requires the normal red then cyan frames")
     operation, code = SHUTDOWN_FAULTS[case]
+    last = events[-1][2]
     simulation = lines(text, SIMULATION)
-    require(len(simulation) == 1 and simulation[0].groups() == (operation, "window shutdown", "2", "1", str(code))
-            and events[-1][0] < simulation[0].start(), "Expected fault only during final drain")
-    confirmed = 0 if operation == "vkWaitSemaphores" else 2
-    error = lines(text, rf"{operation}: window shutdown: .+; last submitted timeline 2, last confirmed timeline "
-                        rf"{confirmed}; no unresolved acquisition \(VkResult {code}\)")
+    require(len(simulation) == 1 and
+            simulation[0].groups() == (operation, "swapchain shutdown", str(last), "1", str(code)) and
+            events[-1][0] < simulation[0].start(), "Expected the fault only during the swapchain's final drain")
+    message = {"vkWaitSemaphores": "graphics timeline", "vkDeviceWaitIdle": "device idle"}[operation]
+    error = lines(text, rf"{operation}: swapchain shutdown: {message}; last submitted timeline {last}, "
+                        rf"last confirmed timeline (\d+); no unreturned image \(VkResult {code}\)")
     require(len(error) == 1 and error[0].start() > simulation[0].start(), "Missing final drain failure diagnostic")
+    confirmed = int(error[0][1])
+    # A timed-out wait confirms nothing new; a device-idle failure follows a successful timeline wait.
+    require(confirmed < last if operation == "vkWaitSemaphores" else confirmed == last,
+            "The final drain reported an unexpected confirmed point")
     return {"frames": [frame_record(image, value, batch) for _, image, value, batch in events],
-            "terminalDiagnostic": error[0][0], "lastSubmittedTimelineValue": 2, "confirmedTimelineValue": confirmed,
-            "simulations": [{"operation": operation, "context": "window shutdown", "timelineValue": 2,
-                             "attempt": 1, "backendCode": code, "vulkanCallSkipped": True}]}
+            "shutdownDiagnostic": error[0][0], "lastSubmittedTimelineValue": last,
+            "confirmedTimelineValue": confirmed, "simulations": [simulation_record(simulation[0])]}
+
+
+def check_rebuild_chain(text, mode, retirement):
+    records = lines(text, SWAPCHAIN)
+    base_wsi = retirement.startswith("base WSI (")
+    if mode == "mailbox" and base_wsi:
+        require(len(lines(text, re.escape(MAILBOX_REJECTED))) == 1 and not records and not lines(text, ACQUIRED),
+                "MAILBOX without present fences was not rejected at swapchain creation")
+        return {"mailboxRejected": True, "frames": []}
+    require(len(records) >= 3 and [int(record[1]) for record in records] == list(range(1, len(records) + 1)) and
+            all(record[6] == mode.upper() for record in records),
+            "The chain did not create consecutive generations with the requested present mode")
+    frames = read_completed_frames(text)
+    chain = lines(text, re.escape(REBUILD_CHAIN))
+    require(len(chain) == 1 and records[2].start() < chain[0].start(), "Missing rebuild chain report")
+    for generation in (1, 2):
+        segment = text[records[generation - 1].end():records[generation].start()]
+        presented = lines(segment, PRESENTED)
+        require(len(lines(segment, ACQUIRED)) == 1 and len(presented) == 1 and int(presented[0][4]) == generation,
+                f"Generation {generation} was not presented exactly once before its replacement")
+    after = [event[3] for event in frames if event[0] > chain[0].start()]
+    require(after and after[0] == "red" and after[-1] == "cyan", "The red then cyan frames did not follow the chain")
+
+    released = read_releases(text)
+    third = [match for match in lines(text, PRESENTED) if int(match[4]) == 3]
+    require(third and all(generation in released for generation in (1, 2)),
+            "Generation 3 did not present or an old generation was never released")
+    if base_wsi:
+        # Neither old generation was acquired again, so only generation 3 can prove their presents done.
+        require(all(released[generation][2] == "reacquire proof" and
+                    released[generation].start() > third[0].start() for generation in (1, 2)),
+                "Base WSI did not release generations 1 and 2 by reacquire proof after generation 3 presented")
+    else:
+        require(all(released[generation][2] == "present fences" for generation in (1, 2)),
+                "Generations 1 and 2 were not released by their present fences")
+    return {"mailboxRejected": False,
+            "frames": [frame_record(image, value, batch) for _, image, value, batch in frames],
+            "generationReleases": check_releases(text, retirement, old_in_run=True)}
 
 
 class ApiCall(NamedTuple):
@@ -374,17 +471,22 @@ def api_calls(text, name):
 def check_api_dump(text, frames, fault):
     acquire_calls = api_calls(text, "vkAcquireNextImageKHR")
     accepted = ("VkResult VK_SUCCESS (0)", "VkResult VK_SUBOPTIMAL_KHR (1000001003)")
+    out_of_date = "VkResult VK_ERROR_OUT_OF_DATE_KHR (-1000001004)"
     acquired = [call for call in acquire_calls if call.result in accepted]
     submits = api_calls(text, "vkQueueSubmit2")
     presents = api_calls(text, "vkQueuePresentKHR")
     waits = api_calls(text, "vkWaitSemaphores")
     renders = api_calls(text, "vkCmdBeginRendering")
+    resets = api_calls(text, "vkResetCommandPool")
+    pools = api_calls(text, "vkCreateCommandPool")
     require(len(acquired) == len(lines(text, ACQUIRED)) and len(submits) == len(presents) == len(frames),
             "Real acquire, submit or present count differs from the reported window work")
     require(all(call.result == accepted[0] for call in submits + waits) and
-            all(call.result in accepted for call in presents), "A real submit, present or wait failed")
-    require(all(call in acquired or call.result in ("VkResult VK_NOT_READY (1)", "VkResult VK_TIMEOUT (2)")
+            all(call.result in (*accepted, out_of_date) for call in presents), "A real submit, present or wait failed")
+    require(all(call in acquired or call.result in ("VkResult VK_NOT_READY (1)", "VkResult VK_TIMEOUT (2)", out_of_date)
                 for call in acquire_calls), "An unexpected real acquire failure occurred")
+    require(len(pools) <= MAX_COMMAND_POOLS,
+            f"Created {len(pools)} command pools; two frame slots bound them to {MAX_COMMAND_POOLS}")
 
     colors = {"red": [1, 0, 0, 1], "cyan": [0, 1, 1, 1], "cleanup": [0, 0, 0, 1]}
     timeline = None
@@ -408,8 +510,12 @@ def check_api_dump(text, frames, fault):
         commands = submit.field("commandBuffer")
         recording = [call for call in renders if image.position < call.position < submit.position and
                      call.field("commandBuffer") == commands]
-        require(len(recording) == 1 and [float(recording[0].field(f"float32[{c}]")) for c in range(4)] ==
+        require(recording and [float(recording[-1].field(f"float32[{c}]")) for c in range(4)] ==
                 colors[frame["batch"]], "The submitted command buffer recorded the wrong clear (or was not recorded)")
+        # An image return replaces the list's commands; the pool reset discards the earlier recording.
+        require(all(any(earlier.position < reset.position < later.position for reset in resets)
+                    for earlier, later in zip(recording, recording[1:])),
+                "A replaced recording was not reset before it was recorded again")
 
     waited = [int(call.field("pValues[0]")) for call in waits]
     for call, value in zip(waits, waited):
@@ -417,33 +523,35 @@ def check_api_dump(text, frames, fault):
                 submits[value - 1].position < call.position,
                 "Vulkan waited for a timeline value that was not submitted")
     if fault:
-        require(len(acquire_calls) == 2 and waited == list(range(1, fault.submitted + 1)),
-                "Unexpected real acquires or waits in fault test")
+        require(len(acquire_calls) == 2, "Unexpected real acquires in the fault test")
+        end = lines(text, re.escape(fault.stop) if fault.stop else "Window fault test recovered")[0].start()
+        during = [value for call, value in zip(waits, waited) if call.position < end]
+        after = [value for call, value in zip(waits, waited) if call.position > end]
+        # Shutdown always waits for the last submitted point, even when it is already confirmed.
+        require(during == list(range(1, fault.confirmed + 1)) and after and
+                all(value == fault.submitted for value in after), "Unexpected real waits in the fault test")
         confirmed = lines(text, r"Fault test: confirmed timeline (\d+)")
         require(all(call.position < record.start() for call, record in zip(waits, confirmed)),
                 "A reported completion preceded its real wait")
-        simulations = lines(text, SIMULATION)
+        simulations = lines(text, SIMULATION)[:fault.attempts]
         operation = {"vkQueueSubmit2": submits, "vkQueuePresentKHR": presents, "vkWaitSemaphores": waits}[fault.operation]
-        if len(operation) == 2:
+        if len(operation) >= 2:
             require(simulations[-1].start() < operation[1].position,
                     "The real fault target call preceded its simulated attempt")
         if fault.confirmed == 1 and fault.submitted == 2:
-            stop = text.index(TERMINAL)
-            require(stop < waits[1].position and "vkResetCommandPool(" not in text[simulations[0].start():],
+            require(end < waits[1].position and "vkResetCommandPool(" not in text[simulations[0].start():],
                     "Wait exhaustion did not defer the real wait to teardown or reused a frame slot")
     else:
-        releases = {int(match[1]): match.start()
-                    for match in lines(text, r"Retirement fixture released at graphics timeline (\d+)")}
         for i, (present, frame) in enumerate(zip(presents, frames)):
             if frame["batch"] == "cleanup":
                 value = frame["graphicsTimelineValue"]
-                before_next_acquire = acquired[i + 1].position if i + 1 < len(acquired) else len(text)
-                deadline = min(before_next_acquire, releases.get(value, len(text)))
+                deadline = acquired[i + 1].position if i + 1 < len(acquired) else len(text)
                 require(any(point == value and present.position < call.position < deadline
                             for point, call in zip(waited, waits)),
-                        "Cleanup was not waited on before retiring the fixture or acquiring the next image")
+                        "Cleanup was not waited on before acquiring the next image")
     return {"acquireCalls": len(acquire_calls), "successfulAcquires": len(acquired),
-            "submitCalls": len(submits), "presentCalls": len(presents), "waitedTimelineValues": waited}
+            "submitCalls": len(submits), "presentCalls": len(presents), "commandPools": len(pools),
+            "waitedTimelineValues": waited}
 
 
 def check_lifecycle_api_dump(text, close_minimized):
@@ -589,11 +697,14 @@ def run_case(args, report, run):
             result = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=args.timeout)
             exit_code = result.returncode
     run["sandboxExitCode"] = exit_code
-    require(exit_code == run["expectedSandboxExitCode"],
-            f"Expected sandbox exit {run['expectedSandboxExitCode']}, got {exit_code}")
     text = read_log(log_path)
     configuration, device, retirement = read_identity(text)
     run.update(configuration=configuration, deviceUuid=device["uuid"], swapchainRetirement=retirement)
+    if run["expectedSandboxExitCode"] is None:
+        # MAILBOX is rejected at creation unless the device has present fences.
+        run["expectedSandboxExitCode"] = int(retirement.startswith("base WSI ("))
+    require(exit_code == run["expectedSandboxExitCode"],
+            f"Expected sandbox exit {run['expectedSandboxExitCode']}, got {exit_code}")
     require(not args.adapter or device["uuid"] == str(args.adapter), "Sandbox selected a different adapter")
     require(report["build"].setdefault("configuration", configuration) == configuration and
             report.setdefault("device", device) == device and report.setdefault("swapchainRetirement", retirement) == retirement,
@@ -601,13 +712,16 @@ def run_case(args, report, run):
     run["observedDeviceLayers"] = check_layers(text, run["mode"])
     fault = FAULTS.get(case)
     if lifecycle:
-        evidence = check_lifecycle(text, run["windowEvents"], case == "close-minimized")
+        evidence = check_lifecycle(text, run["windowEvents"], case == "close-minimized", retirement)
+    elif case in REBUILD_CHAIN_CASES:
+        evidence = check_rebuild_chain(text, REBUILD_CHAIN_CASES[case], retirement)
     elif case in SHUTDOWN_FAULTS:
         evidence = check_shutdown_fault(text, case)
     elif fault:
         evidence = check_fault(text, case, fault)
     else:
-        evidence = check_cancellation(text, *CASES[case][1:])
+        evidence = check_cancellation(text, *CASES[case][1:], retirement)
+    evidence.setdefault("generationReleases", check_releases(text, retirement))
     run.update(evidence)
     if run["mode"] == "api-dump":
         calls = check_api_dump(text, evidence["frames"], fault)
@@ -616,10 +730,10 @@ def run_case(args, report, run):
         if case in SHUTDOWN_FAULTS:
             operation, _ = SHUTDOWN_FAULTS[case]
             simulated = lines(text, SIMULATION)[0].start()
-            fallback = api_calls(text, operation)
             destroy = api_calls(text, "vkDestroyDevice")
-            require(len(fallback) == len(destroy) == 1 and simulated < fallback[0].position < destroy[0].position
-                    and fallback[0].result == "VkResult VK_SUCCESS (0)", "Missing real fallback drain before destroy")
+            require(len(destroy) == 1 and
+                    any(simulated < call.position < destroy[0].position and call.result == "VkResult VK_SUCCESS (0)"
+                        for call in api_calls(text, operation)), "Missing real fallback drain before destroy")
             calls["fallbackDrain"] = operation
         run["realVulkanCalls"] = calls
 
@@ -629,6 +743,14 @@ def write_manifest(path, report):
         json.dump(report, stream, indent=2, ensure_ascii=False)
         stream.write("\n")
     os.replace(stream.name, path)
+
+
+def expected_exit_code(case):
+    if case in FAULTS:
+        return FAULTS[case].exit_code
+    if case == "rebuild-chain-mailbox":
+        return None  # Decided by the device's swapchain retirement path.
+    return int(case in SHUTDOWN_FAULTS)
 
 
 def run_checks(args):
@@ -648,7 +770,7 @@ def run_checks(args):
         for case in cases:
             report["runs"].append({"case": case, "mode": mode, "status": "not-run", "log": f"{case}.{mode}.log",
                                    "arguments": ["--window", *CASES[case], *adapter],
-                                   "expectedSandboxExitCode": FAULTS[case].exit_code if case in FAULTS else int(case in SHUTDOWN_FAULTS)})
+                                   "expectedSandboxExitCode": expected_exit_code(case)})
     write_manifest(manifest, report)
     report["status"] = "failed"
     try:

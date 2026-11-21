@@ -33,17 +33,22 @@ add_library(origo_rhi STATIC
     src/rhi/vulkan/CommandList.cpp
     src/rhi/vulkan/Device.cpp
     src/rhi/vulkan/EnumerateAdapters.cpp
+    src/rhi/vulkan/FaultPlan.cpp
+    src/rhi/vulkan/FaultPlan.h
     src/rhi/vulkan/Instance.cpp
     src/rhi/vulkan/Queue.cpp
     src/rhi/vulkan/Resources.cpp
     src/rhi/vulkan/SurfaceSupport.cpp
     src/rhi/vulkan/SurfaceSupport.h
-    src/rhi/vulkan/Swapchain.h
+    src/rhi/vulkan/Swapchain.cpp
+    src/rhi/vulkan/SwapchainGeneration.cpp
+    src/rhi/vulkan/SwapchainGeneration.h
     src/rhi/vulkan/VulkanAdapters.h
     src/rhi/vulkan/VulkanDevice.h
     src/rhi/vulkan/VulkanGraphics.cpp
     src/rhi/vulkan/VulkanGraphics.h
     src/rhi/vulkan/VulkanInstance.h
+    src/rhi/vulkan/VulkanSwapchain.h
 )
 add_library(origo::rhi ALIAS origo_rhi)
 origo_set_msvc_options(origo_rhi)
@@ -60,21 +65,15 @@ target_sources(origo_rhi PUBLIC
         src/rhi/include/origo/rhi/Instance.h
         src/rhi/include/origo/rhi/Queue.h
         src/rhi/include/origo/rhi/RhiError.h
+        src/rhi/include/origo/rhi/Swapchain.h
         src/rhi/include/origo/rhi/Texture.h
 )
 target_link_libraries(origo_rhi PRIVATE origo::core Vulkan::Vulkan)
 if(WIN32)
-    target_sources(origo_rhi PRIVATE
-        src/rhi/vulkan/FaultPlan.cpp
-        src/rhi/vulkan/FaultPlan.h
-        src/rhi/vulkan/Surface.cpp
-        src/rhi/vulkan/Swapchain.cpp
-        src/rhi/vulkan/WindowDevice.cpp
-    )
+    target_sources(origo_rhi PRIVATE src/rhi/vulkan/Surface.cpp)
     target_sources(origo_rhi PUBLIC
         FILE_SET HEADERS FILES
             src/rhi/include/origo/rhi/Surface.h
-            src/rhi/include/origo/rhi/WindowDevice.h
     )
 endif()
 origo_source_tree(origo_rhi src/rhi)

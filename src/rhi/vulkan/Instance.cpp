@@ -152,6 +152,7 @@ namespace origo::rhi
                 }
             }
             std::optional<uint32_t> presentFamily;
+            const char* presentFenceExtension = nullptr;
             if (reasons.empty() && surface)
             {
                 const auto probed =
@@ -163,11 +164,16 @@ namespace origo::rhi
                 if (const auto* setup = std::get_if<vulkan::PresentationSetup>(&probed))
                 {
                     presentFamily = setup->queueFamilyIndex;
+                    presentFenceExtension = setup->presentFenceExtension;
                 }
             }
             vulkan::AddQueueFamilyDetail(
                 gpu.info, presentFamily ? presentFamily : gpu.graphicsQueueFamilyIndex,
                 presentFamily.has_value());
+            if (presentFamily)
+            {
+                vulkan::AddSwapchainRetirementDetail(gpu.info, presentFenceExtension);
+            }
             candidates.push_back({AdapterId(enumeration, index), gpu.info, std::move(reasons)});
         }
         m_State->adapters = std::move(adapters);

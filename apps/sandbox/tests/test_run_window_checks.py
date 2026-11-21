@@ -14,46 +14,78 @@ from apps.sandbox.tests import run_window_checks as runner
 from apps.sandbox.tools.vulkan_layers import VALIDATION_LAYER
 
 
+BASE_WSI = "base WSI (reacquire proof; device idle at shutdown)"
+PRESENT_FENCES = "VK_EXT_swapchain_maintenance1 present fences"
 RECORDED_CLOSE = """\
-Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO; 0 old generations pending
+Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO
 Acquired window image: acquisition 1, generation 1, image 0
-Cancel test after record: retirement fixture queued for reserved timeline 1
+Cancel test after record: returning the image with the recorded list
 cleanup: acquisition 1, generation 1, image 0, graphics timeline 1, present accepted
-Retirement fixture released at graphics timeline 1
 Window cancellation test passed: 1 cleanup submissions
+Released swapchain generation 1: shutdown
 """
 MINIMIZED_CLOSE = """\
-Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO; 0 old generations pending
+Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO
 Acquired window image: acquisition 1, generation 1, image 0
 Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
-Swapchain generation 2: 752x448, BGRA8_SRGB, 2 images, FIFO; 1 old generations pending
+Swapchain generation 2: 752x448, BGRA8_SRGB, 2 images, FIFO
 Acquired window image: acquisition 2, generation 2, image 0
 Presented red: image 0, graphics timeline 2, generation 2, acquisition 2
-Released 1 old swapchain generations; 0 pending
+Released swapchain generation 1: reacquire proof
+Acquired window image: acquisition 3, generation 2, image 1
+Presented red: image 1, graphics timeline 3, generation 2, acquisition 3
 Window paused: no drawable area
 Window close requested: WM_CLOSE
+Released swapchain generation 2: shutdown
 """
 DEVICE_LOST = """\
 Acquired window image: acquisition 1, generation 1, image 0
+Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
 Fault test: submitted timeline 1; present accepted
 Fault test: confirmed timeline 1
 Acquired window image: acquisition 2, generation 1, image 1
-[simulation] vkQueueSubmit2: window clear at timeline 2, attempt 1; skipped Vulkan call (VkResult -4)
-vkQueueSubmit2: window clear for image 1; last submitted timeline 1, last confirmed timeline 1; unresolved acquisition 2 (generation 1, image 1, reserved but not confirmed submitted timeline 2) (VkResult -4)
-Fault test stopped as expected; further acquire, submit and cleanup blocked
+[simulation] vkQueueSubmit2: swapchain frame at timeline 2, call 2; skipped Vulkan call (VkResult -4)
+vkQueueSubmit2: swapchain frame (VkResult -4)
+Fault test stopped: the device fault blocks further acquire and begin
+Released swapchain generation 1: shutdown
+vkQueueSubmit2: swapchain frame; last submitted timeline 1, last confirmed timeline 1; unreturned acquisition 2 (generation 1, image 1, acquired) (VkResult -4)
+vkQueueSubmit2: swapchain frame; last submitted timeline 1, last confirmed timeline 1 (VkResult -4)
+"""
+REBUILD_CHAIN = """\
+Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO
+Acquired window image: acquisition 1, generation 1, image 0
+Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
+Swapchain generation 2: 640x360, BGRA8_SRGB, 2 images, FIFO
+Acquired window image: acquisition 2, generation 2, image 0
+Presented red: image 0, graphics timeline 2, generation 2, acquisition 2
+Swapchain generation 3: 640x360, BGRA8_SRGB, 2 images, FIFO
+Rebuild chain test: generations 1 and 2 presented once before rebuilding to generation 3
+Acquired window image: acquisition 3, generation 3, image 0
+Presented red: image 0, graphics timeline 3, generation 3, acquisition 3
+Acquired window image: acquisition 4, generation 3, image 1
+Presented red: image 1, graphics timeline 4, generation 3, acquisition 4
+Released swapchain generation 1: reacquire proof
+Released swapchain generation 2: reacquire proof
+Acquired window image: acquisition 5, generation 3, image 0
+Presented cyan: image 0, graphics timeline 5, generation 3, acquisition 5
+Released swapchain generation 3: shutdown
 """
 
 
 class WindowChecksTests(unittest.TestCase):
-    def test_cancellation_returns_original_image_and_reservation(self):
-        evidence = runner.check_cancellation(RECORDED_CLOSE, "record", "close")
+    def test_cancellation_returns_original_image_on_the_requested_path(self):
+        evidence = runner.check_cancellation(RECORDED_CLOSE, "record", "close", BASE_WSI)
         self.assertEqual(evidence["cleanupCount"], 1)
+        self.assertEqual(evidence["generationReleases"], [{"generation": 1, "release": "shutdown"}])
         for before, after, error in (
             ("image 0, graphics timeline", "image 1, graphics timeline", "matching cleanup"),
-            ("reserved timeline 1", "reserved timeline 2", "original reservation"),
+            ("after record: returning the image with the recorded list",
+             "after acquire: no command list recorded", "requested return path"),
+            ("generation 1: shutdown", "generation 1: present fences", "released by present fences"),
+            ("Released swapchain generation 1: shutdown\n", "", "released exactly once"),
         ):
             with self.subTest(after=after), self.assertRaisesRegex(ValueError, error):
-                runner.check_cancellation(RECORDED_CLOSE.replace(before, after), "record", "close")
+                runner.check_cancellation(RECORDED_CLOSE.replace(before, after), "record", "close", BASE_WSI)
 
     def test_close_minimized_requires_no_dispatch_and_no_pending_generation(self):
         events = [{"event": "open", "clientExtent": [640, 360], "generation": 1},
@@ -61,17 +93,20 @@ class WindowChecksTests(unittest.TestCase):
                    "clientExtent": [752, 448], "generation": 2},
                   {"event": "minimize", "iconic": True, "pausedMilliseconds": 1300},
                   {"event": "close", "iconic": True}]
-        result = runner.check_lifecycle(MINIMIZED_CLOSE, events, close_minimized=True)
+        result = runner.check_lifecycle(MINIMIZED_CLOSE, events, True, BASE_WSI)
         self.assertTrue(result["closeAcknowledged"])
-        self.assertEqual([frame["graphicsTimelineValue"] for frame in result["frames"]], [1, 2])
+        self.assertEqual([frame["graphicsTimelineValue"] for frame in result["frames"]], [1, 2, 3])
+        self.assertEqual([release["release"] for release in result["generationReleases"]],
+                         ["reacquire proof", "shutdown"])
         for before, after, error in (
-            (runner.PAUSED, runner.PAUSED + "\nAcquired window image: acquisition 3, generation 2, image 1",
+            (runner.PAUSED, runner.PAUSED + "\nAcquired window image: acquisition 4, generation 2, image 0",
              "while paused"),
-            ("Released 1 old swapchain generations; 0 pending", "", "not drawn and retired"),
+            ("Released swapchain generation 1: reacquire proof\n", "", "not drawn and retired"),
+            ("generation 1: reacquire proof", "generation 1: present fences", "released by present fences"),
             (runner.CLOSE_REQUEST, "", "WM_CLOSE acknowledgement"),
         ):
             with self.subTest(before=before), self.assertRaisesRegex(ValueError, error):
-                runner.check_lifecycle(MINIMIZED_CLOSE.replace(before, after), events, close_minimized=True)
+                runner.check_lifecycle(MINIMIZED_CLOSE.replace(before, after), events, True, BASE_WSI)
 
     def test_lifecycle_trace_rejects_even_unsuccessful_acquire_while_minimized(self):
         def create(old, handle, width, height):
@@ -99,31 +134,77 @@ class WindowChecksTests(unittest.TestCase):
                                                          "oldSwapchain: VkSwapchainKHR = 0"),
                                             close_minimized=True)
 
-    def test_terminal_fault_records_reservation_but_not_a_second_submit(self):
+    def test_device_fault_reports_the_unreturned_image_at_shutdown(self):
         fault = runner.FAULTS["device-lost"]
         evidence = runner.check_fault(DEVICE_LOST, "device-lost", fault)
-        self.assertEqual(evidence["unresolvedAcquisition"]["reservedTimelineValue"], 2)
+        self.assertEqual(evidence["unreturnedAcquisition"]["acquisition"], 2)
         self.assertEqual(evidence["lastSubmittedTimelineValue"], 1)
+        self.assertEqual(evidence["simulations"][0]["call"], 2)
         with self.assertRaisesRegex(ValueError, "submitted or confirmed"):
             runner.check_fault(DEVICE_LOST + "Fault test: confirmed timeline 2\n", "device-lost", fault)
-        with self.assertRaisesRegex(ValueError, "Terminal diagnostic"):
-            runner.check_fault(DEVICE_LOST.replace("unresolved acquisition 2", "unresolved acquisition 3"),
+        with self.assertRaisesRegex(ValueError, "Shutdown diagnostic"):
+            runner.check_fault(DEVICE_LOST.replace("unreturned acquisition 2", "unreturned acquisition 3"),
                                "device-lost", fault)
+        with self.assertRaisesRegex(ValueError, "call number"):
+            runner.check_fault(DEVICE_LOST.replace("call 2;", "call 1;"), "device-lost", fault)
 
     def test_shutdown_only_fault_must_follow_successful_presentations(self):
         frames = ("Acquired window image: acquisition 1, generation 1, image 0\n"
                   "Presented red: image 0, graphics timeline 1, generation 1, acquisition 1\n"
                   "Acquired window image: acquisition 2, generation 1, image 1\n"
                   "Presented cyan: image 1, graphics timeline 2, generation 1, acquisition 2\n")
-        sim = "[simulation] vkDeviceWaitIdle: window shutdown at timeline 2, attempt 1; skipped Vulkan call (VkResult -4)\n"
-        diagnostic = ("vkDeviceWaitIdle: window shutdown: device idle; last submitted timeline 2, "
-                      "last confirmed timeline 2; no unresolved acquisition (VkResult -4)\n")
+        sim = ("[simulation] vkDeviceWaitIdle: swapchain shutdown at timeline 2, call 1; "
+               "skipped Vulkan call (VkResult -4)\n")
+        diagnostic = ("vkDeviceWaitIdle: swapchain shutdown: device idle; last submitted timeline 2, "
+                      "last confirmed timeline 2; no unreturned image (VkResult -4)\n")
         case = "shutdown-device-lost"
         self.assertEqual(runner.check_shutdown_fault(frames + sim + diagnostic, case)["confirmedTimelineValue"], 2)
         with self.assertRaisesRegex(ValueError, "final drain failure diagnostic"):
             runner.check_shutdown_fault(frames + sim, case)
-        with self.assertRaisesRegex(ValueError, "only during final drain"):
+        with self.assertRaisesRegex(ValueError, "only during the swapchain's final drain"):
             runner.check_shutdown_fault(sim + frames + diagnostic, case)
+
+        timeout = ("[simulation] vkWaitSemaphores: swapchain shutdown at timeline 2, call 1; "
+                   "skipped Vulkan call (VkResult 2)\n"
+                   "vkWaitSemaphores: swapchain shutdown: graphics timeline; last submitted timeline 2, "
+                   "last confirmed timeline 1; no unreturned image (VkResult 2)\n")
+        self.assertEqual(runner.check_shutdown_fault(frames + timeout, "shutdown-wait-timeout")
+                         ["confirmedTimelineValue"], 1)
+        with self.assertRaisesRegex(ValueError, "unexpected confirmed point"):
+            runner.check_shutdown_fault(frames + timeout.replace("confirmed timeline 1", "confirmed timeline 2"),
+                                        "shutdown-wait-timeout")
+
+    def test_rebuild_chain_releases_both_old_generations_from_the_third(self):
+        evidence = runner.check_rebuild_chain(REBUILD_CHAIN, "fifo", BASE_WSI)
+        self.assertEqual([release["release"] for release in evidence["generationReleases"]],
+                         ["reacquire proof", "reacquire proof", "shutdown"])
+        fenced = REBUILD_CHAIN.replace("reacquire proof", "present fences")
+        self.assertFalse(runner.check_rebuild_chain(fenced, "fifo", PRESENT_FENCES)["mailboxRejected"])
+        for text, retirement, error in (
+            (REBUILD_CHAIN.replace("generation 1: reacquire proof", "generation 1: shutdown"), BASE_WSI,
+             "by reacquire proof"),
+            (REBUILD_CHAIN, PRESENT_FENCES, "by their present fences"),
+            (REBUILD_CHAIN.replace("Presented red: image 0, graphics timeline 2",
+                                   "Present out of date (red): image 0, graphics timeline 2"), BASE_WSI,
+             "Generation 2 was not presented exactly once"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                runner.check_rebuild_chain(text, "fifo", retirement)
+
+        self.assertTrue(runner.check_rebuild_chain(runner.MAILBOX_REJECTED + "\n", "mailbox", BASE_WSI)
+                        ["mailboxRejected"])
+        with self.assertRaisesRegex(ValueError, "was not rejected"):
+            runner.check_rebuild_chain(REBUILD_CHAIN, "mailbox", BASE_WSI)
+        with self.assertRaisesRegex(ValueError, "requested present mode"):
+            runner.check_rebuild_chain(fenced, "mailbox", PRESENT_FENCES)
+
+    def test_command_pools_stay_within_the_frame_slot_bound(self):
+        pool = ("vkCreateCommandPool(device, pCreateInfo, pAllocator, pCommandPool) returns VkResult VK_SUCCESS (0):\n"
+                "    device: VkDevice = D\n")
+        self.assertEqual(runner.check_api_dump(pool * runner.MAX_COMMAND_POOLS, [], None)["commandPools"],
+                         runner.MAX_COMMAND_POOLS)
+        with self.assertRaisesRegex(ValueError, "command pools"):
+            runner.check_api_dump(pool * (runner.MAX_COMMAND_POOLS + 1), [], None)
 
     def test_sync_requires_layer_and_feature_evidence(self):
         layer = '[Vulkan Loader] INFO | LAYER: Inserted device layer "VK_LAYER_KHRONOS_validation"\n'

@@ -2,7 +2,8 @@
 
 #include "ClearCapture.h"
 
-#include <origo/rhi/WindowDevice.h>
+#include <origo/rhi/Device.h>
+#include <origo/rhi/Swapchain.h>
 
 #include <optional>
 #include <string_view>
@@ -42,6 +43,9 @@ namespace origo::sandbox
         std::optional<rhi::AdapterUuid> requestedAdapter;
         std::optional<WindowCancelTest> cancelTest;
         rhi::WindowFaultTest faultTest = rhi::WindowFaultTest::None;
+        // Presents once on two generations, rebuilding after each, before the normal loop.
+        bool rebuildChainTest = false;
+        rhi::PresentMode presentMode = rhi::PresentMode::Fifo;
         bool background = false;
     };
 
