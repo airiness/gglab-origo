@@ -191,12 +191,23 @@ class WindowChecksTests(unittest.TestCase):
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 runner.check_rebuild_chain(text, "fifo", retirement)
 
-        self.assertTrue(runner.check_rebuild_chain(runner.MAILBOX_REJECTED + "\n", "mailbox", BASE_WSI)
+        self.assertTrue(runner.check_rebuild_chain(runner.MAILBOX_NEEDS_PRESENT_FENCES + "\n", "mailbox", BASE_WSI)
                         ["mailboxRejected"])
         with self.assertRaisesRegex(ValueError, "was not rejected"):
             runner.check_rebuild_chain(REBUILD_CHAIN, "mailbox", BASE_WSI)
         with self.assertRaisesRegex(ValueError, "requested present mode"):
             runner.check_rebuild_chain(fenced, "mailbox", PRESENT_FENCES)
+
+    def test_mailbox_rejection_with_present_fences_requires_missing_surface_mode(self):
+        unsupported = runner.MAILBOX_SURFACE_UNSUPPORTED + "\n"
+        self.assertEqual(runner.expected_mailbox_rejection(unsupported, PRESENT_FENCES),
+                         runner.MAILBOX_SURFACE_UNSUPPORTED)
+        self.assertTrue(runner.check_rebuild_chain(unsupported, "mailbox", PRESENT_FENCES)
+                        ["mailboxRejected"])
+        self.assertIsNone(runner.expected_mailbox_rejection("create swapchain: device lost\n",
+                                                           PRESENT_FENCES))
+        with self.assertRaisesRegex(ValueError, "was not rejected at swapchain creation"):
+            runner.check_rebuild_chain(REBUILD_CHAIN + unsupported, "mailbox", PRESENT_FENCES)
 
     def test_command_pools_stay_within_the_frame_slot_bound(self):
         pool = ("vkCreateCommandPool(device, pCreateInfo, pAllocator, pCommandPool) returns VkResult VK_SUCCESS (0):\n"

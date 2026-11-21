@@ -46,7 +46,7 @@ namespace origo::sandbox
         };
 
         std::variant<CaptureFrame, rhi::RhiError>
-        ReadFrame(rhi::Queue& queue, rhi::Texture& texture, rhi::Buffer& buffer,
+        ReadFrame(rhi::Queue& queue, const rhi::Texture& texture, rhi::Buffer& buffer,
                   rhi::BufferImageLayout layout, rhi::ImageLayout before, const ClearColor& color)
         {
             auto begun = queue.Begin();
@@ -154,7 +154,7 @@ namespace origo::sandbox
         }
     }
 
-    std::optional<rhi::RhiError> RecordClear(rhi::CommandList& list, rhi::Texture& target,
+    std::optional<rhi::RhiError> RecordClear(rhi::CommandList& list, const rhi::Texture& target,
                                              rhi::ImageLayout before, rhi::ImageLayout after,
                                              const ClearColor& color)
     {

@@ -180,7 +180,10 @@ namespace origo::rhi
         auto& queue = *graphics.m_State;
         if (fault)
         {
-            retainNative = fault->kind == RhiErrorKind::ExecutionUnknown;
+            if (fault->kind == RhiErrorKind::ExecutionUnknown)
+            {
+                RetainNativeUntilExit();
+            }
             return queue.DescribeCompletion(*fault);
         }
         if (queue.submitted)
@@ -190,17 +193,28 @@ namespace origo::rhi
                                  vulkan::FaultOperation::ShutdownTimelineWait, "device shutdown");
             if (const auto* error = std::get_if<RhiError>(&waited))
             {
-                retainNative = error->kind != RhiErrorKind::DeviceLost;
+                if (error->kind != RhiErrorKind::DeviceLost)
+                {
+                    RetainNativeUntilExit();
+                }
                 return queue.DescribeCompletion(*error);
             }
             if (std::get<CompletionStatus>(waited) == CompletionStatus::Timeout)
             {
-                retainNative = true;
+                RetainNativeUntilExit();
                 return queue.DescribeCompletion(
                     {"vkWaitSemaphores", "device shutdown: graphics timeline", VK_TIMEOUT});
             }
         }
         return {};
+    }
+
+    void Device::State::RetainNativeUntilExit()
+    {
+        // A child may already have abandoned its native handles. Keep its parents alive
+        // even if a later wait succeeds or confirms device loss.
+        retainNative = true;
+        instance->retainUntilExit = true;
     }
 
     Device::State::~State()
@@ -220,11 +234,7 @@ namespace origo::rhi
             }
         }
         graphics.m_State.reset();
-        if (retainNative)
-        {
-            instance->retainUntilExit = true;
-        }
-        else if (device)
+        if (!retainNative && device)
         {
             vkDestroyDevice(device, nullptr);
         }

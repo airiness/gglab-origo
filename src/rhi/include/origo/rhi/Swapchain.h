@@ -133,9 +133,9 @@ namespace origo::rhi
         AcquiredImage& operator=(AcquiredImage&&) = delete;
         ~AcquiredImage();
 
-        // Writable by command lists of the present queue until the image is submitted or
-        // returned.
-        [[nodiscard]] Texture& GetTexture() const { return *m_Texture; }
+        // Borrows the texture for recording on the present queue until the image is submitted
+        // or returned.
+        [[nodiscard]] const Texture& GetTexture() const { return *m_Texture; }
         [[nodiscard]] uint64_t GetAcquisitionId() const { return m_AcquisitionId; }
         [[nodiscard]] uint64_t GetGeneration() const { return m_Generation; }
         [[nodiscard]] uint32_t GetImageIndex() const { return m_ImageIndex; }
@@ -146,7 +146,7 @@ namespace origo::rhi
         friend class Swapchain;
         friend class Queue;
 
-        AcquiredImage(Swapchain::State& owner, Texture& texture, uint64_t acquisitionId,
+        AcquiredImage(Swapchain::State& owner, const Texture& texture, uint64_t acquisitionId,
                       uint64_t generation, uint32_t imageIndex, bool suboptimal)
             : m_Owner(&owner), m_Texture(&texture), m_AcquisitionId(acquisitionId),
               m_Generation(generation), m_ImageIndex(imageIndex), m_Suboptimal(suboptimal)
@@ -154,7 +154,7 @@ namespace origo::rhi
         }
 
         Swapchain::State* m_Owner;
-        Texture* m_Texture;
+        const Texture* m_Texture;
         uint64_t m_AcquisitionId;
         uint64_t m_Generation;
         uint32_t m_ImageIndex;

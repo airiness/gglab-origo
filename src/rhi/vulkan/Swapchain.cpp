@@ -75,8 +75,8 @@ namespace origo::rhi
         }
         if (retain)
         {
-            // The device keeps its native objects, and the instance, until process exit.
-            owner.retainNative = true;
+            // Retain the surface and instance as well as the device and swapchain.
+            owner.RetainNativeUntilExit();
             for (auto& generation : generations)
             {
                 static_cast<void>(generation.native.release());
@@ -135,6 +135,11 @@ namespace origo::rhi
         RetireCurrent();
         if (auto* error = std::get_if<RhiError>(&created))
         {
+            if (error->backendCode == VK_ERROR_DEVICE_LOST)
+            {
+                return owner.Error(error->operation.c_str(), error->message.c_str(),
+                                   VK_ERROR_DEVICE_LOST);
+            }
             return std::move(*error);
         }
         Generation generation{
@@ -355,7 +360,7 @@ namespace origo::rhi
             return std::move(*error);
         }
         // The return clears the image and leaves it presentable.
-        auto& texture = image.GetTexture();
+        const auto& texture = image.GetTexture();
         if (auto error =
                 list.Barrier(texture, {ImageLayout::Undefined, ImageLayout::ColorAttachment,
                                        kAcquireOrder, kColorWrite}))

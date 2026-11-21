@@ -51,10 +51,10 @@ namespace origo::rhi
         [[nodiscard]] std::variant<CommandList, RhiError> Begin();
         // A usage or command-finalization error leaves the input list with the caller.
         [[nodiscard]] std::variant<SyncPoint, NotEnqueued, RhiError> Submit(CommandList&& list);
-        // Submits a batch that writes an acquired swapchain image. The batch waits for the
-        // acquire and leaves the image ready to present. A definite not-enqueued result returns
-        // both the list and the image with the same reservation; any other error leaves them
-        // with the caller only when nothing was submitted.
+        // The batch must reference the acquired image and leave it in the Present layout.
+        // Submission waits for the acquire. A definite not-enqueued result returns both the
+        // list and the image with the same reservation; other errors leave them with the caller
+        // only when nothing was submitted.
         [[nodiscard]] std::variant<SubmittedImage, ImageNotEnqueued, RhiError>
         Submit(CommandList&& list, AcquiredImage&& image);
         // Releases the reservation without GPU work. A point is returned only when retirement

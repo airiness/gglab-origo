@@ -60,15 +60,15 @@ namespace origo::rhi
         ~CommandList();
 
         // The caller supplies resource layouts and access scopes.
-        [[nodiscard]] std::optional<RhiError> Barrier(Texture& texture,
+        [[nodiscard]] std::optional<RhiError> Barrier(const Texture& texture,
                                                       const TextureTransition& transition);
         [[nodiscard]] std::optional<RhiError> Barrier(Buffer& buffer, AccessScope source,
                                                       AccessScope destination);
-        [[nodiscard]] std::optional<RhiError> BeginRendering(Texture& target,
+        [[nodiscard]] std::optional<RhiError> BeginRendering(const Texture& target,
                                                              const std::array<float, 4>& color);
         [[nodiscard]] std::optional<RhiError> EndRendering();
         [[nodiscard]] std::variant<ReadbackRecord, RhiError>
-        CopyTextureToBuffer(Texture& source, Buffer& destination, BufferImageLayout layout);
+        CopyTextureToBuffer(const Texture& source, Buffer& destination, BufferImageLayout layout);
 
     private:
         friend class Queue;

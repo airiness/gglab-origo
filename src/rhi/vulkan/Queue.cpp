@@ -141,6 +141,7 @@ namespace origo::rhi
         // The discarded commands never run. Earlier submissions keep their own references.
         batch.uses.clear();
         batch.swapchainTarget = nullptr;
+        batch.swapchainLayout.reset();
         batch.rendering = false;
         batch.recording = Recording::Invalid;
         const auto& storage = storages[batch.storage];
@@ -354,10 +355,15 @@ namespace origo::rhi
                                       "the image is not an outstanding acquire for this queue");
         }
         const auto* target = swapchain->Target();
-        const auto* written = state.batches.back().swapchainTarget;
-        if (written && written != target)
+        const auto& batch = state.batches.back();
+        if (!batch.swapchainTarget || batch.swapchainTarget != target)
         {
-            return vulkan::UsageError("submit", "the batch writes a different swapchain image");
+            return vulkan::UsageError("submit", "the batch must reference the acquired image");
+        }
+        if (batch.swapchainLayout != ImageLayout::Present)
+        {
+            return vulkan::UsageError("submit",
+                                      "the batch must leave the acquired image in Present");
         }
         auto sync = swapchain->PrepareSubmission();
         if (auto* error = std::get_if<RhiError>(&sync))

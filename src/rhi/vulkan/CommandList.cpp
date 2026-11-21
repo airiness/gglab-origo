@@ -154,7 +154,7 @@ namespace origo::rhi
         return {};
     }
 
-    std::optional<RhiError> CommandList::Barrier(Texture& texture,
+    std::optional<RhiError> CommandList::Barrier(const Texture& texture,
                                                  const TextureTransition& transition)
     {
         constexpr const char* operation = "texture barrier";
@@ -180,13 +180,25 @@ namespace origo::rhi
         {
             return vulkan::UsageError(operation, "unsupported texture transition");
         }
-        if (auto error = UseTexture(queue.batches.back(), texture.m_State, operation))
+        auto& batch = queue.batches.back();
+        const bool changesLayout = transition.before != transition.after;
+        if (changesLayout && batch.swapchainTarget == texture.m_State.get() &&
+            batch.swapchainLayout && transition.before != ImageLayout::Undefined &&
+            transition.before != *batch.swapchainLayout)
+        {
+            return vulkan::UsageError(operation, "the old layout disagrees with this batch");
+        }
+        if (auto error = UseTexture(batch, texture.m_State, operation))
         {
             return error;
         }
         vulkan::TransitionColorImage(queue.Commands(), texture.m_State->image, before, after,
                                      source->stage, source->access, destination->stage,
                                      destination->access);
+        if (texture.m_State->swapchainImage && changesLayout)
+        {
+            batch.swapchainLayout = transition.after;
+        }
         return {};
     }
 
@@ -238,7 +250,7 @@ namespace origo::rhi
         return {};
     }
 
-    std::optional<RhiError> CommandList::BeginRendering(Texture& target,
+    std::optional<RhiError> CommandList::BeginRendering(const Texture& target,
                                                         const std::array<float, 4>& color)
     {
         constexpr const char* operation = "begin rendering";
@@ -252,6 +264,13 @@ namespace origo::rhi
             return vulkan::UsageError(operation, "target does not belong to this device");
         }
         auto& batch = queue.batches.back();
+        if (target.m_State->swapchainImage &&
+            (batch.swapchainTarget != target.m_State.get() ||
+             batch.swapchainLayout != ImageLayout::ColorAttachment))
+        {
+            return vulkan::UsageError(operation,
+                                      "transition the acquired image to ColorAttachment first");
+        }
         if (auto error = UseTexture(batch, target.m_State, operation))
         {
             return error;
@@ -276,7 +295,8 @@ namespace origo::rhi
     }
 
     std::variant<ReadbackRecord, RhiError>
-    CommandList::CopyTextureToBuffer(Texture& source, Buffer& destination, BufferImageLayout layout)
+    CommandList::CopyTextureToBuffer(const Texture& source, Buffer& destination,
+                                     BufferImageLayout layout)
     {
         constexpr const char* operation = "copy texture to buffer";
         if (auto error = CheckRecording(operation, false))

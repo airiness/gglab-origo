@@ -14,7 +14,7 @@ namespace origo::rhi
     };
 
     // The presentation target of one native window. The window must outlive the surface, and the
-    // surface must outlive every device and swapchain that presents to it.
+    // surface must outlive every swapchain created for it.
     class Surface
     {
     public:

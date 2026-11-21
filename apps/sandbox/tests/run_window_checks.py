@@ -90,8 +90,9 @@ RELEASED = r"Released swapchain generation (\d+): (present fences|reacquire proo
 SIMULATION = (r"\[simulation\] (vk\w+): (.+) at timeline (\d+), call (\d+); "
               r"skipped Vulkan call \(VkResult (-?\d+)\)")
 REBUILD_CHAIN = "Rebuild chain test: generations 1 and 2 presented once before rebuilding to generation 3"
-MAILBOX_REJECTED = ("create swapchain: MAILBOX needs present fences to release old generations, "
-                    "and this device has none")
+MAILBOX_NEEDS_PRESENT_FENCES = ("create swapchain: MAILBOX needs present fences to release old "
+                               "generations, and this device has none")
+MAILBOX_SURFACE_UNSUPPORTED = "create swapchain: the surface does not support MAILBOX"
 # The sandbox records with two frame slots, so at most one more batch is being recorded.
 MAX_COMMAND_POOLS = 3
 
@@ -411,12 +412,21 @@ def check_shutdown_fault(text, case):
             "confirmedTimelineValue": confirmed, "simulations": [simulation_record(simulation[0])]}
 
 
+def expected_mailbox_rejection(text, retirement):
+    if retirement.startswith("base WSI ("):
+        return MAILBOX_NEEDS_PRESENT_FENCES
+    if lines(text, re.escape(MAILBOX_SURFACE_UNSUPPORTED)):
+        return MAILBOX_SURFACE_UNSUPPORTED
+    return None
+
+
 def check_rebuild_chain(text, mode, retirement):
     records = lines(text, SWAPCHAIN)
     base_wsi = retirement.startswith("base WSI (")
-    if mode == "mailbox" and base_wsi:
-        require(len(lines(text, re.escape(MAILBOX_REJECTED))) == 1 and not records and not lines(text, ACQUIRED),
-                "MAILBOX without present fences was not rejected at swapchain creation")
+    rejection = expected_mailbox_rejection(text, retirement) if mode == "mailbox" else None
+    if rejection is not None:
+        require(len(lines(text, re.escape(rejection))) == 1 and not records and not lines(text, ACQUIRED),
+                "Unsupported MAILBOX was not rejected at swapchain creation")
         return {"mailboxRejected": True, "frames": []}
     require(len(records) >= 3 and [int(record[1]) for record in records] == list(range(1, len(records) + 1)) and
             all(record[6] == mode.upper() for record in records),
@@ -701,8 +711,7 @@ def run_case(args, report, run):
     configuration, device, retirement = read_identity(text)
     run.update(configuration=configuration, deviceUuid=device["uuid"], swapchainRetirement=retirement)
     if run["expectedSandboxExitCode"] is None:
-        # MAILBOX is rejected at creation unless the device has present fences.
-        run["expectedSandboxExitCode"] = int(retirement.startswith("base WSI ("))
+        run["expectedSandboxExitCode"] = int(expected_mailbox_rejection(text, retirement) is not None)
     require(exit_code == run["expectedSandboxExitCode"],
             f"Expected sandbox exit {run['expectedSandboxExitCode']}, got {exit_code}")
     require(not args.adapter or device["uuid"] == str(args.adapter), "Sandbox selected a different adapter")
@@ -749,7 +758,7 @@ def expected_exit_code(case):
     if case in FAULTS:
         return FAULTS[case].exit_code
     if case == "rebuild-chain-mailbox":
-        return None  # Decided by the device's swapchain retirement path.
+        return None  # Decided by present fences and the surface's supported modes.
     return int(case in SHUTDOWN_FAULTS)
 
 

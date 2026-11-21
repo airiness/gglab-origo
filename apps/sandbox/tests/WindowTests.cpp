@@ -5,6 +5,7 @@
 
 #include <iostream>
 #include <optional>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -21,6 +22,10 @@ namespace origo::sandbox::tests
 
         constexpr unsigned kAcquireAttempts = 20;
         constexpr unsigned kFaultAttempts = 2;
+
+        static_assert(!std::is_constructible_v<
+                      rhi::Texture,
+                      decltype(std::move(std::declval<rhi::AcquiredImage&>().GetTexture()))>);
 
         // Retries an acquire that found no image in time.
         std::variant<rhi::AcquiredImage, rhi::RhiError> AcquireImage(rhi::Swapchain& swapchain,
@@ -65,6 +70,45 @@ namespace origo::sandbox::tests
             return {};
         }
 
+        std::optional<rhi::RhiError> CheckIncompleteSubmission(rhi::Queue& queue,
+                                                               rhi::AcquiredImage& image)
+        {
+            auto begun = queue.Begin();
+            if (auto* error = std::get_if<rhi::RhiError>(&begun))
+            {
+                return std::move(*error);
+            }
+            auto& list = std::get<rhi::CommandList>(begun);
+            const auto empty = queue.Submit(std::move(list), std::move(image));
+            if (!IsUsageError(std::get_if<rhi::RhiError>(&empty)))
+            {
+                return rhi::RhiError{
+                    "window cancellation test", "an empty list produced a presentable image", {}};
+            }
+
+            using rhi::Access;
+            using rhi::ImageLayout;
+            using rhi::PipelineStage;
+            constexpr rhi::AccessScope acquireOrder{PipelineStage::ColorAttachmentOutput,
+                                                    Access::None};
+            constexpr rhi::AccessScope colorWrite{PipelineStage::ColorAttachmentOutput,
+                                                  Access::ColorAttachmentWrite};
+            if (auto error = list.Barrier(image.GetTexture(),
+                                          {ImageLayout::Undefined, ImageLayout::ColorAttachment,
+                                           acquireOrder, colorWrite}))
+            {
+                return error;
+            }
+            const auto unfinished = queue.Submit(std::move(list), std::move(image));
+            if (!IsUsageError(std::get_if<rhi::RhiError>(&unfinished)))
+            {
+                return rhi::RhiError{"window cancellation test",
+                                     "a list without a Present layout was submitted",
+                                     {}};
+            }
+            return {};
+        }
+
         ExitCode RunWindowCancelTest(WindowContext& window, WindowCancelTest test)
         {
             auto& queue = window.queue;
@@ -95,6 +139,13 @@ namespace origo::sandbox::tests
                 std::optional<CancelResult> cancelled;
                 if (test.point == WindowCancelPoint::Recorded)
                 {
+                    if (iteration == 0)
+                    {
+                        if (const auto error = CheckIncompleteSubmission(queue, image))
+                        {
+                            return PrintWindowError(*error);
+                        }
+                    }
                     auto recorded = RecordFrame(queue, image, kRed);
                     if (const auto* error = std::get_if<rhi::RhiError>(&recorded))
                     {

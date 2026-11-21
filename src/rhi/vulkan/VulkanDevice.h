@@ -49,6 +49,7 @@ namespace origo::rhi
         [[nodiscard]] RhiError Error(const char* operation, const char* message, VkResult result,
                                      bool executionUnknown = false);
         [[nodiscard]] std::optional<RhiError> Drain();
+        void RetainNativeUntilExit();
         // Returns the simulated result when the development fault plan replaces this call.
         [[nodiscard]] std::optional<VkResult>
         Simulate([[maybe_unused]] vulkan::FaultOperation operation,
@@ -151,8 +152,9 @@ namespace origo::rhi
             std::vector<std::shared_ptr<vulkan::ResourceUse>> uses;
             // These pointers are kept alive by uses and are only consumed at batch settlement.
             std::vector<Buffer::State*> readbacks;
-            // The acquired swapchain image the batch writes, if any.
+            // The acquired swapchain image the batch references, if any.
             vulkan::ResourceUse* swapchainTarget = nullptr;
+            std::optional<ImageLayout> swapchainLayout;
 
             void Use(const std::shared_ptr<vulkan::ResourceUse>& resource);
             [[nodiscard]] bool Uses(const vulkan::ResourceUse* resource) const;
