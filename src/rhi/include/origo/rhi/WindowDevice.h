@@ -58,7 +58,7 @@ namespace origo::rhi
         Deferred
     };
 
-    // Sandbox-only fault cases. Injection never calls Vulkan for the simulated attempt.
+    // Sandbox-only fault cases for development builds. Simulated attempts skip the Vulkan call.
     enum class WindowFaultTest
     {
         None,

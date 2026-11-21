@@ -1,5 +1,6 @@
 #include <origo/rhi/WindowDevice.h>
 
+#include "FaultPlan.h"
 #include "SurfaceSupport.h"
 #include "Swapchain.h"
 #include "VulkanGraphics.h"
@@ -23,7 +24,6 @@ namespace origo::rhi
         constexpr uint64_t kAcquireTimeoutNs = 50'000'000;
         constexpr auto kColorOutput = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
         constexpr unsigned kQueueAttemptCount = 2;
-        constexpr uint64_t kFaultTestTimelineValue = 2;
         constexpr std::array<float, 4> kCleanupColor{0.0f, 0.0f, 0.0f, 1.0f};
         std::atomic<uint64_t> nextAcquisitionId{1};
 
@@ -74,16 +74,39 @@ namespace origo::rhi
             return result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
         }
 
-        VkResult InjectResult(const char* operation, const char* context, uint64_t value,
-                              unsigned attempt, VkResult result)
+#if ORIGO_DEVELOPMENT_BUILD
+        vulkan::FaultPlan MakeWindowFaultPlan(WindowFaultTest test)
         {
-            const auto message =
-                std::format("[simulation] {}: {} at timeline {}, attempt {}; skipped Vulkan call "
-                            "(VkResult {})\n",
-                            operation, context, value, attempt, static_cast<int>(result));
-            std::fputs(message.c_str(), stderr);
-            return result;
+            using vulkan::FaultOperation;
+            using vulkan::FaultPlan;
+            switch (test)
+            {
+            case WindowFaultTest::None:
+                return {};
+            case WindowFaultTest::SubmitNotEnqueued:
+                return FaultPlan{{FaultOperation::ClearSubmit, 2, VK_ERROR_OUT_OF_HOST_MEMORY}};
+            case WindowFaultTest::CleanupNotEnqueued:
+                return FaultPlan{{FaultOperation::CleanupSubmit, 1, VK_ERROR_OUT_OF_HOST_MEMORY}};
+            case WindowFaultTest::CleanupExhausted:
+                return FaultPlan{{FaultOperation::CleanupSubmit, 1, VK_ERROR_OUT_OF_HOST_MEMORY},
+                                 {FaultOperation::CleanupSubmit, 2, VK_ERROR_OUT_OF_HOST_MEMORY}};
+            case WindowFaultTest::PresentNotEnqueued:
+                return FaultPlan{{FaultOperation::Present, 2, VK_ERROR_OUT_OF_HOST_MEMORY}};
+            case WindowFaultTest::WaitTimeout:
+                return FaultPlan{{FaultOperation::GraphicsWait, 2, VK_TIMEOUT}};
+            case WindowFaultTest::WaitExhausted:
+                return FaultPlan{{FaultOperation::GraphicsWait, 2, VK_TIMEOUT},
+                                 {FaultOperation::GraphicsWait, 3, VK_TIMEOUT}};
+            case WindowFaultTest::DeviceLost:
+                return FaultPlan{{FaultOperation::ClearSubmit, 2, VK_ERROR_DEVICE_LOST}};
+            case WindowFaultTest::ShutdownWaitTimeout:
+                return FaultPlan{{FaultOperation::ShutdownTimelineWait, 1, VK_TIMEOUT}};
+            case WindowFaultTest::ShutdownDeviceLost:
+                return FaultPlan{{FaultOperation::ShutdownIdleWait, 1, VK_ERROR_DEVICE_LOST}};
+            }
+            return {};
         }
+#endif
 
         template <class QueueCall>
         VkResult TryEnqueue(const char* operation, const char* context, uint64_t value,
@@ -126,15 +149,39 @@ namespace origo::rhi
         uint64_t submitted = 0;
         uint64_t completed = 0;
         std::optional<PendingWindowFrame> pending;
-        WindowFaultTest faultTest = WindowFaultTest::None;
         bool failed = false;
         bool queueExecutionUnknown = false;
         bool drainedForShutdown = false;
 #if ORIGO_DEVELOPMENT_BUILD
+        vulkan::FaultPlan faults;
         std::thread::id ownerThread = std::this_thread::get_id();
 #endif
 
-        std::optional<RhiError> DrainForShutdown(WindowFaultTest test)
+        VkResult WaitForShutdownGraphics()
+        {
+#if ORIGO_DEVELOPMENT_BUILD
+            if (auto result = faults.TryInject(vulkan::FaultOperation::ShutdownTimelineWait,
+                                               "vkWaitSemaphores", "window shutdown", submitted, 1))
+            {
+                return *result;
+            }
+#endif
+            return vulkan::WaitForGraphics(device, timeline, submitted);
+        }
+
+        VkResult WaitForShutdownIdle()
+        {
+#if ORIGO_DEVELOPMENT_BUILD
+            if (auto result = faults.TryInject(vulkan::FaultOperation::ShutdownIdleWait,
+                                               "vkDeviceWaitIdle", "window shutdown", submitted, 1))
+            {
+                return *result;
+            }
+#endif
+            return vkDeviceWaitIdle(device);
+        }
+
+        std::optional<RhiError> DrainForShutdown()
         {
             if (queueExecutionUnknown)
             {
@@ -142,10 +189,7 @@ namespace origo::rhi
             }
             if (submitted > completed)
             {
-                const auto result = test == WindowFaultTest::ShutdownWaitTimeout
-                                        ? InjectResult("vkWaitSemaphores", "window shutdown",
-                                                       submitted, 1, VK_TIMEOUT)
-                                        : vulkan::WaitForGraphics(device, timeline, submitted);
+                const auto result = WaitForShutdownGraphics();
                 if (result != VK_SUCCESS)
                 {
                     return RhiError{"vkWaitSemaphores", "window shutdown: graphics timeline",
@@ -171,10 +215,7 @@ namespace origo::rhi
             if (submitted || pending)
             {
                 // Base WSI has no separate fence for the last present.
-                const auto result = test == WindowFaultTest::ShutdownDeviceLost
-                                        ? InjectResult("vkDeviceWaitIdle", "window shutdown",
-                                                       submitted, 1, VK_ERROR_DEVICE_LOST)
-                                        : vkDeviceWaitIdle(device);
+                const auto result = WaitForShutdownIdle();
                 if (result != VK_SUCCESS)
                 {
                     return RhiError{"vkDeviceWaitIdle", "window shutdown: device idle", result};
@@ -214,8 +255,10 @@ namespace origo::rhi
             {
                 // A failed explicit drain (including a simulation) is not permission to free
                 // live objects. Only the real fallback result governs fault teardown.
-                const auto error =
-                    drainedForShutdown ? std::nullopt : DrainForShutdown(WindowFaultTest::None);
+#if ORIGO_DEVELOPMENT_BUILD
+                faults.Disable();
+#endif
+                const auto error = drainedForShutdown ? std::nullopt : DrainForShutdown();
                 if (error && error->backendCode != VK_ERROR_DEVICE_LOST)
                 {
                     std::fprintf(stderr, "window teardown: completion unconfirmed (%s: %s)\n",
@@ -275,15 +318,16 @@ namespace origo::rhi
             using Clock = std::chrono::steady_clock;
             using Nanoseconds = std::chrono::nanoseconds;
             const auto deadline = Clock::now() + Nanoseconds(vulkan::kGraphicsWaitTimeoutNs);
-            const auto wait = [&](unsigned attempt, uint64_t timeoutNs)
+            const auto wait = [&]([[maybe_unused]] unsigned attempt, uint64_t timeoutNs)
             {
-                if (value == kFaultTestTimelineValue &&
-                    (faultTest == WindowFaultTest::WaitExhausted ||
-                     (faultTest == WindowFaultTest::WaitTimeout && attempt == 1)))
+#if ORIGO_DEVELOPMENT_BUILD
+                if (auto result =
+                        faults.TryInject(vulkan::FaultOperation::GraphicsWait, "vkWaitSemaphores",
+                                         "window graphics wait", value, attempt))
                 {
-                    return InjectResult("vkWaitSemaphores", "window graphics wait", value, attempt,
-                                        VK_TIMEOUT);
+                    return *result;
                 }
+#endif
                 return vulkan::WaitForGraphics(device, timeline, value, timeoutNs);
             };
             auto result = wait(1, vulkan::kGraphicsWaitTimeoutNs / 2);
@@ -579,33 +623,36 @@ namespace origo::rhi
             return SubmitPending(commands, WindowBatchKind::Cleanup);
         }
 
-        VkResult SubmitWindowGraphics(VkCommandBuffer commands, WindowBatchKind batch,
-                                      vulkan::PresentSync sync, uint64_t value, unsigned attempt)
+        VkResult SubmitWindowGraphics(VkCommandBuffer commands, vulkan::PresentSync sync,
+                                      uint64_t value, [[maybe_unused]] WindowBatchKind batch,
+                                      [[maybe_unused]] const char* context,
+                                      [[maybe_unused]] unsigned attempt)
         {
-            if (value == kFaultTestTimelineValue)
+#if ORIGO_DEVELOPMENT_BUILD
+            const auto operation = batch == WindowBatchKind::Clear
+                                       ? vulkan::FaultOperation::ClearSubmit
+                                       : vulkan::FaultOperation::CleanupSubmit;
+            if (auto result =
+                    faults.TryInject(operation, "vkQueueSubmit2", context, value, attempt))
             {
-                if (batch == WindowBatchKind::Clear && attempt == 1)
-                {
-                    if (faultTest == WindowFaultTest::SubmitNotEnqueued)
-                    {
-                        return InjectResult("vkQueueSubmit2", "window clear", value, attempt,
-                                            VK_ERROR_OUT_OF_HOST_MEMORY);
-                    }
-                    if (faultTest == WindowFaultTest::DeviceLost)
-                    {
-                        return InjectResult("vkQueueSubmit2", "window clear", value, attempt,
-                                            VK_ERROR_DEVICE_LOST);
-                    }
-                }
-                if (batch == WindowBatchKind::Cleanup &&
-                    (faultTest == WindowFaultTest::CleanupExhausted ||
-                     (faultTest == WindowFaultTest::CleanupNotEnqueued && attempt == 1)))
-                {
-                    return InjectResult("vkQueueSubmit2", "window cleanup", value, attempt,
-                                        VK_ERROR_OUT_OF_HOST_MEMORY);
-                }
+                return *result;
             }
+#endif
             return vulkan::SubmitGraphics(queue, commands, timeline, value, sync);
+        }
+
+        VkResult PresentWindowImage(uint32_t imageIndex, [[maybe_unused]] const char* context,
+                                    [[maybe_unused]] uint64_t value,
+                                    [[maybe_unused]] unsigned attempt)
+        {
+#if ORIGO_DEVELOPMENT_BUILD
+            if (auto result = faults.TryInject(vulkan::FaultOperation::Present, "vkQueuePresentKHR",
+                                               context, value, attempt))
+            {
+                return *result;
+            }
+#endif
+            return swapchain->Present(queue, imageIndex);
         }
 
         std::variant<WindowFrame, RhiError> SubmitPending(VkCommandBuffer commands,
@@ -624,9 +671,9 @@ namespace origo::rhi
             const vulkan::PresentSync sync{slot.acquired,
                                            swapchain->GetImage(index).readyToPresent};
             const auto next = frame.reservedValue;
-            const auto queued =
-                TryEnqueue("vkQueueSubmit2", frameKind, next, [&](unsigned attempt)
-                           { return SubmitWindowGraphics(commands, batch, sync, next, attempt); });
+            const auto queued = TryEnqueue(
+                "vkQueueSubmit2", frameKind, next, [&](unsigned attempt)
+                { return SubmitWindowGraphics(commands, sync, next, batch, frameKind, attempt); });
             if (queued != VK_SUCCESS)
             {
                 if (IsDefinitelyNotEnqueued(queued) && batch == WindowBatchKind::Clear)
@@ -658,17 +705,8 @@ namespace origo::rhi
 
             const bool acquiredSuboptimal = frame.acquiredSuboptimal;
             const auto presented =
-                TryEnqueue("vkQueuePresentKHR", frameKind, next,
-                           [&](unsigned attempt)
-                           {
-                               if (faultTest == WindowFaultTest::PresentNotEnqueued &&
-                                   next == kFaultTestTimelineValue && attempt == 1)
-                               {
-                                   return InjectResult("vkQueuePresentKHR", frameKind, next,
-                                                       attempt, VK_ERROR_OUT_OF_HOST_MEMORY);
-                               }
-                               return swapchain->Present(queue, index);
-                           });
+                TryEnqueue("vkQueuePresentKHR", frameKind, next, [&](unsigned attempt)
+                           { return PresentWindowImage(index, frameKind, next, attempt); });
             if (vulkan::IsPresentEnqueued(presented))
             {
                 pending.reset();
@@ -711,7 +749,7 @@ namespace origo::rhi
             return state->Stop(
                 RhiError{"window shutdown", "presentation stopped or image still outstanding", {}});
         }
-        if (auto error = state->DrainForShutdown(state->faultTest))
+        if (auto error = state->DrainForShutdown())
         {
             return state->Stop(std::move(*error));
         }
@@ -862,6 +900,12 @@ namespace origo::rhi
     WindowDevice::Create(Instance& instance, Surface& surface, const AdapterId& adapter,
                          WindowExtent clientExtent, WindowFaultTest faultTest)
     {
+#if !ORIGO_DEVELOPMENT_BUILD
+        if (faultTest != WindowFaultTest::None)
+        {
+            return RhiError{"window device", "fault simulation requires a development build", {}};
+        }
+#endif
         auto& instanceOwner = *instance.m_State;
         auto& surfaceOwner = *surface.m_State;
         ORIGO_DEV_ASSERT(instanceOwner.ownerThread == std::this_thread::get_id());
@@ -888,7 +932,9 @@ namespace origo::rhi
         }
 
         auto state = std::make_unique<State>(instanceOwner, surfaceOwner);
-        state->faultTest = faultTest;
+#if ORIGO_DEVELOPMENT_BUILD
+        state->faults = MakeWindowFaultPlan(faultTest);
+#endif
         state->presentFenceExtension = setup->presentFenceExtension;
         const char* deviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME,
                                           state->presentFenceExtension};

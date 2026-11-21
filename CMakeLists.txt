@@ -58,6 +58,8 @@ target_sources(origo_rhi PUBLIC
 target_link_libraries(origo_rhi PRIVATE origo::core Vulkan::Vulkan)
 if(WIN32)
     target_sources(origo_rhi PRIVATE
+        src/rhi/vulkan/FaultPlan.cpp
+        src/rhi/vulkan/FaultPlan.h
         src/rhi/vulkan/Surface.cpp
         src/rhi/vulkan/Swapchain.cpp
         src/rhi/vulkan/WindowDevice.cpp

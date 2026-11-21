@@ -73,8 +73,8 @@ $env:VK_KHRONOS_VALIDATION_VALIDATE_SYNC = 'true'
 & $sandbox --window --test-fault wait-timeout
 ```
 
-A fault case prints a `[simulation]` line naming the Vulkan call it skipped and
-the `VkResult` it substituted. The GPU and driver are never actually faulted.
+Fault cases require a Debug or Develop build. A fault case prints a `[simulation]`
+line naming the Vulkan call it skipped and the `VkResult` it substituted.
 
 ## Offscreen red/cyan recipe
 
