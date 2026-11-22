@@ -30,6 +30,14 @@ origo_source_tree(origo_core src/core)
 
 add_library(origo_rhi STATIC
     src/rhi/AdapterSelection.cpp
+    src/rhi/Backend.h
+    src/rhi/CommandList.cpp
+    src/rhi/Device.cpp
+    src/rhi/Instance.cpp
+    src/rhi/Queue.cpp
+    src/rhi/Resources.cpp
+    src/rhi/RhiState.h
+    src/rhi/Swapchain.cpp
     src/rhi/vulkan/CommandList.cpp
     src/rhi/vulkan/Device.cpp
     src/rhi/vulkan/DeviceTestAccess.h
@@ -71,7 +79,10 @@ target_sources(origo_rhi PUBLIC
 )
 target_link_libraries(origo_rhi PRIVATE origo::core Vulkan::Vulkan)
 if(WIN32)
-    target_sources(origo_rhi PRIVATE src/rhi/vulkan/Surface.cpp)
+    target_sources(origo_rhi PRIVATE
+        src/rhi/Surface.cpp
+        src/rhi/vulkan/Surface.cpp
+    )
     target_sources(origo_rhi PUBLIC
         FILE_SET HEADERS FILES
             src/rhi/include/origo/rhi/Surface.h
@@ -156,6 +167,28 @@ if(PROJECT_IS_TOP_LEVEL)
         add_test(NAME origo-rhi-readback COMMAND origo-rhi-readback-tests)
         set_tests_properties(origo-rhi-readback PROPERTIES SKIP_RETURN_CODE 77)
     endif()
+    if(WIN32)
+        option(ORIGO_BUILD_D3D12_CAPABILITY_PROBE "Build the D3D12 capability probe" OFF)
+    endif()
+    if(WIN32 AND ORIGO_BUILD_D3D12_CAPABILITY_PROBE)
+        include(cmake/AgilitySdk.cmake)
+        add_executable(origo-d3d12-capability-probe EXCLUDE_FROM_ALL
+            tools/d3d12/CapabilityProbe.cpp
+        )
+        origo_deploy_agility_sdk(origo-d3d12-capability-probe)
+        target_compile_features(origo-d3d12-capability-probe PRIVATE cxx_std_20)
+        target_link_libraries(origo-d3d12-capability-probe PRIVATE d3d12 dxgi dxguid version)
+        origo_set_msvc_options(origo-d3d12-capability-probe)
+        set_property(TARGET origo-d3d12-capability-probe PROPERTY FOLDER "Tests")
+        set_property(TARGET origo-d3d12-capability-probe PROPERTY EXCLUDE_FROM_DEFAULT_BUILD ON)
+        add_custom_command(TARGET origo-d3d12-capability-probe POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${ORIGO_AGILITY_NATIVE}/bin/${ORIGO_AGILITY_ARCH}/d3d12SDKLayers.dll"
+                "$<TARGET_FILE_DIR:origo-d3d12-capability-probe>/D3D12"
+            VERBATIM)
+        origo_source_tree(origo-d3d12-capability-probe tools/d3d12)
+    endif()
+
     if(WIN32)
         add_executable(origo-rhi-swapchain-tests EXCLUDE_FROM_ALL src/rhi/tests/SwapchainTests.cpp)
         origo_set_msvc_options(origo-rhi-swapchain-tests)

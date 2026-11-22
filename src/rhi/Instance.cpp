@@ -1,0 +1,110 @@
+#include "RhiState.h"
+
+namespace origo::rhi
+{
+    Instance::State::~State()
+    {
+        CheckThread();
+        ORIGO_DEV_ASSERT(borrowers.live == 0);
+    }
+
+    void Instance::State::CheckThread() const
+    {
+        ORIGO_DEV_ASSERT(ownerThread == std::this_thread::get_id());
+    }
+
+    Instance::Instance(std::unique_ptr<State> state) : m_State(std::move(state))
+    {
+    }
+    Instance::Instance(Instance&&) noexcept = default;
+    Instance::~Instance() = default;
+
+    std::variant<Instance, RhiError> Instance::Create(const InstanceDesc& desc)
+    {
+        auto backend = detail::CreateVulkanInstance(desc);
+        if (auto* error = std::get_if<RhiError>(&backend))
+        {
+            return std::move(*error);
+        }
+        return Instance(std::make_unique<State>(
+            std::get<std::unique_ptr<detail::InstanceBackend>>(std::move(backend))));
+    }
+
+    ApiVersion Instance::GetLoaderVersion() const
+    {
+        m_State->CheckThread();
+        return m_State->backend->GetLoaderVersion();
+    }
+
+    std::variant<std::vector<AdapterCandidate>, RhiError>
+    Instance::EnumerateAdapters(const AdapterQuery& query)
+    {
+        auto& owner = *m_State;
+        owner.CheckThread();
+        if (query.colorReadback && !detail::IsColorTexture(*query.colorReadback))
+        {
+            return detail::UsageError("enumerate adapters",
+                                      "unsupported readback texture description");
+        }
+        const detail::SurfaceBackend* surface = nullptr;
+        if (query.surface)
+        {
+            const auto& target = *query.surface->m_State;
+            if (&*target.instance != &owner)
+            {
+                return detail::UsageError("enumerate adapters",
+                                          "the surface comes from another instance");
+            }
+            surface = target.backend.get();
+        }
+        auto result = owner.backend->Enumerate(surface, query.colorReadback);
+        if (auto* candidates = std::get_if<std::vector<AdapterCandidate>>(&result))
+        {
+            owner.enumeration = detail::TakeObjectId();
+            owner.adapterCount = candidates->size();
+            for (uint32_t index = 0; index < candidates->size(); ++index)
+            {
+                (*candidates)[index].id = AdapterId(owner.enumeration, index);
+            }
+        }
+        return result;
+    }
+
+    std::variant<Device, AdapterRejection, RhiError>
+    Instance::CreateDevice(const AdapterId& adapter, const DeviceDesc& desc)
+    {
+        auto& owner = *m_State;
+        owner.CheckThread();
+        if (desc.colorReadback && !detail::IsColorTexture(*desc.colorReadback))
+        {
+            return detail::UsageError("create device", "unsupported readback texture description");
+        }
+        if (adapter.m_Enumeration != owner.enumeration || adapter.m_Index >= owner.adapterCount)
+        {
+            return RhiError{
+                "adapter lookup", "the adapter is not from this instance's latest enumeration", {}};
+        }
+        const detail::SurfaceBackend* surface = nullptr;
+        if (desc.presentation)
+        {
+            const auto& target = *desc.presentation->m_State;
+            if (&*target.instance != &owner)
+            {
+                return detail::UsageError("create device",
+                                          "the presentation surface comes from another instance");
+            }
+            surface = target.backend.get();
+        }
+        auto result = owner.backend->CreateDevice(adapter.m_Index, surface, desc.colorReadback);
+        if (auto* error = std::get_if<RhiError>(&result))
+        {
+            return std::move(*error);
+        }
+        if (auto* rejected = std::get_if<AdapterRejection>(&result))
+        {
+            return std::move(*rejected);
+        }
+        return Device(std::make_unique<Device::State>(
+            owner, std::get<detail::CreatedDevice>(std::move(result)), surface != nullptr));
+    }
+}

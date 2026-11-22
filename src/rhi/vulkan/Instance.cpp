@@ -1,54 +1,33 @@
+#include "VulkanInstance.h"
+
 #include "SurfaceSupport.h"
 #include "VulkanDevice.h"
-#include "VulkanGraphics.h"
-#include "VulkanInstance.h"
 
 #include <origo/core/Platform.h>
 
-#include <atomic>
 #include <format>
 #include <utility>
 
 namespace origo::rhi
 {
-    namespace
+    vulkan::Instance::~Instance()
     {
-        // Numbers enumerations across all instances, so an id from another instance never matches.
-        uint64_t TakeEnumerationNumber()
-        {
-            static std::atomic<uint64_t> next{1};
-            return next.fetch_add(1, std::memory_order_relaxed);
-        }
-    }
-
-    std::variant<vulkan::PhysicalAdapter, RhiError>
-    Instance::State::FindAdapter(const AdapterId& id) const
-    {
-        if (id.m_Enumeration != enumeration || id.m_Index >= adapters.size())
-        {
-            return RhiError{
-                "adapter lookup", "the adapter is not from this instance's latest enumeration", {}};
-        }
-        return adapters[id.m_Index];
-    }
-
-    Instance::State::~State()
-    {
-        ORIGO_DEV_ASSERT(ownerThread == std::this_thread::get_id());
-        ORIGO_DEV_ASSERT(borrowers.live == 0);
         if (retainUntilExit)
         {
             instance.release();
         }
     }
 
-    Instance::Instance(std::unique_ptr<State> state) : m_State(std::move(state))
+#if !ORIGO_PLATFORM(WINDOWS)
+    std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
+    vulkan::Instance::CreateSurface(Win32WindowHandle)
     {
+        return RhiError{"surface creation", "presentation is not supported on this platform", {}};
     }
-    Instance::Instance(Instance&&) noexcept = default;
-    Instance::~Instance() = default;
+#endif
 
-    std::variant<Instance, RhiError> Instance::Create(const InstanceDesc& desc)
+    std::variant<std::unique_ptr<detail::InstanceBackend>, RhiError>
+    detail::CreateVulkanInstance(const InstanceDesc& desc)
     {
         uint32_t version = VK_API_VERSION_1_0;
         auto enumerateVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
@@ -61,7 +40,7 @@ namespace origo::rhi
                 return RhiError{"vkEnumerateInstanceVersion", "Loader query failed", result};
             }
         }
-        auto state = std::make_unique<State>();
+        auto state = std::make_unique<vulkan::Instance>();
         state->loaderVersion = vulkan::UnpackVersion(version);
         if (version < VK_API_VERSION_1_4)
         {
@@ -104,49 +83,32 @@ namespace origo::rhi
                             result};
         }
         state->instance.reset(instance);
-        return Instance(std::move(state));
-    }
-
-    ApiVersion Instance::GetLoaderVersion() const
-    {
-        ORIGO_DEV_ASSERT(m_State->ownerThread == std::this_thread::get_id());
-        return m_State->loaderVersion;
+        return state;
     }
 
     std::variant<std::vector<AdapterCandidate>, RhiError>
-    Instance::EnumerateAdapters(const AdapterQuery& query)
+    vulkan::Instance::Enumerate(const detail::SurfaceBackend* target,
+                                const std::optional<TextureDesc>& colorReadback)
     {
-        ORIGO_DEV_ASSERT(m_State->ownerThread == std::this_thread::get_id());
-        if (query.colorReadback && !vulkan::IsColorTexture(*query.colorReadback))
-        {
-            return vulkan::UsageError("enumerate adapters",
-                                      "unsupported readback texture description");
-        }
-        VkSurfaceKHR surface = VK_NULL_HANDLE;
-        if (query.surface)
-        {
-            const auto& target = *query.surface->m_State;
-            ORIGO_DEV_ASSERT(&*target.instance == m_State.get());
-            surface = target.surface;
-        }
-        auto enumerated = vulkan::EnumeratePhysicalAdapters(m_State->instance.get());
+        const auto surface =
+            target ? static_cast<const vulkan::Surface*>(target)->surface : VK_NULL_HANDLE;
+        auto enumerated = vulkan::EnumeratePhysicalAdapters(instance.get());
         if (auto* error = std::get_if<RhiError>(&enumerated))
         {
             return std::move(*error);
         }
 
-        auto& adapters = std::get<std::vector<vulkan::PhysicalAdapter>>(enumerated);
-        const uint64_t enumeration = TakeEnumerationNumber();
+        auto& fresh = std::get<std::vector<vulkan::PhysicalAdapter>>(enumerated);
         std::vector<AdapterCandidate> candidates;
-        candidates.reserve(adapters.size());
-        for (uint32_t index = 0; index < adapters.size(); ++index)
+        candidates.reserve(fresh.size());
+        for (uint32_t index = 0; index < fresh.size(); ++index)
         {
-            auto& gpu = adapters[index];
+            auto& gpu = fresh[index];
             std::vector<std::string> reasons;
             vulkan::CheckGraphicsCapabilities(gpu, reasons);
-            if (reasons.empty() && query.colorReadback)
+            if (reasons.empty() && colorReadback)
             {
-                if (auto error = vulkan::CheckColorReadback(gpu, *query.colorReadback, reasons))
+                if (auto error = vulkan::CheckColorReadback(gpu, *colorReadback, reasons))
                 {
                     return std::move(*error);
                 }
@@ -155,8 +117,7 @@ namespace origo::rhi
             const char* presentFenceExtension = nullptr;
             if (reasons.empty() && surface)
             {
-                const auto probed =
-                    vulkan::ProbePresentation(gpu, surface, m_State->extensions, reasons);
+                const auto probed = vulkan::ProbePresentation(gpu, surface, extensions, reasons);
                 if (const auto* error = std::get_if<RhiError>(&probed))
                 {
                     return *error;
@@ -174,10 +135,9 @@ namespace origo::rhi
             {
                 vulkan::AddSwapchainRetirementDetail(gpu.info, presentFenceExtension);
             }
-            candidates.push_back({AdapterId(enumeration, index), gpu.info, std::move(reasons)});
+            candidates.push_back({{}, gpu.info, std::move(reasons)});
         }
-        m_State->adapters = std::move(adapters);
-        m_State->enumeration = enumeration;
+        adapters = std::move(fresh);
         return candidates;
     }
 }

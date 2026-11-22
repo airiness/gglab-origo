@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../RhiState.h"
 #include "VulkanDevice.h"
 
 #if ORIGO_DEVELOPMENT_BUILD
@@ -13,7 +14,7 @@ namespace origo::rhi
         {
             auto& state = *device.m_State;
             state.CheckThread();
-            state.faults = std::move(plan);
+            static_cast<vulkan::Device&>(*state.backend).faults = std::move(plan);
         }
     };
 }

@@ -80,3 +80,19 @@ Use `--test-program` to select another build, `--adapter` for a specific UUID,
 or `--case` to run a named scenario. The runner writes one log per case and a
 `manifest.json`. Run `python -m unittest discover -s src/rhi/tests` for the
 runner's CPU-only checks.
+
+### D3D12 capability probe
+
+Enable the Windows probe to check the pinned Agility SDK against the machine's
+hardware adapters:
+
+```powershell
+cmake --preset windows-vs2026-x64 -DORIGO_BUILD_D3D12_CAPABILITY_PROBE=ON
+cmake --build --preset vs2026-develop --target origo-d3d12-capability-probe
+./build/windows-vs2026-x64/Develop/origo-d3d12-capability-probe.exe
+```
+
+CMake uses the matching NuGet package from the global packages cache when
+available, otherwise it downloads the SHA-256-pinned package. The probe reports
+the actual D3D12 runtime, the adapter LUIDs, and the results of the Enhanced
+Barriers, RGBA8 and readback checks with the D3D12 and DXGI debug layers active.
