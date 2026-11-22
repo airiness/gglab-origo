@@ -18,6 +18,7 @@ PRESENT_FENCES = "VK_EXT_swapchain_maintenance1 present fences"
 RECORDED_CLOSE = """\
 Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO
 Acquired window image: acquisition 1, generation 1, image 0
+Incomplete submissions rejected; completing the same list and image
 Cancel test after record: returning the image with the recorded list
 cleanup: acquisition 1, generation 1, image 0, graphics timeline 1, present accepted
 Window cancellation test passed: 1 cleanup submissions
@@ -55,6 +56,47 @@ Acquired window image: acquisition 5, generation 3, image 0
 Presented cyan: image 0, graphics timeline 5, generation 3, acquisition 5
 Released swapchain generation 3: shutdown
 """
+GENERATION_1 = "Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO\n"
+EXECUTION_UNKNOWN = GENERATION_1 + """\
+Acquired window image: acquisition 1, generation 1, image 0
+Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
+Fault test: submitted timeline 1; present accepted
+Fault test: confirmed timeline 1
+Acquired window image: acquisition 2, generation 1, image 1
+[simulation] vkQueueSubmit2: swapchain frame at timeline 2, call 2; skipped Vulkan call (VkResult -13)
+vkQueueSubmit2: swapchain frame (VkResult -13)
+Fault test stopped: the device fault blocks further acquire and begin
+vkQueueSubmit2: swapchain frame; last submitted timeline 1, last confirmed timeline 1; unreturned acquisition 2 (generation 1, image 1, acquired) (VkResult -13)
+Retained Vulkan device until process exit
+vkQueueSubmit2: swapchain frame; last submitted timeline 1, last confirmed timeline 1 (VkResult -13)
+Retained Vulkan surface until process exit
+Retained Vulkan instance until process exit
+"""
+REBUILD_COLLECT_ERROR = GENERATION_1 + """\
+Acquired window image: acquisition 1, generation 1, image 0
+Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
+[simulation] vkWaitForFences: swapchain rebuild collection at timeline 1, call 1; skipped Vulkan call (VkResult -1)
+vkWaitForFences: swapchain rebuild collection (VkResult -1)
+Swapchain generation 2: 640x360, BGRA8_SRGB, 2 images, FIFO
+Released swapchain generation 1: present fences
+Acquired window image: acquisition 2, generation 2, image 0
+Presented red: image 0, graphics timeline 2, generation 2, acquisition 2
+Acquired window image: acquisition 3, generation 2, image 1
+Presented cyan: image 1, graphics timeline 3, generation 2, acquisition 3
+Rebuild collection test: generation 2 stayed usable after the failed collection
+Released swapchain generation 2: shutdown
+"""
+REBUILD_DEVICE_LOST = GENERATION_1 + """\
+Acquired window image: acquisition 1, generation 1, image 0
+Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
+[simulation] vkWaitForFences: swapchain rebuild collection at timeline 1, call 1; skipped Vulkan call (VkResult -4)
+vkWaitForFences: swapchain rebuild collection (VkResult -4)
+Swapchain generation 2: 640x360, BGRA8_SRGB, 2 images, FIFO
+Fault test stopped: the device fault blocks further acquire and begin
+Released swapchain generation 1: shutdown
+Released swapchain generation 2: shutdown
+vkWaitForFences: swapchain rebuild collection; last submitted timeline 1, last confirmed timeline 1; no unreturned image (VkResult -4)
+"""
 
 
 class SwapchainChecksTests(unittest.TestCase):
@@ -79,6 +121,9 @@ class SwapchainChecksTests(unittest.TestCase):
         evidence = runner.check_cancellation(RECORDED_CLOSE, "record", "close", BASE_WSI)
         self.assertEqual(evidence["cleanupCount"], 1)
         self.assertEqual(evidence["generationReleases"], [{"generation": 1, "release": "shutdown"}])
+        with self.assertRaisesRegex(ValueError, "rejected list and image"):
+            runner.check_cancellation(RECORDED_CLOSE.replace(runner.INCOMPLETE_REJECTED + "\n", ""),
+                                      "record", "close", BASE_WSI)
         for before, after, error in (
             ("image 0, graphics timeline", "image 1, graphics timeline", "matching cleanup"),
             ("after record: returning the image with the recorded list",
@@ -102,6 +147,44 @@ class SwapchainChecksTests(unittest.TestCase):
                                "device-lost", fault)
         with self.assertRaisesRegex(ValueError, "call number"):
             runner.check_fault(DEVICE_LOST.replace("call 2;", "call 1;"), "device-lost", fault)
+
+    def test_unknown_execution_keeps_native_objects_until_exit(self):
+        evidence = runner.check_case(EXECUTION_UNKNOWN, "execution-unknown", 1, BASE_WSI)
+        self.assertEqual(evidence["retainedUntilExit"], ["device", "instance", "surface"])
+        self.assertEqual(evidence["generationReleases"], [])
+        for text, case, error in (
+            (EXECUTION_UNKNOWN.replace("Retained Vulkan surface until process exit\n", ""), "execution-unknown",
+             "Teardown retained"),
+            (EXECUTION_UNKNOWN + "Released swapchain generation 1: shutdown\n", "execution-unknown",
+             "released although"),
+            (GENERATION_1 + DEVICE_LOST + "Retained Vulkan device until process exit\n", "device-lost",
+             "Teardown retained"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                runner.check_case(text, case, 1, BASE_WSI)
+
+    def test_failed_rebuild_collection_keeps_the_new_generation(self):
+        evidence = runner.check_case(REBUILD_COLLECT_ERROR, "rebuild-collect-error", 0, PRESENT_FENCES)
+        self.assertEqual([release["release"] for release in evidence["generationReleases"]],
+                         ["present fences", "shutdown"])
+        late = REBUILD_COLLECT_ERROR.replace("Released swapchain generation 1: present fences\n", "").replace(
+            "Released swapchain generation 2: shutdown\n",
+            "Released swapchain generation 2: shutdown\nReleased swapchain generation 1: present fences\n")
+        swapped = REBUILD_COLLECT_ERROR.replace("Presented red: image 0, graphics timeline 2",
+                                                "Presented cyan: image 0, graphics timeline 2")
+        for text, error in ((late, "Old generation 1 was not released"),
+                            (swapped, "red then cyan after the failed collection"),
+                            (REBUILD_COLLECT_ERROR.replace("call 1;", "call 2;"), "one simulated collection")):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                runner.check_case(text, "rebuild-collect-error", 0, PRESENT_FENCES)
+
+        lost = runner.check_case(REBUILD_DEVICE_LOST, "rebuild-device-lost", 1, BASE_WSI)
+        self.assertIn("no unreturned image", lost["shutdownDiagnostic"])
+        with self.assertRaisesRegex(ValueError, "Expected test exit 1"):
+            runner.check_case(REBUILD_DEVICE_LOST, "rebuild-device-lost", 0, BASE_WSI)
+        with self.assertRaisesRegex(ValueError, "block further acquire"):
+            runner.check_case(REBUILD_DEVICE_LOST.replace(runner.DEVICE_FAULT_STOP + "\n", ""),
+                              "rebuild-device-lost", 1, BASE_WSI)
 
     def test_shutdown_only_fault_must_follow_successful_presentations(self):
         frames = ("Acquired window image: acquisition 1, generation 1, image 0\n"
@@ -173,6 +256,8 @@ class SwapchainChecksTests(unittest.TestCase):
                                    api_dump=False, case=["device-lost", "wait-exhausted"])
 
             def run(command, *, stdout, timeout, **kwargs):
+                if command[-1] == "--list-cases":
+                    return subprocess.CompletedProcess(command, 0, "\n".join(runner.CASES).encode())
                 stdout.write(b"partial sandbox log\n")
                 if command[-1] == "device-lost":
                     raise subprocess.TimeoutExpired(command, timeout)
@@ -189,6 +274,35 @@ class SwapchainChecksTests(unittest.TestCase):
             self.assertEqual(unrelated["status"], "failed")
             for case in report["runs"]:
                 self.assertEqual((args.output / case["log"]).read_bytes(), b"partial sandbox log\n")
+
+    def test_default_cases_follow_the_test_program_list(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sandbox = root / "sandbox.exe"
+            sandbox.write_bytes(b"sandbox fixture")
+            listed = [b"cancel-acquire-close\nforeign-objects\n"]
+
+            def run(command, *, stdout, timeout, **kwargs):
+                if command[-1] == "--list-cases":
+                    return subprocess.CompletedProcess(command, 0, listed[0])
+                return subprocess.CompletedProcess(command, 1)
+
+            def args(name, case=None):
+                return SimpleNamespace(test_program=sandbox, output=root / name, adapter=None, timeout=1,
+                                       api_dump=False, case=case)
+
+            with mock.patch.object(runner.subprocess, "run", side_effect=run), redirect_stdout(io.StringIO()):
+                default = args("default")
+                self.assertEqual(runner.run_checks(default), 1)
+                report = json.loads((default.output / "manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual([run["case"] for run in report["runs"]],
+                                 ["cancel-acquire-close", "foreign-objects"])
+                self.assertIn("device-lost", report["notRun"])
+                with self.assertRaisesRegex(ValueError, "does not offer device-lost"):
+                    runner.run_checks(args("fault", ["device-lost"]))
+                listed[0] = b"foreign-objects\nunknown-case\n"
+                with self.assertRaisesRegex(ValueError, "does not match this runner: unknown-case"):
+                    runner.run_checks(args("unknown"))
 
 
 if __name__ == "__main__":

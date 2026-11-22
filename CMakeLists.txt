@@ -213,13 +213,14 @@ if(PROJECT_IS_TOP_LEVEL)
             foreach(scenario IN ITEMS
                     cancel-acquire-continue cancel-acquire-rebuild cancel-acquire-close
                     cancel-record-continue cancel-record-rebuild cancel-record-close
-                    rebuild-chain-fifo rebuild-chain-mailbox)
+                    rebuild-chain-fifo rebuild-chain-mailbox foreign-objects)
                 origo_add_swapchain_test("${scenario}")
             endforeach()
             foreach(scenario IN ITEMS
                     submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
                     present-not-enqueued cleanup-present-not-enqueued wait-timeout wait-exhausted
-                    device-lost shutdown-wait-timeout shutdown-device-lost)
+                    device-lost execution-unknown shutdown-wait-timeout shutdown-device-lost
+                    rebuild-collect-error rebuild-device-lost)
                 origo_add_swapchain_test("${scenario}" CONFIGURATIONS Debug Develop)
             endforeach()
         endif()

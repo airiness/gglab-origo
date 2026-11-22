@@ -38,12 +38,15 @@ class Fault(NamedTuple):
     diagnostic: Optional[str] = None
     diagnostic_code: Optional[int] = None
     shutdown_simulations: tuple = ()
+    # Execution is unknown, so teardown keeps the device, surface and instance until exit.
+    retained: bool = False
 
     @property
     def exit_code(self):
         return int(self.confirmed < 2)
 
 
+DEVICE_FAULT_STOP = "Fault test stopped: the device fault blocks further acquire and begin"
 FAULTS = {
     "submit-not-enqueued": Fault("vkQueueSubmit2", "swapchain frame", -1, 1, 2, 2),
     "cleanup-not-enqueued": Fault("vkQueueSubmit2", "swapchain image return", -1, 1, 2, 2),
@@ -57,23 +60,34 @@ FAULTS = {
                             "Fault test gave up waiting after 2 timeouts",
                             "vkWaitSemaphores: swapchain shutdown: graphics timeline", 2,
                             (("vkWaitSemaphores", "swapchain shutdown", "2", "1", "2"),)),
-    "device-lost": Fault("vkQueueSubmit2", "swapchain frame", -4, 1, 1, 1,
-                         "Fault test stopped: the device fault blocks further acquire and begin",
+    "device-lost": Fault("vkQueueSubmit2", "swapchain frame", -4, 1, 1, 1, DEVICE_FAULT_STOP,
                          "vkQueueSubmit2: swapchain frame", -4),
+    "execution-unknown": Fault("vkQueueSubmit2", "swapchain frame", -13, 1, 1, 1, DEVICE_FAULT_STOP,
+                               "vkQueueSubmit2: swapchain frame", -13, retained=True),
 }
 CLEANUP_FAULTS = ("cleanup-not-enqueued", "cleanup-exhausted", "cleanup-present-not-enqueued")
 
 SHUTDOWN_FAULTS = {"shutdown-wait-timeout": ("vkWaitSemaphores", 2),
                    "shutdown-device-lost": ("vkDeviceWaitIdle", -4)}
 
+# The collection after the rebuild to generation 2 fails with this result.
+REBUILD_FAULTS = {"rebuild-collect-error": -1, "rebuild-device-lost": -4}
+
 REBUILD_CHAIN_CASES = {"rebuild-chain-fifo": "fifo", "rebuild-chain-mailbox": "mailbox"}
 
 CANCELLATION_CASES = {f"cancel-{point}-{after}": (point, after)
                       for point in ("acquire", "record") for after in ("continue", "rebuild", "close")}
-CASES = (*CANCELLATION_CASES, *REBUILD_CHAIN_CASES, *FAULTS, *SHUTDOWN_FAULTS)
+FOREIGN_OBJECTS = "foreign-objects"
+CASES = (*CANCELLATION_CASES, *REBUILD_CHAIN_CASES, FOREIGN_OBJECTS, *FAULTS, *SHUTDOWN_FAULTS,
+         *REBUILD_FAULTS)
 
 SIMULATION = (r"\[simulation\] (vk\w+): (.+) at timeline (\d+), call (\d+); "
               r"skipped Vulkan call \(VkResult (-?\d+)\)")
+RETAINED = r"Retained Vulkan (device|surface|instance) until process exit"
+INCOMPLETE_REJECTED = "Incomplete submissions rejected; completing the same list and image"
+FOREIGN_REJECTED = "Foreign object test: foreign surface, foreign adapter and stale adapter rejected"
+REBUILD_COLLECTION = ("vkWaitForFences", "swapchain rebuild collection")
+REBUILD_RECOVERED = "Rebuild collection test: generation 2 stayed usable after the failed collection"
 REBUILD_CHAIN = "Rebuild chain test: generations 1 and 2 presented once before rebuilding to generation 3"
 MAILBOX_NEEDS_PRESENT_FENCES = ("create swapchain: MAILBOX needs present fences to release old "
                                "generations, and this device has none")
@@ -99,6 +113,11 @@ def check_cancellation(text, point, after, retirement):
     for acquire, announced, event in zip(acquires, returns, presentations):
         require(acquire.start() < announced.start() < event[0],
                 "An image return was not announced between its acquire and its cleanup present")
+    # The first recorded return reuses the list that was rejected empty and then unfinished.
+    repaired = lines(text, re.escape(INCOMPLETE_REJECTED))
+    require(len(repaired) == (point == "record") and
+            all(acquires[0].start() < match.start() < returns[0].start() for match in repaired),
+            "The rejected list and image were not completed before the first return")
 
     require(presentations[expected - 1][0] < passed[0].start() and
             (len(presentations) == expected or passed[0].start() < presentations[expected][0]),
@@ -252,6 +271,53 @@ def check_rebuild_chain(text, mode, retirement):
             "frames": [frame_record(image, value, batch) for _, image, value, batch in frames],
             "generationReleases": check_releases(text, retirement, old_in_run=True)}
 
+
+def check_foreign_objects(text):
+    records = lines(text, SWAPCHAIN)
+    rejected = lines(text, re.escape(FOREIGN_REJECTED))
+    require(len(rejected) == 1 and len(records) == 1 and rejected[0].start() < records[0].start(),
+            "Foreign objects were not all rejected before the swapchain was created")
+    frames = read_completed_frames(text)
+    colors = [event[3] for event in frames]
+    require(colors and colors[0] == "red" and colors[-1] == "cyan" and "red" not in colors[1:],
+            "The red then cyan frames did not follow the rejections")
+    return {"frames": [frame_record(image, value, batch) for _, image, value, batch in frames]}
+
+
+def check_rebuild_fault(text, case, retirement):
+    code = REBUILD_FAULTS[case]
+    operation, context = REBUILD_COLLECTION
+    records = lines(text, SWAPCHAIN)
+    require([int(record[1]) for record in records] == [1, 2], "The rebuild did not create generation 2")
+    frames = read_completed_frames(text)
+    simulation = lines(text, SIMULATION)
+    require([match.groups() for match in simulation] == [(operation, context, "1", "1", str(code))],
+            "Expected one simulated collection failure after the first frame")
+    error = lines(text, rf"{operation}: {context} \(VkResult {code}\)")
+    require(frames and frames[0][3] == "red" and frames[0][1][1] == 1 and len(error) == 1 and
+            frames[0][0] < simulation[0].start() < error[0].start() < records[1].start(),
+            "The rebuild did not report the failed collection after the first frame")
+    after = [event for event in frames if event[0] > records[1].start()]
+    evidence = {"frames": [frame_record(image, value, batch) for _, image, value, batch in frames],
+                "simulations": [simulation_record(simulation[0])]}
+    if code == -4:
+        stop = lines(text, re.escape(DEVICE_FAULT_STOP))
+        require(len(stop) == 1 and not after and records[1].start() < stop[0].start(),
+                "Device loss in the rebuild did not block further acquire and begin")
+        diagnostic = lines(text, rf"{operation}: {context}; last submitted timeline 1, last confirmed timeline 1; "
+                                 rf"no unreturned image \(VkResult {code}\)")
+        require(len(diagnostic) == 1 and stop[0].start() < diagnostic[0].start(),
+                "Swapchain shutdown did not report the latched device loss")
+        evidence["shutdownDiagnostic"] = diagnostic[0][0]
+        return evidence
+    recovered = lines(text, re.escape(REBUILD_RECOVERED))
+    colors = [event[3] for event in after]
+    require(len(recovered) == 1 and colors and colors[0] == "red" and colors[-1] == "cyan" and
+            all(event[1][1] == 2 for event in after) and after[-1][0] < recovered[0].start(),
+            "Generation 2 did not present red then cyan after the failed collection")
+    evidence["generationReleases"] = check_releases(text, retirement, old_in_run=True, before=recovered[0].start())
+    return evidence
+
 def check_fault_api_dump(text, fault):
     acquire_calls = api_calls(text, "vkAcquireNextImageKHR")
     submits = api_calls(text, "vkQueueSubmit2")
@@ -262,8 +328,9 @@ def check_fault_api_dump(text, fault):
     end = lines(text, re.escape(fault.stop) if fault.stop else "Window fault test recovered")[0].start()
     during = [value for call, value in zip(waits, waited) if call.position < end]
     after = [value for call, value in zip(waits, waited) if call.position > end]
-    # Shutdown always waits for the last submitted point, even when it is already confirmed.
-    require(during == list(range(1, fault.confirmed + 1)) and after and
+    # Shutdown always waits for the last submitted point, even when it is already confirmed. After an
+    # unknown execution no wait can confirm it, so shutdown waits for nothing and keeps the objects.
+    require(during == list(range(1, fault.confirmed + 1)) and bool(after) != fault.retained and
             all(value == fault.submitted for value in after), "Unexpected real waits in the fault test")
     confirmed = lines(text, r"Fault test: confirmed timeline (\d+)")
     require(all(call.position < record.start() for call, record in zip(waits, confirmed)),
@@ -282,7 +349,13 @@ def expected_exit_code(case):
         return FAULTS[case].exit_code
     if case == "rebuild-chain-mailbox":
         return None  # Decided by present fences and the surface's supported modes.
+    if case in REBUILD_FAULTS:
+        return int(REBUILD_FAULTS[case] == -4)
     return int(case in SHUTDOWN_FAULTS)
+
+
+def is_retained(case):
+    return case in FAULTS and FAULTS[case].retained
 
 
 def check_case(text, case, exit_code, retirement):
@@ -295,11 +368,22 @@ def check_case(text, case, exit_code, retirement):
         evidence = check_cancellation(text, *CANCELLATION_CASES[case], retirement)
     elif case in REBUILD_CHAIN_CASES:
         evidence = check_rebuild_chain(text, REBUILD_CHAIN_CASES[case], retirement)
+    elif case == FOREIGN_OBJECTS:
+        evidence = check_foreign_objects(text)
     elif case in SHUTDOWN_FAULTS:
         evidence = check_shutdown_fault(text, case)
+    elif case in REBUILD_FAULTS:
+        evidence = check_rebuild_fault(text, case, retirement)
     else:
         evidence = check_fault(text, case, FAULTS[case])
-    if "generationReleases" not in evidence:
+    retained = sorted(match[1] for match in lines(text, RETAINED))
+    require(retained == (["device", "instance", "surface"] if is_retained(case) else []),
+            f"Teardown retained {retained or 'no'} native objects until exit")
+    evidence["retainedUntilExit"] = retained
+    if is_retained(case):
+        require(not read_releases(text), "A swapchain generation was released although teardown kept the device")
+        evidence["generationReleases"] = []
+    elif "generationReleases" not in evidence:
         evidence["generationReleases"] = check_releases(text, retirement)
     return evidence
 
@@ -308,6 +392,10 @@ def check_case_api_dump(text, case, frames):
     calls = check_api_dump(text, frames, max_command_pools=MAX_COMMAND_POOLS)
     if case in FAULTS:
         check_fault_api_dump(text, FAULTS[case])
+    if is_retained(case):
+        destroyed = [name for name in ("vkDestroySwapchainKHR", "vkDestroyDevice", "vkDestroySurfaceKHR",
+                                       "vkDestroyInstance") if api_calls(text, name)]
+        require(not destroyed, f"Teardown destroyed retained objects: {', '.join(destroyed)}")
     if case in SHUTDOWN_FAULTS:
         operation, _ = SHUTDOWN_FAULTS[case]
         simulated = lines(text, SIMULATION)[0].start()
@@ -343,7 +431,22 @@ def run_case(args, report, run):
         run["realVulkanCalls"] = check_case_api_dump(text, case, evidence["frames"])
 
 
+def list_cases(program, timeout):
+    """The cases this build of the test program offers; Release builds have no fault simulation."""
+    result = subprocess.run([str(program.resolve()), "--list-cases"], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, timeout=timeout)
+    names = result.stdout.decode("utf-8", errors="replace").split()
+    unknown = [name for name in names if name not in CASES]
+    require(result.returncode == 0 and names and not unknown,
+            f"The test program's case list does not match this runner: {' '.join(unknown) or 'no cases'}")
+    return names
+
+
 def run_checks(args):
+    available = list_cases(args.test_program, args.timeout)
+    unavailable = [case for case in args.case or () if case not in available]
+    require(not unavailable, f"This build of the test program does not offer {', '.join(unavailable)}")
+    args.case = args.case or available
     cases = {case: {"arguments": scenario_arguments(case, args.adapter),
                     "expectedTestExitCode": expected_exit_code(case)} for case in CASES}
     return run_suite(args, args.test_program, "rhi-swapchain-checks", cases, run_case, "testExitCode")

@@ -63,11 +63,12 @@ through CTest:
 ctest --test-dir build/windows-vs2026-x64 -C Develop --output-on-failure
 ```
 
-CTest registers each cancellation, rebuild and fault scenario by name
-(`origo-rhi-swapchain-*`). The test program selects an eligible presentation
-adapter and creates a hidden Win32 window. Fault scenarios are available in
-Debug and Develop. Each fault test checks its specific outcome, including any
-expected error exit and shutdown diagnostic.
+CTest registers each cancellation, rebuild, ownership and fault scenario by
+name (`origo-rhi-swapchain-*`). The test program selects an eligible
+presentation adapter and creates a hidden Win32 window. Fault scenarios are
+available in Debug and Develop. Each fault test checks its specific outcome,
+including any expected error exit, shutdown diagnostic and native objects kept
+until process exit.
 
 To collect synchronization validation and API dump evidence, run the Vulkan
 SDK checks on the adapter of your choice:
@@ -77,7 +78,9 @@ python src/rhi/tests/run_swapchain_checks.py --output build/runs/swapchain --api
 ```
 
 Use `--test-program` to select another build, `--adapter` for a specific UUID,
-or `--case` to run a named scenario. The runner writes one log per case and a
+or `--case` to run a named scenario. By default the runner runs every case the
+test program lists with `--list-cases`, so a Release build skips the fault
+scenarios. The runner writes one log per case and a
 `manifest.json`. Run `python -m unittest discover -s src/rhi/tests` for the
 runner's CPU-only checks.
 

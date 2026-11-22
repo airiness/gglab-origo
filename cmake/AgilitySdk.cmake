@@ -1,23 +1,30 @@
 include(FetchContent)
 
 set(ORIGO_AGILITY_PACKAGE_VERSION "1.619.5")
-set(package "microsoft.direct3d.d3d12.${ORIGO_AGILITY_PACKAGE_VERSION}.nupkg")
-set(cacheDir "$ENV{NUGET_PACKAGES}")
-if(NOT cacheDir)
-    set(cacheDir "$ENV{USERPROFILE}/.nuget/packages")
+# Included at directory scope: temporaries carry the module prefix and are unset after the fetch.
+set(ORIGO_AGILITY_PACKAGE_FILE "microsoft.direct3d.d3d12.${ORIGO_AGILITY_PACKAGE_VERSION}.nupkg")
+set(ORIGO_AGILITY_CACHE_DIR "$ENV{NUGET_PACKAGES}")
+if(NOT ORIGO_AGILITY_CACHE_DIR)
+    set(ORIGO_AGILITY_CACHE_DIR "$ENV{USERPROFILE}/.nuget/packages")
 endif()
-cmake_path(CONVERT "${cacheDir}" TO_CMAKE_PATH_LIST cacheDir NORMALIZE)
-set(cachedPackage "${cacheDir}/microsoft.direct3d.d3d12/${ORIGO_AGILITY_PACKAGE_VERSION}/${package}")
-set(packageUrl "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/${ORIGO_AGILITY_PACKAGE_VERSION}/${package}")
-if(IS_ABSOLUTE "${cachedPackage}" AND EXISTS "${cachedPackage}")
-    set(packageUrl "${cachedPackage}")
+cmake_path(CONVERT "${ORIGO_AGILITY_CACHE_DIR}" TO_CMAKE_PATH_LIST ORIGO_AGILITY_CACHE_DIR NORMALIZE)
+set(ORIGO_AGILITY_CACHED_PACKAGE
+    "${ORIGO_AGILITY_CACHE_DIR}/microsoft.direct3d.d3d12/${ORIGO_AGILITY_PACKAGE_VERSION}/${ORIGO_AGILITY_PACKAGE_FILE}")
+set(ORIGO_AGILITY_PACKAGE_URL
+    "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/${ORIGO_AGILITY_PACKAGE_VERSION}/${ORIGO_AGILITY_PACKAGE_FILE}")
+if(IS_ABSOLUTE "${ORIGO_AGILITY_CACHED_PACKAGE}" AND EXISTS "${ORIGO_AGILITY_CACHED_PACKAGE}")
+    set(ORIGO_AGILITY_PACKAGE_URL "${ORIGO_AGILITY_CACHED_PACKAGE}")
 endif()
 FetchContent_Declare(origo_agility_sdk
-    URL "${packageUrl}"
-    DOWNLOAD_NAME "${package}.zip"
+    URL "${ORIGO_AGILITY_PACKAGE_URL}"
+    DOWNLOAD_NAME "${ORIGO_AGILITY_PACKAGE_FILE}.zip"
     URL_HASH SHA256=0e9bcf32aac9a79343ede9b21e4864950ee54577e3d8e19bfcdf002bb4e9bfd6
 )
 FetchContent_MakeAvailable(origo_agility_sdk)
+unset(ORIGO_AGILITY_PACKAGE_FILE)
+unset(ORIGO_AGILITY_CACHE_DIR)
+unset(ORIGO_AGILITY_CACHED_PACKAGE)
+unset(ORIGO_AGILITY_PACKAGE_URL)
 set(ORIGO_AGILITY_NATIVE "${origo_agility_sdk_SOURCE_DIR}/build/native")
 set(ORIGO_AGILITY_ARCH x64)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^[Aa][Rr][Mm]64$" OR CMAKE_GENERATOR_PLATFORM MATCHES "^[Aa][Rr][Mm]64$")

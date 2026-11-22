@@ -4,6 +4,7 @@
 #include "VulkanInstance.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <limits>
 #include <utility>
 
@@ -91,7 +92,11 @@ namespace origo::rhi
 
     vulkan::Device::~Device()
     {
-        if (device && !retainNative)
+        if (device && retainNative)
+        {
+            std::fputs("Retained Vulkan device until process exit\n", stderr);
+        }
+        else if (device)
         {
             vkDestroySemaphore(device, graphics.timeline, nullptr);
             vkDestroyDevice(device, nullptr);

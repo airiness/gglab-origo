@@ -81,8 +81,8 @@ namespace origo::rhi
         }
         if (adapter.m_Enumeration != owner.enumeration || adapter.m_Index >= owner.adapterCount)
         {
-            return RhiError{
-                "adapter lookup", "the adapter is not from this instance's latest enumeration", {}};
+            return detail::UsageError("create device",
+                                      "the adapter is not from this instance's latest enumeration");
         }
         const detail::SurfaceBackend* surface = nullptr;
         if (desc.presentation)

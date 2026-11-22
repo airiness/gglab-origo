@@ -5,6 +5,7 @@
 
 #include <origo/core/Platform.h>
 
+#include <cstdio>
 #include <format>
 #include <utility>
 
@@ -15,6 +16,7 @@ namespace origo::rhi
         if (retainUntilExit)
         {
             instance.release();
+            std::fputs("Retained Vulkan instance until process exit\n", stderr);
         }
     }
 

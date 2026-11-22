@@ -431,6 +431,13 @@ namespace origo::rhi::vulkan
         {
             return std::move(*error);
         }
+        // A failed collection leaves the new generation current; old ones wait for a later one.
+        constexpr const char* collection = "swapchain rebuild collection";
+        if (const auto result = owner.Simulate(FaultOperation::RebuildCollect, "vkWaitForFences",
+                                               collection, progress.LastSubmitted()))
+        {
+            return Error("vkWaitForFences", collection, *result);
+        }
         if (auto error = Collect(progress.LastCompleted()))
         {
             return std::move(*error);

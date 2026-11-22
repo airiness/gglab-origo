@@ -6,6 +6,7 @@
 #include <vulkan/vulkan_win32.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <string_view>
 #include <utility>
 
@@ -18,7 +19,11 @@ namespace origo::rhi
 
     vulkan::Surface::~Surface()
     {
-        if (surface && !owner.retainUntilExit)
+        if (surface && owner.retainUntilExit)
+        {
+            std::fputs("Retained Vulkan surface until process exit\n", stderr);
+        }
+        else if (surface)
         {
             vkDestroySurfaceKHR(owner.instance.get(), surface, nullptr);
         }
