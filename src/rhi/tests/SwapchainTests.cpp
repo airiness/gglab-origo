@@ -14,8 +14,6 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
-#include <format>
 #include <iostream>
 #include <optional>
 #include <string_view>
@@ -137,7 +135,7 @@ namespace
         std::cerr << error.operation << ": " << error.message;
         if (error.backendCode)
         {
-            std::cerr << " (VkResult " << *error.backendCode << ')';
+            std::cerr << " (" << error.backendCode->text << ')';
         }
         std::cerr << '\n';
         return ExitCode::Failure;
@@ -993,19 +991,9 @@ namespace
 
     void PrintAdapter(const rhi::AdapterInfo& adapter)
     {
-        const auto& uuid = adapter.deviceUuid;
-        std::cout << "Selected adapter: " << adapter.name << " (";
-        for (size_t i = 0; i < uuid.size(); ++i)
-        {
-            if (i == 4 || i == 6 || i == 8 || i == 10)
-            {
-                std::cout << '-';
-            }
-            std::cout << std::format("{:02x}", uuid[i]);
-        }
-        std::cout << ")\nBuild configuration: " << ORIGO_BUILD_CONFIGURATION
-                  << "\nVulkan API: " << adapter.apiVersion.major << '.' << adapter.apiVersion.minor
-                  << '.' << adapter.apiVersion.patch;
+        std::cout << "Selected adapter: " << adapter.name << " ("
+                  << (adapter.deviceUuid ? rhi::FormatAdapterUuid(*adapter.deviceUuid) : "no UUID")
+                  << ")\nBuild configuration: " << ORIGO_BUILD_CONFIGURATION;
         if (adapter.driver)
         {
             std::cout << "\nDriver: " << adapter.driver->name << " (" << adapter.driver->info
@@ -1051,7 +1039,7 @@ namespace
         ~HiddenWindow() { DestroyWindow(handle); }
     };
 
-    ExitCode Run(const Scenario& scenario, const std::optional<rhi::AdapterUuid>& requested)
+    ExitCode Run(const Scenario& scenario, const std::optional<rhi::AdapterRequest>& requested)
     {
         const HINSTANCE module = GetModuleHandleW(nullptr);
         const auto handle = CreateWindowExW(0, L"STATIC", L"Origo RHI swapchain test", WS_POPUP, 0,
@@ -1112,34 +1100,6 @@ namespace
         }
         return status;
     }
-
-    std::optional<rhi::AdapterUuid> ParseUuid(std::string_view text)
-    {
-        if (text.size() != 36)
-        {
-            return {};
-        }
-        rhi::AdapterUuid uuid{};
-        size_t offset = 0;
-        for (auto& byte : uuid)
-        {
-            if (offset == 8 || offset == 13 || offset == 18 || offset == 23)
-            {
-                if (text[offset++] != '-')
-                {
-                    return {};
-                }
-            }
-            const char* start = text.data() + offset;
-            const auto [end, error] = std::from_chars(start, start + 2, byte, 16);
-            if (error != std::errc{} || end != start + 2)
-            {
-                return {};
-            }
-            offset += 2;
-        }
-        return uuid;
-    }
 }
 
 int main(int argc, char** argv)
@@ -1154,7 +1114,7 @@ int main(int argc, char** argv)
     }
     if ((argc != 2 && argc != 4) || (argc == 4 && std::string_view(argv[2]) != "--adapter"))
     {
-        std::cerr << "Usage: origo-rhi-swapchain-tests <case> [--adapter <uuid>]\n"
+        std::cerr << "Usage: origo-rhi-swapchain-tests <case> [--adapter <uuid>|luid:<hex>]\n"
                      "       origo-rhi-swapchain-tests --list-cases\n";
         return static_cast<int>(ExitCode::InvalidArguments);
     }
@@ -1164,10 +1124,10 @@ int main(int argc, char** argv)
         std::cerr << "Unknown case or fault case outside a development build: " << argv[1] << '\n';
         return static_cast<int>(ExitCode::InvalidArguments);
     }
-    const auto adapter = argc == 4 ? ParseUuid(argv[3]) : std::nullopt;
+    const auto adapter = argc == 4 ? rhi::ParseAdapterRequest(argv[3]) : std::nullopt;
     if (argc == 4 && !adapter)
     {
-        std::cerr << "Expected an adapter UUID.\n";
+        std::cerr << "Expected an adapter UUID, or luid: and 16 hexadecimal digits.\n";
         return static_cast<int>(ExitCode::InvalidArguments);
     }
     return static_cast<int>(Run(*scenario, adapter));

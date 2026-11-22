@@ -39,17 +39,17 @@ namespace origo::rhi
             const VkResult result = enumerateVersion(&version);
             if (result != VK_SUCCESS)
             {
-                return RhiError{"vkEnumerateInstanceVersion", "Loader query failed", result};
+                return RhiError{"vkEnumerateInstanceVersion", "Loader query failed",
+                                vulkan::Code(result)};
             }
         }
         auto state = std::make_unique<vulkan::Instance>();
-        state->loaderVersion = vulkan::UnpackVersion(version);
+        state->details.push_back(
+            {"loaderVersion", "Vulkan loader", vulkan::FormatVersion(version)});
         if (version < VK_API_VERSION_1_4)
         {
-            const auto& loader = state->loaderVersion;
             return RhiError{"loader version",
-                            std::format("Vulkan 1.4 required, found {}.{}.{}", loader.major,
-                                        loader.minor, loader.patch),
+                            "Vulkan 1.4 required, found " + vulkan::FormatVersion(version),
                             std::nullopt};
         }
         if (desc.presentation)
@@ -82,7 +82,7 @@ namespace origo::rhi
             return RhiError{"vkCreateInstance",
                             desc.presentation ? "Presentation instance creation failed"
                                               : "Headless instance creation failed",
-                            result};
+                            vulkan::Code(result)};
         }
         state->instance.reset(instance);
         return state;

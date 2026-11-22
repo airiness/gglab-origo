@@ -25,7 +25,7 @@ namespace origo::rhi
                                     const char* presentFenceExtension)
         {
             std::erase_if(adapter.backendDetails,
-                          [](const AdapterDetail& detail)
+                          [](const BackendDetail& detail)
                           {
                               return detail.key == "graphicsQueueFamily" ||
                                      detail.key == "graphicsPresentQueueFamily" ||
@@ -60,7 +60,8 @@ namespace origo::rhi
         const VkResult result = QueryColorTarget(gpu.handle, image);
         if (result != VK_SUCCESS && result != VK_ERROR_FORMAT_NOT_SUPPORTED)
         {
-            return RhiError{"vkGetPhysicalDeviceImageFormatProperties", gpu.info.name, result};
+            return RhiError{"vkGetPhysicalDeviceImageFormatProperties", gpu.info.name,
+                            vulkan::Code(result)};
         }
         if (result == VK_ERROR_FORMAT_NOT_SUPPORTED ||
             !(image.sampleCounts & VK_SAMPLE_COUNT_1_BIT) || image.maxExtent.width < desc.width ||
@@ -84,9 +85,9 @@ namespace origo::rhi
     {
         if (result == VK_ERROR_DEVICE_LOST)
         {
-            return {operation, message, result, RhiErrorKind::DeviceLost};
+            return {operation, message, vulkan::Code(result), RhiErrorKind::DeviceLost};
         }
-        return {operation, message, result,
+        return {operation, message, vulkan::Code(result),
                 executionUnknown ? RhiErrorKind::ExecutionUnknown : RhiErrorKind::Backend};
     }
 

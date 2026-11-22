@@ -49,7 +49,7 @@ namespace origo::rhi
         const VkResult result = vkCreateWin32SurfaceKHR(instance.get(), &info, nullptr, &surface);
         if (result != VK_SUCCESS)
         {
-            return RhiError{"vkCreateWin32SurfaceKHR", "native window", result};
+            return RhiError{"vkCreateWin32SurfaceKHR", "native window", vulkan::Code(result)};
         }
         state->surface = surface;
         return state;

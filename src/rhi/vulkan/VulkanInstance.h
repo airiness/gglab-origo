@@ -9,7 +9,7 @@ namespace origo::rhi::vulkan
     {
         ~Instance() override;
 
-        ApiVersion GetLoaderVersion() const override { return loaderVersion; }
+        const std::vector<BackendDetail>& GetBackendDetails() const override { return details; }
         std::variant<std::vector<AdapterCandidate>, RhiError>
         Enumerate(const detail::SurfaceBackend* surface,
                   const std::optional<TextureDesc>& colorReadback) override;
@@ -21,7 +21,7 @@ namespace origo::rhi::vulkan
         void RetainNativeUntilExit() override { retainUntilExit = true; }
 
         UniqueInstance instance;
-        ApiVersion loaderVersion{};
+        std::vector<BackendDetail> details;
         std::vector<const char*> extensions;
         std::vector<PhysicalAdapter> adapters;
         bool retainUntilExit = false;

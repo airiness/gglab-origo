@@ -1,5 +1,7 @@
 #include "SwapchainGeneration.h"
 
+#include "VulkanAdapters.h"
+
 #include <algorithm>
 #include <limits>
 
@@ -69,7 +71,7 @@ namespace origo::rhi::vulkan
         if (const auto result = vkCreateSwapchainKHR(device, &info, nullptr, &handle);
             result != VK_SUCCESS)
         {
-            return RhiError{"vkCreateSwapchainKHR", "window surface", result};
+            return RhiError{"vkCreateSwapchainKHR", "window surface", vulkan::Code(result)};
         }
         swapchain->m_Handle = handle;
         if (auto error = swapchain->CreateImages(support.format, usePresentFences))
@@ -86,7 +88,7 @@ namespace origo::rhi::vulkan
         auto result = vkGetSwapchainImagesKHR(m_Device, m_Handle, &count, nullptr);
         if (result != VK_SUCCESS)
         {
-            return RhiError{"vkGetSwapchainImagesKHR", "window swapchain", result};
+            return RhiError{"vkGetSwapchainImagesKHR", "window swapchain", vulkan::Code(result)};
         }
         if (count == 0)
         {
@@ -97,7 +99,7 @@ namespace origo::rhi::vulkan
         result = vkGetSwapchainImagesKHR(m_Device, m_Handle, &count, handles.data());
         if (result != VK_SUCCESS)
         {
-            return RhiError{"vkGetSwapchainImagesKHR", "window swapchain", result};
+            return RhiError{"vkGetSwapchainImagesKHR", "window swapchain", vulkan::Code(result)};
         }
         m_Images.reserve(count);
         for (uint32_t index = 0; index < count; ++index)
@@ -112,7 +114,8 @@ namespace origo::rhi::vulkan
             result = vkCreateImageView(m_Device, &view, nullptr, &createdView);
             if (result != VK_SUCCESS)
             {
-                return RhiError{"vkCreateImageView", "swapchain color attachment", result};
+                return RhiError{"vkCreateImageView", "swapchain color attachment",
+                                vulkan::Code(result)};
             }
             image.view = createdView;
 
@@ -122,7 +125,8 @@ namespace origo::rhi::vulkan
             result = vkCreateSemaphore(m_Device, &semaphore, nullptr, &readyToPresent);
             if (result != VK_SUCCESS)
             {
-                return RhiError{"vkCreateSemaphore", "swapchain image present wait", result};
+                return RhiError{"vkCreateSemaphore", "swapchain image present wait",
+                                vulkan::Code(result)};
             }
             image.readyToPresent = readyToPresent;
             if (usePresentFences)
@@ -132,7 +136,8 @@ namespace origo::rhi::vulkan
                 result = vkCreateFence(m_Device, &fence, nullptr, &presentFence);
                 if (result != VK_SUCCESS)
                 {
-                    return RhiError{"vkCreateFence", "swapchain image present completion", result};
+                    return RhiError{"vkCreateFence", "swapchain image present completion",
+                                    vulkan::Code(result)};
                 }
                 image.presentFence = presentFence;
             }

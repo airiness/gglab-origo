@@ -14,16 +14,14 @@ namespace
 {
     namespace rhi = origo::rhi;
     using origo::sandbox::ExitCode;
-    using origo::sandbox::FormatLuid;
-    using origo::sandbox::FormatUuid;
-    using origo::sandbox::FormatVersion;
+    using origo::sandbox::FormatAdapterIdentity;
 
     ExitCode PrintError(const rhi::RhiError& error)
     {
         std::cerr << error.operation << ": " << error.message;
         if (error.backendCode)
         {
-            std::cerr << " (VkResult " << *error.backendCode << ')';
+            std::cerr << " (" << error.backendCode->text << ')';
         }
         std::cerr << '\n';
         return ExitCode::Failure;
@@ -31,13 +29,15 @@ namespace
 
     void PrintAdapter(const rhi::AdapterInfo& adapter)
     {
-        std::cout << "\nName: " << adapter.name
-                  << "\nDevice UUID: " << FormatUuid(adapter.deviceUuid);
+        std::cout << "\nName: " << adapter.name;
+        if (adapter.deviceUuid)
+        {
+            std::cout << "\nDevice UUID: " << rhi::FormatAdapterUuid(*adapter.deviceUuid);
+        }
         if (adapter.deviceLuid)
         {
-            std::cout << "\nDevice LUID: " << FormatLuid(*adapter.deviceLuid);
+            std::cout << "\nDevice LUID: " << rhi::FormatAdapterLuid(*adapter.deviceLuid);
         }
-        std::cout << "\nVulkan API: " << FormatVersion(adapter.apiVersion);
         if (adapter.driver)
         {
             std::cout << "\nDriver: " << adapter.driver->name << " (" << adapter.driver->info
@@ -64,8 +64,11 @@ namespace
             return PrintError(*error);
         }
         const auto& candidates = std::get<std::vector<rhi::AdapterCandidate>>(enumerated);
-        std::cout << "Vulkan loader: " << FormatVersion(instance.GetLoaderVersion())
-                  << "\nAdapters: " << candidates.size() << '\n';
+        for (const auto& detail : instance.GetBackendDetails())
+        {
+            std::cout << detail.label << ": " << detail.value << '\n';
+        }
+        std::cout << "Adapters: " << candidates.size() << '\n';
         for (const auto& candidate : candidates)
         {
             PrintAdapter(candidate.adapter);
@@ -86,7 +89,7 @@ namespace
             return PrintError(error);
         };
         std::cout << "Offscreen initialization\nRequested adapter: "
-                  << (requested ? FormatUuid(*requested) : "auto") << '\n';
+                  << (requested ? rhi::FormatAdapterRequest(*requested) : "auto") << '\n';
         // The instance is declared before the device, so it outlives the device.
         auto created = rhi::Instance::Create();
         if (const auto* error = std::get_if<rhi::RhiError>(&created))
@@ -107,7 +110,7 @@ namespace
             { return instance.CreateDevice(adapter, {.colorReadback = target}); });
         for (const auto& candidate : selection.candidates)
         {
-            std::cout << "Candidate: " << FormatUuid(candidate.adapter.deviceUuid) << " ("
+            std::cout << "Candidate: " << FormatAdapterIdentity(candidate.adapter) << " ("
                       << candidate.adapter.name << ")\n";
             for (const auto& reason : candidate.rejectionReasons)
             {

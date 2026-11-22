@@ -1,22 +1,131 @@
 #include <origo/rhi/AdapterSelection.h>
 
 #include <algorithm>
+#include <charconv>
 #include <format>
 #include <tuple>
 
 namespace origo::rhi
 {
-    AdapterSelection SelectAdapters(std::vector<AdapterCandidate> candidates,
-                                    std::optional<AdapterUuid> requested)
+    namespace
     {
-        std::ranges::stable_sort(
-            candidates, {}, [](const AdapterCandidate& candidate)
-            { return std::tie(candidate.adapter.kind, candidate.adapter.deviceUuid); });
+        constexpr std::string_view kLuidPrefix = "luid:";
+
+        bool Matches(const AdapterInfo& adapter, const AdapterRequest& request)
+        {
+            if (const auto* uuid = std::get_if<AdapterUuid>(&request))
+            {
+                return adapter.deviceUuid == *uuid;
+            }
+            return adapter.deviceLuid == std::get<AdapterLuid>(request);
+        }
+
+        // Reads two hexadecimal digits per byte, skipping a dash at each listed offset.
+        template <size_t Size, size_t Dashes>
+        std::optional<std::array<uint8_t, Size>>
+        ParseBytes(std::string_view text, const std::array<size_t, Dashes>& dashes)
+        {
+            if (text.size() != 2 * Size + Dashes)
+            {
+                return {};
+            }
+            std::array<uint8_t, Size> bytes{};
+            size_t offset = 0;
+            for (auto& byte : bytes)
+            {
+                if (std::ranges::find(dashes, offset) != dashes.end() && text[offset++] != '-')
+                {
+                    return {};
+                }
+                const char* start = text.data() + offset;
+                const auto [end, error] = std::from_chars(start, start + 2, byte, 16);
+                if (error != std::errc{} || end != start + 2)
+                {
+                    return {};
+                }
+                offset += 2;
+            }
+            return bytes;
+        }
+    }
+
+    std::string FormatAdapterUuid(const AdapterUuid& uuid)
+    {
+        std::string text;
+        for (size_t i = 0; i < uuid.size(); ++i)
+        {
+            if (i == 4 || i == 6 || i == 8 || i == 10)
+            {
+                text += '-';
+            }
+            text += std::format("{:02x}", uuid[i]);
+        }
+        return text;
+    }
+
+    std::string FormatAdapterLuid(const AdapterLuid& luid)
+    {
+        std::string text;
+        for (const uint8_t byte : luid)
+        {
+            text += std::format("{:02x}", byte);
+        }
+        return text;
+    }
+
+    std::optional<AdapterRequest> ParseAdapterRequest(std::string_view text)
+    {
+        if (text.starts_with(kLuidPrefix))
+        {
+            if (auto luid = ParseBytes<8>(text.substr(kLuidPrefix.size()), std::array<size_t, 0>{}))
+            {
+                return *luid;
+            }
+            return {};
+        }
+        if (auto uuid = ParseBytes<16>(text, std::array<size_t, 4>{8, 13, 18, 23}))
+        {
+            return *uuid;
+        }
+        return {};
+    }
+
+    std::string FormatAdapterRequest(const AdapterRequest& request)
+    {
+        if (const auto* uuid = std::get_if<AdapterUuid>(&request))
+        {
+            return FormatAdapterUuid(*uuid);
+        }
+        return std::string(kLuidPrefix) + FormatAdapterLuid(std::get<AdapterLuid>(request));
+    }
+
+    AdapterSelection SelectAdapters(std::vector<AdapterCandidate> candidates,
+                                    std::optional<AdapterRequest> requested)
+    {
+        std::ranges::stable_sort(candidates, {},
+                                 [](const AdapterCandidate& candidate)
+                                 {
+                                     const auto& adapter = candidate.adapter;
+                                     // The LUID orders only adapters without a UUID.
+                                     const auto luid = adapter.deviceUuid
+                                                           ? std::optional<AdapterLuid>{}
+                                                           : adapter.deviceLuid;
+                                     return std::tuple(adapter.kind, adapter.deviceUuid, luid);
+                                 });
         AdapterSelection selection{std::move(candidates), {}, requested};
+        const auto matches =
+            requested
+                ? std::ranges::count_if(selection.candidates, [&](const AdapterCandidate& candidate)
+                                        { return Matches(candidate.adapter, *requested); })
+                : 0;
+        if (requested && std::holds_alternative<AdapterLuid>(*requested) && matches > 1)
+        {
+            return selection;
+        }
         for (size_t index = 0; index < selection.candidates.size(); ++index)
         {
             const auto& candidate = selection.candidates[index];
-            if (requested && candidate.adapter.deviceUuid != *requested)
+            if (requested && !Matches(candidate.adapter, *requested))
             {
                 continue;
             }
@@ -37,12 +146,20 @@ namespace origo::rhi
                     std::format("no adapter meets the {} requirements", deviceRole),
                     {}};
         }
-        const bool found =
-            std::ranges::any_of(selection.candidates, [&](const AdapterCandidate& candidate)
-                                { return candidate.adapter.deviceUuid == *selection.requested; });
-        if (!found)
+        const auto& requested = *selection.requested;
+        const char* identity = std::holds_alternative<AdapterUuid>(requested) ? "UUID" : "LUID";
+        const auto matches =
+            std::ranges::count_if(selection.candidates, [&](const AdapterCandidate& candidate)
+                                  { return Matches(candidate.adapter, requested); });
+        if (matches == 0)
         {
-            return {"adapter selection", "requested adapter UUID not found", {}};
+            return {
+                "adapter selection", std::format("requested adapter {} not found", identity), {}};
+        }
+        if (std::holds_alternative<AdapterLuid>(requested) && matches > 1)
+        {
+            return {
+                "adapter selection", "requested adapter LUID matches more than one adapter", {}};
         }
         return {"adapter selection",
                 std::format("requested adapter does not meet the {} requirements", deviceRole),

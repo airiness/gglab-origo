@@ -11,37 +11,9 @@ namespace origo::sandbox
         constexpr std::string_view kUsage =
             "Usage: origo-sandbox --list-adapters | [--window [--background] "
             "| --capture-clears R G B A R G B A [--readback-row-alignment <bytes>]] "
-            "[--adapter <uuid>]";
+            "[--adapter <uuid>|luid:<16 hexadecimal digits>]";
         constexpr int kCaptureChannelCount =
             static_cast<int>(ClearPair{}.size() * ClearColor{}.size());
-
-        std::optional<rhi::AdapterUuid> ParseUuid(std::string_view text)
-        {
-            if (text.size() != 36)
-            {
-                return {};
-            }
-            rhi::AdapterUuid uuid{};
-            size_t offset = 0;
-            for (auto& byte : uuid)
-            {
-                if (offset == 8 || offset == 13 || offset == 18 || offset == 23)
-                {
-                    if (text[offset++] != '-')
-                    {
-                        return {};
-                    }
-                }
-                const char* start = text.data() + offset;
-                const auto [end, error] = std::from_chars(start, start + 2, byte, 16);
-                if (error != std::errc{} || end != start + 2)
-                {
-                    return {};
-                }
-                offset += 2;
-            }
-            return uuid;
-        }
     }
 
     CommandLineResult ParseCommandLine(int argc, const char* const* argv)
@@ -101,11 +73,12 @@ namespace origo::sandbox
             }
             else if (arg == "--adapter" && !options.requestedAdapter && i + 1 < argc)
             {
-                options.requestedAdapter = ParseUuid(argv[++i]);
+                options.requestedAdapter = rhi::ParseAdapterRequest(argv[++i]);
                 if (!options.requestedAdapter)
                 {
-                    return CommandLineError{
-                        "Invalid adapter UUID (expected 8-4-4-4-12 hexadecimal digits)."};
+                    return CommandLineError{"Invalid adapter (expected a UUID in 8-4-4-4-12 "
+                                            "hexadecimal digits, or luid: and 16 hexadecimal "
+                                            "digits)."};
                 }
             }
             else

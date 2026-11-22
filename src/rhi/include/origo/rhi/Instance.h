@@ -38,7 +38,8 @@ namespace origo::rhi
         // check this.
         ~Instance();
 
-        [[nodiscard]] ApiVersion GetLoaderVersion() const;
+        // Instance-wide facts for reports, such as the Vulkan loader version.
+        [[nodiscard]] const std::vector<BackendDetail>& GetBackendDetails() const;
         // Reports every adapter in enumeration order with the capabilities this query lacks. A
         // successful call invalidates the AdapterId values of the previous one.
         [[nodiscard]] std::variant<std::vector<AdapterCandidate>, RhiError>

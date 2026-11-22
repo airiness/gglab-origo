@@ -71,7 +71,7 @@ namespace origo::rhi::vulkan
         RetireCurrent();
         if (auto* error = std::get_if<RhiError>(&created))
         {
-            if (error->backendCode == VK_ERROR_DEVICE_LOST)
+            if (error->backendCode && error->backendCode->value == VK_ERROR_DEVICE_LOST)
             {
                 error->kind = RhiErrorKind::DeviceLost;
             }
@@ -425,7 +425,7 @@ namespace origo::rhi::vulkan
         if (std::get<CompletionStatus>(waited) == CompletionStatus::Timeout)
         {
             return RhiError{"vkWaitSemaphores", "graphics completion before swapchain rebuild",
-                            VK_TIMEOUT};
+                            vulkan::Code(VK_TIMEOUT)};
         }
         if (auto error = AddGeneration(support, extent))
         {

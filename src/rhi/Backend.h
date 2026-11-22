@@ -153,7 +153,7 @@ namespace origo::rhi::detail
     struct InstanceBackend
     {
         virtual ~InstanceBackend() = default;
-        virtual ApiVersion GetLoaderVersion() const = 0;
+        virtual const std::vector<BackendDetail>& GetBackendDetails() const = 0;
         // A successful enumeration replaces the native candidate table. The shared instance
         // assigns ids whose indices refer to that table.
         virtual std::variant<std::vector<AdapterCandidate>, RhiError>

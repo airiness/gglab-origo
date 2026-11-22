@@ -2,6 +2,8 @@
 
 #include "ClearCapture.h"
 
+#include <origo/rhi/AdapterSelection.h>
+
 #include <optional>
 #include <string_view>
 #include <variant>
@@ -18,13 +20,13 @@ namespace origo::sandbox
 
     struct WindowOptions
     {
-        std::optional<rhi::AdapterUuid> requestedAdapter;
+        std::optional<rhi::AdapterRequest> requestedAdapter;
         bool background = false;
     };
 
     struct OffscreenOptions
     {
-        std::optional<rhi::AdapterUuid> requestedAdapter;
+        std::optional<rhi::AdapterRequest> requestedAdapter;
         std::variant<InitializeOnly, ClearPair> action;
         uint32_t readbackRowAlignment = 1;
     };

@@ -30,10 +30,10 @@ namespace origo::rhi
             std::get<std::unique_ptr<detail::InstanceBackend>>(std::move(backend))));
     }
 
-    ApiVersion Instance::GetLoaderVersion() const
+    const std::vector<BackendDetail>& Instance::GetBackendDetails() const
     {
         m_State->CheckThread();
-        return m_State->backend->GetLoaderVersion();
+        return m_State->backend->GetBackendDetails();
     }
 
     std::variant<std::vector<AdapterCandidate>, RhiError>

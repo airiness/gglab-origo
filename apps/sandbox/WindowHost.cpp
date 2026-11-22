@@ -149,7 +149,7 @@ namespace origo::sandbox
             std::cerr << error.operation << ": " << error.message;
             if (error.backendCode)
             {
-                std::cerr << " (VkResult " << *error.backendCode << ')';
+                std::cerr << " (" << error.backendCode->text << ')';
             }
             std::cerr << '\n';
             return ExitCode::Failure;
@@ -453,7 +453,8 @@ namespace origo::sandbox
         const rhi::Extent2D clientExtent{static_cast<uint32_t>(client.right),
                                          static_cast<uint32_t>(client.bottom)};
         std::cout << "Window initialization\nRequested adapter: "
-                  << (requestedAdapter ? FormatUuid(*requestedAdapter) : "auto") << '\n';
+                  << (requestedAdapter ? rhi::FormatAdapterRequest(*requestedAdapter) : "auto")
+                  << '\n';
         // The instance and surface are declared before the device, so they outlive it.
         auto createdInstance = rhi::Instance::Create({.presentation = true});
         if (const auto* error = std::get_if<rhi::RhiError>(&createdInstance))
@@ -479,7 +480,7 @@ namespace origo::sandbox
             { return rhiInstance.CreateDevice(adapter, {.presentation = &surface}); });
         for (const auto& candidate : selection.candidates)
         {
-            std::cout << "Candidate: " << FormatUuid(candidate.adapter.deviceUuid) << " ("
+            std::cout << "Candidate: " << FormatAdapterIdentity(candidate.adapter) << " ("
                       << candidate.adapter.name << ")\n";
             for (const auto& reason : candidate.rejectionReasons)
             {
@@ -492,9 +493,8 @@ namespace origo::sandbox
         }
         auto& device = std::get<rhi::Device>(result);
         const auto& adapter = device.GetAdapterInfo();
-        std::cout << "Selected adapter: " << adapter.name << " (" << FormatUuid(adapter.deviceUuid)
-                  << ")\nBuild configuration: " << ORIGO_BUILD_CONFIGURATION
-                  << "\nVulkan API: " << FormatVersion(adapter.apiVersion);
+        std::cout << "Selected adapter: " << adapter.name << " (" << FormatAdapterIdentity(adapter)
+                  << ")\nBuild configuration: " << ORIGO_BUILD_CONFIGURATION;
         if (adapter.driver)
         {
             std::cout << "\nDriver: " << adapter.driver->name << " (" << adapter.driver->info

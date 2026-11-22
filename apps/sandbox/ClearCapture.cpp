@@ -1,5 +1,7 @@
 #include "ClearCapture.h"
 
+#include <origo/rhi/AdapterSelection.h>
+
 #include <nlohmann/json.hpp>
 
 #include <format>
@@ -136,21 +138,24 @@ namespace origo::sandbox
             {
                 driver = {{"name", adapter.driver->name}, {"info", adapter.driver->info}};
             }
+            // Version 2 recipe manifests keep the API version beside the backend details.
+            Json apiVersion = nullptr;
             Json backend = Json::object();
             for (const auto& detail : adapter.backendDetails)
             {
-                backend[detail.key] = detail.value;
+                (detail.key == "apiVersion" ? apiVersion : backend[detail.key]) = detail.value;
             }
-            PrintCaptureRecord(
-                {{"type", "device"},
-                 {"build", ORIGO_BUILD_CONFIGURATION},
-                 {"uuid", FormatUuid(adapter.deviceUuid)},
-                 {"luid", adapter.deviceLuid ? Json(FormatLuid(*adapter.deviceLuid)) : Json()},
-                 {"name", adapter.name},
-                 {"apiVersion", FormatVersion(adapter.apiVersion)},
-                 {"driver", driver},
-                 {"backend", backend},
-                 {"queueIndex", 0}});
+            const auto uuid = adapter.deviceUuid;
+            const auto luid = adapter.deviceLuid;
+            PrintCaptureRecord({{"type", "device"},
+                                {"build", ORIGO_BUILD_CONFIGURATION},
+                                {"uuid", uuid ? Json(rhi::FormatAdapterUuid(*uuid)) : Json()},
+                                {"luid", luid ? Json(rhi::FormatAdapterLuid(*luid)) : Json()},
+                                {"name", adapter.name},
+                                {"apiVersion", apiVersion},
+                                {"driver", driver},
+                                {"backend", backend},
+                                {"queueIndex", 0}});
         }
     }
 
@@ -176,41 +181,27 @@ namespace origo::sandbox
             target, {ImageLayout::ColorAttachment, after, kColorWrite, GetLayoutAccess(after)});
     }
 
-    std::string FormatVersion(rhi::ApiVersion version)
+    std::string FormatAdapterIdentity(const rhi::AdapterInfo& adapter)
     {
-        return std::format("{}.{}.{}", version.major, version.minor, version.patch);
-    }
-
-    std::string FormatUuid(const rhi::AdapterUuid& uuid)
-    {
-        std::string text;
-        for (size_t i = 0; i < uuid.size(); ++i)
+        if (adapter.deviceUuid)
         {
-            if (i == 4 || i == 6 || i == 8 || i == 10)
-            {
-                text += '-';
-            }
-            text += std::format("{:02x}", uuid[i]);
+            return rhi::FormatAdapterUuid(*adapter.deviceUuid);
         }
-        return text;
-    }
-
-    std::string FormatLuid(const rhi::AdapterLuid& luid)
-    {
-        std::string text;
-        for (const uint8_t byte : luid)
+        if (adapter.deviceLuid)
         {
-            text += std::format("{:02x}", byte);
+            return rhi::FormatAdapterRequest(*adapter.deviceLuid);
         }
-        return text;
+        return "no UUID or LUID";
     }
 
     void ReportCaptureError(const rhi::RhiError& error, std::optional<size_t> frameIndex)
     {
+        const auto& code = error.backendCode;
         PrintCaptureRecord({{"type", "error"},
                             {"operation", error.operation},
                             {"message", error.message},
-                            {"backendCode", error.backendCode},
+                            {"backendCode", code ? Json(code->value) : Json()},
+                            {"backendCodeSource", code ? Json(code->type) : Json()},
                             {"frameIndex", frameIndex}});
     }
 
