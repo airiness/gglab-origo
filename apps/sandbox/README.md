@@ -14,21 +14,18 @@ keep the console open without the debugger.
 
 | Arguments | Effect |
 |---|---|
-| `--list-adapters` | List the Vulkan loader version and each GPU's name, UUID, API and driver version and graphics queue family. |
+| `--list-adapters` | List the Vulkan loader version and each GPU's name, UUID, LUID when the driver reports one, API version and driver, then the Vulkan details: raw driver version, driver ID, conformance version and graphics queue family. |
 | none | Select an adapter, create the offscreen device and queue, and exit. |
 | `--capture-clears R G B A R G B A` | Clear the 7×5 RGBA8 target to two colors in turn and print both readbacks for the recipe runner. Channels are in [0, 1]. |
-| `--window` | Show red for about one second, then cyan until the window is closed. |
+| `--window` | Render red for about one second, then cyan until the window is closed. |
 | `--window --background` | Run the same window without activating it. |
-| `--window --test-cancel <acquire\|record> <continue\|rebuild\|close>` | Cancel a frame after acquire or after recording, then continue, rebuild the swapchain or close. |
-| `--window --test-fault <case>` | Inject one fault. An invalid argument prints the usage line with every case name. |
 
 Add `--adapter <uuid>` to any mode except `--list-adapters` to use that GPU.
 Without it, the sandbox tries discrete GPUs, then integrated GPUs, then other
 devices, and sorts each group by UUID.
 
-The exit code is 0 on success, 1 on a Vulkan error, a failed check, a terminal
-injected fault or an unknown or ineligible adapter, and 2 on invalid arguments,
-including a malformed UUID.
+The exit code is 0 on success, 1 on a Vulkan error, a failed check or an unknown
+or ineligible adapter, and 2 on invalid arguments, including a malformed UUID.
 
 ## Window
 
@@ -40,10 +37,11 @@ $sandbox = './build/windows-vs2026-x64/Develop/origo-sandbox.exe'
 ```
 
 Resize, minimize and restore the window, then close it with Escape or the close
-button. No frames are acquired while the window is minimized. A resize or
-restore rebuilds the swapchain on the same device and surface. The log reports
-each swapchain generation, the image index and graphics timeline value of each
-presented frame, and how old generations were released.
+button. The sandbox renders continuously with two frame slots, and FIFO paces
+it to the display. No frames are acquired while the window is minimized. A
+resize or restore rebuilds the swapchain on the same device and surface. The
+log reports each swapchain generation, the image index and graphics timeline
+value of each presented frame, and how and when each generation was released.
 
 ### Automated window checks
 
@@ -55,26 +53,12 @@ python apps/sandbox/tests/run_window_checks.py --output build/runs/window
 python apps/sandbox/tests/run_window_checks.py --output build/runs/window-trace --api-dump
 ```
 
-The first command drives two Win32 lifecycle sequences, six cancellations and
-nine injected faults under synchronization validation. The second repeats them
-with the API dump layer and compares the native Vulkan calls with the sandbox
-log. Each invocation tests one adapter and needs a new output directory. See
-`--help` for `--sandbox`, `--adapter`, `--case` and `--timeout`. A required
-layer that does not load fails the run. The output holds a log per case and a
-`manifest.json`. These checks do not look at desktop pixels; use plain
-`--window` for that.
-
-To run one case by hand with synchronization validation:
-
-```powershell
-$env:VK_LOADER_LAYERS_ENABLE = 'VK_LAYER_KHRONOS_validation'
-$env:VK_KHRONOS_VALIDATION_VALIDATE_SYNC = 'true'
-& $sandbox --window --test-cancel record rebuild
-& $sandbox --window --test-fault wait-timeout
-```
-
-A fault case prints a `[simulation]` line naming the Vulkan call it skipped and
-the `VkResult` it substituted. The GPU and driver are never actually faulted.
+The first command drives the resize, minimize, restore and close sequences under
+synchronization validation. The second repeats them with the API dump layer and
+compares the native Vulkan calls with the sandbox log. Each invocation tests
+one adapter and writes a log per case and `manifest.json` in a new output
+directory. See `--help` for `--sandbox`, `--adapter`, `--case` and `--timeout`.
+Use plain `--window` to inspect the desktop pixels.
 
 ## Offscreen red/cyan recipe
 
@@ -83,6 +67,7 @@ From the repository root:
 ```powershell
 python apps/sandbox/tools/run_clear_recipe.py --strict-validation --output build/runs/red-cyan
 python apps/sandbox/tools/run_clear_recipe.py --strict-validation --verify build/runs/red-cyan
+python apps/sandbox/tools/run_clear_recipe.py --strict-validation --row-alignment 256 --output build/runs/red-cyan-padded
 ```
 
 The runner reads [recipes/red-cyan.json](recipes/red-cyan.json), starts the
@@ -101,10 +86,13 @@ To confirm that verification catches stale data, copy a result directory,
 replace its `cyan.npy` with its `red.npy` and run `--verify` on the copy. It
 must fail at cyan pixel (0, 0).
 
-## CPU tests
+## Tests
 
 The log checks and failure handling of both runners run without a GPU:
 
 ```powershell
 python -m unittest discover -s apps/sandbox/tests
 ```
+
+See the [RHI tests](../../README.md#rhi-tests) for swapchain cancellation,
+rebuild, injected fault and readback contract checks.

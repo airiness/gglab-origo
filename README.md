@@ -12,6 +12,10 @@ Install Visual Studio with the x64 C++ tools and C++ CMake tools, and a Vulkan
 `.\open-vs.bat windows-x64` to generate and open `build/windows-x64/Origo.sln`.
 Each solution contains all three configurations.
 
+Top-level Windows builds with `BUILD_TESTING=ON` use Python 3.8 or newer to
+check the swapchain test results. Set `-DBUILD_TESTING=OFF` to disable test
+registration and exclude test targets from the default build.
+
 The launcher uses the selected Visual Studio installation's CMake. It honors a
 compatible `VULKAN_SDK`, then looks for a compatible SDK alongside the selected
 SDK and under `%SystemDrive%\VulkanSDK`. For manual configuration, set
@@ -49,3 +53,30 @@ choose the configuration by its CMake name.
 | `Debug` | Debugging | `debug` | `vs2026-debug` |
 | `Develop` | Optimized code with debug symbols; the default for the test runners | `develop` | `vs2026-develop` |
 | `Release` | Optimized code | `release` | `vs2026-release` |
+
+## RHI tests
+
+From a Windows desktop session, run the readback and hidden-window tests
+through CTest:
+
+```powershell
+ctest --test-dir build/windows-vs2026-x64 -C Develop --output-on-failure
+```
+
+CTest registers each cancellation, rebuild and fault scenario by name
+(`origo-rhi-swapchain-*`). The test program selects an eligible presentation
+adapter and creates a hidden Win32 window. Fault scenarios are available in
+Debug and Develop. Each fault test checks its specific outcome, including any
+expected error exit and shutdown diagnostic.
+
+To collect synchronization validation and API dump evidence, run the Vulkan
+SDK checks on the adapter of your choice:
+
+```powershell
+python src/rhi/tests/run_swapchain_checks.py --output build/runs/swapchain --api-dump
+```
+
+Use `--test-program` to select another build, `--adapter` for a specific UUID,
+or `--case` to run a named scenario. The runner writes one log per case and a
+`manifest.json`. Run `python -m unittest discover -s src/rhi/tests` for the
+runner's CPU-only checks.

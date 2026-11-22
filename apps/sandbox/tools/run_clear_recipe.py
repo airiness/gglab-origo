@@ -18,13 +18,17 @@ ROOT = Path(__file__).resolve().parents[3]
 if not __package__:  # Allow direct execution as well as python -m.
     sys.path.insert(0, str(ROOT))
 
-from apps.sandbox.tools.vulkan_layers import check_layers, layer_environment, layer_settings
+from tools.vulkan_layers import check_layers, layer_environment, layer_settings
 
 
 DEFAULT_RECIPE = ROOT / "apps/sandbox/recipes/red-cyan.json"
 DEFAULT_SANDBOX = ROOT / "build/windows-vs2026-x64/Develop/origo-sandbox.exe"
 FRAME_IDS = ("red", "cyan")
 NPY_MAGIC = b"\x93NUMPY\x01\x00"
+# Version 2 describes the device with backend-neutral fields and a "backend" object of strings.
+# Verification reads no device fields, so it also accepts version 1 captures.
+SCHEMA_VERSION = 2
+VERIFIABLE_SCHEMA_VERSIONS = (1, 2)
 
 
 def read_recipe(path):
@@ -120,6 +124,8 @@ def capture_records(args, recipe, report):
     command = [str(args.sandbox.resolve()), "--capture-clears"]
     for step in recipe["steps"]:
         command.extend(str(c) for c in step["clear"])
+    if args.row_alignment is not None:
+        command.extend(["--readback-row-alignment", str(args.row_alignment)])
     if args.adapter:
         command.extend(["--adapter", str(args.adapter)])
     log_path = args.output / loader["log"]
@@ -189,6 +195,8 @@ def process_frames(args, recipe, report, records):
         report["stage"] = f"{name}: readback"
         if (record["width"], record["height"], record["format"]) != (width, height, recipe["setup"]["format"]):
             raise ValueError("Readback geometry or format differs from the recipe")
+        if args.row_alignment is not None and record["rowPitchBytes"] % args.row_alignment:
+            raise ValueError("Readback row pitch does not satisfy the requested alignment")
         if type(point) is not int or point <= previous:
             raise ValueError(f"Graphics completion point {point} did not advance past {previous}")
         previous = point
@@ -223,8 +231,8 @@ def capture(args):
     manifest = args.output / "manifest.json"
     # Claim a run before writing its artifacts, including when two runners start together.
     with manifest.open("x", encoding="utf-8") as stream:
-        json.dump({"schemaVersion": 1, "status": "running"}, stream)
-    report = {"schemaVersion": 1, "status": "failed", "stage": "recipe",
+        json.dump({"schemaVersion": SCHEMA_VERSION, "status": "running"}, stream)
+    report = {"schemaVersion": SCHEMA_VERSION, "status": "failed", "stage": "recipe",
               "requestedAdapter": str(args.adapter) if args.adapter else "auto", "frames": [],
               "validation": {"mode": "sync" if args.strict_validation else "not-required", "status": "not-checked"}}
     try:
@@ -263,7 +271,8 @@ def capture(args):
 def verify(args):
     recipe, digest = read_recipe(args.recipe)
     report = json.loads((args.verify / "manifest.json").read_text(encoding="utf-8"))
-    if (report["schemaVersion"] != 1 or report["status"] != "passed" or report["recipe"]["sha256"] != digest
+    if (report["schemaVersion"] not in VERIFIABLE_SCHEMA_VERSIONS or report["status"] != "passed"
+            or report["recipe"]["sha256"] != digest
             or report["setup"] != recipe["setup"] or len(report["frames"]) != len(FRAME_IDS)):
         raise ValueError("Expected a completed run of this recipe")
     validation = report.get("validation", {})
@@ -298,11 +307,16 @@ def main():
     parser.add_argument("--sandbox", type=Path, help="sandbox executable for capture")
     parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
     parser.add_argument("--adapter", type=uuid.UUID)
+    parser.add_argument("--row-alignment", type=int, help="require this readback row alignment in bytes")
     parser.add_argument("--strict-validation", action="store_true",
                         help="require observed synchronization validation and a clean diagnostic log")
     args = parser.parse_args()
-    if args.verify and (args.adapter or args.sandbox):
-        parser.error("--adapter and --sandbox apply to capture only")
+    if args.verify and (args.adapter or args.sandbox or args.row_alignment is not None):
+        parser.error("--adapter, --sandbox and --row-alignment apply to capture only")
+    if args.row_alignment is not None:
+        alignment = args.row_alignment
+        if alignment <= 0 or alignment > 0xFFFFFFFF or alignment & (alignment - 1):
+            parser.error("--row-alignment must be a nonzero power of two in the uint32 range")
     if args.sandbox is None:
         args.sandbox = DEFAULT_SANDBOX
     try:

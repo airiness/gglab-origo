@@ -2,8 +2,6 @@
 
 #include "ClearCapture.h"
 
-#include <origo/rhi/WindowDevice.h>
-
 #include <optional>
 #include <string_view>
 #include <variant>
@@ -18,30 +16,9 @@ namespace origo::sandbox
     {
     };
 
-    enum class WindowCancelPoint
-    {
-        Acquired,
-        Recorded
-    };
-
-    enum class WindowAfterCancel
-    {
-        Continue,
-        Rebuild,
-        Close
-    };
-
-    struct WindowCancelTest
-    {
-        WindowCancelPoint point;
-        WindowAfterCancel after;
-    };
-
     struct WindowOptions
     {
         std::optional<rhi::AdapterUuid> requestedAdapter;
-        std::optional<WindowCancelTest> cancelTest;
-        rhi::WindowFaultTest faultTest = rhi::WindowFaultTest::None;
         bool background = false;
     };
 
@@ -49,6 +26,7 @@ namespace origo::sandbox
     {
         std::optional<rhi::AdapterUuid> requestedAdapter;
         std::variant<InitializeOnly, ClearPair> action;
+        uint32_t readbackRowAlignment = 1;
     };
 
     struct CommandLineError

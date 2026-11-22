@@ -2,42 +2,48 @@
 
 #include <algorithm>
 #include <format>
-#include <utility>
+#include <string>
 
 namespace origo::rhi
 {
     namespace
     {
-        ApiVersion UnpackVersion(uint32_t version)
-        {
-            return {VK_API_VERSION_MAJOR(version), VK_API_VERSION_MINOR(version),
-                    VK_API_VERSION_PATCH(version)};
-        }
-
-        AdapterInfo DescribeAdapter(VkPhysicalDevice device)
+        vulkan::PhysicalAdapter DescribeAdapter(VkPhysicalDevice device)
         {
             VkPhysicalDeviceIDProperties identity{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
             VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
             properties.pNext = &identity;
             vkGetPhysicalDeviceProperties2(device, &properties);
 
-            AdapterInfo adapter{};
+            vulkan::PhysicalAdapter gpu{device, {}, {}};
+            AdapterInfo& adapter = gpu.info;
             adapter.name = properties.properties.deviceName;
             static_assert(sizeof(identity.deviceUUID) == sizeof(adapter.deviceUuid));
             std::copy_n(identity.deviceUUID, adapter.deviceUuid.size(), adapter.deviceUuid.begin());
-            adapter.apiVersion = UnpackVersion(properties.properties.apiVersion);
-            adapter.driverVersion = properties.properties.driverVersion;
+            if (identity.deviceLUIDValid)
+            {
+                AdapterLuid luid{};
+                static_assert(sizeof(identity.deviceLUID) == sizeof(luid));
+                std::copy_n(identity.deviceLUID, luid.size(), luid.begin());
+                adapter.deviceLuid = luid;
+            }
+            adapter.apiVersion = vulkan::UnpackVersion(properties.properties.apiVersion);
+            adapter.backendDetails.push_back({"driverVersionRaw", "Driver version (raw)",
+                                              std::to_string(properties.properties.driverVersion)});
             if (properties.properties.apiVersion >= VK_API_VERSION_1_2)
             {
                 VkPhysicalDeviceDriverProperties driver{
                     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
                 properties.pNext = &driver;
                 vkGetPhysicalDeviceProperties2(device, &properties);
+                adapter.driver = DriverInfo{driver.driverName, driver.driverInfo};
                 const auto& version = driver.conformanceVersion;
-                adapter.driver = DriverInfo{driver.driverName, driver.driverInfo,
-                                            static_cast<uint32_t>(driver.driverID),
-                                            std::format("{}.{}.{}.{}", version.major, version.minor,
-                                                        version.subminor, version.patch)};
+                adapter.backendDetails.push_back(
+                    {"driverId", "Driver ID", std::to_string(static_cast<int>(driver.driverID))});
+                adapter.backendDetails.push_back(
+                    {"conformanceVersion", "Conformance version",
+                     std::format("{}.{}.{}.{}", version.major, version.minor, version.subminor,
+                                 version.patch)});
             }
             if (properties.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
             {
@@ -57,71 +63,37 @@ namespace origo::rhi
                 if (families[index].queueCount > 0 &&
                     (families[index].queueFlags & VK_QUEUE_GRAPHICS_BIT))
                 {
-                    adapter.graphicsQueueFamilyIndex = index;
+                    gpu.graphicsQueueFamilyIndex = index;
                     break;
                 }
             }
-            return adapter;
+            return gpu;
         }
     }
 
-    std::variant<vulkan::AdapterInventory, RhiError>
-    vulkan::EnumeratePhysicalAdapters(std::span<const char* const> extensions)
+    ApiVersion vulkan::UnpackVersion(uint32_t version)
     {
-        uint32_t version = VK_API_VERSION_1_0;
-        auto enumerateVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
-            vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceVersion"));
-        if (enumerateVersion)
-        {
-            const VkResult result = enumerateVersion(&version);
-            if (result != VK_SUCCESS)
-            {
-                return AdapterEnumerationError{"vkEnumerateInstanceVersion", "Loader query failed",
-                                               result};
-            }
-        }
-        const ApiVersion loaderVersion = UnpackVersion(version);
-        if (version < VK_API_VERSION_1_4)
-        {
-            return AdapterEnumerationError{"loader version",
-                                           std::format("Vulkan 1.4 required, found {}.{}.{}",
-                                                       loaderVersion.major, loaderVersion.minor,
-                                                       loaderVersion.patch),
-                                           std::nullopt};
-        }
+        return {VK_API_VERSION_MAJOR(version), VK_API_VERSION_MINOR(version),
+                VK_API_VERSION_PATCH(version)};
+    }
 
-        VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-        app.pApplicationName = "Origo";
-        app.apiVersion = VK_API_VERSION_1_4;
-        VkInstanceCreateInfo createInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-        createInfo.pApplicationInfo = &app;
-        createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
-        createInfo.ppEnabledExtensionNames = extensions.data();
-        VkInstance instance = VK_NULL_HANDLE;
-        VkResult result = vkCreateInstance(&createInfo, nullptr, &instance);
-        if (result != VK_SUCCESS)
-        {
-            return AdapterEnumerationError{"vkCreateInstance",
-                                           extensions.empty() ? "Headless instance creation failed"
-                                                              : "Window instance creation failed",
-                                           result};
-        }
-        AdapterInventory inventory{Instance(instance), loaderVersion, {}};
-
+    std::variant<std::vector<vulkan::PhysicalAdapter>, RhiError>
+    vulkan::EnumeratePhysicalAdapters(VkInstance instance)
+    {
         // The set of physical devices may change between the count and fill calls.
         constexpr unsigned kMaxEnumerationAttempts = 4;
         for (unsigned attempt = 0; attempt < kMaxEnumerationAttempts; ++attempt)
         {
             uint32_t count = 0;
-            result = vkEnumeratePhysicalDevices(instance, &count, nullptr);
+            VkResult result = vkEnumeratePhysicalDevices(instance, &count, nullptr);
             if (result != VK_SUCCESS)
             {
-                return AdapterEnumerationError{"vkEnumeratePhysicalDevices",
-                                               "Device count query failed", result};
+                return RhiError{"vkEnumeratePhysicalDevices", "Device count query failed", result};
             }
+            std::vector<PhysicalAdapter> adapters;
             if (count == 0)
             {
-                return inventory;
+                return adapters;
             }
             std::vector<VkPhysicalDevice> devices(count);
             result = vkEnumeratePhysicalDevices(instance, &count, devices.data());
@@ -131,34 +103,24 @@ namespace origo::rhi
             }
             if (result != VK_SUCCESS)
             {
-                return AdapterEnumerationError{"vkEnumeratePhysicalDevices",
-                                               "Device enumeration failed", result};
+                return RhiError{"vkEnumeratePhysicalDevices", "Device enumeration failed", result};
             }
-            inventory.adapters.reserve(count);
+            adapters.reserve(count);
             for (uint32_t index = 0; index < count; ++index)
             {
-                inventory.adapters.push_back({devices[index], DescribeAdapter(devices[index])});
+                adapters.push_back(DescribeAdapter(devices[index]));
             }
-            return inventory;
+            return adapters;
         }
-        return AdapterEnumerationError{"vkEnumeratePhysicalDevices", "Device list kept changing",
-                                       VK_INCOMPLETE};
+        return RhiError{"vkEnumeratePhysicalDevices", "Device list kept changing", VK_INCOMPLETE};
     }
 
-    std::variant<AdapterList, RhiError> EnumerateAdapters()
+    void vulkan::AddQueueFamilyDetail(AdapterInfo& adapter,
+                                      std::optional<uint32_t> queueFamilyIndex, bool presents)
     {
-        auto result = vulkan::EnumeratePhysicalAdapters();
-        if (auto* error = std::get_if<RhiError>(&result))
-        {
-            return std::move(*error);
-        }
-        auto& inventory = std::get<vulkan::AdapterInventory>(result);
-        AdapterList list{inventory.loaderVersion, {}};
-        list.adapters.reserve(inventory.adapters.size());
-        for (auto& adapter : inventory.adapters)
-        {
-            list.adapters.push_back(std::move(adapter.info));
-        }
-        return list;
+        adapter.backendDetails.push_back(
+            {presents ? "graphicsPresentQueueFamily" : "graphicsQueueFamily",
+             presents ? "Graphics/present queue family" : "Graphics queue family",
+             queueFamilyIndex ? std::to_string(*queueFamilyIndex) : "none"});
     }
 }

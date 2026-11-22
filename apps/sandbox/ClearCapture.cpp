@@ -4,12 +4,124 @@
 
 #include <format>
 #include <iostream>
+#include <utility>
 
 namespace origo::sandbox
 {
     namespace
     {
         using Json = nlohmann::json;
+
+        constexpr rhi::AccessScope kNoAccess{rhi::PipelineStage::None, rhi::Access::None};
+        // Discarded contents need no access, but the first write still follows the swapchain
+        // acquire wait at color attachment output.
+        constexpr rhi::AccessScope kAcquireOrder{rhi::PipelineStage::ColorAttachmentOutput,
+                                                 rhi::Access::None};
+        constexpr rhi::AccessScope kColorWrite{rhi::PipelineStage::ColorAttachmentOutput,
+                                               rhi::Access::ColorAttachmentWrite};
+        constexpr rhi::AccessScope kCopyRead{rhi::PipelineStage::Copy, rhi::Access::CopyRead};
+        constexpr rhi::AccessScope kCopyWrite{rhi::PipelineStage::Copy, rhi::Access::CopyWrite};
+        constexpr rhi::AccessScope kHostRead{rhi::PipelineStage::Host, rhi::Access::HostRead};
+        constexpr uint64_t kCaptureWaitNs = 5'000'000'000;
+
+        // The access that uses or used the target in `layout` outside the clear.
+        rhi::AccessScope GetLayoutAccess(rhi::ImageLayout layout)
+        {
+            switch (layout)
+            {
+            case rhi::ImageLayout::Undefined:
+                return kAcquireOrder;
+            case rhi::ImageLayout::CopySource:
+                return kCopyRead;
+            default:
+                // Presentation is ordered by the submission's semaphore signal.
+                return kNoAccess;
+            }
+        }
+
+        struct CaptureFrame
+        {
+            rhi::ReadbackBufferMapping mapping;
+            rhi::SyncPoint point;
+        };
+
+        std::variant<CaptureFrame, rhi::RhiError>
+        ReadFrame(rhi::Queue& queue, const rhi::Texture& texture, rhi::Buffer& buffer,
+                  rhi::BufferImageLayout layout, rhi::ImageLayout before, const ClearColor& color)
+        {
+            auto begun = queue.Begin();
+            if (auto* error = std::get_if<rhi::RhiError>(&begun))
+            {
+                return std::move(*error);
+            }
+            auto& list = std::get<rhi::CommandList>(begun);
+            if (auto error =
+                    RecordClear(list, texture, before, rhi::ImageLayout::CopySource, color))
+            {
+                return std::move(*error);
+            }
+            auto copied = list.CopyTextureToBuffer(texture, buffer, layout);
+            if (auto* error = std::get_if<rhi::RhiError>(&copied))
+            {
+                return std::move(*error);
+            }
+            if (auto error = list.Barrier(buffer, kCopyWrite, kHostRead))
+            {
+                return std::move(*error);
+            }
+            auto submitted = queue.Submit(std::move(list));
+            if (auto* rejected = std::get_if<rhi::NotEnqueued>(&submitted))
+            {
+                return std::move(rejected->error);
+            }
+            if (auto* error = std::get_if<rhi::RhiError>(&submitted))
+            {
+                return std::move(*error);
+            }
+            const auto point = std::get<rhi::SyncPoint>(submitted);
+            auto waited = queue.Wait(point, kCaptureWaitNs);
+            if (auto* error = std::get_if<rhi::RhiError>(&waited))
+            {
+                return std::move(*error);
+            }
+            if (std::get<rhi::CompletionStatus>(waited) != rhi::CompletionStatus::Completed)
+            {
+                return rhi::RhiError{
+                    "wait for readback",
+                    std::format("timed out at graphics timeline {}", point.GetValue()),
+                    {}};
+            }
+            auto mapped = buffer.Map(std::get<rhi::ReadbackRecord>(copied));
+            if (auto* error = std::get_if<rhi::RhiError>(&mapped))
+            {
+                return std::move(*error);
+            }
+            return CaptureFrame{std::get<rhi::ReadbackBufferMapping>(std::move(mapped)), point};
+        }
+
+        std::string EncodeRows(const rhi::ReadbackBufferMapping& view)
+        {
+            constexpr std::string_view digits = "0123456789abcdef";
+            const auto desc = view.GetTextureDesc();
+            const auto layout = view.GetLayout();
+            constexpr size_t rgba8BytesPerTexel = 4;
+            const size_t rowBytes = desc.width * rgba8BytesPerTexel;
+            const auto source = view.GetBytes();
+            // Padding has no texels. Zero-fill it without reading uninitialized GPU bytes.
+            std::string bytes((static_cast<size_t>(layout.offsetBytes) + source.size()) * 2, '0');
+            for (size_t row = 0; row < desc.height; ++row)
+            {
+                const size_t start = row * layout.rowPitchBytes;
+                size_t index = (static_cast<size_t>(layout.offsetBytes) + start) * 2;
+                for (const auto texelByte : source.subspan(start, rowBytes))
+                {
+                    const auto value = std::to_integer<unsigned>(texelByte);
+                    bytes[index++] = digits[value >> 4];
+                    bytes[index++] = digits[value & 15];
+                }
+            }
+            return bytes;
+        }
 
         void PrintCaptureRecord(const Json& record)
         {
@@ -22,22 +134,46 @@ namespace origo::sandbox
             Json driver = nullptr;
             if (adapter.driver)
             {
-                const auto& info = *adapter.driver;
-                driver = {{"name", info.name},
-                          {"info", info.info},
-                          {"id", info.id},
-                          {"conformanceVersion", info.conformanceVersion}};
+                driver = {{"name", adapter.driver->name}, {"info", adapter.driver->info}};
             }
-            PrintCaptureRecord({{"type", "device"},
-                                {"build", ORIGO_BUILD_CONFIGURATION},
-                                {"uuid", FormatUuid(adapter.deviceUuid)},
-                                {"name", adapter.name},
-                                {"apiVersion", FormatVersion(adapter.apiVersion)},
-                                {"driverVersionRaw", adapter.driverVersion},
-                                {"driver", driver},
-                                {"graphicsQueueFamily", *adapter.graphicsQueueFamilyIndex},
-                                {"queueIndex", 0}});
+            Json backend = Json::object();
+            for (const auto& detail : adapter.backendDetails)
+            {
+                backend[detail.key] = detail.value;
+            }
+            PrintCaptureRecord(
+                {{"type", "device"},
+                 {"build", ORIGO_BUILD_CONFIGURATION},
+                 {"uuid", FormatUuid(adapter.deviceUuid)},
+                 {"luid", adapter.deviceLuid ? Json(FormatLuid(*adapter.deviceLuid)) : Json()},
+                 {"name", adapter.name},
+                 {"apiVersion", FormatVersion(adapter.apiVersion)},
+                 {"driver", driver},
+                 {"backend", backend},
+                 {"queueIndex", 0}});
         }
+    }
+
+    std::optional<rhi::RhiError> RecordClear(rhi::CommandList& list, const rhi::Texture& target,
+                                             rhi::ImageLayout before, rhi::ImageLayout after,
+                                             const ClearColor& color)
+    {
+        using rhi::ImageLayout;
+        if (auto error = list.Barrier(target, {before, ImageLayout::ColorAttachment,
+                                               GetLayoutAccess(before), kColorWrite}))
+        {
+            return error;
+        }
+        if (auto error = list.BeginRendering(target, color))
+        {
+            return error;
+        }
+        if (auto error = list.EndRendering())
+        {
+            return error;
+        }
+        return list.Barrier(
+            target, {ImageLayout::ColorAttachment, after, kColorWrite, GetLayoutAccess(after)});
     }
 
     std::string FormatVersion(rhi::ApiVersion version)
@@ -59,6 +195,16 @@ namespace origo::sandbox
         return text;
     }
 
+    std::string FormatLuid(const rhi::AdapterLuid& luid)
+    {
+        std::string text;
+        for (const uint8_t byte : luid)
+        {
+            text += std::format("{:02x}", byte);
+        }
+        return text;
+    }
+
     void ReportCaptureError(const rhi::RhiError& error, std::optional<size_t> frameIndex)
     {
         PrintCaptureRecord({{"type", "error"},
@@ -68,34 +214,56 @@ namespace origo::sandbox
                             {"frameIndex", frameIndex}});
     }
 
-    ExitCode CaptureFrames(rhi::OffscreenDevice& device, const ClearPair& colors)
+    ExitCode CaptureFrames(rhi::Device& device, const ClearPair& colors, uint32_t rowAlignment)
     {
         ReportDevice(device.GetAdapterInfo());
+        const auto fail = [](const rhi::RhiError& error)
+        {
+            ReportCaptureError(error);
+            return ExitCode::Failure;
+        };
+        const auto footprint = device.GetCopyFootprint(kCaptureTarget, rowAlignment);
+        if (const auto* error = std::get_if<rhi::RhiError>(&footprint))
+        {
+            return fail(*error);
+        }
+        const auto& copy = std::get<rhi::CopyFootprint>(footprint);
+        auto target = device.CreateTexture(kCaptureTarget);
+        if (const auto* error = std::get_if<rhi::RhiError>(&target))
+        {
+            return fail(*error);
+        }
+        auto readback = device.CreateReadbackBuffer(copy.sizeBytes);
+        if (const auto* error = std::get_if<rhi::RhiError>(&readback))
+        {
+            return fail(*error);
+        }
+        auto& queue = device.GetGraphicsQueue();
+        auto& texture = std::get<rhi::Texture>(target);
+        auto& buffer = std::get<rhi::Buffer>(readback);
+        auto before = rhi::ImageLayout::Undefined;
         for (size_t i = 0; i < colors.size(); ++i)
         {
-            const auto result = device.ClearAndReadBack(colors[i]);
+            const auto result = ReadFrame(queue, texture, buffer,
+                                          {.rowPitchBytes = copy.rowPitchBytes}, before, colors[i]);
             if (const auto* error = std::get_if<rhi::RhiError>(&result))
             {
                 ReportCaptureError(*error, i);
                 return ExitCode::Failure;
             }
-            const auto& frame = std::get<rhi::OffscreenReadback>(result);
-            std::string bytes;
-            for (const auto& pixel : frame.pixels)
-            {
-                bytes +=
-                    std::format("{:02x}{:02x}{:02x}{:02x}", pixel[0], pixel[1], pixel[2], pixel[3]);
-            }
-            // This RHI readback owns tightly packed RGBA8 rows (bufferRowLength = 0).
+            const auto& frame = std::get<CaptureFrame>(result);
+            const auto desc = frame.mapping.GetTextureDesc();
+            const auto layout = frame.mapping.GetLayout();
             PrintCaptureRecord({{"type", "frame"},
                                 {"index", i},
-                                {"width", frame.kWidth},
-                                {"height", frame.kHeight},
+                                {"width", desc.width},
+                                {"height", desc.height},
                                 {"format", "RGBA8_UNORM"},
-                                {"offsetBytes", 0},
-                                {"rowPitchBytes", frame.kWidth * sizeof(frame.pixels.front())},
-                                {"graphicsTimelineValue", frame.graphicsTimelineValue},
-                                {"bytes", bytes}});
+                                {"offsetBytes", layout.offsetBytes},
+                                {"rowPitchBytes", layout.rowPitchBytes},
+                                {"graphicsTimelineValue", frame.point.GetValue()},
+                                {"bytes", EncodeRows(frame.mapping)}});
+            before = rhi::ImageLayout::CopySource;
         }
         return ExitCode::Success;
     }

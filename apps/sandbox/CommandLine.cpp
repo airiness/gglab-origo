@@ -1,20 +1,17 @@
 #include "CommandLine.h"
 
+#include <bit>
 #include <charconv>
 #include <cmath>
-#include <utility>
 
 namespace origo::sandbox
 {
     namespace
     {
         constexpr std::string_view kUsage =
-            "Usage: origo-sandbox --list-adapters | [--window [--background] [--test-cancel "
-            "acquire|record "
-            "continue|rebuild|close | --test-fault submit-not-enqueued|cleanup-not-enqueued|"
-            "cleanup-exhausted|present-not-enqueued|wait-timeout|wait-exhausted|device-lost|"
-            "shutdown-wait-timeout|shutdown-device-lost] "
-            "| --capture-clears R G B A R G B A] [--adapter <uuid>]";
+            "Usage: origo-sandbox --list-adapters | [--window [--background] "
+            "| --capture-clears R G B A R G B A [--readback-row-alignment <bytes>]] "
+            "[--adapter <uuid>]";
         constexpr int kCaptureChannelCount =
             static_cast<int>(ClearPair{}.size() * ClearColor{}.size());
 
@@ -45,53 +42,6 @@ namespace origo::sandbox
             }
             return uuid;
         }
-
-        std::optional<WindowCancelTest> ParseCancelTest(std::string_view point,
-                                                        std::string_view after)
-        {
-            if (point != "acquire" && point != "record")
-            {
-                return {};
-            }
-            const auto when =
-                point == "acquire" ? WindowCancelPoint::Acquired : WindowCancelPoint::Recorded;
-            if (after == "continue")
-            {
-                return WindowCancelTest{when, WindowAfterCancel::Continue};
-            }
-            if (after == "rebuild")
-            {
-                return WindowCancelTest{when, WindowAfterCancel::Rebuild};
-            }
-            if (after == "close")
-            {
-                return WindowCancelTest{when, WindowAfterCancel::Close};
-            }
-            return {};
-        }
-
-        rhi::WindowFaultTest ParseFaultTest(std::string_view text)
-        {
-            using Test = rhi::WindowFaultTest;
-            constexpr std::pair<std::string_view, Test> cases[] = {
-                {"submit-not-enqueued", Test::SubmitNotEnqueued},
-                {"cleanup-not-enqueued", Test::CleanupNotEnqueued},
-                {"cleanup-exhausted", Test::CleanupExhausted},
-                {"present-not-enqueued", Test::PresentNotEnqueued},
-                {"wait-timeout", Test::WaitTimeout},
-                {"wait-exhausted", Test::WaitExhausted},
-                {"device-lost", Test::DeviceLost},
-                {"shutdown-wait-timeout", Test::ShutdownWaitTimeout},
-                {"shutdown-device-lost", Test::ShutdownDeviceLost}};
-            for (const auto& [name, test] : cases)
-            {
-                if (text == name)
-                {
-                    return test;
-                }
-            }
-            return Test::None;
-        }
     }
 
     CommandLineResult ParseCommandLine(int argc, const char* const* argv)
@@ -104,8 +54,7 @@ namespace origo::sandbox
         OffscreenOptions options;
         bool window = false;
         bool background = false;
-        std::optional<WindowCancelTest> cancelTest;
-        auto faultTest = rhi::WindowFaultTest::None;
+        bool rowAlignmentSet = false;
         for (int i = 1; i < argc; ++i)
         {
             const std::string_view arg = argv[i];
@@ -134,28 +83,21 @@ namespace origo::sandbox
                 }
                 options.action = colors;
             }
+            else if (arg == "--readback-row-alignment" && !rowAlignmentSet && i + 1 < argc)
+            {
+                const std::string_view text = argv[++i];
+                const char* end = text.data() + text.size();
+                const auto parsed = std::from_chars(text.data(), end, options.readbackRowAlignment);
+                if (parsed.ec != std::errc{} || parsed.ptr != end ||
+                    !std::has_single_bit(options.readbackRowAlignment))
+                {
+                    return CommandLineError{"Expected a nonzero power-of-two row alignment."};
+                }
+                rowAlignmentSet = true;
+            }
             else if (arg == "--background" && !background)
             {
                 background = true;
-            }
-            else if (arg == "--test-cancel" && !cancelTest &&
-                     faultTest == rhi::WindowFaultTest::None && argc - i > 2)
-            {
-                cancelTest = ParseCancelTest(argv[i + 1], argv[i + 2]);
-                if (!cancelTest)
-                {
-                    return CommandLineError{kUsage};
-                }
-                i += 2;
-            }
-            else if (arg == "--test-fault" && !cancelTest &&
-                     faultTest == rhi::WindowFaultTest::None && i + 1 < argc)
-            {
-                faultTest = ParseFaultTest(argv[++i]);
-                if (faultTest == rhi::WindowFaultTest::None)
-                {
-                    return CommandLineError{kUsage};
-                }
             }
             else if (arg == "--adapter" && !options.requestedAdapter && i + 1 < argc)
             {
@@ -171,11 +113,15 @@ namespace origo::sandbox
                 return CommandLineError{kUsage};
             }
         }
+        if (rowAlignmentSet && !std::holds_alternative<ClearPair>(options.action))
+        {
+            return CommandLineError{kUsage};
+        }
         if (window)
         {
-            return WindowOptions{options.requestedAdapter, cancelTest, faultTest, background};
+            return WindowOptions{options.requestedAdapter, background};
         }
-        if (background || cancelTest || faultTest != rhi::WindowFaultTest::None)
+        if (background)
         {
             return CommandLineError{kUsage};
         }

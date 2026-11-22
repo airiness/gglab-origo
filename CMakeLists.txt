@@ -29,13 +29,27 @@ target_compile_definitions(origo_core INTERFACE "ORIGO_DEVELOPMENT_BUILD=$<CONFI
 origo_source_tree(origo_core src/core)
 
 add_library(origo_rhi STATIC
+    src/rhi/AdapterSelection.cpp
+    src/rhi/vulkan/CommandList.cpp
+    src/rhi/vulkan/Device.cpp
+    src/rhi/vulkan/DeviceTestAccess.h
     src/rhi/vulkan/EnumerateAdapters.cpp
-    src/rhi/vulkan/OffscreenDevice.cpp
-    src/rhi/vulkan/OffscreenTarget.cpp
-    src/rhi/vulkan/OffscreenTarget.h
+    src/rhi/vulkan/FaultPlan.cpp
+    src/rhi/vulkan/FaultPlan.h
+    src/rhi/vulkan/Instance.cpp
+    src/rhi/vulkan/Queue.cpp
+    src/rhi/vulkan/Resources.cpp
+    src/rhi/vulkan/SurfaceSupport.cpp
+    src/rhi/vulkan/SurfaceSupport.h
+    src/rhi/vulkan/Swapchain.cpp
+    src/rhi/vulkan/SwapchainGeneration.cpp
+    src/rhi/vulkan/SwapchainGeneration.h
     src/rhi/vulkan/VulkanAdapters.h
+    src/rhi/vulkan/VulkanDevice.h
     src/rhi/vulkan/VulkanGraphics.cpp
     src/rhi/vulkan/VulkanGraphics.h
+    src/rhi/vulkan/VulkanInstance.h
+    src/rhi/vulkan/VulkanSwapchain.h
 )
 add_library(origo::rhi ALIAS origo_rhi)
 origo_set_msvc_options(origo_rhi)
@@ -45,20 +59,55 @@ target_sources(origo_rhi PUBLIC
     BASE_DIRS src/rhi/include
     FILES
         src/rhi/include/origo/rhi/AdapterInfo.h
-        src/rhi/include/origo/rhi/OffscreenDevice.h
+        src/rhi/include/origo/rhi/AdapterSelection.h
+        src/rhi/include/origo/rhi/Buffer.h
+        src/rhi/include/origo/rhi/CommandList.h
+        src/rhi/include/origo/rhi/Device.h
+        src/rhi/include/origo/rhi/Instance.h
+        src/rhi/include/origo/rhi/Queue.h
+        src/rhi/include/origo/rhi/RhiError.h
+        src/rhi/include/origo/rhi/Swapchain.h
+        src/rhi/include/origo/rhi/Texture.h
 )
 target_link_libraries(origo_rhi PRIVATE origo::core Vulkan::Vulkan)
 if(WIN32)
-    target_sources(origo_rhi PRIVATE
-        src/rhi/vulkan/Swapchain.cpp
-        src/rhi/vulkan/Swapchain.h
-        src/rhi/vulkan/WindowDevice.cpp
-    )
+    target_sources(origo_rhi PRIVATE src/rhi/vulkan/Surface.cpp)
     target_sources(origo_rhi PUBLIC
-        FILE_SET HEADERS FILES src/rhi/include/origo/rhi/WindowDevice.h
+        FILE_SET HEADERS FILES
+            src/rhi/include/origo/rhi/Surface.h
     )
 endif()
 origo_source_tree(origo_rhi src/rhi)
+
+# Compiles each public RHI header in its own translation unit without the Vulkan include path, so
+# a header that needs a backend type or another header it does not include fails the build.
+if(PROJECT_IS_TOP_LEVEL)
+    get_target_property(origo_rhi_public_headers origo_rhi HEADER_SET)
+    set(origo_rhi_header_checks)
+    foreach(header IN LISTS origo_rhi_public_headers)
+        cmake_path(ABSOLUTE_PATH header BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE
+                   OUTPUT_VARIABLE headerPath)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${headerPath}")
+        file(STRINGS "${headerPath}" faultInjection
+             REGEX "(WindowFaultTest|faultTest|FaultPlan|FaultRule|FaultOperation)")
+        if(faultInjection)
+            message(FATAL_ERROR "Fault injection belongs in private RHI headers: ${header}")
+        endif()
+        cmake_path(GET headerPath STEM name)
+        set(check "${CMAKE_CURRENT_BINARY_DIR}/rhi_public_headers/${name}.cpp")
+        cmake_path(RELATIVE_PATH headerPath
+                   BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/src/rhi/include"
+                   OUTPUT_VARIABLE include)
+        file(CONFIGURE OUTPUT "${check}" CONTENT "#include <${include}>\n")
+        list(APPEND origo_rhi_header_checks "${check}")
+    endforeach()
+    add_library(origo_rhi_public_headers OBJECT ${origo_rhi_header_checks})
+    origo_set_msvc_options(origo_rhi_public_headers)
+    target_compile_features(origo_rhi_public_headers PRIVATE cxx_std_20)
+    target_include_directories(origo_rhi_public_headers PRIVATE src/rhi/include)
+    target_link_libraries(origo_rhi_public_headers PRIVATE origo::core)
+    set_property(TARGET origo_rhi_public_headers PROPERTY FOLDER "Checks")
+endif()
 
 option(ORIGO_BUILD_SANDBOX "Build the Origo sandbox application" ${PROJECT_IS_TOP_LEVEL})
 if(ORIGO_BUILD_SANDBOX)
@@ -86,15 +135,62 @@ if(ORIGO_BUILD_SANDBOX)
     if(WIN32)
         target_sources(origo-sandbox PRIVATE
             apps/sandbox/WindowHost.cpp
-            apps/sandbox/WindowHostSupport.h
-            apps/sandbox/tests/WindowTests.cpp
-            apps/sandbox/tests/WindowTests.h
         )
         target_link_libraries(origo-sandbox PRIVATE user32)
     endif()
     origo_source_tree(origo-sandbox apps/sandbox)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-sandbox)
     set_property(TARGET origo-sandbox PROPERTY VS_DEBUGGER_COMMAND_ARGUMENTS "--list-adapters")
+endif()
+
+if(PROJECT_IS_TOP_LEVEL)
+    option(BUILD_TESTING "Build and register Origo tests" ON)
+    add_executable(origo-rhi-readback-tests EXCLUDE_FROM_ALL src/rhi/tests/ReadbackTests.cpp)
+    origo_set_msvc_options(origo-rhi-readback-tests)
+    target_link_libraries(origo-rhi-readback-tests PRIVATE origo::rhi)
+    set_property(TARGET origo-rhi-readback-tests PROPERTY FOLDER "Tests")
+    origo_source_tree(origo-rhi-readback-tests src/rhi/tests)
+    if(BUILD_TESTING)
+        enable_testing()
+        set_property(TARGET origo-rhi-readback-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+        add_test(NAME origo-rhi-readback COMMAND origo-rhi-readback-tests)
+        set_tests_properties(origo-rhi-readback PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+    if(WIN32)
+        add_executable(origo-rhi-swapchain-tests EXCLUDE_FROM_ALL src/rhi/tests/SwapchainTests.cpp)
+        origo_set_msvc_options(origo-rhi-swapchain-tests)
+        target_compile_definitions(origo-rhi-swapchain-tests PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
+        target_include_directories(origo-rhi-swapchain-tests PRIVATE src/rhi/vulkan)
+        target_link_libraries(origo-rhi-swapchain-tests PRIVATE origo::core origo::rhi Vulkan::Headers user32)
+        set_property(TARGET origo-rhi-swapchain-tests PROPERTY FOLDER "Tests")
+        origo_source_tree(origo-rhi-swapchain-tests src/rhi/tests)
+        if(BUILD_TESTING)
+            find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+            set_property(TARGET origo-rhi-swapchain-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+            function(origo_add_swapchain_test scenario)
+                set(name "origo-rhi-swapchain-${scenario}")
+                add_test(NAME "${name}"
+                    COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/src/rhi/tests/run_swapchain_checks.py"
+                        --test-program "$<TARGET_FILE:origo-rhi-swapchain-tests>" --ctest-case "${scenario}"
+                    ${ARGN}
+                )
+                set_tests_properties("${name}" PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+            endfunction()
+            foreach(scenario IN ITEMS
+                    cancel-acquire-continue cancel-acquire-rebuild cancel-acquire-close
+                    cancel-record-continue cancel-record-rebuild cancel-record-close
+                    rebuild-chain-fifo rebuild-chain-mailbox)
+                origo_add_swapchain_test("${scenario}")
+            endforeach()
+            foreach(scenario IN ITEMS
+                    submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
+                    present-not-enqueued cleanup-present-not-enqueued wait-timeout wait-exhausted
+                    device-lost shutdown-wait-timeout shutdown-device-lost)
+                origo_add_swapchain_test("${scenario}" CONFIGURATIONS Debug Develop)
+            endforeach()
+        endif()
+    endif()
 endif()
 
 # Platform-only files are listed only when their platform is configured. Check on Windows, where

@@ -1,0 +1,240 @@
+#include <origo/rhi/Instance.h>
+
+#include <algorithm>
+#include <iostream>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+
+namespace
+{
+    namespace rhi = origo::rhi;
+    using rhi::Access;
+    using rhi::AccessScope;
+    using rhi::CompletionStatus;
+    using rhi::ImageLayout;
+    using rhi::PipelineStage;
+
+    constexpr rhi::TextureDesc kTarget{2, 2};
+    constexpr rhi::TextureDesc kBusyTarget{2048, 2048};
+    constexpr uint64_t kOffsetBytes = 4;
+    constexpr uint32_t kRowAlignment = 256;
+    constexpr uint64_t kWaitNs = 5'000'000'000;
+    constexpr int kCancelAttempts = 16;
+    constexpr AccessScope kNoAccess{PipelineStage::None, Access::None};
+    constexpr AccessScope kColorWrite{PipelineStage::ColorAttachmentOutput,
+                                      Access::ColorAttachmentWrite};
+    constexpr AccessScope kCopyRead{PipelineStage::Copy, Access::CopyRead};
+    constexpr AccessScope kCopyWrite{PipelineStage::Copy, Access::CopyWrite};
+    constexpr AccessScope kHostRead{PipelineStage::Host, Access::HostRead};
+
+    void Require(bool condition, const char* message)
+    {
+        if (!condition)
+        {
+            throw std::runtime_error(message);
+        }
+    }
+
+    void Check(const std::optional<rhi::RhiError>& error)
+    {
+        if (error)
+        {
+            throw std::runtime_error(error->operation + ": " + error->message);
+        }
+    }
+
+    template <class T, class... Errors> T Take(std::variant<T, Errors...> result)
+    {
+        if (const auto* error = std::get_if<rhi::RhiError>(&result))
+        {
+            Check(*error);
+        }
+        return std::get<T>(std::move(result));
+    }
+
+    template <class... Results>
+    void RequireUsageError(const std::variant<Results...>& result, const char* message)
+    {
+        const auto* error = std::get_if<rhi::RhiError>(&result);
+        Require(error && error->kind == rhi::RhiErrorKind::InvalidUsage, message);
+    }
+
+    void Wait(rhi::Queue& queue, rhi::SyncPoint point)
+    {
+        Require(Take(queue.Wait(point, kWaitNs)) == CompletionStatus::Completed, "Wait timed out");
+        Require(Take(queue.Query(point)) == CompletionStatus::Completed, "Point was not completed");
+    }
+
+    rhi::ReadbackRecord Copy(rhi::CommandList& list, rhi::Texture& target, rhi::Buffer& buffer,
+                             rhi::BufferImageLayout layout)
+    {
+        auto record = Take(list.CopyTextureToBuffer(target, buffer, layout));
+        Check(list.Barrier(buffer, kCopyWrite, kHostRead));
+        return record;
+    }
+
+    void CheckPixels(const rhi::ReadbackBufferMapping& mapped)
+    {
+        constexpr std::array red{std::byte{255}, std::byte{0}, std::byte{0}, std::byte{255}};
+        const auto layout = mapped.GetLayout();
+        Require(layout.offsetBytes == kOffsetBytes && layout.rowPitchBytes == kRowAlignment,
+                "Mapped layout differs from recorded copy");
+        const auto bytes = mapped.GetBytes();
+        const auto desc = mapped.GetTextureDesc();
+        for (size_t row = 0; row < desc.height; ++row)
+        {
+            for (size_t col = 0; col < desc.width; ++col)
+            {
+                const size_t offset = row * layout.rowPitchBytes + col * red.size();
+                Require(std::ranges::equal(bytes.subspan(offset, red.size()), red),
+                        "Padded readback did not contain the clear color");
+            }
+        }
+    }
+
+    void CheckReadback(rhi::Device& device, rhi::Texture& target,
+                       const rhi::CopyFootprint& footprint)
+    {
+        const auto layout = rhi::BufferImageLayout{kOffsetBytes, footprint.rowPitchBytes};
+        auto buffer = Take(device.CreateReadbackBuffer(kOffsetBytes + footprint.sizeBytes));
+        auto other = Take(device.CreateReadbackBuffer(kOffsetBytes + footprint.sizeBytes));
+        auto& queue = device.GetGraphicsQueue();
+        auto list = Take(queue.Begin());
+        RequireUsageError(queue.Begin(), "Queue accepted a second pending list");
+        Check(list.Barrier(target, {ImageLayout::Undefined, ImageLayout::ColorAttachment, kNoAccess,
+                                    kColorWrite}));
+        Check(list.BeginRendering(target, {1.0f, 0.0f, 0.0f, 1.0f}));
+        Check(list.EndRendering());
+        Check(list.Barrier(target, {ImageLayout::ColorAttachment, ImageLayout::CopySource,
+                                    kColorWrite, kCopyRead}));
+        const auto red = Copy(list, target, buffer, layout);
+        RequireUsageError(buffer.Map(red), "Unsubmitted copy could be mapped");
+        auto point = Take(queue.Submit(std::move(list)));
+        Require(point.GetValue() == 1, "First submitted point was not 1");
+        Wait(queue, point);
+        RequireUsageError(other.Map(red), "Record from another buffer was accepted");
+
+        {
+            const auto mapped = Take(buffer.Map(red));
+            CheckPixels(mapped);
+            auto next = Take(queue.Begin());
+            RequireUsageError(next.CopyTextureToBuffer(target, buffer, layout),
+                              "Copy into a mapped buffer was accepted");
+            Require(!Take(queue.Cancel(std::move(next))), "Unused reservation was submitted");
+        }
+
+        auto next = Take(queue.Begin());
+        const auto newer = Copy(next, target, buffer, layout);
+        RequireUsageError(buffer.Map(red),
+                          "Old record was accepted after a newer copy was recorded");
+        Require(!Take(queue.Cancel(std::move(next))), "Cancel submitted a signal");
+        RequireUsageError(buffer.Map(newer), "Cancelled copy could be mapped");
+        RequireUsageError(buffer.Map(red), "Cancellation restored a stale copy");
+    }
+
+    void CheckRetirement(rhi::Device& device, rhi::Texture& target,
+                         const rhi::CopyFootprint& footprint)
+    {
+        const rhi::BufferImageLayout layout{0, footprint.rowPitchBytes};
+        auto& queue = device.GetGraphicsQueue();
+        std::cout << "Retirement submit: begin" << std::endl;
+        auto list = Take(queue.Begin());
+        {
+            auto buffer = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
+            static_cast<void>(Copy(list, target, buffer, layout));
+        }
+        std::cout << "Retirement submit: owner dropped" << std::endl;
+        const auto submitted = Take(queue.Submit(std::move(list)));
+        Require(submitted.GetValue() == 2, "Unused reservations were not released");
+        Wait(queue, submitted);
+        std::cout << "Retirement submit: completion observed" << std::endl;
+
+        // A cancelled list never runs, so it releases its references at once. A buffer that an
+        // earlier submission still uses stays alive until that submission completes. The large
+        // clear and copy outlast the calls before the cancel; repeat until that is observed.
+        auto busy = Take(device.CreateTexture(kBusyTarget));
+        const auto busyFootprint = Take(device.GetCopyFootprint(kBusyTarget));
+        const rhi::BufferImageLayout busyLayout{0, busyFootprint.rowPitchBytes};
+        bool inFlightAtCancel = false;
+        for (int attempt = 1; attempt <= kCancelAttempts && !inFlightAtCancel; ++attempt)
+        {
+            std::cout << "Retirement cancel: begin attempt " << attempt << std::endl;
+            std::optional<rhi::Buffer> buffer{
+                Take(device.CreateReadbackBuffer(busyFootprint.sizeBytes))};
+            auto earlier = Take(queue.Begin());
+            Check(earlier.Barrier(busy, {ImageLayout::Undefined, ImageLayout::ColorAttachment,
+                                         kCopyRead, kColorWrite}));
+            Check(earlier.BeginRendering(busy, {0.0f, 0.0f, 1.0f, 1.0f}));
+            Check(earlier.EndRendering());
+            Check(earlier.Barrier(busy, {ImageLayout::ColorAttachment, ImageLayout::CopySource,
+                                         kColorWrite, kCopyRead}));
+            static_cast<void>(Copy(earlier, busy, *buffer, busyLayout));
+            const auto earlierPoint = Take(queue.Submit(std::move(earlier)));
+            auto cancelled = Take(queue.Begin());
+            static_cast<void>(Copy(cancelled, busy, *buffer, busyLayout));
+            // Nothing polls the queue between this query and the cancel.
+            inFlightAtCancel = Take(queue.Query(earlierPoint)) == CompletionStatus::Pending;
+            buffer.reset();
+            Require(!Take(queue.Cancel(std::move(cancelled))), "Cancel submitted a signal");
+            std::cout << "Retirement cancel: owner dropped, earlier use "
+                      << (inFlightAtCancel ? "pending" : "completed") << std::endl;
+            Wait(queue, earlierPoint);
+            std::cout << "Retirement cancel: completion observed" << std::endl;
+            auto next = Take(queue.Begin());
+            const auto released = Take(queue.Submit(std::move(next)));
+            Require(released.GetValue() == earlierPoint.GetValue() + 1,
+                    "Cancel did not release its reservation");
+            Wait(queue, released);
+        }
+        Require(inFlightAtCancel, "The earlier submission completed before every cancel");
+    }
+
+    void CheckDevice(rhi::Device& device)
+    {
+        {
+            auto target = Take(device.CreateTexture(kTarget));
+            const auto footprint = Take(device.GetCopyFootprint(kTarget, kRowAlignment));
+            CheckReadback(device, target, footprint);
+            CheckRetirement(device, target, footprint);
+        }
+        Check(std::move(device).Shutdown());
+    }
+}
+
+int main()
+{
+    try
+    {
+        auto instance = Take(rhi::Instance::Create());
+        auto candidates = Take(instance.EnumerateAdapters({.colorReadback = kTarget}));
+        size_t tested = 0;
+        for (const auto& candidate : candidates)
+        {
+            if (!candidate.rejectionReasons.empty())
+            {
+                continue;
+            }
+            auto created = instance.CreateDevice(candidate.id, {.colorReadback = kTarget});
+            if (std::holds_alternative<rhi::AdapterRejection>(created))
+            {
+                continue;
+            }
+            std::cout << "Adapter: " << candidate.adapter.name << std::endl;
+            auto device = Take(std::move(created));
+            CheckDevice(device);
+            ++tested;
+        }
+        if (!tested)
+        {
+            std::cout << "No adapter supports the readback target.\n";
+            return 77;
+        }
+        return 0;
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -22,7 +22,8 @@ class ClearRecipeTests(unittest.TestCase):
         sandbox = self.root / "sandbox.exe"
         sandbox.write_bytes(b"test executable")
         self.args = SimpleNamespace(sandbox=sandbox, adapter=None, recipe=runner.DEFAULT_RECIPE,
-                                    output=self.root / "run", verify=self.root / "run", strict_validation=True)
+                                    output=self.root / "run", verify=self.root / "run",
+                                    strict_validation=True, row_alignment=None)
 
     def capture(self, diagnostics, stale=False):
         def run(command, *, env, stdout, **kwargs):
@@ -71,6 +72,25 @@ class ClearRecipeTests(unittest.TestCase):
         self.assertEqual(manifest["status"], "failed")
         self.assertEqual(manifest["stage"], "cyan: compare")
         self.assertEqual(manifest["validation"]["status"], "passed")
+
+    def test_capture_rejects_child_that_ignores_the_requested_row_alignment(self):
+        self.args.row_alignment = 256
+        with self.assertRaisesRegex(ValueError, "row pitch does not satisfy"):
+            self.capture(SYNC)
+
+    def test_verify_accepts_both_schema_versions_and_nothing_newer(self):
+        self.assertEqual(self.capture(SYNC)["schemaVersion"], 2)
+        manifest_path = self.args.output / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for version, accepted in ((1, True), (2, True), (3, False)):
+            with self.subTest(version=version):
+                manifest["schemaVersion"] = version
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                if accepted:
+                    self.assertEqual(runner.verify(self.args)["status"], "passed")
+                else:
+                    with self.assertRaisesRegex(ValueError, "Expected a completed run"):
+                        runner.verify(self.args)
 
     def test_pixel_only_capture_needs_no_layer_but_is_not_strict_evidence(self):
         self.args.strict_validation = False
