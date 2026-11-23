@@ -104,6 +104,9 @@ namespace origo::rhi::detail
         bool returned;
     };
 
+    using RecordReturnCommands = void (*)(CommandStorage& commands, TextureBackend& texture,
+                                          const TextureDesc& desc);
+
     struct SwapchainBackend
     {
         virtual ~SwapchainBackend() = default;
@@ -113,7 +116,9 @@ namespace origo::rhi::detail
         Acquire(uint64_t timeoutNs, QueueProgress& progress) = 0;
         virtual std::variant<const SubmissionSync*, RhiError> PrepareSubmit(uint32_t index) = 0;
         virtual void Submitted(uint32_t index, uint64_t value) = 0;
-        virtual bool NeedsReturnSubmission() const { return true; }
+        // Null releases the acquisition without a submission. Otherwise the recorder writes
+        // commands that leave the image presentable in the open batch supplied by the queue.
+        virtual RecordReturnCommands GetReturnRecorder() const = 0;
         virtual std::variant<PresentStatus, NativeNotEnqueued, NativePresentError, RhiError>
         Present(uint32_t index, QueueProgress& progress) = 0;
         virtual std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,

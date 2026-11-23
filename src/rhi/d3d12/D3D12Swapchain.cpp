@@ -43,7 +43,7 @@ namespace origo::rhi::d3d12
             {
                 buffers[index].lastSubmission = value;
             }
-            bool NeedsReturnSubmission() const override { return false; }
+            detail::RecordReturnCommands GetReturnRecorder() const override { return nullptr; }
             std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError,
                          RhiError>
             Present(uint32_t index, detail::QueueProgress& progress) override;

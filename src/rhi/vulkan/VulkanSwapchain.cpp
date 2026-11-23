@@ -2,6 +2,7 @@
 #include "VulkanSurfaceSupport.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <format>
 
@@ -28,6 +29,21 @@ namespace origo::rhi::vulkan
         {
             return capabilities.currentExtent.width && capabilities.currentExtent.height &&
                    capabilities.maxImageExtent.width && capabilities.maxImageExtent.height;
+        }
+
+        void RecordReturn(detail::CommandStorage& commands, detail::TextureBackend& texture,
+                          const TextureDesc& desc)
+        {
+            constexpr std::array<float, 4> kReturnColor{0.0f, 0.0f, 0.0f, 1.0f};
+            constexpr AccessScope kNoAccess{PipelineStage::None, Access::None};
+            constexpr AccessScope kColorWrite{PipelineStage::ColorAttachmentOutput,
+                                              Access::ColorAttachmentWrite};
+            commands.Barrier(texture, {ImageLayout::Undefined, ImageLayout::ColorAttachment,
+                                       kNoAccess, kColorWrite});
+            commands.BeginClear(texture, desc, kReturnColor);
+            commands.EndClear();
+            commands.Barrier(texture, {ImageLayout::ColorAttachment, ImageLayout::Present,
+                                       kColorWrite, kNoAccess});
         }
     }
 
@@ -259,6 +275,11 @@ namespace origo::rhi::vulkan
     void WindowSwapchain::Submitted(uint32_t, uint64_t value)
     {
         syncs[activeSync].consumer = value;
+    }
+
+    detail::RecordReturnCommands WindowSwapchain::GetReturnRecorder() const
+    {
+        return RecordReturn;
     }
 
     std::unique_ptr<detail::TextureBackend> WindowSwapchain::BorrowImage(uint32_t index)

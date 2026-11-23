@@ -254,7 +254,7 @@ namespace origo::rhi
         [[nodiscard]] PresentableImage Submitted(uint64_t value);
         void Lose();
         [[nodiscard]] std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
-        Return(AcquiredImage& image, CommandList& list);
+        Return(AcquiredImage& image, CommandList& list, detail::RecordReturnCommands recordReturn);
         [[nodiscard]] std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
         Release(AcquiredImage& image, CommandList* list);
         [[nodiscard]] bool HasPendingImageUse() const;

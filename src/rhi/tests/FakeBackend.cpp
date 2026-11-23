@@ -452,6 +452,17 @@ namespace origo::rhi::fake
                 }
             }
 
+            detail::RecordReturnCommands GetReturnRecorder() const override
+            {
+                return [](detail::CommandStorage& commands, detail::TextureBackend& texture,
+                          const TextureDesc& desc)
+                {
+                    constexpr std::array<float, 4> kReturnColor{0.0f, 0.0f, 0.0f, 1.0f};
+                    commands.BeginClear(texture, desc, kReturnColor);
+                    commands.EndClear();
+                };
+            }
+
             std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError,
                          RhiError>
             Present(uint32_t index, detail::QueueProgress&) override

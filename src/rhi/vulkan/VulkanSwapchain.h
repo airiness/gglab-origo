@@ -18,6 +18,7 @@ namespace origo::rhi::vulkan
         std::variant<const detail::SubmissionSync*, RhiError>
         PrepareSubmit(uint32_t index) override;
         void Submitted(uint32_t index, uint64_t value) override;
+        detail::RecordReturnCommands GetReturnRecorder() const override;
         std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError, RhiError>
         Present(uint32_t index, detail::QueueProgress& progress) override;
         std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,
