@@ -73,6 +73,14 @@ SHUTDOWN_FAULTS = {"shutdown-wait-timeout": ("vkWaitSemaphores", 2),
 
 # The collection after the rebuild to generation 2 fails with this result.
 REBUILD_FAULTS = {"rebuild-collect-error": -1, "rebuild-device-lost": -4}
+NATIVE_REBUILD = "native-rebuild-collect-error"
+NATIVE_SHUTDOWN = "native-shutdown-device-lost"
+NATIVE_WAIT_FAULTS = {NATIVE_REBUILD: ("vkWaitForFences", -1),
+                      NATIVE_SHUTDOWN: ("vkDeviceWaitIdle", -4)}
+NATIVE_REBUILD_REQUIRES_FENCES = "Native rebuild collection requires present fences."
+NATIVE_WAIT_FAULT = r"Vulkan wait fault: (vk\w+) completed; returning VkResult (-?\d+)"
+VK_SUCCESS = "VkResult VK_SUCCESS (0)"
+VK_TIMEOUT = "VkResult VK_TIMEOUT (2)"
 
 REBUILD_CHAIN_CASES = {"rebuild-chain-fifo": "fifo", "rebuild-chain-mailbox": "mailbox"}
 
@@ -80,8 +88,8 @@ CANCELLATION_CASES = {f"cancel-{point}-{after}": (point, after)
                       for point in ("acquire", "record") for after in ("continue", "rebuild", "close")}
 FOREIGN_OBJECTS = "foreign-objects"
 CASES = (*CANCELLATION_CASES, *REBUILD_CHAIN_CASES, FOREIGN_OBJECTS, *FAULTS, *SHUTDOWN_FAULTS,
-         *REBUILD_FAULTS)
-# Fault injection belongs to the Vulkan backend.
+         *REBUILD_FAULTS, *NATIVE_WAIT_FAULTS)
+# The fault cases exercise Vulkan result handling.
 DXGI_CASES = (*CANCELLATION_CASES, *REBUILD_CHAIN_CASES, FOREIGN_OBJECTS)
 DXGI_RETIREMENT = "DXGI queue tail"
 
@@ -274,28 +282,46 @@ def check_fault(text, case, fault):
     return evidence
 
 
+def read_native_wait_fault(text, case):
+    operation, code = NATIVE_WAIT_FAULTS[case]
+    marked = lines(text, NATIVE_WAIT_FAULT)
+    require([match.groups() for match in marked] == [(operation, str(code))] and not lines(text, SIMULATION),
+            "Expected one error after completing the real Vulkan wait")
+    return marked[0]
+
+
 def check_shutdown_fault(text, case):
     events = read_completed_frames(text)
     colors = [event[3] for event in events]
     require(colors and colors[0] == "red" and colors[-1] == "cyan" and
             "red" not in colors[colors.index("cyan"):], "Shutdown fault requires the normal red then cyan frames")
-    operation, code = SHUTDOWN_FAULTS[case]
+    native = case == NATIVE_SHUTDOWN
+    operation, code = (NATIVE_WAIT_FAULTS if native else SHUTDOWN_FAULTS)[case]
     last = events[-1][2]
-    simulation = lines(text, SIMULATION)
-    require(len(simulation) == 1 and
-            simulation[0].groups() == (operation, "swapchain shutdown", str(last), "1", str(code)) and
-            events[-1][0] < simulation[0].start(), "Expected the fault only during the swapchain's final drain")
+    if native:
+        fault = read_native_wait_fault(text, case)
+    else:
+        simulation = lines(text, SIMULATION)
+        require([match.groups() for match in simulation] == [(operation, "swapchain shutdown", str(last), "1", str(code))],
+                "Expected the fault only during the swapchain's final drain")
+        fault = simulation[0]
+    require(events[-1][0] < fault.start(), "Expected the fault only during the swapchain's final drain")
     message = {"vkWaitSemaphores": "graphics timeline", "vkDeviceWaitIdle": "device idle"}[operation]
     error = lines(text, rf"{operation}: swapchain shutdown: {message}; last submitted timeline {last}, "
                         rf"last confirmed timeline (\d+); no unreturned image \(VkResult {code}\)")
-    require(len(error) == 1 and error[0].start() > simulation[0].start(), "Missing final drain failure diagnostic")
+    require(len(error) == 1 and error[0].start() > fault.start(), "Missing final drain failure diagnostic")
     confirmed = int(error[0][1])
     # A timed-out wait confirms nothing new; a device-idle failure follows a successful timeline wait.
     require(confirmed < last if operation == "vkWaitSemaphores" else confirmed == last,
             "The final drain reported an unexpected confirmed point")
-    return {"frames": [frame_record(image, value, batch) for _, image, value, batch in events],
-            "shutdownDiagnostic": error[0][0], "lastSubmittedTimelineValue": last,
-            "confirmedTimelineValue": confirmed, "simulations": [simulation_record(simulation[0])]}
+    evidence = {"frames": [frame_record(image, value, batch) for _, image, value, batch in events],
+                "shutdownDiagnostic": error[0][0], "lastSubmittedTimelineValue": last,
+                "confirmedTimelineValue": confirmed}
+    if native:
+        evidence["nativeWaitFault"] = {"operation": operation, "returnedVkResult": code}
+    else:
+        evidence["simulations"] = [simulation_record(fault)]
+    return evidence
 
 
 def expected_mailbox_rejection(text, retirement):
@@ -369,21 +395,31 @@ def check_foreign_objects(text):
 
 
 def check_rebuild_fault(text, case, retirement):
-    code = REBUILD_FAULTS[case]
-    operation, context = REBUILD_COLLECTION
+    native = case == NATIVE_REBUILD
+    if native:
+        operation, code = NATIVE_WAIT_FAULTS[case]
+        context = "retired swapchain presents"
+        fault = read_native_wait_fault(text, case)
+    else:
+        code = REBUILD_FAULTS[case]
+        operation, context = REBUILD_COLLECTION
+        simulation = lines(text, SIMULATION)
+        require([match.groups() for match in simulation] == [(operation, context, "1", "1", str(code))],
+                "Expected one simulated collection failure after the first frame")
+        fault = simulation[0]
     records = lines(text, SWAPCHAIN)
     require([int(record[1]) for record in records] == [1, 2], "The rebuild did not create generation 2")
     frames = read_completed_frames(text)
-    simulation = lines(text, SIMULATION)
-    require([match.groups() for match in simulation] == [(operation, context, "1", "1", str(code))],
-            "Expected one simulated collection failure after the first frame")
     error = lines(text, rf"{operation}: {context} \(VkResult {code}\)")
     require(frames and frames[0][3] == "red" and frames[0][1][1] == 1 and len(error) == 1 and
-            frames[0][0] < simulation[0].start() < error[0].start() < records[1].start(),
+            frames[0][0] < fault.start() < error[0].start() < records[1].start(),
             "The rebuild did not report the failed collection after the first frame")
     after = [event for event in frames if event[0] > records[1].start()]
-    evidence = {"frames": [frame_record(image, value, batch) for _, image, value, batch in frames],
-                "simulations": [simulation_record(simulation[0])]}
+    evidence = {"frames": [frame_record(image, value, batch) for _, image, value, batch in frames]}
+    if native:
+        evidence["nativeWaitFault"] = {"operation": operation, "returnedVkResult": code}
+    else:
+        evidence["simulations"] = [simulation_record(fault)]
     if code == -4:
         stop = lines(text, re.escape(DEVICE_FAULT_STOP))
         require(len(stop) == 1 and not after and records[1].start() < stop[0].start(),
@@ -435,7 +471,7 @@ def expected_exit_code(case):
         return None  # Decided by present fences and the surface's supported modes.
     if case in REBUILD_FAULTS:
         return int(REBUILD_FAULTS[case] == -4)
-    return int(case in SHUTDOWN_FAULTS)
+    return int(case in SHUTDOWN_FAULTS or case == NATIVE_SHUTDOWN)
 
 
 def is_retained(case):
@@ -459,9 +495,9 @@ def check_case(text, case, exit_code, retirement):
         evidence = check_rebuild_chain(text, REBUILD_CHAIN_CASES[case], retirement)
     elif case == FOREIGN_OBJECTS:
         evidence = check_foreign_objects(text)
-    elif case in SHUTDOWN_FAULTS:
+    elif case in SHUTDOWN_FAULTS or case == NATIVE_SHUTDOWN:
         evidence = check_shutdown_fault(text, case)
-    elif case in REBUILD_FAULTS:
+    elif case in REBUILD_FAULTS or case == NATIVE_REBUILD:
         evidence = check_rebuild_fault(text, case, retirement)
     else:
         evidence = check_fault(text, case, FAULTS[case])
@@ -475,6 +511,45 @@ def check_case(text, case, exit_code, retirement):
     elif "generationReleases" not in evidence:
         evidence["generationReleases"] = check_releases(text, retirement)
     return evidence
+
+
+def check_native_shutdown_api_dump(text, fault):
+    idle = api_calls(text, "vkDeviceWaitIdle")
+    waits = api_calls(text, "vkWaitSemaphores")
+    presents = api_calls(text, "vkQueuePresentKHR")
+    swapchains = api_calls(text, "vkDestroySwapchainKHR")
+    devices = api_calls(text, "vkDestroyDevice")
+    require(len(idle) == 2 and all(call.result == VK_SUCCESS for call in idle) and
+            presents and any(presents[-1].position < wait.position < idle[0].position and
+                             wait.field("pValues[0]") == str(len(presents)) for wait in waits) and
+            len(swapchains) == len(devices) == 1 and
+            idle[0].position < fault < idle[1].position < swapchains[0].position < devices[0].position,
+            "Expected final timeline wait, real idle, injected result, successful fallback idle and destruction in order")
+    return {"fallbackDrain": "vkDeviceWaitIdle"}
+
+
+def check_native_rebuild_api_dump(text, fault):
+    presents = api_calls(text, "vkQueuePresentKHR")
+    created = api_calls(text, "vkCreateSwapchainKHR")
+    require(len(presents) >= 3 and len(created) == 2 and all(call.result == VK_SUCCESS for call in created),
+            "Expected one presented predecessor and its replacement")
+    predecessor = presents[0].field("pSwapchains[0]")
+    fence = presents[0].field("pFences[0]")
+    require(created[0].position < presents[0].position < created[1].position < fault and
+            created[1].field("oldSwapchain") == predecessor and
+            all(call.field("pSwapchains[0]") != predecessor for call in presents[1:]),
+            "The failure did not follow replacement of the presented native swapchain")
+    waits = [call for call in api_calls(text, "vkWaitForFences") if call.fields("pFences[0]") == [fence]]
+    initial = [call for call in waits if created[1].position < call.position < fault]
+    require(initial and initial[0].field("timeout") == "0" and initial[0].result in (VK_SUCCESS, VK_TIMEOUT)
+            and initial[-1].result == VK_SUCCESS, "The retired present fence was not settled before the override")
+    destroyed = [call for call in api_calls(text, "vkDestroySwapchainKHR")
+                 if call.field("swapchain") == predecessor]
+    require(len(destroyed) == 1 and fault < destroyed[0].position < presents[-1].position and
+            any(fault < call.position < destroyed[0].position and call.result == VK_SUCCESS and
+                call.field("timeout") == "0" for call in waits),
+            "The predecessor was not kept until a later successful poll of its present fence")
+    return {"retiredSwapchain": predecessor, "retiredPresentFence": fence}
 
 
 def check_case_api_dump(text, case, frames):
@@ -493,6 +568,10 @@ def check_case_api_dump(text, case, frames):
                 any(simulated < call.position < destroy[0].position and call.result == "VkResult VK_SUCCESS (0)"
                     for call in api_calls(text, operation)), "Missing real fallback drain before destroy")
         calls["fallbackDrain"] = operation
+    elif case in NATIVE_WAIT_FAULTS:
+        marker = read_native_wait_fault(text, case).start()
+        check = check_native_rebuild_api_dump if case == NATIVE_REBUILD else check_native_shutdown_api_dump
+        calls.update(check(text, marker))
     return calls
 
 
@@ -533,7 +612,7 @@ def run_case(args, report, run):
 
 
 def list_cases(program, timeout):
-    """The cases this build of the test program offers; Release builds have no fault simulation."""
+    """The case names registered by this build of the test program."""
     result = subprocess.run([str(program.resolve()), "--list-cases"], stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, timeout=timeout)
     names = result.stdout.decode("utf-8", errors="replace").split()
@@ -549,7 +628,8 @@ def run_checks(args):
     available = [case for case in list_cases(args.test_program, args.timeout) if case in offered]
     unavailable = [case for case in args.case or () if case not in available]
     require(not unavailable, f"This build of the test program does not offer {', '.join(unavailable)}")
-    args.case = args.case or available
+    # Native wait cases are explicit in the strict runner. The rebuild case needs present fences.
+    args.case = args.case or [case for case in available if case not in NATIVE_WAIT_FAULTS]
     cases = {case: {"arguments": scenario_arguments(case, args),
                     "expectedTestExitCode": 0 if d3d12 else expected_exit_code(case)} for case in offered}
     layer_environments = {D3D12_VALIDATION: {D3D12_DEBUG_ENV: "1"}} if d3d12 else None
@@ -569,12 +649,19 @@ def run_ctest_case(args):
     print(text, end="")
     if not d3d12:
         check_diagnostics(text)
-    if result.returncode == NO_ADAPTER and not args.adapter:
-        require(len(lines(text, "No eligible presentation adapter\\.")) == 1, "The test did not report an adapter skip")
+    no_adapter = lines(text, r"No eligible presentation adapter\.")
+    if result.returncode == NO_ADAPTER and not args.adapter and no_adapter:
+        require(len(no_adapter) == 1, "The test reported more than one adapter skip")
         return NO_ADAPTER
     _, device, retirement = read_identity(text, args.backend)
     identity = f"luid:{device['luid']}" if d3d12 else device["uuid"]
     require(not args.adapter or identity == str(args.adapter), "Test selected a different adapter")
+    if result.returncode == NO_ADAPTER:
+        require(args.ctest_case == NATIVE_REBUILD and retirement.startswith("base WSI (") and
+                len(lines(text, re.escape(NATIVE_REBUILD_REQUIRES_FENCES))) == 1 and
+                not lines(text, SWAPCHAIN) and not lines(text, NATIVE_WAIT_FAULT),
+                "Unexpected native wait case skip")
+        return NO_ADAPTER
     if d3d12 and args.no_debug_layer:
         require(D3D12_PREFIX not in text, "The D3D12 test reported InfoQueues without the Debug Layer")
     elif d3d12:

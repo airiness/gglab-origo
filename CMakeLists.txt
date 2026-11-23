@@ -294,7 +294,11 @@ if(PROJECT_IS_TOP_LEVEL)
             set_tests_properties(origo-rhi-backends PROPERTIES SKIP_RETURN_CODE 77)
         endif()
 
-        add_executable(origo-rhi-swapchain-tests EXCLUDE_FROM_ALL src/rhi/tests/SwapchainTests.cpp)
+        add_executable(origo-rhi-swapchain-tests EXCLUDE_FROM_ALL
+            src/rhi/tests/SwapchainTests.cpp
+            src/rhi/tests/VulkanWaitFaults.cpp
+            src/rhi/tests/VulkanWaitFaults.h
+        )
         origo_set_msvc_options(origo-rhi-swapchain-tests)
         target_compile_definitions(origo-rhi-swapchain-tests PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
         target_include_directories(origo-rhi-swapchain-tests PRIVATE src/rhi/vulkan)
@@ -335,6 +339,9 @@ if(PROJECT_IS_TOP_LEVEL)
                     rebuild-collect-error rebuild-device-lost)
                 origo_add_swapchain_test("origo-rhi-swapchain-${scenario}" "${scenario}"
                     CONFIGURATIONS Debug Develop)
+            endforeach()
+            foreach(scenario IN ITEMS native-rebuild-collect-error native-shutdown-device-lost)
+                origo_add_swapchain_test("origo-rhi-swapchain-${scenario}" "${scenario}")
             endforeach()
         endif()
     endif()

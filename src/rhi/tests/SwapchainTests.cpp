@@ -4,6 +4,8 @@
 #include <origo/rhi/Surface.h>
 #include <origo/rhi/Swapchain.h>
 
+#include "VulkanWaitFaults.h"
+
 #if ORIGO_DEVELOPMENT_BUILD
 #include "VulkanDeviceTestAccess.h"
 #endif
@@ -24,6 +26,8 @@
 namespace
 {
     namespace rhi = origo::rhi;
+    using rhi::tests::ArmVulkanWaitFault;
+    using rhi::tests::VulkanWaitFault;
 
     enum class ExitCode
     {
@@ -74,8 +78,8 @@ namespace
     {
     };
 
-    using Scenario =
-        std::variant<WindowCancelTest, rhi::PresentMode, FaultScenario, ForeignObjectTest>;
+    using Scenario = std::variant<WindowCancelTest, rhi::PresentMode, FaultScenario,
+                                  ForeignObjectTest, VulkanWaitFault>;
     using ClearColor = std::array<float, 4>;
     constexpr ClearColor kRed{1.0f, 0.0f, 0.0f, 1.0f};
     constexpr ClearColor kCyan{0.0f, 1.0f, 1.0f, 1.0f};
@@ -849,14 +853,16 @@ namespace
         return RunClearSequence(window, dxgi ? 3 : 0);
     }
 
-#if ORIGO_DEVELOPMENT_BUILD
-    // Generation 1 queues one present; the fault plan then fails the collection that follows
-    // the rebuild to generation 2.
-    ExitCode RunRebuildFaultTest(WindowContext& window, bool lost)
+    // Generation 1 queues one present before the rebuild to generation 2.
+    ExitCode RunRebuildFaultTest(WindowContext& window, bool lost, bool nativeWait = false)
     {
         if (!PresentClear(window, false, true))
         {
             return ExitCode::Failure;
+        }
+        if (nativeWait)
+        {
+            ArmVulkanWaitFault(VulkanWaitFault::RetiredPresentFence);
         }
         const auto rebuilt = window.swapchain.Rebuild(kClientExtent);
         const auto* error = std::get_if<rhi::RhiError>(&rebuilt);
@@ -873,11 +879,13 @@ namespace
             return ExitCode::Failure;
         }
         PrintSwapchain(window.swapchain.GetInfo());
+#if ORIGO_DEVELOPMENT_BUILD
         if (lost)
         {
             ReportDeviceFault(window.queue, window.swapchain, kind);
             return ExitCode::Failure;
         }
+#endif
         if (!RunClearSequence(window))
         {
             return ExitCode::Failure;
@@ -887,7 +895,14 @@ namespace
                   << std::endl;
         return ExitCode::Success;
     }
-#endif
+
+    ExitCode RunShutdownFrames(WindowContext& window)
+    {
+        // Leave the final submission unconfirmed so shutdown must establish its completion.
+        return PresentClear(window, false, true) && PresentClear(window, true, false)
+                   ? ExitCode::Success
+                   : ExitCode::Failure;
+    }
 
     ExitCode RunScenario(WindowContext& window, const Scenario& scenario)
     {
@@ -910,15 +925,18 @@ namespace
         {
             return RunClearSequence(window) ? ExitCode::Success : ExitCode::Failure;
         }
+        if (const auto* fault = std::get_if<VulkanWaitFault>(&scenario))
+        {
+            return *fault == VulkanWaitFault::RetiredPresentFence
+                       ? RunRebuildFaultTest(window, false, true)
+                       : RunShutdownFrames(window);
+        }
 #if ORIGO_DEVELOPMENT_BUILD
         const auto fault = std::get<FaultScenario>(scenario);
         if (fault == FaultScenario::ShutdownWaitTimeout ||
             fault == FaultScenario::ShutdownDeviceLost)
         {
-            // Leave the final submission unconfirmed so shutdown must establish its completion.
-            return PresentClear(window, false, true) && PresentClear(window, true, false)
-                       ? ExitCode::Success
-                       : ExitCode::Failure;
+            return RunShutdownFrames(window);
         }
         if (fault == FaultScenario::RebuildCollectError ||
             fault == FaultScenario::RebuildDeviceLost)
@@ -955,6 +973,8 @@ namespace
         {"rebuild-chain-fifo", rhi::PresentMode::Fifo},
         {"rebuild-chain-mailbox", rhi::PresentMode::Mailbox},
         {"foreign-objects", ForeignObjectTest{}},
+        {"native-rebuild-collect-error", VulkanWaitFault::RetiredPresentFence},
+        {"native-shutdown-device-lost", VulkanWaitFault::ShutdownDeviceIdle},
 #if ORIGO_DEVELOPMENT_BUILD
         {"submit-not-enqueued", FaultScenario::SubmitNotEnqueued},
         {"cleanup-not-enqueued", FaultScenario::CleanupNotEnqueued},
@@ -1082,6 +1102,18 @@ namespace
     ExitCode RunSwapchain(rhi::Device& device, rhi::Surface& surface, const Scenario& scenario,
                           rhi::BackendKind backend)
     {
+        const auto* nativeFault = std::get_if<VulkanWaitFault>(&scenario);
+        if (nativeFault && *nativeFault == VulkanWaitFault::RetiredPresentFence)
+        {
+            const auto& details = device.GetAdapterInfo().backendDetails;
+            const auto retirement =
+                std::ranges::find(details, "swapchainRetirement", &rhi::BackendDetail::key);
+            if (retirement == details.end() || !retirement->value.ends_with(" present fences"))
+            {
+                std::cout << "Native rebuild collection requires present fences.\n";
+                return ExitCode::NoAdapter;
+            }
+        }
 #if ORIGO_DEVELOPMENT_BUILD
         if (const auto* fault = std::get_if<FaultScenario>(&scenario))
         {
@@ -1110,6 +1142,11 @@ namespace
         PrintSwapchain(swapchain.GetInfo());
         WindowContext context{queue, swapchain, backend};
         const auto status = RunScenario(context, scenario);
+        if (status == ExitCode::Success && nativeFault &&
+            *nativeFault == VulkanWaitFault::ShutdownDeviceIdle)
+        {
+            ArmVulkanWaitFault(*nativeFault);
+        }
         if (const auto error = std::move(swapchain).Shutdown())
         {
             return PrintWindowError(*error);
@@ -1230,7 +1267,8 @@ int main(int argc, char** argv)
         std::cerr << "Invalid option or value: " << argument << ' ' << value << '\n';
         return static_cast<int>(ExitCode::InvalidArguments);
     }
-    if (backend == rhi::BackendKind::D3D12 && std::holds_alternative<FaultScenario>(*scenario))
+    if (backend == rhi::BackendKind::D3D12 && (std::holds_alternative<FaultScenario>(*scenario) ||
+                                               std::holds_alternative<VulkanWaitFault>(*scenario)))
     {
         std::cerr << "The fault scenario requires Vulkan.\n";
         return static_cast<int>(ExitCode::InvalidArguments);
