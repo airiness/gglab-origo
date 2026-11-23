@@ -1,14 +1,21 @@
 #pragma once
 
 #include "../Backend.h"
-#include "VulkanGraphics.h"
+#include "VulkanAdapters.h"
 #include "VulkanResults.h"
+
+#include <array>
+#include <span>
+#include <string>
 
 namespace origo::rhi::vulkan
 {
     constexpr VkImageUsageFlags kColorTargetUsage =
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
+    // The base requirements of every device: Vulkan 1.4, a graphics queue family, timeline
+    // semaphores, synchronization2 and dynamic rendering. Device creation enables these features.
+    void CheckGraphicsCapabilities(const PhysicalAdapter& gpu, std::vector<std::string>& reasons);
     [[nodiscard]] std::optional<RhiError> CheckColorReadback(const PhysicalAdapter& gpu,
                                                              const TextureDesc& desc,
                                                              std::vector<std::string>& reasons);
@@ -83,9 +90,12 @@ namespace origo::rhi::vulkan
         uint32_t familyIndex = 0;
     };
 
+    // A submission that renders to a swapchain image waits for its acquisition and signals that
+    // the image is ready to present.
     struct SwapchainSync final : detail::SubmissionSync
     {
-        PresentSync native{};
+        VkSemaphore acquired = VK_NULL_HANDLE;
+        VkSemaphore ready = VK_NULL_HANDLE;
     };
 
     struct Device final : detail::DeviceBackend

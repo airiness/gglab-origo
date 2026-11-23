@@ -91,8 +91,6 @@ set(origo_vulkan_sources
     src/rhi/vulkan/VulkanCommandList.cpp
     src/rhi/vulkan/VulkanDevice.cpp
     src/rhi/vulkan/VulkanDevice.h
-    src/rhi/vulkan/VulkanGraphics.cpp
-    src/rhi/vulkan/VulkanGraphics.h
     src/rhi/vulkan/VulkanInstance.cpp
     src/rhi/vulkan/VulkanInstance.h
     src/rhi/vulkan/VulkanQueue.cpp

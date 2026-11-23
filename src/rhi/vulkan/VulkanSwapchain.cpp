@@ -261,14 +261,14 @@ namespace origo::rhi::vulkan
     WindowSwapchain::PrepareSubmit(uint32_t index)
     {
         auto& native = *Current().native;
-        if (const auto result = native.PreparePresent(index, kGraphicsWaitTimeoutNs);
+        if (const auto result = native.PreparePresent(index, detail::kGraphicsWaitTimeoutNs);
             result != VK_SUCCESS)
         {
             return Error("vkWaitForFences", "previous present fence of the swapchain image",
                          result);
         }
-        submissionSync.native = {syncs[activeSync].semaphore,
-                                 native.GetImage(index).readyToPresent};
+        submissionSync.acquired = syncs[activeSync].semaphore;
+        submissionSync.ready = native.GetImage(index).readyToPresent;
         return &submissionSync;
     }
 
@@ -300,7 +300,7 @@ namespace origo::rhi::vulkan
             if (sync.fenceBusy)
             {
                 const auto result = vkWaitForFences(owner.device, 1, &sync.fence, VK_TRUE,
-                                                    vulkan::kGraphicsWaitTimeoutNs);
+                                                    detail::kGraphicsWaitTimeoutNs);
                 if (result != VK_SUCCESS)
                 {
                     return Error("vkWaitForFences", "swapchain shutdown: acquire fence", result);
@@ -317,7 +317,7 @@ namespace origo::rhi::vulkan
             for (const auto& generation : generations)
             {
                 const auto result =
-                    generation.native->WaitForPresents(vulkan::kGraphicsWaitTimeoutNs);
+                    generation.native->WaitForPresents(detail::kGraphicsWaitTimeoutNs);
                 if (result != VK_SUCCESS)
                 {
                     return Error("vkWaitForFences", "swapchain shutdown: present fences", result);
@@ -409,7 +409,7 @@ namespace origo::rhi::vulkan
             return RhiError{operation, "the surface no longer supports MAILBOX", {}};
         }
         // No submitted batch may still write a generation while it is replaced (F6).
-        auto waited = progress.Wait(progress.LastSubmitted(), vulkan::kGraphicsWaitTimeoutNs);
+        auto waited = progress.Wait(progress.LastSubmitted(), detail::kGraphicsWaitTimeoutNs);
         if (auto* error = std::get_if<RhiError>(&waited))
         {
             return std::move(*error);

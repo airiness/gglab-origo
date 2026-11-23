@@ -35,6 +35,75 @@ namespace origo::rhi
             vulkan::AddSwapchainRetirementDetail(adapter, presentFenceExtension);
         }
 
+        // Enables the features that CheckGraphicsCapabilities requires.
+        std::variant<VkDevice, RhiError>
+        CreateGraphicsDevice(const vulkan::PhysicalAdapter& gpu, uint32_t queueFamilyIndex,
+                             std::span<const char* const> extensions, void* additionalFeatures)
+        {
+            const float priority = 1.0f;
+            VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+            queue.queueFamilyIndex = queueFamilyIndex;
+            queue.queueCount = 1;
+            queue.pQueuePriorities = &priority;
+
+            VkPhysicalDeviceVulkan13Features enabled13{
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+            enabled13.synchronization2 = VK_TRUE;
+            enabled13.dynamicRendering = VK_TRUE;
+            enabled13.pNext = additionalFeatures;
+            VkPhysicalDeviceVulkan12Features enabled12{
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+            enabled12.timelineSemaphore = VK_TRUE;
+            enabled12.pNext = &enabled13;
+            VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+            info.pNext = &enabled12;
+            info.queueCreateInfoCount = 1;
+            info.pQueueCreateInfos = &queue;
+            info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+            info.ppEnabledExtensionNames = extensions.data();
+            VkDevice device = VK_NULL_HANDLE;
+            const VkResult result = vkCreateDevice(gpu.handle, &info, nullptr, &device);
+            if (result != VK_SUCCESS)
+            {
+                return RhiError{"vkCreateDevice", gpu.info.name, vulkan::Code(result)};
+            }
+            return device;
+        }
+    }
+
+    void vulkan::CheckGraphicsCapabilities(const PhysicalAdapter& gpu,
+                                           std::vector<std::string>& reasons)
+    {
+        if (!gpu.graphicsQueueFamilyIndex)
+        {
+            reasons.emplace_back("no graphics queue family");
+        }
+        if (gpu.apiVersion < VK_API_VERSION_1_4)
+        {
+            reasons.emplace_back("Vulkan 1.4 required");
+            return;
+        }
+
+        VkPhysicalDeviceVulkan12Features features12{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        VkPhysicalDeviceVulkan13Features features13{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        features.pNext = &features12;
+        features12.pNext = &features13;
+        vkGetPhysicalDeviceFeatures2(gpu.handle, &features);
+        if (!features12.timelineSemaphore)
+        {
+            reasons.emplace_back("timelineSemaphore unavailable");
+        }
+        if (!features13.synchronization2)
+        {
+            reasons.emplace_back("synchronization2 unavailable");
+        }
+        if (!features13.dynamicRendering)
+        {
+            reasons.emplace_back("dynamicRendering unavailable");
+        }
     }
 
     std::optional<uint32_t> vulkan::FindMemoryType(const VkPhysicalDeviceMemoryProperties& memory,
@@ -138,9 +207,9 @@ namespace origo::rhi
         VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
         maintenance.swapchainMaintenance1 = VK_TRUE;
-        auto created = vulkan::CreateGraphicsDevice(gpu, queue.familyIndex,
-                                                    std::span(deviceExtensions, extensionCount),
-                                                    presentFenceExtension ? &maintenance : nullptr);
+        auto created = CreateGraphicsDevice(gpu, queue.familyIndex,
+                                            std::span(deviceExtensions, extensionCount),
+                                            presentFenceExtension ? &maintenance : nullptr);
         if (auto* error = std::get_if<RhiError>(&created))
         {
             return std::move(*error);
@@ -211,7 +280,11 @@ namespace origo::rhi
         {
             return RhiError{"vkGetDeviceQueue", gpu.info.name + ": no graphics queue returned", {}};
         }
-        const auto result = vulkan::CreateGraphicsTimeline(native, &queue.timeline);
+        VkSemaphoreTypeCreateInfo timelineType{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+        timelineType.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+        VkSemaphoreCreateInfo timelineInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        timelineInfo.pNext = &timelineType;
+        const auto result = vkCreateSemaphore(native, &timelineInfo, nullptr, &queue.timeline);
         if (result != VK_SUCCESS)
         {
             queue.timeline = VK_NULL_HANDLE;

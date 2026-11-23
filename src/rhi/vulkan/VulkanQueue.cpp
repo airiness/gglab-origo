@@ -76,8 +76,11 @@ namespace origo::rhi::vulkan
     std::variant<CompletionStatus, RhiError> GraphicsQueue::Wait(uint64_t value, uint64_t timeoutNs,
                                                                  const char* context)
     {
-        const auto result = WaitForGraphics(owner.device, timeline, value, timeoutNs);
-        return ClassifyTimelineWait(result, context);
+        VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+        wait.semaphoreCount = 1;
+        wait.pSemaphores = &timeline;
+        wait.pValues = &value;
+        return ClassifyTimelineWait(vkWaitSemaphores(owner.device, &wait, timeoutNs), context);
     }
 
     RhiError GraphicsQueue::DescribeTimeout(const char* context) const
@@ -89,11 +92,29 @@ namespace origo::rhi::vulkan
     GraphicsQueue::Submit(detail::CommandStorage& storage, uint64_t value,
                           const detail::SubmissionSync* sync, const char* context)
     {
-        const auto commands = static_cast<GraphicsCommands&>(storage).commands;
-        const auto present =
-            sync ? std::make_optional(static_cast<const SwapchainSync*>(sync)->native)
-                 : std::nullopt;
-        const auto result = SubmitGraphics(queue, commands, timeline, value, present);
-        return ClassifySubmit(result, context);
+        VkCommandBufferSubmitInfo command{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        command.commandBuffer = static_cast<GraphicsCommands&>(storage).commands;
+        VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        VkSemaphoreSubmitInfo signals[] = {{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO},
+                                           {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
+        signals[0].semaphore = timeline;
+        signals[0].value = value;
+        signals[0].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        submit.commandBufferInfoCount = 1;
+        submit.pCommandBufferInfos = &command;
+        submit.signalSemaphoreInfoCount = 1;
+        submit.pSignalSemaphoreInfos = signals;
+        if (const auto* present = static_cast<const SwapchainSync*>(sync))
+        {
+            wait.semaphore = present->acquired;
+            wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            submit.waitSemaphoreInfoCount = 1;
+            submit.pWaitSemaphoreInfos = &wait;
+            signals[1].semaphore = present->ready;
+            signals[1].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            submit.signalSemaphoreInfoCount = 2;
+        }
+        return ClassifySubmit(vkQueueSubmit2(queue, 1, &submit, VK_NULL_HANDLE), context);
     }
 }
