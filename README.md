@@ -51,8 +51,10 @@ cmake --preset windows-vs2026-x64 -B build/d3d12-only -DORIGO_ENABLE_VULKAN=OFF
 cmake --build build/d3d12-only --config Develop
 ```
 
-The `origo::rhi` target exposes the same API in each configuration. For a
-D3D12-only build, embedders set `InstanceDesc::backend` to `BackendKind::D3D12`.
+The `origo::rhi` target exposes the same API in each configuration. It passes
+`ORIGO_RHI_HAS_VULKAN` and `ORIGO_RHI_HAS_D3D12` as `0` or `1` to targets that
+link to it. For a D3D12-only build, embedders set `InstanceDesc::backend` to
+`BackendKind::D3D12`.
 
 ## Tests
 

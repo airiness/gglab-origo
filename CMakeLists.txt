@@ -12,10 +12,6 @@ endif()
 if(PROJECT_IS_TOP_LEVEL AND WIN32)
     option(ORIGO_BUILD_D3D12_CAPABILITY_PROBE "Build the D3D12 capability probe" OFF)
 endif()
-set(origo_backend_definitions
-    ORIGO_RHI_HAS_VULKAN=$<BOOL:${ORIGO_ENABLE_VULKAN}>
-    ORIGO_RHI_HAS_D3D12=$<BOOL:${ORIGO_ENABLE_D3D12}>
-)
 set(origo_disabled_sources)
 include(cmake/SourceTree.cmake)
 # Origo's own solution uses folders. An embedding project controls its solution layout.
@@ -59,7 +55,10 @@ add_library(origo_rhi STATIC
 add_library(origo::rhi ALIAS origo_rhi)
 origo_set_msvc_options(origo_rhi)
 target_compile_features(origo_rhi PUBLIC cxx_std_20)
-target_compile_definitions(origo_rhi PRIVATE ${origo_backend_definitions})
+target_compile_definitions(origo_rhi PUBLIC
+    ORIGO_RHI_HAS_VULKAN=$<BOOL:${ORIGO_ENABLE_VULKAN}>
+    ORIGO_RHI_HAS_D3D12=$<BOOL:${ORIGO_ENABLE_D3D12}>
+)
 target_link_libraries(origo_rhi PRIVATE origo::core)
 target_sources(origo_rhi PUBLIC
     FILE_SET HEADERS
@@ -201,8 +200,7 @@ if(ORIGO_BUILD_SANDBOX)
         apps/sandbox/ExitCode.h
         apps/sandbox/WindowHost.h
     )
-    target_compile_definitions(origo-sandbox PRIVATE
-        ORIGO_BUILD_CONFIGURATION="$<CONFIG>" ${origo_backend_definitions})
+    target_compile_definitions(origo-sandbox PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
     origo_set_msvc_options(origo-sandbox)
     target_link_libraries(origo-sandbox PRIVATE origo::core origo::rhi nlohmann_json::nlohmann_json)
     if(WIN32)
@@ -223,7 +221,6 @@ if(PROJECT_IS_TOP_LEVEL)
     option(BUILD_TESTING "Build and register Origo tests" ON)
     add_executable(origo-rhi-readback-tests EXCLUDE_FROM_ALL src/rhi/tests/ReadbackTests.cpp)
     origo_set_msvc_options(origo-rhi-readback-tests)
-    target_compile_definitions(origo-rhi-readback-tests PRIVATE ${origo_backend_definitions})
     target_link_libraries(origo-rhi-readback-tests PRIVATE origo::rhi)
     if(ORIGO_ENABLE_D3D12)
         origo_deploy_agility_sdk(origo-rhi-readback-tests)
@@ -362,8 +359,7 @@ if(PROJECT_IS_TOP_LEVEL)
             src/rhi/tests/SwapchainTests.cpp
         )
         origo_set_msvc_options(origo-rhi-swapchain-tests)
-        target_compile_definitions(origo-rhi-swapchain-tests PRIVATE
-            ORIGO_BUILD_CONFIGURATION="$<CONFIG>" ${origo_backend_definitions})
+        target_compile_definitions(origo-rhi-swapchain-tests PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
         target_link_libraries(origo-rhi-swapchain-tests PRIVATE origo::rhi user32)
         if(ORIGO_ENABLE_VULKAN)
             target_sources(origo-rhi-swapchain-tests PRIVATE ${origo_vulkan_wait_fault_sources})
@@ -429,4 +425,10 @@ endif()
 # Check platform sources on Windows, where the Win32 file lists are active.
 if(PROJECT_IS_TOP_LEVEL AND WIN32)
     origo_check_source_trees(${origo_disabled_sources})
+endif()
+
+# Reject undefined names in the backend preprocessor checks.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    set_property(SOURCE src/rhi/Instance.cpp src/rhi/tests/SwapchainTests.cpp
+        APPEND PROPERTY COMPILE_OPTIONS /we4668)
 endif()
