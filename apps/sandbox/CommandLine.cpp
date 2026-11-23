@@ -5,18 +5,25 @@
 #include <bit>
 #include <charconv>
 #include <cmath>
+#include <ostream>
 
 namespace origo::sandbox
 {
     namespace
     {
         constexpr std::string_view kUsage =
-            "Usage: origo-sandbox [--backend vulkan|d3d12] (--list-adapters | [--window "
-            "[--background] | --capture-clears R G B A R G B A [--readback-row-alignment <bytes>]] "
-            "[--adapter <uuid>|luid:<16 hexadecimal digits>])";
+            "Usage:\n"
+            "  origo-sandbox [--backend <backend>] [--adapter <id>]\n"
+            "  origo-sandbox --list-adapters [--backend <backend>]\n"
+            "  origo-sandbox --window [--background] [--backend <backend>] [--adapter <id>]\n"
+            "  origo-sandbox --capture-clears R G B A R G B A [--readback-row-alignment <bytes>]\n"
+            "                [--backend <backend>] [--adapter <id>]\n"
+            "  origo-sandbox --help";
         constexpr int kCaptureChannelCount =
             static_cast<int>(ClearPair{}.size() * ClearColor{}.size());
         constexpr std::array kBackends{rhi::BackendKind::Vulkan, rhi::BackendKind::D3D12};
+        constexpr rhi::BackendKind kDefaultBackend =
+            ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
     }
 
     std::string_view FormatBackend(rhi::BackendKind backend)
@@ -24,9 +31,37 @@ namespace origo::sandbox
         return backend == rhi::BackendKind::D3D12 ? "d3d12" : "vulkan";
     }
 
+    void PrintCommandLineHelp(std::ostream& output)
+    {
+        const auto defaultBackend = FormatBackend(kDefaultBackend);
+        const auto availableBackends = ORIGO_RHI_HAS_VULKAN && ORIGO_RHI_HAS_D3D12
+                                           ? std::string_view{"vulkan, d3d12"}
+                                           : defaultBackend;
+        output
+            << kUsage
+            << "\n\nWith no action, initialize an offscreen device and exit.\n\n"
+               "Options:\n"
+               "  -h, --help                 Show this help and exit.\n"
+               "  --list-adapters            List adapters and capabilities.\n"
+               "  --window                   Open a clear-color window (Windows only).\n"
+               "  --background               Open the window without activating it.\n"
+               "  --capture-clears           Read back two clears with RGBA channels in [0, 1].\n"
+               "  --readback-row-alignment   Request power-of-two row alignment for captures.\n"
+               "  --backend <backend>        Select a graphics backend.\n"
+               "  --adapter <id>             Select a Vulkan UUID or a luid:<16 hex digits>.\n\n"
+               "Backends in this build: "
+            << availableBackends << " (default: " << defaultBackend << ")\n";
+    }
+
     CommandLineResult ParseCommandLine(int argc, const char* const* argv)
     {
+        if (argc == 2 &&
+            (std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h"))
+        {
+            return HelpCommand{};
+        }
         OffscreenOptions options;
+        options.backend = kDefaultBackend;
         bool list = false;
         bool window = false;
         bool background = false;

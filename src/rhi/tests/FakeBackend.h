@@ -1,0 +1,122 @@
+#pragma once
+
+#include "../Backend.h"
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+// A test backend without native objects. Tests script the native results and decide when submitted
+// work completes, and the shared RHI code runs on top of it unchanged. Presentation uses an
+// in-memory surface and images. The fake has one adapter and one device at a time.
+namespace origo::rhi::fake
+{
+    // The native operations that tests script and find in the call log.
+    enum class Operation
+    {
+        CreateDevice,
+        CreateTexture,
+        CreateBuffer,
+        CreateStorage,
+        Reset,
+        Begin,
+        End,
+        Submit,
+        Query,
+        Wait,
+        ShutdownWait,
+        Map,
+        Acquire,
+        Present,
+        Rebuild,
+        DrainPresentation
+    };
+
+    // A scripted native result. Submit and Present accept a not-enqueued result, Present also
+    // accepts an error that says whether the image was returned, the waits can time out, and all
+    // operations can report an error.
+    using Outcome = std::variant<RhiError, detail::NativeNotEnqueued, detail::NativePresentError,
+                                 CompletionStatus>;
+
+    struct Call
+    {
+        Operation operation;
+        // The timeline value of a submission, present or wait, otherwise zero.
+        uint64_t value = 0;
+    };
+
+    struct PresentedFrame
+    {
+        uint64_t generation;
+        uint32_t imageIndex;
+        uint64_t point;
+        std::optional<std::array<float, 4>> color;
+
+        bool operator==(const PresentedFrame&) const = default;
+    };
+
+    // Native objects that still exist. Objects kept until exit stay counted.
+    struct LiveObjects
+    {
+        size_t instances = 0;
+        size_t devices = 0;
+        size_t storages = 0;
+        size_t textures = 0;
+        size_t buffers = 0;
+        size_t surfaces = 0;
+        size_t swapchains = 0;
+        size_t swapchainImages = 0;
+    };
+
+    // The native side of the fake adapter. It must outlive every instance created from it.
+    struct Gpu
+    {
+        // Makes the nth call of an operation, counted from 1, report the outcome. With andLater,
+        // every later call reports it too.
+        void Plan(Operation operation, uint64_t call, Outcome outcome, bool andLater = false);
+        // The GPU finishes the submitted work through the value.
+        void Complete(uint64_t value);
+        [[nodiscard]] size_t CountCalls(Operation operation) const;
+
+        std::vector<Call> calls;
+        std::vector<PresentedFrame> presented;
+        LiveObjects live;
+        // Native rules the shared code broke, such as destroying an object that submitted work
+        // still uses.
+        std::vector<std::string> violations;
+        // The graphics timeline: the last submitted value and the last completed value.
+        uint64_t submitted = 0;
+        uint64_t completed = 0;
+        // A reported device loss ends all work at once.
+        bool lost = false;
+        // The shared code asked to keep the device and its native children until exit.
+        bool retainDevice = false;
+
+        // Used by the fake objects.
+        struct Planned
+        {
+            Operation operation;
+            uint64_t call;
+            Outcome outcome;
+            bool andLater;
+        };
+        // Logs a call and returns the outcome scripted for it, if any.
+        [[nodiscard]] std::optional<Outcome> Record(Operation operation, uint64_t value = 0);
+        [[nodiscard]] bool InUse(uint64_t lastUse) const { return lastUse > completed && !lost; }
+        void RecordViolation(std::string message) { violations.push_back(std::move(message)); }
+
+        std::vector<Planned> plans;
+        // Resources that recorded commands can name, by id, with their last submitted use.
+        std::map<uint64_t, uint64_t> resourceUses;
+        uint64_t nextResource = 1;
+    };
+
+    // An instance whose single adapter is the GPU. The instance reports the Vulkan backend kind,
+    // which only labels it.
+    [[nodiscard]] rhi::Instance CreateInstance(Gpu& gpu);
+}

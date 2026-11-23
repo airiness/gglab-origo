@@ -24,19 +24,19 @@ cleanup: acquisition 1, generation 1, image 0, graphics timeline 1, present acce
 Window cancellation test passed: 1 cleanup submissions
 Released swapchain generation 1: shutdown
 """
-DEVICE_LOST = """\
+NATIVE_IDLE_FRAMES = """\
 Acquired window image: acquisition 1, generation 1, image 0
 Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
-Fault test: submitted timeline 1; present accepted
-Fault test: confirmed timeline 1
 Acquired window image: acquisition 2, generation 1, image 1
-[simulation] vkQueueSubmit2: swapchain frame at timeline 2, call 2; skipped Vulkan call (VkResult -4)
-vkQueueSubmit2: swapchain frame (VkResult -4)
-Fault test stopped: the device fault blocks further acquire and begin
-Released swapchain generation 1: shutdown
-vkQueueSubmit2: swapchain frame; last submitted timeline 1, last confirmed timeline 1; unreturned acquisition 2 (generation 1, image 1, acquired) (VkResult -4)
-vkQueueSubmit2: swapchain frame; last submitted timeline 1, last confirmed timeline 1 (VkResult -4)
+Presented cyan: image 1, graphics timeline 2, generation 1, acquisition 2
 """
+NATIVE_IDLE_FAULT = "Vulkan wait fault: vkDeviceWaitIdle completed; returning VkResult -4\n"
+NATIVE_IDLE_DIAGNOSTIC = (
+    "vkDeviceWaitIdle: swapchain shutdown: device idle; last submitted timeline 2, "
+    "last confirmed timeline 2; no unreturned image (VkResult -4)\n"
+)
+NATIVE_IDLE = (NATIVE_IDLE_FRAMES + NATIVE_IDLE_FAULT +
+               "Released swapchain generation 1: shutdown\n" + NATIVE_IDLE_DIAGNOSTIC)
 REBUILD_CHAIN = """\
 Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO
 Acquired window image: acquisition 1, generation 1, image 0
@@ -57,26 +57,11 @@ Presented cyan: image 0, graphics timeline 5, generation 3, acquisition 5
 Released swapchain generation 3: shutdown
 """
 GENERATION_1 = "Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO\n"
-EXECUTION_UNKNOWN = GENERATION_1 + """\
-Acquired window image: acquisition 1, generation 1, image 0
-Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
-Fault test: submitted timeline 1; present accepted
-Fault test: confirmed timeline 1
-Acquired window image: acquisition 2, generation 1, image 1
-[simulation] vkQueueSubmit2: swapchain frame at timeline 2, call 2; skipped Vulkan call (VkResult -13)
-vkQueueSubmit2: swapchain frame (VkResult -13)
-Fault test stopped: the device fault blocks further acquire and begin
-vkQueueSubmit2: swapchain frame; last submitted timeline 1, last confirmed timeline 1; unreturned acquisition 2 (generation 1, image 1, acquired) (VkResult -13)
-Retained Vulkan device until process exit
-vkQueueSubmit2: swapchain frame; last submitted timeline 1, last confirmed timeline 1 (VkResult -13)
-Retained Vulkan surface until process exit
-Retained Vulkan instance until process exit
-"""
 REBUILD_COLLECT_ERROR = GENERATION_1 + """\
 Acquired window image: acquisition 1, generation 1, image 0
 Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
-[simulation] vkWaitForFences: swapchain rebuild collection at timeline 1, call 1; skipped Vulkan call (VkResult -1)
-vkWaitForFences: swapchain rebuild collection (VkResult -1)
+Vulkan wait fault: vkWaitForFences completed; returning VkResult -1
+vkWaitForFences: retired swapchain presents (VkResult -1)
 Swapchain generation 2: 640x360, BGRA8_SRGB, 2 images, FIFO
 Released swapchain generation 1: present fences
 Acquired window image: acquisition 2, generation 2, image 0
@@ -85,17 +70,6 @@ Acquired window image: acquisition 3, generation 2, image 1
 Presented cyan: image 1, graphics timeline 3, generation 2, acquisition 3
 Rebuild collection test: generation 2 stayed usable after the failed collection
 Released swapchain generation 2: shutdown
-"""
-REBUILD_DEVICE_LOST = GENERATION_1 + """\
-Acquired window image: acquisition 1, generation 1, image 0
-Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
-[simulation] vkWaitForFences: swapchain rebuild collection at timeline 1, call 1; skipped Vulkan call (VkResult -4)
-vkWaitForFences: swapchain rebuild collection (VkResult -4)
-Swapchain generation 2: 640x360, BGRA8_SRGB, 2 images, FIFO
-Fault test stopped: the device fault blocks further acquire and begin
-Released swapchain generation 1: shutdown
-Released swapchain generation 2: shutdown
-vkWaitForFences: swapchain rebuild collection; last submitted timeline 1, last confirmed timeline 1; no unreturned image (VkResult -4)
 """
 DXGI = runner.DXGI_RETIREMENT
 DXGI_IDENTITY = """\
@@ -165,13 +139,16 @@ class SwapchainChecksTests(unittest.TestCase):
             f"Swapchain retirement: {BASE_WSI}\n"
             "Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO\n"
         )
-        args = SimpleNamespace(test_program=Path("test.exe"), ctest_case="device-lost",
+        args = SimpleNamespace(test_program=Path("test.exe"), ctest_case=runner.NATIVE_SHUTDOWN,
                                backend="vulkan", adapter=None, timeout=1)
+        log = identity + NATIVE_IDLE
         with mock.patch.object(runner.subprocess, "run") as run, redirect_stdout(io.StringIO()):
-            run.return_value = subprocess.CompletedProcess([], 1, (identity + DEVICE_LOST).encode())
+            run.return_value = subprocess.CompletedProcess([], 1, log.encode())
             self.assertEqual(runner.run_ctest_case(args), 0)
-            run.return_value = subprocess.CompletedProcess([], 1, identity.encode())
-            with self.assertRaisesRegex(ValueError, "Acquisition identifiers are missing"):
+            without_fault = log.replace(NATIVE_IDLE_FAULT, "", 1)
+            run.return_value = subprocess.CompletedProcess([], 1, without_fault.encode())
+            with self.assertRaisesRegex(ValueError,
+                                        "^Expected one error after completing the real Vulkan wait$"):
                 runner.run_ctest_case(args)
 
     def test_cancellation_returns_original_image_on_the_requested_path(self):
@@ -191,37 +168,28 @@ class SwapchainChecksTests(unittest.TestCase):
             with self.subTest(after=after), self.assertRaisesRegex(ValueError, error):
                 runner.check_cancellation(RECORDED_CLOSE.replace(before, after), "record", "close", BASE_WSI)
 
-    def test_device_fault_reports_the_unreturned_image_at_shutdown(self):
-        fault = runner.FAULTS["device-lost"]
-        evidence = runner.check_fault(DEVICE_LOST, "device-lost", fault)
-        self.assertEqual(evidence["unreturnedAcquisition"]["acquisition"], 2)
-        self.assertEqual(evidence["lastSubmittedTimelineValue"], 1)
-        self.assertEqual(evidence["simulations"][0]["call"], 2)
-        with self.assertRaisesRegex(ValueError, "submitted or confirmed"):
-            runner.check_fault(DEVICE_LOST + "Fault test: confirmed timeline 2\n", "device-lost", fault)
-        with self.assertRaisesRegex(ValueError, "Shutdown diagnostic"):
-            runner.check_fault(DEVICE_LOST.replace("unreturned acquisition 2", "unreturned acquisition 3"),
-                               "device-lost", fault)
-        with self.assertRaisesRegex(ValueError, "call number"):
-            runner.check_fault(DEVICE_LOST.replace("call 2;", "call 1;"), "device-lost", fault)
+    def test_native_fault_must_release_the_window_objects(self):
+        text = GENERATION_1 + NATIVE_IDLE
+        evidence = runner.check_case(text, runner.NATIVE_SHUTDOWN, 1, BASE_WSI)
+        self.assertEqual(evidence["retainedUntilExit"], [])
+        with self.assertRaisesRegex(ValueError, "Expected test exit 1"):
+            runner.check_case(text, runner.NATIVE_SHUTDOWN, 0, BASE_WSI)
+        with self.assertRaisesRegex(ValueError, "Teardown retained"):
+            runner.check_case(text + "Retained Vulkan device until process exit\n",
+                              runner.NATIVE_SHUTDOWN, 1, BASE_WSI)
 
-    def test_unknown_execution_keeps_native_objects_until_exit(self):
-        evidence = runner.check_case(EXECUTION_UNKNOWN, "execution-unknown", 1, BASE_WSI)
-        self.assertEqual(evidence["retainedUntilExit"], ["device", "instance", "surface"])
-        self.assertEqual(evidence["generationReleases"], [])
-        for text, case, error in (
-            (EXECUTION_UNKNOWN.replace("Retained Vulkan surface until process exit\n", ""), "execution-unknown",
-             "Teardown retained"),
-            (EXECUTION_UNKNOWN + "Released swapchain generation 1: shutdown\n", "execution-unknown",
-             "released although"),
-            (GENERATION_1 + DEVICE_LOST + "Retained Vulkan device until process exit\n", "device-lost",
-             "Teardown retained"),
-        ):
-            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
-                runner.check_case(text, case, 1, BASE_WSI)
+    def test_unconfirmed_teardown_fails_on_both_backends(self):
+        marker = "device teardown: completion unconfirmed (wait: timed out)\n"
+        for text, case, exit_code, retirement in (
+                (GENERATION_1 + NATIVE_IDLE, runner.NATIVE_SHUTDOWN, 1, BASE_WSI),
+                (DXGI_RECORD_REBUILD, "cancel-record-rebuild", 0, DXGI)):
+            with self.subTest(retirement=retirement):
+                runner.check_case(text, case, exit_code, retirement)
+                with self.assertRaisesRegex(ValueError, "^device teardown: completion unconfirmed"):
+                    runner.check_case(text + marker, case, exit_code, retirement)
 
     def test_failed_rebuild_collection_keeps_the_new_generation(self):
-        evidence = runner.check_case(REBUILD_COLLECT_ERROR, "rebuild-collect-error", 0, PRESENT_FENCES)
+        evidence = runner.check_case(REBUILD_COLLECT_ERROR, runner.NATIVE_REBUILD, 0, PRESENT_FENCES)
         self.assertEqual([release["release"] for release in evidence["generationReleases"]],
                          ["present fences", "shutdown"])
         late = REBUILD_COLLECT_ERROR.replace("Released swapchain generation 1: present fences\n", "").replace(
@@ -231,43 +199,19 @@ class SwapchainChecksTests(unittest.TestCase):
                                                 "Presented cyan: image 0, graphics timeline 2")
         for text, error in ((late, "Old generation 1 was not released"),
                             (swapped, "red then cyan after the failed collection"),
-                            (REBUILD_COLLECT_ERROR.replace("call 1;", "call 2;"), "one simulated collection")):
+                            (REBUILD_COLLECT_ERROR.replace("returning VkResult -1", "returning VkResult -4"),
+                             "one error after completing")):
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
-                runner.check_case(text, "rebuild-collect-error", 0, PRESENT_FENCES)
-
-        lost = runner.check_case(REBUILD_DEVICE_LOST, "rebuild-device-lost", 1, BASE_WSI)
-        self.assertIn("no unreturned image", lost["shutdownDiagnostic"])
-        with self.assertRaisesRegex(ValueError, "Expected test exit 1"):
-            runner.check_case(REBUILD_DEVICE_LOST, "rebuild-device-lost", 0, BASE_WSI)
-        with self.assertRaisesRegex(ValueError, "block further acquire"):
-            runner.check_case(REBUILD_DEVICE_LOST.replace(runner.DEVICE_FAULT_STOP + "\n", ""),
-                              "rebuild-device-lost", 1, BASE_WSI)
+                runner.check_case(text, runner.NATIVE_REBUILD, 0, PRESENT_FENCES)
 
     def test_shutdown_only_fault_must_follow_successful_presentations(self):
-        frames = ("Acquired window image: acquisition 1, generation 1, image 0\n"
-                  "Presented red: image 0, graphics timeline 1, generation 1, acquisition 1\n"
-                  "Acquired window image: acquisition 2, generation 1, image 1\n"
-                  "Presented cyan: image 1, graphics timeline 2, generation 1, acquisition 2\n")
-        sim = ("[simulation] vkDeviceWaitIdle: swapchain shutdown at timeline 2, call 1; "
-               "skipped Vulkan call (VkResult -4)\n")
-        diagnostic = ("vkDeviceWaitIdle: swapchain shutdown: device idle; last submitted timeline 2, "
-                      "last confirmed timeline 2; no unreturned image (VkResult -4)\n")
-        case = "shutdown-device-lost"
-        self.assertEqual(runner.check_shutdown_fault(frames + sim + diagnostic, case)["confirmedTimelineValue"], 2)
+        self.assertEqual(runner.check_shutdown_fault(NATIVE_IDLE)["confirmedTimelineValue"], 2)
         with self.assertRaisesRegex(ValueError, "final drain failure diagnostic"):
-            runner.check_shutdown_fault(frames + sim, case)
+            runner.check_shutdown_fault(NATIVE_IDLE_FRAMES + NATIVE_IDLE_FAULT)
         with self.assertRaisesRegex(ValueError, "only during the swapchain's final drain"):
-            runner.check_shutdown_fault(sim + frames + diagnostic, case)
-
-        timeout = ("[simulation] vkWaitSemaphores: swapchain shutdown at timeline 2, call 1; "
-                   "skipped Vulkan call (VkResult 2)\n"
-                   "vkWaitSemaphores: swapchain shutdown: graphics timeline; last submitted timeline 2, "
-                   "last confirmed timeline 1; no unreturned image (VkResult 2)\n")
-        self.assertEqual(runner.check_shutdown_fault(frames + timeout, "shutdown-wait-timeout")
-                         ["confirmedTimelineValue"], 1)
+            runner.check_shutdown_fault(NATIVE_IDLE_FAULT + NATIVE_IDLE_FRAMES + NATIVE_IDLE_DIAGNOSTIC)
         with self.assertRaisesRegex(ValueError, "unexpected confirmed point"):
-            runner.check_shutdown_fault(frames + timeout.replace("confirmed timeline 1", "confirmed timeline 2"),
-                                        "shutdown-wait-timeout")
+            runner.check_shutdown_fault(NATIVE_IDLE.replace("confirmed timeline 2", "confirmed timeline 1"))
 
     def test_rebuild_chain_releases_both_old_generations_from_the_third(self):
         evidence = runner.check_rebuild_chain(REBUILD_CHAIN, "fifo", BASE_WSI)
@@ -310,13 +254,13 @@ class SwapchainChecksTests(unittest.TestCase):
             sandbox = root / "sandbox.exe"
             sandbox.write_bytes(b"sandbox fixture")
             args = SimpleNamespace(test_program=sandbox, output=root / "run", backend="vulkan", adapter=None,
-                                   timeout=1, api_dump=False, case=["device-lost", "wait-exhausted"])
+                                   timeout=1, api_dump=False, case=[runner.NATIVE_REBUILD, runner.NATIVE_SHUTDOWN])
 
             def run(command, *, stdout, timeout, **kwargs):
                 if command[-1] == "--list-cases":
                     return subprocess.CompletedProcess(command, 0, "\n".join(runner.CASES).encode())
                 stdout.write(b"partial sandbox log\n")
-                if command[-1] == "device-lost":
+                if command[-1] == runner.NATIVE_REBUILD:
                     raise subprocess.TimeoutExpired(command, timeout)
                 return subprocess.CompletedProcess(command, 1)
 
@@ -354,9 +298,9 @@ class SwapchainChecksTests(unittest.TestCase):
                 report = json.loads((default.output / "manifest.json").read_text(encoding="utf-8"))
                 self.assertEqual([run["case"] for run in report["runs"]],
                                  ["cancel-acquire-close", "foreign-objects"])
-                self.assertIn("device-lost", report["notRun"])
-                with self.assertRaisesRegex(ValueError, "does not offer device-lost"):
-                    runner.run_checks(args("fault", ["device-lost"]))
+                self.assertIn(runner.NATIVE_SHUTDOWN, report["notRun"])
+                with self.assertRaisesRegex(ValueError, f"does not offer {runner.NATIVE_SHUTDOWN}"):
+                    runner.run_checks(args("fault", [runner.NATIVE_SHUTDOWN]))
                 listed[0] = b"foreign-objects\nunknown-case\n"
                 with self.assertRaisesRegex(ValueError, "does not match this runner: unknown-case"):
                     runner.run_checks(args("unknown"))
@@ -386,7 +330,7 @@ class SwapchainChecksTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Expected test exit 0"):
             runner.check_case(DXGI_RECORD_REBUILD, "cancel-record-rebuild", 1, DXGI)
         with self.assertRaisesRegex(ValueError, "requires the Vulkan backend"):
-            runner.check_case(DXGI_RECORD_REBUILD, "device-lost", 0, DXGI)
+            runner.check_case(DXGI_RECORD_REBUILD, runner.NATIVE_SHUTDOWN, 0, DXGI)
 
     def test_dxgi_continue_reacquires_the_same_back_buffer(self):
         evidence = runner.check_case(DXGI_ACQUIRE_CONTINUE, "cancel-acquire-continue", 0, DXGI)

@@ -12,10 +12,17 @@ namespace origo::rhi
             switch (desc.backend)
             {
             case BackendKind::Vulkan:
+#if ORIGO_RHI_HAS_VULKAN
                 return detail::CreateVulkanInstance(desc);
+#else
+                return RhiError{
+                    "instance creation", "Vulkan backend is disabled in this build", {}};
+#endif
             case BackendKind::D3D12:
-#if ORIGO_PLATFORM(WINDOWS)
+#if ORIGO_RHI_HAS_D3D12
                 return detail::CreateD3D12Instance(desc);
+#elif ORIGO_PLATFORM(WINDOWS)
+                return RhiError{"instance creation", "D3D12 backend is disabled in this build", {}};
 #else
                 return RhiError{"instance creation", "D3D12 is available only on Windows", {}};
 #endif
@@ -35,6 +42,12 @@ namespace origo::rhi
         ORIGO_DEV_ASSERT(ownerThread == std::this_thread::get_id());
     }
 
+    Instance InstanceAssembly::Assemble(BackendKind kind,
+                                        std::unique_ptr<detail::InstanceBackend> backend)
+    {
+        return Instance(std::make_unique<Instance::Impl>(kind, std::move(backend)));
+    }
+
     Instance::Instance(std::unique_ptr<Impl> impl) : m_Impl(std::move(impl))
     {
     }
@@ -48,8 +61,8 @@ namespace origo::rhi
         {
             return std::move(*error);
         }
-        return Instance(std::make_unique<Impl>(
-            desc.backend, std::get<std::unique_ptr<detail::InstanceBackend>>(std::move(backend))));
+        return InstanceAssembly::Assemble(
+            desc.backend, std::get<std::unique_ptr<detail::InstanceBackend>>(std::move(backend)));
     }
 
     BackendKind Instance::GetBackendKind() const

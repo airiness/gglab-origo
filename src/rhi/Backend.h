@@ -52,12 +52,6 @@ namespace origo::rhi::detail
                           BufferImageLayout layout) = 0;
     };
 
-    enum class WaitKind
-    {
-        Work,
-        Shutdown
-    };
-
     // A documented native failure with no queue side effects.
     struct NativeNotEnqueued
     {
@@ -70,8 +64,8 @@ namespace origo::rhi::detail
         virtual uint64_t MaxSignalValue() const { return UINT64_MAX; }
         virtual std::variant<std::unique_ptr<CommandStorage>, RhiError> CreateStorage() = 0;
         virtual std::variant<uint64_t, RhiError> Query() = 0;
-        virtual std::variant<CompletionStatus, RhiError>
-        Wait(uint64_t value, uint64_t timeoutNs, WaitKind kind, const char* context) = 0;
+        virtual std::variant<CompletionStatus, RhiError> Wait(uint64_t value, uint64_t timeoutNs,
+                                                              const char* context) = 0;
         virtual RhiError DescribeTimeout(const char* context) const = 0;
         virtual std::variant<std::monostate, NativeNotEnqueued, RhiError>
         Submit(CommandStorage& commands, uint64_t value, const SubmissionSync* sync,
@@ -110,6 +104,9 @@ namespace origo::rhi::detail
         bool returned;
     };
 
+    using RecordReturnCommands = void (*)(CommandStorage& commands, TextureBackend& texture,
+                                          const TextureDesc& desc);
+
     struct SwapchainBackend
     {
         virtual ~SwapchainBackend() = default;
@@ -119,9 +116,11 @@ namespace origo::rhi::detail
         Acquire(uint64_t timeoutNs, QueueProgress& progress) = 0;
         virtual std::variant<const SubmissionSync*, RhiError> PrepareSubmit(uint32_t index) = 0;
         virtual void Submitted(uint32_t index, uint64_t value) = 0;
-        virtual bool NeedsReturnSubmission() const { return true; }
+        // Null releases the acquisition without a submission. Otherwise the recorder writes
+        // commands that leave the image presentable in the open batch supplied by the queue.
+        virtual RecordReturnCommands GetReturnRecorder() const = 0;
         virtual std::variant<PresentStatus, NativeNotEnqueued, NativePresentError, RhiError>
-        Present(uint32_t index, uint64_t point, QueueProgress& progress) = 0;
+        Present(uint32_t index, QueueProgress& progress) = 0;
         virtual std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,
                                                               QueueProgress& progress) = 0;
         virtual std::optional<RhiError> DrainPresentation(QueueProgress& progress) = 0;
@@ -143,7 +142,6 @@ namespace origo::rhi::detail
         virtual std::variant<std::unique_ptr<SwapchainBackend>, RhiError>
         CreateSwapchain(SurfaceBackend& surface, const SwapchainDesc& desc) = 0;
         virtual void RetainNativeUntilExit() = 0;
-        virtual void DisableSimulation() = 0;
     };
 
     struct CreatedDevice
@@ -173,9 +171,20 @@ namespace origo::rhi::detail
         virtual void RetainNativeUntilExit() = 0;
     };
 
+    // Each factory is defined when its backend is enabled.
     [[nodiscard]] std::variant<std::unique_ptr<InstanceBackend>, RhiError>
     CreateVulkanInstance(const InstanceDesc& desc);
-    // Defined in Windows builds.
     [[nodiscard]] std::variant<std::unique_ptr<InstanceBackend>, RhiError>
     CreateD3D12Instance(const InstanceDesc& desc);
+}
+
+namespace origo::rhi
+{
+    // Builds an instance around a backend that already exists. Instance::Create uses it for the
+    // native backends, and the RHI tests use it for a fake one.
+    struct InstanceAssembly
+    {
+        [[nodiscard]] static Instance Assemble(BackendKind kind,
+                                               std::unique_ptr<detail::InstanceBackend> backend);
+    };
 }

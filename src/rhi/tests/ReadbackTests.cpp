@@ -209,6 +209,7 @@ int main(int argc, char** argv)
     try
     {
         rhi::InstanceDesc desc;
+        desc.backend = ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
         if (argc == 2 && std::string_view(argv[1]) == "--d3d12")
         {
             desc.backend = rhi::BackendKind::D3D12;

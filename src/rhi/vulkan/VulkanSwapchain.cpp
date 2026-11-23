@@ -2,6 +2,7 @@
 #include "VulkanSurfaceSupport.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <format>
 
@@ -28,6 +29,21 @@ namespace origo::rhi::vulkan
         {
             return capabilities.currentExtent.width && capabilities.currentExtent.height &&
                    capabilities.maxImageExtent.width && capabilities.maxImageExtent.height;
+        }
+
+        void RecordReturn(detail::CommandStorage& commands, detail::TextureBackend& texture,
+                          const TextureDesc& desc)
+        {
+            constexpr std::array<float, 4> kReturnColor{0.0f, 0.0f, 0.0f, 1.0f};
+            constexpr AccessScope kNoAccess{PipelineStage::None, Access::None};
+            constexpr AccessScope kColorWrite{PipelineStage::ColorAttachmentOutput,
+                                              Access::ColorAttachmentWrite};
+            commands.Barrier(texture, {ImageLayout::Undefined, ImageLayout::ColorAttachment,
+                                       kNoAccess, kColorWrite});
+            commands.BeginClear(texture, desc, kReturnColor);
+            commands.EndClear();
+            commands.Barrier(texture, {ImageLayout::ColorAttachment, ImageLayout::Present,
+                                       kColorWrite, kNoAccess});
         }
     }
 
@@ -245,20 +261,25 @@ namespace origo::rhi::vulkan
     WindowSwapchain::PrepareSubmit(uint32_t index)
     {
         auto& native = *Current().native;
-        if (const auto result = native.PreparePresent(index, kGraphicsWaitTimeoutNs);
+        if (const auto result = native.PreparePresent(index, detail::kGraphicsWaitTimeoutNs);
             result != VK_SUCCESS)
         {
             return Error("vkWaitForFences", "previous present fence of the swapchain image",
                          result);
         }
-        submissionSync.native = {syncs[activeSync].semaphore,
-                                 native.GetImage(index).readyToPresent};
+        submissionSync.acquired = syncs[activeSync].semaphore;
+        submissionSync.ready = native.GetImage(index).readyToPresent;
         return &submissionSync;
     }
 
     void WindowSwapchain::Submitted(uint32_t, uint64_t value)
     {
         syncs[activeSync].consumer = value;
+    }
+
+    detail::RecordReturnCommands WindowSwapchain::GetReturnRecorder() const
+    {
+        return RecordReturn;
     }
 
     std::unique_ptr<detail::TextureBackend> WindowSwapchain::BorrowImage(uint32_t index)
@@ -271,7 +292,7 @@ namespace origo::rhi::vulkan
         return texture;
     }
 
-    std::optional<RhiError> WindowSwapchain::DrainPresentation(detail::QueueProgress& progress)
+    std::optional<RhiError> WindowSwapchain::DrainPresentation(detail::QueueProgress&)
     {
         // An acquire that no submission waited for has no timeline point.
         for (const auto& sync : syncs)
@@ -279,7 +300,7 @@ namespace origo::rhi::vulkan
             if (sync.fenceBusy)
             {
                 const auto result = vkWaitForFences(owner.device, 1, &sync.fence, VK_TRUE,
-                                                    vulkan::kGraphicsWaitTimeoutNs);
+                                                    detail::kGraphicsWaitTimeoutNs);
                 if (result != VK_SUCCESS)
                 {
                     return Error("vkWaitForFences", "swapchain shutdown: acquire fence", result);
@@ -287,22 +308,16 @@ namespace origo::rhi::vulkan
             }
         }
         // Base WSI has no completion signal for the last present.
-        auto idle = owner.Simulate(vulkan::FaultOperation::ShutdownIdleWait, "vkDeviceWaitIdle",
-                                   "swapchain shutdown", progress.LastSubmitted());
-        if (!idle)
+        if (const auto result = vkDeviceWaitIdle(owner.device); result != VK_SUCCESS)
         {
-            idle = vkDeviceWaitIdle(owner.device);
-        }
-        if (*idle != VK_SUCCESS)
-        {
-            return Error("vkDeviceWaitIdle", "swapchain shutdown: device idle", *idle);
+            return Error("vkDeviceWaitIdle", "swapchain shutdown: device idle", result);
         }
         if (presentFences)
         {
             for (const auto& generation : generations)
             {
                 const auto result =
-                    generation.native->WaitForPresents(vulkan::kGraphicsWaitTimeoutNs);
+                    generation.native->WaitForPresents(detail::kGraphicsWaitTimeoutNs);
                 if (result != VK_SUCCESS)
                 {
                     return Error("vkWaitForFences", "swapchain shutdown: present fences", result);
@@ -361,41 +376,14 @@ namespace origo::rhi::vulkan
     }
 
     std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError, RhiError>
-    WindowSwapchain::Present(uint32_t index, uint64_t point, detail::QueueProgress& progress)
+    WindowSwapchain::Present(uint32_t index, detail::QueueProgress& progress)
     {
         if (auto error = Collect(progress.LastCompleted()))
         {
             return std::move(*error);
         }
-        auto result = owner.Simulate(FaultOperation::Present, "vkQueuePresentKHR",
-                                     "swapchain present", point);
-        if (!result)
-        {
-            result = Current().native->Present(owner.graphics.queue, index);
-        }
-        if (IsDefinitelyNotEnqueued(*result))
-        {
-            return detail::NativeNotEnqueued{
-                Error("vkQueuePresentKHR", "swapchain present", *result)};
-        }
-        if (!IsPresentEnqueued(*result))
-        {
-            return detail::NativePresentError{
-                Error("vkQueuePresentKHR", "swapchain present", *result, true), false};
-        }
-        switch (*result)
-        {
-        case VK_SUCCESS:
-            return PresentStatus::Presented;
-        case VK_SUBOPTIMAL_KHR:
-            return PresentStatus::Suboptimal;
-        case VK_ERROR_OUT_OF_DATE_KHR:
-            return PresentStatus::OutOfDate;
-        default:
-            // A lost surface still returned the image.
-            return detail::NativePresentError{
-                Error("vkQueuePresentKHR", "swapchain present", *result), true};
-        }
+        const auto result = Current().native->Present(owner.graphics.queue, index);
+        return ClassifyPresent(result);
     }
 
     std::variant<RebuildStatus, RhiError> WindowSwapchain::Rebuild(Extent2D extent,
@@ -421,7 +409,7 @@ namespace origo::rhi::vulkan
             return RhiError{operation, "the surface no longer supports MAILBOX", {}};
         }
         // No submitted batch may still write a generation while it is replaced (F6).
-        auto waited = progress.Wait(progress.LastSubmitted(), vulkan::kGraphicsWaitTimeoutNs);
+        auto waited = progress.Wait(progress.LastSubmitted(), detail::kGraphicsWaitTimeoutNs);
         if (auto* error = std::get_if<RhiError>(&waited))
         {
             return std::move(*error);
@@ -436,12 +424,6 @@ namespace origo::rhi::vulkan
             return std::move(*error);
         }
         // A failed collection leaves the new generation current; old ones wait for a later one.
-        constexpr const char* collection = "swapchain rebuild collection";
-        if (const auto result = owner.Simulate(FaultOperation::RebuildCollect, "vkWaitForFences",
-                                               collection, progress.LastSubmitted()))
-        {
-            return Error("vkWaitForFences", collection, *result);
-        }
         if (auto error = Collect(progress.LastCompleted()))
         {
             return std::move(*error);

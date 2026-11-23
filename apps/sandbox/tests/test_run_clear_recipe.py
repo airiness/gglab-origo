@@ -128,6 +128,15 @@ class ClearRecipeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "aligned placed footprint"):
             self.capture(D3D12, offset=0)
 
+    def test_unconfirmed_teardown_fails_capture_on_both_backends(self):
+        marker = "device teardown: completion unconfirmed (wait: timed out)\n"
+        with self.assertRaisesRegex(ValueError, "^sandbox completion: device teardown: completion unconfirmed"):
+            self.capture(SYNC + marker)
+        self.args.backend = "d3d12"
+        self.args.output = self.root / "d3d12"
+        with self.assertRaisesRegex(ValueError, "^sandbox completion: device teardown: completion unconfirmed"):
+            self.capture(D3D12 + marker)
+
     def test_pixel_only_capture_needs_no_layer_but_is_not_strict_evidence(self):
         self.args.strict_validation = False
         self.assertEqual(self.capture("")["validation"]["status"], "not-checked")

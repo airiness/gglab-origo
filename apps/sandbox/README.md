@@ -14,13 +14,15 @@ keep the console open without the debugger.
 
 | Arguments | Effect |
 |---|---|
+| `--help` or `-h` | Use on its own to show the command-line options and the backends in this build. |
 | `--list-adapters` | List the selected runtime, GPU identities, backend capabilities and adapter rejection reasons. |
 | none | Select an adapter, create the offscreen device and queue, and exit. |
 | `--capture-clears R G B A R G B A` | Clear the 7×5 RGBA8 target to two colors in turn and print both readbacks for the recipe runner. Channels are in [0, 1]. |
 | `--window` | Render red for about one second, then cyan until the window is closed. |
 | `--window --background` | Run the same window without activating it. |
 
-The default backend is Vulkan. Add `--backend d3d12` to use D3D12 on Windows.
+The sandbox defaults to Vulkan when it is enabled and to D3D12 in a D3D12-only
+build. Use `--backend vulkan` or `--backend d3d12` to select a backend explicitly.
 Add `--adapter luid:<16 hex digits>` to select a GPU
 by its LUID for the current Windows boot, or `--adapter <uuid>` for a Vulkan
 device UUID. Without an explicit request, the sandbox tries discrete GPUs,
@@ -106,5 +108,5 @@ The log checks and failure handling of both runners run without a GPU:
 python -m unittest discover -s apps/sandbox/tests
 ```
 
-See the [RHI tests](../../README.md#rhi-tests) for swapchain cancellation,
-rebuild, injected fault and readback contract checks.
+See the [RHI tests](../../src/rhi/tests/README.md) for the swapchain
+cancellation, rebuild, fault contract and readback checks.

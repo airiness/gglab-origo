@@ -103,15 +103,13 @@ namespace origo::rhi
         {
             return CompletionStatus::Completed;
         }
-        return WaitNative(value, timeoutNs, detail::WaitKind::Work, "graphics timeline");
+        return WaitNative(value, timeoutNs, "graphics timeline");
     }
 
-    std::variant<CompletionStatus, RhiError> Queue::Impl::WaitNative(uint64_t value,
-                                                                     uint64_t timeoutNs,
-                                                                     detail::WaitKind kind,
-                                                                     const char* context)
+    std::variant<CompletionStatus, RhiError>
+    Queue::Impl::WaitNative(uint64_t value, uint64_t timeoutNs, const char* context)
     {
-        auto result = backend.Wait(value, timeoutNs, kind, context);
+        auto result = backend.Wait(value, timeoutNs, context);
         if (auto* error = std::get_if<RhiError>(&result))
         {
             return owner.RememberFault(std::move(*error));

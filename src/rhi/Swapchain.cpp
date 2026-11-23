@@ -8,12 +8,7 @@ namespace origo::rhi
 {
     namespace
     {
-        constexpr std::array<float, 4> kReturnColor{0.0f, 0.0f, 0.0f, 1.0f};
-        constexpr AccessScope kColorWrite{PipelineStage::ColorAttachmentOutput,
-                                          Access::ColorAttachmentWrite};
-        constexpr AccessScope kNoAccess{PipelineStage::None, Access::None};
         std::atomic<uint64_t> nextAcquisitionId{1};
-
     }
 
     Swapchain::Impl::Impl(Device::Impl& device, Queue& present, Surface::Impl& target,
@@ -32,13 +27,10 @@ namespace origo::rhi
         ORIGO_DEV_ASSERT(!outstanding || !outstanding->held);
         if (!drained)
         {
-            // A failed explicit shutdown, including a simulated one, is not permission to free
-            // live objects. Only the real fallback result decides.
-            owner.backend->DisableSimulation();
+            // Retry the drain after a failed explicit shutdown before releasing native objects.
             if (const auto error = Drain())
             {
-                // The window checks treat this marker as a failure: real results could not
-                // confirm completion either.
+                // Test runners for both backends treat this teardown diagnostic as a failure.
                 std::fprintf(stderr, "swapchain teardown: completion unconfirmed (%s: %s)\n",
                              error->operation.c_str(), error->message.c_str());
             }
@@ -151,7 +143,8 @@ namespace origo::rhi
     }
 
     std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
-    Swapchain::Impl::Return(AcquiredImage& image, CommandList& list)
+    Swapchain::Impl::Return(AcquiredImage& image, CommandList& list,
+                            detail::RecordReturnCommands recordReturn)
     {
         if (!presentQueue.IsPending(list))
         {
@@ -162,27 +155,12 @@ namespace origo::rhi
         {
             return std::move(*error);
         }
-        // The return clears the image and leaves it presentable.
-        const auto& texture = image.GetTexture();
-        if (auto error =
-                list.Barrier(texture, {ImageLayout::Undefined, ImageLayout::ColorAttachment,
-                                       kNoAccess, kColorWrite}))
-        {
-            return std::move(*error);
-        }
-        if (auto error = list.BeginRendering(texture, kReturnColor))
-        {
-            return std::move(*error);
-        }
-        if (auto error = list.EndRendering())
-        {
-            return std::move(*error);
-        }
-        if (auto error = list.Barrier(texture, {ImageLayout::ColorAttachment, ImageLayout::Present,
-                                                kColorWrite, kNoAccess}))
-        {
-            return std::move(*error);
-        }
+        const auto& texture = textures[outstanding->imageIndex].m_Impl;
+        auto& batch = queue.batches.back();
+        batch.Use(texture);
+        batch.swapchainTarget = texture.get();
+        recordReturn(queue.Commands(), *texture->backend, texture->desc);
+        batch.swapchainLayout = ImageLayout::Present;
         auto sync = PrepareSubmission();
         if (auto* error = std::get_if<RhiError>(&sync))
         {
@@ -233,7 +211,7 @@ namespace origo::rhi
         if (queue.submitted)
         {
             auto waited = queue.WaitNative(queue.submitted, detail::kGraphicsWaitTimeoutNs,
-                                           detail::WaitKind::Shutdown, "swapchain shutdown");
+                                           "swapchain shutdown");
             if (auto* error = std::get_if<RhiError>(&waited))
             {
                 return stop(std::move(*error));
@@ -408,8 +386,7 @@ namespace origo::rhi
         {
             return *impl.owner.fault;
         }
-        const auto& outstanding = *impl.outstanding;
-        auto result = impl.backend->Present(outstanding.imageIndex, outstanding.point, impl.queue);
+        auto result = impl.backend->Present(impl.outstanding->imageIndex, impl.queue);
         if (auto* error = std::get_if<RhiError>(&result))
         {
             return impl.owner.RememberFault(std::move(*error));
@@ -448,7 +425,8 @@ namespace origo::rhi
         {
             return *impl.owner.fault;
         }
-        if (!impl.backend->NeedsReturnSubmission())
+        const auto recordReturn = impl.backend->GetReturnRecorder();
+        if (!recordReturn)
         {
             return impl.Release(image, nullptr);
         }
@@ -457,7 +435,7 @@ namespace origo::rhi
         {
             return std::move(*error);
         }
-        return impl.Return(image, std::get<CommandList>(begun));
+        return impl.Return(image, std::get<CommandList>(begun), recordReturn);
     }
 
     std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
@@ -473,11 +451,12 @@ namespace origo::rhi
         {
             return *impl.owner.fault;
         }
-        if (!impl.backend->NeedsReturnSubmission())
+        const auto recordReturn = impl.backend->GetReturnRecorder();
+        if (!recordReturn)
         {
             return impl.Release(image, &list);
         }
-        return impl.Return(image, list);
+        return impl.Return(image, list, recordReturn);
     }
 
     std::variant<RebuildStatus, RhiError> Swapchain::Rebuild(Extent2D extent)

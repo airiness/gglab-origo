@@ -1,5 +1,7 @@
 #include "VulkanDevice.h"
 
+#include <algorithm>
+
 namespace origo::rhi::vulkan
 {
     namespace
@@ -71,6 +73,66 @@ namespace origo::rhi::vulkan
         }
     }
 
+    GraphicsCommands::~GraphicsCommands()
+    {
+        if (pool && !owner.retainNative)
+        {
+            vkDestroyCommandPool(owner.device, pool, nullptr);
+        }
+    }
+
+    std::variant<std::unique_ptr<detail::CommandStorage>, RhiError> GraphicsQueue::CreateStorage()
+    {
+        auto storage = std::make_unique<GraphicsCommands>(owner);
+        VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        pool.queueFamilyIndex = familyIndex;
+        auto result = vkCreateCommandPool(owner.device, &pool, nullptr, &storage->pool);
+        if (result != VK_SUCCESS)
+        {
+            storage->pool = VK_NULL_HANDLE;
+            return Error("vkCreateCommandPool", "graphics command storage", result);
+        }
+        VkCommandBufferAllocateInfo commands{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        commands.commandPool = storage->pool;
+        commands.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        commands.commandBufferCount = 1;
+        result = vkAllocateCommandBuffers(owner.device, &commands, &storage->commands);
+        if (result != VK_SUCCESS)
+        {
+            return Error("vkAllocateCommandBuffers", "graphics command storage", result);
+        }
+        return storage;
+    }
+
+    std::optional<RhiError> GraphicsCommands::Reset()
+    {
+        if (const auto result = vkResetCommandPool(owner.device, pool, 0); result != VK_SUCCESS)
+        {
+            return Error("vkResetCommandPool", "graphics command storage", result);
+        }
+        return {};
+    }
+
+    std::optional<RhiError> GraphicsCommands::Begin()
+    {
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (const auto result = vkBeginCommandBuffer(commands, &begin); result != VK_SUCCESS)
+        {
+            return Error("vkBeginCommandBuffer", "graphics command list", result);
+        }
+        return {};
+    }
+
+    std::optional<RhiError> GraphicsCommands::End()
+    {
+        if (const auto result = vkEndCommandBuffer(commands); result != VK_SUCCESS)
+        {
+            return Error("vkEndCommandBuffer", "graphics command list", result);
+        }
+        return {};
+    }
+
     void GraphicsCommands::Barrier(detail::TextureBackend& texture,
                                    const TextureTransition& transition)
     {
@@ -83,9 +145,21 @@ namespace origo::rhi::vulkan
             // The submit waits for acquire at color output, so order the discard after that wait.
             source->stage |= VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
         }
-        TransitionColorImage(commands, image.image, ToNative(transition.before),
-                             ToNative(transition.after), source->stage, source->access,
-                             destination->stage, destination->access);
+        VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        barrier.srcStageMask = source->stage;
+        barrier.srcAccessMask = source->access;
+        barrier.dstStageMask = destination->stage;
+        barrier.dstAccessMask = destination->access;
+        barrier.oldLayout = ToNative(transition.before);
+        barrier.newLayout = ToNative(transition.after);
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = image.image;
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dependency.imageMemoryBarrierCount = 1;
+        dependency.pImageMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(commands, &dependency);
     }
 
     void GraphicsCommands::Barrier(detail::BufferBackend& buffer, AccessScope source,
@@ -111,8 +185,18 @@ namespace origo::rhi::vulkan
     void GraphicsCommands::BeginClear(detail::TextureBackend& texture, const TextureDesc& desc,
                                       const std::array<float, 4>& color)
     {
-        BeginAttachmentClear(commands, static_cast<ColorImage&>(texture).view,
-                             {desc.width, desc.height}, color);
+        VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        attachment.imageView = static_cast<ColorImage&>(texture).view;
+        attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        std::ranges::copy(color, attachment.clearValue.color.float32);
+        VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        rendering.renderArea.extent = {desc.width, desc.height};
+        rendering.layerCount = 1;
+        rendering.colorAttachmentCount = 1;
+        rendering.pColorAttachments = &attachment;
+        vkCmdBeginRendering(commands, &rendering);
     }
 
     void GraphicsCommands::EndClear()

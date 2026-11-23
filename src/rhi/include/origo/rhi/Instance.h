@@ -63,6 +63,8 @@ namespace origo::rhi
         // Objects created from an instance borrow its native state.
         friend class Device;
         friend class Surface;
+        // Builds an instance around a backend that already exists.
+        friend struct InstanceAssembly;
 
         struct Impl;
         explicit Instance(std::unique_ptr<Impl> impl);

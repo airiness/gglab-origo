@@ -1,0 +1,758 @@
+#include "FakeBackend.h"
+
+#include <algorithm>
+#include <array>
+#include <format>
+#include <limits>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
+
+namespace origo::rhi::fake
+{
+    namespace
+    {
+        constexpr Extent2D kMaxColorExtent{4096, 4096};
+        constexpr uint64_t kMaxBufferSize = uint64_t{1} << 28;
+
+        RhiError TakeError(Outcome outcome)
+        {
+            return std::get<RhiError>(std::move(outcome));
+        }
+
+        // The shared code names each timeline wait. Only the names it uses today are accepted,
+        // so a renamed wait fails directly instead of moving to another operation's count.
+        std::optional<Operation> ClassifyWait(std::string_view context)
+        {
+            if (context == "graphics timeline")
+            {
+                return Operation::Wait;
+            }
+            if (context == "device shutdown" || context == "swapchain shutdown")
+            {
+                return Operation::ShutdownWait;
+            }
+            return std::nullopt;
+        }
+
+        // A destroyed wrapper frees its native object unless its device was retained.
+        void DestroyDeviceObject(Gpu& gpu, size_t& live, uint64_t lastUse, const char* kind)
+        {
+            if (gpu.retainDevice)
+            {
+                return;
+            }
+            if (gpu.InUse(lastUse))
+            {
+                gpu.RecordViolation(
+                    std::format("destroyed a {} that submitted work still uses", kind));
+            }
+            --live;
+        }
+
+        // A native resource that recorded commands can name.
+        class Resource
+        {
+        public:
+            Resource(Gpu& gpu, size_t LiveObjects::* live, const char* kind)
+                : m_Gpu(gpu), m_Live(live), m_Kind(kind), m_Id(gpu.nextResource++)
+            {
+                gpu.resourceUses[m_Id] = 0;
+                ++(gpu.live.*live);
+            }
+            Resource(const Resource&) = delete;
+            Resource& operator=(const Resource&) = delete;
+            ~Resource()
+            {
+                const auto use = m_Gpu.resourceUses.find(m_Id);
+                DestroyDeviceObject(m_Gpu, m_Gpu.live.*m_Live, use->second, m_Kind);
+                m_Gpu.resourceUses.erase(use);
+            }
+
+            [[nodiscard]] Gpu& GetGpu() const { return m_Gpu; }
+            [[nodiscard]] uint64_t GetId() const { return m_Id; }
+            [[nodiscard]] uint64_t GetLastUse() const { return m_Gpu.resourceUses.at(m_Id); }
+
+        private:
+            Gpu& m_Gpu;
+            size_t LiveObjects::* m_Live;
+            const char* m_Kind;
+            uint64_t m_Id;
+        };
+
+        struct Texture final : detail::TextureBackend
+        {
+            explicit Texture(Gpu& gpu)
+                : owned(std::in_place, gpu, &LiveObjects::textures, "texture"), id(owned->GetId())
+            {
+            }
+            explicit Texture(uint64_t borrowedId) : id(borrowedId) {}
+
+            std::optional<Resource> owned;
+            uint64_t id;
+        };
+
+        struct Buffer final : detail::BufferBackend
+        {
+            Buffer(Gpu& gpu, uint64_t size)
+                : resource(gpu, &LiveObjects::buffers, "readback buffer"),
+                  memory(static_cast<size_t>(size))
+            {
+            }
+
+            std::variant<std::span<const std::byte>, RhiError> Map(uint64_t offset,
+                                                                   size_t size) override
+            {
+                auto& gpu = resource.GetGpu();
+                if (auto planned = gpu.Record(Operation::Map))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                if (gpu.InUse(resource.GetLastUse()))
+                {
+                    gpu.RecordViolation("mapped a readback buffer that submitted work still uses");
+                }
+                if (offset > memory.size() || size > memory.size() - offset)
+                {
+                    gpu.RecordViolation("mapped past the end of a readback buffer");
+                    return RhiError{"map readback", "the range exceeds the fake buffer"};
+                }
+                return std::span<const std::byte>(memory).subspan(static_cast<size_t>(offset),
+                                                                  size);
+            }
+            void Unmap() override {}
+
+            Resource resource;
+            std::vector<std::byte> memory;
+        };
+
+        struct Commands final : detail::CommandStorage
+        {
+            enum class State
+            {
+                Initial,
+                Recording,
+                Executable
+            };
+
+            explicit Commands(Gpu& gpu) : gpu(gpu) { ++gpu.live.storages; }
+            ~Commands() override
+            {
+                DestroyDeviceObject(gpu, gpu.live.storages, lastUse, "command storage");
+            }
+
+            std::optional<RhiError> Reset() override
+            {
+                if (auto planned = gpu.Record(Operation::Reset))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                if (gpu.InUse(lastUse))
+                {
+                    gpu.RecordViolation("reset a command storage that submitted work still uses");
+                }
+                state = State::Initial;
+                resources.clear();
+                windowClear.reset();
+                return {};
+            }
+
+            std::optional<RhiError> Begin() override
+            {
+                if (auto planned = gpu.Record(Operation::Begin))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                Expect(State::Initial, "began a command storage that was not reset");
+                state = State::Recording;
+                return {};
+            }
+
+            std::optional<RhiError> End() override
+            {
+                if (auto planned = gpu.Record(Operation::End))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                Expect(State::Recording, "ended a command storage that was not recording");
+                state = State::Executable;
+                return {};
+            }
+
+            void Barrier(detail::TextureBackend& texture, const TextureTransition&) override
+            {
+                Use(static_cast<Texture&>(texture).id);
+            }
+
+            void Barrier(detail::BufferBackend& buffer, AccessScope, AccessScope) override
+            {
+                Use(static_cast<Buffer&>(buffer).resource.GetId());
+            }
+
+            void BeginClear(detail::TextureBackend& texture, const TextureDesc&,
+                            const std::array<float, 4>& color) override
+            {
+                const auto& target = static_cast<Texture&>(texture);
+                Use(target.id);
+                if (!target.owned)
+                {
+                    windowClear = WindowClear{target.id, color};
+                }
+            }
+
+            void EndClear() override { Expect(State::Recording, "recorded outside recording"); }
+
+            void Copy(detail::TextureBackend& texture, const TextureDesc&,
+                      detail::BufferBackend& buffer, BufferImageLayout) override
+            {
+                Use(static_cast<Texture&>(texture).id);
+                Use(static_cast<Buffer&>(buffer).resource.GetId());
+            }
+
+            void Expect(State expected, const char* violation)
+            {
+                if (state != expected)
+                {
+                    gpu.RecordViolation(violation);
+                }
+            }
+
+            void Use(uint64_t id)
+            {
+                Expect(State::Recording, "recorded outside recording");
+                resources.push_back(id);
+            }
+
+            struct WindowClear
+            {
+                uint64_t image;
+                std::array<float, 4> color;
+            };
+
+            Gpu& gpu;
+            State state = State::Initial;
+            // The resources the recorded commands name, by id.
+            std::vector<uint64_t> resources;
+            std::optional<WindowClear> windowClear;
+            uint64_t lastUse = 0;
+        };
+
+        struct ImageSubmission
+        {
+            uint64_t point = 0;
+            std::optional<std::array<float, 4>> color;
+        };
+
+        struct WindowSync final : detail::SubmissionSync
+        {
+            explicit WindowSync(ImageSubmission& submission) : submission(submission) {}
+
+            ImageSubmission& submission;
+            uint64_t image = 0;
+        };
+
+        struct Queue final : detail::QueueBackend
+        {
+            explicit Queue(Gpu& gpu) : gpu(gpu) {}
+
+            std::variant<std::unique_ptr<detail::CommandStorage>, RhiError> CreateStorage() override
+            {
+                if (auto planned = gpu.Record(Operation::CreateStorage))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                return std::make_unique<Commands>(gpu);
+            }
+
+            std::variant<uint64_t, RhiError> Query() override
+            {
+                if (auto planned = gpu.Record(Operation::Query))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                return gpu.completed;
+            }
+
+            std::variant<CompletionStatus, RhiError> Wait(uint64_t value, uint64_t timeoutNs,
+                                                          const char* context) override
+            {
+                const auto operation = ClassifyWait(context);
+                if (!operation)
+                {
+                    const auto message = std::format("unknown wait context: {}", context);
+                    gpu.RecordViolation(message);
+                    return RhiError{"fake timeline wait", message};
+                }
+                if (auto planned = gpu.Record(*operation, value))
+                {
+                    if (std::holds_alternative<RhiError>(*planned))
+                    {
+                        return TakeError(std::move(*planned));
+                    }
+                    return std::get<CompletionStatus>(*planned);
+                }
+                // A blocking wait lets the GPU finish the submitted work. A zero timeout only
+                // polls, and a value that was never submitted never completes.
+                if (timeoutNs && value <= gpu.submitted)
+                {
+                    gpu.completed = std::max(gpu.completed, value);
+                }
+                return value <= gpu.completed ? CompletionStatus::Completed
+                                              : CompletionStatus::Timeout;
+            }
+
+            RhiError DescribeTimeout(const char* context) const override
+            {
+                return {"fake timeline wait", context};
+            }
+
+            std::variant<std::monostate, detail::NativeNotEnqueued, RhiError>
+            Submit(detail::CommandStorage& storage, uint64_t value,
+                   const detail::SubmissionSync* sync, const char*) override
+            {
+                auto& commands = static_cast<Commands&>(storage);
+                if (auto planned = gpu.Record(Operation::Submit, value))
+                {
+                    if (auto* notEnqueued = std::get_if<detail::NativeNotEnqueued>(&*planned))
+                    {
+                        return std::move(*notEnqueued);
+                    }
+                    // Any other failure leaves the execution of the work unknown, so the fake
+                    // treats it as submitted.
+                    Enqueue(commands, value, sync);
+                    return TakeError(std::move(*planned));
+                }
+                Enqueue(commands, value, sync);
+                return std::monostate{};
+            }
+
+            void Enqueue(Commands& commands, uint64_t value, const detail::SubmissionSync* sync)
+            {
+                commands.Expect(Commands::State::Executable,
+                                "submitted a command storage that was not ended");
+                if (value <= gpu.submitted)
+                {
+                    gpu.RecordViolation("a submission did not advance the timeline");
+                }
+                for (const uint64_t id : commands.resources)
+                {
+                    const auto use = gpu.resourceUses.find(id);
+                    if (use == gpu.resourceUses.end())
+                    {
+                        gpu.RecordViolation("submitted commands that name a destroyed resource");
+                        continue;
+                    }
+                    use->second = std::max(use->second, value);
+                }
+                commands.lastUse = value;
+                gpu.submitted = std::max(gpu.submitted, value);
+                if (sync)
+                {
+                    const auto& window = static_cast<const WindowSync&>(*sync);
+                    window.submission.point = value;
+                    if (std::ranges::find(commands.resources, window.image) ==
+                        commands.resources.end())
+                    {
+                        gpu.RecordViolation("submitted commands for a different native image");
+                    }
+                    if (commands.windowClear && commands.windowClear->image == window.image)
+                    {
+                        window.submission.color = commands.windowClear->color;
+                    }
+                }
+            }
+
+            Gpu& gpu;
+        };
+
+        struct Surface final : detail::SurfaceBackend
+        {
+            Surface(Gpu& gpu, const bool& retainInstance) : gpu(gpu), retainInstance(retainInstance)
+            {
+                ++gpu.live.surfaces;
+            }
+
+            ~Surface() override
+            {
+                if (!retainInstance)
+                {
+                    --gpu.live.surfaces;
+                }
+            }
+
+            Gpu& gpu;
+            const bool& retainInstance;
+        };
+
+        class WindowSwapchain final : public detail::SwapchainBackend
+        {
+        public:
+            WindowSwapchain(Gpu& gpu, const SwapchainDesc& desc)
+                : m_Gpu(gpu),
+                  m_Info{desc.extent, kImageCount, TextureFormat::Rgba8Unorm, desc.presentMode, 1}
+            {
+                AddImages();
+                ++m_Gpu.live.swapchains;
+            }
+
+            ~WindowSwapchain() override
+            {
+                if (!m_Gpu.retainDevice && !m_Gpu.lost && m_LastPresented && !m_Drained)
+                {
+                    m_Gpu.RecordViolation("destroyed a swapchain before draining presentation");
+                }
+                DestroyDeviceObject(m_Gpu, m_Gpu.live.swapchains, m_Submission.point, "swapchain");
+            }
+
+            SwapchainInfo GetInfo() const override { return m_Info; }
+
+            std::unique_ptr<detail::TextureBackend> BorrowImage(uint32_t index) override
+            {
+                return std::make_unique<Texture>(ImageId(index));
+            }
+
+            std::variant<detail::AcquiredIndex, AcquireStatus, RhiError>
+            Acquire(uint64_t, detail::QueueProgress&) override
+            {
+                if (auto planned = m_Gpu.Record(Operation::Acquire))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                if (m_Acquired)
+                {
+                    m_Gpu.RecordViolation("acquired before the previous native image was returned");
+                    return RhiError{"fake acquire", "an image is still outstanding"};
+                }
+                const uint32_t index = m_NextImage;
+                m_NextImage = (index + 1) % kImageCount;
+                m_Acquired = index;
+                m_Sync.image = ImageId(index);
+                m_Submission = {};
+                return detail::AcquiredIndex{index, false};
+            }
+
+            std::variant<const detail::SubmissionSync*, RhiError>
+            PrepareSubmit(uint32_t index) override
+            {
+                if (m_Acquired != index || m_Submission.point)
+                {
+                    m_Gpu.RecordViolation("prepared a submission without its native acquire");
+                    return RhiError{"fake prepare submit", "the image cannot be submitted"};
+                }
+                return &m_Sync;
+            }
+
+            void Submitted(uint32_t index, uint64_t value) override
+            {
+                if (m_Acquired != index || m_Submission.point != value)
+                {
+                    m_Gpu.RecordViolation("acknowledged a submission without a native signal");
+                }
+            }
+
+            detail::RecordReturnCommands GetReturnRecorder() const override
+            {
+                return [](detail::CommandStorage& commands, detail::TextureBackend& texture,
+                          const TextureDesc& desc)
+                {
+                    constexpr std::array<float, 4> kReturnColor{0.0f, 0.0f, 0.0f, 1.0f};
+                    commands.BeginClear(texture, desc, kReturnColor);
+                    commands.EndClear();
+                };
+            }
+
+            std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError,
+                         RhiError>
+            Present(uint32_t index, detail::QueueProgress&) override
+            {
+                const auto point = m_Submission.point;
+                auto planned = m_Gpu.Record(Operation::Present, point);
+                if (m_Acquired != index || !point)
+                {
+                    m_Gpu.RecordViolation("presented without a matching native image submission");
+                    return RhiError{"fake present", "the image has no matching submission"};
+                }
+                if (planned)
+                {
+                    if (auto* rejected = std::get_if<detail::NativeNotEnqueued>(&*planned))
+                    {
+                        return std::move(*rejected);
+                    }
+                    if (auto* failed = std::get_if<detail::NativePresentError>(&*planned))
+                    {
+                        // A returned image is queued behind the submission but never shown. An
+                        // image that was not returned stays acquired.
+                        if (failed->returned)
+                        {
+                            QueuePresent(point);
+                        }
+                        return std::move(*failed);
+                    }
+                    return TakeError(std::move(*planned));
+                }
+                m_Gpu.presented.push_back({m_Info.generation, index, point, m_Submission.color});
+                QueuePresent(point);
+                return PresentStatus::Presented;
+            }
+
+            std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,
+                                                          detail::QueueProgress& progress) override
+            {
+                if (!extent.width || !extent.height)
+                {
+                    return RebuildStatus::Deferred;
+                }
+                const auto waited =
+                    progress.Wait(progress.LastSubmitted(), detail::kGraphicsWaitTimeoutNs);
+                if (const auto* error = std::get_if<RhiError>(&waited))
+                {
+                    return *error;
+                }
+                if (std::get<CompletionStatus>(waited) == CompletionStatus::Timeout)
+                {
+                    return RhiError{"fake rebuild", "work is still pending"};
+                }
+                AddImages();
+                m_Info.extent = extent;
+                ++m_Info.generation;
+                m_NextImage = 0;
+                // The scripted result is the collection outcome after publication.
+                if (auto planned = m_Gpu.Record(Operation::Rebuild))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                return RebuildStatus::Rebuilt;
+            }
+
+            std::optional<RhiError> DrainPresentation(detail::QueueProgress& progress) override
+            {
+                if (auto planned = m_Gpu.Record(Operation::DrainPresentation))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                if (!m_Gpu.lost && progress.LastCompleted() < m_LastPresented)
+                {
+                    m_Gpu.RecordViolation(
+                        "drained presentation before confirming its graphics work");
+                    return RhiError{"fake drain presentation", "graphics work is still pending"};
+                }
+                m_Drained = true;
+                return {};
+            }
+
+        private:
+            static constexpr uint32_t kImageCount = 2;
+
+            // The presentation engine owns the image again and waits for its submission.
+            void QueuePresent(uint64_t point)
+            {
+                m_LastPresented = point;
+                m_Acquired.reset();
+                m_Drained = false;
+            }
+
+            void AddImages()
+            {
+                std::array<std::unique_ptr<Resource>, kImageCount> images;
+                for (auto& image : images)
+                {
+                    image = std::make_unique<Resource>(m_Gpu, &LiveObjects::swapchainImages,
+                                                       "swapchain image");
+                }
+                m_Generations.push_back(std::move(images));
+            }
+
+            uint64_t ImageId(uint32_t index) const
+            {
+                return m_Generations.back().at(index)->GetId();
+            }
+
+            Gpu& m_Gpu;
+            SwapchainInfo m_Info;
+            // Keep all fake images until close. Native generation retirement has its own tests.
+            std::vector<std::array<std::unique_ptr<Resource>, kImageCount>> m_Generations;
+            std::optional<uint32_t> m_Acquired;
+            uint32_t m_NextImage = 0;
+            ImageSubmission m_Submission;
+            WindowSync m_Sync{m_Submission};
+            // The submission that the last queued present waits for.
+            uint64_t m_LastPresented = 0;
+            bool m_Drained = false;
+        };
+
+        struct Device final : detail::DeviceBackend
+        {
+            explicit Device(Gpu& gpu) : gpu(gpu), graphics(gpu) { ++gpu.live.devices; }
+            ~Device() override
+            {
+                DestroyDeviceObject(gpu, gpu.live.devices, gpu.submitted, "device");
+            }
+
+            detail::QueueBackend& Graphics() override { return graphics; }
+            Extent2D MaxColorExtent() const override { return kMaxColorExtent; }
+            uint64_t MaxBufferSize() const override { return kMaxBufferSize; }
+            uint32_t CopyRowAlignment() const override { return detail::kRgba8BytesPerTexel; }
+            uint32_t CopyOffsetAlignment() const override { return detail::kRgba8BytesPerTexel; }
+            uint32_t MaxCopyRowPitch() const override
+            {
+                return std::numeric_limits<uint32_t>::max();
+            }
+
+            std::variant<std::unique_ptr<detail::TextureBackend>, RhiError>
+            CreateTexture(const TextureDesc&) override
+            {
+                if (auto planned = gpu.Record(Operation::CreateTexture))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                return std::make_unique<Texture>(gpu);
+            }
+
+            std::variant<std::unique_ptr<detail::BufferBackend>, RhiError>
+            CreateReadbackBuffer(uint64_t size) override
+            {
+                if (auto planned = gpu.Record(Operation::CreateBuffer))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                return std::make_unique<Buffer>(gpu, size);
+            }
+
+            std::variant<std::unique_ptr<detail::SwapchainBackend>, RhiError>
+            CreateSwapchain(detail::SurfaceBackend&, const SwapchainDesc& desc) override
+            {
+                return std::make_unique<WindowSwapchain>(gpu, desc);
+            }
+
+            void RetainNativeUntilExit() override { gpu.retainDevice = true; }
+
+            Gpu& gpu;
+            Queue graphics;
+        };
+
+        AdapterInfo DescribeAdapter()
+        {
+            AdapterInfo info;
+            info.name = "Fake GPU";
+            return info;
+        }
+
+        struct Instance final : detail::InstanceBackend
+        {
+            explicit Instance(Gpu& gpu) : gpu(gpu) { ++gpu.live.instances; }
+
+            ~Instance() override
+            {
+                if (!retainNative)
+                {
+                    --gpu.live.instances;
+                }
+            }
+
+            const std::vector<BackendDetail>& GetBackendDetails() const override { return details; }
+
+            std::variant<std::vector<AdapterCandidate>, RhiError>
+            Enumerate(const detail::SurfaceBackend*, const std::optional<TextureDesc>&) override
+            {
+                AdapterCandidate candidate;
+                candidate.adapter = DescribeAdapter();
+                return std::vector{std::move(candidate)};
+            }
+
+            std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
+            CreateDevice(uint32_t, const detail::SurfaceBackend*,
+                         const std::optional<TextureDesc>&) override
+            {
+                if (auto planned = gpu.Record(Operation::CreateDevice))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                if (gpu.live.devices)
+                {
+                    return RhiError{"create device", "the fake GPU has one device at a time"};
+                }
+                // A new device starts a new timeline.
+                gpu.submitted = 0;
+                gpu.completed = 0;
+                gpu.lost = false;
+                return detail::CreatedDevice{std::make_unique<Device>(gpu), DescribeAdapter()};
+            }
+
+            std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
+            CreateSurface(Win32WindowHandle) override
+            {
+                return std::make_unique<Surface>(gpu, retainNative);
+            }
+
+            void RetainNativeUntilExit() override { retainNative = true; }
+
+            Gpu& gpu;
+            bool retainNative = false;
+            std::vector<BackendDetail> details;
+        };
+    }
+
+    void Gpu::Plan(Operation operation, uint64_t call, Outcome outcome, bool andLater)
+    {
+        const bool wait = operation == Operation::Wait || operation == Operation::ShutdownWait;
+        const auto* status = std::get_if<CompletionStatus>(&outcome);
+        const bool accepted =
+            std::holds_alternative<RhiError>(outcome) ||
+            ((operation == Operation::Submit || operation == Operation::Present) &&
+             std::holds_alternative<detail::NativeNotEnqueued>(outcome)) ||
+            (operation == Operation::Present &&
+             std::holds_alternative<detail::NativePresentError>(outcome)) ||
+            (wait && status && *status == CompletionStatus::Timeout);
+        if (!call || !accepted)
+        {
+            throw std::invalid_argument("the fake operation cannot report this outcome");
+        }
+        plans.push_back({operation, call, std::move(outcome), andLater});
+    }
+
+    void Gpu::Complete(uint64_t value)
+    {
+        if (value > submitted)
+        {
+            throw std::invalid_argument("the fake GPU cannot complete work that was not submitted");
+        }
+        completed = std::max(completed, value);
+    }
+
+    size_t Gpu::CountCalls(Operation operation) const
+    {
+        return static_cast<size_t>(std::ranges::count(calls, operation, &Call::operation));
+    }
+
+    std::optional<Outcome> Gpu::Record(Operation operation, uint64_t value)
+    {
+        calls.push_back({operation, value});
+        const uint64_t call = CountCalls(operation);
+        for (const auto& plan : plans)
+        {
+            if (plan.operation != operation ||
+                (plan.call != call && !(plan.andLater && plan.call < call)))
+            {
+                continue;
+            }
+            const auto* error = std::get_if<RhiError>(&plan.outcome);
+            if (const auto* present = std::get_if<detail::NativePresentError>(&plan.outcome))
+            {
+                error = &present->error;
+            }
+            if (error && error->kind == RhiErrorKind::DeviceLost)
+            {
+                lost = true;
+            }
+            return plan.outcome;
+        }
+        return std::nullopt;
+    }
+
+    rhi::Instance CreateInstance(Gpu& gpu)
+    {
+        return InstanceAssembly::Assemble(BackendKind::Vulkan, std::make_unique<Instance>(gpu));
+    }
+}
