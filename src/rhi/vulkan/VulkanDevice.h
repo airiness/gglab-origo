@@ -3,6 +3,7 @@
 #include "../Backend.h"
 #include "VulkanFaultPlan.h"
 #include "VulkanGraphics.h"
+#include "VulkanResults.h"
 
 namespace origo::rhi::vulkan
 {
@@ -12,8 +13,6 @@ namespace origo::rhi::vulkan
     [[nodiscard]] std::optional<RhiError> CheckColorReadback(const PhysicalAdapter& gpu,
                                                              const TextureDesc& desc,
                                                              std::vector<std::string>& reasons);
-    [[nodiscard]] RhiError Error(const char* operation, const char* message, VkResult result,
-                                 bool executionUnknown = false);
 
     struct Device;
 

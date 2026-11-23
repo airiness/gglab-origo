@@ -18,9 +18,6 @@ namespace origo::rhi::vulkan
         bool mailbox = false;
     };
 
-    // Even an out-of-date or lost surface has a queued present semaphore wait.
-    [[nodiscard]] bool IsPresentEnqueued(VkResult result);
-
     // Owns one native swapchain and the objects each of its images presents with. The device and
     // surface are borrowed and must outlive it.
     class SwapchainGeneration

@@ -1,0 +1,93 @@
+#include "VulkanResults.h"
+
+#include "VulkanAdapters.h"
+
+namespace origo::rhi::vulkan
+{
+    namespace
+    {
+        constexpr const char* kTimelineWaitOperation = "vkWaitSemaphores";
+
+        // These results guarantee no state change for both queue submit and queue present.
+        bool IsDefinitelyNotEnqueued(VkResult result)
+        {
+            return result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        }
+    }
+
+    RhiError Error(const char* operation, const char* message, VkResult result,
+                   bool executionUnknown)
+    {
+        if (result == VK_ERROR_DEVICE_LOST)
+        {
+            return {operation, message, Code(result), RhiErrorKind::DeviceLost};
+        }
+        return {operation, message, Code(result),
+                executionUnknown ? RhiErrorKind::ExecutionUnknown : RhiErrorKind::Backend};
+    }
+
+    std::variant<std::monostate, detail::NativeNotEnqueued, RhiError>
+    ClassifySubmit(VkResult result, const char* context)
+    {
+        constexpr const char* operation = "vkQueueSubmit2";
+        if (IsDefinitelyNotEnqueued(result))
+        {
+            return detail::NativeNotEnqueued{Error(operation, context, result)};
+        }
+        if (result != VK_SUCCESS)
+        {
+            return Error(operation, context, result, true);
+        }
+        return std::monostate{};
+    }
+
+    std::variant<CompletionStatus, RhiError> ClassifyTimelineWait(VkResult result,
+                                                                  const char* context)
+    {
+        if (result == VK_TIMEOUT)
+        {
+            return CompletionStatus::Timeout;
+        }
+        if (result != VK_SUCCESS)
+        {
+            return Error(kTimelineWaitOperation, context, result);
+        }
+        return CompletionStatus::Completed;
+    }
+
+    RhiError DescribeTimelineWaitTimeout(const char* context)
+    {
+        return Error(kTimelineWaitOperation, context, VK_TIMEOUT);
+    }
+
+    bool IsPresentEnqueued(VkResult result)
+    {
+        return result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR ||
+               result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR;
+    }
+
+    std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError, RhiError>
+    ClassifyPresent(VkResult result)
+    {
+        constexpr const char* operation = "vkQueuePresentKHR";
+        constexpr const char* context = "swapchain present";
+        if (IsDefinitelyNotEnqueued(result))
+        {
+            return detail::NativeNotEnqueued{Error(operation, context, result)};
+        }
+        switch (result)
+        {
+        case VK_SUCCESS:
+            return PresentStatus::Presented;
+        case VK_SUBOPTIMAL_KHR:
+            return PresentStatus::Suboptimal;
+        case VK_ERROR_OUT_OF_DATE_KHR:
+            return PresentStatus::OutOfDate;
+        default:
+            // A lost surface still returned the image.
+            const bool returned = IsPresentEnqueued(result);
+            return detail::NativePresentError{Error(operation, context, result, !returned),
+                                              returned};
+        }
+    }
+}

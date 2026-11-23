@@ -373,29 +373,7 @@ namespace origo::rhi::vulkan
         {
             result = Current().native->Present(owner.graphics.queue, index);
         }
-        if (IsDefinitelyNotEnqueued(*result))
-        {
-            return detail::NativeNotEnqueued{
-                Error("vkQueuePresentKHR", "swapchain present", *result)};
-        }
-        if (!IsPresentEnqueued(*result))
-        {
-            return detail::NativePresentError{
-                Error("vkQueuePresentKHR", "swapchain present", *result, true), false};
-        }
-        switch (*result)
-        {
-        case VK_SUCCESS:
-            return PresentStatus::Presented;
-        case VK_SUBOPTIMAL_KHR:
-            return PresentStatus::Suboptimal;
-        case VK_ERROR_OUT_OF_DATE_KHR:
-            return PresentStatus::OutOfDate;
-        default:
-            // A lost surface still returned the image.
-            return detail::NativePresentError{
-                Error("vkQueuePresentKHR", "swapchain present", *result), true};
-        }
+        return ClassifyPresent(*result);
     }
 
     std::variant<RebuildStatus, RhiError> WindowSwapchain::Rebuild(Extent2D extent,

@@ -85,20 +85,12 @@ namespace origo::rhi::vulkan
         {
             result = WaitForGraphics(owner.device, timeline, value, timeoutNs);
         }
-        if (*result == VK_TIMEOUT)
-        {
-            return CompletionStatus::Timeout;
-        }
-        if (*result != VK_SUCCESS)
-        {
-            return Error("vkWaitSemaphores", context, *result);
-        }
-        return CompletionStatus::Completed;
+        return ClassifyTimelineWait(*result, context);
     }
 
     RhiError GraphicsQueue::DescribeTimeout(const char* context) const
     {
-        return Error("vkWaitSemaphores", context, VK_TIMEOUT);
+        return DescribeTimelineWaitTimeout(context);
     }
 
     std::variant<std::monostate, detail::NativeNotEnqueued, RhiError>
@@ -114,14 +106,6 @@ namespace origo::rhi::vulkan
                      : std::nullopt;
             result = SubmitGraphics(queue, commands, timeline, value, present);
         }
-        if (IsDefinitelyNotEnqueued(*result))
-        {
-            return detail::NativeNotEnqueued{Error("vkQueueSubmit2", context, *result)};
-        }
-        if (*result != VK_SUCCESS)
-        {
-            return Error("vkQueueSubmit2", context, *result, true);
-        }
-        return std::monostate{};
+        return ClassifySubmit(*result, context);
     }
 }

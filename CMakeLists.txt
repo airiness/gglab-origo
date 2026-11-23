@@ -52,6 +52,8 @@ add_library(origo_rhi STATIC
     src/rhi/vulkan/VulkanInstance.h
     src/rhi/vulkan/VulkanQueue.cpp
     src/rhi/vulkan/VulkanResources.cpp
+    src/rhi/vulkan/VulkanResults.cpp
+    src/rhi/vulkan/VulkanResults.h
     src/rhi/vulkan/VulkanSurfaceSupport.cpp
     src/rhi/vulkan/VulkanSurfaceSupport.h
     src/rhi/vulkan/VulkanSwapchain.cpp
@@ -203,6 +205,12 @@ if(PROJECT_IS_TOP_LEVEL)
     target_link_libraries(origo-rhi-contract-tests PRIVATE origo::core origo::rhi)
     set_property(TARGET origo-rhi-contract-tests PROPERTY FOLDER "Tests")
     origo_source_tree(origo-rhi-contract-tests src/rhi/tests)
+    add_executable(origo-rhi-vulkan-result-tests EXCLUDE_FROM_ALL src/rhi/tests/VulkanResultTests.cpp)
+    origo_set_msvc_options(origo-rhi-vulkan-result-tests)
+    target_include_directories(origo-rhi-vulkan-result-tests PRIVATE src/rhi/vulkan)
+    target_link_libraries(origo-rhi-vulkan-result-tests PRIVATE origo::rhi Vulkan::Headers)
+    set_property(TARGET origo-rhi-vulkan-result-tests PROPERTY FOLDER "Tests")
+    origo_source_tree(origo-rhi-vulkan-result-tests src/rhi/tests)
     if(BUILD_TESTING)
         enable_testing()
         set_property(TARGET origo-rhi-readback-tests PROPERTY EXCLUDE_FROM_ALL OFF)
@@ -214,6 +222,8 @@ if(PROJECT_IS_TOP_LEVEL)
         endif()
         set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY EXCLUDE_FROM_ALL OFF)
         add_test(NAME origo-rhi-adapter-selection COMMAND origo-rhi-adapter-selection-tests)
+        set_property(TARGET origo-rhi-vulkan-result-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+        add_test(NAME origo-rhi-vulkan-classification COMMAND origo-rhi-vulkan-result-tests)
         set_property(TARGET origo-rhi-contract-tests PROPERTY EXCLUDE_FROM_ALL OFF)
         foreach(scenario IN ITEMS smoke submit-not-enqueued cancel-rejected-submit wait-timeout
                                   device-lost execution-unknown shutdown-timeout)

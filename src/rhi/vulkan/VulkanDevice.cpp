@@ -80,17 +80,6 @@ namespace origo::rhi
         return {};
     }
 
-    RhiError vulkan::Error(const char* operation, const char* message, VkResult result,
-                           bool executionUnknown)
-    {
-        if (result == VK_ERROR_DEVICE_LOST)
-        {
-            return {operation, message, vulkan::Code(result), RhiErrorKind::DeviceLost};
-        }
-        return {operation, message, vulkan::Code(result),
-                executionUnknown ? RhiErrorKind::ExecutionUnknown : RhiErrorKind::Backend};
-    }
-
     vulkan::Device::~Device()
     {
         if (device && retainNative)

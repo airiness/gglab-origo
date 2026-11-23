@@ -33,12 +33,6 @@ namespace origo::rhi::vulkan
         VkSemaphore ready;
     };
 
-    // Queue submit and queue present guarantee no state change for these results.
-    [[nodiscard]] inline bool IsDefinitelyNotEnqueued(VkResult result)
-    {
-        return result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    }
-
     [[nodiscard]] VkResult CreateGraphicsTimeline(VkDevice device, VkSemaphore* timeline);
     [[nodiscard]] VkResult WaitForGraphics(VkDevice device, VkSemaphore timeline, uint64_t value,
                                            uint64_t timeoutNs = kGraphicsWaitTimeoutNs);
