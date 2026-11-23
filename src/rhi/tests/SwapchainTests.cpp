@@ -645,12 +645,14 @@ namespace
     }
 #endif
 
-    ExitCode RunScenario(WindowContext& window, const Scenario& scenario)
+    struct ScenarioRunner
     {
-        if (const auto* cancel = std::get_if<WindowCancelTest>(&scenario))
+        WindowContext& window;
+
+        ExitCode operator()(const WindowCancelTest& cancel) const
         {
-            const auto status = RunWindowCancelTest(window, *cancel);
-            if (status != ExitCode::Success || cancel->after == WindowAfterCancel::Close)
+            const auto status = RunWindowCancelTest(window, cancel);
+            if (status != ExitCode::Success || cancel.after == WindowAfterCancel::Close)
             {
                 return status;
             }
@@ -658,20 +660,26 @@ namespace
                        ? ExitCode::Success
                        : ExitCode::Failure;
         }
-        if (std::holds_alternative<rhi::PresentMode>(scenario))
+
+        ExitCode operator()(rhi::PresentMode) const
         {
             return RunRebuildChainTest(window) ? ExitCode::Success : ExitCode::Failure;
         }
-#if ORIGO_RHI_HAS_VULKAN
-        if (const auto* fault = std::get_if<VulkanWaitFault>(&scenario))
+
+        ExitCode operator()(ForeignObjectTest) const
         {
-            return *fault == VulkanWaitFault::RetiredPresentFence
+            return RunClearSequence(window) ? ExitCode::Success : ExitCode::Failure;
+        }
+
+#if ORIGO_RHI_HAS_VULKAN
+        ExitCode operator()(VulkanWaitFault fault) const
+        {
+            return fault == VulkanWaitFault::RetiredPresentFence
                        ? RunRebuildCollectionFaultTest(window)
                        : RunShutdownFrames(window);
         }
 #endif
-        return RunClearSequence(window) ? ExitCode::Success : ExitCode::Failure;
-    }
+    };
 
     struct NamedScenario
     {
@@ -848,7 +856,7 @@ namespace
         auto& swapchain = std::get<rhi::Swapchain>(created);
         PrintSwapchain(swapchain.GetInfo());
         WindowContext context{queue, swapchain, backend};
-        const auto status = RunScenario(context, scenario);
+        const auto status = std::visit(ScenarioRunner{context}, scenario);
 #if ORIGO_RHI_HAS_VULKAN
         if (status == ExitCode::Success && nativeFault &&
             *nativeFault == VulkanWaitFault::ShutdownDeviceIdle)
