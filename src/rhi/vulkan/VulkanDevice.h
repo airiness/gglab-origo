@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../Backend.h"
-#include "FaultPlan.h"
+#include "VulkanFaultPlan.h"
 #include "VulkanGraphics.h"
 
 namespace origo::rhi::vulkan

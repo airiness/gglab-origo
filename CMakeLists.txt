@@ -38,26 +38,26 @@ add_library(origo_rhi STATIC
     src/rhi/Resources.cpp
     src/rhi/RhiImpl.h
     src/rhi/Swapchain.cpp
-    src/rhi/vulkan/CommandList.cpp
-    src/rhi/vulkan/Device.cpp
-    src/rhi/vulkan/DeviceTestAccess.h
-    src/rhi/vulkan/EnumerateAdapters.cpp
-    src/rhi/vulkan/FaultPlan.cpp
-    src/rhi/vulkan/FaultPlan.h
-    src/rhi/vulkan/Instance.cpp
-    src/rhi/vulkan/Queue.cpp
-    src/rhi/vulkan/Resources.cpp
-    src/rhi/vulkan/SurfaceSupport.cpp
-    src/rhi/vulkan/SurfaceSupport.h
-    src/rhi/vulkan/Swapchain.cpp
-    src/rhi/vulkan/SwapchainGeneration.cpp
-    src/rhi/vulkan/SwapchainGeneration.h
+    src/rhi/vulkan/VulkanAdapters.cpp
     src/rhi/vulkan/VulkanAdapters.h
+    src/rhi/vulkan/VulkanCommandList.cpp
+    src/rhi/vulkan/VulkanDevice.cpp
     src/rhi/vulkan/VulkanDevice.h
+    src/rhi/vulkan/VulkanDeviceTestAccess.h
+    src/rhi/vulkan/VulkanFaultPlan.cpp
+    src/rhi/vulkan/VulkanFaultPlan.h
     src/rhi/vulkan/VulkanGraphics.cpp
     src/rhi/vulkan/VulkanGraphics.h
+    src/rhi/vulkan/VulkanInstance.cpp
     src/rhi/vulkan/VulkanInstance.h
+    src/rhi/vulkan/VulkanQueue.cpp
+    src/rhi/vulkan/VulkanResources.cpp
+    src/rhi/vulkan/VulkanSurfaceSupport.cpp
+    src/rhi/vulkan/VulkanSurfaceSupport.h
+    src/rhi/vulkan/VulkanSwapchain.cpp
     src/rhi/vulkan/VulkanSwapchain.h
+    src/rhi/vulkan/VulkanSwapchainGeneration.cpp
+    src/rhi/vulkan/VulkanSwapchainGeneration.h
 )
 add_library(origo::rhi ALIAS origo_rhi)
 origo_set_msvc_options(origo_rhi)
@@ -84,19 +84,19 @@ if(WIN32)
     include(cmake/AgilitySdk.cmake)
     target_sources(origo_rhi PRIVATE
         src/rhi/Surface.cpp
-        src/rhi/d3d12/CommandList.cpp
+        src/rhi/d3d12/D3D12Adapters.cpp
         src/rhi/d3d12/D3D12Adapters.h
+        src/rhi/d3d12/D3D12CommandList.cpp
+        src/rhi/d3d12/D3D12Device.cpp
         src/rhi/d3d12/D3D12Device.h
+        src/rhi/d3d12/D3D12Diagnostics.cpp
         src/rhi/d3d12/D3D12Diagnostics.h
+        src/rhi/d3d12/D3D12Instance.cpp
         src/rhi/d3d12/D3D12Instance.h
-        src/rhi/d3d12/Device.cpp
-        src/rhi/d3d12/Diagnostics.cpp
-        src/rhi/d3d12/EnumerateAdapters.cpp
-        src/rhi/d3d12/Instance.cpp
-        src/rhi/d3d12/Queue.cpp
-        src/rhi/d3d12/Resources.cpp
-        src/rhi/d3d12/Swapchain.cpp
-        src/rhi/vulkan/Surface.cpp
+        src/rhi/d3d12/D3D12Queue.cpp
+        src/rhi/d3d12/D3D12Resources.cpp
+        src/rhi/d3d12/D3D12Swapchain.cpp
+        src/rhi/vulkan/VulkanSurface.cpp
     )
     target_include_directories(origo_rhi SYSTEM BEFORE PRIVATE "${ORIGO_AGILITY_NATIVE}/include")
     target_compile_definitions(origo_rhi PRIVATE ORIGO_AGILITY_PACKAGE_VERSION="${ORIGO_AGILITY_PACKAGE_VERSION}")

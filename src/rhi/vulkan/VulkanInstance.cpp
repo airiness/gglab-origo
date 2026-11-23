@@ -1,6 +1,6 @@
 #include "VulkanInstance.h"
 
-#include "SurfaceSupport.h"
+#include "VulkanSurfaceSupport.h"
 #include "VulkanDevice.h"
 
 #include <origo/core/Platform.h>

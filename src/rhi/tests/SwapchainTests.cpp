@@ -5,7 +5,7 @@
 #include <origo/rhi/Swapchain.h>
 
 #if ORIGO_DEVELOPMENT_BUILD
-#include "DeviceTestAccess.h"
+#include "VulkanDeviceTestAccess.h"
 #endif
 
 #define WIN32_LEAN_AND_MEAN
