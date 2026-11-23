@@ -1,0 +1,64 @@
+# RHI tests
+
+The test programs in this folder check the public RHI against a fake backend,
+Vulkan and D3D12. Top-level builds register them with CTest. See the
+[repository README](../../../README.md#tests) for the build and the CTest
+command.
+
+## Registered tests
+
+- **Shared contracts, no GPU.** `origo-rhi-contract-*` drive the shared queue,
+  retirement and swapchain fault contracts through a fake backend.
+  `origo-rhi-vulkan-classification` and `origo-rhi-d3d12-classification` check
+  how each backend classifies native results, and `origo-rhi-adapter-selection`
+  checks the shared adapter selection.
+- **Readback and queues.** `origo-rhi-readback` and `origo-rhi-readback-d3d12`
+  run the same resource and retirement checks on each backend. The D3D12 queue
+  tests cover retries after fence wait timeouts and resetting command storage
+  while it is still recording. Debug and Develop builds also remove one of two
+  devices on the same adapter.
+- **Swapchains.** These tests create a hidden Win32 window, so run them from a
+  Windows desktop session. `origo-rhi-swapchain-*` select a Vulkan
+  presentation adapter and cover cancellation, rebuild, object ownership and
+  two Vulkan wait fault scenarios, in every build configuration. The retired
+  present-fence scenario needs present fences and is skipped otherwise.
+  `origo-rhi-d3d12-swapchain-*` cover the same six cancellation scenarios, FIFO
+  rebuild, MAILBOX rejection and object ownership, and check their logs through
+  the same runner.
+
+Configure with `-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON` to deploy the matching
+Agility SDK Debug Layer next to the test programs. The D3D12 swapchain tests
+then also fail on any D3D12 or DXGI InfoQueue message. When you run the
+readback or queue test programs directly, set `ORIGO_D3D12_DEBUG_LAYER=1` to
+collect both native diagnostic queues.
+
+## Validation evidence
+
+`run_swapchain_checks.py` runs the swapchain scenarios on one adapter under
+synchronization validation, and repeats them with the API dump layer when asked:
+
+```powershell
+python src/rhi/tests/run_swapchain_checks.py --output build/runs/swapchain --api-dump
+```
+
+Add `--backend d3d12` to run the D3D12 cases with the Debug Layer instead of
+the Vulkan layers. This needs a build with the deployed Debug Layer. The
+default suite runs the cancellation, rebuild and ownership scenarios. Select
+the Vulkan wait fault scenarios explicitly with
+`--case native-shutdown-device-lost` or `--case native-rebuild-collect-error`.
+The runner writes one log per case and a `manifest.json` to a new directory.
+It runs the VS 2026 Develop build unless told otherwise. See `--help` to choose
+another test program, an adapter or a timeout.
+
+To run one scenario without the runner, for example on a specific D3D12
+adapter:
+
+```powershell
+./build/windows-vs2026-x64/Develop/origo-rhi-swapchain-tests.exe cancel-acquire-continue --backend d3d12 --adapter luid:<16 hex digits>
+```
+
+The runner's own checks run without a GPU:
+
+```powershell
+python -m unittest discover -s src/rhi/tests
+```

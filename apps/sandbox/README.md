@@ -106,5 +106,5 @@ The log checks and failure handling of both runners run without a GPU:
 python -m unittest discover -s apps/sandbox/tests
 ```
 
-See the [RHI tests](../../README.md#rhi-tests) for swapchain cancellation,
-rebuild, injected fault and readback contract checks.
+See the [RHI tests](../../src/rhi/tests/README.md) for the swapchain
+cancellation, rebuild, fault contract and readback checks.
