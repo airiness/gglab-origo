@@ -95,11 +95,12 @@ if(WIN32)
         src/rhi/d3d12/Instance.cpp
         src/rhi/d3d12/Queue.cpp
         src/rhi/d3d12/Resources.cpp
+        src/rhi/d3d12/Swapchain.cpp
         src/rhi/vulkan/Surface.cpp
     )
     target_include_directories(origo_rhi SYSTEM BEFORE PRIVATE "${ORIGO_AGILITY_NATIVE}/include")
     target_compile_definitions(origo_rhi PRIVATE ORIGO_AGILITY_PACKAGE_VERSION="${ORIGO_AGILITY_PACKAGE_VERSION}")
-    target_link_libraries(origo_rhi PRIVATE d3d12 dxcore dxgi dxguid version)
+    target_link_libraries(origo_rhi PRIVATE d3d12 dxcore dxgi dxguid user32 version)
     target_sources(origo_rhi PUBLIC
         FILE_SET HEADERS FILES
             src/rhi/include/origo/rhi/Surface.h
@@ -260,6 +261,7 @@ if(PROJECT_IS_TOP_LEVEL)
         target_compile_definitions(origo-rhi-swapchain-tests PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
         target_include_directories(origo-rhi-swapchain-tests PRIVATE src/rhi/vulkan)
         target_link_libraries(origo-rhi-swapchain-tests PRIVATE origo::core origo::rhi Vulkan::Headers user32)
+        origo_deploy_agility_sdk(origo-rhi-swapchain-tests)
         set_property(TARGET origo-rhi-swapchain-tests PROPERTY FOLDER "Tests")
         origo_source_tree(origo-rhi-swapchain-tests src/rhi/tests)
         if(BUILD_TESTING)
@@ -280,6 +282,10 @@ if(PROJECT_IS_TOP_LEVEL)
                     cancel-record-continue cancel-record-rebuild cancel-record-close
                     rebuild-chain-fifo rebuild-chain-mailbox foreign-objects)
                 origo_add_swapchain_test("${scenario}")
+                add_test(NAME "origo-rhi-d3d12-swapchain-${scenario}"
+                    COMMAND origo-rhi-swapchain-tests "${scenario}" --backend d3d12)
+                set_tests_properties("origo-rhi-d3d12-swapchain-${scenario}"
+                    PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
             endforeach()
             foreach(scenario IN ITEMS
                     submit-not-enqueued cleanup-not-enqueued cleanup-exhausted

@@ -4,6 +4,7 @@ import argparse
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -14,6 +15,7 @@ if not __package__:  # Allow direct execution as well as python -m.
     sys.path.insert(0, str(ROOT))
 
 from apps.sandbox.tests.win32_sandbox_window import SandboxWindow
+from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, D3D12_VALIDATION, d3d12_evidence
 from tools.vulkan_layers import check_layers, layer_environment
 from tools.window_checks import (ACQUIRED, CLEANUP, OUT_OF_DATE, PRESENTED, RELEASED, SWAPCHAIN,
                                  api_calls, check_api_dump, check_releases, frame_record,
@@ -31,6 +33,7 @@ POLL_SECONDS = 0.02
 PAUSED = "Window paused: no drawable area"
 RESUMED = "Window resumed"
 CLOSE_REQUEST = "Window close requested: WM_CLOSE"
+DESKTOP_RGB = {"red": [255, 0, 0], "cyan": [0, 255, 255]}
 
 def settled_generation(text, extent, color, previous=0):
     """The latest generation presented `color` at `extent` and every older one was released."""
@@ -84,6 +87,11 @@ def check_lifecycle(text, events, close_minimized, retirement):
                 "Restored window did not resume with the scheduled cyan frame")
 
     records = lines(text, SWAPCHAIN)
+    if retirement == "DXGI queue tail":
+        require(all(record.groups()[3:] == ("RGBA8_UNORM", "2", "FIFO") for record in records),
+                "DXGI did not use two RGBA8_UNORM FIFO buffers")
+        require(not lines(text, OUT_OF_DATE) and not lines(text, r"Acquire out of date: .+"),
+                "DXGI reported an out-of-date swapchain")
     require([int(record[1]) for record in records] == list(range(1, len(records) + 1)),
             "Swapchain generations did not advance consecutively")
     generations = {int(record[1]): (int(record[2]), int(record[3])) for record in records}
@@ -160,7 +168,7 @@ def check_lifecycle_api_dump(text, close_minimized):
     return {"acquireCallsWhileMinimized": 0, "submitCallsWhileMinimized": 0, "presentCallsWhileMinimized": 0,
             "swapchainCreates": len(creates), "swapchainDestroys": len(destroys)}
 
-def drive_window_lifecycle(command, env, log, log_path, run, timeout):
+def drive_window_lifecycle(command, env, log, log_path, run, timeout, desktop_pixels=False):
     deadline = time.monotonic() + timeout
     events = run["windowEvents"] = []
     with subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT) as process:
@@ -186,9 +194,16 @@ def drive_window_lifecycle(command, env, log, log_path, run, timeout):
                 def ready():
                     if window.is_minimized() or window.client_extent() != extent:
                         return None
-                    return settled_generation(read_log(log_path), extent, color, previous)
+                    generation = settled_generation(read_log(log_path), extent, color, previous)
+                    if generation and desktop_pixels:
+                        samples = window.desktop_pixels()
+                        if not samples or any(sample["rgb"] != DESKTOP_RGB[color] for sample in samples):
+                            return None
+                        event["desktopPixels"] = {"expectedRGB": DESKTOP_RGB[color], "samples": samples}
+                    return generation
 
-                generation = wait(f"{event['event']} frame at {extent[0]}x{extent[1]}", ready)
+                source = "desktop" if desktop_pixels else "presented"
+                generation = wait(f"{event['event']} {source} {color} frame at {extent[0]}x{extent[1]}", ready)
                 event.update(clientExtent=list(window.client_extent()), generation=generation, iconic=False)
                 return generation
 
@@ -199,6 +214,8 @@ def drive_window_lifecycle(command, env, log, log_path, run, timeout):
                 return await_frame(event, extent, color, previous)
 
             wait("sandbox window creation", lambda: not window.is_minimized())
+            if desktop_pixels:
+                window.expose_for_sampling()
             initial = window.client_extent()
             start = {"event": "open"}
             events.append(start)
@@ -247,12 +264,17 @@ def run_case(args, report, run):
     log_path = args.output / run["log"]
     command = [report["build"]["executable"], *run["arguments"]]
     with log_path.open("xb") as log:
-        run["sandboxExitCode"] = drive_window_lifecycle(command, env, log, log_path, run, args.timeout)
+        run["sandboxExitCode"] = drive_window_lifecycle(
+            command, env, log, log_path, run, args.timeout, args.desktop_pixels)
     require(run["sandboxExitCode"] == 0, f"Expected sandbox exit 0, got {run['sandboxExitCode']}")
     text = read_log(log_path)
-    configuration, device, retirement = read_identity(text)
+    configuration, device, retirement = read_identity(text, args.backend)
     record_identity(args, report, run, configuration, device, retirement)
-    run["observedDeviceLayers"] = check_layers(text, run["mode"])
+    if args.backend == "d3d12":
+        run["validation"] = d3d12_evidence(text)
+        require(run["validation"]["status"] == "passed", run["validation"].get("error"))
+    else:
+        run["observedDeviceLayers"] = check_layers(text, run["mode"])
     close_minimized = run["case"] == "close-minimized"
     evidence = check_lifecycle(text, run["windowEvents"], close_minimized, retirement)
     run.update(evidence)
@@ -264,23 +286,42 @@ def run_case(args, report, run):
 
 def run_checks(args):
     adapter = ["--adapter", str(args.adapter)] if args.adapter else []
-    cases = {name: {"arguments": ["--window", "--background", *adapter], "expectedSandboxExitCode": 0}
+    backend = ["--backend", "d3d12"] if args.backend == "d3d12" else []
+    layer_environments = {D3D12_VALIDATION: {D3D12_DEBUG_ENV: "1"}} if backend else None
+    cases = {name: {"arguments": ["--window", "--background", *backend, *adapter],
+                    "expectedSandboxExitCode": 0}
              for name in LIFECYCLE_CASES}
-    return run_suite(args, args.sandbox, "window-checks", cases, run_case, "sandboxExitCode")
+    return run_suite(args, args.sandbox, "window-checks", cases, run_case, "sandboxExitCode",
+                     layer_environments=layer_environments, desktop_pixels=args.desktop_pixels)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="new directory for logs and manifest")
     parser.add_argument("--sandbox", type=Path, default=DEFAULT_SANDBOX)
-    parser.add_argument("--adapter", type=uuid.UUID)
+    parser.add_argument("--backend", choices=("vulkan", "d3d12"), default="vulkan")
+    parser.add_argument("--adapter", help="Vulkan UUID or a D3D12 luid:<16 hex digits>")
     parser.add_argument("--timeout", type=float, default=30, help="per-process deadline in seconds (default: 30)")
     parser.add_argument("--case", action="append", choices=LIFECYCLE_CASES, help="run only this case; may be repeated")
     parser.add_argument("--api-dump", action="store_true", help="repeat the selected cases with the API dump layer")
+    parser.add_argument("--desktop-pixels", action="store_true",
+                        help="check the visible red and cyan pixels on the composed desktop")
     args = parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be finite and positive")
     if os.name != "nt":
         parser.error("window checks require a Windows desktop session")
+    if args.backend == "d3d12":
+        if args.api_dump:
+            parser.error("--api-dump requires the Vulkan backend")
+        if args.adapter and not re.fullmatch(r"luid:[0-9a-fA-F]{16}", args.adapter):
+            parser.error("expected a D3D12 adapter as luid:<16 hex digits>")
+        if args.adapter:
+            args.adapter = args.adapter.lower()
+    elif args.adapter:
+        try:
+            args.adapter = uuid.UUID(args.adapter)
+        except ValueError:
+            parser.error("expected a Vulkan adapter UUID")
     try:
         return run_checks(args)
     except OSError as error:

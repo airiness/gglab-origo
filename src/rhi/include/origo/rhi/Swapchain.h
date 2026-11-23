@@ -30,7 +30,8 @@ namespace origo::rhi
     {
         Fifo,
         // Requires present completion fences on Vulkan. Without them creation reports it
-        // unsupported, because releasing old generations relies on FIFO order.
+        // unsupported, because releasing old generations relies on FIFO order. DXGI supports
+        // FIFO only.
         Mailbox
     };
 
@@ -97,10 +98,10 @@ namespace origo::rhi
         // present needs to be repeated.
         [[nodiscard]] std::variant<PresentStatus, PresentNotEnqueued, RhiError>
         Present(PresentableImage&& image);
-        // Returns an image without new content. Vulkan clears it in a return submission and
-        // hands it back for Present. Without a list the swapchain begins one on the present
-        // queue; a given list must be that queue's pending batch, and its commands are replaced
-        // while its reservation is kept. A definite not-enqueued result returns both.
+        // Returns an image without new content. A supplied list must be the present queue's
+        // pending batch. Vulkan replaces its commands with a return submission and hands the
+        // image back for Present; a definite not-enqueued result returns both. DXGI cancels the
+        // list, if supplied, and releases the image immediately.
         [[nodiscard]] std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
         CancelAcquired(AcquiredImage&& image);
         [[nodiscard]] std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>

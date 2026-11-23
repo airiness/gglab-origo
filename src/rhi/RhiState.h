@@ -186,6 +186,7 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> Poll() override;
         [[nodiscard]] std::variant<CompletionStatus, RhiError> Wait(uint64_t value,
                                                                     uint64_t timeoutNs) override;
+        void ReleaseCompletedStorage() override;
         // Always calls the native wait, even for a value already seen complete, so that
         // shutdown confirms its point through the backend.
         [[nodiscard]] std::variant<CompletionStatus, RhiError>
@@ -255,6 +256,9 @@ namespace origo::rhi
         void Lose();
         [[nodiscard]] std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
         Return(AcquiredImage& image, CommandList& list);
+        [[nodiscard]] std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
+        Release(AcquiredImage& image, CommandList* list);
+        [[nodiscard]] bool HasPendingImageUse() const;
         [[nodiscard]] std::optional<RhiError> Drain();
         [[nodiscard]] RhiError DescribeShutdown(RhiError error) const;
 

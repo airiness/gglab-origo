@@ -1,7 +1,7 @@
 # Origo sandbox
 
-`origo-sandbox` clears a Vulkan target in a window or offscreen, or clears a
-D3D12 target offscreen. Build it as described in the
+`origo-sandbox` clears a Vulkan or D3D12 target in a window or offscreen.
+Build it as described in the
 [repository README](../../README.md). The run results are recorded in the
 branch notes of the [Origo design documents](https://github.com/airiness/gglab-origo-docs).
 
@@ -17,11 +17,11 @@ keep the console open without the debugger.
 | `--list-adapters` | List the selected runtime, GPU identities, backend capabilities and adapter rejection reasons. |
 | none | Select an adapter, create the offscreen device and queue, and exit. |
 | `--capture-clears R G B A R G B A` | Clear the 7×5 RGBA8 target to two colors in turn and print both readbacks for the recipe runner. Channels are in [0, 1]. |
-| `--window` | Render red for about one second, then cyan until the window is closed. Uses Vulkan. |
+| `--window` | Render red for about one second, then cyan until the window is closed. |
 | `--window --background` | Run the same window without activating it. |
 
-The default backend is Vulkan. Add `--backend d3d12` for adapter listing and
-offscreen runs on Windows. Add `--adapter luid:<16 hex digits>` to select a GPU
+The default backend is Vulkan. Add `--backend d3d12` to use D3D12 on Windows.
+Add `--adapter luid:<16 hex digits>` to select a GPU
 by its LUID for the current Windows boot, or `--adapter <uuid>` for a Vulkan
 device UUID. Without an explicit request, the sandbox tries discrete GPUs,
 then integrated GPUs, then other devices. It sorts each group by Vulkan UUID
@@ -54,6 +54,7 @@ repository root with Python 3.8 or newer:
 ```powershell
 python apps/sandbox/tests/run_window_checks.py --output build/runs/window
 python apps/sandbox/tests/run_window_checks.py --output build/runs/window-trace --api-dump
+python apps/sandbox/tests/run_window_checks.py --backend d3d12 --output build/runs/window-d3d12 --desktop-pixels
 ```
 
 The first command drives the resize, minimize, restore and close sequences under
@@ -61,7 +62,10 @@ synchronization validation. The second repeats them with the API dump layer and
 compares the native Vulkan calls with the sandbox log. Each invocation tests
 one adapter and writes a log per case and `manifest.json` in a new output
 directory. See `--help` for `--sandbox`, `--adapter`, `--case` and `--timeout`.
-Use plain `--window` to inspect the desktop pixels.
+The D3D12 command requires a build with `ORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON`
+and checks both native diagnostic queues. `--desktop-pixels` raises the
+sandbox window without giving it keyboard focus and samples five visible
+client points per observed generation.
 
 ## Offscreen red/cyan recipe
 

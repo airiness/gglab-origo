@@ -177,6 +177,7 @@ namespace origo::rhi
 
     std::optional<RhiError> d3d12::ProbeAdapter(ID3D12DeviceFactory& devices, Adapter& adapter,
                                                 const std::optional<TextureDesc>& colorReadback,
+                                                bool presentation,
                                                 std::vector<std::string>& reasons, bool debugLayer)
     {
         auto& info = adapter.info;
@@ -237,7 +238,18 @@ namespace origo::rhi
             reasons.emplace_back("Enhanced Barriers unavailable");
         }
 
-        if (colorReadback)
+        if (presentation)
+        {
+            D3D12_COMMAND_QUEUE_DESC queueDesc{.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
+            ComPtr<ID3D12CommandQueue> direct;
+            result = device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&direct));
+            if (FAILED(result))
+            {
+                reasons.emplace_back("direct queue unavailable (" + Code(result).text + ")");
+            }
+        }
+
+        if (colorReadback || presentation)
         {
             // Every D3D12 device has readback heaps and copies RGBA8 textures to buffers, so only
             // the render target needs a check.
@@ -249,11 +261,14 @@ namespace origo::rhi
                 return RhiError{"ID3D12Device::CheckFeatureSupport", "RGBA8_UNORM support",
                                 Code(result)};
             }
-            constexpr auto kRequired =
-                D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_RENDER_TARGET;
-            if ((format.Support1 & kRequired) != kRequired ||
-                colorReadback->width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
-                colorReadback->height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+            const auto required = RequiredColorSupport(presentation);
+            if ((format.Support1 & required) != required)
+            {
+                reasons.emplace_back(presentation ? "RGBA8_UNORM presentation unavailable"
+                                                  : "RGBA8_UNORM render target unavailable");
+            }
+            if (colorReadback && (colorReadback->width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+                                  colorReadback->height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION))
             {
                 reasons.emplace_back(std::to_string(colorReadback->width) + "x" +
                                      std::to_string(colorReadback->height) +

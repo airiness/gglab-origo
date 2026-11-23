@@ -5,6 +5,12 @@
 
 namespace origo::rhi::d3d12
 {
+    struct Surface final : detail::SurfaceBackend
+    {
+        explicit Surface(HWND window) : window(window) {}
+        HWND window;
+    };
+
     struct Instance final : detail::InstanceBackend
     {
         ~Instance() override;
@@ -28,6 +34,7 @@ namespace origo::rhi::d3d12
         ComPtr<IDXGIFactory6> factory;
         std::vector<BackendDetail> details;
         std::vector<Adapter> adapters;
+        bool presentation = false;
         bool retainUntilExit = false;
     };
 }

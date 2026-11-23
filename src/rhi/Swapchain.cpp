@@ -104,7 +104,7 @@ namespace origo::rhi
     PresentableImage Swapchain::State::Submitted(uint64_t value)
     {
         auto& image = *outstanding;
-        backend->Submitted(value);
+        backend->Submitted(image.imageIndex, value);
         image.stage = Stage::Presentable;
         image.point = value;
         textures[image.imageIndex].m_State->acquired = false;
@@ -114,6 +114,40 @@ namespace origo::rhi
     void Swapchain::State::Lose()
     {
         outstanding->held = false;
+    }
+
+    bool Swapchain::State::HasPendingImageUse() const
+    {
+        return outstanding && queue.pending &&
+               queue.batches.back().swapchainTarget ==
+                   textures[outstanding->imageIndex].m_State.get();
+    }
+
+    std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
+    Swapchain::State::Release(AcquiredImage& image, CommandList* list)
+    {
+        if (list)
+        {
+            auto cancelled = presentQueue.Cancel(std::move(*list));
+            if (auto* error = std::get_if<RhiError>(&cancelled))
+            {
+                return std::move(*error);
+            }
+            if (auto* retry = std::get_if<NotEnqueued>(&cancelled))
+            {
+                return CancelNotEnqueued{std::move(retry->error), std::move(image),
+                                         std::move(retry->list)};
+            }
+        }
+        else if (HasPendingImageUse())
+        {
+            return detail::UsageError("cancel acquired image",
+                                      "the pending list uses the acquired image");
+        }
+        textures[outstanding->imageIndex].m_State->acquired = false;
+        outstanding.reset();
+        image.m_Owner = nullptr;
+        return ReleasedImage{};
     }
 
     std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
@@ -179,6 +213,11 @@ namespace origo::rhi
     {
         drained = true;
         retain = false;
+        if (HasPendingImageUse())
+        {
+            retain = true;
+            return detail::UsageError("swapchain shutdown", "a pending list uses its image");
+        }
         if (owner.fault && owner.fault->kind == RhiErrorKind::ExecutionUnknown)
         {
             retain = true;
@@ -204,7 +243,7 @@ namespace origo::rhi
                 return stop(queue.backend.DescribeTimeout("swapchain shutdown: graphics timeline"));
             }
         }
-        if (auto error = backend->DrainPresentation(queue.submitted))
+        if (auto error = backend->DrainPresentation(queue))
         {
             return stop(owner.RememberFault(std::move(*error)));
         }
@@ -297,6 +336,10 @@ namespace origo::rhi
         if (m_State->outstanding && m_State->outstanding->held)
         {
             return detail::UsageError(operation, "present or return the outstanding image first");
+        }
+        if (m_State->HasPendingImageUse())
+        {
+            return detail::UsageError(operation, "a pending list uses a swapchain image");
         }
         auto state = std::move(m_State);
         if (auto error = state->Drain())
@@ -406,6 +449,10 @@ namespace origo::rhi
         {
             return *state.owner.fault;
         }
+        if (!state.backend->NeedsReturnSubmission())
+        {
+            return state.Release(image, nullptr);
+        }
         auto begun = state.presentQueue.Begin();
         if (auto* error = std::get_if<RhiError>(&begun))
         {
@@ -427,6 +474,10 @@ namespace origo::rhi
         {
             return *state.owner.fault;
         }
+        if (!state.backend->NeedsReturnSubmission())
+        {
+            return state.Release(image, &list);
+        }
         return state.Return(image, list);
     }
 
@@ -442,10 +493,6 @@ namespace origo::rhi
         if (state.outstanding)
         {
             return detail::UsageError(operation, "present or return the outstanding image first");
-        }
-        if (!extent.width || !extent.height)
-        {
-            return RebuildStatus::Deferred;
         }
         const auto generation = state.backend->GetInfo().generation;
         auto result = state.backend->Rebuild(extent, state.queue);

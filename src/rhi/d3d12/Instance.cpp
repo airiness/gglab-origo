@@ -76,9 +76,10 @@ namespace origo::rhi
     }
 
     std::variant<std::unique_ptr<detail::InstanceBackend>, RhiError>
-    detail::CreateD3D12Instance(const InstanceDesc&)
+    detail::CreateD3D12Instance(const InstanceDesc& desc)
     {
         auto state = std::make_unique<d3d12::Instance>();
+        state->presentation = desc.presentation;
         state->details.push_back(
             {"agilityPackage", "Agility SDK package", ORIGO_AGILITY_PACKAGE_VERSION});
         const auto requested = ReadRequestedSdkVersion();
@@ -121,10 +122,6 @@ namespace origo::rhi
     d3d12::Instance::Enumerate(const detail::SurfaceBackend* surface,
                                const std::optional<TextureDesc>& colorReadback)
     {
-        if (surface)
-        {
-            return RhiError{"enumerate adapters", "D3D12 presentation is not implemented", {}};
-        }
         const auto factoryFlags = diagnostics.FactoryFlags();
         auto enumerated = d3d12::EnumerateDxgiAdapters(factory, factoryFlags);
         if (auto* error = std::get_if<RhiError>(&enumerated))
@@ -141,8 +138,9 @@ namespace origo::rhi
             {
                 reasons.emplace_back("software adapter");
             }
-            else if (auto error = d3d12::ProbeAdapter(*devices.Get(), adapter, colorReadback,
-                                                      reasons, factoryFlags != 0))
+            else if (auto error =
+                         d3d12::ProbeAdapter(*devices.Get(), adapter, colorReadback,
+                                             surface != nullptr, reasons, factoryFlags != 0))
             {
                 return std::move(*error);
             }
@@ -153,8 +151,18 @@ namespace origo::rhi
     }
 
     std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
-    d3d12::Instance::CreateSurface(Win32WindowHandle)
+    d3d12::Instance::CreateSurface(Win32WindowHandle window)
     {
-        return RhiError{"surface creation", "D3D12 presentation is not implemented", {}};
+        if (!presentation)
+        {
+            return detail::UsageError("surface creation",
+                                      "the instance was created without presentation");
+        }
+        const auto hwnd = static_cast<HWND>(window.hwnd);
+        if (!IsWindow(hwnd))
+        {
+            return detail::UsageError("surface creation", "the HWND does not name a window");
+        }
+        return std::make_unique<Surface>(hwnd);
     }
 }

@@ -71,6 +71,10 @@ available in Debug and Develop. Each fault test checks its specific outcome,
 including any expected error exit, shutdown diagnostic and native objects kept
 until process exit.
 
+The D3D12 entries exercise the same six cancellation scenarios, FIFO rebuild,
+MAILBOX rejection and object ownership. To select a specific D3D12 adapter,
+run `origo-rhi-swapchain-tests.exe <case> --backend d3d12 --adapter luid:<16 hex digits>`.
+
 The Vulkan and D3D12 readback tests share the same resource and retirement
 checks. D3D12 queue tests cover fence result classification, retries after
 timeouts and resetting command storage while it is still recording. Debug and Develop also exercise removal of one of two

@@ -505,6 +505,14 @@ namespace origo::sandbox
         {
             std::cout << '\n' << detail.label << ": " << detail.value;
         }
+        if (options.backend == rhi::BackendKind::D3D12)
+        {
+            std::cout << "\nSwapchain retirement: DXGI queue tail";
+            for (const auto& detail : rhiInstance.GetBackendDetails())
+            {
+                std::cout << '\n' << detail.label << ": " << detail.value;
+            }
+        }
         std::cout << std::endl;
         auto status = RunSwapchain(window.handle, events, showWithoutActivation, device, surface,
                                    clientExtent);

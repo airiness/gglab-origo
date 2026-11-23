@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[3]
 if not __package__:  # Allow direct execution as well as python -m.
     sys.path.insert(0, str(ROOT))
 
+from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, D3D12_VALIDATION, d3d12_evidence
 from tools.vulkan_layers import check_layers, layer_environment, layer_settings
 
 
@@ -29,9 +30,6 @@ NPY_MAGIC = b"\x93NUMPY\x01\x00"
 SCHEMA_VERSION = 3
 VERIFIABLE_SCHEMA_VERSIONS = (1, 2, 3)
 VULKAN_VALIDATION = "sync"
-D3D12_VALIDATION = "debug-layer"
-D3D12_DEBUG_ENV = "ORIGO_D3D12_DEBUG_LAYER"
-D3D12_DIAGNOSTIC_PREFIX = "ORIGO_D3D12_VALIDATION "
 D3D12_ROW_ALIGNMENT = 256
 D3D12_OFFSET_ALIGNMENT = 512
 
@@ -263,36 +261,14 @@ def sync_evidence(directory):
     return {"mode": VULKAN_VALIDATION, "status": "passed", "observedDeviceLayers": layers}
 
 
-def d3d12_evidence(directory):
-    counts = {"probe": [], "device": [], "dxgi": []}
-    allowed_warnings = []
-    errors = []
-    with (directory / "d3d12.log").open(encoding="utf-8", errors="replace") as log:
-        for line in log:
-            if not line.startswith(D3D12_DIAGNOSTIC_PREFIX):
-                continue
-            diagnostic = line[len(D3D12_DIAGNOSTIC_PREFIX):].rstrip()
-            checked = re.fullmatch(r"(probe|device|dxgi) checked ([0-9]+)", diagnostic)
-            if checked:
-                counts[checked[1]].append(int(checked[2]))
-            elif re.match(r"device allowed warning 820 ", diagnostic):
-                allowed_warnings.append(820)
-            else:
-                errors.append(diagnostic)
-    if not counts["probe"] or len(counts["device"]) != 1 or len(counts["dxgi"]) != 1:
-        errors.append("Expected Debug Layer evidence from probe, device and DXGI InfoQueues")
-    if errors:
-        return {"mode": D3D12_VALIDATION, "status": "failed", "error": "; ".join(errors)}
-    return {"mode": D3D12_VALIDATION, "status": "passed", "observedMessageCounts": counts,
-            "allowedWarnings": allowed_warnings}
-
-
 def validation_mode(backend):
     return D3D12_VALIDATION if backend == "d3d12" else VULKAN_VALIDATION
 
 
 def validation_evidence(directory, mode):
-    return d3d12_evidence(directory) if mode == D3D12_VALIDATION else sync_evidence(directory)
+    if mode == D3D12_VALIDATION:
+        return d3d12_evidence((directory / "d3d12.log").read_text(encoding="utf-8", errors="replace"))
+    return sync_evidence(directory)
 
 
 def validation_stage(mode):

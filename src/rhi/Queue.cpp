@@ -73,6 +73,19 @@ namespace origo::rhi
         }
     }
 
+    void Queue::State::ReleaseCompletedStorage()
+    {
+        const size_t recording = pending ? batches.back().storage : storages.size();
+        for (size_t index = 0; index < storages.size(); ++index)
+        {
+            auto& storage = storages[index];
+            if (index != recording && storage.lastSubmission <= completed)
+            {
+                storage.backend.reset();
+            }
+        }
+    }
+
     std::optional<RhiError> Queue::State::Poll()
     {
         auto value = backend.Query();

@@ -91,6 +91,7 @@ namespace
     {
         rhi::Queue& queue;
         rhi::Swapchain& swapchain;
+        rhi::BackendKind backend;
     };
 
     struct ImageRecord
@@ -323,6 +324,7 @@ namespace
         const auto count =
             test.after == WindowAfterCancel::Continue ? 2 * swapchain.GetInfo().imageCount + 2 : 1u;
         uint64_t lastValue = 0;
+        std::optional<uint32_t> releasedIndex;
         for (uint32_t iteration = 0; iteration < count; ++iteration)
         {
             auto acquired = AcquireImage(swapchain, "window cancellation test");
@@ -331,6 +333,11 @@ namespace
                 return PrintWindowError(*error);
             }
             auto& image = std::get<rhi::AcquiredImage>(acquired);
+            if (releasedIndex && *releasedIndex != image.GetImageIndex())
+            {
+                std::cerr << "DXGI advanced the back buffer after cancellation.\n";
+                return ExitCode::Failure;
+            }
             const auto second = swapchain.Acquire(0);
             const auto rebuilt = swapchain.Rebuild(kClientExtent);
             if (!IsUsageError(std::get_if<rhi::RhiError>(&second)) ||
@@ -348,6 +355,16 @@ namespace
                 if (const auto* error = std::get_if<rhi::RhiError>(&recorded))
                 {
                     return PrintWindowError(*error);
+                }
+                if (window.backend == rhi::BackendKind::D3D12)
+                {
+                    const auto missingList = swapchain.CancelAcquired(std::move(image));
+                    if (!IsUsageError(std::get_if<rhi::RhiError>(&missingList)))
+                    {
+                        std::cerr
+                            << "DXGI released an image still referenced by the pending list.\n";
+                        return ExitCode::Failure;
+                    }
                 }
                 std::cout << "Cancel test after record: returning the image with the recorded "
                              "list"
@@ -367,6 +384,18 @@ namespace
             if (const auto* failed = std::get_if<rhi::CancelNotEnqueued>(&*cancelled))
             {
                 return PrintWindowError(failed->error);
+            }
+            if (window.backend == rhi::BackendKind::D3D12)
+            {
+                const auto repeated = swapchain.CancelAcquired(std::move(image));
+                if (!std::holds_alternative<rhi::ReleasedImage>(*cancelled) ||
+                    !IsUsageError(std::get_if<rhi::RhiError>(&repeated)))
+                {
+                    std::cerr << "DXGI did not release the acquired image exactly once.\n";
+                    return ExitCode::Failure;
+                }
+                releasedIndex = image.GetImageIndex();
+                continue;
             }
             auto* returned = std::get_if<rhi::ReturnedImage>(&*cancelled);
             if (!returned)
@@ -403,6 +432,25 @@ namespace
             lastValue = record.timelineValue;
         }
 
+        if (releasedIndex)
+        {
+            auto reacquired = swapchain.Acquire(0);
+            auto* again = std::get_if<rhi::AcquiredImage>(&reacquired);
+            if (!again)
+            {
+                std::cerr << "DXGI did not immediately reacquire the cancelled image.\n";
+                return ExitCode::Failure;
+            }
+            const auto returned = swapchain.CancelAcquired(std::move(*again));
+            if (again->GetImageIndex() != *releasedIndex ||
+                !std::holds_alternative<rhi::ReleasedImage>(returned))
+            {
+                std::cerr << "DXGI did not reacquire and release the same back buffer.\n";
+                return ExitCode::Failure;
+            }
+            std::cout << "DXGI cancellation: same back buffer reacquired without Present\n";
+        }
+
         if (test.after == WindowAfterCancel::Rebuild)
         {
             const auto rebuilt = swapchain.Rebuild(kClientExtent);
@@ -417,8 +465,8 @@ namespace
             }
             PrintSwapchain(swapchain.GetInfo());
         }
-        std::cout << "Window cancellation test passed: " << count << " cleanup submissions"
-                  << std::endl;
+        std::cout << "Window cancellation test passed: " << (releasedIndex ? 0 : count)
+                  << " cleanup submissions" << std::endl;
         return ExitCode::Success;
     }
 
@@ -695,7 +743,7 @@ namespace
     }
 #endif
 
-    bool PresentClear(WindowContext& window, bool cyan, bool wait)
+    bool PresentClear(WindowContext& window, bool cyan, bool wait, uint64_t expectedPoint = 0)
     {
         auto acquired = AcquireImage(window.swapchain, "present test frame");
         if (const auto* error = std::get_if<rhi::RhiError>(&acquired))
@@ -729,6 +777,11 @@ namespace
             return false;
         }
         PrintPresented(cyan ? "cyan" : "red", record);
+        if (expectedPoint && point.GetValue() != expectedPoint)
+        {
+            std::cerr << "The graphics timeline changed before its first present.\n";
+            return false;
+        }
         if (wait)
         {
             if (const auto error = WaitForPoint(window.queue, point))
@@ -740,9 +793,9 @@ namespace
         return true;
     }
 
-    bool RunClearSequence(WindowContext& window)
+    bool RunClearSequence(WindowContext& window, uint64_t expectedFirstPoint = 0)
     {
-        if (!PresentClear(window, false, true))
+        if (!PresentClear(window, false, true, expectedFirstPoint))
         {
             return false;
         }
@@ -761,13 +814,17 @@ namespace
     // Generations 1 and 2 each queue one present before rebuilding to generation 3.
     bool RunRebuildChainTest(WindowContext& window)
     {
-        for (unsigned generation = 1; generation <= 2; ++generation)
+        const bool dxgi = window.backend == rhi::BackendKind::D3D12;
+        for (uint32_t generation = 1; generation <= 2; ++generation)
         {
-            if (!PresentClear(window, false, true))
+            if (!PresentClear(window, false, true, dxgi ? generation : 0))
             {
                 return false;
             }
-            const auto result = window.swapchain.Rebuild(kClientExtent);
+            const auto extent = dxgi ? rhi::Extent2D{kClientExtent.width + 32 * generation,
+                                                     kClientExtent.height + 16 * generation}
+                                     : kClientExtent;
+            const auto result = window.swapchain.Rebuild(extent);
             if (const auto* error = std::get_if<rhi::RhiError>(&result))
             {
                 PrintWindowError(*error);
@@ -778,12 +835,18 @@ namespace
                 std::cerr << "Rebuild chain test could not rebuild the swapchain.\n";
                 return false;
             }
-            PrintSwapchain(window.swapchain.GetInfo());
+            const auto info = window.swapchain.GetInfo();
+            if (dxgi && (info.extent != extent || info.generation != generation + 1))
+            {
+                std::cerr << "DXGI resize did not publish the requested generation and extent.\n";
+                return false;
+            }
+            PrintSwapchain(info);
         }
         std::cout << "Rebuild chain test: generations 1 and 2 presented once before "
                      "rebuilding to generation 3"
                   << std::endl;
-        return RunClearSequence(window);
+        return RunClearSequence(window, dxgi ? 3 : 0);
     }
 
 #if ORIGO_DEVELOPMENT_BUILD
@@ -835,7 +898,9 @@ namespace
             {
                 return status;
             }
-            return RunClearSequence(window) ? ExitCode::Success : ExitCode::Failure;
+            return RunClearSequence(window, window.backend == rhi::BackendKind::D3D12 ? 1 : 0)
+                       ? ExitCode::Success
+                       : ExitCode::Failure;
         }
         if (std::holds_alternative<rhi::PresentMode>(scenario))
         {
@@ -922,7 +987,8 @@ namespace
     bool CheckForeignObjects(rhi::Instance& instance, rhi::Surface& surface, rhi::Device& device,
                              const rhi::AdapterId& adapter, rhi::Win32WindowHandle window)
     {
-        auto createdInstance = rhi::Instance::Create({.presentation = true});
+        auto createdInstance =
+            rhi::Instance::Create({.backend = instance.GetBackendKind(), .presentation = true});
         if (const auto* error = std::get_if<rhi::RhiError>(&createdInstance))
         {
             PrintWindowError(*error);
@@ -992,7 +1058,9 @@ namespace
     void PrintAdapter(const rhi::AdapterInfo& adapter)
     {
         std::cout << "Selected adapter: " << adapter.name << " ("
-                  << (adapter.deviceUuid ? rhi::FormatAdapterUuid(*adapter.deviceUuid) : "no UUID")
+                  << (adapter.deviceUuid   ? rhi::FormatAdapterUuid(*adapter.deviceUuid)
+                      : adapter.deviceLuid ? rhi::FormatAdapterRequest(*adapter.deviceLuid)
+                                           : "no UUID or LUID")
                   << ")\nBuild configuration: " << ORIGO_BUILD_CONFIGURATION;
         if (adapter.driver)
         {
@@ -1006,7 +1074,8 @@ namespace
         std::cout << std::endl;
     }
 
-    ExitCode RunSwapchain(rhi::Device& device, rhi::Surface& surface, const Scenario& scenario)
+    ExitCode RunSwapchain(rhi::Device& device, rhi::Surface& surface, const Scenario& scenario,
+                          rhi::BackendKind backend)
     {
 #if ORIGO_DEVELOPMENT_BUILD
         if (const auto* fault = std::get_if<FaultScenario>(&scenario))
@@ -1018,13 +1087,23 @@ namespace
         const auto* mode = std::get_if<rhi::PresentMode>(&scenario);
         auto created = rhi::Swapchain::Create(
             device, queue, surface, {kClientExtent, mode ? *mode : rhi::PresentMode::Fifo});
+        if (backend == rhi::BackendKind::D3D12 && mode && *mode == rhi::PresentMode::Mailbox)
+        {
+            if (!IsUsageError(std::get_if<rhi::RhiError>(&created)))
+            {
+                std::cerr << "DXGI did not reject MAILBOX as unsupported.\n";
+                return ExitCode::Failure;
+            }
+            std::cout << "DXGI rejected MAILBOX\n";
+            return ExitCode::Success;
+        }
         if (const auto* error = std::get_if<rhi::RhiError>(&created))
         {
             return PrintWindowError(*error);
         }
         auto& swapchain = std::get<rhi::Swapchain>(created);
         PrintSwapchain(swapchain.GetInfo());
-        WindowContext context{queue, swapchain};
+        WindowContext context{queue, swapchain, backend};
         const auto status = RunScenario(context, scenario);
         if (const auto error = std::move(swapchain).Shutdown())
         {
@@ -1039,7 +1118,8 @@ namespace
         ~HiddenWindow() { DestroyWindow(handle); }
     };
 
-    ExitCode Run(const Scenario& scenario, const std::optional<rhi::AdapterRequest>& requested)
+    ExitCode Run(const Scenario& scenario, const std::optional<rhi::AdapterRequest>& requested,
+                 rhi::BackendKind backend)
     {
         const HINSTANCE module = GetModuleHandleW(nullptr);
         const auto handle = CreateWindowExW(0, L"STATIC", L"Origo RHI swapchain test", WS_POPUP, 0,
@@ -1051,7 +1131,7 @@ namespace
             return ExitCode::Failure;
         }
         const HiddenWindow window{handle};
-        auto created = rhi::Instance::Create({.presentation = true});
+        auto created = rhi::Instance::Create({.backend = backend, .presentation = true});
         if (const auto* error = std::get_if<rhi::RhiError>(&created))
         {
             return PrintWindowError(*error);
@@ -1093,7 +1173,7 @@ namespace
             !std::holds_alternative<ForeignObjectTest>(scenario) ||
             CheckForeignObjects(instance, surface, device, adapter, {window.handle, module});
         const auto status =
-            foreignRejected ? RunSwapchain(device, surface, scenario) : ExitCode::Failure;
+            foreignRejected ? RunSwapchain(device, surface, scenario, backend) : ExitCode::Failure;
         if (const auto error = std::move(device).Shutdown())
         {
             return PrintWindowError(*error);
@@ -1112,9 +1192,10 @@ int main(int argc, char** argv)
         }
         return static_cast<int>(ExitCode::Success);
     }
-    if ((argc != 2 && argc != 4) || (argc == 4 && std::string_view(argv[2]) != "--adapter"))
+    if (argc < 2 || argc % 2)
     {
-        std::cerr << "Usage: origo-rhi-swapchain-tests <case> [--adapter <uuid>|luid:<hex>]\n"
+        std::cerr << "Usage: origo-rhi-swapchain-tests <case> [--adapter <uuid>|luid:<hex>] "
+                     "[--backend vulkan|d3d12]\n"
                      "       origo-rhi-swapchain-tests --list-cases\n";
         return static_cast<int>(ExitCode::InvalidArguments);
     }
@@ -1124,11 +1205,30 @@ int main(int argc, char** argv)
         std::cerr << "Unknown case or fault case outside a development build: " << argv[1] << '\n';
         return static_cast<int>(ExitCode::InvalidArguments);
     }
-    const auto adapter = argc == 4 ? rhi::ParseAdapterRequest(argv[3]) : std::nullopt;
-    if (argc == 4 && !adapter)
+    std::optional<rhi::AdapterRequest> adapter;
+    auto backend = rhi::BackendKind::Vulkan;
+    bool backendSet = false;
+    for (int i = 2; i < argc; i += 2)
     {
-        std::cerr << "Expected an adapter UUID, or luid: and 16 hexadecimal digits.\n";
+        const std::string_view argument = argv[i];
+        const std::string_view value = argv[i + 1];
+        if (argument == "--adapter" && !adapter && (adapter = rhi::ParseAdapterRequest(value)))
+        {
+            continue;
+        }
+        if (argument == "--backend" && !backendSet && (value == "vulkan" || value == "d3d12"))
+        {
+            backend = value == "d3d12" ? rhi::BackendKind::D3D12 : rhi::BackendKind::Vulkan;
+            backendSet = true;
+            continue;
+        }
+        std::cerr << "Invalid option or value: " << argument << ' ' << value << '\n';
         return static_cast<int>(ExitCode::InvalidArguments);
     }
-    return static_cast<int>(Run(*scenario, adapter));
+    if (backend == rhi::BackendKind::D3D12 && std::holds_alternative<FaultScenario>(*scenario))
+    {
+        std::cerr << "The fault scenario requires Vulkan.\n";
+        return static_cast<int>(ExitCode::InvalidArguments);
+    }
+    return static_cast<int>(Run(*scenario, adapter, backend));
 }

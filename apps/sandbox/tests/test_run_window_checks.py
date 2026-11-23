@@ -4,7 +4,7 @@ import unittest
 
 from apps.sandbox.tests import run_window_checks as runner
 from tools.vulkan_layers import VALIDATION_LAYER
-from tools.window_checks import MAX_COMMAND_POOLS
+from tools.window_checks import MAX_COMMAND_POOLS, check_releases
 
 
 BASE_WSI = "base WSI (reacquire proof; device idle at shutdown)"
@@ -71,6 +71,17 @@ class WindowChecksTests(unittest.TestCase):
             runner.check_lifecycle_api_dump(text.replace("oldSwapchain: VkSwapchainKHR = A",
                                                          "oldSwapchain: VkSwapchainKHR = 0"),
                                             close_minimized=True)
+
+    def test_dxgi_releases_buffers_before_publishing_the_replacement(self):
+        retirement = "DXGI queue tail"
+        old_release = "Released swapchain generation 1: "
+        text = MINIMIZED_CLOSE.replace(old_release + "reacquire proof\n", "")
+        text = text.replace("Swapchain generation 2:", old_release + retirement + "\nSwapchain generation 2:")
+        self.assertEqual([record["release"] for record in check_releases(text, retirement)],
+                         [retirement, "shutdown"])
+        late = MINIMIZED_CLOSE.replace(old_release + "reacquire proof", old_release + retirement)
+        with self.assertRaisesRegex(ValueError, "after publishing its replacement"):
+            check_releases(late, retirement)
 
     def test_command_pools_stay_within_the_frame_slot_bound(self):
         pool = ("vkCreateCommandPool(device, pCreateInfo, pAllocator, pCommandPool) returns VkResult VK_SUCCESS (0):\n"

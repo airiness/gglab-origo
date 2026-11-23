@@ -14,6 +14,11 @@ namespace origo::rhi::d3d12
                                                                            HRESULT removalReason);
 
     struct Device;
+    struct Instance;
+
+    [[nodiscard]] std::variant<CompletionStatus, RhiError>
+    WaitForFence(Device& owner, ID3D12Fence& fence, HANDLE event, uint64_t value,
+                 uint64_t timeoutNs, const char* context);
 
     struct GraphicsQueue final : detail::QueueBackend
     {
@@ -38,6 +43,7 @@ namespace origo::rhi::d3d12
 
     struct Device final : detail::DeviceBackend
     {
+        explicit Device(Instance& instance) : instance(instance) {}
         ~Device() override;
 
         detail::QueueBackend& Graphics() override { return graphics; }
@@ -60,20 +66,19 @@ namespace origo::rhi::d3d12
         [[nodiscard]] RhiError Error(const char* operation, const char* context, HRESULT result,
                                      bool executionMayHaveStarted = false) const;
 
+        Instance& instance;
         ComPtr<ID3D12Device10> device;
         bool retainNative = false;
         DeviceDiagnostics diagnostics{"device"};
         GraphicsQueue graphics{*this};
     };
 
-    struct Texture final : detail::TextureBackend
+    // Native recording payload. The allocation and descriptor live in the owning texture or
+    // swapchain generation.
+    struct Texture : detail::TextureBackend
     {
-        explicit Texture(Device& owner) : owner(owner) {}
-        ~Texture() override;
-
-        Device& owner;
-        ComPtr<ID3D12Resource> resource;
-        ComPtr<ID3D12DescriptorHeap> rtv;
+        ID3D12Resource* resource = nullptr;
+        D3D12_CPU_DESCRIPTOR_HANDLE rtv{};
         D3D12_SUBRESOURCE_FOOTPRINT footprint{};
     };
 

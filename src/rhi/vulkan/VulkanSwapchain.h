@@ -17,12 +17,12 @@ namespace origo::rhi::vulkan
         Acquire(uint64_t timeoutNs, detail::QueueProgress& progress) override;
         std::variant<const detail::SubmissionSync*, RhiError>
         PrepareSubmit(uint32_t index) override;
-        void Submitted(uint64_t value) override;
+        void Submitted(uint32_t index, uint64_t value) override;
         std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError, RhiError>
         Present(uint32_t index, uint64_t point, detail::QueueProgress& progress) override;
         std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,
                                                       detail::QueueProgress& progress) override;
-        std::optional<RhiError> DrainPresentation(uint64_t submitted) override;
+        std::optional<RhiError> DrainPresentation(detail::QueueProgress& progress) override;
 
         struct Generation
         {

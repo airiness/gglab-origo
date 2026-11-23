@@ -49,26 +49,16 @@ namespace origo::rhi::d3d12
         return uint64_t{D3D12_REQ_RESOURCE_SIZE_IN_MEGABYTES_EXPRESSION_C_TERM} * 1024 * 1024;
     }
 
-    std::variant<std::unique_ptr<detail::SwapchainBackend>, RhiError>
-    Device::CreateSwapchain(detail::SurfaceBackend&, const SwapchainDesc&)
-    {
-        return RhiError{"create swapchain", "D3D12 presentation is not implemented", {}};
-    }
-
     std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
     Instance::CreateDevice(uint32_t index, const detail::SurfaceBackend* surface,
                            const std::optional<TextureDesc>& colorReadback)
     {
-        if (surface)
-        {
-            return RhiError{"create device", "D3D12 presentation is not implemented", {}};
-        }
         const auto& adapter = adapters[index];
         if (adapter.software)
         {
             return AdapterRejection{{"software adapter"}};
         }
-        auto state = std::make_unique<Device>();
+        auto state = std::make_unique<Device>(*this);
         HRESULT result = devices->CreateDevice(adapter.adapter.Get(), kMinimumFeatureLevel,
                                                IID_PPV_ARGS(&state->device));
         if (FAILED(result))
@@ -94,13 +84,8 @@ namespace origo::rhi::d3d12
         {
             return AdapterRejection{{"Enhanced Barriers unavailable"}};
         }
-        if (colorReadback)
+        if (colorReadback || surface)
         {
-            auto footprint = detail::DescribeCopyFootprint(*state, *colorReadback, 1);
-            if (auto* error = std::get_if<RhiError>(&footprint))
-            {
-                return AdapterRejection{{std::move(error->message)}};
-            }
             D3D12_FEATURE_DATA_FORMAT_SUPPORT format{DXGI_FORMAT_R8G8B8A8_UNORM};
             result = state->device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &format,
                                                         sizeof(format));
@@ -109,11 +94,19 @@ namespace origo::rhi::d3d12
                 return state->Error("ID3D12Device::CheckFeatureSupport", "RGBA8_UNORM support",
                                     result);
             }
-            constexpr auto kRequired =
-                D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_RENDER_TARGET;
-            if ((format.Support1 & kRequired) != kRequired)
+            const auto required = RequiredColorSupport(surface != nullptr);
+            if ((format.Support1 & required) != required)
             {
-                return AdapterRejection{{"RGBA8_UNORM render target unavailable"}};
+                return AdapterRejection{{surface ? "RGBA8_UNORM presentation unavailable"
+                                                 : "RGBA8_UNORM render target unavailable"}};
+            }
+        }
+        if (colorReadback)
+        {
+            auto footprint = detail::DescribeCopyFootprint(*state, *colorReadback, 1);
+            if (auto* error = std::get_if<RhiError>(&footprint))
+            {
+                return AdapterRejection{{std::move(error->message)}};
             }
             auto allocation =
                 state->CreateReadbackBuffer(std::get<CopyFootprint>(footprint).sizeBytes);

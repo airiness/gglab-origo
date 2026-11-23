@@ -8,15 +8,23 @@ namespace origo::rhi::d3d12
         {
             return {.Type = type, .CreationNodeMask = 1, .VisibleNodeMask = 1};
         }
-    }
 
-    Texture::~Texture()
-    {
-        if (owner.retainNative)
+        struct OwnedTexture final : Texture
         {
-            static_cast<void>(rtv.Detach());
-            static_cast<void>(resource.Detach());
-        }
+            explicit OwnedTexture(Device& owner) : owner(owner) {}
+            ~OwnedTexture() override
+            {
+                if (owner.retainNative)
+                {
+                    static_cast<void>(heap.Detach());
+                    static_cast<void>(allocation.Detach());
+                }
+            }
+
+            Device& owner;
+            ComPtr<ID3D12Resource> allocation;
+            ComPtr<ID3D12DescriptorHeap> heap;
+        };
     }
 
     Buffer::~Buffer()
@@ -49,7 +57,7 @@ namespace origo::rhi::d3d12
     std::variant<std::unique_ptr<detail::TextureBackend>, RhiError>
     Device::CreateTexture(const TextureDesc& desc)
     {
-        auto target = std::make_unique<Texture>(*this);
+        auto target = std::make_unique<OwnedTexture>(*this);
         const auto heap = Heap(D3D12_HEAP_TYPE_DEFAULT);
         const D3D12_RESOURCE_DESC1 native{.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                                           .Width = desc.width,
@@ -61,7 +69,7 @@ namespace origo::rhi::d3d12
                                           .Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET};
         auto result = device->CreateCommittedResource3(
             &heap, D3D12_HEAP_FLAG_NONE, &native, D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr, nullptr,
-            0, nullptr, IID_PPV_ARGS(&target->resource));
+            0, nullptr, IID_PPV_ARGS(&target->allocation));
         if (FAILED(result))
         {
             return Error("ID3D12Device10::CreateCommittedResource3", "offscreen color texture",
@@ -69,13 +77,14 @@ namespace origo::rhi::d3d12
         }
         const D3D12_DESCRIPTOR_HEAP_DESC rtv{.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
                                              .NumDescriptors = 1};
-        result = device->CreateDescriptorHeap(&rtv, IID_PPV_ARGS(&target->rtv));
+        result = device->CreateDescriptorHeap(&rtv, IID_PPV_ARGS(&target->heap));
         if (FAILED(result))
         {
             return Error("ID3D12Device::CreateDescriptorHeap", "offscreen RTV", result);
         }
-        device->CreateRenderTargetView(target->resource.Get(), nullptr,
-                                       target->rtv->GetCPUDescriptorHandleForHeapStart());
+        target->resource = target->allocation.Get();
+        target->rtv = target->heap->GetCPUDescriptorHandleForHeapStart();
+        device->CreateRenderTargetView(target->resource, nullptr, target->rtv);
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
         device->GetCopyableFootprints1(&native, 0, 1, 0, &footprint, nullptr, nullptr, nullptr);
         target->footprint = footprint.Footprint;

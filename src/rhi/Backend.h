@@ -86,6 +86,8 @@ namespace origo::rhi::detail
         virtual std::optional<RhiError> Poll() = 0;
         virtual std::variant<CompletionStatus, RhiError> Wait(uint64_t value,
                                                               uint64_t timeoutNs) = 0;
+        // Drop closed storage after completion so it cannot reference retired back buffers.
+        virtual void ReleaseCompletedStorage() = 0;
 
     protected:
         ~QueueProgress() = default;
@@ -116,12 +118,13 @@ namespace origo::rhi::detail
         virtual std::variant<AcquiredIndex, AcquireStatus, RhiError>
         Acquire(uint64_t timeoutNs, QueueProgress& progress) = 0;
         virtual std::variant<const SubmissionSync*, RhiError> PrepareSubmit(uint32_t index) = 0;
-        virtual void Submitted(uint64_t value) = 0;
+        virtual void Submitted(uint32_t index, uint64_t value) = 0;
+        virtual bool NeedsReturnSubmission() const { return true; }
         virtual std::variant<PresentStatus, NativeNotEnqueued, NativePresentError, RhiError>
         Present(uint32_t index, uint64_t point, QueueProgress& progress) = 0;
         virtual std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,
                                                               QueueProgress& progress) = 0;
-        virtual std::optional<RhiError> DrainPresentation(uint64_t submitted) = 0;
+        virtual std::optional<RhiError> DrainPresentation(QueueProgress& progress) = 0;
     };
 
     struct DeviceBackend

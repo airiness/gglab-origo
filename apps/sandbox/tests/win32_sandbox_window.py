@@ -8,10 +8,12 @@ WINDOW_CLASS = "OrigoSandboxWindow"
 WM_CLOSE = 0x0010
 SW_SHOWNOACTIVATE = 4
 SW_SHOWMINNOACTIVE = 7
+SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_ASYNCWINDOWPOS = 0x4000
+HWND_TOPMOST = w.HWND(-1)
 
 
 def bind(dll, name, result, *args):
@@ -43,6 +45,11 @@ class SandboxWindow:
         self._move = bind(user32, "SetWindowPos", w.BOOL, w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT)
         self._show = bind(user32, "ShowWindowAsync", w.BOOL, w.HWND, c.c_int)
         self._post = bind(user32, "PostMessageW", w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+        self._client_to_screen = bind(user32, "ClientToScreen", w.BOOL, w.HWND, c.POINTER(w.POINT))
+        self._window_at = bind(user32, "WindowFromPoint", w.HWND, w.POINT)
+        self._get_dc = bind(user32, "GetDC", w.HDC, w.HWND)
+        self._release_dc = bind(user32, "ReleaseDC", c.c_int, w.HWND, w.HDC)
+        self._pixel = bind(c.WinDLL("gdi32"), "GetPixel", w.DWORD, w.HDC, c.c_int, c.c_int)
 
     def _is_owned(self, hwnd):
         owner = w.DWORD()
@@ -97,3 +104,30 @@ class SandboxWindow:
 
     def close(self):
         check(self._post(self._handle(), WM_CLOSE, 0, 0), "PostMessageW (WM_CLOSE)")
+
+    def expose_for_sampling(self):
+        flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
+        check(self._move(self._handle(), HWND_TOPMOST, 0, 0, 0, 0, flags),
+              "SetWindowPos (desktop sampling)")
+
+    def desktop_pixels(self):
+        """Read five visible client points from the composed desktop."""
+        hwnd = self._handle()
+        width, height = self.client_extent()
+        dc = self._get_dc(None)
+        check(dc, "GetDC (desktop)")
+        try:
+            samples = []
+            for x, y in ((1, 1), (1, 3), (2, 2), (3, 1), (3, 3)):
+                point = w.POINT(x * width // 4, y * height // 4)
+                check(self._client_to_screen(hwnd, c.byref(point)), "ClientToScreen")
+                if self._window_at(point) != hwnd:
+                    return None
+                color = self._pixel(dc, point.x, point.y)
+                if color == 0xFFFFFFFF:
+                    return None
+                samples.append({"screen": [point.x, point.y],
+                                "rgb": [color & 255, (color >> 8) & 255, (color >> 16) & 255]})
+            return samples
+        finally:
+            self._release_dc(None, dc)

@@ -20,7 +20,7 @@ PRESENTED = r"Presented (red|cyan): image (\d+), graphics timeline (\d+), genera
 OUT_OF_DATE = (r"Present out of date \((red|cyan)\): image (\d+), graphics timeline (\d+), generation (\d+), "
                r"acquisition (\d+)")
 SWAPCHAIN = r"Swapchain generation (\d+): (\d+)x(\d+), ([^,]+), (\d+) images, (FIFO|MAILBOX)"
-RELEASED = r"Released swapchain generation (\d+): (present fences|reacquire proof|no queued present|shutdown)"
+RELEASED = r"Released swapchain generation (\d+): (present fences|reacquire proof|no queued present|DXGI queue tail|shutdown)"
 
 # The sandbox records with two frame slots, so at most one more batch is being recorded.
 MAX_COMMAND_POOLS = 3
@@ -35,19 +35,32 @@ def lines(text, pattern):
     return list(re.finditer(f"^{pattern}$", text, re.MULTILINE))
 
 
-def read_identity(text):
+def read_identity(text, backend="vulkan"):
     def one(pattern, field):
         found = lines(text, pattern)
         require(len(found) == 1, f"Expected one {field} record")
         return found[0].groups()
 
-    name, device_uuid = one(r"Selected adapter: (.+) \(([0-9a-fA-F-]{36})\)", "selected adapter")
     configuration, = one(r"Build configuration: (.+)", "build configuration")
+    retirement, = one(r"Swapchain retirement: (.+)", "swapchain retirement")
+    if backend == "d3d12":
+        name, luid = one(r"Selected adapter: (.+) \(luid:([0-9a-f]{16})\)", "selected adapter")
+        require(retirement == "DXGI queue tail", "Expected DXGI queue-tail retirement")
+        runtime = {}
+        for key, label in (("agilityPackage", "Agility SDK package"),
+                           ("requestedSdkVersion", "Requested D3D12SDKVersion"),
+                           ("sdkVersion", "Loaded D3D12SDKVersion"),
+                           ("coreVersion", "D3D12Core version"), ("corePath", "D3D12Core path")):
+            runtime[key], = one(re.escape(label) + r": (.+)", label)
+        level, = one(r"D3D12 feature level: (\d+_\d+)", "D3D12 feature level")
+        return configuration, {"backendKind": backend, "name": name, "luid": luid,
+                               "featureLevel": level, "runtime": runtime}, retirement
+
+    name, device_uuid = one(r"Selected adapter: (.+) \(([0-9a-fA-F-]{36})\)", "selected adapter")
     api, = one(r"Vulkan API: (\d+\.\d+\.\d+)", "Vulkan API")
     driver_version, = one(r"Driver version \(raw\): (\d+)", "driver version")
     driver = lines(text, r"Driver: (.+)")
     family, = one(r"Graphics/present queue family: (\d+)", "graphics/present queue family")
-    retirement, = one(r"Swapchain retirement: (.+)", "swapchain retirement")
     require(retirement.startswith("base WSI (") or
             retirement in ("VK_EXT_swapchain_maintenance1 present fences",
                            "VK_KHR_swapchain_maintenance1 present fences"),
@@ -111,7 +124,10 @@ def check_releases(text, retirement, old_in_run=False, before=None):
     created = {int(record[1]): record.start() for record in records}
     released = read_releases(text)
     require(sorted(released) == sorted(created), "Each swapchain generation must be released exactly once")
-    proof = "reacquire proof" if retirement.startswith("base WSI (") else "present fences"
+    if retirement == "DXGI queue tail":
+        proof = "DXGI queue tail"
+    else:
+        proof = "reacquire proof" if retirement.startswith("base WSI (") else "present fences"
     current = max(created, default=0)
     for generation, match in released.items():
         reason = match[2]
@@ -120,9 +136,14 @@ def check_releases(text, retirement, old_in_run=False, before=None):
         require(created[generation] < match.start(), "A generation was released before it was created")
         if generation == current:
             require(reason == "shutdown", "The current generation was released before shutdown")
+            if retirement == "DXGI queue tail" and before is not None:
+                require(match.start() > before, "DXGI released the current buffers before WM_CLOSE")
         elif old_in_run:
             require(reason != "shutdown" and (before is None or match.start() < before),
                     f"Old generation {generation} was not released while the window still presented")
+        if retirement == "DXGI queue tail" and generation < current:
+            require(reason == proof and match.start() < created[generation + 1],
+                    f"DXGI kept generation {generation} after publishing its replacement")
     return [{"generation": generation, "release": released[generation][2]} for generation in sorted(released)]
 
 class ApiCall(NamedTuple):
@@ -213,8 +234,13 @@ def read_log(path):
     return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()) + "\n"
 
 def record_identity(args, report, run, configuration, device, retirement):
-    run.update(configuration=configuration, deviceUuid=device["uuid"], swapchainRetirement=retirement)
-    require(not args.adapter or device["uuid"] == str(args.adapter), "Process selected a different adapter")
+    run.update(configuration=configuration, swapchainRetirement=retirement)
+    if "luid" in device:
+        run["deviceLuid"] = device["luid"]
+        identity = f"luid:{device['luid']}"
+    else:
+        identity = run["deviceUuid"] = device["uuid"]
+    require(not args.adapter or identity == str(args.adapter), "Process selected a different adapter")
     require(report["build"].setdefault("configuration", configuration) == configuration and
             report.setdefault("device", device) == device and report.setdefault("swapchainRetirement", retirement) == retirement,
             "Device, build configuration or swapchain retirement path changed across cases")
@@ -225,19 +251,23 @@ def write_manifest(path, report):
         stream.write("\n")
     os.replace(stream.name, path)
 
-def run_suite(args, executable, suite, cases, run_case, exit_code_key):
+def run_suite(args, executable, suite, cases, run_case, exit_code_key, *,
+              layer_environments=None, desktop_pixels=False):
     args.output.mkdir(parents=True)
     manifest = args.output / "manifest.json"
-    modes = ("sync", "api-dump") if args.api_dump else ("sync",)
+    if layer_environments is None:
+        modes = ("sync", "api-dump") if args.api_dump else ("sync",)
+        layer_environments = {mode: layer_settings(mode) for mode in modes}
     executable = executable.resolve()
     selected = tuple(dict.fromkeys(args.case or cases))
     report = {"schemaVersion": 1, "suite": suite, "status": "running",
               "build": {"executable": str(executable)},
               "requestedAdapter": str(args.adapter) if args.adapter else "auto",
               "timeoutSeconds": args.timeout,
-              "notRun": ["desktop-pixels", "offscreen", *(case for case in cases if case not in selected)],
-              "layerEnvironment": {mode: layer_settings(mode) for mode in modes}, "runs": []}
-    for mode in modes:
+              "notRun": ([] if desktop_pixels else ["desktop-pixels"]) + ["offscreen"] +
+                        [case for case in cases if case not in selected],
+              "layerEnvironment": layer_environments, "runs": []}
+    for mode in layer_environments:
         for case in selected:
             report["runs"].append({"case": case, "mode": mode, "status": "not-run",
                                    "log": f"{case}.{mode}.log", **cases[case]})

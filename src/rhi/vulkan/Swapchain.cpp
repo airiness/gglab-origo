@@ -256,7 +256,7 @@ namespace origo::rhi::vulkan
         return &submissionSync;
     }
 
-    void WindowSwapchain::Submitted(uint64_t value)
+    void WindowSwapchain::Submitted(uint32_t, uint64_t value)
     {
         syncs[activeSync].consumer = value;
     }
@@ -271,7 +271,7 @@ namespace origo::rhi::vulkan
         return texture;
     }
 
-    std::optional<RhiError> WindowSwapchain::DrainPresentation(uint64_t submitted)
+    std::optional<RhiError> WindowSwapchain::DrainPresentation(detail::QueueProgress& progress)
     {
         // An acquire that no submission waited for has no timeline point.
         for (const auto& sync : syncs)
@@ -288,7 +288,7 @@ namespace origo::rhi::vulkan
         }
         // Base WSI has no completion signal for the last present.
         auto idle = owner.Simulate(vulkan::FaultOperation::ShutdownIdleWait, "vkDeviceWaitIdle",
-                                   "swapchain shutdown", submitted);
+                                   "swapchain shutdown", progress.LastSubmitted());
         if (!idle)
         {
             idle = vkDeviceWaitIdle(owner.device);
@@ -402,6 +402,10 @@ namespace origo::rhi::vulkan
                                                                    detail::QueueProgress& progress)
     {
         constexpr const char* operation = "rebuild swapchain";
+        if (!extent.width || !extent.height)
+        {
+            return RebuildStatus::Deferred;
+        }
         auto probed = vulkan::ProbeSwapchain(owner.gpu, surface.surface, owner.adapterName);
         if (auto* error = std::get_if<RhiError>(&probed))
         {

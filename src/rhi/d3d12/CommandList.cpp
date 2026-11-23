@@ -137,7 +137,7 @@ namespace origo::rhi::d3d12
             .AccessAfter = AccessBits(transition.destination.access),
             .LayoutBefore = Layout(transition.before),
             .LayoutAfter = Layout(transition.after),
-            .pResource = static_cast<Texture&>(texture).resource.Get(),
+            .pResource = static_cast<Texture&>(texture).resource,
             .Subresources = {.IndexOrFirstMipLevel = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES},
             .Flags =
                 discard ? D3D12_TEXTURE_BARRIER_FLAG_DISCARD : D3D12_TEXTURE_BARRIER_FLAG_NONE};
@@ -170,8 +170,7 @@ namespace origo::rhi::d3d12
                                       const std::array<float, 4>& color)
     {
         const auto& target = static_cast<Texture&>(texture);
-        list->ClearRenderTargetView(target.rtv->GetCPUDescriptorHandleForHeapStart(), color.data(),
-                                    0, nullptr);
+        list->ClearRenderTargetView(target.rtv, color.data(), 0, nullptr);
     }
 
     void GraphicsCommands::Copy(detail::TextureBackend& texture, const TextureDesc&,
@@ -180,7 +179,7 @@ namespace origo::rhi::d3d12
         const auto& source = static_cast<Texture&>(texture);
         auto footprint = source.footprint;
         footprint.RowPitch = layout.rowPitchBytes;
-        const D3D12_TEXTURE_COPY_LOCATION from{.pResource = source.resource.Get(),
+        const D3D12_TEXTURE_COPY_LOCATION from{.pResource = source.resource,
                                                .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
                                                .SubresourceIndex = 0};
         const D3D12_TEXTURE_COPY_LOCATION to{

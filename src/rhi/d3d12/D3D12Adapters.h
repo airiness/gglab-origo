@@ -47,6 +47,12 @@ namespace origo::rhi::d3d12
     // the adapter facts that need a device. A native query failure is an error.
     [[nodiscard]] std::optional<RhiError>
     ProbeAdapter(ID3D12DeviceFactory& devices, Adapter& adapter,
-                 const std::optional<TextureDesc>& colorReadback, std::vector<std::string>& reasons,
-                 bool debugLayer);
+                 const std::optional<TextureDesc>& colorReadback, bool presentation,
+                 std::vector<std::string>& reasons, bool debugLayer);
+
+    [[nodiscard]] inline D3D12_FORMAT_SUPPORT1 RequiredColorSupport(bool presentation)
+    {
+        const auto color = D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_RENDER_TARGET;
+        return presentation ? color | D3D12_FORMAT_SUPPORT1_DISPLAY : color;
+    }
 }
