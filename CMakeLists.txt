@@ -18,8 +18,10 @@ set(origo_backend_definitions
 )
 set(origo_disabled_sources)
 include(cmake/SourceTree.cmake)
-# Group CMake's own ALL_BUILD and ZERO_CHECK projects in a solution folder.
-set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+# Origo's own solution uses folders. An embedding project controls its solution layout.
+if(PROJECT_IS_TOP_LEVEL)
+    set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+endif()
 # Dependencies such as nlohmann_json add their debugger visualizers to every target that links
 # them. Files listed through origo_source_tree() keep their folder filter.
 source_group("Natvis" REGULAR_EXPRESSION [[\.natvis$]])
@@ -413,6 +415,17 @@ if(PROJECT_IS_TOP_LEVEL)
             endif()
         endif()
     endif()
+endif()
+
+if(PROJECT_IS_TOP_LEVEL)
+    if(TARGET origo-sandbox)
+        set_property(TARGET origo-sandbox PROPERTY FOLDER "Apps")
+    endif()
+    foreach(library IN ITEMS origo_core origo_rhi origo_rhi_vulkan origo_rhi_d3d12)
+        if(TARGET ${library})
+            set_property(TARGET ${library} PROPERTY FOLDER "Libs")
+        endif()
+    endforeach()
 endif()
 
 # Check platform sources on Windows, where the Win32 file lists are active.
