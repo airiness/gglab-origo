@@ -122,6 +122,7 @@ namespace origo::rhi
         {
             if (const auto error = Drain())
             {
+                // Vulkan test runners treat this teardown diagnostic as a failure.
                 std::fprintf(stderr, "device teardown: completion unconfirmed (%s: %s)\n",
                              error->operation.c_str(), error->message.c_str());
             }

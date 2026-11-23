@@ -141,11 +141,14 @@ class SwapchainChecksTests(unittest.TestCase):
         )
         args = SimpleNamespace(test_program=Path("test.exe"), ctest_case=runner.NATIVE_SHUTDOWN,
                                backend="vulkan", adapter=None, timeout=1)
+        log = identity + NATIVE_IDLE
         with mock.patch.object(runner.subprocess, "run") as run, redirect_stdout(io.StringIO()):
-            run.return_value = subprocess.CompletedProcess([], 1, (identity + NATIVE_IDLE).encode())
+            run.return_value = subprocess.CompletedProcess([], 1, log.encode())
             self.assertEqual(runner.run_ctest_case(args), 0)
-            run.return_value = subprocess.CompletedProcess([], 1, identity.encode())
-            with self.assertRaises(ValueError):
+            without_fault = log.replace(NATIVE_IDLE_FAULT, "", 1)
+            run.return_value = subprocess.CompletedProcess([], 1, without_fault.encode())
+            with self.assertRaisesRegex(ValueError,
+                                        "^Expected one error after completing the real Vulkan wait$"):
                 runner.run_ctest_case(args)
 
     def test_cancellation_returns_original_image_on_the_requested_path(self):

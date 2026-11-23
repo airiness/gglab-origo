@@ -36,8 +36,8 @@ void origo::rhi::tests::ArmVulkanWaitFault(VulkanWaitFault requested)
     fault = requested;
 }
 
-// This source is linked only into the test executable. Vulkan's real device dispatch still
-// sees both the original calls and any extra wait needed to establish completion.
+// These replacements require a static RHI library that calls the Vulkan loader symbols directly.
+// The test executable supplies the symbols and forwards each wait through real device dispatch.
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice device, uint32_t fenceCount,
                                                           const VkFence* fences, VkBool32 waitAll,
                                                           uint64_t timeout)
