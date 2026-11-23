@@ -6,6 +6,7 @@
 #include <vulkan/vulkan_win32.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <string_view>
 #include <utility>
 
@@ -16,29 +17,24 @@ namespace origo::rhi
         return VK_KHR_WIN32_SURFACE_EXTENSION_NAME;
     }
 
-    Surface::State::~State()
+    vulkan::Surface::~Surface()
     {
-        ORIGO_DEV_ASSERT(instance->ownerThread == std::this_thread::get_id());
-        ORIGO_DEV_ASSERT(borrowers.live == 0);
-        if (surface && !instance->retainUntilExit)
+        if (surface && owner.retainUntilExit)
         {
-            vkDestroySurfaceKHR(instance->instance.get(), surface, nullptr);
+            std::fputs("Retained Vulkan surface until process exit\n", stderr);
+        }
+        else if (surface)
+        {
+            vkDestroySurfaceKHR(owner.instance.get(), surface, nullptr);
         }
     }
 
-    Surface::Surface(std::unique_ptr<State> state) : m_State(std::move(state))
+    std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
+    vulkan::Instance::CreateSurface(Win32WindowHandle window)
     {
-    }
-    Surface::Surface(Surface&&) noexcept = default;
-    Surface::~Surface() = default;
-
-    std::variant<Surface, RhiError> Surface::Create(Instance& instance, Win32WindowHandle window)
-    {
-        auto& owner = *instance.m_State;
-        ORIGO_DEV_ASSERT(owner.ownerThread == std::this_thread::get_id());
         const std::string_view platformExtension = vulkan::GetPlatformSurfaceExtension();
         const bool presents =
-            std::ranges::any_of(owner.extensions, [platformExtension](const char* extension)
+            std::ranges::any_of(extensions, [platformExtension](const char* extension)
                                 { return extension == platformExtension; });
         if (!presents)
         {
@@ -48,15 +44,14 @@ namespace origo::rhi
         VkWin32SurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
         info.hwnd = static_cast<HWND>(window.hwnd);
         info.hinstance = static_cast<HINSTANCE>(window.hinstance);
-        auto state = std::make_unique<State>(owner);
+        auto state = std::make_unique<vulkan::Surface>(*this);
         VkSurfaceKHR surface = VK_NULL_HANDLE;
-        const VkResult result =
-            vkCreateWin32SurfaceKHR(owner.instance.get(), &info, nullptr, &surface);
+        const VkResult result = vkCreateWin32SurfaceKHR(instance.get(), &info, nullptr, &surface);
         if (result != VK_SUCCESS)
         {
-            return RhiError{"vkCreateWin32SurfaceKHR", "native window", result};
+            return RhiError{"vkCreateWin32SurfaceKHR", "native window", vulkan::Code(result)};
         }
         state->surface = surface;
-        return Surface(std::move(state));
+        return state;
     }
 }

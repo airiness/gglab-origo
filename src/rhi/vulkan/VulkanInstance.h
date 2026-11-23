@@ -1,94 +1,41 @@
 #pragma once
 
-#include <origo/rhi/Instance.h>
-#include <origo/rhi/Surface.h>
-
+#include "../Backend.h"
 #include "VulkanAdapters.h"
-
-#include <origo/core/DevAssert.h>
-
-#if ORIGO_DEVELOPMENT_BUILD
-#include <thread>
-#endif
-#include <variant>
-#include <vector>
 
 namespace origo::rhi::vulkan
 {
-    // Development builds count the objects that borrow an owner's state, so that destroying the
-    // owner first is reported.
-    struct BorrowCount
+    struct Instance final : detail::InstanceBackend
     {
-#if ORIGO_DEVELOPMENT_BUILD
-        size_t live = 0;
-#endif
+        ~Instance() override;
+
+        const std::vector<BackendDetail>& GetBackendDetails() const override { return details; }
+        std::variant<std::vector<AdapterCandidate>, RhiError>
+        Enumerate(const detail::SurfaceBackend* surface,
+                  const std::optional<TextureDesc>& colorReadback) override;
+        std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
+        CreateDevice(uint32_t index, const detail::SurfaceBackend* surface,
+                     const std::optional<TextureDesc>& colorReadback) override;
+        std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
+        CreateSurface(Win32WindowHandle window) override;
+        void RetainNativeUntilExit() override { retainUntilExit = true; }
+
+        UniqueInstance instance;
+        std::vector<BackendDetail> details;
+        std::vector<const char*> extensions;
+        std::vector<PhysicalAdapter> adapters;
+        bool retainUntilExit = false;
     };
 
-    // A borrowed owner state whose type has a `BorrowCount borrowers` member.
-    template <class Owner> class Borrowed
+    struct Surface final : detail::SurfaceBackend
     {
-    public:
-        explicit Borrowed(Owner& owner) : m_Owner(&owner)
-        {
-#if ORIGO_DEVELOPMENT_BUILD
-            ++owner.borrowers.live;
-#endif
-        }
-        Borrowed(const Borrowed&) = delete;
-        Borrowed& operator=(const Borrowed&) = delete;
-        ~Borrowed()
-        {
-#if ORIGO_DEVELOPMENT_BUILD
-            --m_Owner->borrowers.live;
-#endif
-        }
+        explicit Surface(Instance& owner) : owner(owner) {}
+        ~Surface() override;
 
-        [[nodiscard]] Owner& operator*() const { return *m_Owner; }
-        [[nodiscard]] Owner* operator->() const { return m_Owner; }
-
-    private:
-        Owner* m_Owner;
+        Instance& owner;
+        VkSurfaceKHR surface = VK_NULL_HANDLE;
     };
 
     // The platform's surface source defines it.
     [[nodiscard]] const char* GetPlatformSurfaceExtension();
-}
-
-namespace origo::rhi
-{
-    struct Instance::State
-    {
-        ~State();
-
-        // Returns the adapter that `id` names, or an error for an id from another instance or an
-        // earlier enumeration.
-        [[nodiscard]] std::variant<vulkan::PhysicalAdapter, RhiError>
-        FindAdapter(const AdapterId& id) const;
-
-        vulkan::UniqueInstance instance;
-        ApiVersion loaderVersion{};
-        // Enabled instance extensions. Every name has static storage duration.
-        std::vector<const char*> extensions;
-        // The adapters of the latest enumeration, with the details its query reported, indexed
-        // by AdapterId.
-        std::vector<vulkan::PhysicalAdapter> adapters;
-        uint64_t enumeration = 0;
-        // Set when a borrower kept native objects whose GPU use was never confirmed complete.
-        // Those objects and the instance then stay alive until process exit.
-        bool retainUntilExit = false;
-        vulkan::BorrowCount borrowers;
-#if ORIGO_DEVELOPMENT_BUILD
-        std::thread::id ownerThread = std::this_thread::get_id();
-#endif
-    };
-
-    struct Surface::State
-    {
-        explicit State(Instance::State& owner) : instance(owner) {}
-        ~State();
-
-        vulkan::Borrowed<Instance::State> instance;
-        VkSurfaceKHR surface = VK_NULL_HANDLE;
-        vulkan::BorrowCount borrowers;
-    };
 }

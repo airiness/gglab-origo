@@ -1,5 +1,7 @@
 #include "ClearCapture.h"
 
+#include "CommandLine.h"
+
 #include <nlohmann/json.hpp>
 
 #include <format>
@@ -129,28 +131,35 @@ namespace origo::sandbox
                       << record.dump(-1, ' ', false, Json::error_handler_t::replace) << std::endl;
         }
 
-        void ReportDevice(const rhi::AdapterInfo& adapter)
+        Json ReportDetails(const std::vector<rhi::BackendDetail>& details)
+        {
+            Json result = Json::object();
+            for (const auto& detail : details)
+            {
+                result[detail.key] = detail.value;
+            }
+            return result;
+        }
+
+        void ReportDevice(const rhi::Instance& instance, const rhi::AdapterInfo& adapter)
         {
             Json driver = nullptr;
             if (adapter.driver)
             {
                 driver = {{"name", adapter.driver->name}, {"info", adapter.driver->info}};
             }
-            Json backend = Json::object();
-            for (const auto& detail : adapter.backendDetails)
-            {
-                backend[detail.key] = detail.value;
-            }
-            PrintCaptureRecord(
-                {{"type", "device"},
-                 {"build", ORIGO_BUILD_CONFIGURATION},
-                 {"uuid", FormatUuid(adapter.deviceUuid)},
-                 {"luid", adapter.deviceLuid ? Json(FormatLuid(*adapter.deviceLuid)) : Json()},
-                 {"name", adapter.name},
-                 {"apiVersion", FormatVersion(adapter.apiVersion)},
-                 {"driver", driver},
-                 {"backend", backend},
-                 {"queueIndex", 0}});
+            const auto uuid = adapter.deviceUuid;
+            const auto luid = adapter.deviceLuid;
+            PrintCaptureRecord({{"type", "device"},
+                                {"build", ORIGO_BUILD_CONFIGURATION},
+                                {"backendKind", FormatBackend(instance.GetBackendKind())},
+                                {"uuid", uuid ? Json(rhi::FormatAdapterUuid(*uuid)) : Json()},
+                                {"luid", luid ? Json(rhi::FormatAdapterLuid(*luid)) : Json()},
+                                {"name", adapter.name},
+                                {"driver", driver},
+                                {"backend", ReportDetails(adapter.backendDetails)},
+                                {"instanceBackend", ReportDetails(instance.GetBackendDetails())},
+                                {"queueIndex", 0}});
         }
     }
 
@@ -176,47 +185,34 @@ namespace origo::sandbox
             target, {ImageLayout::ColorAttachment, after, kColorWrite, GetLayoutAccess(after)});
     }
 
-    std::string FormatVersion(rhi::ApiVersion version)
+    std::string FormatAdapterIdentity(const rhi::AdapterInfo& adapter)
     {
-        return std::format("{}.{}.{}", version.major, version.minor, version.patch);
-    }
-
-    std::string FormatUuid(const rhi::AdapterUuid& uuid)
-    {
-        std::string text;
-        for (size_t i = 0; i < uuid.size(); ++i)
+        if (adapter.deviceUuid)
         {
-            if (i == 4 || i == 6 || i == 8 || i == 10)
-            {
-                text += '-';
-            }
-            text += std::format("{:02x}", uuid[i]);
+            return rhi::FormatAdapterUuid(*adapter.deviceUuid);
         }
-        return text;
-    }
-
-    std::string FormatLuid(const rhi::AdapterLuid& luid)
-    {
-        std::string text;
-        for (const uint8_t byte : luid)
+        if (adapter.deviceLuid)
         {
-            text += std::format("{:02x}", byte);
+            return rhi::FormatAdapterRequest(*adapter.deviceLuid);
         }
-        return text;
+        return "no UUID or LUID";
     }
 
     void ReportCaptureError(const rhi::RhiError& error, std::optional<size_t> frameIndex)
     {
+        const auto& code = error.backendCode;
         PrintCaptureRecord({{"type", "error"},
                             {"operation", error.operation},
                             {"message", error.message},
-                            {"backendCode", error.backendCode},
+                            {"backendCode", code ? Json(code->value) : Json()},
+                            {"backendCodeSource", code ? Json(code->type) : Json()},
                             {"frameIndex", frameIndex}});
     }
 
-    ExitCode CaptureFrames(rhi::Device& device, const ClearPair& colors, uint32_t rowAlignment)
+    ExitCode CaptureFrames(const rhi::Instance& instance, rhi::Device& device,
+                           const ClearPair& colors, uint32_t rowAlignment)
     {
-        ReportDevice(device.GetAdapterInfo());
+        ReportDevice(instance, device.GetAdapterInfo());
         const auto fail = [](const rhi::RhiError& error)
         {
             ReportCaptureError(error);
@@ -228,12 +224,15 @@ namespace origo::sandbox
             return fail(*error);
         }
         const auto& copy = std::get<rhi::CopyFootprint>(footprint);
+        // Exercise the D3D12 placed-footprint alignment as well as its padded rows.
+        const uint64_t offset =
+            instance.GetBackendKind() == rhi::BackendKind::D3D12 ? copy.offsetAlignment : 0;
         auto target = device.CreateTexture(kCaptureTarget);
         if (const auto* error = std::get_if<rhi::RhiError>(&target))
         {
             return fail(*error);
         }
-        auto readback = device.CreateReadbackBuffer(copy.sizeBytes);
+        auto readback = device.CreateReadbackBuffer(offset + copy.sizeBytes);
         if (const auto* error = std::get_if<rhi::RhiError>(&readback))
         {
             return fail(*error);
@@ -244,8 +243,8 @@ namespace origo::sandbox
         auto before = rhi::ImageLayout::Undefined;
         for (size_t i = 0; i < colors.size(); ++i)
         {
-            const auto result = ReadFrame(queue, texture, buffer,
-                                          {.rowPitchBytes = copy.rowPitchBytes}, before, colors[i]);
+            const auto result =
+                ReadFrame(queue, texture, buffer, {offset, copy.rowPitchBytes}, before, colors[i]);
             if (const auto* error = std::get_if<rhi::RhiError>(&result))
             {
                 ReportCaptureError(*error, i);

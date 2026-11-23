@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../RhiImpl.h"
 #include "VulkanDevice.h"
 
 #if ORIGO_DEVELOPMENT_BUILD
@@ -11,9 +12,9 @@ namespace origo::rhi
     {
         static void SetFaultPlan(Device& device, vulkan::FaultPlan plan)
         {
-            auto& state = *device.m_State;
-            state.CheckThread();
-            state.faults = std::move(plan);
+            auto& impl = *device.m_Impl;
+            impl.CheckThread();
+            static_cast<vulkan::Device&>(*impl.backend).faults = std::move(plan);
         }
     };
 }

@@ -30,7 +30,8 @@ namespace origo::rhi
     {
         Fifo,
         // Requires present completion fences on Vulkan. Without them creation reports it
-        // unsupported, because releasing old generations relies on FIFO order.
+        // unsupported, because releasing old generations relies on FIFO order. DXGI supports
+        // FIFO only.
         Mailbox
     };
 
@@ -97,10 +98,10 @@ namespace origo::rhi
         // present needs to be repeated.
         [[nodiscard]] std::variant<PresentStatus, PresentNotEnqueued, RhiError>
         Present(PresentableImage&& image);
-        // Returns an image without new content. Vulkan clears it in a return submission and
-        // hands it back for Present. Without a list the swapchain begins one on the present
-        // queue; a given list must be that queue's pending batch, and its commands are replaced
-        // while its reservation is kept. A definite not-enqueued result returns both.
+        // Returns an image without new content. A supplied list must be the present queue's
+        // pending batch. Vulkan replaces its commands with a return submission and hands the
+        // image back for Present; a definite not-enqueued result returns both. DXGI cancels the
+        // list, if supplied, and releases the image immediately.
         [[nodiscard]] std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
         CancelAcquired(AcquiredImage&& image);
         [[nodiscard]] std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
@@ -114,9 +115,9 @@ namespace origo::rhi
         friend class AcquiredImage;
         friend class PresentableImage;
 
-        struct State;
-        explicit Swapchain(std::unique_ptr<State> state);
-        std::unique_ptr<State> m_State;
+        struct Impl;
+        explicit Swapchain(std::unique_ptr<Impl> impl);
+        std::unique_ptr<Impl> m_Impl;
     };
 
     // An acquired image. Destroying it without a submission or return leaves the image
@@ -146,14 +147,14 @@ namespace origo::rhi
         friend class Swapchain;
         friend class Queue;
 
-        AcquiredImage(Swapchain::State& owner, const Texture& texture, uint64_t acquisitionId,
+        AcquiredImage(Swapchain::Impl& owner, const Texture& texture, uint64_t acquisitionId,
                       uint64_t generation, uint32_t imageIndex, bool suboptimal)
             : m_Owner(&owner), m_Texture(&texture), m_AcquisitionId(acquisitionId),
               m_Generation(generation), m_ImageIndex(imageIndex), m_Suboptimal(suboptimal)
         {
         }
 
-        Swapchain::State* m_Owner;
+        Swapchain::Impl* m_Owner;
         const Texture* m_Texture;
         uint64_t m_AcquisitionId;
         uint64_t m_Generation;
@@ -183,14 +184,14 @@ namespace origo::rhi
         friend class Swapchain;
         friend class Queue;
 
-        PresentableImage(Swapchain::State& owner, uint64_t acquisitionId, uint64_t generation,
+        PresentableImage(Swapchain::Impl& owner, uint64_t acquisitionId, uint64_t generation,
                          uint32_t imageIndex)
             : m_Owner(&owner), m_AcquisitionId(acquisitionId), m_Generation(generation),
               m_ImageIndex(imageIndex)
         {
         }
 
-        Swapchain::State* m_Owner;
+        Swapchain::Impl* m_Owner;
         uint64_t m_AcquisitionId;
         uint64_t m_Generation;
         uint32_t m_ImageIndex;

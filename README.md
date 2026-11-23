@@ -7,7 +7,8 @@ Design decisions, acceptance criteria and recorded results live in the [Origo de
 ## Build on Windows
 
 Install Visual Studio with the x64 C++ tools and C++ CMake tools, and a Vulkan
-1.4 SDK. Double-click [open-vs.bat](open-vs.bat) to generate
+1.4 SDK. Windows builds also use the pinned D3D12 Agility SDK package.
+Double-click [open-vs.bat](open-vs.bat) to generate
 `build/windows-vs2026-x64/Origo.slnx` and open it in VS 2026. For VS 2022, run
 `.\open-vs.bat windows-x64` to generate and open `build/windows-x64/Origo.sln`.
 Each solution contains all three configurations.
@@ -63,11 +64,24 @@ through CTest:
 ctest --test-dir build/windows-vs2026-x64 -C Develop --output-on-failure
 ```
 
-CTest registers each cancellation, rebuild and fault scenario by name
-(`origo-rhi-swapchain-*`). The test program selects an eligible presentation
-adapter and creates a hidden Win32 window. Fault scenarios are available in
-Debug and Develop. Each fault test checks its specific outcome, including any
-expected error exit and shutdown diagnostic.
+CTest registers each cancellation, rebuild, ownership and fault scenario by
+name (`origo-rhi-swapchain-*`). The test program selects an eligible
+presentation adapter and creates a hidden Win32 window. Fault scenarios are
+available in Debug and Develop. Each fault test checks its specific outcome,
+including any expected error exit, shutdown diagnostic and native objects kept
+until process exit.
+
+The D3D12 entries (`origo-rhi-d3d12-swapchain-*`) exercise the same six
+cancellation scenarios, FIFO rebuild, MAILBOX rejection and object ownership,
+and check their logs through the same runner. When the build deploys the D3D12
+Debug Layer, they also fail on any D3D12 or DXGI InfoQueue message. To select a
+specific D3D12 adapter, run
+`origo-rhi-swapchain-tests.exe <case> --backend d3d12 --adapter luid:<16 hex digits>`.
+
+The Vulkan and D3D12 readback tests share the same resource and retirement
+checks. D3D12 queue tests cover fence result classification, retries after
+timeouts and resetting command storage while it is still recording. Debug and Develop also exercise removal of one of two
+devices on the same adapter.
 
 To collect synchronization validation and API dump evidence, run the Vulkan
 SDK checks on the adapter of your choice:
@@ -77,6 +91,31 @@ python src/rhi/tests/run_swapchain_checks.py --output build/runs/swapchain --api
 ```
 
 Use `--test-program` to select another build, `--adapter` for a specific UUID,
-or `--case` to run a named scenario. The runner writes one log per case and a
+or `--case` to run a named scenario. Add `--backend d3d12` to run the D3D12
+cases with the Debug Layer instead of the Vulkan layers. `--adapter` then takes
+`luid:<16 hex digits>`, and the build needs
+`-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON`. By default the runner runs every case the
+test program lists with `--list-cases`, so a Release build skips the fault
+scenarios. The runner writes one log per case and a
 `manifest.json`. Run `python -m unittest discover -s src/rhi/tests` for the
 runner's CPU-only checks.
+
+### D3D12 capability probe
+
+Enable the Windows probe to check the pinned Agility SDK against the machine's
+hardware adapters:
+
+```powershell
+cmake --preset windows-vs2026-x64 -DORIGO_BUILD_D3D12_CAPABILITY_PROBE=ON
+cmake --build --preset vs2026-develop --target origo-d3d12-capability-probe
+./build/windows-vs2026-x64/Develop/origo-d3d12-capability-probe.exe
+```
+
+CMake uses the matching NuGet package from the global packages cache when
+available, otherwise it downloads the SHA-256-pinned package. The probe reports
+the actual D3D12 runtime, the adapter LUIDs, and the results of the Enhanced
+Barriers, RGBA8 and readback checks with the D3D12 and DXGI debug layers active.
+Configure with `-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON` to deploy the matching
+debug layer alongside the sandbox and D3D12 tests. Set
+`ORIGO_D3D12_DEBUG_LAYER=1` when running the readback and fence-wait checks
+directly to collect both native diagnostic queues.

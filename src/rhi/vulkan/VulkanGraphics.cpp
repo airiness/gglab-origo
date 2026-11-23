@@ -10,8 +10,7 @@ namespace origo::rhi::vulkan
         {
             reasons.emplace_back("no graphics queue family");
         }
-        const auto version = gpu.info.apiVersion;
-        if (version.major < 1 || (version.major == 1 && version.minor < 4))
+        if (gpu.apiVersion < VK_API_VERSION_1_4)
         {
             reasons.emplace_back("Vulkan 1.4 required");
             return;
@@ -69,7 +68,7 @@ namespace origo::rhi::vulkan
         const VkResult result = vkCreateDevice(gpu.handle, &info, nullptr, &device);
         if (result != VK_SUCCESS)
         {
-            return RhiError{"vkCreateDevice", gpu.info.name, result};
+            return RhiError{"vkCreateDevice", gpu.info.name, vulkan::Code(result)};
         }
         return device;
     }

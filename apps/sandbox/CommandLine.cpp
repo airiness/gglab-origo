@@ -1,5 +1,7 @@
 #include "CommandLine.h"
 
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -9,58 +11,48 @@ namespace origo::sandbox
     namespace
     {
         constexpr std::string_view kUsage =
-            "Usage: origo-sandbox --list-adapters | [--window [--background] "
-            "| --capture-clears R G B A R G B A [--readback-row-alignment <bytes>]] "
-            "[--adapter <uuid>]";
+            "Usage: origo-sandbox [--backend vulkan|d3d12] (--list-adapters | [--window "
+            "[--background] | --capture-clears R G B A R G B A [--readback-row-alignment <bytes>]] "
+            "[--adapter <uuid>|luid:<16 hexadecimal digits>])";
         constexpr int kCaptureChannelCount =
             static_cast<int>(ClearPair{}.size() * ClearColor{}.size());
+        constexpr std::array kBackends{rhi::BackendKind::Vulkan, rhi::BackendKind::D3D12};
+    }
 
-        std::optional<rhi::AdapterUuid> ParseUuid(std::string_view text)
-        {
-            if (text.size() != 36)
-            {
-                return {};
-            }
-            rhi::AdapterUuid uuid{};
-            size_t offset = 0;
-            for (auto& byte : uuid)
-            {
-                if (offset == 8 || offset == 13 || offset == 18 || offset == 23)
-                {
-                    if (text[offset++] != '-')
-                    {
-                        return {};
-                    }
-                }
-                const char* start = text.data() + offset;
-                const auto [end, error] = std::from_chars(start, start + 2, byte, 16);
-                if (error != std::errc{} || end != start + 2)
-                {
-                    return {};
-                }
-                offset += 2;
-            }
-            return uuid;
-        }
+    std::string_view FormatBackend(rhi::BackendKind backend)
+    {
+        return backend == rhi::BackendKind::D3D12 ? "d3d12" : "vulkan";
     }
 
     CommandLineResult ParseCommandLine(int argc, const char* const* argv)
     {
-        if (argc == 2 && std::string_view(argv[1]) == "--list-adapters")
-        {
-            return ListAdaptersCommand{};
-        }
-
         OffscreenOptions options;
+        bool list = false;
         bool window = false;
         bool background = false;
         bool rowAlignmentSet = false;
+        bool backendSet = false;
         for (int i = 1; i < argc; ++i)
         {
             const std::string_view arg = argv[i];
             const bool canSetAction =
-                !window && std::holds_alternative<InitializeOnly>(options.action);
-            if (arg == "--window" && canSetAction)
+                !list && !window && std::holds_alternative<InitializeOnly>(options.action);
+            if (arg == "--list-adapters" && canSetAction)
+            {
+                list = true;
+            }
+            else if (arg == "--backend" && !backendSet && i + 1 < argc)
+            {
+                const std::string_view name = argv[++i];
+                const auto backend = std::ranges::find(kBackends, name, FormatBackend);
+                if (backend == kBackends.end())
+                {
+                    return CommandLineError{"Expected --backend vulkan or --backend d3d12."};
+                }
+                options.backend = *backend;
+                backendSet = true;
+            }
+            else if (arg == "--window" && canSetAction)
             {
                 window = true;
             }
@@ -101,11 +93,12 @@ namespace origo::sandbox
             }
             else if (arg == "--adapter" && !options.requestedAdapter && i + 1 < argc)
             {
-                options.requestedAdapter = ParseUuid(argv[++i]);
+                options.requestedAdapter = rhi::ParseAdapterRequest(argv[++i]);
                 if (!options.requestedAdapter)
                 {
-                    return CommandLineError{
-                        "Invalid adapter UUID (expected 8-4-4-4-12 hexadecimal digits)."};
+                    return CommandLineError{"Invalid adapter (expected a UUID in 8-4-4-4-12 "
+                                            "hexadecimal digits, or luid: and 16 hexadecimal "
+                                            "digits)."};
                 }
             }
             else
@@ -117,9 +110,17 @@ namespace origo::sandbox
         {
             return CommandLineError{kUsage};
         }
+        if (list)
+        {
+            if (background || options.requestedAdapter)
+            {
+                return CommandLineError{kUsage};
+            }
+            return ListAdaptersCommand{options.backend};
+        }
         if (window)
         {
-            return WindowOptions{options.requestedAdapter, background};
+            return WindowOptions{options.backend, options.requestedAdapter, background};
         }
         if (background)
         {

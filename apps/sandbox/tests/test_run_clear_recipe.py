@@ -12,6 +12,11 @@ from apps.sandbox.tools import run_clear_recipe as runner
 
 
 SYNC = '[Vulkan Loader] INFO | LAYER: Inserted device layer "VK_LAYER_KHRONOS_validation"\n  - Synchronization\n'
+D3D12 = ("ORIGO_D3D12_VALIDATION probe checked 0\n"
+         "ORIGO_D3D12_VALIDATION device allowed warning 820 no optimized clear value\n"
+         "ORIGO_D3D12_VALIDATION device checked 1\n"
+         "ORIGO_D3D12_VALIDATION dxgi checked 0\n")
+LUID = "89ea000000000000"
 
 
 class ClearRecipeTests(unittest.TestCase):
@@ -23,18 +28,29 @@ class ClearRecipeTests(unittest.TestCase):
         sandbox.write_bytes(b"test executable")
         self.args = SimpleNamespace(sandbox=sandbox, adapter=None, recipe=runner.DEFAULT_RECIPE,
                                     output=self.root / "run", verify=self.root / "run",
-                                    strict_validation=True, row_alignment=None)
+                                    strict_validation=True, row_alignment=None, backend="vulkan")
 
-    def capture(self, diagnostics, stale=False):
+    def capture(self, diagnostics, stale=False, luid=LUID, offset=None):
         def run(command, *, env, stdout, **kwargs):
-            if self.args.strict_validation:
+            d3d12 = self.args.backend == "d3d12"
+            if d3d12:
+                self.assertEqual(command[-2:], ["--backend", "d3d12"])
+                self.assertEqual(env[runner.D3D12_DEBUG_ENV], "1")
+            elif self.args.strict_validation:
                 self.assertEqual(env["VK_KHRONOS_VALIDATION_VALIDATE_SYNC"], "true")
                 self.assertEqual(env["VK_LOADER_LAYERS_ENABLE"], "VK_LAYER_KHRONOS_validation")
-            records = [{"type": "device", "build": "test"}]
+            row_pitch = 256 if d3d12 else 28
+            offset_bytes = (512 if d3d12 else 0) if offset is None else offset
+            records = [{"type": "device", "build": "test", "backendKind": self.args.backend,
+                        "luid": luid}]
             for i in range(2):
+                color = "ff0000ff" if i == 0 or stale else "00ffffff"
+                row = color * 7
+                pad = "00" * (row_pitch - 28)
                 records.append({"type": "frame", "index": i, "width": 7, "height": 5, "format": "RGBA8_UNORM",
-                                "graphicsTimelineValue": i + 1, "offsetBytes": 0, "rowPitchBytes": 28,
-                                "bytes": ("ff0000ff" if i == 0 or stale else "00ffffff") * 35})
+                                "graphicsTimelineValue": i + 1, "offsetBytes": offset_bytes,
+                                "rowPitchBytes": row_pitch,
+                                "bytes": "00" * offset_bytes + pad.join([row] * 5)})
             for record in records:
                 stdout.write(("ORIGO_CAPTURE " + json.dumps(record) + "\n").encode())
             stdout.write(diagnostics.encode())  # Include diagnostics emitted during native teardown.
@@ -78,11 +94,11 @@ class ClearRecipeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "row pitch does not satisfy"):
             self.capture(SYNC)
 
-    def test_verify_accepts_both_schema_versions_and_nothing_newer(self):
-        self.assertEqual(self.capture(SYNC)["schemaVersion"], 2)
+    def test_verify_accepts_previous_schema_versions_and_nothing_newer(self):
+        self.assertEqual(self.capture(SYNC)["schemaVersion"], 3)
         manifest_path = self.args.output / "manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        for version, accepted in ((1, True), (2, True), (3, False)):
+        for version, accepted in ((1, True), (2, True), (3, True), (4, False)):
             with self.subTest(version=version):
                 manifest["schemaVersion"] = version
                 manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
@@ -91,6 +107,26 @@ class ClearRecipeTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, "Expected a completed run"):
                         runner.verify(self.args)
+
+    def test_d3d12_strict_capture_checks_both_native_queues_and_allows_only_clear_warning(self):
+        self.args.backend = "d3d12"
+        self.args.adapter = runner.read_adapter("luid:" + LUID.upper())
+        self.assertEqual(self.capture(D3D12)["validation"]["allowedWarnings"], [820])
+        self.assertEqual(runner.verify(self.args)["status"], "passed")
+        log = self.args.output / "d3d12.log"
+        for bad in (D3D12.replace("820", "821"), D3D12.split("ORIGO_D3D12_VALIDATION dxgi")[0]):
+            log.write_text(bad, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                runner.verify(self.args)
+
+    def test_d3d12_capture_requires_the_selected_gpu_and_nonzero_aligned_copy(self):
+        self.args.backend = "d3d12"
+        self.args.adapter = "luid:" + LUID
+        with self.assertRaisesRegex(ValueError, "differs from the requested LUID"):
+            self.capture(D3D12, luid="0000000000000000")
+        self.args.output = self.root / "wrong-offset"
+        with self.assertRaisesRegex(ValueError, "aligned placed footprint"):
+            self.capture(D3D12, offset=0)
 
     def test_pixel_only_capture_needs_no_layer_but_is_not_strict_evidence(self):
         self.args.strict_validation = False

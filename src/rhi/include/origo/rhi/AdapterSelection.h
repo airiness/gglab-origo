@@ -18,19 +18,28 @@ namespace origo::rhi
         std::vector<std::string> reasons;
     };
 
+    // A UUID request allows every adapter with that UUID. A LUID request must match exactly one
+    // adapter, and matches a Vulkan adapter only when the driver reports a valid LUID.
+    using AdapterRequest = std::variant<AdapterUuid, AdapterLuid>;
+
+    // Reads the text FormatAdapterRequest writes: a UUID, or "luid:" and sixteen hexadecimal
+    // digits.
+    [[nodiscard]] std::optional<AdapterRequest> ParseAdapterRequest(std::string_view text);
+    [[nodiscard]] std::string FormatAdapterRequest(const AdapterRequest& request);
+
     struct AdapterSelection
     {
-        // Discrete, then integrated, then other adapters; each kind ordered by UUID. Adapters
-        // with the same UUID keep their enumeration order.
+        // Discrete, then integrated, then other adapters. Within a kind, adapters with a UUID
+        // come in UUID order and keep their enumeration order for equal UUIDs; the others come in
+        // LUID order.
         std::vector<AdapterCandidate> candidates;
-        // Indices into candidates in the order to try them. A requested UUID allows only the
-        // adapters with that UUID.
+        // Indices into candidates in the order to try them, limited to the requested adapters.
         std::vector<size_t> attempts;
-        std::optional<AdapterUuid> requested;
+        std::optional<AdapterRequest> requested;
     };
 
     [[nodiscard]] AdapterSelection SelectAdapters(std::vector<AdapterCandidate> candidates,
-                                                  std::optional<AdapterUuid> requested = {});
+                                                  std::optional<AdapterRequest> requested = {});
 
     // Explains why no attempt produced a device. The role names the device in the message, such
     // as "offscreen device".

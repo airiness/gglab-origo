@@ -1,0 +1,171 @@
+#include <origo/rhi/AdapterSelection.h>
+
+#include <iostream>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+// Adapter requests and selection order, without a GPU.
+namespace
+{
+    namespace rhi = origo::rhi;
+    using rhi::AdapterKind;
+
+    constexpr rhi::AdapterUuid kUuidA{0x0a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01};
+    constexpr rhi::AdapterUuid kUuidB{0x0b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02};
+    // A LowPart of 0x0000ea89 and a HighPart of zero.
+    constexpr rhi::AdapterLuid kLuidA{0x89, 0xea, 0, 0, 0, 0, 0, 0};
+    constexpr rhi::AdapterLuid kLuidB{0x1c, 0xea, 0x01, 0, 0, 0, 0, 0};
+
+    void Require(bool condition, const std::string& message)
+    {
+        if (!condition)
+        {
+            throw std::runtime_error(message);
+        }
+    }
+
+    rhi::AdapterCandidate Candidate(std::string name, AdapterKind kind,
+                                    std::optional<rhi::AdapterUuid> uuid,
+                                    std::optional<rhi::AdapterLuid> luid)
+    {
+        rhi::AdapterCandidate candidate;
+        candidate.adapter.name = std::move(name);
+        candidate.adapter.kind = kind;
+        candidate.adapter.deviceUuid = uuid;
+        candidate.adapter.deviceLuid = luid;
+        return candidate;
+    }
+
+    std::string Names(const rhi::AdapterSelection& selection)
+    {
+        std::string names;
+        for (const auto& candidate : selection.candidates)
+        {
+            names += names.empty() ? candidate.adapter.name : ' ' + candidate.adapter.name;
+        }
+        return names;
+    }
+
+    std::string Attempts(const rhi::AdapterSelection& selection)
+    {
+        std::string names;
+        for (const size_t index : selection.attempts)
+        {
+            const auto& name = selection.candidates[index].adapter.name;
+            names += names.empty() ? name : ' ' + name;
+        }
+        return names;
+    }
+
+    void RequireFailure(const rhi::AdapterSelection& selection, const std::string& message)
+    {
+        const auto error = rhi::DescribeSelectionFailure(selection, "test device");
+        Require(error.message == message, "failure message: " + error.message);
+    }
+
+    void CheckRequestText()
+    {
+        const std::string uuid = "0a000000-0000-0000-0000-000000000001";
+        const auto parsedUuid = rhi::ParseAdapterRequest(uuid);
+        Require(parsedUuid && *parsedUuid == rhi::AdapterRequest{kUuidA}, "UUID request");
+        Require(rhi::FormatAdapterRequest(*parsedUuid) == uuid, "UUID request round trip");
+
+        const auto parsedLuid = rhi::ParseAdapterRequest("luid:89ea000000000000");
+        Require(parsedLuid && *parsedLuid == rhi::AdapterRequest{kLuidA}, "LUID request");
+        Require(rhi::FormatAdapterRequest(*parsedLuid) == "luid:89ea000000000000",
+                "LUID request round trip");
+        Require(rhi::FormatAdapterLuid(kLuidB) == "1cea010000000000", "LUID byte layout");
+
+        // Uppercase digits are accepted and written back in lowercase.
+        const auto upper = rhi::ParseAdapterRequest("luid:89EA000000000000");
+        Require(upper && *upper == rhi::AdapterRequest{kLuidA}, "uppercase LUID request");
+
+        for (const char* text :
+             {"", "luid:", "luid:89ea00000000000", "luid:89ea0000000000000",
+              "luid:89ea00000000000g", "LUID:89ea000000000000", "89ea000000000000",
+              "0a00000000000000000000000000000001", "0a000000-0000-0000-0000-00000000000",
+              "0a000000-0000-0000-0000-0000000000011", "0a000000-0000-0000-00000-00000000001",
+              "0a000000 0000-0000-0000-000000000001"})
+        {
+            Require(!rhi::ParseAdapterRequest(text), std::string("accepted request: ") + text);
+        }
+    }
+
+    void CheckOrder()
+    {
+        // Vulkan candidates: kind first, then UUID. Adapters with equal UUIDs keep their
+        // enumeration order, and their LUIDs do not reorder them.
+        auto vulkan = rhi::SelectAdapters({
+            Candidate("other", AdapterKind::Other, kUuidA, {}),
+            Candidate("integrated", AdapterKind::Integrated, kUuidA, {}),
+            Candidate("discrete-b", AdapterKind::Discrete, kUuidB, kLuidA),
+            Candidate("discrete-a1", AdapterKind::Discrete, kUuidA, kLuidB),
+            Candidate("discrete-a2", AdapterKind::Discrete, kUuidA, {}),
+        });
+        Require(Names(vulkan) == "discrete-a1 discrete-a2 discrete-b integrated other",
+                "UUID order: " + Names(vulkan));
+        Require(Attempts(vulkan) == Names(vulkan), "automatic attempts: " + Attempts(vulkan));
+
+        // D3D12 candidates have no UUID and sort by LUID bytes within a kind.
+        auto d3d12 = rhi::SelectAdapters({
+            Candidate("integrated", AdapterKind::Integrated, {}, kLuidB),
+            Candidate("discrete-a", AdapterKind::Discrete, {}, kLuidA),
+            Candidate("discrete-b", AdapterKind::Discrete, {}, kLuidB),
+        });
+        Require(Names(d3d12) == "discrete-b discrete-a integrated", "LUID order: " + Names(d3d12));
+    }
+
+    void CheckRequests()
+    {
+        const std::vector candidates{
+            Candidate("first", AdapterKind::Discrete, kUuidA, kLuidA),
+            Candidate("second", AdapterKind::Discrete, kUuidA, {}),
+            Candidate("third", AdapterKind::Integrated, kUuidB, kLuidB),
+        };
+
+        // A UUID request keeps every adapter with that UUID.
+        const auto byUuid = rhi::SelectAdapters(candidates, kUuidA);
+        Require(Attempts(byUuid) == "first second", "UUID attempts: " + Attempts(byUuid));
+
+        // A LUID request skips an adapter whose driver reports no valid LUID.
+        const auto byLuid = rhi::SelectAdapters(candidates, kLuidA);
+        Require(Attempts(byLuid) == "first", "LUID attempts: " + Attempts(byLuid));
+
+        const auto missing = rhi::SelectAdapters(candidates, rhi::AdapterLuid{1});
+        Require(missing.attempts.empty(), "missing LUID has attempts");
+        RequireFailure(missing, "requested adapter LUID not found");
+
+        // An ambiguous LUID request tries no adapter, even one that would pass.
+        auto duplicated = candidates;
+        duplicated[1].adapter.deviceLuid = kLuidA;
+        const auto ambiguous = rhi::SelectAdapters(duplicated, kLuidA);
+        Require(ambiguous.attempts.empty(), "ambiguous LUID has attempts");
+        RequireFailure(ambiguous, "requested adapter LUID matches more than one adapter");
+
+        // A rejected adapter still matches the request but is not attempted.
+        auto rejected = candidates;
+        rejected[2].rejectionReasons.push_back("no graphics queue");
+        const auto byRejected = rhi::SelectAdapters(rejected, kLuidB);
+        Require(byRejected.attempts.empty(), "rejected LUID has attempts");
+        RequireFailure(byRejected, "requested adapter does not meet the test device requirements");
+    }
+}
+
+int main()
+{
+    try
+    {
+        CheckRequestText();
+        CheckOrder();
+        CheckRequests();
+        return 0;
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -18,6 +18,7 @@ PRESENT_FENCES = "VK_EXT_swapchain_maintenance1 present fences"
 RECORDED_CLOSE = """\
 Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO
 Acquired window image: acquisition 1, generation 1, image 0
+Incomplete submissions rejected; completing the same list and image
 Cancel test after record: returning the image with the recorded list
 cleanup: acquisition 1, generation 1, image 0, graphics timeline 1, present accepted
 Window cancellation test passed: 1 cleanup submissions
@@ -55,6 +56,104 @@ Acquired window image: acquisition 5, generation 3, image 0
 Presented cyan: image 0, graphics timeline 5, generation 3, acquisition 5
 Released swapchain generation 3: shutdown
 """
+GENERATION_1 = "Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO\n"
+EXECUTION_UNKNOWN = GENERATION_1 + """\
+Acquired window image: acquisition 1, generation 1, image 0
+Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
+Fault test: submitted timeline 1; present accepted
+Fault test: confirmed timeline 1
+Acquired window image: acquisition 2, generation 1, image 1
+[simulation] vkQueueSubmit2: swapchain frame at timeline 2, call 2; skipped Vulkan call (VkResult -13)
+vkQueueSubmit2: swapchain frame (VkResult -13)
+Fault test stopped: the device fault blocks further acquire and begin
+vkQueueSubmit2: swapchain frame; last submitted timeline 1, last confirmed timeline 1; unreturned acquisition 2 (generation 1, image 1, acquired) (VkResult -13)
+Retained Vulkan device until process exit
+vkQueueSubmit2: swapchain frame; last submitted timeline 1, last confirmed timeline 1 (VkResult -13)
+Retained Vulkan surface until process exit
+Retained Vulkan instance until process exit
+"""
+REBUILD_COLLECT_ERROR = GENERATION_1 + """\
+Acquired window image: acquisition 1, generation 1, image 0
+Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
+[simulation] vkWaitForFences: swapchain rebuild collection at timeline 1, call 1; skipped Vulkan call (VkResult -1)
+vkWaitForFences: swapchain rebuild collection (VkResult -1)
+Swapchain generation 2: 640x360, BGRA8_SRGB, 2 images, FIFO
+Released swapchain generation 1: present fences
+Acquired window image: acquisition 2, generation 2, image 0
+Presented red: image 0, graphics timeline 2, generation 2, acquisition 2
+Acquired window image: acquisition 3, generation 2, image 1
+Presented cyan: image 1, graphics timeline 3, generation 2, acquisition 3
+Rebuild collection test: generation 2 stayed usable after the failed collection
+Released swapchain generation 2: shutdown
+"""
+REBUILD_DEVICE_LOST = GENERATION_1 + """\
+Acquired window image: acquisition 1, generation 1, image 0
+Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
+[simulation] vkWaitForFences: swapchain rebuild collection at timeline 1, call 1; skipped Vulkan call (VkResult -4)
+vkWaitForFences: swapchain rebuild collection (VkResult -4)
+Swapchain generation 2: 640x360, BGRA8_SRGB, 2 images, FIFO
+Fault test stopped: the device fault blocks further acquire and begin
+Released swapchain generation 1: shutdown
+Released swapchain generation 2: shutdown
+vkWaitForFences: swapchain rebuild collection; last submitted timeline 1, last confirmed timeline 1; no unreturned image (VkResult -4)
+"""
+DXGI = runner.DXGI_RETIREMENT
+DXGI_IDENTITY = """\
+ORIGO_D3D12_VALIDATION probe checked 0
+Selected adapter: Test GPU (luid:0102030405060708)
+Build configuration: Develop
+D3D12 feature level: 12_2
+Swapchain retirement: DXGI queue tail
+Agility SDK package: 1.619.5
+Requested D3D12SDKVersion: 619
+Loaded D3D12SDKVersion: 619
+D3D12Core version: 1.619.5.0
+D3D12Core path: C:\\test\\D3D12\\D3D12Core.dll
+"""
+DXGI_TEARDOWN = "ORIGO_D3D12_VALIDATION device checked 0\nORIGO_D3D12_VALIDATION dxgi checked 0\n"
+DXGI_GENERATION_1 = "Swapchain generation 1: 640x360, RGBA8_UNORM, 2 images, FIFO\n"
+DXGI_RECORD_REBUILD = DXGI_GENERATION_1 + """\
+Acquired window image: acquisition 1, generation 1, image 0
+Incomplete submissions rejected; completing the same list and image
+Cancel test after record: returning the image with the recorded list
+DXGI cancellation: same back buffer reacquired without Present
+Released swapchain generation 1: DXGI queue tail
+Swapchain generation 2: 640x360, RGBA8_UNORM, 2 images, FIFO
+Window cancellation test passed: 0 cleanup submissions
+Acquired window image: acquisition 3, generation 2, image 0
+Presented red: image 0, graphics timeline 1, generation 2, acquisition 3
+Acquired window image: acquisition 4, generation 2, image 1
+Presented cyan: image 1, graphics timeline 2, generation 2, acquisition 4
+Released swapchain generation 2: shutdown
+"""
+DXGI_ACQUIRE_CONTINUE = DXGI_GENERATION_1 + "".join(
+    f"Acquired window image: acquisition {acquisition}, generation 1, image 1\n"
+    "Cancel test after acquire: no command list recorded\n" for acquisition in range(1, 7)) + """\
+DXGI cancellation: same back buffer reacquired without Present
+Window cancellation test passed: 0 cleanup submissions
+Acquired window image: acquisition 8, generation 1, image 1
+Presented red: image 1, graphics timeline 1, generation 1, acquisition 8
+Acquired window image: acquisition 9, generation 1, image 0
+Presented cyan: image 0, graphics timeline 2, generation 1, acquisition 9
+Released swapchain generation 1: shutdown
+"""
+DXGI_REBUILD_CHAIN = """\
+Swapchain generation 1: 640x360, RGBA8_UNORM, 2 images, FIFO
+Acquired window image: acquisition 1, generation 1, image 0
+Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
+Released swapchain generation 1: DXGI queue tail
+Swapchain generation 2: 672x376, RGBA8_UNORM, 2 images, FIFO
+Acquired window image: acquisition 2, generation 2, image 0
+Presented red: image 0, graphics timeline 2, generation 2, acquisition 2
+Released swapchain generation 2: DXGI queue tail
+Swapchain generation 3: 704x392, RGBA8_UNORM, 2 images, FIFO
+Rebuild chain test: generations 1 and 2 presented once before rebuilding to generation 3
+Acquired window image: acquisition 3, generation 3, image 0
+Presented red: image 0, graphics timeline 3, generation 3, acquisition 3
+Acquired window image: acquisition 4, generation 3, image 1
+Presented cyan: image 1, graphics timeline 4, generation 3, acquisition 4
+Released swapchain generation 3: shutdown
+"""
 
 
 class SwapchainChecksTests(unittest.TestCase):
@@ -67,7 +166,7 @@ class SwapchainChecksTests(unittest.TestCase):
             "Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO\n"
         )
         args = SimpleNamespace(test_program=Path("test.exe"), ctest_case="device-lost",
-                               adapter=None, timeout=1)
+                               backend="vulkan", adapter=None, timeout=1)
         with mock.patch.object(runner.subprocess, "run") as run, redirect_stdout(io.StringIO()):
             run.return_value = subprocess.CompletedProcess([], 1, (identity + DEVICE_LOST).encode())
             self.assertEqual(runner.run_ctest_case(args), 0)
@@ -79,6 +178,9 @@ class SwapchainChecksTests(unittest.TestCase):
         evidence = runner.check_cancellation(RECORDED_CLOSE, "record", "close", BASE_WSI)
         self.assertEqual(evidence["cleanupCount"], 1)
         self.assertEqual(evidence["generationReleases"], [{"generation": 1, "release": "shutdown"}])
+        with self.assertRaisesRegex(ValueError, "rejected list and image"):
+            runner.check_cancellation(RECORDED_CLOSE.replace(runner.INCOMPLETE_REJECTED + "\n", ""),
+                                      "record", "close", BASE_WSI)
         for before, after, error in (
             ("image 0, graphics timeline", "image 1, graphics timeline", "matching cleanup"),
             ("after record: returning the image with the recorded list",
@@ -102,6 +204,44 @@ class SwapchainChecksTests(unittest.TestCase):
                                "device-lost", fault)
         with self.assertRaisesRegex(ValueError, "call number"):
             runner.check_fault(DEVICE_LOST.replace("call 2;", "call 1;"), "device-lost", fault)
+
+    def test_unknown_execution_keeps_native_objects_until_exit(self):
+        evidence = runner.check_case(EXECUTION_UNKNOWN, "execution-unknown", 1, BASE_WSI)
+        self.assertEqual(evidence["retainedUntilExit"], ["device", "instance", "surface"])
+        self.assertEqual(evidence["generationReleases"], [])
+        for text, case, error in (
+            (EXECUTION_UNKNOWN.replace("Retained Vulkan surface until process exit\n", ""), "execution-unknown",
+             "Teardown retained"),
+            (EXECUTION_UNKNOWN + "Released swapchain generation 1: shutdown\n", "execution-unknown",
+             "released although"),
+            (GENERATION_1 + DEVICE_LOST + "Retained Vulkan device until process exit\n", "device-lost",
+             "Teardown retained"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                runner.check_case(text, case, 1, BASE_WSI)
+
+    def test_failed_rebuild_collection_keeps_the_new_generation(self):
+        evidence = runner.check_case(REBUILD_COLLECT_ERROR, "rebuild-collect-error", 0, PRESENT_FENCES)
+        self.assertEqual([release["release"] for release in evidence["generationReleases"]],
+                         ["present fences", "shutdown"])
+        late = REBUILD_COLLECT_ERROR.replace("Released swapchain generation 1: present fences\n", "").replace(
+            "Released swapchain generation 2: shutdown\n",
+            "Released swapchain generation 2: shutdown\nReleased swapchain generation 1: present fences\n")
+        swapped = REBUILD_COLLECT_ERROR.replace("Presented red: image 0, graphics timeline 2",
+                                                "Presented cyan: image 0, graphics timeline 2")
+        for text, error in ((late, "Old generation 1 was not released"),
+                            (swapped, "red then cyan after the failed collection"),
+                            (REBUILD_COLLECT_ERROR.replace("call 1;", "call 2;"), "one simulated collection")):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                runner.check_case(text, "rebuild-collect-error", 0, PRESENT_FENCES)
+
+        lost = runner.check_case(REBUILD_DEVICE_LOST, "rebuild-device-lost", 1, BASE_WSI)
+        self.assertIn("no unreturned image", lost["shutdownDiagnostic"])
+        with self.assertRaisesRegex(ValueError, "Expected test exit 1"):
+            runner.check_case(REBUILD_DEVICE_LOST, "rebuild-device-lost", 0, BASE_WSI)
+        with self.assertRaisesRegex(ValueError, "block further acquire"):
+            runner.check_case(REBUILD_DEVICE_LOST.replace(runner.DEVICE_FAULT_STOP + "\n", ""),
+                              "rebuild-device-lost", 1, BASE_WSI)
 
     def test_shutdown_only_fault_must_follow_successful_presentations(self):
         frames = ("Acquired window image: acquisition 1, generation 1, image 0\n"
@@ -169,10 +309,12 @@ class SwapchainChecksTests(unittest.TestCase):
             root = Path(temp)
             sandbox = root / "sandbox.exe"
             sandbox.write_bytes(b"sandbox fixture")
-            args = SimpleNamespace(test_program=sandbox, output=root / "run", adapter=None, timeout=1,
-                                   api_dump=False, case=["device-lost", "wait-exhausted"])
+            args = SimpleNamespace(test_program=sandbox, output=root / "run", backend="vulkan", adapter=None,
+                                   timeout=1, api_dump=False, case=["device-lost", "wait-exhausted"])
 
             def run(command, *, stdout, timeout, **kwargs):
+                if command[-1] == "--list-cases":
+                    return subprocess.CompletedProcess(command, 0, "\n".join(runner.CASES).encode())
                 stdout.write(b"partial sandbox log\n")
                 if command[-1] == "device-lost":
                     raise subprocess.TimeoutExpired(command, timeout)
@@ -189,6 +331,166 @@ class SwapchainChecksTests(unittest.TestCase):
             self.assertEqual(unrelated["status"], "failed")
             for case in report["runs"]:
                 self.assertEqual((args.output / case["log"]).read_bytes(), b"partial sandbox log\n")
+
+    def test_default_cases_follow_the_test_program_list(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sandbox = root / "sandbox.exe"
+            sandbox.write_bytes(b"sandbox fixture")
+            listed = [b"cancel-acquire-close\nforeign-objects\n"]
+
+            def run(command, *, stdout, timeout, **kwargs):
+                if command[-1] == "--list-cases":
+                    return subprocess.CompletedProcess(command, 0, listed[0])
+                return subprocess.CompletedProcess(command, 1)
+
+            def args(name, case=None):
+                return SimpleNamespace(test_program=sandbox, output=root / name, backend="vulkan", adapter=None,
+                                       timeout=1, api_dump=False, case=case)
+
+            with mock.patch.object(runner.subprocess, "run", side_effect=run), redirect_stdout(io.StringIO()):
+                default = args("default")
+                self.assertEqual(runner.run_checks(default), 1)
+                report = json.loads((default.output / "manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual([run["case"] for run in report["runs"]],
+                                 ["cancel-acquire-close", "foreign-objects"])
+                self.assertIn("device-lost", report["notRun"])
+                with self.assertRaisesRegex(ValueError, "does not offer device-lost"):
+                    runner.run_checks(args("fault", ["device-lost"]))
+                listed[0] = b"foreign-objects\nunknown-case\n"
+                with self.assertRaisesRegex(ValueError, "does not match this runner: unknown-case"):
+                    runner.run_checks(args("unknown"))
+
+    def test_dxgi_cancellation_releases_the_image_without_a_submission(self):
+        evidence = runner.check_case(DXGI_RECORD_REBUILD, "cancel-record-rebuild", 0, DXGI)
+        self.assertEqual((evidence["cleanupCount"], evidence["reacquiredImageIndex"]), (0, 0))
+        self.assertEqual([release["release"] for release in evidence["generationReleases"]],
+                         [DXGI, "shutdown"])
+        self.assertEqual([frame["graphicsTimelineValue"] for frame in evidence["frames"]], [1, 2])
+        late = DXGI_RECORD_REBUILD.replace("Released swapchain generation 1: DXGI queue tail\n", "").replace(
+            "Window cancellation test passed", "Released swapchain generation 1: DXGI queue tail\n"
+                                               "Window cancellation test passed")
+        for text, error in (
+            (DXGI_RECORD_REBUILD.replace(runner.DXGI_REACQUIRED + "\n", ""), "was not reacquired"),
+            (DXGI_RECORD_REBUILD.replace(runner.INCOMPLETE_REJECTED + "\n", ""), "rejected list and image"),
+            (DXGI_RECORD_REBUILD.replace(": 0 cleanup", ": 1 cleanup"), "reported cleanup submissions"),
+            (DXGI_RECORD_REBUILD.replace(
+                "Released swapchain generation 1",
+                "cleanup: acquisition 1, generation 1, image 0, graphics timeline 1, present accepted\n"
+                "Released swapchain generation 1"), "submitted or presented"),
+            (DXGI_RECORD_REBUILD.replace("graphics timeline 1,", "graphics timeline 2,"), "take timeline 1"),
+            (late, "kept generation 1 after publishing"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                runner.check_case(text, "cancel-record-rebuild", 0, DXGI)
+        with self.assertRaisesRegex(ValueError, "Expected test exit 0"):
+            runner.check_case(DXGI_RECORD_REBUILD, "cancel-record-rebuild", 1, DXGI)
+        with self.assertRaisesRegex(ValueError, "requires the Vulkan backend"):
+            runner.check_case(DXGI_RECORD_REBUILD, "device-lost", 0, DXGI)
+
+    def test_dxgi_continue_reacquires_the_same_back_buffer(self):
+        evidence = runner.check_case(DXGI_ACQUIRE_CONTINUE, "cancel-acquire-continue", 0, DXGI)
+        self.assertEqual((evidence["releasedAcquisitions"], evidence["reacquiredImageIndex"]), (6, 1))
+        moved = DXGI_ACQUIRE_CONTINUE.replace("acquisition 3, generation 1, image 1",
+                                              "acquisition 3, generation 1, image 0")
+        for text, case, error in (
+            (moved, "cancel-acquire-continue", "advanced the back buffer"),
+            (DXGI_ACQUIRE_CONTINUE, "cancel-record-continue", "requested release path"),
+            (DXGI_ACQUIRE_CONTINUE.replace("Presented cyan", "Presented red"), "cancel-acquire-continue",
+             "red then cyan"),
+            (DXGI_ACQUIRE_CONTINUE, "cancel-acquire-close", "requested release path"),
+        ):
+            with self.subTest(case=case, error=error), self.assertRaisesRegex(ValueError, error):
+                runner.check_case(text, case, 0, DXGI)
+
+    def test_dxgi_rebuild_chain_resizes_and_retires_each_generation_in_its_rebuild(self):
+        evidence = runner.check_case(DXGI_REBUILD_CHAIN, "rebuild-chain-fifo", 0, DXGI)
+        self.assertEqual([release["release"] for release in evidence["generationReleases"]],
+                         [DXGI, DXGI, "shutdown"])
+        for text, error in (
+            (DXGI_REBUILD_CHAIN.replace("672x376", "640x360"), "did not resize"),
+            (DXGI_REBUILD_CHAIN.replace("generation 2: DXGI queue tail", "generation 2: shutdown"),
+             "before publishing their replacements"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                runner.check_case(text, "rebuild-chain-fifo", 0, DXGI)
+        rejected = runner.DXGI_MAILBOX_REJECTED + "\n"
+        self.assertTrue(runner.check_case(rejected, "rebuild-chain-mailbox", 0, DXGI)["mailboxRejected"])
+        with self.assertRaisesRegex(ValueError, "Expected test exit 0"):
+            runner.check_case(rejected, "rebuild-chain-mailbox", 1, DXGI)
+        with self.assertRaisesRegex(ValueError, "was not rejected"):
+            runner.check_case(DXGI_REBUILD_CHAIN, "rebuild-chain-mailbox", 0, DXGI)
+
+    def test_strict_d3d12_validation_allows_no_messages(self):
+        text = DXGI_IDENTITY + DXGI_TEARDOWN
+        self.assertEqual(runner.check_d3d12_validation(text, "cancel-acquire-close")["observedMessageCounts"],
+                         {"probe": [0], "device": [0], "dxgi": [0]})
+        warning = "ORIGO_D3D12_VALIDATION device allowed warning 820 ClearRenderTargetView mismatch\n"
+        error = "ORIGO_D3D12_VALIDATION dxgi failed: message 1 Present on an occluded window\n"
+        for case, text, message in (
+            ("cancel-acquire-close", DXGI_IDENTITY + warning + DXGI_TEARDOWN, "allowed warning 820"),
+            ("cancel-acquire-close", DXGI_IDENTITY + error + DXGI_TEARDOWN, "dxgi failed"),
+            ("cancel-acquire-close", DXGI_IDENTITY, "Expected Debug Layer evidence"),
+            ("foreign-objects", text, "Expected Debug Layer evidence"),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                runner.check_d3d12_validation(text, case)
+        foreign = DXGI_IDENTITY + "ORIGO_D3D12_VALIDATION dxgi checked 0\n" + DXGI_TEARDOWN
+        self.assertEqual(runner.check_d3d12_validation(foreign, "foreign-objects")["observedMessageCounts"]["dxgi"],
+                         [0, 0])
+
+    def test_d3d12_ctest_enables_the_debug_layer_and_checks_the_logs(self):
+        log = DXGI_IDENTITY + DXGI_RECORD_REBUILD + DXGI_TEARDOWN
+        args = SimpleNamespace(test_program=Path("test.exe"), ctest_case="cancel-record-rebuild",
+                               backend="d3d12", adapter="luid:0102030405060708", timeout=1,
+                               no_debug_layer=False)
+        with mock.patch.object(runner.subprocess, "run") as run, redirect_stdout(io.StringIO()):
+            run.return_value = subprocess.CompletedProcess([], 0, log.encode())
+            self.assertEqual(runner.run_ctest_case(args), 0)
+            command = run.call_args.args[0]
+            self.assertEqual(command[1:], ["cancel-record-rebuild", "--backend", "d3d12",
+                                           "--adapter", "luid:0102030405060708"])
+            self.assertEqual(run.call_args.kwargs["env"]["ORIGO_D3D12_DEBUG_LAYER"], "1")
+            failed = log.replace(DXGI_TEARDOWN, "ORIGO_D3D12_VALIDATION device failed: message 1331 barrier\n"
+                                 + DXGI_TEARDOWN)
+            run.return_value = subprocess.CompletedProcess([], 0, failed.encode())
+            with self.assertRaisesRegex(ValueError, "message 1331"):
+                runner.run_ctest_case(args)
+            run.return_value = subprocess.CompletedProcess([], 0, log.encode())
+            with self.assertRaisesRegex(ValueError, "different adapter"):
+                runner.run_ctest_case(SimpleNamespace(**{**vars(args), "adapter": "luid:0000000000000001"}))
+
+            args.no_debug_layer = True
+            with self.assertRaisesRegex(ValueError, "without the Debug Layer"):
+                runner.run_ctest_case(args)
+            quiet = "".join(line for line in log.splitlines(keepends=True)
+                            if not line.startswith(runner.D3D12_PREFIX))
+            run.return_value = subprocess.CompletedProcess([], 0, quiet.encode())
+            self.assertEqual(runner.run_ctest_case(args), 0)
+            self.assertEqual(run.call_args.kwargs["env"]["ORIGO_D3D12_DEBUG_LAYER"], "0")
+
+    def test_d3d12_suite_runs_only_the_dxgi_cases_with_the_debug_layer(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            program = root / "test.exe"
+            program.write_bytes(b"test fixture")
+            commands = []
+
+            def run(command, *, stdout, timeout, **kwargs):
+                if command[-1] == "--list-cases":
+                    return subprocess.CompletedProcess(command, 0, "\n".join(runner.CASES).encode())
+                commands.append((command, kwargs["env"]["ORIGO_D3D12_DEBUG_LAYER"]))
+                return subprocess.CompletedProcess(command, 1)
+
+            args = SimpleNamespace(test_program=program, output=root / "run", backend="d3d12", adapter=None,
+                                   timeout=1, api_dump=False, case=None)
+            with mock.patch.object(runner.subprocess, "run", side_effect=run), redirect_stdout(io.StringIO()):
+                self.assertEqual(runner.run_checks(args), 1)
+            report = json.loads((args.output / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual([run["case"] for run in report["runs"]], list(runner.DXGI_CASES))
+            self.assertEqual(report["layerEnvironment"], {"debug-layer": {"ORIGO_D3D12_DEBUG_LAYER": "1"}})
+            self.assertTrue(all(command[2:4] == ["--backend", "d3d12"] and env == "1"
+                                for command, env in commands))
 
 
 if __name__ == "__main__":

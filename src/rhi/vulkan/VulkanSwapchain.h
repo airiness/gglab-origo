@@ -1,25 +1,33 @@
 #pragma once
 
-#include <origo/rhi/Swapchain.h>
-
-#include "SwapchainGeneration.h"
+#include "VulkanSwapchainGeneration.h"
 #include "VulkanDevice.h"
+#include "VulkanInstance.h"
 
-#include <memory>
-#include <optional>
-#include <variant>
-#include <vector>
-
-namespace origo::rhi
+namespace origo::rhi::vulkan
 {
-    struct Swapchain::State
+    struct WindowSwapchain final : detail::SwapchainBackend
     {
+        WindowSwapchain(Device& device, Surface& target, PresentMode mode);
+        ~WindowSwapchain() override;
+
+        SwapchainInfo GetInfo() const override { return info; }
+        std::unique_ptr<detail::TextureBackend> BorrowImage(uint32_t index) override;
+        std::variant<detail::AcquiredIndex, AcquireStatus, RhiError>
+        Acquire(uint64_t timeoutNs, detail::QueueProgress& progress) override;
+        std::variant<const detail::SubmissionSync*, RhiError>
+        PrepareSubmit(uint32_t index) override;
+        void Submitted(uint32_t index, uint64_t value) override;
+        std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError, RhiError>
+        Present(uint32_t index, uint64_t point, detail::QueueProgress& progress) override;
+        std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,
+                                                      detail::QueueProgress& progress) override;
+        std::optional<RhiError> DrainPresentation(detail::QueueProgress& progress) override;
+
         struct Generation
         {
             uint64_t number;
             std::unique_ptr<vulkan::SwapchainGeneration> native;
-            // Borrowed views of the native images, in image order.
-            std::vector<Texture> textures;
         };
 
         // The presentation engine signals both objects of one acquire. Each returns to the pool
@@ -39,79 +47,30 @@ namespace origo::rhi
             uint64_t proves = 0;
         };
 
-        enum class Stage
-        {
-            Acquired,
-            Presentable
-        };
-
-        struct Outstanding
-        {
-            uint64_t acquisitionId;
-            uint64_t generation;
-            uint32_t imageIndex;
-            size_t sync;
-            Stage stage = Stage::Acquired;
-            // The submitted point once the image is presentable.
-            uint64_t point = 0;
-            // A token still names the image.
-            bool held = true;
-        };
-
-        State(Device::State& device, Queue& presentQueue, Surface::State& target, PresentMode mode);
-        ~State();
-
-        [[nodiscard]] bool Holds(uint64_t acquisitionId, Stage stage) const;
-        [[nodiscard]] std::optional<RhiError> CheckToken(const State* owner, uint64_t acquisitionId,
-                                                         Stage stage, const char* operation) const;
         [[nodiscard]] Generation& Current() { return generations.back(); }
-        [[nodiscard]] vulkan::ResourceUse* Target();
-        [[nodiscard]] std::optional<RhiError> AddGeneration(const vulkan::SwapchainSupport& support,
+        [[nodiscard]] std::optional<RhiError> AddGeneration(const SwapchainSupport& support,
                                                             Extent2D extent);
         void RetireCurrent();
         void Release(size_t index, const char* reason);
         void ReleaseOlderThan(uint64_t generation, const char* reason);
-        // Recycles acquire objects and releases the old generations whose presents finished.
-        // It reads only completion the queue already knows, so it never advances the timeline
-        // that later waits observe.
-        [[nodiscard]] std::optional<RhiError> Collect();
-        void FreeConsumedSemaphores();
+        // Collection consumes only previously confirmed queue progress.
+        [[nodiscard]] std::optional<RhiError> Collect(uint64_t completed);
+        void FreeConsumedSemaphores(uint64_t completed);
         [[nodiscard]] std::optional<size_t> FindFreeSync() const;
-        // Polls the timeline only before growing the pool.
-        [[nodiscard]] std::variant<size_t, RhiError> TakeSync();
-        // Readies the outstanding image's present objects for a submission that writes it.
-        [[nodiscard]] std::variant<vulkan::PresentSync, RhiError> PrepareSubmission();
-        // Records a submission that consumed the acquire and made the image presentable.
-        [[nodiscard]] PresentableImage Submitted(uint64_t value);
-        // A failed submission consumed the token. The image stays outstanding.
-        void Lose();
-        [[nodiscard]] std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
-        Return(AcquiredImage& image, CommandList& list);
-        // Waits for submitted work, acquires and presents. A failed wait clears `drained`, so
-        // teardown waits again with real results. An execution-unknown fault is returned without
-        // waiting and retains the native objects.
-        [[nodiscard]] std::optional<RhiError> Drain();
-        [[nodiscard]] RhiError DescribeShutdown(RhiError error) const;
+        [[nodiscard]] std::variant<size_t, RhiError> TakeSync(detail::QueueProgress& progress);
 
-        Device::State& owner;
-        Queue& presentQueue;
-        Queue::State& queue;
-        vulkan::Borrowed<Surface::State> surface;
+        Device& owner;
+        Surface& surface;
         PresentMode presentMode;
         VkPresentModeKHR nativeMode;
         bool presentFences;
-        // Oldest first. The last one is current while `currentUsable` is set.
+        // Oldest first. The last one is current while currentUsable is set.
         std::vector<Generation> generations;
-        // A failed rebuild retires the current native swapchain.
         bool currentUsable = false;
         uint64_t nextGeneration = 1;
-        // Describes the latest generation, which a failed rebuild may already have released.
         SwapchainInfo info{};
         std::vector<AcquireSync> syncs;
-        std::optional<Outstanding> outstanding;
-        // Set until a generation exists, and after a drain that settled every native object.
-        bool drained = true;
-        // Unconfirmed GPU or presentation work may still use the native objects.
-        bool retain = false;
+        size_t activeSync = 0;
+        SwapchainSync submissionSync;
     };
 }

@@ -10,13 +10,6 @@
 
 namespace origo::rhi
 {
-    struct ApiVersion
-    {
-        uint32_t major;
-        uint32_t minor;
-        uint32_t patch;
-    };
-
     using AdapterUuid = std::array<uint8_t, 16>;
     // The operating system assigns a new LUID to each adapter at every boot.
     using AdapterLuid = std::array<uint8_t, 8>;
@@ -34,8 +27,9 @@ namespace origo::rhi
         std::string info;
     };
 
-    // A backend-specific fact for reports, such as the raw Vulkan driver version.
-    struct AdapterDetail
+    // A backend-specific fact for reports, such as the Vulkan API version of an adapter or the
+    // loader version of an instance.
+    struct BackendDetail
     {
         // Stable manifest key, such as "driverVersionRaw".
         std::string key;
@@ -48,19 +42,25 @@ namespace origo::rhi
     {
         std::string name;
         AdapterKind kind = AdapterKind::Other;
-        AdapterUuid deviceUuid{};
+        // Vulkan reports a UUID. D3D12 has none and identifies adapters by LUID only.
+        std::optional<AdapterUuid> deviceUuid;
         std::optional<AdapterLuid> deviceLuid;
-        ApiVersion apiVersion{};
         std::optional<DriverInfo> driver;
-        std::vector<AdapterDetail> backendDetails;
+        std::vector<BackendDetail> backendDetails;
     };
+
+    // Lowercase hexadecimal in byte order, grouped 8-4-4-4-12.
+    [[nodiscard]] std::string FormatAdapterUuid(const AdapterUuid& uuid);
+    // Sixteen lowercase hexadecimal digits in the Windows byte layout: the four little-endian
+    // bytes of LowPart, then the four of HighPart. Vulkan and DXGI report the same text.
+    [[nodiscard]] std::string FormatAdapterLuid(const AdapterLuid& luid);
 
     class Instance;
 
     // Names one candidate of one Instance::EnumerateAdapters call, so that a device is created on
     // exactly the adapter that was checked. Only that instance resolves it, and only until it
-    // enumerates again. A UUID need not be unique within an instance, so the UUID only matches
-    // requests and appears in reports.
+    // enumerates again. A UUID or LUID need not be unique within an instance, so they only match
+    // requests and appear in reports.
     class AdapterId
     {
     public:

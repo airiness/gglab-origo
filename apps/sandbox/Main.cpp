@@ -14,16 +14,14 @@ namespace
 {
     namespace rhi = origo::rhi;
     using origo::sandbox::ExitCode;
-    using origo::sandbox::FormatLuid;
-    using origo::sandbox::FormatUuid;
-    using origo::sandbox::FormatVersion;
+    using origo::sandbox::FormatAdapterIdentity;
 
     ExitCode PrintError(const rhi::RhiError& error)
     {
         std::cerr << error.operation << ": " << error.message;
         if (error.backendCode)
         {
-            std::cerr << " (VkResult " << *error.backendCode << ')';
+            std::cerr << " (" << error.backendCode->text << ')';
         }
         std::cerr << '\n';
         return ExitCode::Failure;
@@ -31,13 +29,15 @@ namespace
 
     void PrintAdapter(const rhi::AdapterInfo& adapter)
     {
-        std::cout << "\nName: " << adapter.name
-                  << "\nDevice UUID: " << FormatUuid(adapter.deviceUuid);
+        std::cout << "\nName: " << adapter.name;
+        if (adapter.deviceUuid)
+        {
+            std::cout << "\nDevice UUID: " << rhi::FormatAdapterUuid(*adapter.deviceUuid);
+        }
         if (adapter.deviceLuid)
         {
-            std::cout << "\nDevice LUID: " << FormatLuid(*adapter.deviceLuid);
+            std::cout << "\nDevice LUID: " << rhi::FormatAdapterLuid(*adapter.deviceLuid);
         }
-        std::cout << "\nVulkan API: " << FormatVersion(adapter.apiVersion);
         if (adapter.driver)
         {
             std::cout << "\nDriver: " << adapter.driver->name << " (" << adapter.driver->info
@@ -50,9 +50,9 @@ namespace
         std::cout << '\n';
     }
 
-    ExitCode ListAdapters()
+    ExitCode ListAdapters(rhi::BackendKind backend)
     {
-        auto created = rhi::Instance::Create();
+        auto created = rhi::Instance::Create({.backend = backend});
         if (const auto* error = std::get_if<rhi::RhiError>(&created))
         {
             return PrintError(*error);
@@ -64,11 +64,19 @@ namespace
             return PrintError(*error);
         }
         const auto& candidates = std::get<std::vector<rhi::AdapterCandidate>>(enumerated);
-        std::cout << "Vulkan loader: " << FormatVersion(instance.GetLoaderVersion())
-                  << "\nAdapters: " << candidates.size() << '\n';
+        std::cout << "Backend: " << origo::sandbox::FormatBackend(backend) << '\n';
+        for (const auto& detail : instance.GetBackendDetails())
+        {
+            std::cout << detail.label << ": " << detail.value << '\n';
+        }
+        std::cout << "Adapters: " << candidates.size() << '\n';
         for (const auto& candidate : candidates)
         {
             PrintAdapter(candidate.adapter);
+            for (const auto& reason : candidate.rejectionReasons)
+            {
+                std::cout << "Rejected: " << reason << '\n';
+            }
         }
         return ExitCode::Success;
     }
@@ -86,9 +94,9 @@ namespace
             return PrintError(error);
         };
         std::cout << "Offscreen initialization\nRequested adapter: "
-                  << (requested ? FormatUuid(*requested) : "auto") << '\n';
+                  << (requested ? rhi::FormatAdapterRequest(*requested) : "auto") << '\n';
         // The instance is declared before the device, so it outlives the device.
-        auto created = rhi::Instance::Create();
+        auto created = rhi::Instance::Create({.backend = options.backend});
         if (const auto* error = std::get_if<rhi::RhiError>(&created))
         {
             return fail(*error);
@@ -107,7 +115,7 @@ namespace
             { return instance.CreateDevice(adapter, {.colorReadback = target}); });
         for (const auto& candidate : selection.candidates)
         {
-            std::cout << "Candidate: " << FormatUuid(candidate.adapter.deviceUuid) << " ("
+            std::cout << "Candidate: " << FormatAdapterIdentity(candidate.adapter) << " ("
                       << candidate.adapter.name << ")\n";
             for (const auto& reason : candidate.rejectionReasons)
             {
@@ -121,14 +129,27 @@ namespace
         auto& device = std::get<rhi::Device>(outcome);
         std::cout << "Selected adapter:";
         PrintAdapter(device.GetAdapterInfo());
-        std::cout << "Target format: RGBA8_UNORM\n"
-                     "Readback buffer: compatible host-visible memory\n"
-                     "Enabled features: timelineSemaphore, synchronization2, dynamicRendering\n"
-                     "Graphics queue: acquired (index 0)\n"
-                     "Renderer features (mesh/task, bindless, AS, RayQuery): not checked\n";
-        const auto exitCode =
-            capture ? origo::sandbox::CaptureFrames(device, *capture, options.readbackRowAlignment)
-                    : ExitCode::Success;
+        std::cout << "Target format: RGBA8_UNORM\n";
+        if (instance.GetBackendKind() == rhi::BackendKind::D3D12)
+        {
+            std::cout << "Readback buffer: D3D12 READBACK heap\n"
+                         "Enabled features: Enhanced Barriers\n"
+                         "Graphics queue: direct (index 0)\n";
+            for (const auto& detail : instance.GetBackendDetails())
+            {
+                std::cout << detail.label << ": " << detail.value << '\n';
+            }
+        }
+        else
+        {
+            std::cout << "Readback buffer: compatible host-visible memory\n"
+                         "Enabled features: timelineSemaphore, synchronization2, dynamicRendering\n"
+                         "Graphics queue: acquired (index 0)\n";
+        }
+        std::cout << "Renderer features (mesh/task, bindless, AS, RayQuery): not checked\n";
+        const auto exitCode = capture ? origo::sandbox::CaptureFrames(instance, device, *capture,
+                                                                      options.readbackRowAlignment)
+                                      : ExitCode::Success;
         if (auto error = std::move(device).Shutdown())
         {
             return exitCode == ExitCode::Success ? fail(*error) : PrintError(*error);
@@ -144,9 +165,9 @@ namespace
             std::cerr << error->message << '\n';
             return ExitCode::InvalidArguments;
         }
-        if (std::holds_alternative<origo::sandbox::ListAdaptersCommand>(parsed))
+        if (const auto* list = std::get_if<origo::sandbox::ListAdaptersCommand>(&parsed))
         {
-            return ListAdapters();
+            return ListAdapters(list->backend);
         }
         if (const auto* window = std::get_if<origo::sandbox::WindowOptions>(&parsed))
         {

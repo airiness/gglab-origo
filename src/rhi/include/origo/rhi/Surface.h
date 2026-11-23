@@ -28,8 +28,8 @@ namespace origo::rhi
         friend class Instance;
         friend class Swapchain;
 
-        struct State;
-        explicit Surface(std::unique_ptr<State> state);
-        std::unique_ptr<State> m_State;
+        struct Impl;
+        explicit Surface(std::unique_ptr<Impl> impl);
+        std::unique_ptr<Impl> m_Impl;
     };
 }

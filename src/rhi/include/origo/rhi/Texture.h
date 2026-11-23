@@ -34,8 +34,8 @@ namespace origo::rhi
         friend class CommandList;
         friend class Swapchain;
 
-        struct State;
-        explicit Texture(std::shared_ptr<State> state);
-        std::shared_ptr<State> m_State;
+        struct Impl;
+        explicit Texture(std::shared_ptr<Impl> impl);
+        std::shared_ptr<Impl> m_Impl;
     };
 }

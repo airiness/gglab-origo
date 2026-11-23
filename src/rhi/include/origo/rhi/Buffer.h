@@ -50,9 +50,9 @@ namespace origo::rhi
         friend class CommandList;
         friend class ReadbackBufferMapping;
 
-        struct State;
-        explicit Buffer(std::shared_ptr<State> state);
-        std::shared_ptr<State> m_State;
+        struct Impl;
+        explicit Buffer(std::shared_ptr<Impl> impl);
+        std::shared_ptr<Impl> m_Impl;
     };
 
     class ReadbackBufferMapping
@@ -68,10 +68,9 @@ namespace origo::rhi
 
     private:
         friend class Buffer;
-        ReadbackBufferMapping(std::shared_ptr<Buffer::State> state,
-                              std::span<const std::byte> bytes);
+        ReadbackBufferMapping(std::shared_ptr<Buffer::Impl> impl, std::span<const std::byte> bytes);
 
-        std::shared_ptr<Buffer::State> m_State;
+        std::shared_ptr<Buffer::Impl> m_Impl;
         std::span<const std::byte> m_Bytes;
     };
 }

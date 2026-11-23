@@ -1,4 +1,4 @@
-#include "SurfaceSupport.h"
+#include "VulkanSurfaceSupport.h"
 
 #include <algorithm>
 #include <iterator>
@@ -24,7 +24,7 @@ namespace origo::rhi
                 VkResult result = query(&count, nullptr);
                 if (result != VK_SUCCESS)
                 {
-                    return RhiError{operation, context, result};
+                    return RhiError{operation, context, vulkan::Code(result)};
                 }
                 std::vector<Value> values(count);
                 if (count == 0)
@@ -39,10 +39,11 @@ namespace origo::rhi
                 }
                 if (result != VK_INCOMPLETE)
                 {
-                    return RhiError{operation, context, result};
+                    return RhiError{operation, context, vulkan::Code(result)};
                 }
             }
-            return RhiError{operation, context + ": list kept changing", VK_INCOMPLETE};
+            return RhiError{operation, context + ": list kept changing",
+                            vulkan::Code(VK_INCOMPLETE)};
         }
 
         bool HasExtension(std::span<const VkExtensionProperties> extensions, std::string_view name)
@@ -139,7 +140,8 @@ namespace origo::rhi
         const VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, surface, &caps);
         if (result != VK_SUCCESS)
         {
-            return RhiError{"vkGetPhysicalDeviceSurfaceCapabilitiesKHR", name, result};
+            return RhiError{"vkGetPhysicalDeviceSurfaceCapabilitiesKHR", name,
+                            vulkan::Code(result)};
         }
         if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
         {
@@ -225,7 +227,7 @@ namespace origo::rhi
                 vkGetPhysicalDeviceSurfaceSupportKHR(gpu.handle, index, surface, &present);
             if (result != VK_SUCCESS)
             {
-                return RhiError{"vkGetPhysicalDeviceSurfaceSupportKHR", name, result};
+                return RhiError{"vkGetPhysicalDeviceSurfaceSupportKHR", name, vulkan::Code(result)};
             }
             if (present)
             {

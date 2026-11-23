@@ -25,6 +25,8 @@ namespace origo::rhi::vulkan
         TimelineWait,
         ShutdownTimelineWait,
         ShutdownIdleWait,
+        // The old-generation collection after a rebuild has created its new generation.
+        RebuildCollect,
         Count
     };
 

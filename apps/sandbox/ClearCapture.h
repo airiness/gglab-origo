@@ -2,7 +2,7 @@
 
 #include "ExitCode.h"
 
-#include <origo/rhi/Device.h>
+#include <origo/rhi/Instance.h>
 
 #include <array>
 
@@ -19,10 +19,9 @@ namespace origo::sandbox
                                              rhi::ImageLayout before, rhi::ImageLayout after,
                                              const ClearColor& color);
 
-    std::string FormatVersion(rhi::ApiVersion version);
-    std::string FormatUuid(const rhi::AdapterUuid& uuid);
-    // Hexadecimal bytes in memory order.
-    std::string FormatLuid(const rhi::AdapterLuid& luid);
+    // The UUID, or "luid:" and the LUID for an adapter without one.
+    std::string FormatAdapterIdentity(const rhi::AdapterInfo& adapter);
     void ReportCaptureError(const rhi::RhiError& error, std::optional<size_t> frameIndex = {});
-    ExitCode CaptureFrames(rhi::Device& device, const ClearPair& colors, uint32_t rowAlignment);
+    ExitCode CaptureFrames(const rhi::Instance& instance, rhi::Device& device,
+                           const ClearPair& colors, uint32_t rowAlignment);
 }

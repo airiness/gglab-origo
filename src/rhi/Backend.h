@@ -1,0 +1,181 @@
+#pragma once
+
+#include <origo/rhi/Instance.h>
+#include <origo/rhi/Surface.h>
+#include <origo/rhi/Swapchain.h>
+
+namespace origo::rhi::detail
+{
+    constexpr uint32_t kRgba8BytesPerTexel = 4;
+    constexpr uint64_t kGraphicsWaitTimeoutNs = 5'000'000'000;
+
+    [[nodiscard]] uint64_t TakeObjectId();
+    [[nodiscard]] RhiError UsageError(const char* operation, const char* message);
+    [[nodiscard]] bool IsColorTexture(const TextureDesc& desc);
+    [[nodiscard]] uint64_t GetCopySize(const TextureDesc& desc, uint32_t rowPitchBytes);
+
+    struct TextureBackend
+    {
+        virtual ~TextureBackend() = default;
+    };
+
+    struct BufferBackend
+    {
+        virtual ~BufferBackend() = default;
+        virtual std::variant<std::span<const std::byte>, RhiError> Map(uint64_t offset,
+                                                                       size_t size) = 0;
+        virtual void Unmap() = 0;
+    };
+
+    // A swapchain may provide native waits and signals for the synchronous call to Submit.
+    struct SubmissionSync
+    {
+    protected:
+        ~SubmissionSync() = default;
+    };
+
+    struct CommandStorage
+    {
+        virtual ~CommandStorage() = default;
+        // Discards the recorded commands in any recording state, including while recording. The
+        // GPU must have finished every earlier submission of this storage.
+        virtual std::optional<RhiError> Reset() = 0;
+        virtual std::optional<RhiError> Begin() = 0;
+        virtual std::optional<RhiError> End() = 0;
+        virtual void Barrier(TextureBackend& texture, const TextureTransition& transition) = 0;
+        virtual void Barrier(BufferBackend& buffer, AccessScope source,
+                             AccessScope destination) = 0;
+        virtual void BeginClear(TextureBackend& texture, const TextureDesc& desc,
+                                const std::array<float, 4>& color) = 0;
+        virtual void EndClear() = 0;
+        virtual void Copy(TextureBackend& texture, const TextureDesc& desc, BufferBackend& buffer,
+                          BufferImageLayout layout) = 0;
+    };
+
+    enum class WaitKind
+    {
+        Work,
+        Shutdown
+    };
+
+    // A documented native failure with no queue side effects.
+    struct NativeNotEnqueued
+    {
+        RhiError error;
+    };
+
+    struct QueueBackend
+    {
+        virtual ~QueueBackend() = default;
+        virtual uint64_t MaxSignalValue() const { return UINT64_MAX; }
+        virtual std::variant<std::unique_ptr<CommandStorage>, RhiError> CreateStorage() = 0;
+        virtual std::variant<uint64_t, RhiError> Query() = 0;
+        virtual std::variant<CompletionStatus, RhiError>
+        Wait(uint64_t value, uint64_t timeoutNs, WaitKind kind, const char* context) = 0;
+        virtual RhiError DescribeTimeout(const char* context) const = 0;
+        virtual std::variant<std::monostate, NativeNotEnqueued, RhiError>
+        Submit(CommandStorage& commands, uint64_t value, const SubmissionSync* sync,
+               const char* context) = 0;
+    };
+
+    // WSI can read confirmed work and request a poll or wait. Only the shared queue settles batches.
+    struct QueueProgress
+    {
+        virtual uint64_t LastSubmitted() const = 0;
+        virtual uint64_t LastCompleted() const = 0;
+        virtual std::optional<RhiError> Poll() = 0;
+        virtual std::variant<CompletionStatus, RhiError> Wait(uint64_t value,
+                                                              uint64_t timeoutNs) = 0;
+        // Drop closed storage after completion so it cannot reference retired back buffers.
+        virtual void ReleaseCompletedStorage() = 0;
+
+    protected:
+        ~QueueProgress() = default;
+    };
+
+    struct SurfaceBackend
+    {
+        virtual ~SurfaceBackend() = default;
+    };
+
+    struct AcquiredIndex
+    {
+        uint32_t index;
+        bool suboptimal;
+    };
+
+    struct NativePresentError
+    {
+        RhiError error;
+        bool returned;
+    };
+
+    struct SwapchainBackend
+    {
+        virtual ~SwapchainBackend() = default;
+        virtual SwapchainInfo GetInfo() const = 0;
+        virtual std::unique_ptr<TextureBackend> BorrowImage(uint32_t index) = 0;
+        virtual std::variant<AcquiredIndex, AcquireStatus, RhiError>
+        Acquire(uint64_t timeoutNs, QueueProgress& progress) = 0;
+        virtual std::variant<const SubmissionSync*, RhiError> PrepareSubmit(uint32_t index) = 0;
+        virtual void Submitted(uint32_t index, uint64_t value) = 0;
+        virtual bool NeedsReturnSubmission() const { return true; }
+        virtual std::variant<PresentStatus, NativeNotEnqueued, NativePresentError, RhiError>
+        Present(uint32_t index, uint64_t point, QueueProgress& progress) = 0;
+        virtual std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,
+                                                              QueueProgress& progress) = 0;
+        virtual std::optional<RhiError> DrainPresentation(QueueProgress& progress) = 0;
+    };
+
+    struct DeviceBackend
+    {
+        virtual ~DeviceBackend() = default;
+        virtual QueueBackend& Graphics() = 0;
+        virtual Extent2D MaxColorExtent() const = 0;
+        virtual uint64_t MaxBufferSize() const = 0;
+        virtual uint32_t CopyRowAlignment() const = 0;
+        virtual uint32_t CopyOffsetAlignment() const = 0;
+        virtual uint32_t MaxCopyRowPitch() const = 0;
+        virtual std::variant<std::unique_ptr<TextureBackend>, RhiError>
+        CreateTexture(const TextureDesc& desc) = 0;
+        virtual std::variant<std::unique_ptr<BufferBackend>, RhiError>
+        CreateReadbackBuffer(uint64_t size) = 0;
+        virtual std::variant<std::unique_ptr<SwapchainBackend>, RhiError>
+        CreateSwapchain(SurfaceBackend& surface, const SwapchainDesc& desc) = 0;
+        virtual void RetainNativeUntilExit() = 0;
+        virtual void DisableSimulation() = 0;
+    };
+
+    struct CreatedDevice
+    {
+        std::unique_ptr<DeviceBackend> backend;
+        AdapterInfo info;
+    };
+
+    [[nodiscard]] std::variant<CopyFootprint, RhiError>
+    DescribeCopyFootprint(const DeviceBackend& backend, const TextureDesc& desc,
+                          uint32_t rowPitchAlignment);
+
+    struct InstanceBackend
+    {
+        virtual ~InstanceBackend() = default;
+        virtual const std::vector<BackendDetail>& GetBackendDetails() const = 0;
+        // A successful enumeration replaces the native candidate table. The shared instance
+        // assigns ids whose indices refer to that table.
+        virtual std::variant<std::vector<AdapterCandidate>, RhiError>
+        Enumerate(const SurfaceBackend* surface,
+                  const std::optional<TextureDesc>& colorReadback) = 0;
+        virtual std::variant<CreatedDevice, AdapterRejection, RhiError>
+        CreateDevice(uint32_t index, const SurfaceBackend* surface,
+                     const std::optional<TextureDesc>& colorReadback) = 0;
+        virtual std::variant<std::unique_ptr<SurfaceBackend>, RhiError>
+        CreateSurface(Win32WindowHandle window) = 0;
+        virtual void RetainNativeUntilExit() = 0;
+    };
+
+    [[nodiscard]] std::variant<std::unique_ptr<InstanceBackend>, RhiError>
+    CreateVulkanInstance(const InstanceDesc& desc);
+    // Defined in Windows builds.
+    [[nodiscard]] std::variant<std::unique_ptr<InstanceBackend>, RhiError>
+    CreateD3D12Instance(const InstanceDesc& desc);
+}
