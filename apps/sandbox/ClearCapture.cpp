@@ -1,6 +1,6 @@
 #include "ClearCapture.h"
 
-#include <origo/rhi/AdapterSelection.h>
+#include "CommandLine.h"
 
 #include <nlohmann/json.hpp>
 
@@ -131,30 +131,34 @@ namespace origo::sandbox
                       << record.dump(-1, ' ', false, Json::error_handler_t::replace) << std::endl;
         }
 
-        void ReportDevice(const rhi::AdapterInfo& adapter)
+        Json ReportDetails(const std::vector<rhi::BackendDetail>& details)
+        {
+            Json result = Json::object();
+            for (const auto& detail : details)
+            {
+                result[detail.key] = detail.value;
+            }
+            return result;
+        }
+
+        void ReportDevice(const rhi::Instance& instance, const rhi::AdapterInfo& adapter)
         {
             Json driver = nullptr;
             if (adapter.driver)
             {
                 driver = {{"name", adapter.driver->name}, {"info", adapter.driver->info}};
             }
-            // Version 2 recipe manifests keep the API version beside the backend details.
-            Json apiVersion = nullptr;
-            Json backend = Json::object();
-            for (const auto& detail : adapter.backendDetails)
-            {
-                (detail.key == "apiVersion" ? apiVersion : backend[detail.key]) = detail.value;
-            }
             const auto uuid = adapter.deviceUuid;
             const auto luid = adapter.deviceLuid;
             PrintCaptureRecord({{"type", "device"},
                                 {"build", ORIGO_BUILD_CONFIGURATION},
+                                {"backendKind", FormatBackend(instance.GetBackendKind())},
                                 {"uuid", uuid ? Json(rhi::FormatAdapterUuid(*uuid)) : Json()},
                                 {"luid", luid ? Json(rhi::FormatAdapterLuid(*luid)) : Json()},
                                 {"name", adapter.name},
-                                {"apiVersion", apiVersion},
                                 {"driver", driver},
-                                {"backend", backend},
+                                {"backend", ReportDetails(adapter.backendDetails)},
+                                {"instanceBackend", ReportDetails(instance.GetBackendDetails())},
                                 {"queueIndex", 0}});
         }
     }
@@ -205,9 +209,10 @@ namespace origo::sandbox
                             {"frameIndex", frameIndex}});
     }
 
-    ExitCode CaptureFrames(rhi::Device& device, const ClearPair& colors, uint32_t rowAlignment)
+    ExitCode CaptureFrames(const rhi::Instance& instance, rhi::Device& device,
+                           const ClearPair& colors, uint32_t rowAlignment)
     {
-        ReportDevice(device.GetAdapterInfo());
+        ReportDevice(instance, device.GetAdapterInfo());
         const auto fail = [](const rhi::RhiError& error)
         {
             ReportCaptureError(error);
@@ -219,12 +224,15 @@ namespace origo::sandbox
             return fail(*error);
         }
         const auto& copy = std::get<rhi::CopyFootprint>(footprint);
+        // Exercise the D3D12 placed-footprint alignment as well as its padded rows.
+        const uint64_t offset =
+            instance.GetBackendKind() == rhi::BackendKind::D3D12 ? copy.offsetAlignment : 0;
         auto target = device.CreateTexture(kCaptureTarget);
         if (const auto* error = std::get_if<rhi::RhiError>(&target))
         {
             return fail(*error);
         }
-        auto readback = device.CreateReadbackBuffer(copy.sizeBytes);
+        auto readback = device.CreateReadbackBuffer(offset + copy.sizeBytes);
         if (const auto* error = std::get_if<rhi::RhiError>(&readback))
         {
             return fail(*error);
@@ -235,8 +243,8 @@ namespace origo::sandbox
         auto before = rhi::ImageLayout::Undefined;
         for (size_t i = 0; i < colors.size(); ++i)
         {
-            const auto result = ReadFrame(queue, texture, buffer,
-                                          {.rowPitchBytes = copy.rowPitchBytes}, before, colors[i]);
+            const auto result =
+                ReadFrame(queue, texture, buffer, {offset, copy.rowPitchBytes}, before, colors[i]);
             if (const auto* error = std::get_if<rhi::RhiError>(&result))
             {
                 ReportCaptureError(*error, i);

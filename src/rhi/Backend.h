@@ -37,6 +37,8 @@ namespace origo::rhi::detail
     struct CommandStorage
     {
         virtual ~CommandStorage() = default;
+        // Discards the recorded commands in any recording state, including while recording. The
+        // GPU must have finished every earlier submission of this storage.
         virtual std::optional<RhiError> Reset() = 0;
         virtual std::optional<RhiError> Begin() = 0;
         virtual std::optional<RhiError> End() = 0;
@@ -65,6 +67,7 @@ namespace origo::rhi::detail
     struct QueueBackend
     {
         virtual ~QueueBackend() = default;
+        virtual uint64_t MaxSignalValue() const { return UINT64_MAX; }
         virtual std::variant<std::unique_ptr<CommandStorage>, RhiError> CreateStorage() = 0;
         virtual std::variant<uint64_t, RhiError> Query() = 0;
         virtual std::variant<CompletionStatus, RhiError>
@@ -169,4 +172,7 @@ namespace origo::rhi::detail
 
     [[nodiscard]] std::variant<std::unique_ptr<InstanceBackend>, RhiError>
     CreateVulkanInstance(const InstanceDesc& desc);
+    // Defined in Windows builds.
+    [[nodiscard]] std::variant<std::unique_ptr<InstanceBackend>, RhiError>
+    CreateD3D12Instance(const InstanceDesc& desc);
 }

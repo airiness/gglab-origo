@@ -1,0 +1,192 @@
+#include "D3D12Device.h"
+
+namespace origo::rhi::d3d12
+{
+    namespace
+    {
+        D3D12_BARRIER_SYNC Sync(PipelineStage stage)
+        {
+            switch (stage)
+            {
+            case PipelineStage::ColorAttachmentOutput:
+                return D3D12_BARRIER_SYNC_RENDER_TARGET;
+            case PipelineStage::Copy:
+                return D3D12_BARRIER_SYNC_COPY;
+            case PipelineStage::None:
+            case PipelineStage::Host:
+                return D3D12_BARRIER_SYNC_NONE;
+            }
+            return D3D12_BARRIER_SYNC_NONE;
+        }
+
+        D3D12_BARRIER_ACCESS AccessBits(Access access)
+        {
+            switch (access)
+            {
+            case Access::ColorAttachmentWrite:
+                return D3D12_BARRIER_ACCESS_RENDER_TARGET;
+            case Access::CopyRead:
+                return D3D12_BARRIER_ACCESS_COPY_SOURCE;
+            case Access::CopyWrite:
+                return D3D12_BARRIER_ACCESS_COPY_DEST;
+            case Access::None:
+            case Access::HostRead:
+                return D3D12_BARRIER_ACCESS_NO_ACCESS;
+            }
+            return D3D12_BARRIER_ACCESS_NO_ACCESS;
+        }
+
+        D3D12_BARRIER_LAYOUT Layout(ImageLayout layout)
+        {
+            switch (layout)
+            {
+            case ImageLayout::ColorAttachment:
+                return D3D12_BARRIER_LAYOUT_RENDER_TARGET;
+            case ImageLayout::CopySource:
+                return D3D12_BARRIER_LAYOUT_COPY_SOURCE;
+            case ImageLayout::Present:
+                return D3D12_BARRIER_LAYOUT_PRESENT;
+            case ImageLayout::Undefined:
+                return D3D12_BARRIER_LAYOUT_UNDEFINED;
+            }
+            return D3D12_BARRIER_LAYOUT_UNDEFINED;
+        }
+    }
+
+    GraphicsCommands::~GraphicsCommands()
+    {
+        if (owner.retainNative)
+        {
+            static_cast<void>(list.Detach());
+            static_cast<void>(allocator.Detach());
+        }
+    }
+
+    std::variant<std::unique_ptr<detail::CommandStorage>, RhiError> GraphicsQueue::CreateStorage()
+    {
+        auto storage = std::make_unique<GraphicsCommands>(owner);
+        const auto& device = owner.device;
+        auto result = device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                     IID_PPV_ARGS(&storage->allocator));
+        if (FAILED(result))
+        {
+            return owner.Error("ID3D12Device::CreateCommandAllocator", "graphics commands", result);
+        }
+        result =
+            device->CreateCommandList1(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                       D3D12_COMMAND_LIST_FLAG_NONE, IID_PPV_ARGS(&storage->list));
+        if (FAILED(result))
+        {
+            return owner.Error("ID3D12Device4::CreateCommandList1",
+                               "ID3D12GraphicsCommandList7 for Enhanced Barriers", result);
+        }
+        return storage;
+    }
+
+    std::optional<RhiError> GraphicsCommands::Reset()
+    {
+        // Neither the allocator nor the list can be reset while the list is recording.
+        if (open)
+        {
+            // A failed Close leaves the command list permanently unusable.
+            if (auto error = End())
+            {
+                return error;
+            }
+        }
+        const auto result = allocator->Reset();
+        if (FAILED(result))
+        {
+            return owner.Error("ID3D12CommandAllocator::Reset", "graphics commands", result);
+        }
+        return {};
+    }
+
+    std::optional<RhiError> GraphicsCommands::Begin()
+    {
+        const auto result = list->Reset(allocator.Get(), nullptr);
+        if (FAILED(result))
+        {
+            return owner.Error("ID3D12GraphicsCommandList::Reset", "graphics commands", result);
+        }
+        open = true;
+        return {};
+    }
+
+    std::optional<RhiError> GraphicsCommands::End()
+    {
+        const auto result = list->Close();
+        open = false;
+        if (FAILED(result))
+        {
+            return owner.Error("ID3D12GraphicsCommandList::Close", "graphics commands", result);
+        }
+        return {};
+    }
+
+    void GraphicsCommands::Barrier(detail::TextureBackend& texture,
+                                   const TextureTransition& transition)
+    {
+        const bool discard = transition.before == ImageLayout::Undefined;
+        const D3D12_TEXTURE_BARRIER barrier{
+            .SyncBefore = transition.source.access == Access::None ? D3D12_BARRIER_SYNC_NONE
+                                                                   : Sync(transition.source.stage),
+            .SyncAfter = Sync(transition.destination.stage),
+            .AccessBefore =
+                discard ? D3D12_BARRIER_ACCESS_NO_ACCESS : AccessBits(transition.source.access),
+            .AccessAfter = AccessBits(transition.destination.access),
+            .LayoutBefore = Layout(transition.before),
+            .LayoutAfter = Layout(transition.after),
+            .pResource = static_cast<Texture&>(texture).resource.Get(),
+            .Subresources = {.IndexOrFirstMipLevel = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES},
+            .Flags =
+                discard ? D3D12_TEXTURE_BARRIER_FLAG_DISCARD : D3D12_TEXTURE_BARRIER_FLAG_NONE};
+        const D3D12_BARRIER_GROUP group{
+            .Type = D3D12_BARRIER_TYPE_TEXTURE, .NumBarriers = 1, .pTextureBarriers = &barrier};
+        list->Barrier(1, &group);
+    }
+
+    void GraphicsCommands::Barrier(detail::BufferBackend& buffer, AccessScope source,
+                                   AccessScope destination)
+    {
+        // CPU visibility comes from the producing fence and Map. The only GPU dependency
+        // expressible on a readback buffer is a copy write followed by another copy write.
+        if (source.access == Access::CopyWrite && destination.access == Access::CopyWrite)
+        {
+            const D3D12_BUFFER_BARRIER barrier{.SyncBefore = D3D12_BARRIER_SYNC_COPY,
+                                               .SyncAfter = D3D12_BARRIER_SYNC_COPY,
+                                               .AccessBefore = D3D12_BARRIER_ACCESS_COPY_DEST,
+                                               .AccessAfter = D3D12_BARRIER_ACCESS_COPY_DEST,
+                                               .pResource =
+                                                   static_cast<Buffer&>(buffer).resource.Get(),
+                                               .Size = UINT64_MAX};
+            const D3D12_BARRIER_GROUP group{
+                .Type = D3D12_BARRIER_TYPE_BUFFER, .NumBarriers = 1, .pBufferBarriers = &barrier};
+            list->Barrier(1, &group);
+        }
+    }
+
+    void GraphicsCommands::BeginClear(detail::TextureBackend& texture, const TextureDesc&,
+                                      const std::array<float, 4>& color)
+    {
+        const auto& target = static_cast<Texture&>(texture);
+        list->ClearRenderTargetView(target.rtv->GetCPUDescriptorHandleForHeapStart(), color.data(),
+                                    0, nullptr);
+    }
+
+    void GraphicsCommands::Copy(detail::TextureBackend& texture, const TextureDesc&,
+                                detail::BufferBackend& buffer, BufferImageLayout layout)
+    {
+        const auto& source = static_cast<Texture&>(texture);
+        auto footprint = source.footprint;
+        footprint.RowPitch = layout.rowPitchBytes;
+        const D3D12_TEXTURE_COPY_LOCATION from{.pResource = source.resource.Get(),
+                                               .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                               .SubresourceIndex = 0};
+        const D3D12_TEXTURE_COPY_LOCATION to{
+            .pResource = static_cast<Buffer&>(buffer).resource.Get(),
+            .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            .PlacedFootprint = {.Offset = layout.offsetBytes, .Footprint = footprint}};
+        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    }
+}

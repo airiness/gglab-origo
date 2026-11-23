@@ -4,6 +4,7 @@
 #include <iostream>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace
@@ -17,7 +18,6 @@ namespace
 
     constexpr rhi::TextureDesc kTarget{2, 2};
     constexpr rhi::TextureDesc kBusyTarget{2048, 2048};
-    constexpr uint64_t kOffsetBytes = 4;
     constexpr uint32_t kRowAlignment = 256;
     constexpr uint64_t kWaitNs = 5'000'000'000;
     constexpr int kCancelAttempts = 16;
@@ -74,11 +74,12 @@ namespace
         return record;
     }
 
-    void CheckPixels(const rhi::ReadbackBufferMapping& mapped)
+    void CheckPixels(const rhi::ReadbackBufferMapping& mapped, rhi::BufferImageLayout expected)
     {
         constexpr std::array red{std::byte{255}, std::byte{0}, std::byte{0}, std::byte{255}};
         const auto layout = mapped.GetLayout();
-        Require(layout.offsetBytes == kOffsetBytes && layout.rowPitchBytes == kRowAlignment,
+        Require(layout.offsetBytes == expected.offsetBytes &&
+                    layout.rowPitchBytes == expected.rowPitchBytes,
                 "Mapped layout differs from recorded copy");
         const auto bytes = mapped.GetBytes();
         const auto desc = mapped.GetTextureDesc();
@@ -96,9 +97,10 @@ namespace
     void CheckReadback(rhi::Device& device, rhi::Texture& target,
                        const rhi::CopyFootprint& footprint)
     {
-        const auto layout = rhi::BufferImageLayout{kOffsetBytes, footprint.rowPitchBytes};
-        auto buffer = Take(device.CreateReadbackBuffer(kOffsetBytes + footprint.sizeBytes));
-        auto other = Take(device.CreateReadbackBuffer(kOffsetBytes + footprint.sizeBytes));
+        const auto layout =
+            rhi::BufferImageLayout{footprint.offsetAlignment, footprint.rowPitchBytes};
+        auto buffer = Take(device.CreateReadbackBuffer(layout.offsetBytes + footprint.sizeBytes));
+        auto other = Take(device.CreateReadbackBuffer(layout.offsetBytes + footprint.sizeBytes));
         auto& queue = device.GetGraphicsQueue();
         auto list = Take(queue.Begin());
         RequireUsageError(queue.Begin(), "Queue accepted a second pending list");
@@ -117,7 +119,7 @@ namespace
 
         {
             const auto mapped = Take(buffer.Map(red));
-            CheckPixels(mapped);
+            CheckPixels(mapped, layout);
             auto next = Take(queue.Begin());
             RequireUsageError(next.CopyTextureToBuffer(target, buffer, layout),
                               "Copy into a mapped buffer was accepted");
@@ -202,11 +204,20 @@ namespace
     }
 }
 
-int main()
+int main(int argc, char** argv)
 {
     try
     {
-        auto instance = Take(rhi::Instance::Create());
+        rhi::InstanceDesc desc;
+        if (argc == 2 && std::string_view(argv[1]) == "--d3d12")
+        {
+            desc.backend = rhi::BackendKind::D3D12;
+        }
+        else if (argc != 1)
+        {
+            throw std::runtime_error("Usage: origo-rhi-readback-tests [--d3d12]");
+        }
+        auto instance = Take(rhi::Instance::Create(desc));
         auto candidates = Take(instance.EnumerateAdapters({.colorReadback = kTarget}));
         size_t tested = 0;
         for (const auto& candidate : candidates)
@@ -223,6 +234,7 @@ int main()
             std::cout << "Adapter: " << candidate.adapter.name << std::endl;
             auto device = Take(std::move(created));
             CheckDevice(device);
+            std::cout << "Readback and retirement: passed\n";
             ++tested;
         }
         if (!tested)

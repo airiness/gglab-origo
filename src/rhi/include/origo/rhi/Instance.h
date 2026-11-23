@@ -12,9 +12,18 @@ namespace origo::rhi
 {
     class Surface;
 
+    // The native API behind an instance and every object created from it.
+    enum class BackendKind
+    {
+        Vulkan,
+        // Windows builds only.
+        D3D12
+    };
+
     struct InstanceDesc
     {
-        // Enables the native surface extensions. Offscreen runs leave them off.
+        BackendKind backend = BackendKind::Vulkan;
+        // Prepares the instance for window surfaces. Offscreen runs leave it off.
         bool presentation = false;
     };
 
@@ -38,7 +47,9 @@ namespace origo::rhi
         // check this.
         ~Instance();
 
-        // Instance-wide facts for reports, such as the Vulkan loader version.
+        [[nodiscard]] BackendKind GetBackendKind() const;
+        // Instance-wide facts for reports, such as the Vulkan loader version or the D3D12 runtime
+        // that was loaded.
         [[nodiscard]] const std::vector<BackendDetail>& GetBackendDetails() const;
         // Reports every adapter in enumeration order with the capabilities this query lacks. A
         // successful call invalidates the AdapterId values of the previous one.

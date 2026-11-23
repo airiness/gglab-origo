@@ -1,0 +1,334 @@
+#include "../RhiState.h"
+#include "../d3d12/D3D12Device.h"
+
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace origo::rhi
+{
+    struct DeviceAccess
+    {
+        static d3d12::Device& Native(Device& device)
+        {
+            return static_cast<d3d12::Device&>(*device.m_State->backend);
+        }
+    };
+}
+
+namespace
+{
+    namespace rhi = origo::rhi;
+    namespace d3d12 = rhi::d3d12;
+    using rhi::CompletionStatus;
+    using rhi::RhiErrorKind;
+
+    constexpr uint64_t kShortWaitNs = 2'000'000;
+    constexpr uint64_t kWaitNs = 5'000'000'000;
+
+    void Require(bool condition, const char* message)
+    {
+        if (!condition)
+        {
+            throw std::runtime_error(message);
+        }
+    }
+
+    void CheckError(const rhi::RhiError& error)
+    {
+        throw std::runtime_error(error.operation + ": " + error.message +
+                                 (error.backendCode ? " (" + error.backendCode->text + ')' : ""));
+    }
+
+    void Check(const std::optional<rhi::RhiError>& error)
+    {
+        if (error)
+        {
+            CheckError(*error);
+        }
+    }
+
+    template <class T, class... Results> T Take(std::variant<T, Results...> result)
+    {
+        if (const auto* error = std::get_if<rhi::RhiError>(&result))
+        {
+            CheckError(*error);
+        }
+        if (auto* value = std::get_if<T>(&result))
+        {
+            return std::move(*value);
+        }
+        throw std::runtime_error("unexpected RHI result");
+    }
+
+    void Check(HRESULT result, const char* operation)
+    {
+        if (FAILED(result))
+        {
+            CheckError({operation, "queue test", d3d12::Code(result)});
+        }
+    }
+
+    struct QueueGate
+    {
+        explicit QueueGate(rhi::Device& device) : native(rhi::DeviceAccess::Native(device))
+        {
+            Check(native.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)),
+                  "create test gate");
+        }
+
+        ~QueueGate()
+        {
+            // Release queued waits even when a check throws. RHI teardown still owns completion.
+            if (released < queued)
+            {
+                static_cast<void>(fence->Signal(queued));
+            }
+        }
+
+        void Block()
+        {
+            Check(native.graphics.queue->Wait(fence.Get(), ++queued), "block graphics queue");
+        }
+
+        void Release() { Check(fence->Signal(++released), "release graphics queue"); }
+
+        d3d12::Device& native;
+        d3d12::ComPtr<ID3D12Fence> fence;
+        uint64_t queued = 0;
+        uint64_t released = 0;
+    };
+
+    void CheckClassification()
+    {
+        Require(Take(d3d12::InterpretCompletedValue(7, S_OK)) == 7,
+                "normal fence completion was not returned");
+        const auto removed = std::get<rhi::RhiError>(
+            d3d12::InterpretCompletedValue(UINT64_MAX, DXGI_ERROR_DEVICE_HUNG));
+        Require(removed.kind == RhiErrorKind::DeviceLost &&
+                    removed.message.find("0x887A0006") != std::string::npos,
+                "the removal sentinel was published or the removal reason was omitted");
+        const auto unknown = d3d12::ClassifyFailure("Signal", "queue test", E_FAIL, S_OK, true);
+        Require(unknown.kind == RhiErrorKind::ExecutionUnknown &&
+                    unknown.backendCode->value == E_FAIL,
+                "failed post-execute signal did not retain the original failure");
+        const auto lost =
+            d3d12::ClassifyFailure("Signal", "queue test", E_FAIL, DXGI_ERROR_DEVICE_RESET, true);
+        Require(lost.kind == RhiErrorKind::DeviceLost && lost.backendCode->value == E_FAIL,
+                "failed post-execute signal did not recognize removal");
+        const auto close = d3d12::ClassifyFailure("Close", "queue test", E_FAIL, S_OK);
+        Require(close.kind == RhiErrorKind::Backend, "pre-execute failure was marked uncertain");
+    }
+
+    // Cancellation resets a pending batch's storage before releasing its recorded resources.
+    void CheckStorageReset(rhi::Device& device)
+    {
+        auto& native = rhi::DeviceAccess::Native(device);
+        auto storage = Take(native.graphics.CreateStorage());
+        constexpr rhi::TextureDesc target{2, 2};
+        constexpr rhi::AccessScope color{rhi::PipelineStage::ColorAttachmentOutput,
+                                         rhi::Access::ColorAttachmentWrite};
+        for (int round = 0; round < 2; ++round)
+        {
+            Check(storage->Reset());
+            Check(storage->Begin());
+            auto texture = Take(native.CreateTexture(target));
+            storage->Barrier(
+                *texture,
+                {rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, color});
+            storage->BeginClear(*texture, target, {1.0f, 0.0f, 0.0f, 1.0f});
+            storage->EndClear();
+            Check(storage->Reset());
+        }
+        Check(storage->Begin());
+        Check(storage->End());
+    }
+
+    rhi::SyncPoint SubmitEmpty(rhi::Queue& queue)
+    {
+        return Take(queue.Submit(Take(queue.Begin())));
+    }
+
+    void CheckCancelAfterCloseFailure(rhi::Device& device)
+    {
+        const auto& messages = rhi::DeviceAccess::Native(device).diagnostics.messages;
+        Require(messages.Get() != nullptr, "the close failure test requires the Debug Layer");
+        auto texture = Take(device.CreateTexture({2, 2}));
+        auto& queue = device.GetGraphicsQueue();
+        auto list = Take(queue.Begin());
+        const auto messageIndex = messages->GetNumStoredMessagesAllowedByRetrievalFilter();
+
+        // The Debug Layer rejects copy access in a render-target layout and makes Close fail.
+        constexpr rhi::AccessScope copyRead{rhi::PipelineStage::Copy, rhi::Access::CopyRead};
+        Check(list.Barrier(
+            texture,
+            {rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, copyRead}));
+        Require(!Take(queue.Cancel(std::move(list))), "cancelling the invalid list submitted work");
+
+        SIZE_T size = 0;
+        Check(messages->GetMessage(messageIndex, nullptr, &size), "size of barrier diagnostic");
+        std::vector<std::byte> storage(size);
+        auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
+        Check(messages->GetMessage(messageIndex, message, &size), "read barrier diagnostic");
+        Require(message->ID == D3D12_MESSAGE_ID_INCOMPATIBLE_BARRIER_VALUES &&
+                    message->Severity == D3D12_MESSAGE_SEVERITY_ERROR,
+                "the Debug Layer did not reject the incompatible barrier");
+
+        const auto point = SubmitEmpty(queue);
+        Require(point.GetValue() == 1, "cancelling the invalid list consumed a reservation");
+        Require(Take(queue.Wait(point, kWaitNs)) == CompletionStatus::Completed,
+                "the first batch after cancellation did not complete");
+    }
+
+    void CheckWaits(rhi::Device& device)
+    {
+        auto& queue = device.GetGraphicsQueue();
+        constexpr rhi::TextureDesc target{2, 2};
+        const auto footprint = Take(device.GetCopyFootprint(target));
+        auto texture = Take(device.CreateTexture(target));
+        auto buffer = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
+        QueueGate gate(device);
+        gate.Block();
+        const auto first = SubmitEmpty(queue);
+        gate.Block();
+        auto list = Take(queue.Begin());
+        constexpr rhi::AccessScope color{rhi::PipelineStage::ColorAttachmentOutput,
+                                         rhi::Access::ColorAttachmentWrite};
+        constexpr rhi::AccessScope copyRead{rhi::PipelineStage::Copy, rhi::Access::CopyRead};
+        constexpr rhi::AccessScope copyWrite{rhi::PipelineStage::Copy, rhi::Access::CopyWrite};
+        constexpr rhi::AccessScope hostRead{rhi::PipelineStage::Host, rhi::Access::HostRead};
+        Check(list.Barrier(
+            texture, {rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, color}));
+        Check(list.BeginRendering(texture, {1.0f, 0.0f, 0.0f, 1.0f}));
+        Check(list.EndRendering());
+        Check(list.Barrier(texture, {rhi::ImageLayout::ColorAttachment,
+                                     rhi::ImageLayout::CopySource, color, copyRead}));
+        const auto record =
+            Take(list.CopyTextureToBuffer(texture, buffer, {0, footprint.rowPitchBytes}));
+        Check(list.Barrier(buffer, copyWrite, hostRead));
+        const auto second = Take(queue.Submit(std::move(list)));
+        Require(first.GetValue() + 1 == second.GetValue(), "graphics fence did not advance");
+        Require(Take(queue.Wait(first, 0)) == CompletionStatus::Timeout,
+                "zero timeout did not report pending work");
+        Require(Take(queue.Wait(first, kShortWaitNs)) == CompletionStatus::Timeout,
+                "first gated point did not time out");
+        Require(Take(queue.Wait(second, kShortWaitNs)) == CompletionStatus::Timeout,
+                "second gated point did not time out");
+        gate.Release();
+        Require(Take(queue.Wait(first, kWaitNs)) == CompletionStatus::Completed,
+                "retry could not confirm the original point");
+        const auto unready = buffer.Map(record);
+        Require(std::get<rhi::RhiError>(unready).kind == RhiErrorKind::InvalidUsage,
+                "the earlier completion allowed a pending copy to be mapped");
+        Require(Take(queue.Wait(second, kShortWaitNs)) == CompletionStatus::Timeout,
+                "notification for the earlier point completed the wrong point");
+        gate.Release();
+        Require(Take(queue.Wait(second, kWaitNs)) == CompletionStatus::Completed,
+                "second gated point did not complete");
+        Require(Take(buffer.Map(record)).GetBytes().size() == footprint.sizeBytes,
+                "the completed copy did not map the recorded range");
+        // The gate fence must outlive the native waits queued on it.
+    }
+
+#if ORIGO_DEVELOPMENT_BUILD
+    void CheckRemoval(rhi::Device& device, rhi::Device& other)
+    {
+        auto& queue = device.GetGraphicsQueue();
+        auto& otherQueue = other.GetGraphicsQueue();
+        {
+            QueueGate gate(device);
+            gate.Block();
+            const auto pending = SubmitEmpty(queue);
+            Require(std::get<rhi::RhiError>(otherQueue.Wait(pending, 0)).kind ==
+                        RhiErrorKind::InvalidUsage,
+                    "another device accepted the gated queue's point");
+            rhi::DeviceAccess::Native(device).device->RemoveDevice();
+            const auto removed = std::get<rhi::RhiError>(queue.Wait(pending, kWaitNs));
+            Require(removed.kind == RhiErrorKind::DeviceLost &&
+                        removed.operation == "ID3D12Fence::GetCompletedValue",
+                    "real device removal was not reported by the fence");
+            const auto latched = std::get<rhi::RhiError>(queue.Begin());
+            Require(latched.kind == RhiErrorKind::DeviceLost &&
+                        latched.operation == removed.operation &&
+                        latched.message == removed.message,
+                    "the first device fault was not latched");
+            const auto healthy = SubmitEmpty(otherQueue);
+            Require(Take(otherQueue.Wait(healthy, kWaitNs)) == CompletionStatus::Completed,
+                    "device removal affected another device on the same adapter");
+        }
+        const auto shutdown = std::move(device).Shutdown();
+        Require(shutdown && shutdown->kind == RhiErrorKind::DeviceLost &&
+                    shutdown->message.find("last confirmed timeline 0") != std::string::npos,
+                "the removal sentinel advanced shared completion");
+    }
+#endif
+}
+
+int main(int argc, char** argv)
+{
+    try
+    {
+        Require(argc == 2, "expected a queue test name");
+        const std::string_view mode = argv[1];
+        if (mode == "classification")
+        {
+            CheckClassification();
+            return 0;
+        }
+        auto instance = Take(rhi::Instance::Create({.backend = rhi::BackendKind::D3D12}));
+        size_t tested = 0;
+        for (const auto& candidate : Take(instance.EnumerateAdapters()))
+        {
+            if (!candidate.rejectionReasons.empty())
+            {
+                continue;
+            }
+            std::cout << "Adapter: " << candidate.adapter.name << '\n';
+            auto device = Take(instance.CreateDevice(candidate.id));
+            if (mode == "waits" || mode == "storage" || mode == "cancel-close-error")
+            {
+                if (mode == "waits")
+                {
+                    CheckWaits(device);
+                }
+                else if (mode == "storage")
+                {
+                    CheckStorageReset(device);
+                }
+                else
+                {
+                    CheckCancelAfterCloseFailure(device);
+                }
+                if (const auto error = std::move(device).Shutdown())
+                {
+                    CheckError(*error);
+                }
+            }
+#if ORIGO_DEVELOPMENT_BUILD
+            else if (mode == "removal")
+            {
+                auto other = Take(instance.CreateDevice(candidate.id));
+                CheckRemoval(device, other);
+                if (const auto error = std::move(other).Shutdown())
+                {
+                    CheckError(*error);
+                }
+            }
+#endif
+            else
+            {
+                throw std::runtime_error("unknown queue test");
+            }
+            std::cout << mode << ": passed\n";
+            ++tested;
+        }
+        return tested ? 0 : 77;
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

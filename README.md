@@ -7,7 +7,8 @@ Design decisions, acceptance criteria and recorded results live in the [Origo de
 ## Build on Windows
 
 Install Visual Studio with the x64 C++ tools and C++ CMake tools, and a Vulkan
-1.4 SDK. Double-click [open-vs.bat](open-vs.bat) to generate
+1.4 SDK. Windows builds also use the pinned D3D12 Agility SDK package.
+Double-click [open-vs.bat](open-vs.bat) to generate
 `build/windows-vs2026-x64/Origo.slnx` and open it in VS 2026. For VS 2022, run
 `.\open-vs.bat windows-x64` to generate and open `build/windows-x64/Origo.sln`.
 Each solution contains all three configurations.
@@ -70,6 +71,11 @@ available in Debug and Develop. Each fault test checks its specific outcome,
 including any expected error exit, shutdown diagnostic and native objects kept
 until process exit.
 
+The Vulkan and D3D12 readback tests share the same resource and retirement
+checks. D3D12 queue tests cover fence result classification, retries after
+timeouts and resetting command storage while it is still recording. Debug and Develop also exercise removal of one of two
+devices on the same adapter.
+
 To collect synchronization validation and API dump evidence, run the Vulkan
 SDK checks on the adapter of your choice:
 
@@ -99,3 +105,7 @@ CMake uses the matching NuGet package from the global packages cache when
 available, otherwise it downloads the SHA-256-pinned package. The probe reports
 the actual D3D12 runtime, the adapter LUIDs, and the results of the Enhanced
 Barriers, RGBA8 and readback checks with the D3D12 and DXGI debug layers active.
+Configure with `-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON` to deploy the matching
+debug layer alongside the sandbox and D3D12 tests. Set
+`ORIGO_D3D12_DEBUG_LAYER=1` when running the readback and fence-wait checks
+directly to collect both native diagnostic queues.

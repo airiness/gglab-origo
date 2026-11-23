@@ -1,4 +1,5 @@
 include(FetchContent)
+option(ORIGO_DEPLOY_D3D12_DEBUG_LAYER "Deploy the matching Agility SDK Debug Layer for validation" OFF)
 
 set(ORIGO_AGILITY_PACKAGE_VERSION "1.619.5")
 # Included at directory scope: temporaries carry the module prefix and are unset after the fetch.
@@ -43,4 +44,10 @@ function(origo_deploy_agility_sdk target)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${sdkBin}/D3D12Core.dll" "$<TARGET_FILE_DIR:${target}>/D3D12"
         VERBATIM)
+    if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER OR ARGV1 STREQUAL "DEBUG_LAYER")
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${sdkBin}/d3d12SDKLayers.dll" "$<TARGET_FILE_DIR:${target}>/D3D12"
+            VERBATIM)
+    endif()
 endfunction()

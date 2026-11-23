@@ -57,13 +57,14 @@ namespace origo::rhi
 {
     struct Instance::State
     {
-        explicit State(std::unique_ptr<detail::InstanceBackend> backend)
-            : backend(std::move(backend))
+        State(BackendKind kind, std::unique_ptr<detail::InstanceBackend> backend)
+            : kind(kind), backend(std::move(backend))
         {
         }
         ~State();
         void CheckThread() const;
 
+        BackendKind kind;
         std::unique_ptr<detail::InstanceBackend> backend;
         size_t adapterCount = 0;
         uint64_t enumeration = 0;

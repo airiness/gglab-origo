@@ -456,7 +456,8 @@ namespace origo::sandbox
                   << (requestedAdapter ? rhi::FormatAdapterRequest(*requestedAdapter) : "auto")
                   << '\n';
         // The instance and surface are declared before the device, so they outlive it.
-        auto createdInstance = rhi::Instance::Create({.presentation = true});
+        auto createdInstance =
+            rhi::Instance::Create({.backend = options.backend, .presentation = true});
         if (const auto* error = std::get_if<rhi::RhiError>(&createdInstance))
         {
             return PrintWindowError(*error);

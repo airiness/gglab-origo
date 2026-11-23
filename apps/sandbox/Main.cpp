@@ -50,9 +50,9 @@ namespace
         std::cout << '\n';
     }
 
-    ExitCode ListAdapters()
+    ExitCode ListAdapters(rhi::BackendKind backend)
     {
-        auto created = rhi::Instance::Create();
+        auto created = rhi::Instance::Create({.backend = backend});
         if (const auto* error = std::get_if<rhi::RhiError>(&created))
         {
             return PrintError(*error);
@@ -64,6 +64,7 @@ namespace
             return PrintError(*error);
         }
         const auto& candidates = std::get<std::vector<rhi::AdapterCandidate>>(enumerated);
+        std::cout << "Backend: " << origo::sandbox::FormatBackend(backend) << '\n';
         for (const auto& detail : instance.GetBackendDetails())
         {
             std::cout << detail.label << ": " << detail.value << '\n';
@@ -72,6 +73,10 @@ namespace
         for (const auto& candidate : candidates)
         {
             PrintAdapter(candidate.adapter);
+            for (const auto& reason : candidate.rejectionReasons)
+            {
+                std::cout << "Rejected: " << reason << '\n';
+            }
         }
         return ExitCode::Success;
     }
@@ -91,7 +96,7 @@ namespace
         std::cout << "Offscreen initialization\nRequested adapter: "
                   << (requested ? rhi::FormatAdapterRequest(*requested) : "auto") << '\n';
         // The instance is declared before the device, so it outlives the device.
-        auto created = rhi::Instance::Create();
+        auto created = rhi::Instance::Create({.backend = options.backend});
         if (const auto* error = std::get_if<rhi::RhiError>(&created))
         {
             return fail(*error);
@@ -124,14 +129,27 @@ namespace
         auto& device = std::get<rhi::Device>(outcome);
         std::cout << "Selected adapter:";
         PrintAdapter(device.GetAdapterInfo());
-        std::cout << "Target format: RGBA8_UNORM\n"
-                     "Readback buffer: compatible host-visible memory\n"
-                     "Enabled features: timelineSemaphore, synchronization2, dynamicRendering\n"
-                     "Graphics queue: acquired (index 0)\n"
-                     "Renderer features (mesh/task, bindless, AS, RayQuery): not checked\n";
-        const auto exitCode =
-            capture ? origo::sandbox::CaptureFrames(device, *capture, options.readbackRowAlignment)
-                    : ExitCode::Success;
+        std::cout << "Target format: RGBA8_UNORM\n";
+        if (instance.GetBackendKind() == rhi::BackendKind::D3D12)
+        {
+            std::cout << "Readback buffer: D3D12 READBACK heap\n"
+                         "Enabled features: Enhanced Barriers\n"
+                         "Graphics queue: direct (index 0)\n";
+            for (const auto& detail : instance.GetBackendDetails())
+            {
+                std::cout << detail.label << ": " << detail.value << '\n';
+            }
+        }
+        else
+        {
+            std::cout << "Readback buffer: compatible host-visible memory\n"
+                         "Enabled features: timelineSemaphore, synchronization2, dynamicRendering\n"
+                         "Graphics queue: acquired (index 0)\n";
+        }
+        std::cout << "Renderer features (mesh/task, bindless, AS, RayQuery): not checked\n";
+        const auto exitCode = capture ? origo::sandbox::CaptureFrames(instance, device, *capture,
+                                                                      options.readbackRowAlignment)
+                                      : ExitCode::Success;
         if (auto error = std::move(device).Shutdown())
         {
             return exitCode == ExitCode::Success ? fail(*error) : PrintError(*error);
@@ -147,9 +165,9 @@ namespace
             std::cerr << error->message << '\n';
             return ExitCode::InvalidArguments;
         }
-        if (std::holds_alternative<origo::sandbox::ListAdaptersCommand>(parsed))
+        if (const auto* list = std::get_if<origo::sandbox::ListAdaptersCommand>(&parsed))
         {
-            return ListAdapters();
+            return ListAdapters(list->backend);
         }
         if (const auto* window = std::get_if<origo::sandbox::WindowOptions>(&parsed))
         {

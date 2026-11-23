@@ -79,10 +79,27 @@ target_sources(origo_rhi PUBLIC
 )
 target_link_libraries(origo_rhi PRIVATE origo::core Vulkan::Vulkan)
 if(WIN32)
+    # The D3D12 backend compiles against the pinned Agility SDK headers. Each executable that runs
+    # D3D12 selects the matching runtime with origo_deploy_agility_sdk().
+    include(cmake/AgilitySdk.cmake)
     target_sources(origo_rhi PRIVATE
         src/rhi/Surface.cpp
+        src/rhi/d3d12/CommandList.cpp
+        src/rhi/d3d12/D3D12Adapters.h
+        src/rhi/d3d12/D3D12Device.h
+        src/rhi/d3d12/D3D12Diagnostics.h
+        src/rhi/d3d12/D3D12Instance.h
+        src/rhi/d3d12/Device.cpp
+        src/rhi/d3d12/Diagnostics.cpp
+        src/rhi/d3d12/EnumerateAdapters.cpp
+        src/rhi/d3d12/Instance.cpp
+        src/rhi/d3d12/Queue.cpp
+        src/rhi/d3d12/Resources.cpp
         src/rhi/vulkan/Surface.cpp
     )
+    target_include_directories(origo_rhi SYSTEM BEFORE PRIVATE "${ORIGO_AGILITY_NATIVE}/include")
+    target_compile_definitions(origo_rhi PRIVATE ORIGO_AGILITY_PACKAGE_VERSION="${ORIGO_AGILITY_PACKAGE_VERSION}")
+    target_link_libraries(origo_rhi PRIVATE d3d12 dxcore dxgi dxguid version)
     target_sources(origo_rhi PUBLIC
         FILE_SET HEADERS FILES
             src/rhi/include/origo/rhi/Surface.h
@@ -148,6 +165,7 @@ if(ORIGO_BUILD_SANDBOX)
             apps/sandbox/WindowHost.cpp
         )
         target_link_libraries(origo-sandbox PRIVATE user32)
+        origo_deploy_agility_sdk(origo-sandbox)
     endif()
     origo_source_tree(origo-sandbox apps/sandbox)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-sandbox)
@@ -159,6 +177,9 @@ if(PROJECT_IS_TOP_LEVEL)
     add_executable(origo-rhi-readback-tests EXCLUDE_FROM_ALL src/rhi/tests/ReadbackTests.cpp)
     origo_set_msvc_options(origo-rhi-readback-tests)
     target_link_libraries(origo-rhi-readback-tests PRIVATE origo::rhi)
+    if(WIN32)
+        origo_deploy_agility_sdk(origo-rhi-readback-tests)
+    endif()
     set_property(TARGET origo-rhi-readback-tests PROPERTY FOLDER "Tests")
     origo_source_tree(origo-rhi-readback-tests src/rhi/tests)
     add_executable(origo-rhi-adapter-selection-tests EXCLUDE_FROM_ALL
@@ -173,6 +194,10 @@ if(PROJECT_IS_TOP_LEVEL)
         set_property(TARGET origo-rhi-readback-tests PROPERTY EXCLUDE_FROM_ALL OFF)
         add_test(NAME origo-rhi-readback COMMAND origo-rhi-readback-tests)
         set_tests_properties(origo-rhi-readback PROPERTIES SKIP_RETURN_CODE 77)
+        if(WIN32)
+            add_test(NAME origo-rhi-readback-d3d12 COMMAND origo-rhi-readback-tests --d3d12)
+            set_tests_properties(origo-rhi-readback-d3d12 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+        endif()
         set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY EXCLUDE_FROM_ALL OFF)
         add_test(NAME origo-rhi-adapter-selection COMMAND origo-rhi-adapter-selection-tests)
     endif()
@@ -180,25 +205,56 @@ if(PROJECT_IS_TOP_LEVEL)
         option(ORIGO_BUILD_D3D12_CAPABILITY_PROBE "Build the D3D12 capability probe" OFF)
     endif()
     if(WIN32 AND ORIGO_BUILD_D3D12_CAPABILITY_PROBE)
-        include(cmake/AgilitySdk.cmake)
         add_executable(origo-d3d12-capability-probe EXCLUDE_FROM_ALL
             tools/d3d12/CapabilityProbe.cpp
         )
-        origo_deploy_agility_sdk(origo-d3d12-capability-probe)
+        origo_deploy_agility_sdk(origo-d3d12-capability-probe DEBUG_LAYER)
         target_compile_features(origo-d3d12-capability-probe PRIVATE cxx_std_20)
         target_link_libraries(origo-d3d12-capability-probe PRIVATE d3d12 dxgi dxguid version)
         origo_set_msvc_options(origo-d3d12-capability-probe)
         set_property(TARGET origo-d3d12-capability-probe PROPERTY FOLDER "Tests")
         set_property(TARGET origo-d3d12-capability-probe PROPERTY EXCLUDE_FROM_DEFAULT_BUILD ON)
-        add_custom_command(TARGET origo-d3d12-capability-probe POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${ORIGO_AGILITY_NATIVE}/bin/${ORIGO_AGILITY_ARCH}/d3d12SDKLayers.dll"
-                "$<TARGET_FILE_DIR:origo-d3d12-capability-probe>/D3D12"
-            VERBATIM)
         origo_source_tree(origo-d3d12-capability-probe tools/d3d12)
     endif()
 
     if(WIN32)
+        add_executable(origo-rhi-d3d12-queue-tests EXCLUDE_FROM_ALL
+            src/rhi/tests/D3D12QueueTests.cpp
+        )
+        origo_set_msvc_options(origo-rhi-d3d12-queue-tests)
+        origo_deploy_agility_sdk(origo-rhi-d3d12-queue-tests)
+        target_link_libraries(origo-rhi-d3d12-queue-tests PRIVATE origo::core origo::rhi)
+        set_property(TARGET origo-rhi-d3d12-queue-tests PROPERTY FOLDER "Tests")
+        origo_source_tree(origo-rhi-d3d12-queue-tests src/rhi/tests)
+        if(BUILD_TESTING)
+            set_property(TARGET origo-rhi-d3d12-queue-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+            add_test(NAME origo-rhi-d3d12-classification COMMAND origo-rhi-d3d12-queue-tests classification)
+            add_test(NAME origo-rhi-d3d12-waits COMMAND origo-rhi-d3d12-queue-tests waits)
+            add_test(NAME origo-rhi-d3d12-storage COMMAND origo-rhi-d3d12-queue-tests storage)
+            add_test(NAME origo-rhi-d3d12-removal COMMAND origo-rhi-d3d12-queue-tests removal
+                     CONFIGURATIONS Debug Develop)
+            set_tests_properties(origo-rhi-d3d12-waits origo-rhi-d3d12-storage
+                                 origo-rhi-d3d12-removal PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+            if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+                add_test(NAME origo-rhi-d3d12-cancel-close-error
+                         COMMAND origo-rhi-d3d12-queue-tests cancel-close-error)
+                set_tests_properties(origo-rhi-d3d12-cancel-close-error PROPERTIES
+                    ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1" SKIP_RETURN_CODE 77 TIMEOUT 45)
+            endif()
+        endif()
+
+        add_executable(origo-rhi-backend-tests EXCLUDE_FROM_ALL src/rhi/tests/BackendTests.cpp)
+        origo_set_msvc_options(origo-rhi-backend-tests)
+        origo_deploy_agility_sdk(origo-rhi-backend-tests)
+        target_link_libraries(origo-rhi-backend-tests PRIVATE origo::rhi)
+        set_property(TARGET origo-rhi-backend-tests PROPERTY FOLDER "Tests")
+        origo_source_tree(origo-rhi-backend-tests src/rhi/tests)
+        if(BUILD_TESTING)
+            set_property(TARGET origo-rhi-backend-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+            add_test(NAME origo-rhi-backends COMMAND origo-rhi-backend-tests)
+            set_tests_properties(origo-rhi-backends PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
+
         add_executable(origo-rhi-swapchain-tests EXCLUDE_FROM_ALL src/rhi/tests/SwapchainTests.cpp)
         origo_set_msvc_options(origo-rhi-swapchain-tests)
         target_compile_definitions(origo-rhi-swapchain-tests PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")

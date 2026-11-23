@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <format>
-#include <limits>
 #include <utility>
 
 namespace origo::rhi
@@ -29,13 +28,20 @@ namespace origo::rhi
 
     std::variant<size_t, RhiError> Queue::State::AcquireStorage()
     {
+        size_t available = storages.size();
         for (size_t index = 0; index < storages.size(); ++index)
         {
             auto& storage = storages[index];
+            if (!storage.backend)
+            {
+                available = index;
+                break;
+            }
             if (storage.lastSubmission <= completed)
             {
                 if (auto error = storage.backend->Reset())
                 {
+                    storage.backend.reset();
                     return owner.RememberFault(std::move(*error));
                 }
                 return index;
@@ -46,8 +52,16 @@ namespace origo::rhi
         {
             return owner.RememberFault(std::move(*error));
         }
-        storages.push_back({std::get<std::unique_ptr<detail::CommandStorage>>(std::move(created))});
-        return storages.size() - 1;
+        Storage storage{std::get<std::unique_ptr<detail::CommandStorage>>(std::move(created))};
+        if (available == storages.size())
+        {
+            storages.push_back(std::move(storage));
+        }
+        else
+        {
+            storages[available] = std::move(storage);
+        }
+        return available;
     }
 
     void Queue::State::CompleteThrough(uint64_t value)
@@ -177,7 +191,19 @@ namespace origo::rhi
         pending = false;
         if (!enqueued)
         {
-            // The batch never runs. Earlier submissions keep their own resource references.
+            // The batch never runs. Earlier submissions keep their own resource references. The
+            // native commands are discarded before the batch releases the resources they name,
+            // and a storage that cannot be reset leaves the pool.
+            auto& storage = storages[batch.storage].backend;
+            if (batch.recording == Recording::Invalid)
+            {
+                storage.reset();
+            }
+            else if (auto error = storage->Reset())
+            {
+                storage.reset();
+                static_cast<void>(owner.RememberFault(std::move(*error)));
+            }
             batches.pop_back();
             return;
         }
@@ -221,7 +247,7 @@ namespace origo::rhi
             return detail::UsageError("begin command list",
                                       "the queue already has a pending batch");
         }
-        if (state.submitted == std::numeric_limits<uint64_t>::max())
+        if (state.submitted == state.backend.MaxSignalValue())
         {
             return detail::UsageError("begin command list", "the queue timeline is exhausted");
         }
@@ -240,6 +266,7 @@ namespace origo::rhi
         const size_t index = std::get<size_t>(storage);
         if (auto error = state.storages[index].backend->Begin())
         {
+            state.storages[index].backend.reset();
             return state.owner.RememberFault(std::move(*error));
         }
         state.batches.push_back({state.submitted + 1, index});

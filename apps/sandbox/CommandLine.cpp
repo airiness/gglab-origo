@@ -1,5 +1,7 @@
 #include "CommandLine.h"
 
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -9,30 +11,48 @@ namespace origo::sandbox
     namespace
     {
         constexpr std::string_view kUsage =
-            "Usage: origo-sandbox --list-adapters | [--window [--background] "
-            "| --capture-clears R G B A R G B A [--readback-row-alignment <bytes>]] "
-            "[--adapter <uuid>|luid:<16 hexadecimal digits>]";
+            "Usage: origo-sandbox [--backend vulkan|d3d12] (--list-adapters | [--window "
+            "[--background] | --capture-clears R G B A R G B A [--readback-row-alignment <bytes>]] "
+            "[--adapter <uuid>|luid:<16 hexadecimal digits>])";
         constexpr int kCaptureChannelCount =
             static_cast<int>(ClearPair{}.size() * ClearColor{}.size());
+        constexpr std::array kBackends{rhi::BackendKind::Vulkan, rhi::BackendKind::D3D12};
+    }
+
+    std::string_view FormatBackend(rhi::BackendKind backend)
+    {
+        return backend == rhi::BackendKind::D3D12 ? "d3d12" : "vulkan";
     }
 
     CommandLineResult ParseCommandLine(int argc, const char* const* argv)
     {
-        if (argc == 2 && std::string_view(argv[1]) == "--list-adapters")
-        {
-            return ListAdaptersCommand{};
-        }
-
         OffscreenOptions options;
+        bool list = false;
         bool window = false;
         bool background = false;
         bool rowAlignmentSet = false;
+        bool backendSet = false;
         for (int i = 1; i < argc; ++i)
         {
             const std::string_view arg = argv[i];
             const bool canSetAction =
-                !window && std::holds_alternative<InitializeOnly>(options.action);
-            if (arg == "--window" && canSetAction)
+                !list && !window && std::holds_alternative<InitializeOnly>(options.action);
+            if (arg == "--list-adapters" && canSetAction)
+            {
+                list = true;
+            }
+            else if (arg == "--backend" && !backendSet && i + 1 < argc)
+            {
+                const std::string_view name = argv[++i];
+                const auto backend = std::ranges::find(kBackends, name, FormatBackend);
+                if (backend == kBackends.end())
+                {
+                    return CommandLineError{"Expected --backend vulkan or --backend d3d12."};
+                }
+                options.backend = *backend;
+                backendSet = true;
+            }
+            else if (arg == "--window" && canSetAction)
             {
                 window = true;
             }
@@ -90,9 +110,17 @@ namespace origo::sandbox
         {
             return CommandLineError{kUsage};
         }
+        if (list)
+        {
+            if (background || options.requestedAdapter)
+            {
+                return CommandLineError{kUsage};
+            }
+            return ListAdaptersCommand{options.backend};
+        }
         if (window)
         {
-            return WindowOptions{options.requestedAdapter, background};
+            return WindowOptions{options.backend, options.requestedAdapter, background};
         }
         if (background)
         {

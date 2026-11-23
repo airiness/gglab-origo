@@ -25,10 +25,26 @@ DEFAULT_RECIPE = ROOT / "apps/sandbox/recipes/red-cyan.json"
 DEFAULT_SANDBOX = ROOT / "build/windows-vs2026-x64/Develop/origo-sandbox.exe"
 FRAME_IDS = ("red", "cyan")
 NPY_MAGIC = b"\x93NUMPY\x01\x00"
-# Version 2 describes the device with backend-neutral fields and a "backend" object of strings.
-# Verification reads no device fields, so it also accepts version 1 captures.
-SCHEMA_VERSION = 2
-VERIFIABLE_SCHEMA_VERSIONS = (1, 2)
+# Version 3 identifies the backend and separates its instance and adapter details.
+SCHEMA_VERSION = 3
+VERIFIABLE_SCHEMA_VERSIONS = (1, 2, 3)
+VULKAN_VALIDATION = "sync"
+D3D12_VALIDATION = "debug-layer"
+D3D12_DEBUG_ENV = "ORIGO_D3D12_DEBUG_LAYER"
+D3D12_DIAGNOSTIC_PREFIX = "ORIGO_D3D12_VALIDATION "
+D3D12_ROW_ALIGNMENT = 256
+D3D12_OFFSET_ALIGNMENT = 512
+
+
+def read_adapter(value):
+    if value.startswith("luid:"):
+        if re.fullmatch(r"luid:[0-9a-fA-F]{16}", value):
+            return value.lower()
+        raise argparse.ArgumentTypeError("Expected luid: and 16 hexadecimal digits")
+    try:
+        return str(uuid.UUID(value))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("Expected an adapter UUID or LUID") from error
 
 
 def read_recipe(path):
@@ -111,15 +127,22 @@ def require_match(frame_id, comparison):
 
 
 def capture_records(args, recipe, report):
-    strict_settings = layer_settings("sync") if args.strict_validation else {}
-    env = layer_environment(strict_settings) if strict_settings else os.environ.copy()
-    debug = list(filter(None, env.get("VK_LOADER_DEBUG", "").split(",")))
-    if "layer" not in debug and "all" not in debug:
-        debug.append("layer")
-    env["VK_LOADER_DEBUG"] = ",".join(debug)
-    settings = ("VK_LOADER_DEBUG", "VK_INSTANCE_LAYERS", "VK_LOADER_LAYERS_ENABLE",
-                "VK_LOADER_LAYERS_DISABLE", "VK_LOADER_LAYERS_ALLOW", "VK_LAYER_PATH", "VK_ADD_LAYER_PATH", *strict_settings)
-    loader = {"log": "loader.log", "environment": {k: env[k] for k in settings if k in env}}
+    if args.backend == "d3d12":
+        env = os.environ.copy()
+        env[D3D12_DEBUG_ENV] = "1" if args.strict_validation else "0"
+        settings = (D3D12_DEBUG_ENV,)
+        log_name = "d3d12.log"
+    else:
+        strict_settings = layer_settings("sync") if args.strict_validation else {}
+        env = layer_environment(strict_settings) if strict_settings else os.environ.copy()
+        debug = list(filter(None, env.get("VK_LOADER_DEBUG", "").split(",")))
+        if "layer" not in debug and "all" not in debug:
+            debug.append("layer")
+        env["VK_LOADER_DEBUG"] = ",".join(debug)
+        settings = ("VK_LOADER_DEBUG", "VK_INSTANCE_LAYERS", "VK_LOADER_LAYERS_ENABLE",
+                    "VK_LOADER_LAYERS_DISABLE", "VK_LOADER_LAYERS_ALLOW", "VK_LAYER_PATH", "VK_ADD_LAYER_PATH", *strict_settings)
+        log_name = "loader.log"
+    loader = {"log": log_name, "environment": {k: env[k] for k in settings if k in env}}
     report["loader"] = loader
     command = [str(args.sandbox.resolve()), "--capture-clears"]
     for step in recipe["steps"]:
@@ -128,11 +151,13 @@ def capture_records(args, recipe, report):
         command.extend(["--readback-row-alignment", str(args.row_alignment)])
     if args.adapter:
         command.extend(["--adapter", str(args.adapter)])
+    if args.backend == "d3d12":
+        command.extend(["--backend", args.backend])
     log_path = args.output / loader["log"]
     with log_path.open("xb") as log:
         result = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=60)
     report["sandboxExitCode"] = result.returncode
-    return read_capture_log(log_path, loader)
+    return read_capture_log(log_path, loader if args.backend == "vulkan" else None)
 
 
 def read_capture_log(log_path, loader):
@@ -145,7 +170,7 @@ def read_capture_log(log_path, loader):
         for line in log:
             if line.startswith("ORIGO_CAPTURE "):
                 records.append(json.loads(line[len("ORIGO_CAPTURE "):]))
-            elif "[Vulkan Loader]" in line:
+            elif loader is not None and "[Vulkan Loader]" in line:
                 match = re.search(r'Insert(?:ed)? (instance|device) layer "([^"]+)"', line)
                 if match:
                     scope, name = match.groups()
@@ -162,10 +187,11 @@ def read_capture_log(log_path, loader):
                 entry = re.search(r"(?:LAYER|DRIVER):\s+(VK_LAYER_\S+)\s*$", line)
                 stack_layer = entry[1] if entry else None
     # null means the loader did not report its chain; [] means it reported an empty chain.
-    loader["insertedLayers"] = {
-        scope: [{"name": name, "type": layer_types.get(name)} for name in names] if observed[scope] else None
-        for scope, names in inserted.items()
-    }
+    if loader is not None:
+        loader["insertedLayers"] = {
+            scope: [{"name": name, "type": layer_types.get(name)} for name in names] if observed[scope] else None
+            for scope, names in inserted.items()
+        }
     return records
 
 
@@ -180,10 +206,15 @@ def process_frames(args, recipe, report, records):
             report["stage"] = f"{FRAME_IDS[index]}: GPU" if index in (0, 1) else "device initialization"
             raise ValueError(f"{record['operation']}: {record['message']}")
         if kind == "device" and "device" not in report:
+            if record["backendKind"] != args.backend:
+                raise ValueError("Selected backend differs from the requested backend")
             report["device"] = {k: v for k, v in record.items() if k not in ("build", "type")}
             report["build"]["configuration"] = record["build"]
-            if args.adapter and str(args.adapter) != record["uuid"]:
-                raise ValueError("Selected GPU differs from the requested UUID")
+            if args.adapter:
+                requested = str(args.adapter)
+                field = "luid" if requested.startswith("luid:") else "uuid"
+                if record[field] != requested.split(":")[-1]:
+                    raise ValueError(f"Selected GPU differs from the requested {field.upper()}")
             continue
         index = len(report["frames"])
         if (kind != "frame" or "device" not in report or index >= len(FRAME_IDS)
@@ -197,6 +228,11 @@ def process_frames(args, recipe, report, records):
             raise ValueError("Readback geometry or format differs from the recipe")
         if args.row_alignment is not None and record["rowPitchBytes"] % args.row_alignment:
             raise ValueError("Readback row pitch does not satisfy the requested alignment")
+        if args.backend == "d3d12" and (
+                record["rowPitchBytes"] % D3D12_ROW_ALIGNMENT
+                or record["offsetBytes"] <= 0
+                or record["offsetBytes"] % D3D12_OFFSET_ALIGNMENT):
+            raise ValueError("D3D12 readback did not exercise the aligned placed footprint")
         if type(point) is not int or point <= previous:
             raise ValueError(f"Graphics completion point {point} did not advance past {previous}")
         previous = point
@@ -214,7 +250,8 @@ def process_frames(args, recipe, report, records):
         require_match(name, frame["comparison"])
     report["stage"] = "sandbox completion"
     if report["sandboxExitCode"] or len(report["frames"]) != len(FRAME_IDS):
-        raise ValueError(f"Incomplete capture (sandbox exit {report['sandboxExitCode']}); see loader.log")
+        raise ValueError(f"Incomplete capture (sandbox exit {report['sandboxExitCode']}); "
+                         f"see {report['loader']['log']}")
 
 
 def sync_evidence(directory):
@@ -222,8 +259,44 @@ def sync_evidence(directory):
     try:
         layers = check_layers(text, "sync")
     except ValueError as error:
-        return {"mode": "sync", "status": "failed", "error": str(error)}
-    return {"mode": "sync", "status": "passed", "observedDeviceLayers": layers}
+        return {"mode": VULKAN_VALIDATION, "status": "failed", "error": str(error)}
+    return {"mode": VULKAN_VALIDATION, "status": "passed", "observedDeviceLayers": layers}
+
+
+def d3d12_evidence(directory):
+    counts = {"probe": [], "device": [], "dxgi": []}
+    allowed_warnings = []
+    errors = []
+    with (directory / "d3d12.log").open(encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if not line.startswith(D3D12_DIAGNOSTIC_PREFIX):
+                continue
+            diagnostic = line[len(D3D12_DIAGNOSTIC_PREFIX):].rstrip()
+            checked = re.fullmatch(r"(probe|device|dxgi) checked ([0-9]+)", diagnostic)
+            if checked:
+                counts[checked[1]].append(int(checked[2]))
+            elif re.match(r"device allowed warning 820 ", diagnostic):
+                allowed_warnings.append(820)
+            else:
+                errors.append(diagnostic)
+    if not counts["probe"] or len(counts["device"]) != 1 or len(counts["dxgi"]) != 1:
+        errors.append("Expected Debug Layer evidence from probe, device and DXGI InfoQueues")
+    if errors:
+        return {"mode": D3D12_VALIDATION, "status": "failed", "error": "; ".join(errors)}
+    return {"mode": D3D12_VALIDATION, "status": "passed", "observedMessageCounts": counts,
+            "allowedWarnings": allowed_warnings}
+
+
+def validation_mode(backend):
+    return D3D12_VALIDATION if backend == "d3d12" else VULKAN_VALIDATION
+
+
+def validation_evidence(directory, mode):
+    return d3d12_evidence(directory) if mode == D3D12_VALIDATION else sync_evidence(directory)
+
+
+def validation_stage(mode):
+    return "D3D12 Debug Layer validation" if mode == D3D12_VALIDATION else "synchronization validation"
 
 
 def capture(args):
@@ -232,9 +305,10 @@ def capture(args):
     # Claim a run before writing its artifacts, including when two runners start together.
     with manifest.open("x", encoding="utf-8") as stream:
         json.dump({"schemaVersion": SCHEMA_VERSION, "status": "running"}, stream)
+    mode = validation_mode(args.backend) if args.strict_validation else "not-required"
     report = {"schemaVersion": SCHEMA_VERSION, "status": "failed", "stage": "recipe",
               "requestedAdapter": str(args.adapter) if args.adapter else "auto", "frames": [],
-              "validation": {"mode": "sync" if args.strict_validation else "not-required", "status": "not-checked"}}
+              "validation": {"mode": mode, "status": "not-checked"}}
     try:
         recipe, digest = read_recipe(args.recipe)
         report["recipe"] = {"version": recipe["recipeVersion"], "fixture": recipe["fixture"], "sha256": digest}
@@ -247,12 +321,12 @@ def capture(args):
                            "sha256": hashlib.sha256(args.sandbox.read_bytes()).hexdigest()}
         records = capture_records(args, recipe, report)
         if args.strict_validation:
-            report["stage"] = "synchronization validation"
-            report["validation"] = sync_evidence(args.output)
+            report["stage"] = validation_stage(mode)
+            report["validation"] = validation_evidence(args.output, mode)
         report["stage"] = "sandbox capture"
         process_frames(args, recipe, report, records)
         if report["validation"]["status"] == "failed":
-            report["stage"] = "synchronization validation"
+            report["stage"] = validation_stage(mode)
             raise ValueError(report["validation"]["error"])
         report["status"] = "passed"
         del report["stage"]
@@ -276,12 +350,13 @@ def verify(args):
             or report["setup"] != recipe["setup"] or len(report["frames"]) != len(FRAME_IDS)):
         raise ValueError("Expected a completed run of this recipe")
     validation = report.get("validation", {})
-    if args.strict_validation or validation.get("mode") == "sync":
-        if validation.get("mode") != "sync" or validation.get("status") != "passed":
-            raise ValueError("Expected a capture with passing synchronization validation")
-        observed = sync_evidence(args.verify)
+    mode = validation_mode(report.get("device", {}).get("backendKind", "vulkan"))
+    if args.strict_validation or validation.get("mode") in (VULKAN_VALIDATION, D3D12_VALIDATION):
+        if validation.get("mode") != mode or validation.get("status") != "passed":
+            raise ValueError(f"Expected a capture with passing {validation_stage(mode)}")
+        observed = validation_evidence(args.verify, mode)
         if observed != validation:
-            raise ValueError(observed.get("error", "Recorded validation differs from loader.log"))
+            raise ValueError(observed.get("error", "Recorded validation differs from the native log"))
     width, height = recipe["setup"]["resolution"]
     previous = 0
     for frame, step in zip(report["frames"], recipe["steps"]):
@@ -306,19 +381,22 @@ def main():
     mode.add_argument("--verify", type=Path, help="recheck the published arrays without a GPU")
     parser.add_argument("--sandbox", type=Path, help="sandbox executable for capture")
     parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
-    parser.add_argument("--adapter", type=uuid.UUID)
+    parser.add_argument("--adapter", type=read_adapter, help="adapter UUID or luid:<16 hex digits>")
+    parser.add_argument("--backend", choices=("vulkan", "d3d12"), help="capture backend (default: Vulkan)")
     parser.add_argument("--row-alignment", type=int, help="require this readback row alignment in bytes")
     parser.add_argument("--strict-validation", action="store_true",
-                        help="require observed synchronization validation and a clean diagnostic log")
+                        help="require Vulkan synchronization validation or the D3D12 Debug Layer")
     args = parser.parse_args()
-    if args.verify and (args.adapter or args.sandbox or args.row_alignment is not None):
-        parser.error("--adapter, --sandbox and --row-alignment apply to capture only")
+    if args.verify and (args.adapter or args.backend or args.sandbox or args.row_alignment is not None):
+        parser.error("--adapter, --backend, --sandbox and --row-alignment apply to capture only")
     if args.row_alignment is not None:
         alignment = args.row_alignment
         if alignment <= 0 or alignment > 0xFFFFFFFF or alignment & (alignment - 1):
             parser.error("--row-alignment must be a nonzero power of two in the uint32 range")
     if args.sandbox is None:
         args.sandbox = DEFAULT_SANDBOX
+    if args.backend is None:
+        args.backend = "vulkan"
     try:
         report = verify(args) if args.verify else capture(args)
         for frame in report["frames"]:

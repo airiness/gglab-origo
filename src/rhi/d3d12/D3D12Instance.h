@@ -1,0 +1,33 @@
+#pragma once
+
+#include "../Backend.h"
+#include "D3D12Diagnostics.h"
+
+namespace origo::rhi::d3d12
+{
+    struct Instance final : detail::InstanceBackend
+    {
+        ~Instance() override;
+
+        const std::vector<BackendDetail>& GetBackendDetails() const override { return details; }
+        std::variant<std::vector<AdapterCandidate>, RhiError>
+        Enumerate(const detail::SurfaceBackend* surface,
+                  const std::optional<TextureDesc>& colorReadback) override;
+        std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
+        CreateDevice(uint32_t index, const detail::SurfaceBackend* surface,
+                     const std::optional<TextureDesc>& colorReadback) override;
+        std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
+        CreateSurface(Win32WindowHandle window) override;
+        void RetainNativeUntilExit() override { retainUntilExit = true; }
+
+        // This instance's own device factory. It does not store devices as the adapter's
+        // process-wide singleton, so every device it creates is separate from other Devices and
+        // from the host's own D3D12CreateDevice calls, including when one is removed.
+        DxgiDiagnostics diagnostics;
+        ComPtr<ID3D12DeviceFactory> devices;
+        ComPtr<IDXGIFactory6> factory;
+        std::vector<BackendDetail> details;
+        std::vector<Adapter> adapters;
+        bool retainUntilExit = false;
+    };
+}

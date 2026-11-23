@@ -1,7 +1,7 @@
 # Origo sandbox
 
-`origo-sandbox` clears a Vulkan target in a window or offscreen and is the entry
-point for the window and readback checks. Build it as described in the
+`origo-sandbox` clears a Vulkan target in a window or offscreen, or clears a
+D3D12 target offscreen. Build it as described in the
 [repository README](../../README.md). The run results are recorded in the
 branch notes of the [Origo design documents](https://github.com/airiness/gglab-origo-docs).
 
@@ -14,18 +14,21 @@ keep the console open without the debugger.
 
 | Arguments | Effect |
 |---|---|
-| `--list-adapters` | List the Vulkan loader version and each GPU's name, UUID, LUID when the driver reports one, API version and driver, then the Vulkan details: raw driver version, driver ID, conformance version and graphics queue family. |
+| `--list-adapters` | List the selected runtime, GPU identities, backend capabilities and adapter rejection reasons. |
 | none | Select an adapter, create the offscreen device and queue, and exit. |
 | `--capture-clears R G B A R G B A` | Clear the 7×5 RGBA8 target to two colors in turn and print both readbacks for the recipe runner. Channels are in [0, 1]. |
-| `--window` | Render red for about one second, then cyan until the window is closed. |
+| `--window` | Render red for about one second, then cyan until the window is closed. Uses Vulkan. |
 | `--window --background` | Run the same window without activating it. |
 
-Add `--adapter <uuid>` to any mode except `--list-adapters` to use that GPU.
-Without it, the sandbox tries discrete GPUs, then integrated GPUs, then other
-devices, and sorts each group by UUID.
+The default backend is Vulkan. Add `--backend d3d12` for adapter listing and
+offscreen runs on Windows. Add `--adapter luid:<16 hex digits>` to select a GPU
+by its LUID for the current Windows boot, or `--adapter <uuid>` for a Vulkan
+device UUID. Without an explicit request, the sandbox tries discrete GPUs,
+then integrated GPUs, then other devices. It sorts each group by Vulkan UUID
+or D3D12 LUID.
 
-The exit code is 0 on success, 1 on a Vulkan error, a failed check or an unknown
-or ineligible adapter, and 2 on invalid arguments, including a malformed UUID.
+The exit code is 0 on success, 1 on a backend error, a failed check or an
+unknown or ineligible adapter, and 2 on invalid arguments.
 
 ## Window
 
@@ -68,6 +71,7 @@ From the repository root:
 python apps/sandbox/tools/run_clear_recipe.py --strict-validation --output build/runs/red-cyan
 python apps/sandbox/tools/run_clear_recipe.py --strict-validation --verify build/runs/red-cyan
 python apps/sandbox/tools/run_clear_recipe.py --strict-validation --row-alignment 256 --output build/runs/red-cyan-padded
+python apps/sandbox/tools/run_clear_recipe.py --backend d3d12 --strict-validation --output build/runs/red-cyan-d3d12
 ```
 
 The runner reads [recipes/red-cyan.json](recipes/red-cyan.json), starts the
@@ -77,10 +81,14 @@ RGBA) and `manifest.json`, and compares all 35 pixels of each frame.
 for `--sandbox`, `--adapter` and `--recipe`. Give each capture its own
 directory. Both commands exit nonzero on failure.
 
-`--strict-validation` also requires evidence that synchronization validation
-ran and reported nothing, so matching pixels alone do not pass. Without it the
-capture is a pixel-only check recorded as `validation.status: not-checked`.
-Passing the flag to `--verify` rejects pixel-only captures.
+`--strict-validation` checks synchronization validation for Vulkan and the
+D3D12 and DXGI InfoQueues for D3D12. Configure with
+`-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON` and build the sandbox to deploy the
+matching Agility SDK Debug Layer. The D3D12 capture uses a 256-byte row pitch
+and a 512-byte offset by default. The manifest identifies the backend,
+adapter and runtime, and links to the native diagnostic log for offline
+verification. Without `--strict-validation`, the capture records
+`validation.status: not-checked`.
 
 To confirm that verification catches stale data, copy a result directory,
 replace its `cyan.npy` with its `red.npy` and run `--verify` on the copy. It

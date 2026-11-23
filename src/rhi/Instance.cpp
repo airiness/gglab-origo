@@ -1,7 +1,29 @@
 #include "RhiState.h"
 
+#include <origo/core/Platform.h>
+
 namespace origo::rhi
 {
+    namespace
+    {
+        std::variant<std::unique_ptr<detail::InstanceBackend>, RhiError>
+        CreateBackend(const InstanceDesc& desc)
+        {
+            switch (desc.backend)
+            {
+            case BackendKind::Vulkan:
+                return detail::CreateVulkanInstance(desc);
+            case BackendKind::D3D12:
+#if ORIGO_PLATFORM(WINDOWS)
+                return detail::CreateD3D12Instance(desc);
+#else
+                return RhiError{"instance creation", "D3D12 is available only on Windows", {}};
+#endif
+            }
+            return detail::UsageError("instance creation", "unknown backend");
+        }
+    }
+
     Instance::State::~State()
     {
         CheckThread();
@@ -21,13 +43,19 @@ namespace origo::rhi
 
     std::variant<Instance, RhiError> Instance::Create(const InstanceDesc& desc)
     {
-        auto backend = detail::CreateVulkanInstance(desc);
+        auto backend = CreateBackend(desc);
         if (auto* error = std::get_if<RhiError>(&backend))
         {
             return std::move(*error);
         }
         return Instance(std::make_unique<State>(
-            std::get<std::unique_ptr<detail::InstanceBackend>>(std::move(backend))));
+            desc.backend, std::get<std::unique_ptr<detail::InstanceBackend>>(std::move(backend))));
+    }
+
+    BackendKind Instance::GetBackendKind() const
+    {
+        m_State->CheckThread();
+        return m_State->kind;
     }
 
     const std::vector<BackendDetail>& Instance::GetBackendDetails() const
