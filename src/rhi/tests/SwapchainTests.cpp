@@ -1055,7 +1055,7 @@ namespace
         return true;
     }
 
-    void PrintAdapter(const rhi::AdapterInfo& adapter)
+    void PrintAdapter(const rhi::Instance& instance, const rhi::AdapterInfo& adapter)
     {
         std::cout << "Selected adapter: " << adapter.name << " ("
                   << (adapter.deviceUuid   ? rhi::FormatAdapterUuid(*adapter.deviceUuid)
@@ -1068,6 +1068,11 @@ namespace
                       << ')';
         }
         for (const auto& detail : adapter.backendDetails)
+        {
+            std::cout << '\n' << detail.label << ": " << detail.value;
+        }
+        // The runner records the loaded runtime, such as the D3D12 Agility SDK.
+        for (const auto& detail : instance.GetBackendDetails())
         {
             std::cout << '\n' << detail.label << ": " << detail.value;
         }
@@ -1168,7 +1173,7 @@ namespace
             return PrintWindowError(*error);
         }
         auto& device = std::get<rhi::Device>(result);
-        PrintAdapter(device.GetAdapterInfo());
+        PrintAdapter(instance, device.GetAdapterInfo());
         const bool foreignRejected =
             !std::holds_alternative<ForeignObjectTest>(scenario) ||
             CheckForeignObjects(instance, surface, device, adapter, {window.handle, module});

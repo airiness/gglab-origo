@@ -71,9 +71,12 @@ available in Debug and Develop. Each fault test checks its specific outcome,
 including any expected error exit, shutdown diagnostic and native objects kept
 until process exit.
 
-The D3D12 entries exercise the same six cancellation scenarios, FIFO rebuild,
-MAILBOX rejection and object ownership. To select a specific D3D12 adapter,
-run `origo-rhi-swapchain-tests.exe <case> --backend d3d12 --adapter luid:<16 hex digits>`.
+The D3D12 entries (`origo-rhi-d3d12-swapchain-*`) exercise the same six
+cancellation scenarios, FIFO rebuild, MAILBOX rejection and object ownership,
+and check their logs through the same runner. When the build deploys the D3D12
+Debug Layer, they also fail on any D3D12 or DXGI InfoQueue message. To select a
+specific D3D12 adapter, run
+`origo-rhi-swapchain-tests.exe <case> --backend d3d12 --adapter luid:<16 hex digits>`.
 
 The Vulkan and D3D12 readback tests share the same resource and retirement
 checks. D3D12 queue tests cover fence result classification, retries after
@@ -88,7 +91,10 @@ python src/rhi/tests/run_swapchain_checks.py --output build/runs/swapchain --api
 ```
 
 Use `--test-program` to select another build, `--adapter` for a specific UUID,
-or `--case` to run a named scenario. By default the runner runs every case the
+or `--case` to run a named scenario. Add `--backend d3d12` to run the D3D12
+cases with the Debug Layer instead of the Vulkan layers. `--adapter` then takes
+`luid:<16 hex digits>`, and the build needs
+`-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON`. By default the runner runs every case the
 test program lists with `--list-cases`, so a Release build skips the fault
 scenarios. The runner writes one log per case and a
 `manifest.json`. Run `python -m unittest discover -s src/rhi/tests` for the

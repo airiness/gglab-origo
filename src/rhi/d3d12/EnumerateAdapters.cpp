@@ -247,6 +247,10 @@ namespace origo::rhi
             {
                 reasons.emplace_back("direct queue unavailable (" + Code(result).text + ")");
             }
+            // Rebuild and shutdown release back buffers after a private fence signalled behind
+            // the queued presents completes.
+            info.backendDetails.push_back(
+                {"swapchainRetirement", "Swapchain retirement", "DXGI queue tail"});
         }
 
         if (colorReadback || presentation)

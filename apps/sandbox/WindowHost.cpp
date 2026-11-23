@@ -507,7 +507,6 @@ namespace origo::sandbox
         }
         if (options.backend == rhi::BackendKind::D3D12)
         {
-            std::cout << "\nSwapchain retirement: DXGI queue tail";
             for (const auto& detail : rhiInstance.GetBackendDetails())
             {
                 std::cout << '\n' << detail.label << ": " << detail.value;

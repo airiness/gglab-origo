@@ -267,8 +267,8 @@ if(PROJECT_IS_TOP_LEVEL)
         if(BUILD_TESTING)
             find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
             set_property(TARGET origo-rhi-swapchain-tests PROPERTY EXCLUDE_FROM_ALL OFF)
-            function(origo_add_swapchain_test scenario)
-                set(name "origo-rhi-swapchain-${scenario}")
+            # Extra arguments go to the runner, or to add_test after a CONFIGURATIONS keyword.
+            function(origo_add_swapchain_test name scenario)
                 add_test(NAME "${name}"
                     COMMAND "${Python3_EXECUTABLE}" -B
                         "${CMAKE_CURRENT_SOURCE_DIR}/src/rhi/tests/run_swapchain_checks.py"
@@ -277,22 +277,26 @@ if(PROJECT_IS_TOP_LEVEL)
                 )
                 set_tests_properties("${name}" PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
             endfunction()
+            # Without the deployed Debug Layer the D3D12 entries check the logs only.
+            set(d3d12_validation)
+            if(NOT ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+                set(d3d12_validation --no-debug-layer)
+            endif()
             foreach(scenario IN ITEMS
                     cancel-acquire-continue cancel-acquire-rebuild cancel-acquire-close
                     cancel-record-continue cancel-record-rebuild cancel-record-close
                     rebuild-chain-fifo rebuild-chain-mailbox foreign-objects)
-                origo_add_swapchain_test("${scenario}")
-                add_test(NAME "origo-rhi-d3d12-swapchain-${scenario}"
-                    COMMAND origo-rhi-swapchain-tests "${scenario}" --backend d3d12)
-                set_tests_properties("origo-rhi-d3d12-swapchain-${scenario}"
-                    PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+                origo_add_swapchain_test("origo-rhi-swapchain-${scenario}" "${scenario}")
+                origo_add_swapchain_test("origo-rhi-d3d12-swapchain-${scenario}" "${scenario}"
+                    --backend d3d12 ${d3d12_validation})
             endforeach()
             foreach(scenario IN ITEMS
                     submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
                     present-not-enqueued cleanup-present-not-enqueued wait-timeout wait-exhausted
                     device-lost execution-unknown shutdown-wait-timeout shutdown-device-lost
                     rebuild-collect-error rebuild-device-lost)
-                origo_add_swapchain_test("${scenario}" CONFIGURATIONS Debug Develop)
+                origo_add_swapchain_test("origo-rhi-swapchain-${scenario}" "${scenario}"
+                    CONFIGURATIONS Debug Develop)
             endforeach()
         endif()
     endif()
