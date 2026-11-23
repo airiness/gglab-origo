@@ -179,3 +179,14 @@ namespace origo::rhi::detail
     [[nodiscard]] std::variant<std::unique_ptr<InstanceBackend>, RhiError>
     CreateD3D12Instance(const InstanceDesc& desc);
 }
+
+namespace origo::rhi
+{
+    // Builds an instance around a backend that already exists. Instance::Create uses it for the
+    // native backends, and the RHI tests use it for a fake one.
+    struct InstanceAssembly
+    {
+        [[nodiscard]] static Instance Assemble(BackendKind kind,
+                                               std::unique_ptr<detail::InstanceBackend> backend);
+    };
+}

@@ -35,6 +35,12 @@ namespace origo::rhi
         ORIGO_DEV_ASSERT(ownerThread == std::this_thread::get_id());
     }
 
+    Instance InstanceAssembly::Assemble(BackendKind kind,
+                                        std::unique_ptr<detail::InstanceBackend> backend)
+    {
+        return Instance(std::make_unique<Instance::Impl>(kind, std::move(backend)));
+    }
+
     Instance::Instance(std::unique_ptr<Impl> impl) : m_Impl(std::move(impl))
     {
     }
@@ -48,8 +54,8 @@ namespace origo::rhi
         {
             return std::move(*error);
         }
-        return Instance(std::make_unique<Impl>(
-            desc.backend, std::get<std::unique_ptr<detail::InstanceBackend>>(std::move(backend))));
+        return InstanceAssembly::Assemble(
+            desc.backend, std::get<std::unique_ptr<detail::InstanceBackend>>(std::move(backend)));
     }
 
     BackendKind Instance::GetBackendKind() const
