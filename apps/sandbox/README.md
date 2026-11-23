@@ -20,7 +20,8 @@ keep the console open without the debugger.
 | `--window` | Render red for about one second, then cyan until the window is closed. |
 | `--window --background` | Run the same window without activating it. |
 
-The default backend is Vulkan. Add `--backend d3d12` to use D3D12 on Windows.
+The sandbox defaults to Vulkan when it is enabled and to D3D12 in a D3D12-only
+build. Use `--backend vulkan` or `--backend d3d12` to select a backend explicitly.
 Add `--adapter luid:<16 hex digits>` to select a GPU
 by its LUID for the current Windows boot, or `--adapter <uuid>` for a Vulkan
 device UUID. Without an explicit request, the sandbox tries discrete GPUs,

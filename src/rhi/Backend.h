@@ -171,9 +171,9 @@ namespace origo::rhi::detail
         virtual void RetainNativeUntilExit() = 0;
     };
 
+    // Each factory is defined when its backend is enabled.
     [[nodiscard]] std::variant<std::unique_ptr<InstanceBackend>, RhiError>
     CreateVulkanInstance(const InstanceDesc& desc);
-    // Defined in Windows builds.
     [[nodiscard]] std::variant<std::unique_ptr<InstanceBackend>, RhiError>
     CreateD3D12Instance(const InstanceDesc& desc);
 }

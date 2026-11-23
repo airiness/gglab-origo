@@ -7,7 +7,8 @@ the executable, where the build copies `D3D12Core.dll`.
 ## Capability probe
 
 The probe checks the pinned Agility SDK against the machine's hardware
-adapters. Enable it at configure time and build it explicitly:
+adapters. It can be enabled independently of the D3D12 RHI backend. Enable it
+at configure time and build it explicitly.
 
 ```powershell
 cmake --preset windows-vs2026-x64 -DORIGO_BUILD_D3D12_CAPABILITY_PROBE=ON

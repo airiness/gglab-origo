@@ -1,7 +1,9 @@
 # RHI tests
 
 The test programs in this folder check the public RHI against a fake backend,
-Vulkan and D3D12. Top-level builds register them with CTest. See the
+Vulkan and D3D12. Top-level builds register the shared tests and the tests for
+the enabled backends with CTest. `origo-rhi-backends` runs in dual-backend
+builds to check both backends in one process. See the
 [repository README](../../../README.md#tests) for the build and the CTest
 command.
 

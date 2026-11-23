@@ -14,14 +14,16 @@ Design decisions, the roadmap, acceptance criteria and recorded results live in 
 ## Build on Windows
 
 Install Visual Studio 2026 or 2022 with the x64 C++ tools and C++ CMake tools,
-a Vulkan 1.4 SDK, and Python 3.8 or newer for the tests. CMake fetches the
-other dependencies, pinned by SHA-256, at first configure.
+and Python 3.8 or newer for the tests. The default Windows build enables both
+backends. Vulkan requires the Vulkan 1.4 SDK. CMake fetches the pinned D3D12
+Agility SDK at first configure when D3D12 or its capability probe is enabled.
+CMake also fetches the pinned JSON dependency for the sandbox.
 
 Double-click [open-vs.bat](open-vs.bat) to generate
 `build/windows-vs2026-x64/Origo.slnx` and open it in VS 2026, or run
 `.\open-vs.bat windows-x64` for `build/windows-x64/Origo.sln` in VS 2022. The
-launcher uses that Visual Studio's CMake and looks for a Vulkan 1.4 SDK. To
-configure by hand, set `VULKAN_SDK` first.
+launcher uses that Visual Studio's CMake and looks for a Vulkan 1.4 SDK. Set
+`VULKAN_SDK` when configuring a Vulkan build by hand.
 
 From the command line:
 
@@ -40,6 +42,18 @@ symbols and development checks) and `Release`. Executables go to a folder
 named after the configuration, for example
 `build/windows-vs2026-x64/Develop/origo-sandbox.exe`.
 
+Use separate build directories to configure and build a single backend.
+
+```powershell
+cmake --preset windows-vs2026-x64 -B build/vulkan-only -DORIGO_ENABLE_D3D12=OFF
+cmake --build build/vulkan-only --config Develop
+cmake --preset windows-vs2026-x64 -B build/d3d12-only -DORIGO_ENABLE_VULKAN=OFF
+cmake --build build/d3d12-only --config Develop
+```
+
+The `origo::rhi` target exposes the same API in each configuration. For a
+D3D12-only build, embedders set `InstanceDesc::backend` to `BackendKind::D3D12`.
+
 ## Tests
 
 From a Windows desktop session:
@@ -48,7 +62,8 @@ From a Windows desktop session:
 ctest --test-dir build/windows-vs2026-x64 -C Develop --output-on-failure
 ```
 
-Configure with `-DBUILD_TESTING=OFF` to leave the tests out of the build. The
+CTest registers the shared tests and those for the enabled backends. Configure
+with `-DBUILD_TESTING=OFF` to leave the tests out of the build. The
 runners that collect validation and pixel evidence are described next to their
 code, in the [RHI tests](src/rhi/tests/README.md) and the
 [sandbox](apps/sandbox/README.md).

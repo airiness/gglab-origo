@@ -3,7 +3,9 @@
 #include <origo/rhi/Surface.h>
 #include <origo/rhi/Swapchain.h>
 
+#if ORIGO_RHI_HAS_VULKAN
 #include "VulkanWaitFaults.h"
+#endif
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -21,8 +23,10 @@
 namespace
 {
     namespace rhi = origo::rhi;
+#if ORIGO_RHI_HAS_VULKAN
     using rhi::tests::ArmVulkanWaitFault;
     using rhi::tests::VulkanWaitFault;
+#endif
 
     enum class ExitCode
     {
@@ -56,8 +60,12 @@ namespace
     {
     };
 
+#if ORIGO_RHI_HAS_VULKAN
     using Scenario =
         std::variant<WindowCancelTest, rhi::PresentMode, ForeignObjectTest, VulkanWaitFault>;
+#else
+    using Scenario = std::variant<WindowCancelTest, rhi::PresentMode, ForeignObjectTest>;
+#endif
     using ClearColor = std::array<float, 4>;
     constexpr ClearColor kRed{1.0f, 0.0f, 0.0f, 1.0f};
     constexpr ClearColor kCyan{0.0f, 1.0f, 1.0f, 1.0f};
@@ -595,6 +603,7 @@ namespace
         return RunClearSequence(window, dxgi ? 3 : 0);
     }
 
+#if ORIGO_RHI_HAS_VULKAN
     // Generation 1 queues one present before the rebuild to generation 2.
     ExitCode RunRebuildCollectionFaultTest(WindowContext& window)
     {
@@ -634,6 +643,7 @@ namespace
                    ? ExitCode::Success
                    : ExitCode::Failure;
     }
+#endif
 
     ExitCode RunScenario(WindowContext& window, const Scenario& scenario)
     {
@@ -652,13 +662,15 @@ namespace
         {
             return RunRebuildChainTest(window) ? ExitCode::Success : ExitCode::Failure;
         }
-        if (std::holds_alternative<ForeignObjectTest>(scenario))
+#if ORIGO_RHI_HAS_VULKAN
+        if (const auto* fault = std::get_if<VulkanWaitFault>(&scenario))
         {
-            return RunClearSequence(window) ? ExitCode::Success : ExitCode::Failure;
+            return *fault == VulkanWaitFault::RetiredPresentFence
+                       ? RunRebuildCollectionFaultTest(window)
+                       : RunShutdownFrames(window);
         }
-        return std::get<VulkanWaitFault>(scenario) == VulkanWaitFault::RetiredPresentFence
-                   ? RunRebuildCollectionFaultTest(window)
-                   : RunShutdownFrames(window);
+#endif
+        return RunClearSequence(window) ? ExitCode::Success : ExitCode::Failure;
     }
 
     struct NamedScenario
@@ -685,8 +697,10 @@ namespace
         {"rebuild-chain-fifo", rhi::PresentMode::Fifo},
         {"rebuild-chain-mailbox", rhi::PresentMode::Mailbox},
         {"foreign-objects", ForeignObjectTest{}},
+#if ORIGO_RHI_HAS_VULKAN
         {"native-rebuild-collect-error", VulkanWaitFault::RetiredPresentFence},
         {"native-shutdown-device-lost", VulkanWaitFault::ShutdownDeviceIdle},
+#endif
     };
 
     std::optional<Scenario> ParseScenario(std::string_view name)
@@ -799,6 +813,7 @@ namespace
     ExitCode RunSwapchain(rhi::Device& device, rhi::Surface& surface, const Scenario& scenario,
                           rhi::BackendKind backend)
     {
+#if ORIGO_RHI_HAS_VULKAN
         const auto* nativeFault = std::get_if<VulkanWaitFault>(&scenario);
         if (nativeFault && *nativeFault == VulkanWaitFault::RetiredPresentFence)
         {
@@ -811,6 +826,7 @@ namespace
                 return ExitCode::NoAdapter;
             }
         }
+#endif
         auto& queue = device.GetGraphicsQueue();
         const auto* mode = std::get_if<rhi::PresentMode>(&scenario);
         auto created = rhi::Swapchain::Create(
@@ -833,11 +849,13 @@ namespace
         PrintSwapchain(swapchain.GetInfo());
         WindowContext context{queue, swapchain, backend};
         const auto status = RunScenario(context, scenario);
+#if ORIGO_RHI_HAS_VULKAN
         if (status == ExitCode::Success && nativeFault &&
             *nativeFault == VulkanWaitFault::ShutdownDeviceIdle)
         {
             ArmVulkanWaitFault(*nativeFault);
         }
+#endif
         if (const auto error = std::move(swapchain).Shutdown())
         {
             return PrintWindowError(*error);
@@ -939,7 +957,7 @@ int main(int argc, char** argv)
         return static_cast<int>(ExitCode::InvalidArguments);
     }
     std::optional<rhi::AdapterRequest> adapter;
-    auto backend = rhi::BackendKind::Vulkan;
+    auto backend = ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
     bool backendSet = false;
     for (int i = 2; i < argc; i += 2)
     {
@@ -958,10 +976,12 @@ int main(int argc, char** argv)
         std::cerr << "Invalid option or value: " << argument << ' ' << value << '\n';
         return static_cast<int>(ExitCode::InvalidArguments);
     }
+#if ORIGO_RHI_HAS_VULKAN
     if (backend == rhi::BackendKind::D3D12 && std::holds_alternative<VulkanWaitFault>(*scenario))
     {
         std::cerr << "The fault scenario requires Vulkan.\n";
         return static_cast<int>(ExitCode::InvalidArguments);
     }
+#endif
     return static_cast<int>(Run(*scenario, adapter, backend));
 }

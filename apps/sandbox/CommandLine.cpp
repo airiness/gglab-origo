@@ -27,6 +27,7 @@ namespace origo::sandbox
     CommandLineResult ParseCommandLine(int argc, const char* const* argv)
     {
         OffscreenOptions options;
+        options.backend = ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
         bool list = false;
         bool window = false;
         bool background = false;
