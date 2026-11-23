@@ -37,9 +37,11 @@ namespace origo::rhi::fake
         DrainPresentation
     };
 
-    // A scripted native result. Submit and Present accept a not-enqueued result, the waits can
-    // time out, and all operations can report an error.
-    using Outcome = std::variant<RhiError, detail::NativeNotEnqueued, CompletionStatus>;
+    // A scripted native result. Submit and Present accept a not-enqueued result, Present also
+    // accepts an error that says whether the image was returned, the waits can time out, and all
+    // operations can report an error.
+    using Outcome = std::variant<RhiError, detail::NativeNotEnqueued, detail::NativePresentError,
+                                 CompletionStatus>;
 
     struct Call
     {

@@ -128,9 +128,12 @@ namespace origo::rhi::tests
             RequireClean(gpu);
         }
 
+        // A nonzero outstanding point means the image was submitted at that point but never
+        // returned. Otherwise the image is still acquired.
         void RequireSwapchainError(Window& window, rhi::RhiError expected, uint64_t submitted,
                                    uint64_t confirmed,
-                                   std::optional<ImageIdentity> outstanding = std::nullopt)
+                                   std::optional<ImageIdentity> outstanding = std::nullopt,
+                                   uint64_t outstandingPoint = 0)
         {
             const auto error = std::move(window.swapchain).Shutdown();
             Require(error.has_value(), "swapchain shutdown did not report the failure");
@@ -139,8 +142,10 @@ namespace origo::rhi::tests
             if (outstanding)
             {
                 expected.message += std::format(
-                    "; unreturned acquisition {} (generation {}, image {}, acquired)",
-                    outstanding->acquisition, outstanding->generation, outstanding->index);
+                    "; unreturned acquisition {} (generation {}, image {}, {})",
+                    outstanding->acquisition, outstanding->generation, outstanding->index,
+                    outstandingPoint ? std::format("submitted at timeline {}", outstandingPoint)
+                                     : std::string("acquired"));
             }
             else
             {
@@ -158,6 +163,15 @@ namespace origo::rhi::tests
                     "the native swapchain or its images did not survive teardown");
             Require(gpu.live.storages == 1, "the native command storage did not survive teardown");
             RequireNoViolations(gpu);
+        }
+
+        void RequireWindowFault(Window& window, const fake::Gpu& gpu, const rhi::RhiError& fault)
+        {
+            const auto calls = gpu.calls.size();
+            RequireError(Take<rhi::RhiError>(window.swapchain.Acquire(kWaitTimeoutNs)), fault);
+            RequireError(Take<rhi::RhiError>(window.queue.Begin()), fault);
+            Require(gpu.calls.size() == calls,
+                    "work reached the backend after a latched window fault");
         }
 
         const rhi::RhiError kRejectedSubmit{"fake submit", "work was not enqueued"};
@@ -301,6 +315,76 @@ namespace origo::rhi::tests
             RequireCompletedPair(gpu, cleanup ? kReturned : kTarget);
         }
 
+        struct FailedPresent
+        {
+            ImageIdentity image;
+            rhi::SyncPoint point;
+        };
+
+        // Submits the target frame and presents it into a scripted native present error.
+        FailedPresent PresentIntoError(Window& window, const rhi::RhiError& error)
+        {
+            auto frame = RecordFrame(window, kCyan);
+            const auto identity = Identify(frame.image);
+            auto sent = Take(window.queue.Submit(std::move(frame.list), std::move(frame.image)));
+            Require(sent.point.GetValue() == kTarget.point, "unexpected target frame point");
+            RequireError(Take<rhi::RhiError>(window.swapchain.Present(std::move(sent.image))),
+                         error);
+            return {identity, sent.point};
+        }
+
+        // The native present failed but returned the image. The swapchain no longer holds it, the
+        // failure is not latched, and teardown still drains the queued present.
+        void CheckWindowPresentErrorReturned()
+        {
+            fake::Gpu gpu;
+            const rhi::RhiError error{"fake present", "the image was returned without display"};
+            gpu.Plan(Operation::Present, 2, rhi::detail::NativePresentError{error, true});
+            {
+                Window window(gpu);
+                WarmUp(window);
+                const auto failed = PresentIntoError(window, error);
+                Confirm(window.queue, failed.point);
+                Close(window);
+            }
+            RequireFrames(gpu, {kWarmup});
+            RequireCalls(gpu, Operation::Present, {kWarmup.point, kTarget.point},
+                         "the failed present was retried");
+            RequireCalls(gpu, Operation::ShutdownWait, {kTarget.point, kTarget.point},
+                         "swapchain and device did not each wait for the last frame");
+            Require(gpu.CountCalls(Operation::DrainPresentation) == 1,
+                    "teardown did not drain the returned present");
+            RequireClean(gpu);
+        }
+
+        // The native present failed without returning the image and left its execution unknown.
+        // The failure is latched, shutdown reports the submitted image, and teardown keeps every
+        // native object.
+        void CheckWindowPresentExecutionUnknown()
+        {
+            fake::Gpu gpu;
+            const rhi::RhiError fault{
+                "fake present", "presentation outcome unknown", {}, RhiErrorKind::ExecutionUnknown};
+            gpu.Plan(Operation::Present, 2, rhi::detail::NativePresentError{fault, false});
+            {
+                Window window(gpu);
+                WarmUp(window);
+                const auto failed = PresentIntoError(window, fault);
+                RequireWindowFault(window, gpu, fault);
+                RequireSwapchainError(window, fault, kTarget.point, kWarmup.point, failed.image,
+                                      kTarget.point);
+                RequireShutdownError(window.device, fault, kTarget.point, kWarmup.point);
+            }
+            RequireFrames(gpu, {kWarmup});
+            RequireCalls(gpu, Operation::Present, {kWarmup.point, kTarget.point},
+                         "the failed present was retried");
+            RequireCalls(gpu, Operation::ShutdownWait, {},
+                         "teardown waited after an unknown present");
+            Require(gpu.CountCalls(Operation::DrainPresentation) == 0,
+                    "teardown drained presentation after an unknown present");
+            RequireRetainedWindow(gpu);
+        }
+
         void CheckWindowWaitTimeout()
         {
             fake::Gpu gpu;
@@ -385,15 +469,6 @@ namespace origo::rhi::tests
             }
         }
 
-        void RequireWindowFault(Window& window, const fake::Gpu& gpu, const rhi::RhiError& fault)
-        {
-            const auto calls = gpu.calls.size();
-            RequireError(Take<rhi::RhiError>(window.swapchain.Acquire(kWaitTimeoutNs)), fault);
-            RequireError(Take<rhi::RhiError>(window.queue.Begin()), fault);
-            Require(gpu.calls.size() == calls,
-                    "work reached the backend after a latched window fault");
-        }
-
         void CheckWindowSubmitFault(RhiErrorKind kind)
         {
             fake::Gpu gpu;
@@ -474,6 +549,8 @@ namespace origo::rhi::tests
             {"window-cleanup-exhausted", [] { CheckWindowReturn(true); }},
             {"window-present-not-enqueued", [] { CheckWindowPresentRetry(false); }},
             {"window-cleanup-present-not-enqueued", [] { CheckWindowPresentRetry(true); }},
+            {"window-present-error-returned", CheckWindowPresentErrorReturned},
+            {"window-present-execution-unknown", CheckWindowPresentExecutionUnknown},
             {"window-wait-timeout", CheckWindowWaitTimeout},
             {"window-wait-exhausted",
              [] { CheckWindowShutdownTimeout(ShutdownScenario::AfterWorkTimeouts); }},

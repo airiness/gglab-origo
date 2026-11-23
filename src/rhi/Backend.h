@@ -115,7 +115,7 @@ namespace origo::rhi::detail
         virtual void Submitted(uint32_t index, uint64_t value) = 0;
         virtual bool NeedsReturnSubmission() const { return true; }
         virtual std::variant<PresentStatus, NativeNotEnqueued, NativePresentError, RhiError>
-        Present(uint32_t index, uint64_t point, QueueProgress& progress) = 0;
+        Present(uint32_t index, QueueProgress& progress) = 0;
         virtual std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,
                                                               QueueProgress& progress) = 0;
         virtual std::optional<RhiError> DrainPresentation(QueueProgress& progress) = 0;

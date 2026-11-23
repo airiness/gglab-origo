@@ -355,7 +355,7 @@ namespace origo::rhi::vulkan
     }
 
     std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError, RhiError>
-    WindowSwapchain::Present(uint32_t index, uint64_t, detail::QueueProgress& progress)
+    WindowSwapchain::Present(uint32_t index, detail::QueueProgress& progress)
     {
         if (auto error = Collect(progress.LastCompleted()))
         {

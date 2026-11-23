@@ -19,7 +19,7 @@ namespace origo::rhi::vulkan
         PrepareSubmit(uint32_t index) override;
         void Submitted(uint32_t index, uint64_t value) override;
         std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError, RhiError>
-        Present(uint32_t index, uint64_t point, detail::QueueProgress& progress) override;
+        Present(uint32_t index, detail::QueueProgress& progress) override;
         std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,
                                                       detail::QueueProgress& progress) override;
         std::optional<RhiError> DrainPresentation(detail::QueueProgress& progress) override;

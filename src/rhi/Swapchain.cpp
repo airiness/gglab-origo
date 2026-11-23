@@ -404,8 +404,7 @@ namespace origo::rhi
         {
             return *impl.owner.fault;
         }
-        const auto& outstanding = *impl.outstanding;
-        auto result = impl.backend->Present(outstanding.imageIndex, outstanding.point, impl.queue);
+        auto result = impl.backend->Present(impl.outstanding->imageIndex, impl.queue);
         if (auto* error = std::get_if<RhiError>(&result))
         {
             return impl.owner.RememberFault(std::move(*error));

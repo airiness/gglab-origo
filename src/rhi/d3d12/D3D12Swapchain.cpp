@@ -46,7 +46,7 @@ namespace origo::rhi::d3d12
             bool NeedsReturnSubmission() const override { return false; }
             std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError,
                          RhiError>
-            Present(uint32_t index, uint64_t point, detail::QueueProgress& progress) override;
+            Present(uint32_t index, detail::QueueProgress& progress) override;
             std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,
                                                           detail::QueueProgress& progress) override;
             std::optional<RhiError> DrainPresentation(detail::QueueProgress& progress) override;
@@ -174,7 +174,7 @@ namespace origo::rhi::d3d12
         }
 
         std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError, RhiError>
-        WindowSwapchain::Present(uint32_t, uint64_t, detail::QueueProgress&)
+        WindowSwapchain::Present(uint32_t, detail::QueueProgress&)
         {
             const auto result = swapchain->Present(1, 0);
             if (FAILED(result))

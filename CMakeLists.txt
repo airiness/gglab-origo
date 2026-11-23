@@ -229,7 +229,8 @@ if(PROJECT_IS_TOP_LEVEL)
         if(WIN32)
             foreach(scenario IN ITEMS
                     submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
-                    present-not-enqueued cleanup-present-not-enqueued wait-timeout wait-exhausted
+                    present-not-enqueued cleanup-present-not-enqueued present-error-returned
+                    present-execution-unknown wait-timeout wait-exhausted
                     shutdown-timeout shutdown-unconfirmed device-lost execution-unknown
                     rebuild-collect-error rebuild-device-lost)
                 add_test(NAME origo-rhi-contract-window-${scenario}

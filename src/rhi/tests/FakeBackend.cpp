@@ -22,6 +22,21 @@ namespace origo::rhi::fake
             return std::get<RhiError>(std::move(outcome));
         }
 
+        // The shared code names each timeline wait. Only the names it uses today are accepted,
+        // so a renamed wait fails directly instead of moving to another operation's count.
+        std::optional<Operation> ClassifyWait(std::string_view context)
+        {
+            if (context == "graphics timeline")
+            {
+                return Operation::Wait;
+            }
+            if (context == "device shutdown" || context == "swapchain shutdown")
+            {
+                return Operation::ShutdownWait;
+            }
+            return std::nullopt;
+        }
+
         // A destroyed wrapper frees its native object unless its device was retained.
         void DestroyDeviceObject(Gpu& gpu, size_t& live, uint64_t lastUse, const char* kind)
         {
@@ -263,10 +278,14 @@ namespace origo::rhi::fake
             std::variant<CompletionStatus, RhiError> Wait(uint64_t value, uint64_t timeoutNs,
                                                           const char* context) override
             {
-                const auto operation = std::string_view(context).ends_with(" shutdown")
-                                           ? Operation::ShutdownWait
-                                           : Operation::Wait;
-                if (auto planned = gpu.Record(operation, value))
+                const auto operation = ClassifyWait(context);
+                if (!operation)
+                {
+                    const auto message = std::format("unknown wait context: {}", context);
+                    gpu.RecordViolation(message);
+                    return RhiError{"fake timeline wait", message};
+                }
+                if (auto planned = gpu.Record(*operation, value))
                 {
                     if (std::holds_alternative<RhiError>(*planned))
                     {
@@ -435,10 +454,11 @@ namespace origo::rhi::fake
 
             std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError,
                          RhiError>
-            Present(uint32_t index, uint64_t point, detail::QueueProgress&) override
+            Present(uint32_t index, detail::QueueProgress&) override
             {
+                const auto point = m_Submission.point;
                 auto planned = m_Gpu.Record(Operation::Present, point);
-                if (m_Acquired != index || !point || m_Submission.point != point)
+                if (m_Acquired != index || !point)
                 {
                     m_Gpu.RecordViolation("presented without a matching native image submission");
                     return RhiError{"fake present", "the image has no matching submission"};
@@ -449,12 +469,20 @@ namespace origo::rhi::fake
                     {
                         return std::move(*rejected);
                     }
+                    if (auto* failed = std::get_if<detail::NativePresentError>(&*planned))
+                    {
+                        // A returned image is queued behind the submission but never shown. An
+                        // image that was not returned stays acquired.
+                        if (failed->returned)
+                        {
+                            QueuePresent(point);
+                        }
+                        return std::move(*failed);
+                    }
                     return TakeError(std::move(*planned));
                 }
                 m_Gpu.presented.push_back({m_Info.generation, index, point, m_Submission.color});
-                m_LastPresented = point;
-                m_Acquired.reset();
-                m_Drained = false;
+                QueuePresent(point);
                 return PresentStatus::Presented;
             }
 
@@ -506,6 +534,14 @@ namespace origo::rhi::fake
         private:
             static constexpr uint32_t kImageCount = 2;
 
+            // The presentation engine owns the image again and waits for its submission.
+            void QueuePresent(uint64_t point)
+            {
+                m_LastPresented = point;
+                m_Acquired.reset();
+                m_Drained = false;
+            }
+
             void AddImages()
             {
                 std::array<std::unique_ptr<Resource>, kImageCount> images;
@@ -530,6 +566,7 @@ namespace origo::rhi::fake
             uint32_t m_NextImage = 0;
             ImageSubmission m_Submission;
             WindowSync m_Sync{m_Submission};
+            // The submission that the last queued present waits for.
             uint64_t m_LastPresented = 0;
             bool m_Drained = false;
         };
@@ -654,6 +691,8 @@ namespace origo::rhi::fake
             std::holds_alternative<RhiError>(outcome) ||
             ((operation == Operation::Submit || operation == Operation::Present) &&
              std::holds_alternative<detail::NativeNotEnqueued>(outcome)) ||
+            (operation == Operation::Present &&
+             std::holds_alternative<detail::NativePresentError>(outcome)) ||
             (wait && status && *status == CompletionStatus::Timeout);
         if (!call || !accepted)
         {
@@ -688,6 +727,10 @@ namespace origo::rhi::fake
                 continue;
             }
             const auto* error = std::get_if<RhiError>(&plan.outcome);
+            if (const auto* present = std::get_if<detail::NativePresentError>(&plan.outcome))
+            {
+                error = &present->error;
+            }
             if (error && error->kind == RhiErrorKind::DeviceLost)
             {
                 lost = true;
