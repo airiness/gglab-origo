@@ -14,6 +14,7 @@ keep the console open without the debugger.
 
 | Arguments | Effect |
 |---|---|
+| `--help` or `-h` | Show the command-line options and the backends in this build. |
 | `--list-adapters` | List the selected runtime, GPU identities, backend capabilities and adapter rejection reasons. |
 | none | Select an adapter, create the offscreen device and queue, and exit. |
 | `--capture-clears R G B A R G B A` | Clear the 7×5 RGBA8 target to two colors in turn and print both readbacks for the recipe runner. Channels are in [0, 1]. |

@@ -160,9 +160,14 @@ namespace
     ExitCode Run(int argc, char** argv)
     {
         const auto parsed = origo::sandbox::ParseCommandLine(argc, argv);
+        if (std::holds_alternative<origo::sandbox::HelpCommand>(parsed))
+        {
+            origo::sandbox::PrintCommandLineHelp(std::cout);
+            return ExitCode::Success;
+        }
         if (const auto* error = std::get_if<origo::sandbox::CommandLineError>(&parsed))
         {
-            std::cerr << error->message << '\n';
+            std::cerr << error->message << "\nRun origo-sandbox --help for options.\n";
             return ExitCode::InvalidArguments;
         }
         if (const auto* list = std::get_if<origo::sandbox::ListAdaptersCommand>(&parsed))
