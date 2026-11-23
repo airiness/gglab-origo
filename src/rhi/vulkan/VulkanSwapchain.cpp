@@ -271,7 +271,7 @@ namespace origo::rhi::vulkan
         return texture;
     }
 
-    std::optional<RhiError> WindowSwapchain::DrainPresentation(detail::QueueProgress& progress)
+    std::optional<RhiError> WindowSwapchain::DrainPresentation(detail::QueueProgress&)
     {
         // An acquire that no submission waited for has no timeline point.
         for (const auto& sync : syncs)
@@ -287,15 +287,9 @@ namespace origo::rhi::vulkan
             }
         }
         // Base WSI has no completion signal for the last present.
-        auto idle = owner.Simulate(vulkan::FaultOperation::ShutdownIdleWait, "vkDeviceWaitIdle",
-                                   "swapchain shutdown", progress.LastSubmitted());
-        if (!idle)
+        if (const auto result = vkDeviceWaitIdle(owner.device); result != VK_SUCCESS)
         {
-            idle = vkDeviceWaitIdle(owner.device);
-        }
-        if (*idle != VK_SUCCESS)
-        {
-            return Error("vkDeviceWaitIdle", "swapchain shutdown: device idle", *idle);
+            return Error("vkDeviceWaitIdle", "swapchain shutdown: device idle", result);
         }
         if (presentFences)
         {
@@ -361,19 +355,14 @@ namespace origo::rhi::vulkan
     }
 
     std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError, RhiError>
-    WindowSwapchain::Present(uint32_t index, uint64_t point, detail::QueueProgress& progress)
+    WindowSwapchain::Present(uint32_t index, uint64_t, detail::QueueProgress& progress)
     {
         if (auto error = Collect(progress.LastCompleted()))
         {
             return std::move(*error);
         }
-        auto result = owner.Simulate(FaultOperation::Present, "vkQueuePresentKHR",
-                                     "swapchain present", point);
-        if (!result)
-        {
-            result = Current().native->Present(owner.graphics.queue, index);
-        }
-        return ClassifyPresent(*result);
+        const auto result = Current().native->Present(owner.graphics.queue, index);
+        return ClassifyPresent(result);
     }
 
     std::variant<RebuildStatus, RhiError> WindowSwapchain::Rebuild(Extent2D extent,
@@ -414,12 +403,6 @@ namespace origo::rhi::vulkan
             return std::move(*error);
         }
         // A failed collection leaves the new generation current; old ones wait for a later one.
-        constexpr const char* collection = "swapchain rebuild collection";
-        if (const auto result = owner.Simulate(FaultOperation::RebuildCollect, "vkWaitForFences",
-                                               collection, progress.LastSubmitted()))
-        {
-            return Error("vkWaitForFences", collection, *result);
-        }
         if (auto error = Collect(progress.LastCompleted()))
         {
             return std::move(*error);

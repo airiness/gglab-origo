@@ -32,13 +32,9 @@ namespace origo::rhi
         ORIGO_DEV_ASSERT(!outstanding || !outstanding->held);
         if (!drained)
         {
-            // A failed explicit shutdown, including a simulated one, is not permission to free
-            // live objects. Only the real fallback result decides.
-            owner.backend->DisableSimulation();
+            // Retry the drain after a failed explicit shutdown before releasing native objects.
             if (const auto error = Drain())
             {
-                // The window checks treat this marker as a failure: real results could not
-                // confirm completion either.
                 std::fprintf(stderr, "swapchain teardown: completion unconfirmed (%s: %s)\n",
                              error->operation.c_str(), error->message.c_str());
             }
@@ -233,7 +229,7 @@ namespace origo::rhi
         if (queue.submitted)
         {
             auto waited = queue.WaitNative(queue.submitted, detail::kGraphicsWaitTimeoutNs,
-                                           detail::WaitKind::Shutdown, "swapchain shutdown");
+                                           "swapchain shutdown");
             if (auto* error = std::get_if<RhiError>(&waited))
             {
                 return stop(std::move(*error));

@@ -52,12 +52,6 @@ namespace origo::rhi::detail
                           BufferImageLayout layout) = 0;
     };
 
-    enum class WaitKind
-    {
-        Work,
-        Shutdown
-    };
-
     // A documented native failure with no queue side effects.
     struct NativeNotEnqueued
     {
@@ -70,8 +64,8 @@ namespace origo::rhi::detail
         virtual uint64_t MaxSignalValue() const { return UINT64_MAX; }
         virtual std::variant<std::unique_ptr<CommandStorage>, RhiError> CreateStorage() = 0;
         virtual std::variant<uint64_t, RhiError> Query() = 0;
-        virtual std::variant<CompletionStatus, RhiError>
-        Wait(uint64_t value, uint64_t timeoutNs, WaitKind kind, const char* context) = 0;
+        virtual std::variant<CompletionStatus, RhiError> Wait(uint64_t value, uint64_t timeoutNs,
+                                                              const char* context) = 0;
         virtual RhiError DescribeTimeout(const char* context) const = 0;
         virtual std::variant<std::monostate, NativeNotEnqueued, RhiError>
         Submit(CommandStorage& commands, uint64_t value, const SubmissionSync* sync,
@@ -143,7 +137,6 @@ namespace origo::rhi::detail
         virtual std::variant<std::unique_ptr<SwapchainBackend>, RhiError>
         CreateSwapchain(SurfaceBackend& surface, const SwapchainDesc& desc) = 0;
         virtual void RetainNativeUntilExit() = 0;
-        virtual void DisableSimulation() = 0;
     };
 
     struct CreatedDevice

@@ -74,18 +74,10 @@ namespace origo::rhi::vulkan
     }
 
     std::variant<CompletionStatus, RhiError> GraphicsQueue::Wait(uint64_t value, uint64_t timeoutNs,
-                                                                 detail::WaitKind kind,
                                                                  const char* context)
     {
-        const auto operation = kind == detail::WaitKind::Shutdown
-                                   ? FaultOperation::ShutdownTimelineWait
-                                   : FaultOperation::TimelineWait;
-        auto result = owner.Simulate(operation, "vkWaitSemaphores", context, value);
-        if (!result)
-        {
-            result = WaitForGraphics(owner.device, timeline, value, timeoutNs);
-        }
-        return ClassifyTimelineWait(*result, context);
+        const auto result = WaitForGraphics(owner.device, timeline, value, timeoutNs);
+        return ClassifyTimelineWait(result, context);
     }
 
     RhiError GraphicsQueue::DescribeTimeout(const char* context) const
@@ -97,15 +89,11 @@ namespace origo::rhi::vulkan
     GraphicsQueue::Submit(detail::CommandStorage& storage, uint64_t value,
                           const detail::SubmissionSync* sync, const char* context)
     {
-        auto result = owner.Simulate(FaultOperation::Submit, "vkQueueSubmit2", context, value);
-        if (!result)
-        {
-            const auto commands = static_cast<GraphicsCommands&>(storage).commands;
-            const auto present =
-                sync ? std::make_optional(static_cast<const SwapchainSync*>(sync)->native)
-                     : std::nullopt;
-            result = SubmitGraphics(queue, commands, timeline, value, present);
-        }
-        return ClassifySubmit(*result, context);
+        const auto commands = static_cast<GraphicsCommands&>(storage).commands;
+        const auto present =
+            sync ? std::make_optional(static_cast<const SwapchainSync*>(sync)->native)
+                 : std::nullopt;
+        const auto result = SubmitGraphics(queue, commands, timeline, value, present);
+        return ClassifySubmit(result, context);
     }
 }

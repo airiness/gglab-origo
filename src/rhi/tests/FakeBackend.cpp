@@ -7,6 +7,7 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace origo::rhi::fake
@@ -259,11 +260,12 @@ namespace origo::rhi::fake
                 return gpu.completed;
             }
 
-            std::variant<CompletionStatus, RhiError>
-            Wait(uint64_t value, uint64_t timeoutNs, detail::WaitKind kind, const char*) override
+            std::variant<CompletionStatus, RhiError> Wait(uint64_t value, uint64_t timeoutNs,
+                                                          const char* context) override
             {
-                const auto operation =
-                    kind == detail::WaitKind::Work ? Operation::Wait : Operation::ShutdownWait;
+                const auto operation = std::string_view(context).ends_with(" shutdown")
+                                           ? Operation::ShutdownWait
+                                           : Operation::Wait;
                 if (auto planned = gpu.Record(operation, value))
                 {
                     if (std::holds_alternative<RhiError>(*planned))
@@ -577,8 +579,6 @@ namespace origo::rhi::fake
             }
 
             void RetainNativeUntilExit() override { gpu.retainDevice = true; }
-            // The fake has no injected faults to switch off.
-            void DisableSimulation() override {}
 
             Gpu& gpu;
             Queue graphics;

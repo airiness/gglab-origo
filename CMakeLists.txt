@@ -43,9 +43,6 @@ add_library(origo_rhi STATIC
     src/rhi/vulkan/VulkanCommandList.cpp
     src/rhi/vulkan/VulkanDevice.cpp
     src/rhi/vulkan/VulkanDevice.h
-    src/rhi/vulkan/VulkanDeviceTestAccess.h
-    src/rhi/vulkan/VulkanFaultPlan.cpp
-    src/rhi/vulkan/VulkanFaultPlan.h
     src/rhi/vulkan/VulkanGraphics.cpp
     src/rhi/vulkan/VulkanGraphics.h
     src/rhi/vulkan/VulkanInstance.cpp
@@ -120,9 +117,9 @@ if(PROJECT_IS_TOP_LEVEL)
                    OUTPUT_VARIABLE headerPath)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${headerPath}")
         file(STRINGS "${headerPath}" faultInjection
-             REGEX "(WindowFaultTest|faultTest|FaultPlan|FaultRule|FaultOperation)")
+             REGEX "(WindowFaultTest|faultTest|FaultPlan|FaultRule|FaultOperation|DisableSimulation)")
         if(faultInjection)
-            message(FATAL_ERROR "Fault injection belongs in private RHI headers: ${header}")
+            message(FATAL_ERROR "Fault injection belongs in RHI tests: ${header}")
         endif()
         cmake_path(GET headerPath STEM name)
         set(check "${CMAKE_CURRENT_BINARY_DIR}/rhi_public_headers/${name}.cpp")
@@ -301,8 +298,7 @@ if(PROJECT_IS_TOP_LEVEL)
         )
         origo_set_msvc_options(origo-rhi-swapchain-tests)
         target_compile_definitions(origo-rhi-swapchain-tests PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
-        target_include_directories(origo-rhi-swapchain-tests PRIVATE src/rhi/vulkan)
-        target_link_libraries(origo-rhi-swapchain-tests PRIVATE origo::core origo::rhi Vulkan::Headers user32)
+        target_link_libraries(origo-rhi-swapchain-tests PRIVATE origo::rhi Vulkan::Headers user32)
         origo_deploy_agility_sdk(origo-rhi-swapchain-tests)
         set_property(TARGET origo-rhi-swapchain-tests PROPERTY FOLDER "Tests")
         origo_source_tree(origo-rhi-swapchain-tests src/rhi/tests)
@@ -331,14 +327,6 @@ if(PROJECT_IS_TOP_LEVEL)
                 origo_add_swapchain_test("origo-rhi-swapchain-${scenario}" "${scenario}")
                 origo_add_swapchain_test("origo-rhi-d3d12-swapchain-${scenario}" "${scenario}"
                     --backend d3d12 ${d3d12_validation})
-            endforeach()
-            foreach(scenario IN ITEMS
-                    submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
-                    present-not-enqueued cleanup-present-not-enqueued wait-timeout wait-exhausted
-                    device-lost execution-unknown shutdown-wait-timeout shutdown-device-lost
-                    rebuild-collect-error rebuild-device-lost)
-                origo_add_swapchain_test("origo-rhi-swapchain-${scenario}" "${scenario}"
-                    CONFIGURATIONS Debug Develop)
             endforeach()
             foreach(scenario IN ITEMS native-rebuild-collect-error native-shutdown-device-lost)
                 origo_add_swapchain_test("origo-rhi-swapchain-${scenario}" "${scenario}")

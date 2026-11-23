@@ -64,12 +64,12 @@ through CTest:
 ctest --test-dir build/windows-vs2026-x64 -C Develop --output-on-failure
 ```
 
-CTest registers each cancellation, rebuild, ownership and fault scenario by
-name (`origo-rhi-swapchain-*`). The test program selects an eligible
-presentation adapter and creates a hidden Win32 window. Fault scenarios are
-available in Debug and Develop. Each fault test checks its specific outcome,
-including any expected error exit, shutdown diagnostic and native objects kept
-until process exit.
+CTest runs shared RHI fault contracts on a fake backend (`origo-rhi-contract-*`)
+and checks Vulkan result classification (`origo-rhi-vulkan-classification`).
+These tests run without a GPU. The native cancellation, rebuild, ownership and
+Vulkan wait scenarios (`origo-rhi-swapchain-*`) select a presentation adapter and
+create a hidden Win32 window. The Vulkan wait scenarios run in all build
+configurations. The retired present-fence scenario requires present fences.
 
 The D3D12 entries (`origo-rhi-d3d12-swapchain-*`) exercise the same six
 cancellation scenarios, FIFO rebuild, MAILBOX rejection and object ownership,
@@ -94,9 +94,10 @@ Use `--test-program` to select another build, `--adapter` for a specific UUID,
 or `--case` to run a named scenario. Add `--backend d3d12` to run the D3D12
 cases with the Debug Layer instead of the Vulkan layers. `--adapter` then takes
 `luid:<16 hex digits>`, and the build needs
-`-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON`. By default the runner runs every case the
-test program lists with `--list-cases`, so a Release build skips the fault
-scenarios. The runner writes one log per case and a
+`-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON`. The default suite runs the cancellation,
+rebuild and ownership scenarios offered by the test program. Select the Vulkan
+wait fault scenarios with `--case native-shutdown-device-lost` or
+`--case native-rebuild-collect-error`. The runner writes one log per case and a
 `manifest.json`. Run `python -m unittest discover -s src/rhi/tests` for the
 runner's CPU-only checks.
 

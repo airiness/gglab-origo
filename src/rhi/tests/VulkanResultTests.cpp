@@ -127,17 +127,18 @@ namespace
 
     void CheckPresentationDiagnostics()
     {
-        for (const auto context : {"retired swapchain presents", "swapchain rebuild collection"})
-        {
-            constexpr const char* operation = "vkWaitForFences";
-            CheckDiagnostic(vulkan::Error(operation, context, VK_ERROR_OUT_OF_HOST_MEMORY),
-                            operation, context, VK_ERROR_OUT_OF_HOST_MEMORY, RhiErrorKind::Backend);
-            CheckDiagnostic(vulkan::Error(operation, context, VK_ERROR_DEVICE_LOST), operation,
-                            context, VK_ERROR_DEVICE_LOST, RhiErrorKind::DeviceLost);
-        }
-        constexpr const char* operation = "vkDeviceWaitIdle";
-        constexpr const char* context = "swapchain shutdown: device idle";
-        CheckDiagnostic(vulkan::Error(operation, context, VK_ERROR_DEVICE_LOST), operation, context,
+        constexpr const char* waitForFences = "vkWaitForFences";
+        constexpr const char* retiredPresents = "retired swapchain presents";
+        CheckDiagnostic(vulkan::Error(waitForFences, retiredPresents, VK_ERROR_OUT_OF_HOST_MEMORY),
+                        waitForFences, retiredPresents, VK_ERROR_OUT_OF_HOST_MEMORY,
+                        RhiErrorKind::Backend);
+        CheckDiagnostic(vulkan::Error(waitForFences, retiredPresents, VK_ERROR_DEVICE_LOST),
+                        waitForFences, retiredPresents, VK_ERROR_DEVICE_LOST,
+                        RhiErrorKind::DeviceLost);
+
+        constexpr const char* waitIdle = "vkDeviceWaitIdle";
+        constexpr const char* shutdown = "swapchain shutdown: device idle";
+        CheckDiagnostic(vulkan::Error(waitIdle, shutdown, VK_ERROR_DEVICE_LOST), waitIdle, shutdown,
                         VK_ERROR_DEVICE_LOST, RhiErrorKind::DeviceLost);
     }
 }

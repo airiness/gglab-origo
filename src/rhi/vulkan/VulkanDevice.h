@@ -1,7 +1,6 @@
 #pragma once
 
 #include "../Backend.h"
-#include "VulkanFaultPlan.h"
 #include "VulkanGraphics.h"
 #include "VulkanResults.h"
 
@@ -72,7 +71,6 @@ namespace origo::rhi::vulkan
         std::variant<std::unique_ptr<detail::CommandStorage>, RhiError> CreateStorage() override;
         std::variant<uint64_t, RhiError> Query() override;
         std::variant<CompletionStatus, RhiError> Wait(uint64_t value, uint64_t timeoutNs,
-                                                      detail::WaitKind kind,
                                                       const char* context) override;
         RhiError DescribeTimeout(const char* context) const override;
         std::variant<std::monostate, detail::NativeNotEnqueued, RhiError>
@@ -108,18 +106,6 @@ namespace origo::rhi::vulkan
         CreateSwapchain(detail::SurfaceBackend& surface, const SwapchainDesc& desc) override;
 
         void RetainNativeUntilExit() override { retainNative = true; }
-        void DisableSimulation() override;
-        [[nodiscard]] std::optional<VkResult> Simulate([[maybe_unused]] FaultOperation operation,
-                                                       [[maybe_unused]] const char* api,
-                                                       [[maybe_unused]] const char* context,
-                                                       [[maybe_unused]] uint64_t value)
-        {
-#if ORIGO_DEVELOPMENT_BUILD
-            return faults.TryInject(operation, api, context, value);
-#else
-            return {};
-#endif
-        }
 
         VkPhysicalDevice gpu = VK_NULL_HANDLE;
         VkDevice device = VK_NULL_HANDLE;
@@ -129,9 +115,6 @@ namespace origo::rhi::vulkan
         uint64_t maxBufferSize = 0;
         bool retainNative = false;
         const char* presentFenceExtension = nullptr;
-#if ORIGO_DEVELOPMENT_BUILD
-        FaultPlan faults;
-#endif
         GraphicsQueue graphics{*this};
     };
 }

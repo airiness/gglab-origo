@@ -87,7 +87,7 @@ namespace origo::rhi
         if (queue.submitted)
         {
             auto waited = queue.WaitNative(queue.submitted, detail::kGraphicsWaitTimeoutNs,
-                                           detail::WaitKind::Shutdown, "device shutdown");
+                                           "device shutdown");
             if (const auto* error = std::get_if<RhiError>(&waited))
             {
                 if (error->kind != RhiErrorKind::DeviceLost)
@@ -120,12 +120,8 @@ namespace origo::rhi
         ORIGO_DEV_ASSERT(liveChildren == 0 && !graphics.m_Impl->pending);
         if (!drained)
         {
-            // Only real results decide whether native objects can be freed.
-            backend->DisableSimulation();
             if (const auto error = Drain())
             {
-                // The checks treat this marker as a failure: real results could not confirm
-                // completion either.
                 std::fprintf(stderr, "device teardown: completion unconfirmed (%s: %s)\n",
                              error->operation.c_str(), error->message.c_str());
             }

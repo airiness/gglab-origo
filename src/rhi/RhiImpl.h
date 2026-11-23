@@ -190,8 +190,7 @@ namespace origo::rhi
         // Always calls the native wait, even for a value already seen complete, so that
         // shutdown confirms its point through the backend.
         [[nodiscard]] std::variant<CompletionStatus, RhiError>
-        WaitNative(uint64_t value, uint64_t timeoutNs, detail::WaitKind operation,
-                   const char* context);
+        WaitNative(uint64_t value, uint64_t timeoutNs, const char* context);
         [[nodiscard]] detail::CommandStorage& Commands() const;
         // Discards what the pending batch recorded and opens its command storage again.
         [[nodiscard]] std::optional<RhiError> RestartBatch();

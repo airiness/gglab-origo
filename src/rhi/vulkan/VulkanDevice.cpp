@@ -98,13 +98,6 @@ namespace origo::rhi
         return static_cast<uint32_t>(std::numeric_limits<int32_t>::max());
     }
 
-    void vulkan::Device::DisableSimulation()
-    {
-#if ORIGO_DEVELOPMENT_BUILD
-        faults.Disable();
-#endif
-    }
-
     std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
     vulkan::Instance::CreateDevice(uint32_t index, const detail::SurfaceBackend* surface,
                                    const std::optional<TextureDesc>& colorReadback)

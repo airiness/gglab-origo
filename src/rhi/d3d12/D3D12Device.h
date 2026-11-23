@@ -28,8 +28,8 @@ namespace origo::rhi::d3d12
         uint64_t MaxSignalValue() const override { return UINT64_MAX - 1; }
         std::variant<std::unique_ptr<detail::CommandStorage>, RhiError> CreateStorage() override;
         std::variant<uint64_t, RhiError> Query() override;
-        std::variant<CompletionStatus, RhiError>
-        Wait(uint64_t value, uint64_t timeoutNs, detail::WaitKind, const char* context) override;
+        std::variant<CompletionStatus, RhiError> Wait(uint64_t value, uint64_t timeoutNs,
+                                                      const char* context) override;
         RhiError DescribeTimeout(const char* context) const override;
         std::variant<std::monostate, detail::NativeNotEnqueued, RhiError>
         Submit(detail::CommandStorage& storage, uint64_t value, const detail::SubmissionSync* sync,
@@ -62,7 +62,6 @@ namespace origo::rhi::d3d12
         std::variant<std::unique_ptr<detail::SwapchainBackend>, RhiError>
         CreateSwapchain(detail::SurfaceBackend&, const SwapchainDesc&) override;
         void RetainNativeUntilExit() override { retainNative = true; }
-        void DisableSimulation() override {}
         [[nodiscard]] RhiError Error(const char* operation, const char* context, HRESULT result,
                                      bool executionMayHaveStarted = false) const;
 
