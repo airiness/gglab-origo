@@ -2,6 +2,7 @@
 
 #include "../Backend.h"
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -11,8 +12,8 @@
 #include <vector>
 
 // A test backend without native objects. Tests script the native results and decide when submitted
-// work completes, and the shared RHI code runs on top of it unchanged. It has one adapter, one
-// device at a time and no presentation.
+// work completes, and the shared RHI code runs on top of it unchanged. Presentation uses an
+// in-memory surface and images. The fake has one adapter and one device at a time.
 namespace origo::rhi::fake
 {
     // The native operations that tests script and find in the call log.
@@ -29,18 +30,32 @@ namespace origo::rhi::fake
         Query,
         Wait,
         ShutdownWait,
-        Map
+        Map,
+        Acquire,
+        Present,
+        Rebuild,
+        DrainPresentation
     };
 
-    // A scripted native result. Submit accepts an error or a not-enqueued result, the waits an
-    // error or a timeout, and the other operations an error.
+    // A scripted native result. Submit and Present accept a not-enqueued result, the waits can
+    // time out, and all operations can report an error.
     using Outcome = std::variant<RhiError, detail::NativeNotEnqueued, CompletionStatus>;
 
     struct Call
     {
         Operation operation;
-        // The timeline value of a submission or wait, otherwise zero.
+        // The timeline value of a submission, present or wait, otherwise zero.
         uint64_t value = 0;
+    };
+
+    struct PresentedFrame
+    {
+        uint64_t generation;
+        uint32_t imageIndex;
+        uint64_t point;
+        std::optional<std::array<float, 4>> color;
+
+        bool operator==(const PresentedFrame&) const = default;
     };
 
     // Native objects that still exist. Objects kept until exit stay counted.
@@ -51,6 +66,9 @@ namespace origo::rhi::fake
         size_t storages = 0;
         size_t textures = 0;
         size_t buffers = 0;
+        size_t surfaces = 0;
+        size_t swapchains = 0;
+        size_t swapchainImages = 0;
     };
 
     // The native side of the fake adapter. It must outlive every instance created from it.
@@ -64,6 +82,7 @@ namespace origo::rhi::fake
         [[nodiscard]] size_t CountCalls(Operation operation) const;
 
         std::vector<Call> calls;
+        std::vector<PresentedFrame> presented;
         LiveObjects live;
         // Native rules the shared code broke, such as destroying an object that submitted work
         // still uses.

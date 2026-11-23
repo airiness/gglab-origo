@@ -191,10 +191,14 @@ if(PROJECT_IS_TOP_LEVEL)
     set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY FOLDER "Tests")
     origo_source_tree(origo-rhi-adapter-selection-tests src/rhi/tests)
     add_executable(origo-rhi-contract-tests EXCLUDE_FROM_ALL
+        src/rhi/tests/ContractTestSupport.h
         src/rhi/tests/ContractTests.cpp
         src/rhi/tests/FakeBackend.cpp
         src/rhi/tests/FakeBackend.h
     )
+    if(WIN32)
+        target_sources(origo-rhi-contract-tests PRIVATE src/rhi/tests/WindowContractTests.cpp)
+    endif()
     origo_set_msvc_options(origo-rhi-contract-tests)
     target_link_libraries(origo-rhi-contract-tests PRIVATE origo::core origo::rhi)
     set_property(TARGET origo-rhi-contract-tests PROPERTY FOLDER "Tests")
@@ -215,6 +219,16 @@ if(PROJECT_IS_TOP_LEVEL)
                                   device-lost execution-unknown shutdown-timeout)
             add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})
         endforeach()
+        if(WIN32)
+            foreach(scenario IN ITEMS
+                    submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
+                    present-not-enqueued cleanup-present-not-enqueued wait-timeout wait-exhausted
+                    shutdown-timeout shutdown-unconfirmed device-lost execution-unknown
+                    rebuild-collect-error rebuild-device-lost)
+                add_test(NAME origo-rhi-contract-window-${scenario}
+                         COMMAND origo-rhi-contract-tests window-${scenario})
+            endforeach()
+        endif()
     endif()
     if(WIN32)
         option(ORIGO_BUILD_D3D12_CAPABILITY_PROBE "Build the D3D12 capability probe" OFF)

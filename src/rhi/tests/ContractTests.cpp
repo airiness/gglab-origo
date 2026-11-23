@@ -1,95 +1,21 @@
-#include "FakeBackend.h"
+#include "ContractTestSupport.h"
 
-#include <algorithm>
-#include <format>
-#include <initializer_list>
+#include <origo/core/Platform.h>
+
 #include <iostream>
-#include <optional>
-#include <ranges>
-#include <stdexcept>
-#include <string>
-#include <string_view>
-#include <type_traits>
-#include <utility>
-#include <variant>
 
 // Contracts of the shared RHI code, checked on the fake backend without a GPU.
 namespace
 {
-    namespace rhi = origo::rhi;
-    namespace fake = rhi::fake;
-    using fake::Operation;
-    using rhi::CompletionStatus;
-    using rhi::RhiErrorKind;
+    using namespace origo::rhi::tests;
+    namespace fake = origo::rhi::fake;
 
-    constexpr uint64_t kWaitTimeoutNs = 1'000'000;
     constexpr rhi::TextureDesc kTarget{4, 4};
     constexpr rhi::TextureTransition kToColorTarget{
         rhi::ImageLayout::Undefined,
         rhi::ImageLayout::ColorAttachment,
         {rhi::PipelineStage::None, rhi::Access::None},
         {rhi::PipelineStage::ColorAttachmentOutput, rhi::Access::ColorAttachmentWrite}};
-
-    void Require(bool condition, const std::string& message)
-    {
-        if (!condition)
-        {
-            throw std::runtime_error(message);
-        }
-    }
-
-    void CheckError(const rhi::RhiError& error)
-    {
-        throw std::runtime_error(error.operation + ": " + error.message);
-    }
-
-    void Check(const std::optional<rhi::RhiError>& error)
-    {
-        if (error)
-        {
-            CheckError(*error);
-        }
-    }
-
-    template <class Expected = void, class First, class... Results>
-    auto Take(std::variant<First, Results...> result)
-    {
-        using Value = std::conditional_t<std::is_void_v<Expected>, First, Expected>;
-        if (auto* value = std::get_if<Value>(&result))
-        {
-            return std::move(*value);
-        }
-        if (const auto* error = std::get_if<rhi::RhiError>(&result))
-        {
-            CheckError(*error);
-        }
-        throw std::runtime_error("unexpected RHI result");
-    }
-
-    rhi::Device CreateDevice(rhi::Instance& instance)
-    {
-        const auto candidates = Take(instance.EnumerateAdapters());
-        Require(candidates.size() == 1 && candidates.front().rejectionReasons.empty(),
-                "the fake adapter is not usable");
-        return Take(instance.CreateDevice(candidates.front().id));
-    }
-
-    void RequireNoViolations(const fake::Gpu& gpu)
-    {
-        if (!gpu.violations.empty())
-        {
-            throw std::runtime_error("native rule broken: " + gpu.violations.front());
-        }
-    }
-
-    void RequireClean(const fake::Gpu& gpu)
-    {
-        RequireNoViolations(gpu);
-        const auto& live = gpu.live;
-        Require(!live.instances && !live.devices && !live.storages && !live.textures &&
-                    !live.buffers,
-                "native objects remained after teardown");
-    }
 
     void RequireRetained(const fake::Gpu& gpu, size_t storages)
     {
@@ -98,34 +24,6 @@ namespace
         Require(gpu.live.storages == storages, "in-flight command storage was not retained");
         Require(gpu.live.textures == 1 && !gpu.live.buffers, "in-flight texture was not retained");
         RequireNoViolations(gpu);
-    }
-
-    void RequireCalls(const fake::Gpu& gpu, Operation operation,
-                      std::initializer_list<uint64_t> expected, const char* message)
-    {
-        const auto matches = [operation](const fake::Call& call)
-        { return call.operation == operation; };
-        auto values =
-            gpu.calls | std::views::filter(matches) | std::views::transform(&fake::Call::value);
-        Require(std::ranges::equal(values, expected), message);
-    }
-
-    void RequireError(const rhi::RhiError& actual, const rhi::RhiError& expected)
-    {
-        Require(actual.kind == expected.kind && actual.operation == expected.operation &&
-                    actual.message == expected.message,
-                std::format("expected {}: {}, got {}: {}", expected.operation, expected.message,
-                            actual.operation, actual.message));
-    }
-
-    void RequireShutdownError(rhi::Device& device, rhi::RhiError expected, uint64_t submitted,
-                              uint64_t confirmed)
-    {
-        const auto error = std::move(device).Shutdown();
-        Require(error.has_value(), "device shutdown did not report the fault");
-        expected.message += std::format("; last submitted timeline {}, last confirmed timeline {}",
-                                        submitted, confirmed);
-        RequireError(*error, expected);
     }
 
     rhi::SyncPoint SubmitEmpty(rhi::Queue& queue)
@@ -366,6 +264,12 @@ int main(int argc, char** argv)
                 return 0;
             }
         }
+#if ORIGO_PLATFORM(WINDOWS)
+        if (origo::rhi::tests::RunWindowContract(name))
+        {
+            return 0;
+        }
+#endif
         throw std::runtime_error("unknown contract test: " + std::string(name));
     }
     catch (const std::exception& error)

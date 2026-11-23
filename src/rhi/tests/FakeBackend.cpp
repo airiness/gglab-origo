@@ -68,9 +68,14 @@ namespace origo::rhi::fake
 
         struct Texture final : detail::TextureBackend
         {
-            explicit Texture(Gpu& gpu) : resource(gpu, &LiveObjects::textures, "texture") {}
+            explicit Texture(Gpu& gpu)
+                : owned(std::in_place, gpu, &LiveObjects::textures, "texture"), id(owned->GetId())
+            {
+            }
+            explicit Texture(uint64_t borrowedId) : id(borrowedId) {}
 
-            Resource resource;
+            std::optional<Resource> owned;
+            uint64_t id;
         };
 
         struct Buffer final : detail::BufferBackend
@@ -134,6 +139,7 @@ namespace origo::rhi::fake
                 }
                 state = State::Initial;
                 resources.clear();
+                windowClear.reset();
                 return {};
             }
 
@@ -161,18 +167,23 @@ namespace origo::rhi::fake
 
             void Barrier(detail::TextureBackend& texture, const TextureTransition&) override
             {
-                Use(static_cast<Texture&>(texture).resource);
+                Use(static_cast<Texture&>(texture).id);
             }
 
             void Barrier(detail::BufferBackend& buffer, AccessScope, AccessScope) override
             {
-                Use(static_cast<Buffer&>(buffer).resource);
+                Use(static_cast<Buffer&>(buffer).resource.GetId());
             }
 
             void BeginClear(detail::TextureBackend& texture, const TextureDesc&,
-                            const std::array<float, 4>&) override
+                            const std::array<float, 4>& color) override
             {
-                Use(static_cast<Texture&>(texture).resource);
+                const auto& target = static_cast<Texture&>(texture);
+                Use(target.id);
+                if (!target.owned)
+                {
+                    windowClear = WindowClear{target.id, color};
+                }
             }
 
             void EndClear() override { Expect(State::Recording, "recorded outside recording"); }
@@ -180,8 +191,8 @@ namespace origo::rhi::fake
             void Copy(detail::TextureBackend& texture, const TextureDesc&,
                       detail::BufferBackend& buffer, BufferImageLayout) override
             {
-                Use(static_cast<Texture&>(texture).resource);
-                Use(static_cast<Buffer&>(buffer).resource);
+                Use(static_cast<Texture&>(texture).id);
+                Use(static_cast<Buffer&>(buffer).resource.GetId());
             }
 
             void Expect(State expected, const char* violation)
@@ -192,17 +203,38 @@ namespace origo::rhi::fake
                 }
             }
 
-            void Use(const Resource& resource)
+            void Use(uint64_t id)
             {
                 Expect(State::Recording, "recorded outside recording");
-                resources.push_back(resource.GetId());
+                resources.push_back(id);
             }
+
+            struct WindowClear
+            {
+                uint64_t image;
+                std::array<float, 4> color;
+            };
 
             Gpu& gpu;
             State state = State::Initial;
             // The resources the recorded commands name, by id.
             std::vector<uint64_t> resources;
+            std::optional<WindowClear> windowClear;
             uint64_t lastUse = 0;
+        };
+
+        struct ImageSubmission
+        {
+            uint64_t point = 0;
+            std::optional<std::array<float, 4>> color;
+        };
+
+        struct WindowSync final : detail::SubmissionSync
+        {
+            explicit WindowSync(ImageSubmission& submission) : submission(submission) {}
+
+            ImageSubmission& submission;
+            uint64_t image = 0;
         };
 
         struct Queue final : detail::QueueBackend
@@ -256,8 +288,8 @@ namespace origo::rhi::fake
             }
 
             std::variant<std::monostate, detail::NativeNotEnqueued, RhiError>
-            Submit(detail::CommandStorage& storage, uint64_t value, const detail::SubmissionSync*,
-                   const char*) override
+            Submit(detail::CommandStorage& storage, uint64_t value,
+                   const detail::SubmissionSync* sync, const char*) override
             {
                 auto& commands = static_cast<Commands&>(storage);
                 if (auto planned = gpu.Record(Operation::Submit, value))
@@ -268,14 +300,14 @@ namespace origo::rhi::fake
                     }
                     // Any other failure leaves the execution of the work unknown, so the fake
                     // treats it as submitted.
-                    Enqueue(commands, value);
+                    Enqueue(commands, value, sync);
                     return TakeError(std::move(*planned));
                 }
-                Enqueue(commands, value);
+                Enqueue(commands, value, sync);
                 return std::monostate{};
             }
 
-            void Enqueue(Commands& commands, uint64_t value)
+            void Enqueue(Commands& commands, uint64_t value, const detail::SubmissionSync* sync)
             {
                 commands.Expect(Commands::State::Executable,
                                 "submitted a command storage that was not ended");
@@ -295,9 +327,209 @@ namespace origo::rhi::fake
                 }
                 commands.lastUse = value;
                 gpu.submitted = std::max(gpu.submitted, value);
+                if (sync)
+                {
+                    const auto& window = static_cast<const WindowSync&>(*sync);
+                    window.submission.point = value;
+                    if (std::ranges::find(commands.resources, window.image) ==
+                        commands.resources.end())
+                    {
+                        gpu.RecordViolation("submitted commands for a different native image");
+                    }
+                    if (commands.windowClear && commands.windowClear->image == window.image)
+                    {
+                        window.submission.color = commands.windowClear->color;
+                    }
+                }
             }
 
             Gpu& gpu;
+        };
+
+        struct Surface final : detail::SurfaceBackend
+        {
+            Surface(Gpu& gpu, const bool& retainInstance) : gpu(gpu), retainInstance(retainInstance)
+            {
+                ++gpu.live.surfaces;
+            }
+
+            ~Surface() override
+            {
+                if (!retainInstance)
+                {
+                    --gpu.live.surfaces;
+                }
+            }
+
+            Gpu& gpu;
+            const bool& retainInstance;
+        };
+
+        class WindowSwapchain final : public detail::SwapchainBackend
+        {
+        public:
+            WindowSwapchain(Gpu& gpu, const SwapchainDesc& desc)
+                : m_Gpu(gpu),
+                  m_Info{desc.extent, kImageCount, TextureFormat::Rgba8Unorm, desc.presentMode, 1}
+            {
+                AddImages();
+                ++m_Gpu.live.swapchains;
+            }
+
+            ~WindowSwapchain() override
+            {
+                if (!m_Gpu.retainDevice && !m_Gpu.lost && m_LastPresented && !m_Drained)
+                {
+                    m_Gpu.RecordViolation("destroyed a swapchain before draining presentation");
+                }
+                DestroyDeviceObject(m_Gpu, m_Gpu.live.swapchains, m_Submission.point, "swapchain");
+            }
+
+            SwapchainInfo GetInfo() const override { return m_Info; }
+
+            std::unique_ptr<detail::TextureBackend> BorrowImage(uint32_t index) override
+            {
+                return std::make_unique<Texture>(ImageId(index));
+            }
+
+            std::variant<detail::AcquiredIndex, AcquireStatus, RhiError>
+            Acquire(uint64_t, detail::QueueProgress&) override
+            {
+                if (auto planned = m_Gpu.Record(Operation::Acquire))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                if (m_Acquired)
+                {
+                    m_Gpu.RecordViolation("acquired before the previous native image was returned");
+                    return RhiError{"fake acquire", "an image is still outstanding"};
+                }
+                const uint32_t index = m_NextImage;
+                m_NextImage = (index + 1) % kImageCount;
+                m_Acquired = index;
+                m_Sync.image = ImageId(index);
+                m_Submission = {};
+                return detail::AcquiredIndex{index, false};
+            }
+
+            std::variant<const detail::SubmissionSync*, RhiError>
+            PrepareSubmit(uint32_t index) override
+            {
+                if (m_Acquired != index || m_Submission.point)
+                {
+                    m_Gpu.RecordViolation("prepared a submission without its native acquire");
+                    return RhiError{"fake prepare submit", "the image cannot be submitted"};
+                }
+                return &m_Sync;
+            }
+
+            void Submitted(uint32_t index, uint64_t value) override
+            {
+                if (m_Acquired != index || m_Submission.point != value)
+                {
+                    m_Gpu.RecordViolation("acknowledged a submission without a native signal");
+                }
+            }
+
+            std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError,
+                         RhiError>
+            Present(uint32_t index, uint64_t point, detail::QueueProgress&) override
+            {
+                auto planned = m_Gpu.Record(Operation::Present, point);
+                if (m_Acquired != index || !point || m_Submission.point != point)
+                {
+                    m_Gpu.RecordViolation("presented without a matching native image submission");
+                    return RhiError{"fake present", "the image has no matching submission"};
+                }
+                if (planned)
+                {
+                    if (auto* rejected = std::get_if<detail::NativeNotEnqueued>(&*planned))
+                    {
+                        return std::move(*rejected);
+                    }
+                    return TakeError(std::move(*planned));
+                }
+                m_Gpu.presented.push_back({m_Info.generation, index, point, m_Submission.color});
+                m_LastPresented = point;
+                m_Acquired.reset();
+                m_Drained = false;
+                return PresentStatus::Presented;
+            }
+
+            std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,
+                                                          detail::QueueProgress& progress) override
+            {
+                if (!extent.width || !extent.height)
+                {
+                    return RebuildStatus::Deferred;
+                }
+                const auto waited =
+                    progress.Wait(progress.LastSubmitted(), detail::kGraphicsWaitTimeoutNs);
+                if (const auto* error = std::get_if<RhiError>(&waited))
+                {
+                    return *error;
+                }
+                if (std::get<CompletionStatus>(waited) == CompletionStatus::Timeout)
+                {
+                    return RhiError{"fake rebuild", "work is still pending"};
+                }
+                AddImages();
+                m_Info.extent = extent;
+                ++m_Info.generation;
+                m_NextImage = 0;
+                // The scripted result is the collection outcome after publication.
+                if (auto planned = m_Gpu.Record(Operation::Rebuild))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                return RebuildStatus::Rebuilt;
+            }
+
+            std::optional<RhiError> DrainPresentation(detail::QueueProgress& progress) override
+            {
+                if (auto planned = m_Gpu.Record(Operation::DrainPresentation))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                if (!m_Gpu.lost && progress.LastCompleted() < m_LastPresented)
+                {
+                    m_Gpu.RecordViolation(
+                        "drained presentation before confirming its graphics work");
+                    return RhiError{"fake drain presentation", "graphics work is still pending"};
+                }
+                m_Drained = true;
+                return {};
+            }
+
+        private:
+            static constexpr uint32_t kImageCount = 2;
+
+            void AddImages()
+            {
+                std::array<std::unique_ptr<Resource>, kImageCount> images;
+                for (auto& image : images)
+                {
+                    image = std::make_unique<Resource>(m_Gpu, &LiveObjects::swapchainImages,
+                                                       "swapchain image");
+                }
+                m_Generations.push_back(std::move(images));
+            }
+
+            uint64_t ImageId(uint32_t index) const
+            {
+                return m_Generations.back().at(index)->GetId();
+            }
+
+            Gpu& m_Gpu;
+            SwapchainInfo m_Info;
+            // Keep all fake images until close. Native generation retirement has its own tests.
+            std::vector<std::array<std::unique_ptr<Resource>, kImageCount>> m_Generations;
+            std::optional<uint32_t> m_Acquired;
+            uint32_t m_NextImage = 0;
+            ImageSubmission m_Submission;
+            WindowSync m_Sync{m_Submission};
+            uint64_t m_LastPresented = 0;
+            bool m_Drained = false;
         };
 
         struct Device final : detail::DeviceBackend
@@ -339,9 +571,9 @@ namespace origo::rhi::fake
             }
 
             std::variant<std::unique_ptr<detail::SwapchainBackend>, RhiError>
-            CreateSwapchain(detail::SurfaceBackend&, const SwapchainDesc&) override
+            CreateSwapchain(detail::SurfaceBackend&, const SwapchainDesc& desc) override
             {
-                return RhiError{"create swapchain", "the fake backend has no presentation"};
+                return std::make_unique<WindowSwapchain>(gpu, desc);
             }
 
             void RetainNativeUntilExit() override { gpu.retainDevice = true; }
@@ -374,15 +606,10 @@ namespace origo::rhi::fake
             const std::vector<BackendDetail>& GetBackendDetails() const override { return details; }
 
             std::variant<std::vector<AdapterCandidate>, RhiError>
-            Enumerate(const detail::SurfaceBackend* surface,
-                      const std::optional<TextureDesc>&) override
+            Enumerate(const detail::SurfaceBackend*, const std::optional<TextureDesc>&) override
             {
                 AdapterCandidate candidate;
                 candidate.adapter = DescribeAdapter();
-                if (surface)
-                {
-                    candidate.rejectionReasons.push_back("the fake backend has no presentation");
-                }
                 return std::vector{std::move(candidate)};
             }
 
@@ -408,7 +635,7 @@ namespace origo::rhi::fake
             std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
             CreateSurface(Win32WindowHandle) override
             {
-                return RhiError{"create surface", "the fake backend has no presentation"};
+                return std::make_unique<Surface>(gpu, retainNative);
             }
 
             void RetainNativeUntilExit() override { retainNative = true; }
@@ -423,10 +650,11 @@ namespace origo::rhi::fake
     {
         const bool wait = operation == Operation::Wait || operation == Operation::ShutdownWait;
         const auto* status = std::get_if<CompletionStatus>(&outcome);
-        const bool accepted = std::holds_alternative<RhiError>(outcome) ||
-                              (operation == Operation::Submit &&
-                               std::holds_alternative<detail::NativeNotEnqueued>(outcome)) ||
-                              (wait && status && *status == CompletionStatus::Timeout);
+        const bool accepted =
+            std::holds_alternative<RhiError>(outcome) ||
+            ((operation == Operation::Submit || operation == Operation::Present) &&
+             std::holds_alternative<detail::NativeNotEnqueued>(outcome)) ||
+            (wait && status && *status == CompletionStatus::Timeout);
         if (!call || !accepted)
         {
             throw std::invalid_argument("the fake operation cannot report this outcome");

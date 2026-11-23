@@ -1,0 +1,506 @@
+#include "ContractTestSupport.h"
+
+namespace origo::rhi::tests
+{
+    namespace
+    {
+        using Color = std::array<float, 4>;
+
+        constexpr Color kRed{1.0f, 0.0f, 0.0f, 1.0f};
+        constexpr Color kCyan{0.0f, 1.0f, 1.0f, 1.0f};
+        constexpr Color kReturnColor{0.0f, 0.0f, 0.0f, 1.0f};
+        constexpr rhi::Extent2D kExtent{4, 4};
+        constexpr rhi::Extent2D kRebuiltExtent{8, 6};
+        constexpr fake::PresentedFrame kWarmup{1, 0, 1, kRed};
+        constexpr fake::PresentedFrame kTarget{1, 1, 2, kCyan};
+        constexpr fake::PresentedFrame kReturned{1, 1, 2, kReturnColor};
+
+        struct Window
+        {
+            explicit Window(fake::Gpu& gpu)
+                : instance(fake::CreateInstance(gpu)),
+                  surface(Take(rhi::Surface::Create(instance, {}))),
+                  device(CreateDevice(instance, &surface)), queue(device.GetGraphicsQueue()),
+                  swapchain(Take(rhi::Swapchain::Create(device, queue, surface, {kExtent})))
+            {
+            }
+
+            rhi::Instance instance;
+            rhi::Surface surface;
+            rhi::Device device;
+            rhi::Queue& queue;
+            rhi::Swapchain swapchain;
+        };
+
+        struct ImageIdentity
+        {
+            uint64_t acquisition;
+            uint64_t generation;
+            uint32_t index;
+
+            bool operator==(const ImageIdentity&) const = default;
+        };
+
+        template <class Image> ImageIdentity Identify(const Image& image)
+        {
+            return {image.GetAcquisitionId(), image.GetGeneration(), image.GetImageIndex()};
+        }
+
+        struct RecordedFrame
+        {
+            rhi::AcquiredImage image;
+            rhi::CommandList list;
+        };
+
+        RecordedFrame RecordFrame(Window& window, const Color& color)
+        {
+            auto image = Take(window.swapchain.Acquire(kWaitTimeoutNs));
+            const auto& texture = image.GetTexture();
+            const auto extent = window.swapchain.GetInfo().extent;
+            const auto desc = texture.GetDesc();
+            Require(desc.width == extent.width && desc.height == extent.height,
+                    "the acquired texture does not match the current generation extent");
+
+            constexpr rhi::AccessScope kColorWrite{rhi::PipelineStage::ColorAttachmentOutput,
+                                                   rhi::Access::ColorAttachmentWrite};
+            constexpr rhi::AccessScope kNoAccess{rhi::PipelineStage::None, rhi::Access::None};
+            auto list = Take(window.queue.Begin());
+            Check(
+                list.Barrier(texture, {rhi::ImageLayout::Undefined,
+                                       rhi::ImageLayout::ColorAttachment, kNoAccess, kColorWrite}));
+            Check(list.BeginRendering(texture, color));
+            Check(list.EndRendering());
+            Check(list.Barrier(texture, {rhi::ImageLayout::ColorAttachment,
+                                         rhi::ImageLayout::Present, kColorWrite, kNoAccess}));
+            return {std::move(image), std::move(list)};
+        }
+
+        void Present(Window& window, rhi::PresentableImage&& image)
+        {
+            Require(Take(window.swapchain.Present(std::move(image))) ==
+                        rhi::PresentStatus::Presented,
+                    "expected a successful presentation");
+        }
+
+        void Confirm(rhi::Queue& queue, rhi::SyncPoint point)
+        {
+            Require(Take(queue.Wait(point, kWaitTimeoutNs)) == CompletionStatus::Completed,
+                    "the submitted frame did not complete");
+        }
+
+        rhi::SyncPoint PresentFrame(Window& window, const Color& color)
+        {
+            auto frame = RecordFrame(window, color);
+            auto sent = Take(window.queue.Submit(std::move(frame.list), std::move(frame.image)));
+            Present(window, std::move(sent.image));
+            return sent.point;
+        }
+
+        void WarmUp(Window& window)
+        {
+            const auto first = PresentFrame(window, kRed);
+            Require(first.GetValue() == kWarmup.point, "unexpected first frame point");
+            Confirm(window.queue, first);
+        }
+
+        void Close(Window& window)
+        {
+            Check(std::move(window.swapchain).Shutdown());
+            Check(std::move(window.device).Shutdown());
+        }
+
+        void RequireFrames(const fake::Gpu& gpu, std::initializer_list<fake::PresentedFrame> frames)
+        {
+            Require(std::ranges::equal(gpu.presented, frames),
+                    "unexpected native image, point or clear in the presentation sequence");
+        }
+
+        void RequireCompletedPair(const fake::Gpu& gpu, const fake::PresentedFrame& target)
+        {
+            RequireFrames(gpu, {kWarmup, target});
+            Require(gpu.CountCalls(Operation::Acquire) == 2, "expected two native acquires");
+            Require(gpu.CountCalls(Operation::CreateStorage) == 1,
+                    "the confirmed first frame's command storage was not reused");
+            RequireCalls(gpu, Operation::Wait, {kWarmup.point, target.point},
+                         "work waits did not confirm the two frames in order");
+            RequireCalls(gpu, Operation::ShutdownWait, {target.point, target.point},
+                         "swapchain and device did not each wait for the last frame");
+            RequireClean(gpu);
+        }
+
+        void RequireSwapchainError(Window& window, rhi::RhiError expected, uint64_t submitted,
+                                   uint64_t confirmed,
+                                   std::optional<ImageIdentity> outstanding = std::nullopt)
+        {
+            const auto error = std::move(window.swapchain).Shutdown();
+            Require(error.has_value(), "swapchain shutdown did not report the failure");
+            expected.message += std::format(
+                "; last submitted timeline {}, last confirmed timeline {}", submitted, confirmed);
+            if (outstanding)
+            {
+                expected.message += std::format(
+                    "; unreturned acquisition {} (generation {}, image {}, acquired)",
+                    outstanding->acquisition, outstanding->generation, outstanding->index);
+            }
+            else
+            {
+                expected.message += "; no unreturned image";
+            }
+            RequireError(*error, expected);
+        }
+
+        void RequireRetainedWindow(const fake::Gpu& gpu)
+        {
+            Require(gpu.live.instances == 1, "the native instance did not survive teardown");
+            Require(gpu.live.surfaces == 1, "the native surface did not survive teardown");
+            Require(gpu.live.devices == 1, "the native device did not survive teardown");
+            Require(gpu.live.swapchains == 1 && gpu.live.swapchainImages == 2,
+                    "the native swapchain or its images did not survive teardown");
+            Require(gpu.live.storages == 1, "the native command storage did not survive teardown");
+            RequireNoViolations(gpu);
+        }
+
+        const rhi::RhiError kRejectedSubmit{"fake submit", "work was not enqueued"};
+
+        void CheckWindowSubmitRetry()
+        {
+            fake::Gpu gpu;
+            gpu.Plan(Operation::Submit, 2, rhi::detail::NativeNotEnqueued{kRejectedSubmit});
+            {
+                Window window(gpu);
+                WarmUp(window);
+                auto frame = RecordFrame(window, kCyan);
+                const auto identity = Identify(frame.image);
+                auto rejected = Take<rhi::ImageNotEnqueued>(
+                    window.queue.Submit(std::move(frame.list), std::move(frame.image)));
+                RequireError(rejected.error, kRejectedSubmit);
+                Require(Identify(rejected.image) == identity,
+                        "submit retry changed the acquire token");
+                Require(gpu.submitted == kWarmup.point, "a rejected submit advanced the timeline");
+
+                auto sent =
+                    Take(window.queue.Submit(std::move(rejected.list), std::move(rejected.image)));
+                Require(Identify(sent.image) == identity, "submit settled a different acquisition");
+                Require(sent.point.GetValue() == kTarget.point,
+                        "submit retry changed the reservation");
+                Present(window, std::move(sent.image));
+                Confirm(window.queue, sent.point);
+                Close(window);
+            }
+            RequireCalls(gpu, Operation::Submit, {1, 2, 2},
+                         "submit retry used a different native point");
+            RequireCompletedPair(gpu, kTarget);
+        }
+
+        void CheckWindowReturn(bool exhaust)
+        {
+            fake::Gpu gpu;
+            gpu.Plan(Operation::Submit, 2, rhi::detail::NativeNotEnqueued{kRejectedSubmit},
+                     exhaust);
+            {
+                Window window(gpu);
+                WarmUp(window);
+                ImageIdentity identity;
+                {
+                    auto frame = RecordFrame(window, kCyan);
+                    identity = Identify(frame.image);
+                    auto rejected = Take<rhi::CancelNotEnqueued>(window.swapchain.CancelAcquired(
+                        std::move(frame.image), std::move(frame.list)));
+                    RequireError(rejected.error, kRejectedSubmit);
+                    Require(Identify(rejected.image) == identity,
+                            "return retry changed the acquire token");
+                    Require(gpu.submitted == kWarmup.point,
+                            "a rejected return advanced the timeline");
+
+                    auto retried = window.swapchain.CancelAcquired(std::move(rejected.image),
+                                                                   std::move(rejected.list));
+                    if (exhaust)
+                    {
+                        const auto again = Take<rhi::CancelNotEnqueued>(std::move(retried));
+                        RequireError(again.error, kRejectedSubmit);
+                        Require(Identify(again.image) == identity,
+                                "the second failed return changed the acquire token");
+                    }
+                    else
+                    {
+                        auto returned = Take(std::move(retried));
+                        Require(returned.point.GetValue() == kTarget.point,
+                                "return retry changed the reservation");
+                        Require(Identify(returned.image) == identity,
+                                "return settled a different acquisition");
+                        Present(window, std::move(returned.image));
+                        Confirm(window.queue, returned.point);
+                    }
+                }
+
+                if (exhaust)
+                {
+                    RequireSwapchainError(window,
+                                          {"swapchain shutdown",
+                                           "an acquired image was never returned",
+                                           {},
+                                           RhiErrorKind::InvalidUsage},
+                                          kWarmup.point, kWarmup.point, identity);
+                    Check(std::move(window.device).Shutdown());
+                }
+                else
+                {
+                    Close(window);
+                }
+            }
+            RequireCalls(gpu, Operation::Submit, {1, 2, 2},
+                         "return retry used a different native point");
+            if (exhaust)
+            {
+                RequireFrames(gpu, {kWarmup});
+                Require(gpu.CountCalls(Operation::Acquire) == 2, "expected two native acquires");
+                RequireCalls(gpu, Operation::ShutdownWait, {1, 1},
+                             "teardown waited for a rejected return");
+                RequireClean(gpu);
+            }
+            else
+            {
+                RequireCompletedPair(gpu, kReturned);
+            }
+        }
+
+        void CheckWindowPresentRetry(bool cleanup)
+        {
+            fake::Gpu gpu;
+            const rhi::RhiError error{"fake present", "presentation was not enqueued"};
+            gpu.Plan(Operation::Present, 2, rhi::detail::NativeNotEnqueued{error});
+            {
+                Window window(gpu);
+                WarmUp(window);
+                auto frame = RecordFrame(window, kCyan);
+                const auto identity = Identify(frame.image);
+                auto sent = [&]() -> rhi::SubmittedImage
+                {
+                    if (cleanup)
+                    {
+                        auto returned = Take(window.swapchain.CancelAcquired(
+                            std::move(frame.image), std::move(frame.list)));
+                        return {returned.point, std::move(returned.image)};
+                    }
+                    return Take(window.queue.Submit(std::move(frame.list), std::move(frame.image)));
+                }();
+                auto rejected =
+                    Take<rhi::PresentNotEnqueued>(window.swapchain.Present(std::move(sent.image)));
+                RequireError(rejected.error, error);
+                Require(Identify(rejected.image) == identity,
+                        "present retry changed the image token");
+                RequireFrames(gpu, {kWarmup});
+                Present(window, std::move(rejected.image));
+                Confirm(window.queue, sent.point);
+                Close(window);
+            }
+            RequireCalls(gpu, Operation::Submit, {1, 2},
+                         "present retry submitted graphics work again");
+            RequireCalls(gpu, Operation::Present, {1, 2, 2},
+                         "present retry used a different native point");
+            RequireCompletedPair(gpu, cleanup ? kReturned : kTarget);
+        }
+
+        void CheckWindowWaitTimeout()
+        {
+            fake::Gpu gpu;
+            gpu.Plan(Operation::Wait, 2, CompletionStatus::Timeout);
+            {
+                Window window(gpu);
+                WarmUp(window);
+                const auto point = PresentFrame(window, kCyan);
+                Require(Take(window.queue.Wait(point, kWaitTimeoutNs)) == CompletionStatus::Timeout,
+                        "the second frame did not report the scripted timeout");
+                Require(Take(window.queue.Query(point)) == CompletionStatus::Pending,
+                        "a timeout confirmed the second frame");
+                Confirm(window.queue, point);
+                Close(window);
+            }
+            RequireFrames(gpu, {kWarmup, kTarget});
+            Require(gpu.CountCalls(Operation::Acquire) == 2, "expected two native acquires");
+            RequireCalls(gpu, Operation::Wait, {1, 2, 2}, "retry did not confirm the same frame");
+            RequireCalls(gpu, Operation::ShutdownWait, {2, 2},
+                         "swapchain and device did not each wait for the last frame");
+            RequireClean(gpu);
+        }
+
+        enum class ShutdownScenario
+        {
+            AfterWorkTimeouts,
+            FallbackCompletes,
+            FallbackTimesOut
+        };
+
+        void CheckWindowShutdownTimeout(ShutdownScenario scenario)
+        {
+            fake::Gpu gpu;
+            gpu.Plan(Operation::ShutdownWait, 1, CompletionStatus::Timeout);
+            if (scenario == ShutdownScenario::AfterWorkTimeouts)
+            {
+                gpu.Plan(Operation::Wait, 2, CompletionStatus::Timeout, true);
+            }
+            const bool unconfirmed = scenario == ShutdownScenario::FallbackTimesOut;
+            if (unconfirmed)
+            {
+                gpu.Plan(Operation::ShutdownWait, 2, CompletionStatus::Timeout);
+            }
+            {
+                Window window(gpu);
+                WarmUp(window);
+                const auto point = PresentFrame(window, kCyan);
+                if (scenario == ShutdownScenario::AfterWorkTimeouts)
+                {
+                    Require(Take(window.queue.Wait(point, kWaitTimeoutNs)) ==
+                                    CompletionStatus::Timeout &&
+                                Take(window.queue.Wait(point, kWaitTimeoutNs)) ==
+                                    CompletionStatus::Timeout,
+                            "expected two timeouts on the second frame");
+                    RequireCalls(gpu, Operation::Wait, {1, 2, 2},
+                                 "work waited on the wrong points");
+                }
+                RequireSwapchainError(
+                    window, {"fake timeline wait", "swapchain shutdown: graphics timeline"},
+                    kTarget.point, kWarmup.point);
+                RequireCalls(gpu, Operation::ShutdownWait, {2, 2},
+                             "swapchain did not retry only the last point during teardown");
+                Require(gpu.CountCalls(Operation::Reset) == 1,
+                        "timed-out command storage was reset again");
+                Require(gpu.CountCalls(Operation::DrainPresentation) == (unconfirmed ? 0u : 1u),
+                        "presentation was drained without the required graphics confirmation");
+                Require(gpu.live.swapchains == (unconfirmed ? 1u : 0u),
+                        "the swapchain lifetime did not follow the fallback result");
+                Check(std::move(window.device).Shutdown());
+            }
+            RequireFrames(gpu, {kWarmup, kTarget});
+            Require(gpu.CountCalls(Operation::Acquire) == 2, "expected two native acquires");
+            RequireCalls(gpu, Operation::ShutdownWait, {2, 2, 2},
+                         "device shutdown did not wait once on the last frame");
+            if (unconfirmed)
+            {
+                RequireRetainedWindow(gpu);
+            }
+            else
+            {
+                RequireClean(gpu);
+            }
+        }
+
+        void RequireWindowFault(Window& window, const fake::Gpu& gpu, const rhi::RhiError& fault)
+        {
+            const auto calls = gpu.calls.size();
+            RequireError(Take<rhi::RhiError>(window.swapchain.Acquire(kWaitTimeoutNs)), fault);
+            RequireError(Take<rhi::RhiError>(window.queue.Begin()), fault);
+            Require(gpu.calls.size() == calls,
+                    "work reached the backend after a latched window fault");
+        }
+
+        void CheckWindowSubmitFault(RhiErrorKind kind)
+        {
+            fake::Gpu gpu;
+            const rhi::RhiError fault{
+                "fake submit", "terminal window submission failure", {}, kind};
+            gpu.Plan(Operation::Submit, 2, fault);
+            {
+                Window window(gpu);
+                WarmUp(window);
+                auto frame = RecordFrame(window, kCyan);
+                const auto identity = Identify(frame.image);
+                RequireError(Take<rhi::RhiError>(window.queue.Submit(std::move(frame.list),
+                                                                     std::move(frame.image))),
+                             fault);
+                RequireWindowFault(window, gpu, fault);
+                RequireSwapchainError(window, fault, kWarmup.point, kWarmup.point, identity);
+                RequireShutdownError(window.device, fault, kWarmup.point, kWarmup.point);
+            }
+            RequireFrames(gpu, {kWarmup});
+            Require(gpu.CountCalls(Operation::Acquire) == 2, "expected two native acquires");
+            RequireCalls(gpu, Operation::Submit, {1, 2}, "unexpected submits after terminal fault");
+            if (kind == RhiErrorKind::ExecutionUnknown)
+            {
+                RequireCalls(gpu, Operation::ShutdownWait, {},
+                             "teardown waited on an unknown execution");
+                Require(gpu.CountCalls(Operation::DrainPresentation) == 0,
+                        "teardown drained presentation after unknown execution");
+                RequireRetainedWindow(gpu);
+            }
+            else
+            {
+                RequireCalls(gpu, Operation::ShutdownWait, {1},
+                             "swapchain waited on an unconfirmed submit");
+                RequireClean(gpu);
+            }
+        }
+
+        void CheckWindowRebuildFault(RhiErrorKind kind)
+        {
+            fake::Gpu gpu;
+            const rhi::RhiError error{
+                "fake rebuild collection", "could not collect old images", {}, kind};
+            gpu.Plan(Operation::Rebuild, 1, error);
+            {
+                Window window(gpu);
+                WarmUp(window);
+                RequireError(Take<rhi::RhiError>(window.swapchain.Rebuild(kRebuiltExtent)), error);
+                const auto info = window.swapchain.GetInfo();
+                Require(info.generation == 2 && info.extent == kRebuiltExtent,
+                        "the published generation did not remain current");
+                if (kind == RhiErrorKind::DeviceLost)
+                {
+                    RequireWindowFault(window, gpu, error);
+                    RequireSwapchainError(window, error, kWarmup.point, kWarmup.point);
+                    RequireShutdownError(window.device, error, kWarmup.point, kWarmup.point);
+                    RequireFrames(gpu, {kWarmup});
+                }
+                else
+                {
+                    Confirm(window.queue, PresentFrame(window, kRed));
+                    Confirm(window.queue, PresentFrame(window, kCyan));
+                    RequireFrames(gpu, {kWarmup, {2, 0, 2, kRed}, {2, 1, 3, kCyan}});
+                    Close(window);
+                }
+            }
+            RequireClean(gpu);
+        }
+
+        struct ContractCase
+        {
+            std::string_view name;
+            void (*check)();
+        };
+
+        constexpr ContractCase kCases[] = {
+            {"window-submit-not-enqueued", CheckWindowSubmitRetry},
+            {"window-cleanup-not-enqueued", [] { CheckWindowReturn(false); }},
+            {"window-cleanup-exhausted", [] { CheckWindowReturn(true); }},
+            {"window-present-not-enqueued", [] { CheckWindowPresentRetry(false); }},
+            {"window-cleanup-present-not-enqueued", [] { CheckWindowPresentRetry(true); }},
+            {"window-wait-timeout", CheckWindowWaitTimeout},
+            {"window-wait-exhausted",
+             [] { CheckWindowShutdownTimeout(ShutdownScenario::AfterWorkTimeouts); }},
+            {"window-shutdown-timeout",
+             [] { CheckWindowShutdownTimeout(ShutdownScenario::FallbackCompletes); }},
+            {"window-shutdown-unconfirmed",
+             [] { CheckWindowShutdownTimeout(ShutdownScenario::FallbackTimesOut); }},
+            {"window-device-lost", [] { CheckWindowSubmitFault(RhiErrorKind::DeviceLost); }},
+            {"window-execution-unknown",
+             [] { CheckWindowSubmitFault(RhiErrorKind::ExecutionUnknown); }},
+            {"window-rebuild-collect-error",
+             [] { CheckWindowRebuildFault(RhiErrorKind::Backend); }},
+            {"window-rebuild-device-lost",
+             [] { CheckWindowRebuildFault(RhiErrorKind::DeviceLost); }},
+        };
+    }
+
+    bool RunWindowContract(std::string_view name)
+    {
+        for (const auto& test : kCases)
+        {
+            if (test.name == name)
+            {
+                test.check();
+                return true;
+            }
+        }
+        return false;
+    }
+}
