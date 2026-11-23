@@ -19,6 +19,7 @@ if not __package__:  # Allow direct execution as well as python -m.
     sys.path.insert(0, str(ROOT))
 
 from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, D3D12_VALIDATION, d3d12_evidence
+from tools.rhi_diagnostics import check_teardown
 from tools.vulkan_layers import check_layers, layer_environment, layer_settings
 
 
@@ -250,6 +251,7 @@ def process_frames(args, recipe, report, records):
     if report["sandboxExitCode"] or len(report["frames"]) != len(FRAME_IDS):
         raise ValueError(f"Incomplete capture (sandbox exit {report['sandboxExitCode']}); "
                          f"see {report['loader']['log']}")
+    check_teardown((args.output / report["loader"]["log"]).read_text(encoding="utf-8", errors="replace"))
 
 
 def sync_evidence(directory):

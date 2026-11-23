@@ -2,66 +2,6 @@
 
 namespace origo::rhi::vulkan
 {
-    GraphicsCommands::~GraphicsCommands()
-    {
-        if (pool && !owner.retainNative)
-        {
-            vkDestroyCommandPool(owner.device, pool, nullptr);
-        }
-    }
-
-    std::optional<RhiError> GraphicsCommands::Reset()
-    {
-        if (const auto result = vkResetCommandPool(owner.device, pool, 0); result != VK_SUCCESS)
-        {
-            return Error("vkResetCommandPool", "graphics command storage", result);
-        }
-        return {};
-    }
-
-    std::optional<RhiError> GraphicsCommands::Begin()
-    {
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        if (const auto result = vkBeginCommandBuffer(commands, &begin); result != VK_SUCCESS)
-        {
-            return Error("vkBeginCommandBuffer", "graphics command list", result);
-        }
-        return {};
-    }
-
-    std::optional<RhiError> GraphicsCommands::End()
-    {
-        if (const auto result = vkEndCommandBuffer(commands); result != VK_SUCCESS)
-        {
-            return Error("vkEndCommandBuffer", "graphics command list", result);
-        }
-        return {};
-    }
-
-    std::variant<std::unique_ptr<detail::CommandStorage>, RhiError> GraphicsQueue::CreateStorage()
-    {
-        auto storage = std::make_unique<GraphicsCommands>(owner);
-        VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-        pool.queueFamilyIndex = familyIndex;
-        auto result = vkCreateCommandPool(owner.device, &pool, nullptr, &storage->pool);
-        if (result != VK_SUCCESS)
-        {
-            storage->pool = VK_NULL_HANDLE;
-            return Error("vkCreateCommandPool", "graphics command storage", result);
-        }
-        VkCommandBufferAllocateInfo commands{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        commands.commandPool = storage->pool;
-        commands.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        commands.commandBufferCount = 1;
-        result = vkAllocateCommandBuffers(owner.device, &commands, &storage->commands);
-        if (result != VK_SUCCESS)
-        {
-            return Error("vkAllocateCommandBuffers", "graphics command storage", result);
-        }
-        return storage;
-    }
-
     std::variant<uint64_t, RhiError> GraphicsQueue::Query()
     {
         uint64_t value = 0;

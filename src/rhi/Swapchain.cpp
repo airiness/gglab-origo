@@ -30,7 +30,7 @@ namespace origo::rhi
             // Retry the drain after a failed explicit shutdown before releasing native objects.
             if (const auto error = Drain())
             {
-                // Vulkan test runners treat this teardown diagnostic as a failure.
+                // Test runners for both backends treat this teardown diagnostic as a failure.
                 std::fprintf(stderr, "swapchain teardown: completion unconfirmed (%s: %s)\n",
                              error->operation.c_str(), error->message.c_str());
             }

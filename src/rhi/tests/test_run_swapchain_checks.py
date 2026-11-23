@@ -178,6 +178,16 @@ class SwapchainChecksTests(unittest.TestCase):
             runner.check_case(text + "Retained Vulkan device until process exit\n",
                               runner.NATIVE_SHUTDOWN, 1, BASE_WSI)
 
+    def test_unconfirmed_teardown_fails_on_both_backends(self):
+        marker = "device teardown: completion unconfirmed (wait: timed out)\n"
+        for text, case, exit_code, retirement in (
+                (GENERATION_1 + NATIVE_IDLE, runner.NATIVE_SHUTDOWN, 1, BASE_WSI),
+                (DXGI_RECORD_REBUILD, "cancel-record-rebuild", 0, DXGI)):
+            with self.subTest(retirement=retirement):
+                runner.check_case(text, case, exit_code, retirement)
+                with self.assertRaisesRegex(ValueError, "^device teardown: completion unconfirmed"):
+                    runner.check_case(text + marker, case, exit_code, retirement)
+
     def test_failed_rebuild_collection_keeps_the_new_generation(self):
         evidence = runner.check_case(REBUILD_COLLECT_ERROR, runner.NATIVE_REBUILD, 0, PRESENT_FENCES)
         self.assertEqual([release["release"] for release in evidence["generationReleases"]],

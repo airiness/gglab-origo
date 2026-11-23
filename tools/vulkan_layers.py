@@ -42,7 +42,7 @@ def check_layers(text, mode):
 
 
 def check_diagnostics(text):
-    diagnostic = re.search(r"^.*(?:\bVUID-|SYNC-HAZARD|Validation (?:Error|Warning)|completion unconfirmed).*$",
+    diagnostic = re.search(r"^.*(?:\bVUID-|SYNC-HAZARD|Validation (?:Error|Warning)).*$",
                            text, re.MULTILINE | re.IGNORECASE)
     if diagnostic:
         raise ValueError(diagnostic[0])

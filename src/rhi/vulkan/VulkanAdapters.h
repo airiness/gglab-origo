@@ -42,7 +42,4 @@ namespace origo::rhi::vulkan
     // Reports the queue family a device would use. `presents` marks a family that also presents.
     void AddQueueFamilyDetail(AdapterInfo& adapter, std::optional<uint32_t> queueFamilyIndex,
                               bool presents);
-    [[nodiscard]] std::optional<uint32_t>
-    FindMemoryType(const VkPhysicalDeviceMemoryProperties& memory, uint32_t allowedTypes,
-                   VkMemoryPropertyFlags required);
 }

@@ -16,6 +16,7 @@ if not __package__:  # Allow direct execution as well as python -m.
 
 from apps.sandbox.tests.win32_sandbox_window import SandboxWindow
 from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, D3D12_VALIDATION, d3d12_evidence
+from tools.rhi_diagnostics import check_teardown
 from tools.vulkan_layers import check_layers, layer_environment
 from tools.window_checks import (ACQUIRED, CLEANUP, OUT_OF_DATE, PRESENTED, RELEASED, SWAPCHAIN,
                                  api_calls, check_api_dump, check_releases, frame_record,
@@ -275,6 +276,7 @@ def run_case(args, report, run):
         require(run["validation"]["status"] == "passed", run["validation"].get("error"))
     else:
         run["observedDeviceLayers"] = check_layers(text, run["mode"])
+    check_teardown(text)
     close_minimized = run["case"] == "close-minimized"
     evidence = check_lifecycle(text, run["windowEvents"], close_minimized, retirement)
     run.update(evidence)

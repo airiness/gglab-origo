@@ -13,6 +13,7 @@ if not __package__:  # Allow direct execution as well as python -m.
     sys.path.insert(0, str(ROOT))
 
 from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, D3D12_PREFIX, D3D12_VALIDATION, d3d12_evidence
+from tools.rhi_diagnostics import check_teardown
 from tools.vulkan_layers import check_diagnostics, check_layers, layer_environment
 from tools.window_checks import (ACQUIRED, CLEANUP, PRESENTED, SWAPCHAIN,
                                  api_calls, check_api_dump, check_releases, frame_record,
@@ -315,6 +316,7 @@ def check_case(text, case, exit_code, retirement):
         evidence = check_rebuild_fault(text, retirement)
     else:
         evidence = check_shutdown_fault(text)
+    check_teardown(text)
     retained = sorted(match[1] for match in lines(text, RETAINED))
     require(not retained, f"Teardown retained {retained} native objects until exit")
     evidence["retainedUntilExit"] = retained

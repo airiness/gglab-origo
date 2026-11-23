@@ -19,6 +19,9 @@ namespace origo::rhi::vulkan
     [[nodiscard]] std::optional<RhiError> CheckColorReadback(const PhysicalAdapter& gpu,
                                                              const TextureDesc& desc,
                                                              std::vector<std::string>& reasons);
+    [[nodiscard]] std::optional<uint32_t>
+    FindMemoryType(const VkPhysicalDeviceMemoryProperties& memory, uint32_t allowedTypes,
+                   VkMemoryPropertyFlags required);
 
     struct Device;
 
