@@ -36,7 +36,7 @@ add_library(origo_rhi STATIC
     src/rhi/Instance.cpp
     src/rhi/Queue.cpp
     src/rhi/Resources.cpp
-    src/rhi/RhiState.h
+    src/rhi/RhiImpl.h
     src/rhi/Swapchain.cpp
     src/rhi/vulkan/CommandList.cpp
     src/rhi/vulkan/Device.cpp

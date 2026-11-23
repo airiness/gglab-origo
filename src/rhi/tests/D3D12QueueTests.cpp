@@ -1,4 +1,4 @@
-#include "../RhiState.h"
+#include "../RhiImpl.h"
 #include "../d3d12/D3D12Device.h"
 
 #include <iostream>
@@ -13,7 +13,7 @@ namespace origo::rhi
     {
         static d3d12::Device& Native(Device& device)
         {
-            return static_cast<d3d12::Device&>(*device.m_State->backend);
+            return static_cast<d3d12::Device&>(*device.m_Impl->backend);
         }
     };
 }

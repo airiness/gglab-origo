@@ -11,8 +11,8 @@
 
 namespace origo::rhi::detail
 {
-    // Development builds count the objects that borrow an owner's state, so that destroying the
-    // owner first is reported.
+    // Development builds count the objects that borrow an owner's implementation, so that
+    // destroying the owner first is reported.
     struct BorrowCount
     {
 #if ORIGO_DEVELOPMENT_BUILD
@@ -20,7 +20,7 @@ namespace origo::rhi::detail
 #endif
     };
 
-    // A borrowed owner state whose type has a `BorrowCount borrowers` member.
+    // A borrowed owner implementation whose type has a `BorrowCount borrowers` member.
     template <class Owner> class Borrowed
     {
     public:
@@ -55,13 +55,13 @@ namespace origo::rhi::detail
 
 namespace origo::rhi
 {
-    struct Instance::State
+    struct Instance::Impl
     {
-        State(BackendKind kind, std::unique_ptr<detail::InstanceBackend> backend)
+        Impl(BackendKind kind, std::unique_ptr<detail::InstanceBackend> backend)
             : kind(kind), backend(std::move(backend))
         {
         }
-        ~State();
+        ~Impl();
         void CheckThread() const;
 
         BackendKind kind;
@@ -74,30 +74,30 @@ namespace origo::rhi
 #endif
     };
 
-    struct Surface::State
+    struct Surface::Impl
     {
-        State(Instance::State& owner, std::unique_ptr<detail::SurfaceBackend> backend)
+        Impl(Instance::Impl& owner, std::unique_ptr<detail::SurfaceBackend> backend)
             : instance(owner), backend(std::move(backend))
         {
         }
-        ~State();
+        ~Impl();
 
-        detail::Borrowed<Instance::State> instance;
+        detail::Borrowed<Instance::Impl> instance;
         std::unique_ptr<detail::SurfaceBackend> backend;
         detail::BorrowCount borrowers;
     };
 
-    struct Device::State
+    struct Device::Impl
     {
-        State(Instance::State& owner, detail::CreatedDevice created, bool presentation);
-        ~State();
+        Impl(Instance::Impl& owner, detail::CreatedDevice created, bool presentation);
+        ~Impl();
 
         void CheckThread() const { instance->CheckThread(); }
         [[nodiscard]] RhiError RememberFault(RhiError error);
         [[nodiscard]] std::optional<RhiError> Drain();
         void RetainNativeUntilExit();
 
-        detail::Borrowed<Instance::State> instance;
+        detail::Borrowed<Instance::Impl> instance;
         std::unique_ptr<detail::DeviceBackend> backend;
         AdapterInfo adapter;
         size_t liveChildren = 0;
@@ -107,10 +107,10 @@ namespace origo::rhi
         Queue graphics;
     };
 
-    struct Texture::State : detail::ResourceUse
+    struct Texture::Impl : detail::ResourceUse
     {
-        State(Device::State& owner, TextureDesc desc) : owner(owner), desc(desc) {}
-        Device::State& owner;
+        Impl(Device::Impl& owner, TextureDesc desc) : owner(owner), desc(desc) {}
+        Device::Impl& owner;
         TextureDesc desc;
         std::unique_ptr<detail::TextureBackend> backend;
         bool swapchainImage = false;
@@ -118,7 +118,7 @@ namespace origo::rhi
         bool acquired = false;
     };
 
-    struct Buffer::State : detail::ResourceUse
+    struct Buffer::Impl : detail::ResourceUse
     {
         struct Copy
         {
@@ -130,8 +130,8 @@ namespace origo::rhi
             bool hostReadBarrier = false;
         };
 
-        State(Device::State& owner, uint64_t size) : owner(owner), sizeBytes(size) {}
-        Device::State& owner;
+        Impl(Device::Impl& owner, uint64_t size) : owner(owner), sizeBytes(size) {}
+        Device::Impl& owner;
         uint64_t sizeBytes;
         uint64_t id = detail::TakeObjectId();
         uint64_t copySerial = 0;
@@ -140,7 +140,7 @@ namespace origo::rhi
         std::optional<Copy> latestCopy;
     };
 
-    struct Queue::State final : detail::QueueProgress
+    struct Queue::Impl final : detail::QueueProgress
     {
         enum class Recording
         {
@@ -157,7 +157,7 @@ namespace origo::rhi
             bool rendering = false;
             std::vector<std::shared_ptr<detail::ResourceUse>> uses;
             // These pointers are kept alive by uses and are only consumed at batch settlement.
-            std::vector<Buffer::State*> readbacks;
+            std::vector<Buffer::Impl*> readbacks;
             // The acquired swapchain image the batch references, if any.
             detail::ResourceUse* swapchainTarget = nullptr;
             std::optional<ImageLayout> swapchainLayout;
@@ -178,8 +178,8 @@ namespace origo::rhi
             Lost
         };
 
-        explicit State(Device::State& owner) : owner(owner), backend(owner.backend->Graphics()) {}
-        ~State();
+        explicit Impl(Device::Impl& owner) : owner(owner), backend(owner.backend->Graphics()) {}
+        ~Impl();
 
         [[nodiscard]] std::variant<size_t, RhiError> AcquireStorage();
         void CompleteThrough(uint64_t value);
@@ -202,7 +202,7 @@ namespace origo::rhi
         // Appends the last submitted and confirmed points to a shutdown error.
         [[nodiscard]] RhiError DescribeCompletion(RhiError error) const;
 
-        Device::State& owner;
+        Device::Impl& owner;
         detail::QueueBackend& backend;
         uint64_t id = detail::TakeObjectId();
         uint64_t submitted = 0;
@@ -222,7 +222,7 @@ namespace origo::rhi
         bool pending = false;
     };
 
-    struct Swapchain::State
+    struct Swapchain::Impl
     {
         enum class Stage
         {
@@ -242,12 +242,12 @@ namespace origo::rhi
             bool held = true;
         };
 
-        State(Device::State& device, Queue& presentQueue, Surface::State& target,
-              std::unique_ptr<detail::SwapchainBackend> backend);
-        ~State();
+        Impl(Device::Impl& device, Queue& presentQueue, Surface::Impl& target,
+             std::unique_ptr<detail::SwapchainBackend> backend);
+        ~Impl();
 
         [[nodiscard]] bool Holds(uint64_t acquisitionId, Stage stage) const;
-        [[nodiscard]] std::optional<RhiError> CheckToken(const State* owner, uint64_t acquisitionId,
+        [[nodiscard]] std::optional<RhiError> CheckToken(const Impl* owner, uint64_t acquisitionId,
                                                          Stage stage, const char* operation) const;
         [[nodiscard]] detail::ResourceUse* Target();
         void RefreshImages();
@@ -262,10 +262,10 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> Drain();
         [[nodiscard]] RhiError DescribeShutdown(RhiError error) const;
 
-        Device::State& owner;
+        Device::Impl& owner;
         Queue& presentQueue;
-        Queue::State& queue;
-        detail::Borrowed<Surface::State> surface;
+        Queue::Impl& queue;
+        detail::Borrowed<Surface::Impl> surface;
         std::unique_ptr<detail::SwapchainBackend> backend;
         std::vector<Texture> textures;
         std::optional<Outstanding> outstanding;

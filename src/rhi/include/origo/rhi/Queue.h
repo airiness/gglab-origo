@@ -73,8 +73,8 @@ namespace origo::rhi
         friend class Buffer;
         friend class Swapchain;
 
-        struct State;
-        explicit Queue(std::unique_ptr<State> state);
+        struct Impl;
+        explicit Queue(std::unique_ptr<Impl> impl);
         [[nodiscard]] bool IsPending(const CommandList& list) const { return list.m_Queue == this; }
         [[nodiscard]] std::optional<RhiError> CheckSubmission(const CommandList& list) const;
         // The list no longer names a pending batch.
@@ -82,6 +82,6 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> CheckPoint(SyncPoint point);
         void Abandon();
 
-        std::unique_ptr<State> m_State;
+        std::unique_ptr<Impl> m_Impl;
     };
 }

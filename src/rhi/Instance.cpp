@@ -1,4 +1,4 @@
-#include "RhiState.h"
+#include "RhiImpl.h"
 
 #include <origo/core/Platform.h>
 
@@ -24,18 +24,18 @@ namespace origo::rhi
         }
     }
 
-    Instance::State::~State()
+    Instance::Impl::~Impl()
     {
         CheckThread();
         ORIGO_DEV_ASSERT(borrowers.live == 0);
     }
 
-    void Instance::State::CheckThread() const
+    void Instance::Impl::CheckThread() const
     {
         ORIGO_DEV_ASSERT(ownerThread == std::this_thread::get_id());
     }
 
-    Instance::Instance(std::unique_ptr<State> state) : m_State(std::move(state))
+    Instance::Instance(std::unique_ptr<Impl> impl) : m_Impl(std::move(impl))
     {
     }
     Instance::Instance(Instance&&) noexcept = default;
@@ -48,26 +48,26 @@ namespace origo::rhi
         {
             return std::move(*error);
         }
-        return Instance(std::make_unique<State>(
+        return Instance(std::make_unique<Impl>(
             desc.backend, std::get<std::unique_ptr<detail::InstanceBackend>>(std::move(backend))));
     }
 
     BackendKind Instance::GetBackendKind() const
     {
-        m_State->CheckThread();
-        return m_State->kind;
+        m_Impl->CheckThread();
+        return m_Impl->kind;
     }
 
     const std::vector<BackendDetail>& Instance::GetBackendDetails() const
     {
-        m_State->CheckThread();
-        return m_State->backend->GetBackendDetails();
+        m_Impl->CheckThread();
+        return m_Impl->backend->GetBackendDetails();
     }
 
     std::variant<std::vector<AdapterCandidate>, RhiError>
     Instance::EnumerateAdapters(const AdapterQuery& query)
     {
-        auto& owner = *m_State;
+        auto& owner = *m_Impl;
         owner.CheckThread();
         if (query.colorReadback && !detail::IsColorTexture(*query.colorReadback))
         {
@@ -77,7 +77,7 @@ namespace origo::rhi
         const detail::SurfaceBackend* surface = nullptr;
         if (query.surface)
         {
-            const auto& target = *query.surface->m_State;
+            const auto& target = *query.surface->m_Impl;
             if (&*target.instance != &owner)
             {
                 return detail::UsageError("enumerate adapters",
@@ -101,7 +101,7 @@ namespace origo::rhi
     std::variant<Device, AdapterRejection, RhiError>
     Instance::CreateDevice(const AdapterId& adapter, const DeviceDesc& desc)
     {
-        auto& owner = *m_State;
+        auto& owner = *m_Impl;
         owner.CheckThread();
         if (desc.colorReadback && !detail::IsColorTexture(*desc.colorReadback))
         {
@@ -115,7 +115,7 @@ namespace origo::rhi
         const detail::SurfaceBackend* surface = nullptr;
         if (desc.presentation)
         {
-            const auto& target = *desc.presentation->m_State;
+            const auto& target = *desc.presentation->m_Impl;
             if (&*target.instance != &owner)
             {
                 return detail::UsageError("create device",
@@ -132,7 +132,7 @@ namespace origo::rhi
         {
             return std::move(*rejected);
         }
-        return Device(std::make_unique<Device::State>(
+        return Device(std::make_unique<Device::Impl>(
             owner, std::get<detail::CreatedDevice>(std::move(result)), surface != nullptr));
     }
 }

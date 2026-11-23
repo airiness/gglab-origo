@@ -1,4 +1,4 @@
-#include "RhiState.h"
+#include "RhiImpl.h"
 
 #include <algorithm>
 #include <utility>
@@ -96,14 +96,14 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "no pending command list");
         }
-        auto& state = *m_Queue->m_State;
-        state.owner.CheckThread();
-        if (state.owner.fault)
+        auto& impl = *m_Queue->m_Impl;
+        impl.owner.CheckThread();
+        if (impl.owner.fault)
         {
-            return *state.owner.fault;
+            return *impl.owner.fault;
         }
-        const auto& batch = state.batches.back();
-        if (batch.recording != Queue::State::Recording::Open || batch.rendering != insideRendering)
+        const auto& batch = impl.batches.back();
+        if (batch.recording != Queue::Impl::Recording::Open || batch.rendering != insideRendering)
         {
             return detail::UsageError(operation, "command list is in the wrong recording state");
         }
@@ -118,8 +118,8 @@ namespace origo::rhi
         {
             return error;
         }
-        auto& queue = *m_Queue->m_State;
-        if (!texture.m_State || &texture.m_State->owner != &queue.owner)
+        auto& queue = *m_Queue->m_Impl;
+        if (!texture.m_Impl || &texture.m_Impl->owner != &queue.owner)
         {
             return detail::UsageError(operation, "texture does not belong to this device");
         }
@@ -127,25 +127,25 @@ namespace origo::rhi
             !IsAccessScope(transition.destination) ||
             !IsColorTextureAccess(transition.source.access) ||
             !IsColorTextureAccess(transition.destination.access) ||
-            !IsTextureLayout(*texture.m_State, transition.before) ||
-            !IsTextureLayout(*texture.m_State, transition.after))
+            !IsTextureLayout(*texture.m_Impl, transition.before) ||
+            !IsTextureLayout(*texture.m_Impl, transition.after))
         {
             return detail::UsageError(operation, "unsupported texture transition");
         }
         auto& batch = queue.batches.back();
         const bool changesLayout = transition.before != transition.after;
-        if (changesLayout && batch.swapchainTarget == texture.m_State.get() &&
+        if (changesLayout && batch.swapchainTarget == texture.m_Impl.get() &&
             batch.swapchainLayout && transition.before != ImageLayout::Undefined &&
             transition.before != *batch.swapchainLayout)
         {
             return detail::UsageError(operation, "the old layout disagrees with this batch");
         }
-        if (auto error = UseTexture(batch, texture.m_State, operation))
+        if (auto error = UseTexture(batch, texture.m_Impl, operation))
         {
             return error;
         }
-        queue.Commands().Barrier(*texture.m_State->backend, transition);
-        if (texture.m_State->swapchainImage && changesLayout)
+        queue.Commands().Barrier(*texture.m_Impl->backend, transition);
+        if (texture.m_Impl->swapchainImage && changesLayout)
         {
             batch.swapchainLayout = transition.after;
         }
@@ -160,13 +160,13 @@ namespace origo::rhi
         {
             return error;
         }
-        auto& queue = *m_Queue->m_State;
-        if (!buffer.m_State || &buffer.m_State->owner != &queue.owner)
+        auto& queue = *m_Queue->m_Impl;
+        if (!buffer.m_Impl || &buffer.m_Impl->owner != &queue.owner)
         {
             return detail::UsageError(operation, "buffer does not belong to this device");
         }
-        auto& state = *buffer.m_State;
-        if (state.mapped)
+        auto& impl = *buffer.m_Impl;
+        if (impl.mapped)
         {
             return detail::UsageError(operation, "buffer is mapped");
         }
@@ -176,12 +176,12 @@ namespace origo::rhi
             return detail::UsageError(operation, "unsupported readback buffer access scope");
         }
         auto& batch = queue.batches.back();
-        batch.Use(buffer.m_State);
-        queue.Commands().Barrier(*state.backend, source, destination);
+        batch.Use(buffer.m_Impl);
+        queue.Commands().Barrier(*impl.backend, source, destination);
         if (source.access == Access::CopyWrite && destination.access == Access::HostRead &&
-            std::ranges::find(batch.readbacks, &state) != batch.readbacks.end())
+            std::ranges::find(batch.readbacks, &impl) != batch.readbacks.end())
         {
-            state.latestCopy->hostReadBarrier = true;
+            impl.latestCopy->hostReadBarrier = true;
         }
         return {};
     }
@@ -194,25 +194,25 @@ namespace origo::rhi
         {
             return error;
         }
-        auto& queue = *m_Queue->m_State;
-        if (!target.m_State || &target.m_State->owner != &queue.owner)
+        auto& queue = *m_Queue->m_Impl;
+        if (!target.m_Impl || &target.m_Impl->owner != &queue.owner)
         {
             return detail::UsageError(operation, "target does not belong to this device");
         }
         auto& batch = queue.batches.back();
-        if (target.m_State->swapchainImage &&
-            (batch.swapchainTarget != target.m_State.get() ||
+        if (target.m_Impl->swapchainImage &&
+            (batch.swapchainTarget != target.m_Impl.get() ||
              batch.swapchainLayout != ImageLayout::ColorAttachment))
         {
             return detail::UsageError(operation,
                                       "transition the acquired image to ColorAttachment first");
         }
-        if (auto error = UseTexture(batch, target.m_State, operation))
+        if (auto error = UseTexture(batch, target.m_Impl, operation))
         {
             return error;
         }
-        const auto& desc = target.m_State->desc;
-        queue.Commands().BeginClear(*target.m_State->backend, desc, color);
+        const auto& desc = target.m_Impl->desc;
+        queue.Commands().BeginClear(*target.m_Impl->backend, desc, color);
         batch.rendering = true;
         return {};
     }
@@ -223,7 +223,7 @@ namespace origo::rhi
         {
             return error;
         }
-        auto& queue = *m_Queue->m_State;
+        auto& queue = *m_Queue->m_Impl;
         queue.Commands().EndClear();
         queue.batches.back().rendering = false;
         return {};
@@ -238,22 +238,22 @@ namespace origo::rhi
         {
             return std::move(*error);
         }
-        auto& queue = *m_Queue->m_State;
-        if (!source.m_State || !destination.m_State || &source.m_State->owner != &queue.owner ||
-            &destination.m_State->owner != &queue.owner)
+        auto& queue = *m_Queue->m_Impl;
+        if (!source.m_Impl || !destination.m_Impl || &source.m_Impl->owner != &queue.owner ||
+            &destination.m_Impl->owner != &queue.owner)
         {
             return detail::UsageError(operation, "copy resources must belong to this device");
         }
-        if (source.m_State->swapchainImage)
+        if (source.m_Impl->swapchainImage)
         {
             return detail::UsageError(operation, "swapchain images cannot be copied");
         }
-        auto& buffer = *destination.m_State;
+        auto& buffer = *destination.m_Impl;
         if (buffer.mapped)
         {
             return detail::UsageError(operation, "destination buffer is mapped");
         }
-        const auto& desc = source.m_State->desc;
+        const auto& desc = source.m_Impl->desc;
         constexpr auto texelBytes = detail::kRgba8BytesPerTexel;
         const uint64_t rowBytes = static_cast<uint64_t>(desc.width) * texelBytes;
         const auto& backend = *queue.owner.backend;
@@ -269,16 +269,16 @@ namespace origo::rhi
             return detail::UsageError(operation, "copy layout exceeds the destination buffer");
         }
         auto& batch = queue.batches.back();
-        batch.Use(source.m_State);
-        batch.Use(destination.m_State);
+        batch.Use(source.m_Impl);
+        batch.Use(destination.m_Impl);
         if (std::ranges::find(batch.readbacks, &buffer) == batch.readbacks.end())
         {
             batch.readbacks.push_back(&buffer);
         }
         const auto serial = ++buffer.copySerial;
-        buffer.latestCopy = Buffer::State::Copy{desc, layout, static_cast<size_t>(size), serial};
+        buffer.latestCopy = Buffer::Impl::Copy{desc, layout, static_cast<size_t>(size), serial};
 
-        queue.Commands().Copy(*source.m_State->backend, desc, *buffer.backend, layout);
+        queue.Commands().Copy(*source.m_Impl->backend, desc, *buffer.backend, layout);
         return ReadbackRecord(buffer.id, serial);
     }
 }

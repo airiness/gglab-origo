@@ -1,4 +1,4 @@
-#include "RhiState.h"
+#include "RhiImpl.h"
 
 #include <algorithm>
 #include <atomic>
@@ -56,13 +56,13 @@ namespace origo::rhi
                              GetCopySize(desc, pitch)};
     }
 
-    Device::State::State(Instance::State& owner, detail::CreatedDevice created, bool presentation)
+    Device::Impl::Impl(Instance::Impl& owner, detail::CreatedDevice created, bool presentation)
         : instance(owner), backend(std::move(created.backend)), adapter(std::move(created.info)),
-          presentation(presentation), graphics(std::make_unique<Queue::State>(*this))
+          presentation(presentation), graphics(std::make_unique<Queue::Impl>(*this))
     {
     }
 
-    RhiError Device::State::RememberFault(RhiError error)
+    RhiError Device::Impl::RememberFault(RhiError error)
     {
         if (!fault && (error.kind == RhiErrorKind::DeviceLost ||
                        error.kind == RhiErrorKind::ExecutionUnknown))
@@ -72,10 +72,10 @@ namespace origo::rhi
         return error;
     }
 
-    std::optional<RhiError> Device::State::Drain()
+    std::optional<RhiError> Device::Impl::Drain()
     {
         drained = true;
-        auto& queue = *graphics.m_State;
+        auto& queue = *graphics.m_Impl;
         if (fault)
         {
             if (fault->kind == RhiErrorKind::ExecutionUnknown)
@@ -106,7 +106,7 @@ namespace origo::rhi
         return {};
     }
 
-    void Device::State::RetainNativeUntilExit()
+    void Device::Impl::RetainNativeUntilExit()
     {
         // A child may already have abandoned its native handles. Keep its parents alive
         // even if a later wait succeeds or confirms device loss.
@@ -114,10 +114,10 @@ namespace origo::rhi
         instance->backend->RetainNativeUntilExit();
     }
 
-    Device::State::~State()
+    Device::Impl::~Impl()
     {
         CheckThread();
-        ORIGO_DEV_ASSERT(liveChildren == 0 && !graphics.m_State->pending);
+        ORIGO_DEV_ASSERT(liveChildren == 0 && !graphics.m_Impl->pending);
         if (!drained)
         {
             // Only real results decide whether native objects can be freed.
@@ -132,7 +132,7 @@ namespace origo::rhi
         }
     }
 
-    Device::Device(std::unique_ptr<State> state) : m_State(std::move(state))
+    Device::Device(std::unique_ptr<Impl> impl) : m_Impl(std::move(impl))
     {
     }
     Device::Device(Device&&) noexcept = default;
@@ -140,36 +140,36 @@ namespace origo::rhi
 
     std::optional<RhiError> Device::Shutdown() &&
     {
-        if (!m_State)
+        if (!m_Impl)
         {
             return detail::UsageError("device shutdown", "no device");
         }
-        m_State->CheckThread();
-        if (m_State->liveChildren || m_State->graphics.m_State->pending)
+        m_Impl->CheckThread();
+        if (m_Impl->liveChildren || m_Impl->graphics.m_Impl->pending)
         {
             return detail::UsageError("device shutdown",
                                       "resources or a pending command list still exist");
         }
-        auto state = std::move(m_State);
-        return state->Drain();
+        auto impl = std::move(m_Impl);
+        return impl->Drain();
     }
 
     const AdapterInfo& Device::GetAdapterInfo() const
     {
-        m_State->CheckThread();
-        return m_State->adapter;
+        m_Impl->CheckThread();
+        return m_Impl->adapter;
     }
 
     Queue& Device::GetGraphicsQueue()
     {
-        m_State->CheckThread();
-        return m_State->graphics;
+        m_Impl->CheckThread();
+        return m_Impl->graphics;
     }
 
     std::variant<CopyFootprint, RhiError> Device::GetCopyFootprint(const TextureDesc& desc,
                                                                    uint32_t rowPitchAlignment) const
     {
-        m_State->CheckThread();
-        return detail::DescribeCopyFootprint(*m_State->backend, desc, rowPitchAlignment);
+        m_Impl->CheckThread();
+        return detail::DescribeCopyFootprint(*m_Impl->backend, desc, rowPitchAlignment);
     }
 }

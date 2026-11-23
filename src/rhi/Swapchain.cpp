@@ -1,4 +1,4 @@
-#include "RhiState.h"
+#include "RhiImpl.h"
 
 #include <atomic>
 #include <cstdio>
@@ -16,19 +16,19 @@ namespace origo::rhi
 
     }
 
-    Swapchain::State::State(Device::State& device, Queue& present, Surface::State& target,
-                            std::unique_ptr<detail::SwapchainBackend> implementation)
-        : owner(device), presentQueue(present), queue(*present.m_State), surface(target),
-          backend(std::move(implementation))
+    Swapchain::Impl::Impl(Device::Impl& device, Queue& present, Surface::Impl& target,
+                          std::unique_ptr<detail::SwapchainBackend> backend)
+        : owner(device), presentQueue(present), queue(*present.m_Impl), surface(target),
+          backend(std::move(backend))
     {
         RefreshImages();
         ++owner.liveChildren;
     }
 
-    Swapchain::State::~State()
+    Swapchain::Impl::~Impl()
     {
         owner.CheckThread();
-        // A remaining token would point at destroyed state.
+        // A remaining token would point at a destroyed implementation.
         ORIGO_DEV_ASSERT(!outstanding || !outstanding->held);
         if (!drained)
         {
@@ -50,15 +50,15 @@ namespace origo::rhi
         --owner.liveChildren;
     }
 
-    bool Swapchain::State::Holds(uint64_t acquisitionId, Stage stage) const
+    bool Swapchain::Impl::Holds(uint64_t acquisitionId, Stage stage) const
     {
         return outstanding && outstanding->held && outstanding->acquisitionId == acquisitionId &&
                outstanding->stage == stage;
     }
 
-    std::optional<RhiError> Swapchain::State::CheckToken(const State* tokenOwner,
-                                                         uint64_t acquisitionId, Stage stage,
-                                                         const char* operation) const
+    std::optional<RhiError> Swapchain::Impl::CheckToken(const Impl* tokenOwner,
+                                                        uint64_t acquisitionId, Stage stage,
+                                                        const char* operation) const
     {
         owner.CheckThread();
         if (tokenOwner != this || !Holds(acquisitionId, stage))
@@ -71,19 +71,19 @@ namespace origo::rhi
         return {};
     }
 
-    detail::ResourceUse* Swapchain::State::Target()
+    detail::ResourceUse* Swapchain::Impl::Target()
     {
-        return textures[outstanding->imageIndex].m_State.get();
+        return textures[outstanding->imageIndex].m_Impl.get();
     }
 
-    void Swapchain::State::RefreshImages()
+    void Swapchain::Impl::RefreshImages()
     {
         const auto info = backend->GetInfo();
         textures.clear();
         textures.reserve(info.imageCount);
         for (uint32_t index = 0; index < info.imageCount; ++index)
         {
-            auto texture = std::make_shared<Texture::State>(
+            auto texture = std::make_shared<Texture::Impl>(
                 owner, TextureDesc{info.extent.width, info.extent.height, info.format});
             texture->backend = backend->BorrowImage(index);
             texture->swapchainImage = true;
@@ -91,7 +91,7 @@ namespace origo::rhi
         }
     }
 
-    std::variant<const detail::SubmissionSync*, RhiError> Swapchain::State::PrepareSubmission()
+    std::variant<const detail::SubmissionSync*, RhiError> Swapchain::Impl::PrepareSubmission()
     {
         auto result = backend->PrepareSubmit(outstanding->imageIndex);
         if (auto* error = std::get_if<RhiError>(&result))
@@ -101,30 +101,30 @@ namespace origo::rhi
         return result;
     }
 
-    PresentableImage Swapchain::State::Submitted(uint64_t value)
+    PresentableImage Swapchain::Impl::Submitted(uint64_t value)
     {
         auto& image = *outstanding;
         backend->Submitted(image.imageIndex, value);
         image.stage = Stage::Presentable;
         image.point = value;
-        textures[image.imageIndex].m_State->acquired = false;
+        textures[image.imageIndex].m_Impl->acquired = false;
         return PresentableImage(*this, image.acquisitionId, image.generation, image.imageIndex);
     }
 
-    void Swapchain::State::Lose()
+    void Swapchain::Impl::Lose()
     {
         outstanding->held = false;
     }
 
-    bool Swapchain::State::HasPendingImageUse() const
+    bool Swapchain::Impl::HasPendingImageUse() const
     {
         return outstanding && queue.pending &&
                queue.batches.back().swapchainTarget ==
-                   textures[outstanding->imageIndex].m_State.get();
+                   textures[outstanding->imageIndex].m_Impl.get();
     }
 
     std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
-    Swapchain::State::Release(AcquiredImage& image, CommandList* list)
+    Swapchain::Impl::Release(AcquiredImage& image, CommandList* list)
     {
         if (list)
         {
@@ -144,14 +144,14 @@ namespace origo::rhi
             return detail::UsageError("cancel acquired image",
                                       "the pending list uses the acquired image");
         }
-        textures[outstanding->imageIndex].m_State->acquired = false;
+        textures[outstanding->imageIndex].m_Impl->acquired = false;
         outstanding.reset();
         image.m_Owner = nullptr;
         return ReleasedImage{};
     }
 
     std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
-    Swapchain::State::Return(AcquiredImage& image, CommandList& list)
+    Swapchain::Impl::Return(AcquiredImage& image, CommandList& list)
     {
         if (!presentQueue.IsPending(list))
         {
@@ -192,24 +192,24 @@ namespace origo::rhi
         switch (queue.SubmitPending(std::get<const detail::SubmissionSync*>(sync),
                                     "swapchain image return", error))
         {
-        case Queue::State::SubmitOutcome::Enqueued:
+        case Queue::Impl::SubmitOutcome::Enqueued:
             Queue::Detach(list);
             image.m_Owner = nullptr;
             return ReturnedImage{SyncPoint(queue.id, queue.submitted), Submitted(queue.submitted)};
-        case Queue::State::SubmitOutcome::NotEnqueued:
+        case Queue::Impl::SubmitOutcome::NotEnqueued:
             return CancelNotEnqueued{std::move(error), std::move(image), std::move(list)};
-        case Queue::State::SubmitOutcome::Lost:
+        case Queue::Impl::SubmitOutcome::Lost:
             Queue::Detach(list);
             image.m_Owner = nullptr;
             Lose();
             break;
-        case Queue::State::SubmitOutcome::Unfinished:
+        case Queue::Impl::SubmitOutcome::Unfinished:
             break;
         }
         return error;
     }
 
-    std::optional<RhiError> Swapchain::State::Drain()
+    std::optional<RhiError> Swapchain::Impl::Drain()
     {
         drained = true;
         retain = false;
@@ -250,7 +250,7 @@ namespace origo::rhi
         return {};
     }
 
-    RhiError Swapchain::State::DescribeShutdown(RhiError error) const
+    RhiError Swapchain::Impl::DescribeShutdown(RhiError error) const
     {
         error = queue.DescribeCompletion(std::move(error));
         if (!outstanding)
@@ -285,7 +285,7 @@ namespace origo::rhi
         }
     }
 
-    Swapchain::Swapchain(std::unique_ptr<State> state) : m_State(std::move(state))
+    Swapchain::Swapchain(std::unique_ptr<Impl> impl) : m_Impl(std::move(impl))
     {
     }
     Swapchain::Swapchain(Swapchain&&) noexcept = default;
@@ -295,7 +295,7 @@ namespace origo::rhi
                                                         Surface& surface, const SwapchainDesc& desc)
     {
         constexpr const char* operation = "create swapchain";
-        auto& owner = *device.m_State;
+        auto& owner = *device.m_Impl;
         owner.CheckThread();
         if (owner.fault)
         {
@@ -310,7 +310,7 @@ namespace origo::rhi
             return detail::UsageError(operation,
                                       "the present queue is not the device's graphics queue");
         }
-        auto& target = *surface.m_State;
+        auto& target = *surface.m_Impl;
         if (&*target.instance != &*owner.instance)
         {
             return detail::UsageError(operation, "the surface comes from another instance");
@@ -320,7 +320,7 @@ namespace origo::rhi
         {
             return owner.RememberFault(std::move(*error));
         }
-        return Swapchain(std::make_unique<State>(
+        return Swapchain(std::make_unique<Impl>(
             owner, presentQueue, target,
             std::get<std::unique_ptr<detail::SwapchainBackend>>(std::move(created))));
     }
@@ -328,31 +328,31 @@ namespace origo::rhi
     std::optional<RhiError> Swapchain::Shutdown() &&
     {
         constexpr const char* operation = "swapchain shutdown";
-        if (!m_State)
+        if (!m_Impl)
         {
             return detail::UsageError(operation, "no swapchain");
         }
-        m_State->owner.CheckThread();
-        if (m_State->outstanding && m_State->outstanding->held)
+        m_Impl->owner.CheckThread();
+        if (m_Impl->outstanding && m_Impl->outstanding->held)
         {
             return detail::UsageError(operation, "present or return the outstanding image first");
         }
-        if (m_State->HasPendingImageUse())
+        if (m_Impl->HasPendingImageUse())
         {
             return detail::UsageError(operation, "a pending list uses a swapchain image");
         }
-        auto state = std::move(m_State);
-        if (auto error = state->Drain())
+        auto impl = std::move(m_Impl);
+        if (auto error = impl->Drain())
         {
-            return state->DescribeShutdown(std::move(*error));
+            return impl->DescribeShutdown(std::move(*error));
         }
-        if (state->owner.fault)
+        if (impl->owner.fault)
         {
-            return state->DescribeShutdown(*state->owner.fault);
+            return impl->DescribeShutdown(*impl->owner.fault);
         }
-        if (state->outstanding)
+        if (impl->outstanding)
         {
-            return state->DescribeShutdown(
+            return impl->DescribeShutdown(
                 detail::UsageError(operation, "an acquired image was never returned"));
         }
         return {};
@@ -360,60 +360,59 @@ namespace origo::rhi
 
     SwapchainInfo Swapchain::GetInfo() const
     {
-        m_State->owner.CheckThread();
-        return m_State->backend->GetInfo();
+        m_Impl->owner.CheckThread();
+        return m_Impl->backend->GetInfo();
     }
 
     std::variant<AcquiredImage, AcquireStatus, RhiError> Swapchain::Acquire(uint64_t timeoutNs)
     {
-        auto& state = *m_State;
-        state.owner.CheckThread();
-        if (state.owner.fault)
+        auto& impl = *m_Impl;
+        impl.owner.CheckThread();
+        if (impl.owner.fault)
         {
-            return *state.owner.fault;
+            return *impl.owner.fault;
         }
-        if (state.outstanding)
+        if (impl.outstanding)
         {
             return detail::UsageError("acquire swapchain image",
                                       "present or return the outstanding image first");
         }
-        auto acquired = state.backend->Acquire(timeoutNs, state.queue);
+        auto acquired = impl.backend->Acquire(timeoutNs, impl.queue);
         if (auto* error = std::get_if<RhiError>(&acquired))
         {
-            return state.owner.RememberFault(std::move(*error));
+            return impl.owner.RememberFault(std::move(*error));
         }
         if (const auto* status = std::get_if<AcquireStatus>(&acquired))
         {
             return *status;
         }
         const auto [index, suboptimal] = std::get<detail::AcquiredIndex>(acquired);
-        auto& texture = state.textures[index];
-        texture.m_State->acquired = true;
-        const auto generation = state.backend->GetInfo().generation;
+        auto& texture = impl.textures[index];
+        texture.m_Impl->acquired = true;
+        const auto generation = impl.backend->GetInfo().generation;
         const auto id = nextAcquisitionId.fetch_add(1, std::memory_order_relaxed);
-        state.outstanding = State::Outstanding{id, generation, index};
-        return AcquiredImage(state, texture, id, generation, index, suboptimal);
+        impl.outstanding = Impl::Outstanding{id, generation, index};
+        return AcquiredImage(impl, texture, id, generation, index, suboptimal);
     }
 
     std::variant<PresentStatus, PresentNotEnqueued, RhiError>
     Swapchain::Present(PresentableImage&& image)
     {
-        auto& state = *m_State;
-        if (auto error = state.CheckToken(image.m_Owner, image.m_AcquisitionId,
-                                          State::Stage::Presentable, "present"))
+        auto& impl = *m_Impl;
+        if (auto error = impl.CheckToken(image.m_Owner, image.m_AcquisitionId,
+                                         Impl::Stage::Presentable, "present"))
         {
             return std::move(*error);
         }
-        if (state.owner.fault)
+        if (impl.owner.fault)
         {
-            return *state.owner.fault;
+            return *impl.owner.fault;
         }
-        const auto& outstanding = *state.outstanding;
-        auto result =
-            state.backend->Present(outstanding.imageIndex, outstanding.point, state.queue);
+        const auto& outstanding = *impl.outstanding;
+        auto result = impl.backend->Present(outstanding.imageIndex, outstanding.point, impl.queue);
         if (auto* error = std::get_if<RhiError>(&result))
         {
-            return state.owner.RememberFault(std::move(*error));
+            return impl.owner.RememberFault(std::move(*error));
         }
         if (auto* retry = std::get_if<detail::NativeNotEnqueued>(&result))
         {
@@ -424,86 +423,86 @@ namespace origo::rhi
         {
             if (failed->returned)
             {
-                state.outstanding.reset();
+                impl.outstanding.reset();
             }
             else
             {
-                state.Lose();
+                impl.Lose();
             }
-            return state.owner.RememberFault(std::move(failed->error));
+            return impl.owner.RememberFault(std::move(failed->error));
         }
-        state.outstanding.reset();
+        impl.outstanding.reset();
         return std::get<PresentStatus>(result);
     }
 
     std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
     Swapchain::CancelAcquired(AcquiredImage&& image)
     {
-        auto& state = *m_State;
-        if (auto error = state.CheckToken(image.m_Owner, image.m_AcquisitionId,
-                                          State::Stage::Acquired, "cancel acquired image"))
+        auto& impl = *m_Impl;
+        if (auto error = impl.CheckToken(image.m_Owner, image.m_AcquisitionId,
+                                         Impl::Stage::Acquired, "cancel acquired image"))
         {
             return std::move(*error);
         }
-        if (state.owner.fault)
+        if (impl.owner.fault)
         {
-            return *state.owner.fault;
+            return *impl.owner.fault;
         }
-        if (!state.backend->NeedsReturnSubmission())
+        if (!impl.backend->NeedsReturnSubmission())
         {
-            return state.Release(image, nullptr);
+            return impl.Release(image, nullptr);
         }
-        auto begun = state.presentQueue.Begin();
+        auto begun = impl.presentQueue.Begin();
         if (auto* error = std::get_if<RhiError>(&begun))
         {
             return std::move(*error);
         }
-        return state.Return(image, std::get<CommandList>(begun));
+        return impl.Return(image, std::get<CommandList>(begun));
     }
 
     std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
     Swapchain::CancelAcquired(AcquiredImage&& image, CommandList&& list)
     {
-        auto& state = *m_State;
-        if (auto error = state.CheckToken(image.m_Owner, image.m_AcquisitionId,
-                                          State::Stage::Acquired, "cancel acquired image"))
+        auto& impl = *m_Impl;
+        if (auto error = impl.CheckToken(image.m_Owner, image.m_AcquisitionId,
+                                         Impl::Stage::Acquired, "cancel acquired image"))
         {
             return std::move(*error);
         }
-        if (state.owner.fault)
+        if (impl.owner.fault)
         {
-            return *state.owner.fault;
+            return *impl.owner.fault;
         }
-        if (!state.backend->NeedsReturnSubmission())
+        if (!impl.backend->NeedsReturnSubmission())
         {
-            return state.Release(image, &list);
+            return impl.Release(image, &list);
         }
-        return state.Return(image, list);
+        return impl.Return(image, list);
     }
 
     std::variant<RebuildStatus, RhiError> Swapchain::Rebuild(Extent2D extent)
     {
         constexpr const char* operation = "rebuild swapchain";
-        auto& state = *m_State;
-        state.owner.CheckThread();
-        if (state.owner.fault)
+        auto& impl = *m_Impl;
+        impl.owner.CheckThread();
+        if (impl.owner.fault)
         {
-            return *state.owner.fault;
+            return *impl.owner.fault;
         }
-        if (state.outstanding)
+        if (impl.outstanding)
         {
             return detail::UsageError(operation, "present or return the outstanding image first");
         }
-        const auto generation = state.backend->GetInfo().generation;
-        auto result = state.backend->Rebuild(extent, state.queue);
+        const auto generation = impl.backend->GetInfo().generation;
+        auto result = impl.backend->Rebuild(extent, impl.queue);
         // A native generation can change even if collecting older generations fails.
-        if (state.backend->GetInfo().generation != generation)
+        if (impl.backend->GetInfo().generation != generation)
         {
-            state.RefreshImages();
+            impl.RefreshImages();
         }
         if (auto* error = std::get_if<RhiError>(&result))
         {
-            return state.owner.RememberFault(std::move(*error));
+            return impl.owner.RememberFault(std::move(*error));
         }
         return result;
     }

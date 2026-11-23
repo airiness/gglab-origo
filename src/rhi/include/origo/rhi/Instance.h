@@ -64,8 +64,8 @@ namespace origo::rhi
         friend class Device;
         friend class Surface;
 
-        struct State;
-        explicit Instance(std::unique_ptr<State> state);
-        std::unique_ptr<State> m_State;
+        struct Impl;
+        explicit Instance(std::unique_ptr<Impl> impl);
+        std::unique_ptr<Impl> m_Impl;
     };
 }

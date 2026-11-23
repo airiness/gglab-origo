@@ -1,4 +1,4 @@
-#include "RhiState.h"
+#include "RhiImpl.h"
 
 #include <algorithm>
 #include <format>
@@ -6,7 +6,7 @@
 
 namespace origo::rhi
 {
-    void Queue::State::Batch::Use(const std::shared_ptr<detail::ResourceUse>& resource)
+    void Queue::Impl::Batch::Use(const std::shared_ptr<detail::ResourceUse>& resource)
     {
         if (std::ranges::find(uses, resource) == uses.end())
         {
@@ -14,19 +14,19 @@ namespace origo::rhi
         }
     }
 
-    bool Queue::State::Batch::Uses(const detail::ResourceUse* resource) const
+    bool Queue::Impl::Batch::Uses(const detail::ResourceUse* resource) const
     {
         return std::ranges::any_of(uses,
                                    [resource](const auto& use) { return use.get() == resource; });
     }
 
-    Queue::State::~State()
+    Queue::Impl::~Impl()
     {
         // Recorded commands are released before the last references to their resources.
         storages.clear();
     }
 
-    std::variant<size_t, RhiError> Queue::State::AcquireStorage()
+    std::variant<size_t, RhiError> Queue::Impl::AcquireStorage()
     {
         size_t available = storages.size();
         for (size_t index = 0; index < storages.size(); ++index)
@@ -64,7 +64,7 @@ namespace origo::rhi
         return available;
     }
 
-    void Queue::State::CompleteThrough(uint64_t value)
+    void Queue::Impl::CompleteThrough(uint64_t value)
     {
         completed = std::max(completed, value);
         while (!batches.empty() && batches.front().value <= completed)
@@ -73,7 +73,7 @@ namespace origo::rhi
         }
     }
 
-    void Queue::State::ReleaseCompletedStorage()
+    void Queue::Impl::ReleaseCompletedStorage()
     {
         const size_t recording = pending ? batches.back().storage : storages.size();
         for (size_t index = 0; index < storages.size(); ++index)
@@ -86,7 +86,7 @@ namespace origo::rhi
         }
     }
 
-    std::optional<RhiError> Queue::State::Poll()
+    std::optional<RhiError> Queue::Impl::Poll()
     {
         auto value = backend.Query();
         if (auto* error = std::get_if<RhiError>(&value))
@@ -97,7 +97,7 @@ namespace origo::rhi
         return {};
     }
 
-    std::variant<CompletionStatus, RhiError> Queue::State::Wait(uint64_t value, uint64_t timeoutNs)
+    std::variant<CompletionStatus, RhiError> Queue::Impl::Wait(uint64_t value, uint64_t timeoutNs)
     {
         if (value <= completed)
         {
@@ -106,10 +106,10 @@ namespace origo::rhi
         return WaitNative(value, timeoutNs, detail::WaitKind::Work, "graphics timeline");
     }
 
-    std::variant<CompletionStatus, RhiError> Queue::State::WaitNative(uint64_t value,
-                                                                      uint64_t timeoutNs,
-                                                                      detail::WaitKind kind,
-                                                                      const char* context)
+    std::variant<CompletionStatus, RhiError> Queue::Impl::WaitNative(uint64_t value,
+                                                                     uint64_t timeoutNs,
+                                                                     detail::WaitKind kind,
+                                                                     const char* context)
     {
         auto result = backend.Wait(value, timeoutNs, kind, context);
         if (auto* error = std::get_if<RhiError>(&result))
@@ -123,12 +123,12 @@ namespace origo::rhi
         return result;
     }
 
-    detail::CommandStorage& Queue::State::Commands() const
+    detail::CommandStorage& Queue::Impl::Commands() const
     {
         return *storages[batches.back().storage].backend;
     }
 
-    std::optional<RhiError> Queue::State::RestartBatch()
+    std::optional<RhiError> Queue::Impl::RestartBatch()
     {
         auto& batch = batches.back();
         for (auto* buffer : batch.readbacks)
@@ -155,8 +155,8 @@ namespace origo::rhi
         return {};
     }
 
-    Queue::State::SubmitOutcome Queue::State::SubmitPending(const detail::SubmissionSync* present,
-                                                            const char* context, RhiError& error)
+    Queue::Impl::SubmitOutcome Queue::Impl::SubmitPending(const detail::SubmissionSync* present,
+                                                          const char* context, RhiError& error)
     {
         auto& batch = batches.back();
         auto& commands = Commands();
@@ -186,7 +186,7 @@ namespace origo::rhi
         return SubmitOutcome::Enqueued;
     }
 
-    void Queue::State::Settle(bool enqueued)
+    void Queue::Impl::Settle(bool enqueued)
     {
         auto& batch = batches.back();
         for (auto* buffer : batch.readbacks)
@@ -228,79 +228,79 @@ namespace origo::rhi
         submitted = batch.value;
     }
 
-    void Queue::State::Quarantine()
+    void Queue::Impl::Quarantine()
     {
         // Keep the command storage and every resource reference until device teardown. The
         // abandoned value must never become a public completion point.
         pending = false;
     }
 
-    RhiError Queue::State::DescribeCompletion(RhiError error) const
+    RhiError Queue::Impl::DescribeCompletion(RhiError error) const
     {
         error.message += std::format("; last submitted timeline {}, last confirmed timeline {}",
                                      submitted, completed);
         return error;
     }
 
-    Queue::Queue(std::unique_ptr<State> state) : m_State(std::move(state))
+    Queue::Queue(std::unique_ptr<Impl> impl) : m_Impl(std::move(impl))
     {
     }
     Queue::~Queue() = default;
 
     std::variant<CommandList, RhiError> Queue::Begin()
     {
-        auto& state = *m_State;
-        state.owner.CheckThread();
-        if (state.owner.fault)
+        auto& impl = *m_Impl;
+        impl.owner.CheckThread();
+        if (impl.owner.fault)
         {
-            return *state.owner.fault;
+            return *impl.owner.fault;
         }
-        if (state.pending)
+        if (impl.pending)
         {
             return detail::UsageError("begin command list",
                                       "the queue already has a pending batch");
         }
-        if (state.submitted == state.backend.MaxSignalValue())
+        if (impl.submitted == impl.backend.MaxSignalValue())
         {
             return detail::UsageError("begin command list", "the queue timeline is exhausted");
         }
-        if (state.submitted > state.completed)
+        if (impl.submitted > impl.completed)
         {
-            if (auto error = state.Poll())
+            if (auto error = impl.Poll())
             {
                 return std::move(*error);
             }
         }
-        auto storage = state.AcquireStorage();
+        auto storage = impl.AcquireStorage();
         if (auto* error = std::get_if<RhiError>(&storage))
         {
             return std::move(*error);
         }
         const size_t index = std::get<size_t>(storage);
-        if (auto error = state.storages[index].backend->Begin())
+        if (auto error = impl.storages[index].backend->Begin())
         {
-            state.storages[index].backend.reset();
-            return state.owner.RememberFault(std::move(*error));
+            impl.storages[index].backend.reset();
+            return impl.owner.RememberFault(std::move(*error));
         }
-        state.batches.push_back({state.submitted + 1, index});
-        state.pending = true;
+        impl.batches.push_back({impl.submitted + 1, index});
+        impl.pending = true;
         return CommandList(*this);
     }
 
     std::optional<RhiError> Queue::CheckSubmission(const CommandList& list) const
     {
-        const auto& state = *m_State;
-        state.owner.CheckThread();
-        if (state.owner.fault)
+        const auto& impl = *m_Impl;
+        impl.owner.CheckThread();
+        if (impl.owner.fault)
         {
-            return *state.owner.fault;
+            return *impl.owner.fault;
         }
         if (list.m_Queue != this)
         {
             return detail::UsageError("submit", "the list is not this queue's pending batch");
         }
-        const auto& batch = state.batches.back();
-        if (batch.rendering || batch.recording == State::Recording::Invalid)
+        const auto& batch = impl.batches.back();
+        if (batch.rendering || batch.recording == Impl::Recording::Invalid)
         {
             return detail::UsageError("submit", "the list cannot be ended in its current state");
         }
@@ -313,24 +313,24 @@ namespace origo::rhi
         {
             return std::move(*error);
         }
-        auto& state = *m_State;
-        if (state.batches.back().swapchainTarget)
+        auto& impl = *m_Impl;
+        if (impl.batches.back().swapchainTarget)
         {
             return detail::UsageError(
                 "submit", "the batch writes an acquired swapchain image; submit it with the image");
         }
         RhiError error;
-        switch (state.SubmitPending({}, "graphics batch", error))
+        switch (impl.SubmitPending({}, "graphics batch", error))
         {
-        case State::SubmitOutcome::Enqueued:
+        case Impl::SubmitOutcome::Enqueued:
             list.m_Queue = nullptr;
-            return SyncPoint(state.id, state.submitted);
-        case State::SubmitOutcome::NotEnqueued:
+            return SyncPoint(impl.id, impl.submitted);
+        case Impl::SubmitOutcome::NotEnqueued:
             return NotEnqueued{std::move(error), std::move(list)};
-        case State::SubmitOutcome::Lost:
+        case Impl::SubmitOutcome::Lost:
             list.m_Queue = nullptr;
             break;
-        case State::SubmitOutcome::Unfinished:
+        case Impl::SubmitOutcome::Unfinished:
             break;
         }
         return error;
@@ -343,16 +343,16 @@ namespace origo::rhi
         {
             return std::move(*error);
         }
-        auto& state = *m_State;
+        auto& impl = *m_Impl;
         auto* swapchain = image.m_Owner;
-        if (!swapchain || &swapchain->queue != &state ||
-            !swapchain->Holds(image.m_AcquisitionId, Swapchain::State::Stage::Acquired))
+        if (!swapchain || &swapchain->queue != &impl ||
+            !swapchain->Holds(image.m_AcquisitionId, Swapchain::Impl::Stage::Acquired))
         {
             return detail::UsageError("submit",
                                       "the image is not an outstanding acquire for this queue");
         }
         const auto* target = swapchain->Target();
-        const auto& batch = state.batches.back();
+        const auto& batch = impl.batches.back();
         if (!batch.swapchainTarget || batch.swapchainTarget != target)
         {
             return detail::UsageError("submit", "the batch must reference the acquired image");
@@ -368,22 +368,22 @@ namespace origo::rhi
             return std::move(*error);
         }
         RhiError error;
-        switch (state.SubmitPending(std::get<const detail::SubmissionSync*>(sync),
-                                    "swapchain frame", error))
+        switch (impl.SubmitPending(std::get<const detail::SubmissionSync*>(sync), "swapchain frame",
+                                   error))
         {
-        case State::SubmitOutcome::Enqueued:
+        case Impl::SubmitOutcome::Enqueued:
             list.m_Queue = nullptr;
             image.m_Owner = nullptr;
-            return SubmittedImage{SyncPoint(state.id, state.submitted),
-                                  swapchain->Submitted(state.submitted)};
-        case State::SubmitOutcome::NotEnqueued:
+            return SubmittedImage{SyncPoint(impl.id, impl.submitted),
+                                  swapchain->Submitted(impl.submitted)};
+        case Impl::SubmitOutcome::NotEnqueued:
             return ImageNotEnqueued{std::move(error), std::move(list), std::move(image)};
-        case State::SubmitOutcome::Lost:
+        case Impl::SubmitOutcome::Lost:
             list.m_Queue = nullptr;
             image.m_Owner = nullptr;
             swapchain->Lose();
             break;
-        case State::SubmitOutcome::Unfinished:
+        case Impl::SubmitOutcome::Unfinished:
             break;
         }
         return error;
@@ -391,41 +391,41 @@ namespace origo::rhi
 
     std::variant<std::optional<SyncPoint>, NotEnqueued, RhiError> Queue::Cancel(CommandList&& list)
     {
-        auto& state = *m_State;
-        state.owner.CheckThread();
+        auto& impl = *m_Impl;
+        impl.owner.CheckThread();
         if (list.m_Queue != this)
         {
             return detail::UsageError("cancel", "the list is not this queue's pending batch");
         }
-        if (state.owner.fault)
+        if (impl.owner.fault)
         {
-            return *state.owner.fault;
+            return *impl.owner.fault;
         }
         // A cancelled batch never runs, so its resource references and reserved value are released
         // at once. Only retirement that targets the reserved value would need a signal-only
         // submission, and resource uses recorded in a batch never do.
         list.m_Queue = nullptr;
-        state.Settle(false);
+        impl.Settle(false);
         return std::nullopt;
     }
 
     void Queue::Abandon()
     {
-        m_State->owner.CheckThread();
+        m_Impl->owner.CheckThread();
         // An abandoned list has no published point. Earlier submissions keep their own
         // references, so discarding the unsubmitted commands is safe even on the error path.
-        m_State->Settle(false);
+        m_Impl->Settle(false);
     }
 
     std::optional<RhiError> Queue::CheckPoint(SyncPoint point)
     {
-        m_State->owner.CheckThread();
-        if (m_State->owner.fault)
+        m_Impl->owner.CheckThread();
+        if (m_Impl->owner.fault)
         {
-            return *m_State->owner.fault;
+            return *m_Impl->owner.fault;
         }
-        if (point.m_QueueId != m_State->id || !point.GetValue() ||
-            point.GetValue() > m_State->submitted)
+        if (point.m_QueueId != m_Impl->id || !point.GetValue() ||
+            point.GetValue() > m_Impl->submitted)
         {
             return detail::UsageError("graphics completion",
                                       "point was not submitted on this queue");
@@ -439,15 +439,15 @@ namespace origo::rhi
         {
             return std::move(*error);
         }
-        if (point.GetValue() > m_State->completed)
+        if (point.GetValue() > m_Impl->completed)
         {
-            if (auto error = m_State->Poll())
+            if (auto error = m_Impl->Poll())
             {
                 return std::move(*error);
             }
         }
-        return point.GetValue() <= m_State->completed ? CompletionStatus::Completed
-                                                      : CompletionStatus::Pending;
+        return point.GetValue() <= m_Impl->completed ? CompletionStatus::Completed
+                                                     : CompletionStatus::Pending;
     }
 
     std::variant<CompletionStatus, RhiError> Queue::Wait(SyncPoint point, uint64_t timeoutNs)
@@ -456,6 +456,6 @@ namespace origo::rhi
         {
             return std::move(*error);
         }
-        return m_State->Wait(point.GetValue(), timeoutNs);
+        return m_Impl->Wait(point.GetValue(), timeoutNs);
     }
 }
