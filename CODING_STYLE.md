@@ -51,6 +51,11 @@ expression. Keep required work outside assertions and guard any check-only state
 
 From the repository root, run `python tools/check_format.py` (or `python3 tools/check_format.py`). People, agents and CI use the same read-only check. It needs Python 3.8+, Git and **clang-format 22** (any 22.x release; Visual Studio 2026 includes one). It looks on PATH and in Visual Studio's x64 LLVM installations on Windows, and reports the exact version it used. Set `ORIGO_CLANG_FORMAT` to an executable path to select it explicitly. A move to a new major version is its own change: update the check and reformat all sources in one commit.
 
-The check validates [.clang-format](.clang-format) and checks tracked files and non-ignored new files marked `origo-format` in [.gitattributes](.gitattributes). It checks UTF-8 encoding, BOM and the final newline before running clang-format on each file. It reports the count and exits nonzero on a tool error or a formatting difference. Keep vendor code in `external/` or `third_party/` and generated code in `generated/`, or mark other such paths explicitly. Keep these paths and byte-exact fixtures out of editor format-on-save as well. Slang layout will be evaluated on actual shaders.
+The check validates [.clang-format](.clang-format) and checks tracked files and non-ignored new files marked `origo-format` in [.gitattributes](.gitattributes). It checks UTF-8 encoding, BOM and the final newline before running clang-format on each file. It reports the count and exits nonzero on a tool error or a formatting difference. Keep vendor code in `external/` or `third_party/` and generated code in `generated/`, or mark other such paths explicitly. Keep these paths and byte-exact fixtures out of editor format-on-save as well.
 
 For corrections, use the pinned formatter in your editor on the changed lines, or run `clang-format -i path/to/NewFile.cpp` on a complete new file. Review the diff for naming, control braces and literal contents alongside the automatic check.
+
+Format `.slang` and `.slangh` by hand with four spaces and Allman braces.
+Keep each entry-point attribute on its own line. With the C++ style, clang-format
+22 joins Slang attributes and compresses short shader bodies. Keep Slang files
+out of the automatic C++ format check and editor format-on-save.

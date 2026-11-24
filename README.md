@@ -56,6 +56,35 @@ The `origo::rhi` target exposes the same API in each configuration. It passes
 link to it. For a D3D12-only build, embedders set `InstanceDesc::backend` to
 `BackendKind::D3D12`.
 
+## Offline shader sample
+
+On Windows x64, configure the sample explicitly and build its target:
+
+```powershell
+cmake --preset windows-vs2026-x64 -B build/shader-sample -DORIGO_BUILD_SHADER_SAMPLE=ON
+cmake --build build/shader-sample --config Develop --target origo-shader-sample
+```
+
+The build obtains the locked Slang release and, with D3D12 enabled, the locked DXC
+package. Set `ORIGO_SHADER_PACKAGE_CACHE` to a directory that contains those
+original archives to use a local cache. CMake verifies the same hashes.
+
+Run `build/shader-sample/apps/shader-sample/run/Develop/origo-shader-sample.exe`
+to print the generated entry point and thread-group size. The bytecode for the
+enabled backends is in the adjoining `shaders/` directory.
+
+To validate the two outputs from a dual-backend build:
+
+```powershell
+$build = 'build/shader-sample'
+$shaders = "$build/apps/shader-sample/run/Develop/shaders"
+$dxc = "$build/_deps/origo_dxc-src/build/native/bin/x64"
+& "$env:VULKAN_SDK/Bin/spirv-val.exe" --target-env vulkan1.4 "$shaders/WriteBuffer.spv"
+& "$env:VULKAN_SDK/Bin/spirv-dis.exe" "$shaders/WriteBuffer.spv" | Select-String 'OpEntryPoint|LocalSize'
+& "$dxc/dxv.exe" "$shaders/WriteBuffer.dxil" -o "$build/WriteBuffer.validated.dxil"
+& "$dxc/dxc.exe" -dumpbin "$shaders/WriteBuffer.dxil" | Select-String '^; (EntryFunctionName|NumThreads)'
+```
+
 ## Tests
 
 From a Windows desktop session:
