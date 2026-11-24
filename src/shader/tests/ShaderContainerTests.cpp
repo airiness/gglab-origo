@@ -11,8 +11,6 @@
 namespace
 {
     using namespace origo::shader;
-    using U32 = std::uint32_t;
-    using U64 = std::uint64_t;
     using Bytes = std::span<const std::byte>;
 
     constexpr ShaderIdentity kIdentity{0x01928475abcdef11ull, 0xfe38757601254612ull};
@@ -75,10 +73,10 @@ namespace
                 "Incorrect SPIR-V entry");
         const auto record = wire::Record(bytes, 0);
         Require(entry.entryPoint.data() ==
-                        reinterpret_cast<const char*>(bytes.data() +
-                                                      wire::Read<U64>(record, wire::kNameOffset)) &&
+                        reinterpret_cast<const char*>(
+                            bytes.data() + wire::Read<std::uint64_t>(record, wire::kNameOffset)) &&
                     entry.bytecode.data() ==
-                        bytes.data() + wire::Read<U64>(record, wire::kBytecodeOffset),
+                        bytes.data() + wire::Read<std::uint64_t>(record, wire::kBytecodeOffset),
                 "Entries must reference the caller's original buffer");
         const auto dxil = container.FindEntry(kIdentity, kDxil);
         Require(std::holds_alternative<ShaderEntry>(dxil) &&
@@ -109,31 +107,33 @@ namespace
         };
         const auto entry = wire::kHeaderSize;
         const auto record = wire::Record(bytes, 0);
-        const auto name = wire::Read<U64>(record, wire::kNameOffset);
-        const auto code = wire::Read<U64>(record, wire::kBytecodeOffset);
-        bad(wire::kMagicOffset, U32{0}, ContainerError::InvalidMagic);
-        bad(wire::kVersionOffset, U32{2}, ContainerError::UnsupportedVersion);
-        bad(wire::kSizeOffset, U64{1}, ContainerError::InvalidSize);
-        bad(wire::kEntryCountOffset, (std::numeric_limits<U32>::max)(),
+        const auto name = wire::Read<std::uint64_t>(record, wire::kNameOffset);
+        const auto code = wire::Read<std::uint64_t>(record, wire::kBytecodeOffset);
+        bad(wire::kMagicOffset, std::uint32_t{0}, ContainerError::InvalidMagic);
+        bad(wire::kVersionOffset, std::uint32_t{2}, ContainerError::UnsupportedVersion);
+        bad(wire::kSizeOffset, std::uint64_t{1}, ContainerError::InvalidSize);
+        bad(wire::kEntryCountOffset, (std::numeric_limits<std::uint32_t>::max)(),
             ContainerError::InvalidDirectory);
-        bad(wire::kSlangVersionSizeOffset, U32{0}, ContainerError::InvalidProvenance);
-        bad(entry + wire::kStageOffset, U32{0}, ContainerError::UnknownKey);
-        bad(entry + wire::kEntrySize + wire::kProfileOffset, U32{1}, ContainerError::DuplicateKey);
+        bad(wire::kSlangVersionSizeOffset, std::uint32_t{0}, ContainerError::InvalidProvenance);
+        bad(entry + wire::kStageOffset, std::uint32_t{0}, ContainerError::UnknownKey);
+        bad(entry + wire::kEntrySize + wire::kProfileOffset, std::uint32_t{1},
+            ContainerError::DuplicateKey);
         auto unsorted = bytes;
-        wire::Store(unsorted, entry + wire::kEntrySize + wire::kProfileOffset, U32{1});
-        wire::Store(unsorted, entry + wire::kEntrySize + wire::kVariantOffset, U64{26});
+        wire::Store(unsorted, entry + wire::kEntrySize + wire::kProfileOffset, std::uint32_t{1});
+        wire::Store(unsorted, entry + wire::kEntrySize + wire::kVariantOffset, std::uint64_t{26});
         ExpectError(ShaderContainer::Open(unsorted), ContainerError::UnsortedDirectory,
                     "Unsorted directory");
-        bad(entry + wire::kGroupSizeOffset, U32{0}, ContainerError::InvalidThreadGroup);
-        bad(entry + wire::kBytecodeOffset, (std::numeric_limits<U64>::max)(),
+        bad(entry + wire::kGroupSizeOffset, std::uint32_t{0}, ContainerError::InvalidThreadGroup);
+        bad(entry + wire::kBytecodeOffset, (std::numeric_limits<std::uint64_t>::max)(),
             ContainerError::RangeOverflow);
-        bad(entry + wire::kNameOffset, static_cast<U64>(bytes.size()), ContainerError::OutOfBounds);
-        bad(entry + wire::kNameSizeOffset, U32{0}, ContainerError::InvalidEntryPoint);
+        bad(entry + wire::kNameOffset, static_cast<std::uint64_t>(bytes.size()),
+            ContainerError::OutOfBounds);
+        bad(entry + wire::kNameSizeOffset, std::uint32_t{0}, ContainerError::InvalidEntryPoint);
         bad(static_cast<std::size_t>(name), std::uint8_t{0}, ContainerError::InvalidEntryPoint);
         bad(static_cast<std::size_t>(name), std::uint8_t{0xff}, ContainerError::InvalidEntryPoint);
         bad(entry + wire::kBytecodeOffset, code + 1, ContainerError::InvalidBytecode);
-        bad(entry + wire::kBytecodeSizeOffset, U64{3}, ContainerError::InvalidBytecode);
-        bad(entry + wire::kBytecodeSizeOffset, U64{0}, ContainerError::InvalidBytecode);
+        bad(entry + wire::kBytecodeSizeOffset, std::uint64_t{3}, ContainerError::InvalidBytecode);
+        bad(entry + wire::kBytecodeSizeOffset, std::uint64_t{0}, ContainerError::InvalidBytecode);
         bad(entry + wire::kBytecodeOffset, code + 4, ContainerError::InvalidDirectory);
     }
 }

@@ -10,13 +10,12 @@ namespace origo::shaderc
 {
     namespace
     {
-        using U64 = std::uint64_t;
         using Kind = slang::TypeReflection::Kind;
         using Type = slang::TypeLayoutReflection;
-        constexpr U64 kStructAlignment = 16;
-        constexpr U64 kScalarSize = 4;
+        constexpr std::uint64_t kStructAlignment = 16;
+        constexpr std::uint64_t kScalarSize = 4;
 
-        U64 FixedSize(std::size_t value, std::string_view path)
+        std::uint64_t FixedSize(std::size_t value, std::string_view path)
         {
             if (value >= SLANG_UNKNOWN_SIZE)
             {
@@ -25,18 +24,18 @@ namespace origo::shaderc
             return value;
         }
 
-        U64 Add(U64 a, U64 b)
+        std::uint64_t Add(std::uint64_t a, std::uint64_t b)
         {
-            if (b > (std::numeric_limits<U64>::max)() - a)
+            if (b > (std::numeric_limits<std::uint64_t>::max)() - a)
             {
                 throw std::runtime_error("Shared layout size overflows");
             }
             return a + b;
         }
 
-        U64 Multiply(U64 a, U64 b)
+        std::uint64_t Multiply(std::uint64_t a, std::uint64_t b)
         {
-            if (a != 0 && b > (std::numeric_limits<U64>::max)() / a)
+            if (a != 0 && b > (std::numeric_limits<std::uint64_t>::max)() / a)
             {
                 throw std::runtime_error("Shared layout stride overflows");
             }
@@ -91,14 +90,14 @@ namespace origo::shaderc
         struct Reflected
         {
             LayoutNode node;
-            U64 usedBytes{};
+            std::uint64_t usedBytes{};
         };
 
         Reflected Reflect(Type& type, const std::string& path)
         {
             Reflected reflected;
             auto& node = reflected.node;
-            const U64 rawSize = FixedSize(type.getSize(), path);
+            const std::uint64_t rawSize = FixedSize(type.getSize(), path);
             switch (type.getKind())
             {
             case Kind::Scalar:
@@ -163,7 +162,7 @@ namespace origo::shaderc
                     throw std::runtime_error(path + " is missing OrigoShared");
                 }
                 const auto alignment = type.getAlignment();
-                if (alignment <= 0 || kStructAlignment % static_cast<U64>(alignment) != 0)
+                if (alignment <= 0 || kStructAlignment % static_cast<std::uint64_t>(alignment) != 0)
                 {
                     throw std::runtime_error(path + " requires alignment " +
                                              std::to_string(alignment) +
@@ -235,12 +234,13 @@ namespace origo::shaderc
             struct Property
             {
                 const char* name;
-                U64 expected;
-                U64 actual;
+                std::uint64_t expected;
+                std::uint64_t actual;
             };
             const Property values[]{
-                {"kind", static_cast<U64>(a.kind), static_cast<U64>(b.kind)},
-                {"scalar", static_cast<U64>(a.scalar), static_cast<U64>(b.scalar)},
+                {"kind", static_cast<std::uint64_t>(a.kind), static_cast<std::uint64_t>(b.kind)},
+                {"scalar", static_cast<std::uint64_t>(a.scalar),
+                 static_cast<std::uint64_t>(b.scalar)},
                 {"rows", a.rows, b.rows},
                 {"columns", a.columns, b.columns},
                 {"column-major", a.columnMajor, b.columnMajor},
@@ -274,11 +274,11 @@ namespace origo::shaderc
 
         struct LayoutHash
         {
-            U64 value = 14695981039346656037ull;
+            std::uint64_t value = 14695981039346656037ull;
 
             void Byte(unsigned char byte) { value = (value ^ byte) * 1099511628211ull; }
 
-            void Number(U64 number)
+            void Number(std::uint64_t number)
             {
                 for (unsigned i = 0; i < 64; i += 8)
                 {
@@ -297,8 +297,8 @@ namespace origo::shaderc
 
             void Node(const LayoutNode& node)
             {
-                Number(static_cast<U64>(node.kind));
-                Number(static_cast<U64>(node.scalar));
+                Number(static_cast<std::uint64_t>(node.kind));
+                Number(static_cast<std::uint64_t>(node.scalar));
                 Text(node.typeName);
                 Number(node.size);
                 Number(node.stride);
@@ -542,7 +542,7 @@ namespace origo::shaderc
         }
     }
 
-    U64 SharedLayout::GetSignature() const
+    std::uint64_t SharedLayout::GetSignature() const
     {
         LayoutHash hash;
         hash.Text("OrigoSharedLayout");
@@ -551,7 +551,7 @@ namespace origo::shaderc
         for (const auto& [key, use] : m_Uses)
         {
             hash.Text(key.first);
-            hash.Number(static_cast<U64>(key.second));
+            hash.Number(static_cast<std::uint64_t>(key.second));
             hash.Number(use.recordStride);
             hash.Node(use.layout);
         }

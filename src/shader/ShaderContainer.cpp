@@ -10,25 +10,24 @@ namespace origo::shader
     namespace
     {
         using Bytes = std::span<const std::byte>;
-        using U32 = std::uint32_t;
-        using U64 = std::uint64_t;
         using wire::Read;
 
         struct ByteRange
         {
-            U64 offset;
-            U64 size;
+            std::uint64_t offset;
+            std::uint64_t size;
         };
 
         ByteRange NameRange(Bytes record)
         {
-            return {Read<U64>(record, wire::kNameOffset), Read<U32>(record, wire::kNameSizeOffset)};
+            return {Read<std::uint64_t>(record, wire::kNameOffset),
+                    Read<std::uint32_t>(record, wire::kNameSizeOffset)};
         }
 
         ByteRange BytecodeRange(Bytes record)
         {
-            return {Read<U64>(record, wire::kBytecodeOffset),
-                    Read<U64>(record, wire::kBytecodeSizeOffset)};
+            return {Read<std::uint64_t>(record, wire::kBytecodeOffset),
+                    Read<std::uint64_t>(record, wire::kBytecodeSizeOffset)};
         }
 
         Bytes Slice(Bytes bytes, ByteRange range)
@@ -37,11 +36,11 @@ namespace origo::shader
                                  static_cast<std::size_t>(range.size));
         }
 
-        std::array<U32, 3> ThreadGroup(Bytes record)
+        std::array<std::uint32_t, 3> ThreadGroup(Bytes record)
         {
-            return {Read<U32>(record, wire::kGroupSizeOffset),
-                    Read<U32>(record, wire::kGroupSizeOffset + 4),
-                    Read<U32>(record, wire::kGroupSizeOffset + 8)};
+            return {Read<std::uint32_t>(record, wire::kGroupSizeOffset),
+                    Read<std::uint32_t>(record, wire::kGroupSizeOffset + 4),
+                    Read<std::uint32_t>(record, wire::kGroupSizeOffset + 8)};
         }
 
         bool IsKnown(const ShaderKey& key)
@@ -68,8 +67,8 @@ namespace origo::shader
                     continue;
                 }
                 std::size_t count;
-                U32 codePoint;
-                U32 minimum;
+                std::uint32_t codePoint;
+                std::uint32_t minimum;
                 if (lead >= 0xc2 && lead <= 0xdf)
                 {
                     count = 1;
@@ -121,15 +120,15 @@ namespace origo::shader
             {
                 return ContainerError::Truncated;
             }
-            if (Read<U32>(bytes, wire::kMagicOffset) != wire::kMagic)
+            if (Read<std::uint32_t>(bytes, wire::kMagicOffset) != wire::kMagic)
             {
                 return ContainerError::InvalidMagic;
             }
-            if (Read<U32>(bytes, wire::kVersionOffset) != wire::kVersion)
+            if (Read<std::uint32_t>(bytes, wire::kVersionOffset) != wire::kVersion)
             {
                 return ContainerError::UnsupportedVersion;
             }
-            const U64 declaredSize = Read<U64>(bytes, wire::kSizeOffset);
+            const std::uint64_t declaredSize = Read<std::uint64_t>(bytes, wire::kSizeOffset);
             if (declaredSize > bytes.size())
             {
                 return ContainerError::Truncated;
@@ -138,14 +137,14 @@ namespace origo::shader
             {
                 return ContainerError::InvalidSize;
             }
-            const std::size_t count = Read<U32>(bytes, wire::kEntryCountOffset);
+            const std::size_t count = Read<std::uint32_t>(bytes, wire::kEntryCountOffset);
             if (count == 0 || count > (bytes.size() - wire::kHeaderSize) / wire::kEntrySize)
             {
                 return ContainerError::InvalidDirectory;
             }
             std::size_t cursor = wire::kHeaderSize + count * wire::kEntrySize;
-            const std::size_t slangSize = Read<U32>(bytes, wire::kSlangVersionSizeOffset);
-            const std::size_t dxcSize = Read<U32>(bytes, wire::kDxcVersionSizeOffset);
+            const std::size_t slangSize = Read<std::uint32_t>(bytes, wire::kSlangVersionSizeOffset);
+            const std::size_t dxcSize = Read<std::uint32_t>(bytes, wire::kDxcVersionSizeOffset);
             if (slangSize == 0 || slangSize > bytes.size() - cursor ||
                 dxcSize > bytes.size() - cursor - slangSize ||
                 !IsUtf8(wire::Text(bytes.subspan(cursor, slangSize))) ||
@@ -177,7 +176,7 @@ namespace origo::shader
                 const ByteRange code = BytecodeRange(record);
                 for (const ByteRange range : {name, code})
                 {
-                    if (range.size > (std::numeric_limits<U64>::max)() - range.offset)
+                    if (range.size > (std::numeric_limits<std::uint64_t>::max)() - range.offset)
                     {
                         return ContainerError::RangeOverflow;
                     }
@@ -198,8 +197,8 @@ namespace origo::shader
                 }
                 const auto group = ThreadGroup(record);
                 if (key.stage == ShaderStage::Compute
-                        ? std::ranges::find(group, U32{0}) != group.end()
-                        : group != std::array<U32, 3>{})
+                        ? std::ranges::find(group, std::uint32_t{0}) != group.end()
+                        : group != std::array<std::uint32_t, 3>{})
                 {
                     return ContainerError::InvalidThreadGroup;
                 }
@@ -277,32 +276,32 @@ namespace origo::shader
         return ShaderContainer(bytes);
     }
 
-    U32 ShaderContainer::GetVersion() const
+    std::uint32_t ShaderContainer::GetVersion() const
     {
-        return Read<U32>(m_Bytes, wire::kVersionOffset);
+        return Read<std::uint32_t>(m_Bytes, wire::kVersionOffset);
     }
 
     ShaderIdentity ShaderContainer::GetIdentity() const
     {
-        return {Read<U64>(m_Bytes, wire::kProgramIdOffset),
-                Read<U64>(m_Bytes, wire::kLayoutSignatureOffset)};
+        return {Read<std::uint64_t>(m_Bytes, wire::kProgramIdOffset),
+                Read<std::uint64_t>(m_Bytes, wire::kLayoutSignatureOffset)};
     }
 
     ShaderProvenance ShaderContainer::GetProvenance() const
     {
         const auto strings =
             m_Bytes.subspan(wire::kHeaderSize + GetEntryCount() * wire::kEntrySize);
-        const auto slangSize = Read<U32>(m_Bytes, wire::kSlangVersionSizeOffset);
-        const auto dxcSize = Read<U32>(m_Bytes, wire::kDxcVersionSizeOffset);
+        const auto slangSize = Read<std::uint32_t>(m_Bytes, wire::kSlangVersionSizeOffset);
+        const auto dxcSize = Read<std::uint32_t>(m_Bytes, wire::kDxcVersionSizeOffset);
         return {wire::Text(strings.first(slangSize)),
                 wire::Text(strings.subspan(slangSize, dxcSize)),
-                Read<U64>(m_Bytes, wire::kCompilerOptionsHashOffset),
-                Read<U64>(m_Bytes, wire::kSourceHashOffset)};
+                Read<std::uint64_t>(m_Bytes, wire::kCompilerOptionsHashOffset),
+                Read<std::uint64_t>(m_Bytes, wire::kSourceHashOffset)};
     }
 
     std::size_t ShaderContainer::GetEntryCount() const
     {
-        return Read<U32>(m_Bytes, wire::kEntryCountOffset);
+        return Read<std::uint32_t>(m_Bytes, wire::kEntryCountOffset);
     }
 
     std::optional<ShaderEntry> ShaderContainer::GetEntry(std::size_t index) const
