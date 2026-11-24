@@ -1,0 +1,144 @@
+add_library(origo_rhi STATIC
+    AdapterSelection.cpp
+    Backend.h
+    CommandList.cpp
+    Device.cpp
+    Instance.cpp
+    Queue.cpp
+    Resources.cpp
+    RhiImpl.h
+    Swapchain.cpp
+)
+add_library(origo::rhi ALIAS origo_rhi)
+origo_set_msvc_options(origo_rhi)
+target_compile_features(origo_rhi PUBLIC cxx_std_20)
+target_compile_definitions(origo_rhi PUBLIC
+    ORIGO_RHI_HAS_VULKAN=$<BOOL:${ORIGO_ENABLE_VULKAN}>
+    ORIGO_RHI_HAS_D3D12=$<BOOL:${ORIGO_ENABLE_D3D12}>
+)
+target_link_libraries(origo_rhi PRIVATE origo::core)
+target_sources(origo_rhi PUBLIC
+    FILE_SET HEADERS
+    BASE_DIRS include
+    FILES
+        include/origo/rhi/AdapterInfo.h
+        include/origo/rhi/AdapterSelection.h
+        include/origo/rhi/Buffer.h
+        include/origo/rhi/CommandList.h
+        include/origo/rhi/Device.h
+        include/origo/rhi/Instance.h
+        include/origo/rhi/Queue.h
+        include/origo/rhi/RhiError.h
+        include/origo/rhi/Swapchain.h
+        include/origo/rhi/Texture.h
+)
+if(WIN32)
+    target_sources(origo_rhi PRIVATE Surface.cpp)
+    target_sources(origo_rhi PUBLIC
+        FILE_SET HEADERS FILES
+            include/origo/rhi/Surface.h
+    )
+endif()
+origo_source_tree(origo_rhi .)
+
+set(origo_vulkan_sources
+    vulkan/VulkanAdapters.cpp
+    vulkan/VulkanAdapters.h
+    vulkan/VulkanCommandList.cpp
+    vulkan/VulkanDevice.cpp
+    vulkan/VulkanDevice.h
+    vulkan/VulkanInstance.cpp
+    vulkan/VulkanInstance.h
+    vulkan/VulkanQueue.cpp
+    vulkan/VulkanResources.cpp
+    vulkan/VulkanResults.cpp
+    vulkan/VulkanResults.h
+    vulkan/VulkanSurfaceSupport.cpp
+    vulkan/VulkanSurfaceSupport.h
+    vulkan/VulkanSwapchain.cpp
+    vulkan/VulkanSwapchain.h
+    vulkan/VulkanSwapchainGeneration.cpp
+    vulkan/VulkanSwapchainGeneration.h
+)
+if(WIN32)
+    list(APPEND origo_vulkan_sources vulkan/VulkanSurface.cpp)
+endif()
+if(ORIGO_ENABLE_VULKAN)
+    find_package(Vulkan 1.4 REQUIRED)
+    add_library(origo_rhi_vulkan OBJECT ${origo_vulkan_sources})
+    origo_set_msvc_options(origo_rhi_vulkan)
+    target_compile_features(origo_rhi_vulkan PRIVATE cxx_std_20)
+    target_include_directories(origo_rhi_vulkan PRIVATE include)
+    target_link_libraries(origo_rhi_vulkan PRIVATE origo::core Vulkan::Vulkan)
+    target_link_libraries(origo_rhi PRIVATE origo_rhi_vulkan)
+    origo_source_tree(origo_rhi_vulkan .)
+else()
+    origo_exclude_sources(${origo_vulkan_sources})
+endif()
+
+set(origo_d3d12_sources
+    d3d12/D3D12Adapters.cpp
+    d3d12/D3D12Adapters.h
+    d3d12/D3D12CommandList.cpp
+    d3d12/D3D12Device.cpp
+    d3d12/D3D12Device.h
+    d3d12/D3D12Diagnostics.cpp
+    d3d12/D3D12Diagnostics.h
+    d3d12/D3D12Instance.cpp
+    d3d12/D3D12Instance.h
+    d3d12/D3D12Queue.cpp
+    d3d12/D3D12Resources.cpp
+    d3d12/D3D12Swapchain.cpp
+)
+if(ORIGO_ENABLE_D3D12)
+    add_library(origo_rhi_d3d12 OBJECT ${origo_d3d12_sources})
+    origo_set_msvc_options(origo_rhi_d3d12)
+    target_compile_features(origo_rhi_d3d12 PRIVATE cxx_std_20)
+    target_include_directories(origo_rhi_d3d12 PRIVATE include)
+    target_include_directories(origo_rhi_d3d12 SYSTEM BEFORE PRIVATE "${ORIGO_AGILITY_NATIVE}/include")
+    target_compile_definitions(origo_rhi_d3d12 PRIVATE ORIGO_AGILITY_PACKAGE_VERSION="${ORIGO_AGILITY_PACKAGE_VERSION}")
+    target_link_libraries(origo_rhi_d3d12 PRIVATE origo::core d3d12 dxcore dxgi dxguid user32 version)
+    target_link_libraries(origo_rhi PRIVATE origo_rhi_d3d12)
+    origo_source_tree(origo_rhi_d3d12 .)
+else()
+    origo_exclude_sources(${origo_d3d12_sources})
+endif()
+
+# Compiles each public RHI header in its own translation unit without backend SDK include paths, so
+# a header that needs a backend type or another header it does not include fails the build.
+if(PROJECT_IS_TOP_LEVEL)
+    get_target_property(origo_rhi_public_headers origo_rhi HEADER_SET)
+    set(origo_rhi_header_checks)
+    foreach(header IN LISTS origo_rhi_public_headers)
+        cmake_path(ABSOLUTE_PATH header BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE
+                   OUTPUT_VARIABLE headerPath)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${headerPath}")
+        file(STRINGS "${headerPath}" faultInjection
+             REGEX "(WindowFaultTest|faultTest|FaultPlan|FaultRule|FaultOperation|DisableSimulation)")
+        if(faultInjection)
+            message(FATAL_ERROR "Fault injection belongs in RHI tests: ${header}")
+        endif()
+        cmake_path(GET headerPath STEM name)
+        set(check "${CMAKE_CURRENT_BINARY_DIR}/rhi_public_headers/${name}.cpp")
+        cmake_path(RELATIVE_PATH headerPath
+                   BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include"
+                   OUTPUT_VARIABLE include)
+        file(CONFIGURE OUTPUT "${check}" CONTENT "#include <${include}>\n")
+        list(APPEND origo_rhi_header_checks "${check}")
+    endforeach()
+    add_library(origo_rhi_public_headers OBJECT ${origo_rhi_header_checks})
+    origo_set_msvc_options(origo_rhi_public_headers)
+    target_compile_features(origo_rhi_public_headers PRIVATE cxx_std_20)
+    target_include_directories(origo_rhi_public_headers PRIVATE include)
+    target_link_libraries(origo_rhi_public_headers PRIVATE origo::core)
+    set_property(TARGET origo_rhi_public_headers PROPERTY FOLDER "Checks")
+endif()
+
+# Reject undefined names in the backend preprocessor checks.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    set_property(SOURCE Instance.cpp APPEND PROPERTY COMPILE_OPTIONS /we4668)
+endif()
+
+if(PROJECT_IS_TOP_LEVEL)
+    add_subdirectory(tests)
+endif()

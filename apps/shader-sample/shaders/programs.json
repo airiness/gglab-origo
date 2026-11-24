@@ -1,0 +1,19 @@
+{
+  "namespace": "ToolchainSample",
+  "programs": [
+    {
+      "name": "WriteBuffer",
+      "source": "WriteBuffer.slang",
+      "sharedHeaders": ["SharedLayout.h"],
+      "variants": {
+        "Boosted": {
+          "ORIGO_SAMPLE_BOOSTED": "1"
+        }
+      }
+    },
+    {
+      "name": "DrawTriangle",
+      "source": "DrawTriangle.slang"
+    }
+  ]
+}

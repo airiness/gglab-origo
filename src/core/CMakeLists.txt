@@ -1,0 +1,11 @@
+add_library(origo_core INTERFACE)
+add_library(origo::core ALIAS origo_core)
+target_sources(origo_core PUBLIC
+    FILE_SET HEADERS
+    BASE_DIRS include
+    FILES
+        include/origo/core/DevAssert.h
+        include/origo/core/Platform.h
+)
+target_compile_definitions(origo_core INTERFACE "ORIGO_DEVELOPMENT_BUILD=$<CONFIG:Debug,Develop>")
+origo_source_tree(origo_core .)

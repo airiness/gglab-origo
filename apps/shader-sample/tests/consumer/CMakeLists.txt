@@ -1,0 +1,50 @@
+cmake_minimum_required(VERSION 3.24)
+project(OrigoShaderConsumer LANGUAGES CXX)
+enable_testing()
+
+set(consumer "shaders" CACHE STRING "Consumer fixture: shaders, reader, rhi, or fixture-tool")
+if(consumer STREQUAL "fixture-tool")
+    add_executable(shaderc-fixture ShadercFixture.cpp)
+    target_compile_features(shaderc-fixture PRIVATE cxx_std_20)
+    return()
+endif()
+
+cmake_path(SET origoRoot NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/../../../..")
+set(sample "${origoRoot}/apps/shader-sample")
+add_subdirectory("${origoRoot}" origo)
+if(consumer STREQUAL "shaders")
+    add_executable(consumer "${sample}/Main.cpp")
+    target_link_libraries(consumer PRIVATE origo::shader)
+    target_compile_definitions(consumer PRIVATE
+        ORIGO_SHADER_SAMPLE_SPIRV=$<BOOL:$<TARGET_EXISTS:origo_rhi_vulkan>>
+        ORIGO_SHADER_SAMPLE_DXIL=$<BOOL:$<TARGET_EXISTS:origo_rhi_d3d12>>
+    )
+    set_target_properties(consumer PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/custom runtime/$<CONFIG>"
+    )
+    if(defaultDeployment)
+        origo_add_shaders(consumer MANIFEST "${sample}/shaders/programs.json")
+        set(deployment "${CMAKE_CURRENT_BINARY_DIR}")
+        get_property(multiConfig GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+        if(multiConfig)
+            string(APPEND deployment "/$<CONFIG>")
+        endif()
+    else()
+        set(deployment "custom runtime/$<CONFIG>/shader payload")
+        origo_add_shaders(consumer MANIFEST "${sample}/shaders/programs.json"
+                          DEPLOY_DIRECTORY "${deployment}")
+        set(deployment "${CMAKE_CURRENT_BINARY_DIR}/${deployment}")
+    endif()
+    add_test(NAME load-deployed-shaders COMMAND consumer
+             "${deployment}/ToolchainSample/WriteBuffer.orsc")
+elseif(consumer STREQUAL "reader")
+    add_executable(consumer Reader.cpp)
+    target_link_libraries(consumer PRIVATE origo::shader)
+    add_test(NAME use-container-reader COMMAND consumer)
+elseif(consumer STREQUAL "rhi")
+    add_executable(consumer Rhi.cpp)
+    target_link_libraries(consumer PRIVATE origo::rhi)
+    add_test(NAME use-rhi COMMAND consumer)
+else()
+    message(FATAL_ERROR "Unknown consumer fixture '${consumer}'")
+endif()

@@ -1,0 +1,62 @@
+set(origoRoot "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+include("${origoRoot}/cmake/Json.cmake")
+include("${origoRoot}/cmake/Slang.cmake")
+get_property(slangLibrary TARGET origo_slang_compiler PROPERTY IMPORTED_LOCATION)
+set(compilerComponents "${slangLibrary}")
+if(TARGET origo_rhi_vulkan)
+    list(APPEND compilerComponents "${ORIGO_SLANG_SPIRV_OPTIMIZER}")
+endif()
+if(TARGET origo_rhi_d3d12)
+    include("${origoRoot}/cmake/Dxc.cmake")
+    list(APPEND compilerComponents "${ORIGO_DXC_BIN}/dxcompiler.dll" "${ORIGO_DXC_BIN}/dxil.dll")
+endif()
+
+add_library(origo_shader_manifest STATIC Manifest.cpp Manifest.h)
+origo_set_msvc_options(origo_shader_manifest)
+target_compile_features(origo_shader_manifest PUBLIC cxx_std_23)
+target_link_libraries(origo_shader_manifest PRIVATE nlohmann_json::nlohmann_json)
+origo_source_tree(origo_shader_manifest .)
+set_property(TARGET origo_shader_manifest PROPERTY FOLDER "Tools")
+
+add_executable(origo-shaderc
+    ContainerFiles.cpp
+    ContainerFiles.h
+    Main.cpp
+    SharedLayout.cpp
+    SharedLayout.h
+)
+if(WIN32)
+    target_sources(origo-shaderc PRIVATE CompilerLibraries.cpp CompilerLibraries.h)
+    target_link_libraries(origo-shaderc PRIVATE version)
+endif()
+origo_set_msvc_options(origo-shaderc)
+target_compile_features(origo-shaderc PRIVATE cxx_std_23)
+target_compile_definitions(origo-shaderc PRIVATE ORIGO_SLANG_VERSION="${ORIGO_SLANG_VERSION}")
+target_include_directories(origo-shaderc PRIVATE "${origoRoot}/src/shader")
+target_link_libraries(origo-shaderc PRIVATE origo_slang_compiler origo::shader origo_shader_manifest)
+set_property(TARGET origo-shaderc PROPERTY FOLDER "Tools")
+origo_source_tree(origo-shaderc .)
+
+add_custom_target(origo-shaderc-components
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:origo-shaderc>"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${compilerComponents} "$<TARGET_FILE_DIR:origo-shaderc>"
+    DEPENDS ${compilerComponents}
+    VERBATIM
+)
+add_dependencies(origo-shaderc origo-shaderc-components)
+set_property(TARGET origo-shaderc-components PROPERTY FOLDER "Tools")
+set_property(TARGET origo-shaderc PROPERTY ORIGO_SHADERC_COMPONENTS "${compilerComponents}")
+
+get_property(origoTopLevel TARGET origo_shader PROPERTY ORIGO_IS_TOP_LEVEL)
+if(origoTopLevel AND BUILD_TESTING)
+    add_executable(origo-shader-manifest-tests tests/ManifestTests.cpp)
+    target_include_directories(origo-shader-manifest-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(origo-shader-manifest-tests PRIVATE origo_shader_manifest)
+    origo_set_msvc_options(origo-shader-manifest-tests)
+    origo_source_tree(origo-shader-manifest-tests tests)
+    set_property(TARGET origo-shader-manifest-tests PROPERTY FOLDER "Tests")
+    add_test(NAME origo-shader-manifest COMMAND origo-shader-manifest-tests)
+else()
+    origo_exclude_sources(tests/ManifestTests.cpp)
+endif()
