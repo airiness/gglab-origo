@@ -1,6 +1,7 @@
+#include "CompilerLibraries.h"
 #include "ContainerFiles.h"
-#include "DxcVersion.h"
 #include "Manifest.h"
+#include "ShaderContainerFormat.h"
 #include "ShaderContainerWriter.h"
 #include "SharedLayout.h"
 
@@ -36,6 +37,7 @@ namespace
         fs::path dxcDirectory;
         std::wstring_view configuration;
         bool spirv = false;
+        bool dxil = false;
     };
 
     struct Target
@@ -47,6 +49,7 @@ namespace
 
     constexpr Target kSpirv{SLANG_SPIRV, "spirv_1_6", shader::TargetProfile::VulkanSpirv16};
     constexpr Target kDxil{SLANG_DXIL, "sm_6_6", shader::TargetProfile::D3d12Sm66};
+    constexpr std::uint32_t kToolProtocolVersion = 1;
     constexpr std::uint64_t kHashSeed = 14695981039346656037ull;
 
     std::string ToUtf8(const fs::path& path)
@@ -91,6 +94,15 @@ namespace
                 options.spirv = true;
                 continue;
             }
+            if (name == L"--dxil")
+            {
+                options.dxil = true;
+                if (i + 1 < argc && !std::wstring_view(argv[i + 1]).starts_with(L"--"))
+                {
+                    options.dxcDirectory = fs::absolute(argv[++i]);
+                }
+                continue;
+            }
             if (i + 1 == argc || std::wstring_view(argv[i + 1]).starts_with(L"--"))
             {
                 throw std::runtime_error("Missing value for " + ToUtf8(argv[i]));
@@ -116,10 +128,6 @@ namespace
             {
                 options.configuration = value;
             }
-            else if (name == L"--dxil")
-            {
-                options.dxcDirectory = fs::absolute(value);
-            }
             else
             {
                 throw std::runtime_error("Unknown option " + ToUtf8(name));
@@ -127,13 +135,13 @@ namespace
         }
         if (options.manifests.empty() || options.program.empty() ||
             options.outputDirectory.empty() || options.stamp.empty() ||
-            (!options.spirv && options.dxcDirectory.empty()))
+            (!options.spirv && !options.dxil))
         {
             throw std::runtime_error(
                 "Usage: origo-shaderc --manifest file.json [--manifest file.json ...] "
                 "--program Namespace::Name --output-directory dir --stamp file "
                 "--configuration name "
-                "[--spirv] [--dxil dxc-directory]");
+                "[--spirv] [--dxil [dxc-directory]]");
         }
         return options;
     }
@@ -153,6 +161,67 @@ namespace
         {
             throw std::runtime_error(operation);
         }
+    }
+
+    ComPtr<slang::IGlobalSession> OpenSlang()
+    {
+        ComPtr<slang::IGlobalSession> global;
+        Check(slang::createGlobalSession(global.writeRef()), "Cannot initialize Slang");
+        const std::string_view version = global->getBuildTagString();
+        if (version != ORIGO_SLANG_VERSION)
+        {
+            throw std::runtime_error("Unexpected Slang version: " + std::string(version));
+        }
+        std::cout << "Slang " << version << '\n';
+        return global;
+    }
+
+    std::string ConfigureDxc(slang::IGlobalSession& global, const fs::path& directory)
+    {
+        CheckDxcComponents(directory);
+        global.setDownstreamCompilerPath(SLANG_PASS_THROUGH_DXC, ToUtf8(directory).c_str());
+        ComPtr<slang::IBlob> library;
+        Check(global.getDownstreamCompilerPath(SLANG_PASS_THROUGH_DXC, library.writeRef()),
+              "Cannot load the specified DXC compiler");
+        const auto actual = static_cast<const char*>(library->getBufferPointer());
+        const auto compiler = FromUtf8(actual);
+        if (!fs::equivalent(compiler, directory / "dxcompiler.dll"))
+        {
+            throw std::runtime_error(std::string("Unexpected DXC compiler: ") + actual);
+        }
+        const auto version = ReadDxcVersion(compiler);
+        std::cout << "DXC " << version << " compiler: " << actual << '\n';
+        return version;
+    }
+
+    void CheckSpirvOptimizer()
+    {
+        // Slang can return bytecode after an optimizer load failure.
+        CheckCompilerLibrary(GetHostToolDirectory() / "slang-glslang.dll",
+                             "Slang SPIR-V optimizer (slang-glslang.dll)", "glslang_compile_1_3");
+    }
+
+    slang::TargetDesc DescribeTarget(slang::IGlobalSession& global, const Target& target)
+    {
+        static constexpr slang::CompilerOptionEntry spirvOptions[]{
+            {slang::CompilerOptionName::EmitSpirvDirectly,
+             {slang::CompilerOptionValueKind::Int, 1}},
+            {slang::CompilerOptionName::VulkanUseEntryPointName,
+             {slang::CompilerOptionValueKind::Int, 1}},
+        };
+        slang::TargetDesc desc{};
+        desc.format = target.format;
+        desc.profile = global.findProfile(target.profile);
+        if (desc.profile == SLANG_PROFILE_UNKNOWN)
+        {
+            throw std::runtime_error(std::string("Unsupported profile ") + target.profile);
+        }
+        if (target.format == SLANG_SPIRV)
+        {
+            desc.compilerOptionEntries = spirvOptions;
+            desc.compilerOptionEntryCount = std::size(spirvOptions);
+        }
+        return desc;
     }
 
     void WriteHeader(const fs::path& path, const std::string& contents)
@@ -220,8 +289,9 @@ namespace
     };
 
     void CompileVariant(slang::IGlobalSession& global, slang::SessionDesc desc,
-                        const ShaderProgram& declaration, const ShaderVariant& variant,
-                        std::span<const Target> targets, CompiledProgram& compiled)
+                        const fs::path& sourcePath, const ShaderVariant& variant,
+                        std::span<const Target> targets, CompiledProgram& compiled,
+                        const char* inMemorySource = nullptr)
     {
         std::vector<slang::PreprocessorMacroDesc> macros;
         for (const auto& [name, value] : variant.macros)
@@ -234,8 +304,12 @@ namespace
         Check(global.createSession(desc, session.writeRef()), "Cannot create a Slang session");
 
         ComPtr<slang::IBlob> diagnostics;
+        const auto source = ToUtf8(sourcePath);
         auto* module =
-            session->loadModule(ToUtf8(declaration.source).c_str(), diagnostics.writeRef());
+            inMemorySource
+                ? session->loadModuleFromSourceString("origo_profile", source.c_str(),
+                                                      inMemorySource, diagnostics.writeRef())
+                : session->loadModule(source.c_str(), diagnostics.writeRef());
         PrintDiagnostics(diagnostics);
         if (!module || module->getDefinedEntryPointCount() == 0)
         {
@@ -335,6 +409,38 @@ namespace
         }
     }
 
+    void CheckProfile(std::string_view profile)
+    {
+        const Target targets[]{profile == kSpirv.profile ? kSpirv : kDxil};
+        const auto& target = targets[0];
+        if (profile != target.profile)
+        {
+            throw std::runtime_error("Unsupported profile " + std::string(profile));
+        }
+        auto global = OpenSlang();
+        if (target.format == SLANG_SPIRV)
+        {
+            CheckSpirvOptimizer();
+        }
+        else
+        {
+            ConfigureDxc(*global.get(), GetHostToolDirectory());
+        }
+        const auto targetDesc = DescribeTarget(*global.get(), target);
+        const slang::CompilerOptionEntry optimization{
+            slang::CompilerOptionName::Optimization,
+            {slang::CompilerOptionValueKind::Int, SLANG_OPTIMIZATION_LEVEL_HIGH}};
+        slang::SessionDesc desc{};
+        desc.targets = &targetDesc;
+        desc.targetCount = 1;
+        desc.compilerOptionEntries = &optimization;
+        desc.compilerOptionEntryCount = 1;
+        CompiledProgram compiled;
+        CompileVariant(*global.get(), desc, "origo_profile.slang", ShaderVariant{"default", 0, {}},
+                       targets, compiled,
+                       "[shader(\"compute\")]\n[numthreads(1,1,1)]\nvoid checkProfile() {}");
+    }
+
     void Compile(const Options& options)
     {
         const auto programs = LoadManifests(options.manifests);
@@ -346,36 +452,21 @@ namespace
         }
         const ShaderProgram& declaration = *selected;
 
-        ComPtr<slang::IGlobalSession> global;
-        Check(slang::createGlobalSession(global.writeRef()), "Cannot initialize Slang");
+        auto global = OpenSlang();
         const std::string_view slangVersion = global->getBuildTagString();
-        if (slangVersion != ORIGO_SLANG_VERSION)
-        {
-            throw std::runtime_error("Unexpected Slang version: " + std::string(slangVersion));
-        }
-        std::cout << "Slang " << slangVersion << '\n';
         std::vector<Target> targets;
         std::string dxcVersion;
         if (options.spirv)
         {
+            CheckSpirvOptimizer();
             targets.push_back(kSpirv);
         }
-        if (!options.dxcDirectory.empty())
+        if (options.dxil)
         {
             targets.push_back(kDxil);
-            global->setDownstreamCompilerPath(SLANG_PASS_THROUGH_DXC,
-                                              ToUtf8(options.dxcDirectory).c_str());
-            ComPtr<slang::IBlob> library;
-            Check(global->getDownstreamCompilerPath(SLANG_PASS_THROUGH_DXC, library.writeRef()),
-                  "Cannot load the specified DXC compiler");
-            const auto actual = static_cast<const char*>(library->getBufferPointer());
-            const auto compiler = FromUtf8(actual);
-            if (!fs::equivalent(compiler, options.dxcDirectory / "dxcompiler.dll"))
-            {
-                throw std::runtime_error(std::string("Unexpected DXC compiler: ") + actual);
-            }
-            dxcVersion = ReadDxcVersion(compiler);
-            std::cout << "DXC " << dxcVersion << " compiler: " << actual << '\n';
+            dxcVersion =
+                ConfigureDxc(*global.get(), options.dxcDirectory.empty() ? GetHostToolDirectory()
+                                                                         : options.dxcDirectory);
         }
 
         const bool debug = options.configuration == L"Debug";
@@ -390,24 +481,10 @@ namespace
               static_cast<std::int32_t>(symbols ? SLANG_DEBUG_INFO_LEVEL_STANDARD
                                                 : SLANG_DEBUG_INFO_LEVEL_NONE)}},
         };
-        const slang::CompilerOptionEntry spirvOptions[]{
-            {slang::CompilerOptionName::EmitSpirvDirectly,
-             {slang::CompilerOptionValueKind::Int, 1}},
-            {slang::CompilerOptionName::VulkanUseEntryPointName,
-             {slang::CompilerOptionValueKind::Int, 1}},
-        };
         std::vector<slang::TargetDesc> targetDescriptions;
         for (const Target& target : targets)
         {
-            slang::TargetDesc desc{};
-            desc.format = target.format;
-            desc.profile = global->findProfile(target.profile);
-            if (target.format == SLANG_SPIRV)
-            {
-                desc.compilerOptionEntries = spirvOptions;
-                desc.compilerOptionEntryCount = std::size(spirvOptions);
-            }
-            targetDescriptions.push_back(desc);
+            targetDescriptions.push_back(DescribeTarget(*global.get(), target));
         }
 
         const std::string searchPath = ToUtf8(declaration.source.parent_path());
@@ -429,7 +506,7 @@ namespace
         }
         for (const auto& variant : declaration.variants)
         {
-            CompileVariant(*global.get(), desc, declaration, variant, targets, compiled);
+            CompileVariant(*global.get(), desc, declaration.source, variant, targets, compiled);
         }
 
         std::string depfile = EscapeDepfilePath(options.stamp) + ':';
@@ -526,7 +603,25 @@ int wmain(int argc, wchar_t** argv)
 {
     try
     {
-        if (argc > 1 && std::wstring_view(argv[1]) == L"--dump")
+        const std::wstring_view command = argc > 1 ? argv[1] : L"";
+        if (command == L"--version")
+        {
+            if (argc != 2)
+            {
+                throw std::runtime_error("Usage: origo-shaderc --version");
+            }
+            std::cout << "origo-shaderc protocol=" << kToolProtocolVersion
+                      << " container=" << shader::wire::kVersion << '\n';
+        }
+        else if (command == L"--check-profile")
+        {
+            if (argc != 3)
+            {
+                throw std::runtime_error("Usage: origo-shaderc --check-profile <profile>");
+            }
+            CheckProfile(ToUtf8(argv[2]));
+        }
+        else if (command == L"--dump")
         {
             if (argc != 3 && !(argc == 5 && std::wstring_view(argv[3]) == L"--extract"))
             {

@@ -38,8 +38,8 @@ def compile_shader(args, source, output, program, expected):
                "--configuration", args.configuration]
     if args.spirv:
         command.append("--spirv")
-    if args.dxc:
-        command += ["--dxil", str(args.dxc)]
+    if args.dxil:
+        command.append("--dxil")
     diagnostic = run(command, expected)
     if output.exists():
         raise RuntimeError("Failed reflection published shader outputs")
@@ -134,7 +134,7 @@ def main():
     for name in ("generator", "platform", "toolset", "configuration"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--spirv", action="store_true")
-    parser.add_argument("--dxc", type=Path)
+    parser.add_argument("--dxil", action="store_true")
     args = parser.parse_args()
 
     # Golden signatures are computed from the declared fixture's offsets, shapes and strides.
@@ -145,7 +145,7 @@ def main():
             raise RuntimeError(f"{program} expected {signature}\n{output}")
     with tempfile.TemporaryDirectory(prefix="abi-", dir=args.scratch) as directory:
         scratch = Path(directory)
-        if args.spirv and args.dxc:
+        if args.spirv and args.dxil:
             check_offset_mismatch(args, scratch)
         check_variant_mismatch(args, scratch)
         check_cpp_mismatch(args, scratch)

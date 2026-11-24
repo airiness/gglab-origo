@@ -13,6 +13,7 @@ if(PROJECT_IS_TOP_LEVEL AND WIN32)
     option(ORIGO_BUILD_D3D12_CAPABILITY_PROBE "Build the D3D12 capability probe" OFF)
 endif()
 include(cmake/SourceTree.cmake)
+include(cmake/OrigoShaders.cmake)
 # Origo's own solution uses folders. An embedding project controls its solution layout.
 if(PROJECT_IS_TOP_LEVEL)
     set_property(GLOBAL PROPERTY USE_FOLDERS ON)
@@ -64,6 +65,17 @@ endif()
 add_subdirectory(src/core)
 add_subdirectory(src/rhi)
 add_subdirectory(src/shader)
+set_target_properties(origo_shader PROPERTIES
+    ORIGO_SHADERC_BUILD_ROOT "${CMAKE_CURRENT_BINARY_DIR}"
+    ORIGO_IS_TOP_LEVEL "${PROJECT_IS_TOP_LEVEL}"
+)
+
+option(ORIGO_BUILD_SHADERC "Build the native offline shader compiler" OFF)
+set(ORIGO_SHADERC_EXECUTABLE "" CACHE FILEPATH "Path to a compatible host origo-shaderc executable")
+set(ORIGO_SHADER_PACKAGE_CACHE "" CACHE PATH "Directory containing locked shader tool archives")
+if(ORIGO_BUILD_SHADERC)
+    origo_enable_shaderc()
+endif()
 
 option(ORIGO_BUILD_SANDBOX "Build the Origo sandbox application" ${PROJECT_IS_TOP_LEVEL})
 if(ORIGO_BUILD_SANDBOX)
@@ -77,17 +89,6 @@ endif()
 if(PROJECT_IS_TOP_LEVEL)
     option(ORIGO_BUILD_SHADER_SAMPLE "Build the offline shader toolchain sample" OFF)
     if(ORIGO_BUILD_SHADER_SAMPLE)
-        if(NOT WIN32 OR CMAKE_CROSSCOMPILING OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8
-           OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64)$"
-           OR CMAKE_GENERATOR_PLATFORM MATCHES "^[Aa][Rr][Mm]")
-            message(FATAL_ERROR "The shader sample requires a native Windows x64 build")
-        endif()
-        set(ORIGO_SHADER_PACKAGE_CACHE "" CACHE PATH "Directory containing locked shader tool archives")
-        include(cmake/Slang.cmake)
-        if(ORIGO_ENABLE_D3D12)
-            include(cmake/Dxc.cmake)
-        endif()
-        add_subdirectory(tools/shaderc)
         add_subdirectory(apps/shader-sample)
     endif()
 endif()
