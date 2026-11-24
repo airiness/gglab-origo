@@ -274,6 +274,22 @@ namespace origo::shaderc
             return std::nullopt;
         }
 
+        std::optional<std::string> UseDifference(const LayoutNode& a, std::uint64_t aRecordStride,
+                                                 const LayoutNode& b, std::uint64_t bRecordStride,
+                                                 const std::string& path)
+        {
+            if (auto difference = Difference(a, b, path))
+            {
+                return difference;
+            }
+            if (aRecordStride != bRecordStride)
+            {
+                return path + " record stride " + std::to_string(aRecordStride) + " vs " +
+                       std::to_string(bRecordStride);
+            }
+            return std::nullopt;
+        }
+
         struct LayoutHash
         {
             std::uint64_t value = 14695981039346656037ull;
@@ -378,18 +394,11 @@ namespace origo::shaderc
                 {
                     previous->second = {std::move(node), stride, location};
                 }
-                else
+                else if (auto difference =
+                             UseDifference(previous->second.layout, previous->second.recordStride,
+                                           node, stride, name))
                 {
-                    if (auto difference = Difference(previous->second.layout, node, name))
-                    {
-                        throw std::runtime_error(*difference);
-                    }
-                    if (previous->second.recordStride != stride)
-                    {
-                        throw std::runtime_error(name + " record stride " +
-                                                 std::to_string(previous->second.recordStride) +
-                                                 " vs " + std::to_string(stride));
-                    }
+                    throw std::runtime_error(*difference);
                 }
                 keys.insert(key);
             }
@@ -438,14 +447,9 @@ namespace origo::shaderc
             {
                 continue;
             }
-            auto difference = Difference(existing->second.layout, use.layout, key.first);
-            if (!difference && existing->second.recordStride != use.recordStride)
-            {
-                difference = key.first + " record stride " +
-                             std::to_string(existing->second.recordStride) + " vs " +
-                             std::to_string(use.recordStride);
-            }
-            if (difference)
+            if (auto difference =
+                    UseDifference(existing->second.layout, existing->second.recordStride,
+                                  use.layout, use.recordStride, key.first))
             {
                 throw std::runtime_error("Shared layout mismatch (" +
                                          std::string(UseName(key.second)) + "): " + *difference +
