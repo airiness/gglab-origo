@@ -335,11 +335,9 @@ namespace origo::shaderc
         };
     }
 
-    void SharedLayout::Add(slang::ProgramLayout& program, std::string_view variant,
-                           std::string_view profile)
+    std::map<SharedLayout::Key, SharedLayout::Use>
+    SharedLayout::CollectUses(slang::ProgramLayout& program, const std::string& location)
     {
-        const auto location = std::string(profile) + ", variant '" + std::string(variant) + "'";
-        std::set<Key> keys;
         std::map<Key, Use> reflected;
         const auto addParameter = [&](const auto& visit, Type* resource) -> void
         {
@@ -400,7 +398,6 @@ namespace origo::shaderc
                 {
                     throw std::runtime_error(*difference);
                 }
-                keys.insert(key);
             }
             catch (const std::exception& error)
             {
@@ -419,6 +416,20 @@ namespace origo::shaderc
             {
                 addParameter(addParameter, entry->getParameterByIndex(parameter)->getTypeLayout());
             }
+        }
+
+        return reflected;
+    }
+
+    void SharedLayout::Add(slang::ProgramLayout& program, std::string_view variant,
+                           std::string_view profile)
+    {
+        const auto location = std::string(profile) + ", variant '" + std::string(variant) + "'";
+        auto reflected = CollectUses(program, location);
+        std::set<Key> keys;
+        for (const auto& entry : reflected)
+        {
+            keys.insert(entry.first);
         }
 
         const auto [previous, inserted] =

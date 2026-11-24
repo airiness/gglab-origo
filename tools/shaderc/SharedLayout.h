@@ -76,6 +76,9 @@ namespace origo::shaderc
             std::string profile;
         };
 
+        [[nodiscard]] static std::map<Key, Use> CollectUses(slang::ProgramLayout& program,
+                                                            const std::string& location);
+
         std::map<Key, Use> m_Uses;
         std::map<std::string, Variant, std::less<>> m_Variants;
     };
