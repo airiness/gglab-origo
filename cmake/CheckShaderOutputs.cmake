@@ -1,0 +1,6 @@
+foreach(program IN LISTS PROGRAMS)
+    set(output "${OUTPUT_DIRECTORY}/${program}")
+    if(NOT EXISTS "${output}.orsc" OR NOT EXISTS "${output}.h")
+        file(REMOVE "${output}.stamp")
+    endif()
+endforeach()

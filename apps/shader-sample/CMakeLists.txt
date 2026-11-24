@@ -28,7 +28,8 @@ origo_add_shaders(origo-shader-sample MANIFEST shaders/programs.json
 origo_exclude_sources(tests/consumer/Reader.cpp tests/consumer/Rhi.cpp
                       tests/consumer/ShadercFixture.cpp)
 origo_source_tree(origo-shader-sample .)
-foreach(shaderTarget IN ITEMS origo-shader-sample-bytecode origo-shader-sample-deploy)
+foreach(shaderTarget IN ITEMS origo-shader-sample-shader-output-check
+                              origo-shader-sample-bytecode origo-shader-sample-deploy)
     set_property(TARGET ${shaderTarget} PROPERTY FOLDER "Apps")
 endforeach()
 if(BUILD_TESTING)

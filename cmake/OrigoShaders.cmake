@@ -145,8 +145,10 @@ function(origo_add_shaders target)
     set_property(TARGET "${target}" PROPERTY ORIGO_SHADERC_COMMAND "${shaderc}")
 
     set(outputDirectory "${shaderDirectory}/${namespacePath}")
+    set(checkScript "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/CheckShaderOutputs.cmake")
     set(deployScript "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/DeployShader.cmake")
     set(artifactNames)
+    set(programNames)
     set(stamps)
     set(deployedContainers)
     math(EXPR lastProgram "${programCount} - 1")
@@ -167,6 +169,7 @@ function(origo_add_shaders target)
             message(FATAL_ERROR "${manifest}: duplicate shader artifact for '${qualifiedName}'")
         endif()
         list(APPEND artifactNames "${artifactName}")
+        list(APPEND programNames "${program}")
         cmake_path(ABSOLUTE_PATH shaderSource BASE_DIRECTORY "${manifestDirectory}" NORMALIZE)
         target_sources("${target}" PRIVATE "${shaderSource}")
         set(stamp "${outputDirectory}/${program}.stamp")
@@ -195,8 +198,16 @@ function(origo_add_shaders target)
         list(APPEND stamps "${stamp}")
         list(APPEND deployedContainers "${deployedContainer}")
     endforeach()
+    # Visual Studio can leave a stamp up to date after one of its byproducts is removed.
+    add_custom_target("${target}-shader-output-check"
+        COMMAND "${CMAKE_COMMAND}" "-DOUTPUT_DIRECTORY=${outputDirectory}"
+            "-DPROGRAMS=${programNames}" -P "${checkScript}"
+        DEPENDS "${checkScript}"
+        VERBATIM
+    )
     add_custom_target("${target}-bytecode" DEPENDS ${stamps})
     add_custom_target("${target}-deploy" DEPENDS ${deployedContainers})
+    add_dependencies("${target}-bytecode" "${target}-shader-output-check")
     add_dependencies("${target}-deploy" "${target}-bytecode")
     add_dependencies("${target}" "${target}-deploy")
 endfunction()
