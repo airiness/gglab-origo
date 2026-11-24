@@ -127,6 +127,10 @@ if(WIN32)
         VulkanWaitFaults.h
     )
     add_executable(origo-rhi-swapchain-tests EXCLUDE_FROM_ALL
+        SwapchainCancelTests.cpp
+        SwapchainCancelTests.h
+        SwapchainTestSupport.cpp
+        SwapchainTestSupport.h
         SwapchainTests.cpp
     )
     origo_set_msvc_options(origo-rhi-swapchain-tests)
