@@ -50,29 +50,34 @@ function(origo_source_tree target root)
     set_property(GLOBAL APPEND PROPERTY ORIGO_SOURCE_TREE_FILES ${files})
 endfunction()
 
+# Records the explicit source lists of targets disabled by the current configuration.
+function(origo_exclude_sources)
+    foreach(source IN LISTS ARGN)
+        cmake_path(ABSOLUTE_PATH source NORMALIZE OUTPUT_VARIABLE path)
+        set_property(GLOBAL APPEND PROPERTY ORIGO_SOURCE_TREE_EXCLUSIONS "${path}")
+    endforeach()
+endfunction()
+
 # Fails configure when a C++ file under a registered root belongs to no registered target. The
 # glob only finds candidates; target source lists stay explicit. CONFIGURE_DEPENDS repeats the
 # glob on every build, so a new unlisted file is reported on the next build. Add an extension here
-# when a new kind of compiled source appears. Pass the explicit source lists of disabled targets.
+# when a new kind of compiled source appears.
 function(origo_check_source_trees)
     get_property(roots GLOBAL PROPERTY ORIGO_SOURCE_TREE_ROOTS)
     get_property(listed GLOBAL PROPERTY ORIGO_SOURCE_TREE_FILES)
+    get_property(exclusions GLOBAL PROPERTY ORIGO_SOURCE_TREE_EXCLUSIONS)
     set(patterns)
     foreach(root IN LISTS roots)
         foreach(extension IN ITEMS h hpp inl cpp)
-            list(APPEND patterns "${root}/*.${extension}")
+            cmake_path(APPEND root "*.${extension}" OUTPUT_VARIABLE pattern)
+            list(APPEND patterns "${pattern}")
         endforeach()
     endforeach()
     file(GLOB_RECURSE found LIST_DIRECTORIES false CONFIGURE_DEPENDS ${patterns})
     list(REMOVE_DUPLICATES found)
-    foreach(source IN LISTS ARGN)
-        cmake_path(ABSOLUTE_PATH source BASE_DIRECTORY "${PROJECT_SOURCE_DIR}" NORMALIZE
-                   OUTPUT_VARIABLE disabled)
-        list(REMOVE_ITEM found "${disabled}")
-    endforeach()
     set(unlisted)
     foreach(file IN LISTS found)
-        if(NOT file IN_LIST listed)
+        if(NOT file IN_LIST listed AND NOT file IN_LIST exclusions)
             cmake_path(RELATIVE_PATH file BASE_DIRECTORY "${PROJECT_SOURCE_DIR}"
                        OUTPUT_VARIABLE relative)
             string(APPEND unlisted "\n  ${relative}")

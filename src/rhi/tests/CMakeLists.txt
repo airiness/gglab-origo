@@ -1,0 +1,186 @@
+add_executable(origo-rhi-readback-tests EXCLUDE_FROM_ALL ReadbackTests.cpp)
+origo_set_msvc_options(origo-rhi-readback-tests)
+target_link_libraries(origo-rhi-readback-tests PRIVATE origo::rhi)
+if(ORIGO_ENABLE_D3D12)
+    origo_deploy_agility_sdk(origo-rhi-readback-tests)
+endif()
+set_property(TARGET origo-rhi-readback-tests PROPERTY FOLDER "Tests")
+origo_source_tree(origo-rhi-readback-tests .)
+add_executable(origo-rhi-adapter-selection-tests EXCLUDE_FROM_ALL
+    AdapterSelectionTests.cpp
+)
+origo_set_msvc_options(origo-rhi-adapter-selection-tests)
+target_link_libraries(origo-rhi-adapter-selection-tests PRIVATE origo::rhi)
+set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY FOLDER "Tests")
+origo_source_tree(origo-rhi-adapter-selection-tests .)
+add_executable(origo-rhi-contract-tests EXCLUDE_FROM_ALL
+    ContractTestSupport.h
+    ContractTests.cpp
+    FakeBackend.cpp
+    FakeBackend.h
+)
+if(WIN32)
+    target_sources(origo-rhi-contract-tests PRIVATE WindowContractTests.cpp)
+endif()
+origo_set_msvc_options(origo-rhi-contract-tests)
+target_link_libraries(origo-rhi-contract-tests PRIVATE origo::core origo::rhi)
+set_property(TARGET origo-rhi-contract-tests PROPERTY FOLDER "Tests")
+origo_source_tree(origo-rhi-contract-tests .)
+set(origo_vulkan_result_test VulkanResultTests.cpp)
+if(ORIGO_ENABLE_VULKAN)
+    add_executable(origo-rhi-vulkan-result-tests EXCLUDE_FROM_ALL ${origo_vulkan_result_test})
+    origo_set_msvc_options(origo-rhi-vulkan-result-tests)
+    target_include_directories(origo-rhi-vulkan-result-tests PRIVATE ../vulkan)
+    target_link_libraries(origo-rhi-vulkan-result-tests PRIVATE origo::rhi Vulkan::Headers)
+    set_property(TARGET origo-rhi-vulkan-result-tests PROPERTY FOLDER "Tests")
+    origo_source_tree(origo-rhi-vulkan-result-tests .)
+else()
+    origo_exclude_sources(${origo_vulkan_result_test})
+endif()
+if(BUILD_TESTING)
+    set_property(TARGET origo-rhi-readback-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+    if(ORIGO_ENABLE_VULKAN)
+        add_test(NAME origo-rhi-readback COMMAND origo-rhi-readback-tests)
+        set_tests_properties(origo-rhi-readback PROPERTIES SKIP_RETURN_CODE 77)
+        set_property(TARGET origo-rhi-vulkan-result-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+        add_test(NAME origo-rhi-vulkan-classification COMMAND origo-rhi-vulkan-result-tests)
+    endif()
+    if(ORIGO_ENABLE_D3D12)
+        add_test(NAME origo-rhi-readback-d3d12 COMMAND origo-rhi-readback-tests --d3d12)
+        set_tests_properties(origo-rhi-readback-d3d12 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+    endif()
+    set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+    add_test(NAME origo-rhi-adapter-selection COMMAND origo-rhi-adapter-selection-tests)
+    set_property(TARGET origo-rhi-contract-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+    foreach(scenario IN ITEMS smoke submit-not-enqueued cancel-rejected-submit wait-timeout
+                              device-lost execution-unknown shutdown-timeout)
+        add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})
+    endforeach()
+    if(WIN32)
+        foreach(scenario IN ITEMS
+                submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
+                present-not-enqueued cleanup-present-not-enqueued present-error-returned
+                present-execution-unknown wait-timeout wait-exhausted
+                shutdown-timeout shutdown-unconfirmed device-lost execution-unknown
+                rebuild-collect-error rebuild-device-lost)
+            add_test(NAME origo-rhi-contract-window-${scenario}
+                     COMMAND origo-rhi-contract-tests window-${scenario})
+        endforeach()
+    endif()
+endif()
+set(origo_d3d12_queue_test D3D12QueueTests.cpp)
+if(ORIGO_ENABLE_D3D12)
+    add_executable(origo-rhi-d3d12-queue-tests EXCLUDE_FROM_ALL
+        ${origo_d3d12_queue_test}
+    )
+    origo_set_msvc_options(origo-rhi-d3d12-queue-tests)
+    origo_deploy_agility_sdk(origo-rhi-d3d12-queue-tests)
+    target_link_libraries(origo-rhi-d3d12-queue-tests PRIVATE origo::core origo::rhi)
+    set_property(TARGET origo-rhi-d3d12-queue-tests PROPERTY FOLDER "Tests")
+    origo_source_tree(origo-rhi-d3d12-queue-tests .)
+    if(BUILD_TESTING)
+        set_property(TARGET origo-rhi-d3d12-queue-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+        add_test(NAME origo-rhi-d3d12-classification COMMAND origo-rhi-d3d12-queue-tests classification)
+        add_test(NAME origo-rhi-d3d12-waits COMMAND origo-rhi-d3d12-queue-tests waits)
+        add_test(NAME origo-rhi-d3d12-storage COMMAND origo-rhi-d3d12-queue-tests storage)
+        add_test(NAME origo-rhi-d3d12-removal COMMAND origo-rhi-d3d12-queue-tests removal
+                 CONFIGURATIONS Debug Develop)
+        set_tests_properties(origo-rhi-d3d12-waits origo-rhi-d3d12-storage
+                             origo-rhi-d3d12-removal PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+        if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+            add_test(NAME origo-rhi-d3d12-cancel-close-error
+                     COMMAND origo-rhi-d3d12-queue-tests cancel-close-error)
+            set_tests_properties(origo-rhi-d3d12-cancel-close-error PROPERTIES
+                ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1" SKIP_RETURN_CODE 77 TIMEOUT 45)
+        endif()
+    endif()
+else()
+    origo_exclude_sources(${origo_d3d12_queue_test})
+endif()
+
+set(origo_backend_test BackendTests.cpp)
+if(ORIGO_ENABLE_VULKAN AND ORIGO_ENABLE_D3D12)
+    add_executable(origo-rhi-backend-tests EXCLUDE_FROM_ALL ${origo_backend_test})
+    origo_set_msvc_options(origo-rhi-backend-tests)
+    origo_deploy_agility_sdk(origo-rhi-backend-tests)
+    target_link_libraries(origo-rhi-backend-tests PRIVATE origo::rhi)
+    set_property(TARGET origo-rhi-backend-tests PROPERTY FOLDER "Tests")
+    origo_source_tree(origo-rhi-backend-tests .)
+    if(BUILD_TESTING)
+        set_property(TARGET origo-rhi-backend-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+        add_test(NAME origo-rhi-backends COMMAND origo-rhi-backend-tests)
+        set_tests_properties(origo-rhi-backends PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+else()
+    origo_exclude_sources(${origo_backend_test})
+endif()
+
+if(WIN32)
+    # Reject undefined names in the backend preprocessor checks.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        set_property(SOURCE SwapchainTests.cpp APPEND PROPERTY COMPILE_OPTIONS /we4668)
+    endif()
+    set(origo_vulkan_wait_fault_sources
+        VulkanWaitFaults.cpp
+        VulkanWaitFaults.h
+    )
+    add_executable(origo-rhi-swapchain-tests EXCLUDE_FROM_ALL
+        SwapchainTests.cpp
+    )
+    origo_set_msvc_options(origo-rhi-swapchain-tests)
+    target_compile_definitions(origo-rhi-swapchain-tests PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
+    target_link_libraries(origo-rhi-swapchain-tests PRIVATE origo::rhi user32)
+    if(ORIGO_ENABLE_VULKAN)
+        target_sources(origo-rhi-swapchain-tests PRIVATE ${origo_vulkan_wait_fault_sources})
+        target_link_libraries(origo-rhi-swapchain-tests PRIVATE Vulkan::Headers)
+    else()
+        origo_exclude_sources(${origo_vulkan_wait_fault_sources})
+    endif()
+    if(ORIGO_ENABLE_D3D12)
+        origo_deploy_agility_sdk(origo-rhi-swapchain-tests)
+    endif()
+    set_property(TARGET origo-rhi-swapchain-tests PROPERTY FOLDER "Tests")
+    origo_source_tree(origo-rhi-swapchain-tests .)
+    if(BUILD_TESTING)
+        find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+        set_property(TARGET origo-rhi-swapchain-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+        # Extra arguments go to the runner, or to add_test after a CONFIGURATIONS keyword.
+        function(origo_add_swapchain_test name scenario)
+            add_test(NAME "${name}"
+                COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/run_swapchain_checks.py"
+                    --test-program "$<TARGET_FILE:origo-rhi-swapchain-tests>" --ctest-case "${scenario}"
+                ${ARGN}
+            )
+            set_tests_properties("${name}" PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+        endfunction()
+        # Without the deployed Debug Layer the D3D12 entries check the logs only.
+        set(d3d12_validation)
+        if(NOT ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+            set(d3d12_validation --no-debug-layer)
+        endif()
+        foreach(scenario IN ITEMS
+                cancel-acquire-continue cancel-acquire-rebuild cancel-acquire-close
+                cancel-record-continue cancel-record-rebuild cancel-record-close
+                rebuild-chain-fifo rebuild-chain-mailbox foreign-objects)
+            if(ORIGO_ENABLE_VULKAN)
+                origo_add_swapchain_test("origo-rhi-swapchain-${scenario}" "${scenario}")
+            endif()
+            if(ORIGO_ENABLE_D3D12)
+                origo_add_swapchain_test("origo-rhi-d3d12-swapchain-${scenario}" "${scenario}"
+                    --backend d3d12 ${d3d12_validation})
+            endif()
+        endforeach()
+        if(ORIGO_ENABLE_VULKAN)
+            foreach(scenario IN ITEMS native-rebuild-collect-error native-shutdown-device-lost)
+                origo_add_swapchain_test("origo-rhi-swapchain-${scenario}" "${scenario}")
+            endforeach()
+        endif()
+    endif()
+endif()
+
+# Preserve the project build directory as the working directory for test runners.
+if(BUILD_TESTING)
+    get_property(origo_tests DIRECTORY PROPERTY TESTS)
+    set_tests_properties(${origo_tests} PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
+endif()
