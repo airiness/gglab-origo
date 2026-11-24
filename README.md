@@ -8,9 +8,11 @@ See the [design and roadmap](https://github.com/airiness/gglab-origo-docs).
 
 ## Build on Windows
 
-Install Visual Studio 2026 or 2022 with the x64 C++ and CMake tools, Python 3.8
-or newer for the default build, and the Vulkan 1.4 SDK for Vulkan. CMake fetches
-the D3D12 Agility SDK when D3D12 is enabled.
+Install Visual Studio 2026 or 2022 with the x64 MSVC and CMake tools, and
+Python 3.8 or newer for the default build. CMake fetches the Vulkan build
+dependencies and the D3D12 Agility SDK for the enabled backends. The Vulkan SDK
+is not required to build; running Vulkan still needs a Vulkan 1.4 loader and a
+compatible graphics driver.
 
 Open the solution with [open-vs.bat](open-vs.bat) for VS 2026, or run
 `.\open-vs.bat windows-x64` for VS 2022. To build and run from PowerShell:
