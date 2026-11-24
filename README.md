@@ -8,6 +8,7 @@ Design decisions, the roadmap, acceptance criteria and recorded results live in 
 |---|---|
 | `src/core` | Platform detection and development assertions shared by all modules |
 | `src/rhi` | The public RHI with Vulkan and D3D12 backends, and [its tests](src/rhi/tests/README.md) |
+| `src/shader` | Shader container format and borrowed reader |
 | `apps/sandbox` | The [sandbox](apps/sandbox/README.md), which clears a window or an offscreen target |
 | `tools` | The format check, shared runner helpers and the [D3D12 tools](tools/d3d12/README.md) |
 
@@ -70,8 +71,9 @@ package. Set `ORIGO_SHADER_PACKAGE_CACHE` to a directory that contains those
 original archives to use a local cache. CMake verifies the same hashes.
 
 Run `build/shader-sample/apps/shader-sample/run/Develop/origo-shader-sample.exe`
-to print the generated entry point and thread-group size. The bytecode for the
-enabled backends is in the adjoining `shaders/` directory.
+to check the deployed container against the generated entry point and
+thread-group size. The adjoining `shaders/WriteBuffer.orsc` contains the bytecode
+for the enabled backends. The sample also accepts an explicit container path.
 
 To validate the two outputs from a dual-backend build:
 
@@ -79,10 +81,12 @@ To validate the two outputs from a dual-backend build:
 $build = 'build/shader-sample'
 $shaders = "$build/apps/shader-sample/run/Develop/shaders"
 $dxc = "$build/_deps/origo_dxc-src/build/native/bin/x64"
-& "$env:VULKAN_SDK/Bin/spirv-val.exe" --target-env vulkan1.4 "$shaders/WriteBuffer.spv"
-& "$env:VULKAN_SDK/Bin/spirv-dis.exe" "$shaders/WriteBuffer.spv" | Select-String 'OpEntryPoint|LocalSize'
-& "$dxc/dxv.exe" "$shaders/WriteBuffer.dxil" -o "$build/WriteBuffer.validated.dxil"
-& "$dxc/dxc.exe" -dumpbin "$shaders/WriteBuffer.dxil" | Select-String '^; (EntryFunctionName|NumThreads)'
+$extracted = "$build/shader-bytecode"
+& "$build/Develop/origo-shaderc.exe" --dump "$shaders/WriteBuffer.orsc" --extract "$extracted"
+& "$env:VULKAN_SDK/Bin/spirv-val.exe" --target-env vulkan1.4 "$extracted/0.spv"
+& "$env:VULKAN_SDK/Bin/spirv-dis.exe" "$extracted/0.spv" | Select-String 'OpEntryPoint|LocalSize'
+& "$dxc/dxv.exe" "$extracted/1.dxil" -o "$extracted/validated.dxil"
+& "$dxc/dxc.exe" -dumpbin "$extracted/1.dxil" | Select-String '^; (EntryFunctionName|NumThreads)'
 ```
 
 ## Tests

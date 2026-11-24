@@ -1,0 +1,352 @@
+#include <origo/shader/ShaderContainer.h>
+
+#include "ShaderContainerFormat.h"
+
+#include <algorithm>
+#include <limits>
+
+namespace origo::shader
+{
+    namespace
+    {
+        using Bytes = std::span<const std::byte>;
+        using U32 = std::uint32_t;
+        using U64 = std::uint64_t;
+        using wire::Read;
+
+        struct ByteRange
+        {
+            U64 offset;
+            U64 size;
+        };
+
+        ByteRange NameRange(Bytes record)
+        {
+            return {Read<U64>(record, wire::kNameOffset), Read<U32>(record, wire::kNameSizeOffset)};
+        }
+
+        ByteRange BytecodeRange(Bytes record)
+        {
+            return {Read<U64>(record, wire::kBytecodeOffset),
+                    Read<U64>(record, wire::kBytecodeSizeOffset)};
+        }
+
+        Bytes Slice(Bytes bytes, ByteRange range)
+        {
+            return bytes.subspan(static_cast<std::size_t>(range.offset),
+                                 static_cast<std::size_t>(range.size));
+        }
+
+        std::array<U32, 3> ThreadGroup(Bytes record)
+        {
+            return {Read<U32>(record, wire::kGroupSizeOffset),
+                    Read<U32>(record, wire::kGroupSizeOffset + 4),
+                    Read<U32>(record, wire::kGroupSizeOffset + 8)};
+        }
+
+        bool IsKnown(const ShaderKey& key)
+        {
+            return (key.profile == TargetProfile::VulkanSpirv16 ||
+                    key.profile == TargetProfile::D3d12Sm66) &&
+                   key.binding == BindingStrategy::Default &&
+                   (key.stage == ShaderStage::Vertex || key.stage == ShaderStage::Fragment ||
+                    key.stage == ShaderStage::Compute);
+        }
+
+        bool IsUtf8(std::string_view text)
+        {
+            while (!text.empty())
+            {
+                const auto lead = static_cast<unsigned char>(text.front());
+                text.remove_prefix(1);
+                if (lead == 0)
+                {
+                    return false;
+                }
+                if (lead < 0x80)
+                {
+                    continue;
+                }
+                std::size_t count;
+                U32 codePoint;
+                U32 minimum;
+                if (lead >= 0xc2 && lead <= 0xdf)
+                {
+                    count = 1;
+                    codePoint = lead & 0x1f;
+                    minimum = 0x80;
+                }
+                else if (lead >= 0xe0 && lead <= 0xef)
+                {
+                    count = 2;
+                    codePoint = lead & 0x0f;
+                    minimum = 0x800;
+                }
+                else if (lead >= 0xf0 && lead <= 0xf4)
+                {
+                    count = 3;
+                    codePoint = lead & 0x07;
+                    minimum = 0x10000;
+                }
+                else
+                {
+                    return false;
+                }
+                if (count > text.size())
+                {
+                    return false;
+                }
+                for (const char ch : text.substr(0, count))
+                {
+                    const auto byte = static_cast<unsigned char>(ch);
+                    if ((byte & 0xc0) != 0x80)
+                    {
+                        return false;
+                    }
+                    codePoint = (codePoint << 6) | (byte & 0x3f);
+                }
+                if (codePoint < minimum || codePoint > 0x10ffff ||
+                    (codePoint >= 0xd800 && codePoint <= 0xdfff))
+                {
+                    return false;
+                }
+                text.remove_prefix(count);
+            }
+            return true;
+        }
+
+        std::optional<ContainerError> Validate(Bytes bytes)
+        {
+            if (bytes.size() < wire::kHeaderSize)
+            {
+                return ContainerError::Truncated;
+            }
+            if (Read<U32>(bytes, wire::kMagicOffset) != wire::kMagic)
+            {
+                return ContainerError::InvalidMagic;
+            }
+            if (Read<U32>(bytes, wire::kVersionOffset) != wire::kVersion)
+            {
+                return ContainerError::UnsupportedVersion;
+            }
+            const U64 declaredSize = Read<U64>(bytes, wire::kSizeOffset);
+            if (declaredSize > bytes.size())
+            {
+                return ContainerError::Truncated;
+            }
+            if (declaredSize != bytes.size())
+            {
+                return ContainerError::InvalidSize;
+            }
+            const std::size_t count = Read<U32>(bytes, wire::kEntryCountOffset);
+            if (count == 0 || count > (bytes.size() - wire::kHeaderSize) / wire::kEntrySize)
+            {
+                return ContainerError::InvalidDirectory;
+            }
+            std::size_t cursor = wire::kHeaderSize + count * wire::kEntrySize;
+            const std::size_t slangSize = Read<U32>(bytes, wire::kSlangVersionSizeOffset);
+            const std::size_t dxcSize = Read<U32>(bytes, wire::kDxcVersionSizeOffset);
+            if (slangSize == 0 || slangSize > bytes.size() - cursor ||
+                dxcSize > bytes.size() - cursor - slangSize ||
+                !IsUtf8(wire::Text(bytes.subspan(cursor, slangSize))) ||
+                !IsUtf8(wire::Text(bytes.subspan(cursor + slangSize, dxcSize))))
+            {
+                return ContainerError::InvalidProvenance;
+            }
+            cursor += slangSize + dxcSize;
+
+            std::optional<ShaderKey> previous;
+            bool hasDxil = false;
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const Bytes record = wire::Record(bytes, i);
+                const ShaderKey key = wire::ReadKey(record);
+                if (!IsKnown(key))
+                {
+                    return ContainerError::UnknownKey;
+                }
+                if (previous && key <= *previous)
+                {
+                    return key == *previous ? ContainerError::DuplicateKey
+                                            : ContainerError::UnsortedDirectory;
+                }
+                previous = key;
+                hasDxil |= key.profile == TargetProfile::D3d12Sm66;
+
+                const ByteRange name = NameRange(record);
+                const ByteRange code = BytecodeRange(record);
+                for (const ByteRange range : {name, code})
+                {
+                    if (range.size > (std::numeric_limits<U64>::max)() - range.offset)
+                    {
+                        return ContainerError::RangeOverflow;
+                    }
+                    if (range.offset + range.size > bytes.size())
+                    {
+                        return ContainerError::OutOfBounds;
+                    }
+                }
+                if (name.size == 0 || !IsUtf8(wire::Text(Slice(bytes, name))))
+                {
+                    return ContainerError::InvalidEntryPoint;
+                }
+                if (code.size == 0 || code.offset % wire::kBytecodeAlignment != 0 ||
+                    (key.profile == TargetProfile::VulkanSpirv16 &&
+                     code.size % wire::kBytecodeAlignment != 0))
+                {
+                    return ContainerError::InvalidBytecode;
+                }
+                const auto group = ThreadGroup(record);
+                if (key.stage == ShaderStage::Compute
+                        ? std::ranges::find(group, U32{0}) != group.end()
+                        : group != std::array<U32, 3>{})
+                {
+                    return ContainerError::InvalidThreadGroup;
+                }
+                const auto nameEnd = static_cast<std::size_t>(name.offset + name.size);
+                const auto padding = wire::Padding(nameEnd);
+                if (name.offset != cursor || padding > bytes.size() - nameEnd ||
+                    code.offset != nameEnd + padding ||
+                    std::ranges::any_of(bytes.subspan(nameEnd, padding),
+                                        [](std::byte value) { return value != std::byte{}; }))
+                {
+                    return ContainerError::InvalidDirectory;
+                }
+                cursor = static_cast<std::size_t>(code.offset + code.size);
+            }
+            if (hasDxil != (dxcSize != 0))
+            {
+                return ContainerError::InvalidProvenance;
+            }
+            if (cursor != bytes.size())
+            {
+                return ContainerError::InvalidSize;
+            }
+            return std::nullopt;
+        }
+    }
+
+    std::string_view DescribeContainerError(ContainerError error)
+    {
+        switch (error)
+        {
+        case ContainerError::Truncated:
+            return "container is truncated";
+        case ContainerError::InvalidMagic:
+            return "invalid container magic";
+        case ContainerError::UnsupportedVersion:
+            return "unsupported container format version";
+        case ContainerError::InvalidSize:
+            return "container size does not match its contents";
+        case ContainerError::InvalidDirectory:
+            return "invalid directory or payload placement";
+        case ContainerError::UnknownKey:
+            return "unknown profile, binding strategy, or stage";
+        case ContainerError::DuplicateKey:
+            return "duplicate directory key";
+        case ContainerError::UnsortedDirectory:
+            return "directory keys are out of order";
+        case ContainerError::RangeOverflow:
+            return "directory byte range overflows";
+        case ContainerError::OutOfBounds:
+            return "directory byte range is outside the container";
+        case ContainerError::InvalidEntryPoint:
+            return "entry point must be nonempty UTF-8 without NUL";
+        case ContainerError::InvalidBytecode:
+            return "invalid bytecode length or alignment";
+        case ContainerError::InvalidThreadGroup:
+            return "invalid thread group size for shader stage";
+        case ContainerError::InvalidProvenance:
+            return "invalid compiler provenance";
+        case ContainerError::ProgramMismatch:
+            return "program ID does not match";
+        case ContainerError::LayoutMismatch:
+            return "shared data layout signature does not match";
+        case ContainerError::EntryNotFound:
+            return "requested shader entry was not found";
+        }
+        return "unknown shader container error";
+    }
+
+    std::variant<ShaderContainer, ContainerError> ShaderContainer::Open(Bytes bytes)
+    {
+        if (auto error = Validate(bytes))
+        {
+            return *error;
+        }
+        return ShaderContainer(bytes);
+    }
+
+    U32 ShaderContainer::GetVersion() const
+    {
+        return Read<U32>(m_Bytes, wire::kVersionOffset);
+    }
+
+    ShaderIdentity ShaderContainer::GetIdentity() const
+    {
+        return {Read<U64>(m_Bytes, wire::kProgramIdOffset),
+                Read<U64>(m_Bytes, wire::kLayoutSignatureOffset)};
+    }
+
+    ShaderProvenance ShaderContainer::GetProvenance() const
+    {
+        const auto strings =
+            m_Bytes.subspan(wire::kHeaderSize + GetEntryCount() * wire::kEntrySize);
+        const auto slangSize = Read<U32>(m_Bytes, wire::kSlangVersionSizeOffset);
+        const auto dxcSize = Read<U32>(m_Bytes, wire::kDxcVersionSizeOffset);
+        return {wire::Text(strings.first(slangSize)),
+                wire::Text(strings.subspan(slangSize, dxcSize)),
+                Read<U64>(m_Bytes, wire::kCompilerOptionsHashOffset),
+                Read<U64>(m_Bytes, wire::kSourceHashOffset)};
+    }
+
+    std::size_t ShaderContainer::GetEntryCount() const
+    {
+        return Read<U32>(m_Bytes, wire::kEntryCountOffset);
+    }
+
+    std::optional<ShaderEntry> ShaderContainer::GetEntry(std::size_t index) const
+    {
+        if (index >= GetEntryCount())
+        {
+            return std::nullopt;
+        }
+        const auto record = wire::Record(m_Bytes, index);
+        return ShaderEntry{wire::ReadKey(record), wire::Text(Slice(m_Bytes, NameRange(record))),
+                           ThreadGroup(record), Slice(m_Bytes, BytecodeRange(record))};
+    }
+
+    std::variant<ShaderEntry, ContainerError> ShaderContainer::FindEntry(ShaderIdentity expected,
+                                                                         const ShaderKey& key) const
+    {
+        const ShaderIdentity actual = GetIdentity();
+        if (expected.programId != actual.programId)
+        {
+            return ContainerError::ProgramMismatch;
+        }
+        if (expected.layoutSignature != actual.layoutSignature)
+        {
+            return ContainerError::LayoutMismatch;
+        }
+        std::size_t first = 0;
+        std::size_t last = GetEntryCount();
+        while (first < last)
+        {
+            const std::size_t middle = first + (last - first) / 2;
+            const auto entry = *GetEntry(middle);
+            if (entry.key == key)
+            {
+                return entry;
+            }
+            if (entry.key < key)
+            {
+                first = middle + 1;
+            }
+            else
+            {
+                last = middle;
+            }
+        }
+        return ContainerError::EntryNotFound;
+    }
+}

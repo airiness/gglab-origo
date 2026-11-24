@@ -1,12 +1,18 @@
+#include "ContainerFiles.h"
+#include "DxcVersion.h"
+#include "ShaderContainerWriter.h"
+
 #include <slang-com-ptr.h>
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -15,6 +21,8 @@
 namespace
 {
     namespace fs = std::filesystem;
+    namespace shader = origo::shader;
+    using namespace origo::shaderc;
     using Slang::ComPtr;
 
     struct Options
@@ -24,6 +32,8 @@ namespace
         fs::path stamp;
         fs::path dxcDirectory;
         std::wstring_view configuration;
+        std::optional<std::uint64_t> programId;
+        std::optional<std::uint64_t> layoutSignature;
         bool spirv = false;
     };
 
@@ -31,11 +41,12 @@ namespace
     {
         SlangCompileTarget format;
         const char* profile;
-        const char* extension;
+        shader::TargetProfile containerProfile;
     };
 
-    constexpr Target kSpirv{SLANG_SPIRV, "spirv_1_6", ".spv"};
-    constexpr Target kDxil{SLANG_DXIL, "sm_6_6", ".dxil"};
+    constexpr Target kSpirv{SLANG_SPIRV, "spirv_1_6", shader::TargetProfile::VulkanSpirv16};
+    constexpr Target kDxil{SLANG_DXIL, "sm_6_6", shader::TargetProfile::D3d12Sm66};
+    constexpr std::uint64_t kHashSeed = 14695981039346656037ull;
 
     std::string ToUtf8(const fs::path& path)
     {
@@ -46,6 +57,45 @@ namespace
     fs::path FromUtf8(std::string_view utf8)
     {
         return fs::path(std::u8string(utf8.begin(), utf8.end()));
+    }
+
+    std::uint64_t ParseId(const wchar_t* value)
+    {
+        const auto text = ToUtf8(value);
+        std::string_view digits(text);
+        const bool hex = digits.starts_with("0x");
+        if (hex)
+        {
+            digits.remove_prefix(2);
+        }
+        std::uint64_t result = 0;
+        const auto* end = digits.data() + digits.size();
+        const auto parsed = std::from_chars(digits.data(), end, result, hex ? 16 : 10);
+        if (parsed.ec != std::errc{} || parsed.ptr != end)
+        {
+            throw std::runtime_error("Expected an unsigned 64-bit value: " + text);
+        }
+        return result;
+    }
+
+    // Delimit each hashed field by its little-endian byte length.
+    void HashField(std::uint64_t& hash, std::span<const std::byte> bytes)
+    {
+        constexpr std::uint64_t prime = 1099511628211ull;
+        const auto length = static_cast<std::uint64_t>(bytes.size());
+        for (unsigned i = 0; i < 64; i += 8)
+        {
+            hash = (hash ^ ((length >> i) & 0xff)) * prime;
+        }
+        for (const auto value : bytes)
+        {
+            hash = (hash ^ std::to_integer<unsigned char>(value)) * prime;
+        }
+    }
+
+    void HashField(std::uint64_t& hash, std::string_view text)
+    {
+        HashField(hash, std::as_bytes(std::span(text)));
     }
 
     Options ParseOptions(int argc, wchar_t** argv)
@@ -84,17 +134,27 @@ namespace
             {
                 options.dxcDirectory = fs::absolute(value);
             }
+            else if (name == L"--program-id")
+            {
+                options.programId = ParseId(value);
+            }
+            else if (name == L"--layout-signature")
+            {
+                options.layoutSignature = ParseId(value);
+            }
             else
             {
                 throw std::runtime_error("Unknown option " + ToUtf8(name));
             }
         }
         if (options.source.empty() || options.outputDirectory.empty() || options.stamp.empty() ||
+            !options.programId || !options.layoutSignature ||
             (!options.spirv && options.dxcDirectory.empty()))
         {
             throw std::runtime_error(
                 "Usage: origo-shaderc --source file.slang --output-directory dir --stamp file "
-                "--configuration name [--spirv] [--dxil dxc-directory]");
+                "--configuration name --program-id id --layout-signature signature "
+                "[--spirv] [--dxil dxc-directory]");
         }
         return options;
     }
@@ -116,16 +176,6 @@ namespace
         }
     }
 
-    void Write(const fs::path& destination, std::string_view contents)
-    {
-        const auto temporary = fs::path(destination).concat(L".tmp");
-        std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
-        stream.exceptions(std::ios::badbit | std::ios::failbit);
-        stream.write(contents.data(), static_cast<std::streamsize>(contents.size()));
-        stream.close();
-        fs::rename(temporary, destination);
-    }
-
     void WriteHeader(const fs::path& path, const std::string& contents)
     {
         std::ifstream previous(path, std::ios::binary);
@@ -139,7 +189,7 @@ namespace
                 return;
             }
         }
-        Write(path, contents);
+        WriteFile(path, contents);
     }
 
     std::string EscapeDepfilePath(const fs::path& path)
@@ -187,6 +237,7 @@ namespace
         }
         std::cout << "Slang " << slangVersion << '\n';
         std::vector<Target> targets;
+        std::string dxcVersion;
         if (options.spirv)
         {
             targets.push_back(kSpirv);
@@ -200,11 +251,13 @@ namespace
             Check(global->getDownstreamCompilerPath(SLANG_PASS_THROUGH_DXC, library.writeRef()),
                   "Cannot load the specified DXC compiler");
             const auto actual = static_cast<const char*>(library->getBufferPointer());
-            if (!fs::equivalent(FromUtf8(actual), options.dxcDirectory / "dxcompiler.dll"))
+            const auto compiler = FromUtf8(actual);
+            if (!fs::equivalent(compiler, options.dxcDirectory / "dxcompiler.dll"))
             {
                 throw std::runtime_error(std::string("Unexpected DXC compiler: ") + actual);
             }
-            std::cout << "DXC compiler: " << actual << '\n';
+            dxcVersion = ReadDxcVersion(compiler);
+            std::cout << "DXC " << dxcVersion << " compiler: " << actual << '\n';
         }
 
         const bool debug = options.configuration == L"Debug";
@@ -301,10 +354,15 @@ namespace
             result = program->getEntryPointCode(0, i, binaries.emplace_back().writeRef(),
                                                 diagnostics.writeRef());
             PrintDiagnostics(diagnostics);
-            Check(result, "Cannot compile the shader entry point");
+            const auto* profile = targets[static_cast<std::size_t>(i)].profile;
+            if (SLANG_FAILED(result))
+            {
+                throw std::runtime_error(std::string("Cannot compile profile ") + profile);
+            }
+            std::cout << "Compiled " << profile << '\n';
         }
 
-        std::vector<std::string> dependencies;
+        std::vector<fs::path> dependencies{options.source.lexically_normal()};
         // Slang reports file dependencies per module, including each module's includes.
         for (SlangInt i = 0; i < session->getLoadedModuleCount(); ++i)
         {
@@ -312,36 +370,79 @@ namespace
             for (SlangInt32 file = 0; file < loaded->getDependencyFileCount(); ++file)
             {
                 dependencies.push_back(
-                    EscapeDepfilePath(FromUtf8(loaded->getDependencyFilePath(file))));
+                    fs::absolute(FromUtf8(loaded->getDependencyFilePath(file))).lexically_normal());
             }
         }
         std::ranges::sort(dependencies);
         dependencies.erase(std::unique(dependencies.begin(), dependencies.end()),
                            dependencies.end());
         std::string depfile = EscapeDepfilePath(options.stamp) + ':';
+        std::uint64_t sourceHash = kHashSeed;
         for (const auto& path : dependencies)
         {
             depfile += ' ';
-            depfile += path;
+            depfile += EscapeDepfilePath(path);
+            const auto relative = path.lexically_relative(options.source.parent_path());
+            HashField(sourceHash, ToUtf8(relative.empty() ? path : relative));
+            HashField(sourceHash, ReadFile(path));
         }
         depfile += '\n';
+
+        std::uint64_t optionsHash = kHashSeed;
+        HashField(optionsHash, "column-major");
+        HashField(optionsHash, debug ? "no-optimization" : "high-optimization");
+        HashField(optionsHash, symbols ? "standard-debug-info" : "no-debug-info");
+        if (options.spirv)
+        {
+            HashField(optionsHash, "direct-spirv-preserve-entry-name");
+        }
+        std::array<std::uint32_t, 3> wireGroupSize{};
+        for (std::size_t axis = 0; axis < groupSize.size(); ++axis)
+        {
+            if (groupSize[axis] > (std::numeric_limits<std::uint32_t>::max)())
+            {
+                throw std::runtime_error("Thread group size exceeds the container field width");
+            }
+            wireGroupSize[axis] = static_cast<std::uint32_t>(groupSize[axis]);
+        }
+        std::vector<shader::ShaderEntry> entries;
+        for (std::size_t i = 0; i < targets.size(); ++i)
+        {
+            const auto& target = targets[i];
+            auto* blob = binaries[i].get();
+            HashField(optionsHash, target.profile);
+            entries.push_back(
+                {{target.containerProfile, shader::BindingStrategy::Default, 0,
+                  shader::ShaderStage::Compute},
+                 entryName,
+                 wireGroupSize,
+                 {static_cast<const std::byte*>(blob->getBufferPointer()), blob->getBufferSize()}});
+        }
+        const shader::ShaderIdentity identity{*options.programId, *options.layoutSignature};
+        auto encoded = shader::EncodeShaderContainer(
+            identity, {slangVersion, dxcVersion, optionsHash, sourceHash}, entries);
+        if (const auto* error = std::get_if<shader::ContainerError>(&encoded))
+        {
+            throw std::runtime_error(std::string(shader::DescribeContainerError(*error)));
+        }
+        const auto& bytes = std::get<std::vector<std::byte>>(encoded);
 
         const auto header =
             "#pragma once\n\n#include <array>\n#include <cstdint>\n\nnamespace origo::shader::" +
             name + "\n{\n    inline constexpr char kEntryPoint[] = \"" + entryName +
-            "\";\n    inline constexpr std::array<std::uint32_t, 3> kThreadGroupSize{" +
+            "\";\n    inline constexpr std::uint64_t kProgramId = " +
+            std::to_string(identity.programId) +
+            "ull;\n    inline constexpr std::uint64_t kLayoutSignature = " +
+            std::to_string(identity.layoutSignature) +
+            "ull;\n    inline constexpr std::array<std::uint32_t, 3> kThreadGroupSize{" +
             std::to_string(groupSize[0]) + ", " + std::to_string(groupSize[1]) + ", " +
             std::to_string(groupSize[2]) + "};\n}\n";
 
         fs::create_directories(options.outputDirectory);
-        for (std::size_t i = 0; i < targets.size(); ++i)
-        {
-            auto* blob = binaries[i].get();
-            Write(options.outputDirectory / (name + targets[i].extension),
-                  {static_cast<const char*>(blob->getBufferPointer()), blob->getBufferSize()});
-        }
         WriteHeader(options.outputDirectory / (name + ".h"), header);
-        Write(options.outputDirectory / (name + ".d"), depfile);
+        WriteFile(options.outputDirectory / (name + ".d"), depfile);
+        WriteFile(options.outputDirectory / (name + ".orsc"),
+                  {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
     }
 }
 
@@ -349,7 +450,18 @@ int wmain(int argc, wchar_t** argv)
 {
     try
     {
-        Compile(ParseOptions(argc, argv));
+        if (argc > 1 && std::wstring_view(argv[1]) == L"--dump")
+        {
+            if (argc != 3 && !(argc == 5 && std::wstring_view(argv[3]) == L"--extract"))
+            {
+                throw std::runtime_error("Usage: origo-shaderc --dump file.orsc [--extract dir]");
+            }
+            DumpContainer(argv[2], argc == 5 ? fs::path(argv[4]) : fs::path{});
+        }
+        else
+        {
+            Compile(ParseOptions(argc, argv));
+        }
         return 0;
     }
     catch (const std::exception& error)
