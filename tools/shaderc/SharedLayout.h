@@ -34,6 +34,8 @@ namespace origo::shaderc
         StructuredBuffer = 2
     };
 
+    inline constexpr std::uint64_t kSharedStructAlignment = 16;
+
     struct LayoutNode
     {
         LayoutKind kind{};

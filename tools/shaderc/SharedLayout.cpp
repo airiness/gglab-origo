@@ -12,7 +12,6 @@ namespace origo::shaderc
     {
         using Kind = slang::TypeReflection::Kind;
         using Type = slang::TypeLayoutReflection;
-        constexpr std::uint64_t kStructAlignment = 16;
         constexpr std::uint64_t kScalarSize = 4;
 
         std::uint64_t FixedSize(std::size_t value, std::string_view path)
@@ -162,11 +161,13 @@ namespace origo::shaderc
                     throw std::runtime_error(path + " is missing OrigoShared");
                 }
                 const auto alignment = type.getAlignment();
-                if (alignment <= 0 || kStructAlignment % static_cast<std::uint64_t>(alignment) != 0)
+                if (alignment <= 0 ||
+                    kSharedStructAlignment % static_cast<std::uint64_t>(alignment) != 0)
                 {
                     throw std::runtime_error(path + " requires alignment " +
                                              std::to_string(alignment) +
-                                             ", incompatible with the shared alignment of 16");
+                                             ", incompatible with the shared alignment of " +
+                                             std::to_string(kSharedStructAlignment));
                 }
                 for (unsigned i = 0; i < type.getFieldCount(); ++i)
                 {
@@ -184,7 +185,8 @@ namespace origo::shaderc
                     node.children.push_back(std::move(member.node));
                 }
                 const auto padding =
-                    (kStructAlignment - reflected.usedBytes % kStructAlignment) % kStructAlignment;
+                    (kSharedStructAlignment - reflected.usedBytes % kSharedStructAlignment) %
+                    kSharedStructAlignment;
                 node.size = Add(reflected.usedBytes, padding);
                 break;
             }
@@ -315,96 +317,6 @@ namespace origo::shaderc
                 }
             }
         };
-
-        void Assert(std::string& header, const std::string& test, const std::string& message)
-        {
-            header += "static_assert(" + test + ", \"Shared ABI " + message + "\");\n";
-        }
-
-        std::string ScalarName(LayoutScalar scalar)
-        {
-            switch (scalar)
-            {
-            case LayoutScalar::Float:
-                return "float";
-            case LayoutScalar::Int:
-                return "std::int32_t";
-            case LayoutScalar::Uint:
-                return "std::uint32_t";
-            default:
-                throw std::logic_error("Missing reflected scalar type");
-            }
-        }
-
-        void AssertType(std::string& header, const LayoutNode& node, const std::string& type,
-                        const std::string& path);
-
-        void AssertStruct(std::string& header, const LayoutNode& node)
-        {
-            const auto type = "::" + node.typeName;
-            Assert(header, "std::is_standard_layout_v<" + type + ">",
-                   node.typeName + " standard layout");
-            Assert(header, "std::is_trivially_copyable_v<" + type + ">",
-                   node.typeName + " copyability");
-            Assert(header, "alignof(" + type + ") == " + std::to_string(kStructAlignment),
-                   node.typeName + " alignment");
-            Assert(header, "sizeof(" + type + ") == " + std::to_string(node.size),
-                   node.typeName + " size");
-            for (const auto& field : node.children)
-            {
-                const auto path = node.typeName + "." + field.fieldName;
-                Assert(header,
-                       "offsetof(" + type + ", " + field.fieldName +
-                           ") == " + std::to_string(field.fieldOffset),
-                       path + " offset");
-                AssertType(header, field, "decltype(" + type + "::" + field.fieldName + ")", path);
-            }
-        }
-
-        void AssertType(std::string& header, const LayoutNode& node, const std::string& type,
-                        const std::string& path)
-        {
-            if (node.kind == LayoutKind::Array)
-            {
-                const auto element = "std::remove_extent_t<" + type + ">";
-                Assert(header, "std::extent_v<" + type + "> == " + std::to_string(node.count),
-                       path + " array extent");
-                Assert(header, "sizeof(" + element + ") == " + std::to_string(node.stride),
-                       path + " array element stride");
-                AssertType(header, node.children.front(), element, path + "[]");
-                return;
-            }
-            std::string expected;
-            switch (node.kind)
-            {
-            case LayoutKind::Struct:
-                expected = "::" + node.typeName;
-                break;
-            case LayoutKind::Scalar:
-                expected = ScalarName(node.scalar);
-                break;
-            case LayoutKind::Vector:
-                expected = "::origo::shader::SharedVector<" + ScalarName(node.scalar) + ", " +
-                           std::to_string(node.columns) + ">";
-                break;
-            case LayoutKind::Matrix:
-                expected = "::origo::shader::ColumnMajorFloat4x4";
-                Assert(header,
-                       "sizeof(std::remove_extent_t<decltype(" + expected +
-                           "::columns)>) == " + std::to_string(node.stride),
-                       path + " matrix column stride");
-                break;
-            case LayoutKind::Array:
-                throw std::logic_error("Array handled separately");
-            }
-            Assert(header, "std::is_same_v<" + type + ", " + expected + ">", path + " field type");
-            Assert(header, "sizeof(" + type + ") == " + std::to_string(node.size),
-                   path + " field size");
-            if (node.kind == LayoutKind::Struct)
-            {
-                AssertStruct(header, node);
-            }
-        }
     }
 
     void SharedLayout::Add(slang::ProgramLayout& program, std::string_view variant,
@@ -556,18 +468,5 @@ namespace origo::shaderc
             hash.Node(use.layout);
         }
         return hash.value;
-    }
-
-    void SharedLayout::AppendAssertions(std::string& header) const
-    {
-        for (const auto& [key, use] : m_Uses)
-        {
-            AssertStruct(header, use.layout);
-            if (key.second == LayoutUse::StructuredBuffer)
-            {
-                Assert(header, "sizeof(::" + key.first + ") == " + std::to_string(use.recordStride),
-                       key.first + " structured record stride");
-            }
-        }
     }
 }

@@ -29,6 +29,7 @@ add_executable(origo-shaderc
     ShaderCompiler.h
     SharedLayout.cpp
     SharedLayout.h
+    SharedLayoutAssertions.cpp
 )
 if(WIN32)
     target_sources(origo-shaderc PRIVATE CompilerLibraries.cpp CompilerLibraries.h)
