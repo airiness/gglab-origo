@@ -62,8 +62,7 @@ foreach(manifest IN LISTS manifests)
             OUTPUT "${stamp}"
             BYPRODUCTS "${outputDirectory}/${program}.h" "${container}"
             COMMAND origo-shaderc --program "${qualifiedName}" --output-directory "${outputDirectory}"
-                --stamp "${stamp}" --configuration "$<CONFIG>"
-                --layout-signature 0x2bcf0f14bb8396fa ${compilerArguments}
+                --stamp "${stamp}" --configuration "$<CONFIG>" ${compilerArguments}
             COMMAND ${CMAKE_COMMAND} -E touch "${stamp}"
             DEPENDS origo-shaderc "${shaderSource}" ${manifests} ${compilerDependencies}
             DEPFILE "${outputDirectory}/${program}.d"
@@ -92,6 +91,7 @@ add_executable(origo-shader-sample
     Main.cpp
     ${manifests}
     ${shaderSources}
+    shaders/SharedLayout.h
     shaders/sample_boost.slangh
     shaders/sample_value.slang
     shaders/sample_constants.slangh
@@ -101,7 +101,7 @@ target_compile_definitions(origo-shader-sample PRIVATE
     ORIGO_SHADER_SAMPLE_SPIRV=$<BOOL:${ORIGO_ENABLE_VULKAN}>
     ORIGO_SHADER_SAMPLE_DXIL=$<BOOL:${ORIGO_ENABLE_D3D12}>
 )
-target_include_directories(origo-shader-sample PRIVATE "${shaderDirectory}")
+target_include_directories(origo-shader-sample PRIVATE "${shaderDirectory}" shaders)
 target_link_libraries(origo-shader-sample PRIVATE origo::shader)
 origo_set_msvc_options(origo-shader-sample)
 origo_source_tree(origo-shader-sample .)
@@ -117,4 +117,25 @@ endforeach()
 add_dependencies(origo-shader-sample origo-shader-sample-deploy)
 if(BUILD_TESTING)
     add_test(NAME origo-shader-sample COMMAND origo-shader-sample)
+    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    set(layoutProfiles)
+    if(ORIGO_ENABLE_VULKAN)
+        list(APPEND layoutProfiles --spirv)
+    endif()
+    if(ORIGO_ENABLE_D3D12)
+        list(APPEND layoutProfiles --dxc "${ORIGO_DXC_BIN}")
+    endif()
+    add_test(NAME origo-shader-shared-layout
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/verify_shared_layout.py"
+            --shaderc "$<TARGET_FILE:origo-shaderc>"
+            --sample "$<TARGET_FILE:origo-shader-sample>"
+            --source "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+            --generated "${shaderDirectory}"
+            --deployment "${deployDirectory}/ToolchainSample"
+            --shader-include "${PROJECT_SOURCE_DIR}/src/shader/include"
+            --cmake "${CMAKE_COMMAND}" --generator "${CMAKE_GENERATOR}"
+            --platform "${CMAKE_GENERATOR_PLATFORM}" --toolset "${CMAKE_GENERATOR_TOOLSET}"
+            --configuration "$<CONFIG>" --scratch "${CMAKE_CURRENT_BINARY_DIR}"
+            ${layoutProfiles}
+    )
 endif()

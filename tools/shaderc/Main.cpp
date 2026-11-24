@@ -2,12 +2,12 @@
 #include "DxcVersion.h"
 #include "Manifest.h"
 #include "ShaderContainerWriter.h"
+#include "SharedLayout.h"
 
 #include <slang-com-ptr.h>
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -35,7 +35,6 @@ namespace
         fs::path stamp;
         fs::path dxcDirectory;
         std::wstring_view configuration;
-        std::optional<std::uint64_t> layoutSignature;
         bool spirv = false;
     };
 
@@ -59,25 +58,6 @@ namespace
     fs::path FromUtf8(std::string_view utf8)
     {
         return fs::path(std::u8string(utf8.begin(), utf8.end()));
-    }
-
-    std::uint64_t ParseId(const wchar_t* value)
-    {
-        const auto text = ToUtf8(value);
-        std::string_view digits(text);
-        const bool hex = digits.starts_with("0x");
-        if (hex)
-        {
-            digits.remove_prefix(2);
-        }
-        std::uint64_t result = 0;
-        const auto* end = digits.data() + digits.size();
-        const auto parsed = std::from_chars(digits.data(), end, result, hex ? 16 : 10);
-        if (parsed.ec != std::errc{} || parsed.ptr != end)
-        {
-            throw std::runtime_error("Expected an unsigned 64-bit value: " + text);
-        }
-        return result;
     }
 
     // Delimit each hashed field by its little-endian byte length.
@@ -140,23 +120,19 @@ namespace
             {
                 options.dxcDirectory = fs::absolute(value);
             }
-            else if (name == L"--layout-signature")
-            {
-                options.layoutSignature = ParseId(value);
-            }
             else
             {
                 throw std::runtime_error("Unknown option " + ToUtf8(name));
             }
         }
         if (options.manifests.empty() || options.program.empty() ||
-            options.outputDirectory.empty() || options.stamp.empty() || !options.layoutSignature ||
+            options.outputDirectory.empty() || options.stamp.empty() ||
             (!options.spirv && options.dxcDirectory.empty()))
         {
             throw std::runtime_error(
                 "Usage: origo-shaderc --manifest file.json [--manifest file.json ...] "
                 "--program Namespace::Name --output-directory dir --stamp file "
-                "--configuration name --layout-signature signature "
+                "--configuration name "
                 "[--spirv] [--dxil dxc-directory]");
         }
         return options;
@@ -240,6 +216,7 @@ namespace
     {
         std::vector<CompiledEntry> entries;
         std::set<fs::path> dependencies;
+        SharedLayout sharedLayout;
     };
 
     void CompileVariant(slang::IGlobalSession& global, slang::SessionDesc desc,
@@ -293,6 +270,8 @@ namespace
             {
                 throw std::runtime_error("Cannot reflect the declared shader entry points");
             }
+            // Read the linked declaration layout before target code generation strips unused data.
+            compiled.sharedLayout.Add(*layout, variant.name, target.profile);
             std::set<shader::ShaderStage> stages;
             for (std::size_t index = 0; index < entryPoints.size(); ++index)
             {
@@ -444,6 +423,10 @@ namespace
 
         CompiledProgram compiled;
         compiled.dependencies.insert(declaration.source);
+        for (const auto& header : declaration.sharedHeaders)
+        {
+            compiled.dependencies.insert(header.path);
+        }
         for (const auto& variant : declaration.variants)
         {
             CompileVariant(*global.get(), desc, declaration, variant, targets, compiled);
@@ -494,7 +477,11 @@ namespace
                  entry.groupSize,
                  {static_cast<const std::byte*>(blob->getBufferPointer()), blob->getBufferSize()}});
         }
-        const shader::ShaderIdentity identity{declaration.id, *options.layoutSignature};
+        if (!compiled.sharedLayout.Empty() && declaration.sharedHeaders.empty())
+        {
+            throw std::runtime_error("A program using OrigoShared types requires sharedHeaders");
+        }
+        const shader::ShaderIdentity identity{declaration.id, compiled.sharedLayout.GetSignature()};
         auto encoded = shader::EncodeShaderContainer(
             identity, {slangVersion, dxcVersion, optionsHash, sourceHash}, entries);
         if (const auto* error = std::get_if<shader::ContainerError>(&encoded))
@@ -503,12 +490,21 @@ namespace
         }
         const auto& bytes = std::get<std::vector<std::byte>>(encoded);
 
-        std::string header =
-            "#pragma once\n\n#include <cstdint>\n\nnamespace origo::shader::ids::" +
-            declaration.qualifiedName + "\n{\n    inline constexpr std::uint64_t kProgramId = " +
-            std::to_string(identity.programId) +
-            "ull;\n    inline constexpr std::uint64_t kLayoutSignature = " +
-            std::to_string(identity.layoutSignature) + "ull;\n";
+        std::string header = "#pragma once\n\n#include <cstdint>\n";
+        if (!compiled.sharedLayout.Empty())
+        {
+            header += "#include <origo/shader/SharedTypes.h>\n#include <cstddef>\n#include "
+                      "<type_traits>\n";
+        }
+        for (const auto& shared : declaration.sharedHeaders)
+        {
+            header += "#include \"" + shared.includeName + "\"\n";
+        }
+        header += "\nnamespace origo::shader::ids::" + declaration.qualifiedName +
+                  "\n{\n    inline constexpr std::uint64_t kProgramId = " +
+                  std::to_string(identity.programId) +
+                  "ull;\n    inline constexpr std::uint64_t kLayoutSignature = " +
+                  std::to_string(identity.layoutSignature) + "ull;\n";
         for (const auto& variant : declaration.variants)
         {
             const auto identifier = variant.name == "default" ? "Default" : variant.name;
@@ -516,6 +512,7 @@ namespace
                       "VariantId = " + std::to_string(variant.id) + "ull;\n";
         }
         header += "}\n";
+        compiled.sharedLayout.AppendAssertions(header);
 
         fs::create_directories(options.outputDirectory);
         WriteHeader(options.outputDirectory / (declaration.name + ".h"), header);

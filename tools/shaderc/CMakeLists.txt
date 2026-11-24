@@ -11,6 +11,8 @@ add_executable(origo-shaderc
     ContainerFiles.cpp
     ContainerFiles.h
     Main.cpp
+    SharedLayout.cpp
+    SharedLayout.h
 )
 if(WIN32)
     target_sources(origo-shaderc PRIVATE DxcVersion.cpp DxcVersion.h)

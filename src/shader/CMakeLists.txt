@@ -8,7 +8,9 @@ add_library(origo::shader ALIAS origo_shader)
 target_sources(origo_shader PUBLIC
     FILE_SET HEADERS
     BASE_DIRS include
-    FILES include/origo/shader/ShaderContainer.h
+    FILES
+        include/origo/shader/ShaderContainer.h
+        include/origo/shader/SharedTypes.h
 )
 target_compile_features(origo_shader PUBLIC cxx_std_20)
 target_link_libraries(origo_shader PRIVATE origo::core)

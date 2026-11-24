@@ -17,6 +17,12 @@ namespace origo::shaderc
         std::map<std::string, std::string> macros;
     };
 
+    struct SharedHeader
+    {
+        std::string includeName;
+        std::filesystem::path path;
+    };
+
     struct ShaderProgram
     {
         std::string name;
@@ -25,6 +31,7 @@ namespace origo::shaderc
         std::filesystem::path source;
         std::uint64_t id;
         std::vector<ShaderVariant> variants;
+        std::vector<SharedHeader> sharedHeaders;
     };
 
     class ShaderIdRegistry

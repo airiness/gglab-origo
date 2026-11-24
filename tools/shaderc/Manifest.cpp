@@ -101,21 +101,31 @@ namespace origo::shaderc
             return {std::string(name), id, {}};
         }
 
+        fs::path RelativeFile(std::string_view text)
+        {
+            const fs::path path(std::u8string(text.begin(), text.end()));
+            if (path.has_root_path() ||
+                text.find_first_of(":\\;\"\r\n") != std::string_view::npos || text.contains("$<") ||
+                text.find('\0') != std::string_view::npos ||
+                std::ranges::find(path, fs::path("..")) != path.end())
+            {
+                return {};
+            }
+            return path;
+        }
+
         ShaderProgram ParseProgram(const Json& object, const std::string& nameSpace,
                                    const fs::path& origin, ShaderIdRegistry& ids)
         {
-            CheckFields(object, {"name", "source", "variants"});
+            CheckFields(object, {"name", "source", "variants", "sharedHeaders"});
             auto name = object.at("name").get<std::string>();
             if (!IsPascalIdentifier(name))
             {
                 throw std::runtime_error("Invalid program name '" + name + "'");
             }
             const auto source = object.at("source").get<std::string>();
-            const fs::path relative(std::u8string(source.begin(), source.end()));
-            if (relative.has_root_path() || relative.extension() != ".slang" ||
-                source.find_first_of(":\\;\r\n") != std::string::npos || source.contains("$<") ||
-                source.find('\0') != std::string::npos ||
-                std::ranges::find(relative, fs::path("..")) != relative.end())
+            const auto relative = RelativeFile(source);
+            if (relative.extension() != ".slang")
             {
                 throw std::runtime_error("Program source must be a relative .slang path");
             }
@@ -128,7 +138,28 @@ namespace origo::shaderc
                                   qualified,
                                   fs::absolute(origin.parent_path() / relative).lexically_normal(),
                                   id,
+                                  {},
                                   {}};
+            if (const auto headers = object.find("sharedHeaders"); headers != object.end())
+            {
+                if (!headers->is_array())
+                {
+                    throw std::runtime_error("Expected sharedHeaders to be a JSON array");
+                }
+                for (const auto& value : *headers)
+                {
+                    auto includeName = value.get<std::string>();
+                    const auto header = RelativeFile(includeName);
+                    if (header.extension() != ".h" && header.extension() != ".hpp")
+                    {
+                        throw std::runtime_error(
+                            "Shared header must be a relative .h or .hpp path");
+                    }
+                    program.sharedHeaders.push_back(
+                        {std::move(includeName),
+                         fs::absolute(origin.parent_path() / header).lexically_normal()});
+                }
+            }
             program.variants.push_back(MakeVariant(program, "default", ids));
             const auto variants = object.find("variants");
             if (variants != object.end())
