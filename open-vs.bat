@@ -20,29 +20,9 @@ for /f "delims=" %%I in ('.\vswhere.exe -latest -version "%vsRange%" -requires M
 popd
 if not defined vsDir goto missingStudio
 
-set "sdkParent=%SystemDrive%\VulkanSDK"
-if defined VULKAN_SDK (
-    call :hasVulkan14
-    if not errorlevel 1 goto configure
-    for %%D in ("%VULKAN_SDK%\..") do set "sdkParent=%%~fD"
-)
-for /d %%D in ("%sdkParent%\*" "%SystemDrive%\VulkanSDK\*") do (
-    set "VULKAN_SDK=%%~fD"
-    call :hasVulkan14
-    if not errorlevel 1 goto configure
-)
-echo Set VULKAN_SDK to an installed Vulkan 1.4 SDK with x64 libraries. 1>&2
-goto failed
-
-:hasVulkan14
-if not exist "%VULKAN_SDK%\Lib\vulkan-1.lib" exit /b 1
-findstr /b /l /c:"#define VK_VERSION_1_4 " "%VULKAN_SDK%\Include\vulkan\vulkan_core.h" >nul 2>&1
-exit /b %errorlevel%
-
-:configure
-echo Configuring %preset% with Vulkan SDK "%VULKAN_SDK%"
+echo Configuring %preset%
 set "cmake=%vsDir%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
-"%cmake%" --preset "%preset%" -S "%~dp0." -U "Vulkan_*"
+"%cmake%" --preset "%preset%" -S "%~dp0."
 if errorlevel 1 goto failed
 set "solution=%~dp0build\%preset%\%solutionName%"
 if not exist "%solution%" (

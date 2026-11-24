@@ -10,12 +10,15 @@ See the [design and roadmap](https://github.com/airiness/gglab-origo-docs).
 
 Install Visual Studio 2026 or 2022 with the x64 MSVC and CMake tools, and
 Python 3.8 or newer for the default build. CMake fetches the Vulkan build
-dependencies and the D3D12 Agility SDK for the enabled backends. The Vulkan SDK
-is not required to build; running Vulkan still needs a Vulkan 1.4 loader and a
-compatible graphics driver.
+dependencies, the D3D12 Agility SDK, and the offline shader toolchain. Running
+Vulkan requires a Vulkan 1.4 loader and a compatible graphics driver.
 
 Open the solution with [open-vs.bat](open-vs.bat) for VS 2026, or run
-`.\open-vs.bat windows-x64` for VS 2022. To build and run from PowerShell:
+`.\open-vs.bat windows-x64` for VS 2022. The launcher refreshes the solution on
+each run. Both presets include the sandbox, tests, D3D12 capability probe, and
+shader compiler and sample.
+
+To build and run from PowerShell:
 
 ```powershell
 cmake --preset windows-vs2026-x64
@@ -35,12 +38,12 @@ packages each program in a `.orsc` container, and generates C++ IDs and
 shared-layout checks. `origo::shader` reads the containers without compiler
 dependencies.
 
-Build and run the offline sample on Windows x64:
+Build and run the offline sample from PowerShell with the VS 2026 preset:
 
 ```powershell
-cmake --preset windows-vs2026-x64 -B build/shader-sample -DORIGO_BUILD_SHADER_SAMPLE=ON
-cmake --build build/shader-sample --config Develop --target origo-shader-sample
-.\build\shader-sample\apps\shader-sample\run\Develop\origo-shader-sample.exe
+cmake --preset windows-vs2026-x64
+cmake --build --preset vs2026-develop --target origo-shader-sample
+.\build\windows-vs2026-x64\apps\shader-sample\run\Develop\origo-shader-sample.exe
 ```
 
 The sample loads containers for the compute and graphics programs in its

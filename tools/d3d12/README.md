@@ -7,11 +7,11 @@ the executable, where the build copies `D3D12Core.dll`.
 ## Capability probe
 
 The probe checks the pinned Agility SDK against the machine's hardware
-adapters. It can be enabled independently of the D3D12 RHI backend. Enable it
-at configure time and build it explicitly.
+adapters. The Windows presets include the probe independently of the D3D12 RHI
+backend. Build the target explicitly.
 
 ```powershell
-cmake --preset windows-vs2026-x64 -DORIGO_BUILD_D3D12_CAPABILITY_PROBE=ON
+cmake --preset windows-vs2026-x64
 cmake --build --preset vs2026-develop --target origo-d3d12-capability-probe
 ./build/windows-vs2026-x64/Develop/origo-d3d12-capability-probe.exe
 ```
