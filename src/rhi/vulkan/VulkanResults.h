@@ -4,8 +4,16 @@
 
 #include <vulkan/vulkan_core.h>
 
+#include <string>
+
 namespace origo::rhi::vulkan
 {
+    [[nodiscard]] inline BackendCode Code(VkResult result)
+    {
+        const auto value = static_cast<int32_t>(result);
+        return {"VkResult", value, "VkResult " + std::to_string(value)};
+    }
+
     [[nodiscard]] RhiError Error(const char* operation, const char* message, VkResult result,
                                  bool executionUnknown = false);
 

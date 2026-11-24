@@ -1,5 +1,7 @@
 #include "VulkanAdapters.h"
 
+#include "VulkanResults.h"
+
 #include <algorithm>
 #include <format>
 #include <string>

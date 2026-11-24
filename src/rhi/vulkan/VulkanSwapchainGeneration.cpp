@@ -1,6 +1,5 @@
 #include "VulkanSwapchainGeneration.h"
 
-#include "VulkanAdapters.h"
 #include "VulkanResults.h"
 
 #include <algorithm>

@@ -45,12 +45,15 @@ set(origo_vulkan_sources
     vulkan/VulkanAdapters.cpp
     vulkan/VulkanAdapters.h
     vulkan/VulkanCommandList.cpp
+    vulkan/VulkanCommandList.h
     vulkan/VulkanDevice.cpp
     vulkan/VulkanDevice.h
     vulkan/VulkanInstance.cpp
     vulkan/VulkanInstance.h
     vulkan/VulkanQueue.cpp
+    vulkan/VulkanQueue.h
     vulkan/VulkanResources.cpp
+    vulkan/VulkanResources.h
     vulkan/VulkanResults.cpp
     vulkan/VulkanResults.h
     vulkan/VulkanSurfaceSupport.cpp

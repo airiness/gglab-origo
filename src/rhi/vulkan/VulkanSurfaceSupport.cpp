@@ -1,5 +1,7 @@
 #include "VulkanSurfaceSupport.h"
 
+#include "VulkanResults.h"
+
 #include <algorithm>
 #include <iterator>
 #include <optional>

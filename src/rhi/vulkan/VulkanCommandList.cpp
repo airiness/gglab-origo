@@ -1,4 +1,9 @@
+#include "VulkanCommandList.h"
+
 #include "VulkanDevice.h"
+#include "VulkanQueue.h"
+#include "VulkanResources.h"
+#include "VulkanResults.h"
 
 #include <algorithm>
 
