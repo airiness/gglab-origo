@@ -1,9 +1,14 @@
 #pragma once
 
-#include "D3D12Adapters.h"
+#include "D3D12Native.h"
+
+#include <origo/rhi/RhiError.h>
 
 #include <d3d12sdklayers.h>
+#include <dxgi1_3.h>
 #include <dxgidebug.h>
+
+#include <optional>
 
 namespace origo::rhi::d3d12
 {

@@ -1,4 +1,7 @@
+#include "D3D12Adapters.h"
+
 #include "D3D12Diagnostics.h"
+#include "D3D12Results.h"
 
 // Defines the DXCore attribute GUIDs in this translation unit.
 #include <initguid.h>
@@ -108,12 +111,6 @@ namespace origo::rhi
             }
             return adapter;
         }
-    }
-
-    BackendCode d3d12::Code(HRESULT result)
-    {
-        const auto value = static_cast<int32_t>(result);
-        return {"HRESULT", value, std::format("HRESULT 0x{:08X}", static_cast<uint32_t>(value))};
     }
 
     std::string d3d12::ToUtf8(const wchar_t* text)

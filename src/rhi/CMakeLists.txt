@@ -80,14 +80,22 @@ set(origo_d3d12_sources
     d3d12/D3D12Adapters.cpp
     d3d12/D3D12Adapters.h
     d3d12/D3D12CommandList.cpp
+    d3d12/D3D12CommandList.h
     d3d12/D3D12Device.cpp
     d3d12/D3D12Device.h
     d3d12/D3D12Diagnostics.cpp
     d3d12/D3D12Diagnostics.h
+    d3d12/D3D12Fence.cpp
+    d3d12/D3D12Fence.h
     d3d12/D3D12Instance.cpp
     d3d12/D3D12Instance.h
+    d3d12/D3D12Native.h
     d3d12/D3D12Queue.cpp
+    d3d12/D3D12Queue.h
     d3d12/D3D12Resources.cpp
+    d3d12/D3D12Resources.h
+    d3d12/D3D12Results.cpp
+    d3d12/D3D12Results.h
     d3d12/D3D12Swapchain.cpp
 )
 if(ORIGO_ENABLE_D3D12)
