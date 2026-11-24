@@ -1,5 +1,6 @@
 #include "ContainerFiles.h"
 #include "DxcVersion.h"
+#include "Manifest.h"
 #include "ShaderContainerWriter.h"
 
 #include <slang-com-ptr.h>
@@ -13,6 +14,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -27,12 +29,12 @@ namespace
 
     struct Options
     {
-        fs::path source;
+        std::vector<fs::path> manifests;
+        std::string program;
         fs::path outputDirectory;
         fs::path stamp;
         fs::path dxcDirectory;
         std::wstring_view configuration;
-        std::optional<std::uint64_t> programId;
         std::optional<std::uint64_t> layoutSignature;
         bool spirv = false;
     };
@@ -114,9 +116,13 @@ namespace
                 throw std::runtime_error("Missing value for " + ToUtf8(argv[i]));
             }
             const wchar_t* value = argv[++i];
-            if (name == L"--source")
+            if (name == L"--manifest")
             {
-                options.source = fs::absolute(value);
+                options.manifests.push_back(fs::absolute(value));
+            }
+            else if (name == L"--program")
+            {
+                options.program = ToUtf8(value);
             }
             else if (name == L"--output-directory")
             {
@@ -134,10 +140,6 @@ namespace
             {
                 options.dxcDirectory = fs::absolute(value);
             }
-            else if (name == L"--program-id")
-            {
-                options.programId = ParseId(value);
-            }
             else if (name == L"--layout-signature")
             {
                 options.layoutSignature = ParseId(value);
@@ -147,13 +149,14 @@ namespace
                 throw std::runtime_error("Unknown option " + ToUtf8(name));
             }
         }
-        if (options.source.empty() || options.outputDirectory.empty() || options.stamp.empty() ||
-            !options.programId || !options.layoutSignature ||
+        if (options.manifests.empty() || options.program.empty() ||
+            options.outputDirectory.empty() || options.stamp.empty() || !options.layoutSignature ||
             (!options.spirv && options.dxcDirectory.empty()))
         {
             throw std::runtime_error(
-                "Usage: origo-shaderc --source file.slang --output-directory dir --stamp file "
-                "--configuration name --program-id id --layout-signature signature "
+                "Usage: origo-shaderc --manifest file.json [--manifest file.json ...] "
+                "--program Namespace::Name --output-directory dir --stamp file "
+                "--configuration name --layout-signature signature "
                 "[--spirv] [--dxil dxc-directory]");
         }
         return options;
@@ -210,23 +213,159 @@ namespace
         return result;
     }
 
-    bool IsIdentifier(std::string_view value)
+    shader::ShaderStage GetStage(SlangStage stage)
     {
-        constexpr std::string_view letters =
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_";
-        constexpr std::string_view characters =
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789";
-        return !value.empty() && letters.contains(value.front()) &&
-               value.find_first_not_of(characters) == std::string_view::npos;
+        switch (stage)
+        {
+        case SLANG_STAGE_VERTEX:
+            return shader::ShaderStage::Vertex;
+        case SLANG_STAGE_FRAGMENT:
+            return shader::ShaderStage::Fragment;
+        case SLANG_STAGE_COMPUTE:
+            return shader::ShaderStage::Compute;
+        default:
+            throw std::runtime_error("Unsupported shader stage " + std::to_string(stage));
+        }
+    }
+
+    struct CompiledEntry
+    {
+        shader::ShaderKey key;
+        std::string entryPoint;
+        std::array<std::uint32_t, 3> groupSize{};
+        ComPtr<slang::IBlob> code;
+    };
+
+    struct CompiledProgram
+    {
+        std::vector<CompiledEntry> entries;
+        std::set<fs::path> dependencies;
+    };
+
+    void CompileVariant(slang::IGlobalSession& global, slang::SessionDesc desc,
+                        const ShaderProgram& declaration, const ShaderVariant& variant,
+                        std::span<const Target> targets, CompiledProgram& compiled)
+    {
+        std::vector<slang::PreprocessorMacroDesc> macros;
+        for (const auto& [name, value] : variant.macros)
+        {
+            macros.push_back({name.c_str(), value.c_str()});
+        }
+        desc.preprocessorMacros = macros.data();
+        desc.preprocessorMacroCount = static_cast<SlangInt>(macros.size());
+        ComPtr<slang::ISession> session;
+        Check(global.createSession(desc, session.writeRef()), "Cannot create a Slang session");
+
+        ComPtr<slang::IBlob> diagnostics;
+        auto* module =
+            session->loadModule(ToUtf8(declaration.source).c_str(), diagnostics.writeRef());
+        PrintDiagnostics(diagnostics);
+        if (!module || module->getDefinedEntryPointCount() == 0)
+        {
+            throw std::runtime_error("No declared shader entry points");
+        }
+        std::vector<ComPtr<slang::IEntryPoint>> entryPoints;
+        std::vector<slang::IComponentType*> components{module};
+        for (SlangInt32 i = 0; i < module->getDefinedEntryPointCount(); ++i)
+        {
+            auto& entry = entryPoints.emplace_back();
+            Check(module->getDefinedEntryPoint(i, entry.writeRef()),
+                  "Cannot discover shader entry point");
+            components.push_back(entry.get());
+        }
+        ComPtr<slang::IComponentType> composite;
+        auto result = session->createCompositeComponentType(
+            components.data(), static_cast<SlangInt>(components.size()), composite.writeRef(),
+            diagnostics.writeRef());
+        PrintDiagnostics(diagnostics);
+        Check(result, "Cannot compose the shader program");
+        ComPtr<slang::IComponentType> program;
+        result = composite->link(program.writeRef(), diagnostics.writeRef());
+        PrintDiagnostics(diagnostics);
+        Check(result, "Cannot link the shader program");
+
+        for (SlangInt targetIndex = 0; targetIndex < desc.targetCount; ++targetIndex)
+        {
+            const auto& target = targets[static_cast<std::size_t>(targetIndex)];
+            auto* layout = program->getLayout(targetIndex, diagnostics.writeRef());
+            PrintDiagnostics(diagnostics);
+            if (!layout || layout->getEntryPointCount() != entryPoints.size())
+            {
+                throw std::runtime_error("Cannot reflect the declared shader entry points");
+            }
+            std::set<shader::ShaderStage> stages;
+            for (std::size_t index = 0; index < entryPoints.size(); ++index)
+            {
+                auto* reflection = layout->getEntryPointByIndex(index);
+                const auto stage = GetStage(reflection->getStage());
+                if (!stages.insert(stage).second)
+                {
+                    throw std::runtime_error(
+                        "Duplicate shader entries for the same stage in variant '" + variant.name +
+                        "'");
+                }
+                const char* name = reflection->getNameOverride();
+                if (!name)
+                {
+                    name = reflection->getName();
+                }
+                if (!name || !IsIdentifier(name))
+                {
+                    throw std::runtime_error("Invalid exported shader entry point");
+                }
+                CompiledEntry entry{
+                    {target.containerProfile, shader::BindingStrategy::Default, variant.id, stage},
+                    name};
+                if (stage == shader::ShaderStage::Compute)
+                {
+                    std::array<SlangUInt, 3> sizes{};
+                    reflection->getComputeThreadGroupSize(sizes.size(), sizes.data());
+                    for (std::size_t axis = 0; axis < sizes.size(); ++axis)
+                    {
+                        if (sizes[axis] > (std::numeric_limits<std::uint32_t>::max)())
+                        {
+                            throw std::runtime_error(
+                                "Thread group size exceeds container field width");
+                        }
+                        entry.groupSize[axis] = static_cast<std::uint32_t>(sizes[axis]);
+                    }
+                }
+                result = program->getEntryPointCode(static_cast<SlangInt>(index), targetIndex,
+                                                    entry.code.writeRef(), diagnostics.writeRef());
+                PrintDiagnostics(diagnostics);
+                if (SLANG_FAILED(result))
+                {
+                    throw std::runtime_error(std::string("Cannot compile profile ") +
+                                             target.profile + ", variant " + variant.name +
+                                             ", entry " + name);
+                }
+                compiled.entries.push_back(std::move(entry));
+            }
+            std::cout << "Compiled " << target.profile << " (" << variant.name << ")\n";
+        }
+
+        // Each variant has a fresh Slang session and can load a different set of includes.
+        for (SlangInt i = 0; i < session->getLoadedModuleCount(); ++i)
+        {
+            auto* loaded = session->getLoadedModule(i);
+            for (SlangInt32 file = 0; file < loaded->getDependencyFileCount(); ++file)
+            {
+                compiled.dependencies.insert(
+                    fs::absolute(FromUtf8(loaded->getDependencyFilePath(file))).lexically_normal());
+            }
+        }
     }
 
     void Compile(const Options& options)
     {
-        const std::string name = ToUtf8(options.source.stem());
-        if (!IsIdentifier(name))
+        const auto programs = LoadManifests(options.manifests);
+        const auto selected =
+            std::ranges::find(programs, options.program, &ShaderProgram::qualifiedName);
+        if (selected == programs.end())
         {
-            throw std::runtime_error("The source name must be a C++ identifier");
+            throw std::runtime_error("Unknown shader program '" + options.program + "'");
         }
+        const ShaderProgram& declaration = *selected;
 
         ComPtr<slang::IGlobalSession> global;
         Check(slang::createGlobalSession(global.writeRef()), "Cannot initialize Slang");
@@ -292,7 +431,7 @@ namespace
             targetDescriptions.push_back(desc);
         }
 
-        const std::string searchPath = ToUtf8(options.source.parent_path());
+        const std::string searchPath = ToUtf8(declaration.source.parent_path());
         const char* searchPaths[] = {searchPath.c_str()};
         slang::SessionDesc desc{};
         desc.targets = targetDescriptions.data();
@@ -302,87 +441,21 @@ namespace
         desc.defaultMatrixLayoutMode = SLANG_MATRIX_LAYOUT_COLUMN_MAJOR;
         desc.compilerOptionEntries = compilerOptions;
         desc.compilerOptionEntryCount = std::size(compilerOptions);
-        ComPtr<slang::ISession> session;
-        Check(global->createSession(desc, session.writeRef()), "Cannot create a Slang session");
 
-        ComPtr<slang::IBlob> diagnostics;
-        auto* module = session->loadModule(ToUtf8(options.source).c_str(), diagnostics.writeRef());
-        PrintDiagnostics(diagnostics);
-        if (!module || module->getDefinedEntryPointCount() != 1)
+        CompiledProgram compiled;
+        compiled.dependencies.insert(declaration.source);
+        for (const auto& variant : declaration.variants)
         {
-            throw std::runtime_error("Expected one declared shader entry point");
-        }
-        ComPtr<slang::IEntryPoint> entry;
-        Check(module->getDefinedEntryPoint(0, entry.writeRef()), "Cannot find shader entry point");
-        slang::IComponentType* components[] = {module, entry.get()};
-        ComPtr<slang::IComponentType> composite;
-        auto result = session->createCompositeComponentType(
-            components, std::size(components), composite.writeRef(), diagnostics.writeRef());
-        PrintDiagnostics(diagnostics);
-        Check(result, "Cannot compose the shader program");
-        ComPtr<slang::IComponentType> program;
-        result = composite->link(program.writeRef(), diagnostics.writeRef());
-        PrintDiagnostics(diagnostics);
-        Check(result, "Cannot link the shader program");
-
-        std::vector<ComPtr<slang::IBlob>> binaries;
-        std::string entryName;
-        std::array<SlangUInt, 3> groupSize{};
-        for (SlangInt i = 0; i < desc.targetCount; ++i)
-        {
-            auto* layout = program->getLayout(i, diagnostics.writeRef());
-            PrintDiagnostics(diagnostics);
-            auto* reflection = layout ? layout->getEntryPointByIndex(0) : nullptr;
-            if (!reflection || reflection->getStage() != SLANG_STAGE_COMPUTE)
-            {
-                throw std::runtime_error("Expected a compute entry point");
-            }
-            const char* exportName = reflection->getNameOverride();
-            if (!exportName)
-            {
-                exportName = reflection->getName();
-            }
-            std::array<SlangUInt, 3> targetGroupSize{};
-            reflection->getComputeThreadGroupSize(targetGroupSize.size(), targetGroupSize.data());
-            if (!exportName || !IsIdentifier(exportName) ||
-                (i != 0 && (entryName != exportName || groupSize != targetGroupSize)))
-            {
-                throw std::runtime_error("Unexpected compute entry metadata");
-            }
-            entryName = exportName;
-            groupSize = targetGroupSize;
-            result = program->getEntryPointCode(0, i, binaries.emplace_back().writeRef(),
-                                                diagnostics.writeRef());
-            PrintDiagnostics(diagnostics);
-            const auto* profile = targets[static_cast<std::size_t>(i)].profile;
-            if (SLANG_FAILED(result))
-            {
-                throw std::runtime_error(std::string("Cannot compile profile ") + profile);
-            }
-            std::cout << "Compiled " << profile << '\n';
+            CompileVariant(*global.get(), desc, declaration, variant, targets, compiled);
         }
 
-        std::vector<fs::path> dependencies{options.source.lexically_normal()};
-        // Slang reports file dependencies per module, including each module's includes.
-        for (SlangInt i = 0; i < session->getLoadedModuleCount(); ++i)
-        {
-            auto* loaded = session->getLoadedModule(i);
-            for (SlangInt32 file = 0; file < loaded->getDependencyFileCount(); ++file)
-            {
-                dependencies.push_back(
-                    fs::absolute(FromUtf8(loaded->getDependencyFilePath(file))).lexically_normal());
-            }
-        }
-        std::ranges::sort(dependencies);
-        dependencies.erase(std::unique(dependencies.begin(), dependencies.end()),
-                           dependencies.end());
         std::string depfile = EscapeDepfilePath(options.stamp) + ':';
         std::uint64_t sourceHash = kHashSeed;
-        for (const auto& path : dependencies)
+        for (const auto& path : compiled.dependencies)
         {
             depfile += ' ';
             depfile += EscapeDepfilePath(path);
-            const auto relative = path.lexically_relative(options.source.parent_path());
+            const auto relative = path.lexically_relative(declaration.source.parent_path());
             HashField(sourceHash, ToUtf8(relative.empty() ? path : relative));
             HashField(sourceHash, ReadFile(path));
         }
@@ -396,29 +469,32 @@ namespace
         {
             HashField(optionsHash, "direct-spirv-preserve-entry-name");
         }
-        std::array<std::uint32_t, 3> wireGroupSize{};
-        for (std::size_t axis = 0; axis < groupSize.size(); ++axis)
+
+        for (const auto& target : targets)
         {
-            if (groupSize[axis] > (std::numeric_limits<std::uint32_t>::max)())
+            HashField(optionsHash, target.profile);
+        }
+        for (const auto& variant : declaration.variants)
+        {
+            HashField(optionsHash, variant.name);
+            HashField(optionsHash, std::to_string(variant.macros.size()));
+            for (const auto& [name, value] : variant.macros)
             {
-                throw std::runtime_error("Thread group size exceeds the container field width");
+                HashField(optionsHash, name);
+                HashField(optionsHash, value);
             }
-            wireGroupSize[axis] = static_cast<std::uint32_t>(groupSize[axis]);
         }
         std::vector<shader::ShaderEntry> entries;
-        for (std::size_t i = 0; i < targets.size(); ++i)
+        for (const auto& entry : compiled.entries)
         {
-            const auto& target = targets[i];
-            auto* blob = binaries[i].get();
-            HashField(optionsHash, target.profile);
+            auto* blob = entry.code.get();
             entries.push_back(
-                {{target.containerProfile, shader::BindingStrategy::Default, 0,
-                  shader::ShaderStage::Compute},
-                 entryName,
-                 wireGroupSize,
+                {entry.key,
+                 entry.entryPoint,
+                 entry.groupSize,
                  {static_cast<const std::byte*>(blob->getBufferPointer()), blob->getBufferSize()}});
         }
-        const shader::ShaderIdentity identity{*options.programId, *options.layoutSignature};
+        const shader::ShaderIdentity identity{declaration.id, *options.layoutSignature};
         auto encoded = shader::EncodeShaderContainer(
             identity, {slangVersion, dxcVersion, optionsHash, sourceHash}, entries);
         if (const auto* error = std::get_if<shader::ContainerError>(&encoded))
@@ -427,21 +503,24 @@ namespace
         }
         const auto& bytes = std::get<std::vector<std::byte>>(encoded);
 
-        const auto header =
-            "#pragma once\n\n#include <array>\n#include <cstdint>\n\nnamespace origo::shader::" +
-            name + "\n{\n    inline constexpr char kEntryPoint[] = \"" + entryName +
-            "\";\n    inline constexpr std::uint64_t kProgramId = " +
+        std::string header =
+            "#pragma once\n\n#include <cstdint>\n\nnamespace origo::shader::ids::" +
+            declaration.qualifiedName + "\n{\n    inline constexpr std::uint64_t kProgramId = " +
             std::to_string(identity.programId) +
             "ull;\n    inline constexpr std::uint64_t kLayoutSignature = " +
-            std::to_string(identity.layoutSignature) +
-            "ull;\n    inline constexpr std::array<std::uint32_t, 3> kThreadGroupSize{" +
-            std::to_string(groupSize[0]) + ", " + std::to_string(groupSize[1]) + ", " +
-            std::to_string(groupSize[2]) + "};\n}\n";
+            std::to_string(identity.layoutSignature) + "ull;\n";
+        for (const auto& variant : declaration.variants)
+        {
+            const auto identifier = variant.name == "default" ? "Default" : variant.name;
+            header += "    inline constexpr std::uint64_t k" + identifier +
+                      "VariantId = " + std::to_string(variant.id) + "ull;\n";
+        }
+        header += "}\n";
 
         fs::create_directories(options.outputDirectory);
-        WriteHeader(options.outputDirectory / (name + ".h"), header);
-        WriteFile(options.outputDirectory / (name + ".d"), depfile);
-        WriteFile(options.outputDirectory / (name + ".orsc"),
+        WriteHeader(options.outputDirectory / (declaration.name + ".h"), header);
+        WriteFile(options.outputDirectory / (declaration.name + ".d"), depfile);
+        WriteFile(options.outputDirectory / (declaration.name + ".orsc"),
                   {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
     }
 }

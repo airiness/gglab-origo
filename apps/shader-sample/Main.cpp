@@ -1,4 +1,5 @@
-#include "WriteBuffer.h"
+#include "ToolchainSample/DrawTriangle.h"
+#include "ToolchainSample/WriteBuffer.h"
 
 #include <origo/shader/ShaderContainer.h>
 
@@ -9,54 +10,89 @@
 #include <iterator>
 #include <string>
 
-int wmain(int argc, wchar_t** argv)
+namespace
 {
     using namespace origo::shader;
     namespace fs = std::filesystem;
-    const auto path = argc > 1
-                          ? fs::path(argv[1])
-                          : fs::absolute(argv[0]).parent_path() / "shaders" / "WriteBuffer.orsc";
-    std::ifstream stream(path, std::ios::binary);
-    if (!stream)
+    namespace Triangle = ids::ToolchainSample::DrawTriangle;
+    namespace Buffer = ids::ToolchainSample::WriteBuffer;
+
+    struct ExpectedEntry
     {
-        std::wcerr << L"Cannot open shader container: " << path.c_str() << L'\n';
-        return 1;
-    }
-    const std::string bytes{std::istreambuf_iterator<char>{stream},
-                            std::istreambuf_iterator<char>{}};
-    const auto parsed = ShaderContainer::Open(std::as_bytes(std::span(bytes)));
-    if (const auto* error = std::get_if<ContainerError>(&parsed))
-    {
-        std::cerr << DescribeContainerError(*error) << '\n';
-        return 1;
-    }
-    const auto& container = std::get<ShaderContainer>(parsed);
-    constexpr ShaderIdentity expected{WriteBuffer::kProgramId, WriteBuffer::kLayoutSignature};
-    constexpr TargetProfile profiles[]{
-#if ORIGO_SHADER_SAMPLE_SPIRV
-        TargetProfile::VulkanSpirv16,
-#endif
-#if ORIGO_SHADER_SAMPLE_DXIL
-        TargetProfile::D3d12Sm66,
-#endif
+        std::uint64_t variantId;
+        ShaderStage stage;
+        std::string_view name;
+        std::array<std::uint32_t, 3> groupSize{};
     };
-    for (const auto profile : profiles)
+
+    bool CheckProgram(const fs::path& path, ShaderIdentity identity,
+                      std::span<const ExpectedEntry> expected)
     {
-        const auto result = container.FindEntry(
-            expected, {profile, BindingStrategy::Default, 0, ShaderStage::Compute});
-        if (const auto* error = std::get_if<ContainerError>(&result))
+        std::ifstream stream(path, std::ios::binary);
+        if (!stream)
+        {
+            std::wcerr << L"Cannot open shader container: " << path.c_str() << L'\n';
+            return false;
+        }
+        const std::string bytes{std::istreambuf_iterator<char>{stream},
+                                std::istreambuf_iterator<char>{}};
+        const auto parsed = ShaderContainer::Open(std::as_bytes(std::span(bytes)));
+        if (const auto* error = std::get_if<ContainerError>(&parsed))
         {
             std::cerr << DescribeContainerError(*error) << '\n';
-            return 1;
+            return false;
         }
-        const auto& entry = std::get<ShaderEntry>(result);
-        if (entry.entryPoint != WriteBuffer::kEntryPoint ||
-            entry.threadGroupSize != WriteBuffer::kThreadGroupSize)
+        const auto& container = std::get<ShaderContainer>(parsed);
+        constexpr TargetProfile profiles[]{
+#if ORIGO_SHADER_SAMPLE_SPIRV
+            TargetProfile::VulkanSpirv16,
+#endif
+#if ORIGO_SHADER_SAMPLE_DXIL
+            TargetProfile::D3d12Sm66,
+#endif
+        };
+        for (const auto profile : profiles)
         {
-            std::cerr << "Shader entry metadata does not match the generated header\n";
-            return 1;
+            for (const auto& item : expected)
+            {
+                const auto result = container.FindEntry(
+                    identity, {profile, BindingStrategy::Default, item.variantId, item.stage});
+                if (const auto* error = std::get_if<ContainerError>(&result))
+                {
+                    std::cerr << DescribeContainerError(*error) << '\n';
+                    return false;
+                }
+                const auto& entry = std::get<ShaderEntry>(result);
+                if (entry.entryPoint != item.name || entry.threadGroupSize != item.groupSize)
+                {
+                    std::cerr << "Unexpected shader entry metadata\n";
+                    return false;
+                }
+            }
         }
+        return true;
     }
-    const auto [x, y, z] = WriteBuffer::kThreadGroupSize;
-    std::printf("%s (%u, %u, %u)\n", WriteBuffer::kEntryPoint, x, y, z);
+}
+
+int wmain(int argc, wchar_t** argv)
+{
+    const auto compute = argc > 1 ? fs::path(argv[1])
+                                  : fs::absolute(argv[0]).parent_path() / "shaders" /
+                                        "ToolchainSample" / "WriteBuffer.orsc";
+    constexpr ExpectedEntry computeEntries[]{
+        {Buffer::kDefaultVariantId, ShaderStage::Compute, "writeBuffer", {4, 2, 1}},
+        {Buffer::kBoostedVariantId, ShaderStage::Compute, "writeBuffer", {4, 2, 1}},
+    };
+    constexpr ExpectedEntry graphicsEntries[]{
+        {Triangle::kDefaultVariantId, ShaderStage::Vertex, "drawTriangle"},
+        {Triangle::kDefaultVariantId, ShaderStage::Fragment, "shadeTriangle"},
+    };
+    if (!CheckProgram(compute, {Buffer::kProgramId, Buffer::kLayoutSignature}, computeEntries) ||
+        !CheckProgram(compute.parent_path() / "DrawTriangle.orsc",
+                      {Triangle::kProgramId, Triangle::kLayoutSignature}, graphicsEntries))
+    {
+        return 1;
+    }
+    std::puts("writeBuffer (4, 2, 1): default, Boosted");
+    std::puts("DrawTriangle: drawTriangle (vertex), shadeTriangle (fragment)");
 }

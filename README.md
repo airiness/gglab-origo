@@ -71,22 +71,29 @@ package. Set `ORIGO_SHADER_PACKAGE_CACHE` to a directory that contains those
 original archives to use a local cache. CMake verifies the same hashes.
 
 Run `build/shader-sample/apps/shader-sample/run/Develop/origo-shader-sample.exe`
-to check the deployed container against the generated entry point and
-thread-group size. The adjoining `shaders/WriteBuffer.orsc` contains the bytecode
-for the enabled backends. The sample also accepts an explicit container path.
+to check the generated IDs against the deployed compute and graphics entries.
+The adjoining `shaders/ToolchainSample/` contains `WriteBuffer.orsc` (compute,
+with default and Boosted variants) and `DrawTriangle.orsc` (vertex and fragment).
+The sample also accepts an explicit path to `WriteBuffer.orsc` with
+`DrawTriangle.orsc` in the same directory. The sample manifest is in
+[programs.json](apps/shader-sample/shaders/programs.json).
 
 To validate the two outputs from a dual-backend build:
 
 ```powershell
 $build = 'build/shader-sample'
-$shaders = "$build/apps/shader-sample/run/Develop/shaders"
+$shaders = "$build/apps/shader-sample/run/Develop/shaders/ToolchainSample"
 $dxc = "$build/_deps/origo_dxc-src/build/native/bin/x64"
-$extracted = "$build/shader-bytecode"
-& "$build/Develop/origo-shaderc.exe" --dump "$shaders/WriteBuffer.orsc" --extract "$extracted"
-& "$env:VULKAN_SDK/Bin/spirv-val.exe" --target-env vulkan1.4 "$extracted/0.spv"
-& "$env:VULKAN_SDK/Bin/spirv-dis.exe" "$extracted/0.spv" | Select-String 'OpEntryPoint|LocalSize'
-& "$dxc/dxv.exe" "$extracted/1.dxil" -o "$extracted/validated.dxil"
-& "$dxc/dxc.exe" -dumpbin "$extracted/1.dxil" | Select-String '^; (EntryFunctionName|NumThreads)'
+foreach ($program in @('WriteBuffer', 'DrawTriangle')) {
+    $extracted = "$build/shader-bytecode/$program"
+    & "$build/Develop/origo-shaderc.exe" --dump "$shaders/$program.orsc" --extract "$extracted"
+    foreach ($index in @(0, 1)) {
+        & "$env:VULKAN_SDK/Bin/spirv-val.exe" --target-env vulkan1.4 "$extracted/$index.spv"
+    }
+    foreach ($index in @(2, 3)) {
+        & "$dxc/dxv.exe" "$extracted/$index.dxil" -o "$extracted/validated-$index.dxil"
+    }
+}
 ```
 
 ## Tests

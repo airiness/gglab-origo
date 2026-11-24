@@ -1,10 +1,7 @@
-set(shaderSource "${CMAKE_CURRENT_SOURCE_DIR}/shaders/WriteBuffer.slang")
+set(manifests "${CMAKE_CURRENT_SOURCE_DIR}/shaders/programs.json")
 set(shaderDirectory "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>")
 set(runDirectory "${CMAKE_CURRENT_BINARY_DIR}/run/$<CONFIG>")
 set(deployDirectory "${runDirectory}/shaders")
-set(shaderStamp "${shaderDirectory}/WriteBuffer.stamp")
-set(container "${shaderDirectory}/WriteBuffer.orsc")
-set(deployedContainer "${deployDirectory}/WriteBuffer.orsc")
 set(deployScript "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake")
 set(compilerArguments)
 set(compilerDependencies)
@@ -15,35 +12,87 @@ if(ORIGO_ENABLE_D3D12)
     list(APPEND compilerArguments --dxil "${ORIGO_DXC_BIN}")
     list(APPEND compilerDependencies "${ORIGO_DXC_BIN}/dxcompiler.dll" "${ORIGO_DXC_BIN}/dxil.dll")
 endif()
-add_custom_command(
-    OUTPUT "${shaderStamp}"
-    BYPRODUCTS "${shaderDirectory}/WriteBuffer.h" "${container}"
-    COMMAND origo-shaderc --source "${shaderSource}" --output-directory "${shaderDirectory}"
-        --stamp "${shaderStamp}" --configuration "$<CONFIG>"
-        --program-id 0x179489426b4ad526 --layout-signature 0x2bcf0f14bb8396fa ${compilerArguments}
-    COMMAND ${CMAKE_COMMAND} -E touch "${shaderStamp}"
-    DEPENDS origo-shaderc "${shaderSource}" ${compilerDependencies}
-    DEPFILE "${shaderDirectory}/WriteBuffer.d"
-    COMMENT "Compiling WriteBuffer shader"
-    VERBATIM
-)
-add_custom_target(origo-shader-sample-bytecode DEPENDS "${shaderStamp}")
-set_property(TARGET origo-shader-sample-bytecode PROPERTY FOLDER "Apps")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${manifests})
+foreach(manifest IN LISTS manifests)
+    list(APPEND compilerArguments --manifest "${manifest}")
+endforeach()
 
-add_custom_command(
-    OUTPUT "${deployedContainer}"
-    COMMAND ${CMAKE_COMMAND} "-DINPUT=${container}" "-DOUTPUT=${deployedContainer}" -P "${deployScript}"
-    DEPENDS "${container}" "${deployScript}"
-    COMMENT "Deploying WriteBuffer.orsc"
-    VERBATIM
-)
-add_custom_target(origo-shader-sample-deploy DEPENDS "${deployedContainer}")
+set(artifactNames)
+set(shaderSources)
+set(stamps)
+set(deployedContainers)
+foreach(manifest IN LISTS manifests)
+    file(READ "${manifest}" json)
+    string(JSON shaderNamespace GET "${json}" namespace)
+    if(NOT shaderNamespace MATCHES "^[A-Z][A-Za-z0-9_]*(::[A-Z][A-Za-z0-9_]*)*$"
+       OR shaderNamespace MATCHES "__")
+        message(FATAL_ERROR "${manifest}: invalid shader namespace '${shaderNamespace}'")
+    endif()
+    string(REPLACE "::" "/" shaderNamespacePath "${shaderNamespace}")
+    get_filename_component(manifestDirectory "${manifest}" DIRECTORY)
+    string(JSON programCount LENGTH "${json}" programs)
+    if(programCount EQUAL 0)
+        continue()
+    endif()
+    math(EXPR lastProgram "${programCount} - 1")
+    foreach(index RANGE ${lastProgram})
+        string(JSON program GET "${json}" programs ${index} name)
+        string(JSON shaderSource GET "${json}" programs ${index} source)
+        if(NOT program MATCHES "^[A-Z][A-Za-z0-9_]*$" OR program MATCHES "__")
+            message(FATAL_ERROR "${manifest}: invalid shader program name '${program}'")
+        endif()
+        if(IS_ABSOLUTE "${shaderSource}" OR shaderSource MATCHES "[:;\\\\]"
+           OR shaderSource MATCHES [[\$<]] OR shaderSource MATCHES "(^|/)[.][.](/|$)"
+           OR NOT shaderSource MATCHES "[.]slang$")
+            message(FATAL_ERROR "${manifest}: program source must be a relative .slang path")
+        endif()
+        set(qualifiedName "${shaderNamespace}::${program}")
+        string(TOLOWER "${qualifiedName}" artifactName)
+        if(artifactName IN_LIST artifactNames)
+            message(FATAL_ERROR "${manifest}: duplicate shader artifact for '${qualifiedName}'")
+        endif()
+        list(APPEND artifactNames "${artifactName}")
+        cmake_path(ABSOLUTE_PATH shaderSource BASE_DIRECTORY "${manifestDirectory}" NORMALIZE)
+        list(APPEND shaderSources "${shaderSource}")
+        set(outputDirectory "${shaderDirectory}/${shaderNamespacePath}")
+        set(stamp "${outputDirectory}/${program}.stamp")
+        set(container "${outputDirectory}/${program}.orsc")
+        set(deployedContainer "${deployDirectory}/${shaderNamespacePath}/${program}.orsc")
+        add_custom_command(
+            OUTPUT "${stamp}"
+            BYPRODUCTS "${outputDirectory}/${program}.h" "${container}"
+            COMMAND origo-shaderc --program "${qualifiedName}" --output-directory "${outputDirectory}"
+                --stamp "${stamp}" --configuration "$<CONFIG>"
+                --layout-signature 0x2bcf0f14bb8396fa ${compilerArguments}
+            COMMAND ${CMAKE_COMMAND} -E touch "${stamp}"
+            DEPENDS origo-shaderc "${shaderSource}" ${manifests} ${compilerDependencies}
+            DEPFILE "${outputDirectory}/${program}.d"
+            COMMENT "Compiling ${qualifiedName} shader"
+            VERBATIM
+        )
+        add_custom_command(
+            OUTPUT "${deployedContainer}"
+            COMMAND ${CMAKE_COMMAND} "-DINPUT=${container}" "-DOUTPUT=${deployedContainer}"
+                -P "${deployScript}"
+            DEPENDS "${container}" "${deployScript}"
+            COMMENT "Deploying ${qualifiedName}.orsc"
+            VERBATIM
+        )
+        list(APPEND stamps "${stamp}")
+        list(APPEND deployedContainers "${deployedContainer}")
+    endforeach()
+endforeach()
+add_custom_target(origo-shader-sample-bytecode DEPENDS ${stamps})
+set_property(TARGET origo-shader-sample-bytecode PROPERTY FOLDER "Apps")
+add_custom_target(origo-shader-sample-deploy DEPENDS ${deployedContainers})
 add_dependencies(origo-shader-sample-deploy origo-shader-sample-bytecode)
 set_property(TARGET origo-shader-sample-deploy PROPERTY FOLDER "Apps")
 
 add_executable(origo-shader-sample
     Main.cpp
-    shaders/WriteBuffer.slang
+    ${manifests}
+    ${shaderSources}
+    shaders/sample_boost.slangh
     shaders/sample_value.slang
     shaders/sample_constants.slangh
 )
@@ -66,3 +115,6 @@ foreach(config IN LISTS CMAKE_CONFIGURATION_TYPES)
         "${runDirectory}")
 endforeach()
 add_dependencies(origo-shader-sample origo-shader-sample-deploy)
+if(BUILD_TESTING)
+    add_test(NAME origo-shader-sample COMMAND origo-shader-sample)
+endif()
