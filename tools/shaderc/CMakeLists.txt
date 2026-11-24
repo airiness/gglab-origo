@@ -22,6 +22,11 @@ add_executable(origo-shaderc
     ContainerFiles.cpp
     ContainerFiles.h
     Main.cpp
+    PathEncoding.h
+    ProgramArtifacts.cpp
+    ProgramArtifacts.h
+    ShaderCompiler.cpp
+    ShaderCompiler.h
     SharedLayout.cpp
     SharedLayout.h
 )
