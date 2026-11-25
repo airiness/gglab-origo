@@ -47,7 +47,7 @@ namespace origo::rhi::tests
         }
     }
 
-    template <class Expected = void, class First, class... Results>
+    template <typename Expected = void, typename First, typename... Results>
     auto Take(std::variant<First, Results...> result)
     {
         using Value = std::conditional_t<std::is_void_v<Expected>, First, Expected>;

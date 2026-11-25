@@ -44,7 +44,7 @@ namespace
         }
     }
 
-    template <class T, class... Errors> T Take(std::variant<T, Errors...> result)
+    template <typename T, typename... Errors> T Take(std::variant<T, Errors...> result)
     {
         if (const auto* error = std::get_if<rhi::RhiError>(&result))
         {
@@ -53,7 +53,7 @@ namespace
         return std::get<T>(std::move(result));
     }
 
-    template <class... Results>
+    template <typename... Results>
     void RequireUsageError(const std::variant<Results...>& result, const char* message)
     {
         const auto* error = std::get_if<rhi::RhiError>(&result);

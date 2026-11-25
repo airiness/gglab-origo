@@ -12,7 +12,7 @@ namespace
     thread_local std::optional<VulkanWaitFault> fault;
     constexpr uint64_t kFenceWaitTimeoutNs = 5'000'000'000;
 
-    template <class Function> Function ResolveDeviceCommand(VkDevice device, const char* name)
+    template <typename Function> Function ResolveDeviceCommand(VkDevice device, const char* name)
     {
         const auto command = reinterpret_cast<Function>(vkGetDeviceProcAddr(device, name));
         if (!command)

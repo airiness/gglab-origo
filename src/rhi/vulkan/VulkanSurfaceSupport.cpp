@@ -15,7 +15,7 @@ namespace origo::rhi
         constexpr VkFormat kSurfaceFormats[] = {VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_SRGB,
                                                 VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM};
 
-        template <class Value, class Query>
+        template <typename Value, typename Query>
         std::variant<std::vector<Value>, RhiError> QueryList(Query query, const char* operation,
                                                              const std::string& context)
         {

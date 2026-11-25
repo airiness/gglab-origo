@@ -49,7 +49,7 @@ namespace origo::rhi
     // Calls `create` with the AdapterId of each attempt in order and returns the first device. A
     // rejection is recorded on its candidate before the next attempt; a backend error ends the
     // selection. `create` returns std::variant<Device, AdapterRejection, RhiError>.
-    template <class Device, class Create>
+    template <typename Device, typename Create>
     [[nodiscard]] std::variant<Device, RhiError>
     CreateOnSelectedAdapter(AdapterSelection& selection, std::string_view deviceRole,
                             Create&& create)

@@ -41,7 +41,7 @@ namespace origo::rhi::tests
             bool operator==(const ImageIdentity&) const = default;
         };
 
-        template <class Image> ImageIdentity Identify(const Image& image)
+        template <typename Image> ImageIdentity Identify(const Image& image)
         {
             return {image.GetAcquisitionId(), image.GetGeneration(), image.GetImageIndex()};
         }

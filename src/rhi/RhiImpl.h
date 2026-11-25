@@ -21,7 +21,7 @@ namespace origo::rhi::detail
     };
 
     // A borrowed owner implementation whose type has a `BorrowCount borrowers` member.
-    template <class Owner> class Borrowed
+    template <typename Owner> class Borrowed
     {
     public:
         explicit Borrowed(Owner& owner) : m_Owner(&owner)

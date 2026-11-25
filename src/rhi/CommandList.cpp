@@ -23,7 +23,7 @@ namespace origo::rhi
         }
 
         // Swapchain images present but are never copied; offscreen textures are the reverse.
-        template <class TextureState>
+        template <typename TextureState>
         bool IsTextureLayout(const TextureState& texture, ImageLayout layout)
         {
             const auto excluded =
@@ -40,7 +40,7 @@ namespace origo::rhi
         }
 
         // A swapchain image is writable only while acquired.
-        template <class QueueState, class TextureState>
+        template <typename QueueState, typename TextureState>
         std::optional<RhiError> UseTexture(QueueState& queue,
                                            const std::shared_ptr<TextureState>& texture,
                                            const char* operation)

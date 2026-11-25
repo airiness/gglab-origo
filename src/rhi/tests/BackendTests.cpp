@@ -28,7 +28,7 @@ namespace
         }
     }
 
-    template <class T> T Take(std::variant<T, rhi::RhiError> result)
+    template <typename T> T Take(std::variant<T, rhi::RhiError> result)
     {
         if (const auto* error = std::get_if<rhi::RhiError>(&result))
         {
