@@ -63,9 +63,9 @@ namespace origo::rhi
         return {};
     }
 
-    detail::ResourceUse* Swapchain::Impl::Target()
+    const detail::ResourceUse& Swapchain::Impl::Target() const
     {
-        return textures[outstanding->imageIndex].m_Impl.get();
+        return *textures[outstanding->imageIndex].m_Impl;
     }
 
     void Swapchain::Impl::RefreshImages()
@@ -110,9 +110,7 @@ namespace origo::rhi
 
     bool Swapchain::Impl::HasPendingImageUse() const
     {
-        return outstanding && queue.pending &&
-               queue.batches.back().swapchainTarget ==
-                   textures[outstanding->imageIndex].m_Impl.get();
+        return outstanding && queue.TargetsPendingImage(Target());
     }
 
     std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
@@ -151,16 +149,12 @@ namespace origo::rhi
             return detail::UsageError("cancel acquired image",
                                       "the list is not the present queue's pending batch");
         }
-        if (auto error = queue.RestartBatch())
+        const auto& texture = textures[outstanding->imageIndex].m_Impl;
+        if (auto error =
+                queue.RecordImageReturn(texture, *texture->backend, texture->desc, recordReturn))
         {
             return std::move(*error);
         }
-        const auto& texture = textures[outstanding->imageIndex].m_Impl;
-        auto& batch = queue.batches.back();
-        batch.Use(texture);
-        batch.swapchainTarget = texture.get();
-        recordReturn(queue.Commands(), *texture->backend, texture->desc);
-        batch.swapchainLayout = ImageLayout::Present;
         auto sync = PrepareSubmission();
         if (auto* error = std::get_if<RhiError>(&sync))
         {
@@ -173,7 +167,8 @@ namespace origo::rhi
         case Queue::Impl::SubmitOutcome::Enqueued:
             Queue::Detach(list);
             image.m_Owner = nullptr;
-            return ReturnedImage{SyncPoint(queue.id, queue.submitted), Submitted(queue.submitted)};
+            return ReturnedImage{SyncPoint(queue.GetId(), queue.LastSubmitted()),
+                                 Submitted(queue.LastSubmitted())};
         case Queue::Impl::SubmitOutcome::NotEnqueued:
             return CancelNotEnqueued{std::move(error), std::move(image), std::move(list)};
         case Queue::Impl::SubmitOutcome::Lost:
@@ -208,17 +203,17 @@ namespace origo::rhi
             retain = error.kind != RhiErrorKind::DeviceLost;
             return error;
         };
-        if (queue.submitted)
+        if (const auto submitted = queue.LastSubmitted())
         {
-            auto waited = queue.WaitNative(queue.submitted, detail::kGraphicsWaitTimeoutNs,
-                                           "swapchain shutdown");
+            auto waited =
+                queue.WaitNative(submitted, detail::kGraphicsWaitTimeoutNs, "swapchain shutdown");
             if (auto* error = std::get_if<RhiError>(&waited))
             {
                 return stop(std::move(*error));
             }
             if (std::get<CompletionStatus>(waited) == CompletionStatus::Timeout)
             {
-                return stop(queue.backend.DescribeTimeout("swapchain shutdown: graphics timeline"));
+                return stop(queue.DescribeTimeout("swapchain shutdown: graphics timeline"));
             }
         }
         if (auto error = backend->DrainPresentation(queue))
