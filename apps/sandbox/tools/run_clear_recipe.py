@@ -3,7 +3,6 @@
 import argparse
 import ast
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -93,15 +92,6 @@ def read_rgba8_npy(stream, width, height):
     if len(data) != size:
         raise ValueError(f"Expected {size} bytes of RGBA8 pixels")
     return data
-
-
-def check_row_export():
-    source = bytes.fromhex("eeeeeeee 01020304 05060708 eeeeeeee 11121314 15161718 eeeeeeee")
-    encoded = io.BytesIO()
-    write_rgba8_npy(encoded, source, 2, 2, 4, 12)
-    encoded.seek(0)
-    if read_rgba8_npy(encoded, 2, 2) != bytes.fromhex("0102030405060708 1112131415161718"):
-        raise ValueError("2x2 RGBA8 offset, pitch or channel order mismatch")
 
 
 def compare_artifact(path, width, height, expected):
@@ -291,9 +281,6 @@ def capture(args):
         recipe, digest = read_recipe(args.recipe)
         report["recipe"] = {"version": recipe["recipeVersion"], "fixture": recipe["fixture"], "sha256": digest}
         report["setup"] = recipe["setup"]
-        report["stage"] = "CPU row export"
-        check_row_export()
-        report["rowExportCheck"] = {"shape": [2, 2, 4], "offsetBytes": 4, "rowPitchBytes": 12, "passed": True}
         report["stage"] = "sandbox launch"
         report["build"] = {"executable": args.sandbox.name,
                            "sha256": hashlib.sha256(args.sandbox.read_bytes()).hexdigest()}

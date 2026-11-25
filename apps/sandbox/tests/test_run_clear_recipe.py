@@ -1,5 +1,6 @@
-"""Verify the offscreen publication gate with synthetic child output, without a GPU."""
+"""Verify offscreen capture publication and NPY export without a GPU."""
 
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -17,6 +18,17 @@ D3D12 = ("ORIGO_D3D12_VALIDATION probe checked 0\n"
          "ORIGO_D3D12_VALIDATION device checked 1\n"
          "ORIGO_D3D12_VALIDATION dxgi checked 0\n")
 LUID = "89ea000000000000"
+
+
+class RowExportTests(unittest.TestCase):
+    def test_npy_export_respects_offset_pitch_and_channel_order(self):
+        source = bytes.fromhex("eeeeeeee 01020304 05060708 eeeeeeee "
+                               "11121314 15161718 eeeeeeee")
+        encoded = io.BytesIO()
+        runner.write_rgba8_npy(encoded, source, width=2, height=2, offset=4, row_pitch=12)
+        encoded.seek(0)
+        self.assertEqual(runner.read_rgba8_npy(encoded, width=2, height=2),
+                         bytes.fromhex("01020304 05060708 11121314 15161718"))
 
 
 class ClearRecipeTests(unittest.TestCase):

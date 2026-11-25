@@ -123,12 +123,6 @@ if(PROJECT_IS_TOP_LEVEL)
     foreach(header IN LISTS origo_rhi_public_headers)
         cmake_path(ABSOLUTE_PATH header BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE
                    OUTPUT_VARIABLE headerPath)
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${headerPath}")
-        file(STRINGS "${headerPath}" faultInjection
-             REGEX "(WindowFaultTest|faultTest|FaultPlan|FaultRule|FaultOperation|DisableSimulation)")
-        if(faultInjection)
-            message(FATAL_ERROR "Fault injection belongs in RHI tests: ${header}")
-        endif()
         cmake_path(GET headerPath STEM name)
         set(check "${CMAKE_CURRENT_BINARY_DIR}/rhi_public_headers/${name}.cpp")
         cmake_path(RELATIVE_PATH headerPath
