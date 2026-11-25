@@ -13,10 +13,12 @@ Python 3.8 or newer for the default build. CMake fetches the Vulkan build
 dependencies, the D3D12 Agility SDK, and the offline shader toolchain. Running
 Vulkan requires a Vulkan 1.4 loader and a compatible graphics driver.
 
-Open the solution with [open-vs.bat](open-vs.bat) for VS 2026, or run
-`.\open-vs.bat windows-x64` for VS 2022. The launcher refreshes the solution on
-each run. Both presets include the sandbox, tests, D3D12 capability probe, and
-shader compiler and sample.
+Open the solution with [open-vs.bat](open-vs.bat). The launcher looks for VS 2026
+first and falls back to VS 2022 if no installation has the required tools.
+Pass `windows-vs2026-x64` for VS 2026 or `windows-x64` for VS 2022 to select
+that version explicitly. The launcher refreshes the solution on each run.
+Both presets include the sandbox, tests, D3D12 capability probe, and shader
+compiler and sample.
 
 To build and run from PowerShell:
 
