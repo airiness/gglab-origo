@@ -145,7 +145,13 @@ namespace origo::rhi
         {
             return std::move(*rejected);
         }
+        const auto deviceId = detail::TakeDeviceId();
+        if (!deviceId)
+        {
+            return RhiError{"create device", "device identities are exhausted"};
+        }
         return Device(std::make_unique<Device::Impl>(
-            owner, std::get<detail::CreatedDevice>(std::move(result)), surface != nullptr));
+            owner, std::get<detail::CreatedDevice>(std::move(result)), surface != nullptr,
+            deviceId));
     }
 }

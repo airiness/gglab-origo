@@ -1,7 +1,6 @@
 #include "SwapchainTestSupport.h"
 
 #include <iostream>
-#include <type_traits>
 #include <utility>
 
 namespace origo::rhi::tests
@@ -15,9 +14,6 @@ namespace origo::rhi::tests
         constexpr uint64_t kAcquireTimeoutNs = 50'000'000;
         constexpr uint64_t kFrameWaitNs = 5'000'000'000;
         constexpr unsigned kAcquireAttempts = 20;
-
-        static_assert(!std::is_constructible_v<
-                      Texture, decltype(std::move(std::declval<AcquiredImage&>().GetTexture()))>);
 
         const char* GetFormatName(TextureFormat format)
         {
@@ -117,17 +113,17 @@ namespace origo::rhi::tests
         return error && error->kind == RhiErrorKind::InvalidUsage;
     }
 
-    std::optional<RhiError> BeginColorTarget(CommandList& list, const Texture& texture)
+    std::optional<RhiError> BeginColorTarget(CommandList& list, const AcquiredImage& image)
     {
-        return list.Barrier(texture, {ImageLayout::Undefined, ImageLayout::ColorAttachment,
-                                      kAcquireOrder, kColorWrite});
+        return list.Barrier(image, {ImageLayout::Undefined, ImageLayout::ColorAttachment,
+                                    kAcquireOrder, kColorWrite});
     }
 
     // Clears a color-attachment image and leaves it ready to present.
-    std::optional<RhiError> FinishClear(CommandList& list, const Texture& texture,
+    std::optional<RhiError> FinishClear(CommandList& list, const AcquiredImage& image,
                                         const ClearColor& color)
     {
-        if (auto error = list.BeginRendering(texture, color))
+        if (auto error = list.BeginRendering(image, color))
         {
             return error;
         }
@@ -135,7 +131,7 @@ namespace origo::rhi::tests
         {
             return error;
         }
-        return list.Barrier(texture,
+        return list.Barrier(image,
                             {ImageLayout::ColorAttachment, ImageLayout::Present, kColorWrite, {}});
     }
 
@@ -148,12 +144,11 @@ namespace origo::rhi::tests
             return std::move(*error);
         }
         auto& list = std::get<CommandList>(begun);
-        const auto& texture = image.GetTexture();
-        if (auto error = BeginColorTarget(list, texture))
+        if (auto error = BeginColorTarget(list, image))
         {
             return std::move(*error);
         }
-        if (auto error = FinishClear(list, texture, color))
+        if (auto error = FinishClear(list, image, color))
         {
             return std::move(*error);
         }

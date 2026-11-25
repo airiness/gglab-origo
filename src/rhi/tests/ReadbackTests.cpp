@@ -66,8 +66,8 @@ namespace
         Require(Take(queue.Query(point)) == CompletionStatus::Completed, "Point was not completed");
     }
 
-    rhi::ReadbackRecord Copy(rhi::CommandList& list, rhi::Texture& target, rhi::Buffer& buffer,
-                             rhi::BufferImageLayout layout)
+    rhi::ReadbackRecord Copy(rhi::CommandList& list, rhi::TextureHandle target,
+                             rhi::BufferHandle buffer, rhi::BufferImageLayout layout)
     {
         auto record = Take(list.CopyTextureToBuffer(target, buffer, layout));
         Check(list.Barrier(buffer, kCopyWrite, kHostRead));
@@ -94,7 +94,7 @@ namespace
         }
     }
 
-    void CheckReadback(rhi::Device& device, rhi::Texture& target,
+    void CheckReadback(rhi::Device& device, rhi::TextureHandle target,
                        const rhi::CopyFootprint& footprint)
     {
         const auto layout =
@@ -110,18 +110,20 @@ namespace
         Check(list.EndRendering());
         Check(list.Barrier(target, {ImageLayout::ColorAttachment, ImageLayout::CopySource,
                                     kColorWrite, kCopyRead}));
-        const auto red = Copy(list, target, buffer, layout);
-        RequireUsageError(buffer.Map(red), "Unsubmitted copy could be mapped");
+        const auto red = Copy(list, target, buffer.GetHandle(), layout);
+        RequireUsageError(device.MapReadback(buffer.GetHandle(), red),
+                          "Unsubmitted copy could be mapped");
         auto point = Take(queue.Submit(std::move(list)));
         Require(point.GetValue() == 1, "First submitted point was not 1");
         Wait(queue, point);
-        RequireUsageError(other.Map(red), "Record from another buffer was accepted");
+        RequireUsageError(device.MapReadback(other.GetHandle(), red),
+                          "Record from another buffer was accepted");
 
         {
-            const auto mapped = Take(buffer.Map(red));
+            const auto mapped = Take(device.MapReadback(buffer.GetHandle(), red));
             CheckPixels(mapped, layout);
             auto next = Take(queue.Begin());
-            RequireUsageError(next.CopyTextureToBuffer(target, buffer, layout),
+            RequireUsageError(next.CopyTextureToBuffer(target, buffer.GetHandle(), layout),
                               "Copy into a mapped buffer was accepted");
             Require(!Take(queue.Cancel(std::move(next))), "Unused reservation was submitted");
         }
@@ -129,42 +131,55 @@ namespace
         {
             // A barrier can reference an existing copy without replacing its record.
             auto pending = Take(queue.Begin());
-            CheckPixels(Take(buffer.Map(red)), layout);
-            Check(pending.Barrier(buffer, kCopyWrite, kHostRead));
-            const auto denied = buffer.Map(red);
+            CheckPixels(Take(device.MapReadback(buffer.GetHandle(), red)), layout);
+            Check(pending.Barrier(buffer.GetHandle(), kCopyWrite, kHostRead));
+            const auto denied = device.MapReadback(buffer.GetHandle(), red);
             RequireUsageError(denied, "A buffer used by a pending list could be mapped");
             Require(std::get<rhi::RhiError>(denied).message ==
                         "buffer is referenced by a pending list",
                     "The pending buffer use was not reported");
             Require(!Take(queue.Cancel(std::move(pending))), "Barrier-only list was submitted");
-            CheckPixels(Take(buffer.Map(red)), layout);
+            CheckPixels(Take(device.MapReadback(buffer.GetHandle(), red)), layout);
         }
 
         auto next = Take(queue.Begin());
-        const auto newer = Copy(next, target, buffer, layout);
-        RequireUsageError(buffer.Map(red),
+        const auto newer = Copy(next, target, buffer.GetHandle(), layout);
+        RequireUsageError(device.MapReadback(buffer.GetHandle(), red),
                           "Old record was accepted after a newer copy was recorded");
         Require(!Take(queue.Cancel(std::move(next))), "Cancel submitted a signal");
-        RequireUsageError(buffer.Map(newer), "Cancelled copy could be mapped");
-        RequireUsageError(buffer.Map(red), "Cancellation restored a stale copy");
+        RequireUsageError(device.MapReadback(buffer.GetHandle(), newer),
+                          "Cancelled copy could be mapped");
+        RequireUsageError(device.MapReadback(buffer.GetHandle(), red),
+                          "Cancellation restored a stale copy");
     }
 
-    void CheckRetirement(rhi::Device& device, rhi::Texture& target,
+    void CheckRetirement(rhi::Device& device, rhi::OwnedTexture& target,
                          const rhi::CopyFootprint& footprint)
     {
         const rhi::BufferImageLayout layout{0, footprint.rowPitchBytes};
         auto& queue = device.GetGraphicsQueue();
         std::cout << "Retirement submit: begin" << std::endl;
         auto list = Take(queue.Begin());
-        {
-            auto buffer = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
-            static_cast<void>(Copy(list, target, buffer, layout));
-        }
+        auto readback = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
+        const auto textureHandle = target.GetHandle();
+        const auto bufferHandle = readback.GetHandle();
+        const auto copied = Copy(list, textureHandle, bufferHandle, layout);
+        target.Reset();
+        RequireUsageError(list.CopyTextureToBuffer(textureHandle, bufferHandle, layout),
+                          "The logically destroyed texture accepted a new copy");
         std::cout << "Retirement submit: owner dropped" << std::endl;
         const auto submitted = Take(queue.Submit(std::move(list)));
         Require(submitted.GetValue() == 2, "Unused reservations were not released");
         Wait(queue, submitted);
         std::cout << "Retirement submit: completion observed" << std::endl;
+        {
+            auto mapping = Take(device.MapReadback(bufferHandle, copied));
+            auto moved = std::move(mapping);
+            readback.Reset();
+            RequireUsageError(device.MapReadback(bufferHandle, copied),
+                              "The logically destroyed buffer could be mapped again");
+            CheckPixels(moved, layout);
+        }
 
         // A cancelled list never runs, so it releases its references at once. A buffer that an
         // earlier submission still uses stays alive until that submission completes. The large
@@ -176,19 +191,21 @@ namespace
         for (int attempt = 1; attempt <= kCancelAttempts && !inFlightAtCancel; ++attempt)
         {
             std::cout << "Retirement cancel: begin attempt " << attempt << std::endl;
-            std::optional<rhi::Buffer> buffer{
+            std::optional<rhi::OwnedBuffer> buffer{
                 Take(device.CreateReadbackBuffer(busyFootprint.sizeBytes))};
             auto earlier = Take(queue.Begin());
-            Check(earlier.Barrier(busy, {ImageLayout::Undefined, ImageLayout::ColorAttachment,
-                                         kCopyRead, kColorWrite}));
-            Check(earlier.BeginRendering(busy, {0.0f, 0.0f, 1.0f, 1.0f}));
+            Check(earlier.Barrier(
+                busy.GetHandle(),
+                {ImageLayout::Undefined, ImageLayout::ColorAttachment, kCopyRead, kColorWrite}));
+            Check(earlier.BeginRendering(busy.GetHandle(), {0.0f, 0.0f, 1.0f, 1.0f}));
             Check(earlier.EndRendering());
-            Check(earlier.Barrier(busy, {ImageLayout::ColorAttachment, ImageLayout::CopySource,
-                                         kColorWrite, kCopyRead}));
-            static_cast<void>(Copy(earlier, busy, *buffer, busyLayout));
+            Check(earlier.Barrier(
+                busy.GetHandle(),
+                {ImageLayout::ColorAttachment, ImageLayout::CopySource, kColorWrite, kCopyRead}));
+            static_cast<void>(Copy(earlier, busy.GetHandle(), buffer->GetHandle(), busyLayout));
             const auto earlierPoint = Take(queue.Submit(std::move(earlier)));
             auto cancelled = Take(queue.Begin());
-            static_cast<void>(Copy(cancelled, busy, *buffer, busyLayout));
+            static_cast<void>(Copy(cancelled, busy.GetHandle(), buffer->GetHandle(), busyLayout));
             // Nothing polls the queue between this query and the cancel.
             inFlightAtCancel = Take(queue.Query(earlierPoint)) == CompletionStatus::Pending;
             buffer.reset();
@@ -211,10 +228,29 @@ namespace
         {
             auto target = Take(device.CreateTexture(kTarget));
             const auto footprint = Take(device.GetCopyFootprint(kTarget, kRowAlignment));
-            CheckReadback(device, target, footprint);
+            CheckReadback(device, target.GetHandle(), footprint);
             CheckRetirement(device, target, footprint);
         }
         Check(std::move(device).Shutdown());
+    }
+
+    void CheckDeviceIdentity(rhi::Instance& instance, rhi::AdapterId adapter, rhi::Device& device)
+    {
+        auto source = Take(device.CreateTexture(kTarget));
+        auto other = Take(instance.CreateDevice(adapter, {}));
+        auto target = Take(other.CreateTexture(kTarget));
+        RequireUsageError(other.GetTextureDesc(source.GetHandle()),
+                          "A second device on the same adapter accepted a foreign handle");
+        auto& queue = other.GetGraphicsQueue();
+        auto list = Take(queue.Begin());
+        const auto invalid = list.BeginRendering(source.GetHandle(), {1.0f, 0.0f, 0.0f, 1.0f});
+        Require(invalid && invalid->kind == rhi::RhiErrorKind::InvalidUsage,
+                "A second device on the same adapter recorded with a foreign handle");
+        Require(!Take(queue.Cancel(std::move(list))), "Unused reservation was submitted");
+        Require(Take(other.GetTextureDesc(target.GetHandle())).width == kTarget.width,
+                "The new device rejected its own handle");
+        target.Reset();
+        Check(std::move(other).Shutdown());
     }
 }
 
@@ -248,6 +284,7 @@ int main(int argc, char** argv)
             }
             std::cout << "Adapter: " << candidate.adapter.name << std::endl;
             auto device = Take(std::move(created));
+            CheckDeviceIdentity(instance, candidate.id, device);
             CheckDevice(device);
             std::cout << "Readback and retirement: passed\n";
             ++tested;

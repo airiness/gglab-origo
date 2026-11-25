@@ -193,7 +193,7 @@ namespace origo::sandbox
                 return std::move(*error);
             }
             auto& list = std::get<rhi::CommandList>(begun);
-            if (auto error = RecordClear(list, image.GetTexture(), rhi::ImageLayout::Undefined,
+            if (auto error = RecordClear(list, image, rhi::ImageLayout::Undefined,
                                          rhi::ImageLayout::Present, color))
             {
                 return std::move(*error);

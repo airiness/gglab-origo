@@ -10,6 +10,7 @@ namespace origo::rhi::detail
     constexpr uint64_t kGraphicsWaitTimeoutNs = 5'000'000'000;
 
     [[nodiscard]] uint64_t TakeObjectId();
+    [[nodiscard]] uint64_t TakeDeviceId();
     [[nodiscard]] RhiError UsageError(const char* operation, const char* message);
     [[nodiscard]] bool IsColorTexture(const TextureDesc& desc);
     [[nodiscard]] uint64_t GetCopySize(const TextureDesc& desc, uint32_t rowPitchBytes);
@@ -107,9 +108,19 @@ namespace origo::rhi::detail
     using RecordReturnCommands = void (*)(CommandStorage& commands, TextureBackend& texture,
                                           const TextureDesc& desc);
 
+    struct SwapchainImageLifetime
+    {
+        virtual void RetireImages(uint64_t generation) = 0;
+        virtual void ReleaseImages(uint64_t generation) = 0;
+
+    protected:
+        ~SwapchainImageLifetime() = default;
+    };
+
     struct SwapchainBackend
     {
         virtual ~SwapchainBackend() = default;
+        void SetImageLifetime(SwapchainImageLifetime& lifetime) { m_ImageLifetime = &lifetime; }
         virtual SwapchainInfo GetInfo() const = 0;
         virtual std::unique_ptr<TextureBackend> BorrowImage(uint32_t index) = 0;
         virtual std::variant<AcquiredIndex, AcquireStatus, RhiError>
@@ -124,6 +135,25 @@ namespace origo::rhi::detail
         virtual std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,
                                                               QueueProgress& progress) = 0;
         virtual std::optional<RhiError> DrainPresentation(QueueProgress& progress) = 0;
+
+    protected:
+        void RetireImageBorrows(uint64_t generation)
+        {
+            if (m_ImageLifetime)
+            {
+                m_ImageLifetime->RetireImages(generation);
+            }
+        }
+        void ReleaseImageBorrows(uint64_t generation)
+        {
+            if (m_ImageLifetime)
+            {
+                m_ImageLifetime->ReleaseImages(generation);
+            }
+        }
+
+    private:
+        SwapchainImageLifetime* m_ImageLifetime = nullptr;
     };
 
     struct DeviceBackend

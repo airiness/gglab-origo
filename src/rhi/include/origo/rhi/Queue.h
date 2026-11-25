@@ -70,7 +70,6 @@ namespace origo::rhi
         friend class Instance;
         friend class Device;
         friend class CommandList;
-        friend class Buffer;
         friend class Swapchain;
 
         struct Impl;

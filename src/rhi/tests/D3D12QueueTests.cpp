@@ -165,7 +165,7 @@ namespace
         // The Debug Layer rejects copy access in a render-target layout and makes Close fail.
         constexpr rhi::AccessScope copyRead{rhi::PipelineStage::Copy, rhi::Access::CopyRead};
         Check(list.Barrier(
-            texture,
+            texture.GetHandle(),
             {rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, copyRead}));
         Require(!Take(queue.Cancel(std::move(list))), "cancelling the invalid list submitted work");
 
@@ -202,14 +202,16 @@ namespace
         constexpr rhi::AccessScope copyWrite{rhi::PipelineStage::Copy, rhi::Access::CopyWrite};
         constexpr rhi::AccessScope hostRead{rhi::PipelineStage::Host, rhi::Access::HostRead};
         Check(list.Barrier(
-            texture, {rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, color}));
-        Check(list.BeginRendering(texture, {1.0f, 0.0f, 0.0f, 1.0f}));
+            texture.GetHandle(),
+            {rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, color}));
+        Check(list.BeginRendering(texture.GetHandle(), {1.0f, 0.0f, 0.0f, 1.0f}));
         Check(list.EndRendering());
-        Check(list.Barrier(texture, {rhi::ImageLayout::ColorAttachment,
-                                     rhi::ImageLayout::CopySource, color, copyRead}));
-        const auto record =
-            Take(list.CopyTextureToBuffer(texture, buffer, {0, footprint.rowPitchBytes}));
-        Check(list.Barrier(buffer, copyWrite, hostRead));
+        Check(list.Barrier(texture.GetHandle(), {rhi::ImageLayout::ColorAttachment,
+                                                 rhi::ImageLayout::CopySource, color, copyRead}));
+        const auto record = Take(list.CopyTextureToBuffer(texture.GetHandle(), buffer.GetHandle(),
+                                                          {0, footprint.rowPitchBytes}));
+        Check(list.Barrier(buffer.GetHandle(), copyWrite, hostRead));
+        texture.Reset();
         const auto second = Take(queue.Submit(std::move(list)));
         Require(first.GetValue() + 1 == second.GetValue(), "graphics fence did not advance");
         Require(Take(queue.Wait(first, 0)) == CompletionStatus::Timeout,
@@ -221,7 +223,7 @@ namespace
         gate.Release();
         Require(Take(queue.Wait(first, kWaitNs)) == CompletionStatus::Completed,
                 "retry could not confirm the original point");
-        const auto unready = buffer.Map(record);
+        const auto unready = device.MapReadback(buffer.GetHandle(), record);
         Require(std::get<rhi::RhiError>(unready).kind == RhiErrorKind::InvalidUsage,
                 "the earlier completion allowed a pending copy to be mapped");
         Require(Take(queue.Wait(second, kShortWaitNs)) == CompletionStatus::Timeout,
@@ -229,7 +231,8 @@ namespace
         gate.Release();
         Require(Take(queue.Wait(second, kWaitNs)) == CompletionStatus::Completed,
                 "second gated point did not complete");
-        Require(Take(buffer.Map(record)).GetBytes().size() == footprint.sizeBytes,
+        Require(Take(device.MapReadback(buffer.GetHandle(), record)).GetBytes().size() ==
+                    footprint.sizeBytes,
                 "the completed copy did not map the recorded range");
         // The gate fence must outlive the native waits queued on it.
     }

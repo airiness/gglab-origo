@@ -5,6 +5,7 @@ add_library(origo_rhi STATIC
     Device.cpp
     Instance.cpp
     Queue.cpp
+    ResourceRegistry.h
     Resources.cpp
     RhiImpl.h
     Swapchain.cpp
@@ -28,6 +29,7 @@ target_sources(origo_rhi PUBLIC
         include/origo/rhi/Device.h
         include/origo/rhi/Instance.h
         include/origo/rhi/Queue.h
+        include/origo/rhi/ResourceHandle.h
         include/origo/rhi/RhiError.h
         include/origo/rhi/Swapchain.h
         include/origo/rhi/Texture.h

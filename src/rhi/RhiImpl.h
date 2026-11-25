@@ -1,10 +1,9 @@
 #pragma once
 
-#include "Backend.h"
+#include "ResourceRegistry.h"
 
 #include <origo/core/DevAssert.h>
 
-#include <list>
 #if ORIGO_DEVELOPMENT_BUILD
 #include <thread>
 #endif
@@ -46,11 +45,6 @@ namespace origo::rhi::detail
         Owner* m_Owner;
     };
 
-    // Each submitted batch keeps allocation references until its GPU work completes.
-    struct ResourceUse
-    {
-        uint64_t lastSubmittedUse = 0;
-    };
 }
 
 namespace origo::rhi
@@ -89,7 +83,7 @@ namespace origo::rhi
 
     struct Device::Impl
     {
-        Impl(Instance::Impl& owner, detail::CreatedDevice created, bool presentation);
+        Impl(Instance::Impl& owner, detail::CreatedDevice created, bool presentation, uint64_t id);
         ~Impl();
 
         void CheckThread() const { instance->CheckThread(); }
@@ -104,40 +98,8 @@ namespace origo::rhi
         std::optional<RhiError> fault;
         bool drained = false;
         bool presentation;
+        detail::DeviceResources resources;
         Queue graphics;
-    };
-
-    struct Texture::Impl : detail::ResourceUse
-    {
-        Impl(Device::Impl& owner, TextureDesc desc) : owner(owner), desc(desc) {}
-        Device::Impl& owner;
-        TextureDesc desc;
-        std::unique_ptr<detail::TextureBackend> backend;
-        bool swapchainImage = false;
-        // Command lists may write a swapchain image only between acquire and its submission.
-        bool acquired = false;
-    };
-
-    struct Buffer::Impl : detail::ResourceUse
-    {
-        struct Copy
-        {
-            TextureDesc texture;
-            BufferImageLayout layout;
-            size_t sizeBytes;
-            uint64_t serial;
-            uint64_t completion = 0;
-            bool hostReadBarrier = false;
-        };
-
-        Impl(Device::Impl& owner, uint64_t size) : owner(owner), sizeBytes(size) {}
-        Device::Impl& owner;
-        uint64_t sizeBytes;
-        uint64_t id = detail::TakeObjectId();
-        uint64_t copySerial = 0;
-        std::unique_ptr<detail::BufferBackend> backend;
-        bool mapped = false;
-        std::optional<Copy> latestCopy;
     };
 
     struct Queue::Impl final : detail::QueueProgress
@@ -173,8 +135,7 @@ namespace origo::rhi
         [[nodiscard]] RhiError DescribeCompletion(RhiError error) const;
 
         [[nodiscard]] std::optional<RhiError> BeginBatch();
-        [[nodiscard]] bool HasPendingBatch() const { return m_Pending; }
-        [[nodiscard]] bool HasPendingUse(const detail::ResourceUse& resource) const;
+        [[nodiscard]] bool HasPendingBatch() const { return m_Batch.has_value(); }
         [[nodiscard]] bool HasPendingImage() const;
         [[nodiscard]] bool TargetsPendingImage(const detail::ResourceUse& image) const;
         [[nodiscard]] std::optional<ImageLayout>
@@ -186,26 +147,22 @@ namespace origo::rhi
 
         [[nodiscard]] std::optional<RhiError> CheckRecording(const char* operation,
                                                              bool insideRendering) const;
-        void UseResource(const std::shared_ptr<detail::ResourceUse>& resource);
-        [[nodiscard]] std::optional<RhiError>
-        UseSwapchainImage(const std::shared_ptr<detail::ResourceUse>& image, const char* operation);
+        void UseResource(detail::ResourceUse& resource);
+        [[nodiscard]] std::optional<RhiError> UseSwapchainImage(detail::TextureSlot& image,
+                                                                const char* operation);
         void RecordTextureBarrier(detail::TextureBackend& texture, const detail::ResourceUse& use,
                                   const TextureTransition& transition);
-        void RecordBufferBarrier(const std::shared_ptr<Buffer::Impl>& buffer, AccessScope source,
+        void RecordBufferBarrier(detail::BufferSlot& buffer, AccessScope source,
                                  AccessScope destination);
         void RecordBeginRendering(detail::TextureBackend& texture, const TextureDesc& desc,
                                   const std::array<float, 4>& color);
         void RecordEndRendering();
-        [[nodiscard]] uint64_t
-        RecordReadbackCopy(const std::shared_ptr<detail::ResourceUse>& sourceUse,
-                           detail::TextureBackend& source, const TextureDesc& desc,
-                           const std::shared_ptr<Buffer::Impl>& destination,
-                           BufferImageLayout layout, size_t sizeBytes);
+        [[nodiscard]] uint64_t RecordReadbackCopy(detail::TextureSlot& source,
+                                                  detail::BufferSlot& destination,
+                                                  BufferImageLayout layout, size_t sizeBytes);
         // Discards the pending recording and replaces it with the backend's return commands.
         [[nodiscard]] std::optional<RhiError>
-        RecordImageReturn(const std::shared_ptr<detail::ResourceUse>& image,
-                          detail::TextureBackend& texture, const TextureDesc& desc,
-                          detail::RecordReturnCommands recordReturn);
+        RecordImageReturn(detail::TextureSlot& image, detail::RecordReturnCommands recordReturn);
 
         Device::Impl& owner;
 
@@ -223,15 +180,15 @@ namespace origo::rhi
             size_t storage;
             Recording recording = Recording::Open;
             bool rendering = false;
-            std::vector<std::shared_ptr<detail::ResourceUse>> uses;
-            // These pointers are kept alive by uses and are only consumed at batch settlement.
-            std::vector<Buffer::Impl*> readbacks;
+            std::vector<detail::ResourceUse*> uses;
+            // Each readback slot is protected by a pending use until settlement.
+            std::vector<detail::BufferSlot*> readbacks;
             // The acquired swapchain image the batch references, if any.
             detail::ResourceUse* swapchainTarget = nullptr;
             std::optional<ImageLayout> swapchainLayout;
 
-            void Use(const std::shared_ptr<detail::ResourceUse>& resource);
-            [[nodiscard]] bool Uses(const detail::ResourceUse& resource) const;
+            void Use(detail::ResourceUse& resource);
+            void SettleUses(bool enqueued);
         };
 
         struct Storage
@@ -245,19 +202,17 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> RestartBatch();
         void CompleteThrough(uint64_t value);
         void Settle(bool enqueued);
-        void Quarantine();
+        void FinishBatch(bool enqueued);
 
         detail::QueueBackend& m_Backend;
         uint64_t m_Id = detail::TakeObjectId();
         uint64_t m_Submitted = 0;
         uint64_t m_Completed = 0;
         std::vector<Storage> m_Storages;
-        // Submitted batches are ordered by timeline. A pending batch, when present, is last.
-        std::list<Batch> m_Batches;
-        bool m_Pending = false;
+        std::optional<Batch> m_Batch;
     };
 
-    struct Swapchain::Impl
+    struct Swapchain::Impl final : detail::SwapchainImageLifetime
     {
         enum class Stage
         {
@@ -284,8 +239,11 @@ namespace origo::rhi
         [[nodiscard]] bool Holds(uint64_t acquisitionId, Stage stage) const;
         [[nodiscard]] std::optional<RhiError> CheckToken(const Impl* owner, uint64_t acquisitionId,
                                                          Stage stage, const char* operation) const;
-        [[nodiscard]] const detail::ResourceUse& Target() const;
-        void RefreshImages();
+        [[nodiscard]] TextureHandle CurrentImage(uint32_t index) const;
+        [[nodiscard]] detail::TextureSlot& Target() const;
+        [[nodiscard]] std::optional<RhiError> RefreshImages();
+        void RetireImages(uint64_t generation) override;
+        void ReleaseImages(uint64_t generation) override;
         [[nodiscard]] std::variant<const detail::SubmissionSync*, RhiError> PrepareSubmission();
         [[nodiscard]] PresentableImage Submitted(uint64_t value);
         void Lose();
@@ -302,7 +260,13 @@ namespace origo::rhi
         Queue::Impl& queue;
         detail::Borrowed<Surface::Impl> surface;
         std::unique_ptr<detail::SwapchainBackend> backend;
-        std::vector<Texture> textures;
+        struct Generation
+        {
+            uint64_t number;
+            std::vector<TextureHandle> images;
+        };
+        std::vector<Generation> generations;
+        std::optional<RhiError> registrationError;
         std::optional<Outstanding> outstanding;
         bool drained = false;
         bool retain = false;

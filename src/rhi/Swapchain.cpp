@@ -1,5 +1,6 @@
 #include "RhiImpl.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <format>
@@ -16,7 +17,7 @@ namespace origo::rhi
         : owner(device), presentQueue(present), queue(*present.m_Impl), surface(target),
           backend(std::move(backend))
     {
-        RefreshImages();
+        this->backend->SetImageLifetime(*this);
         ++owner.liveChildren;
     }
 
@@ -39,6 +40,13 @@ namespace origo::rhi
         {
             owner.RetainNativeUntilExit();
         }
+        // Drain (or native retention) has settled all generations. Remove their registry
+        // entries before the backend releases the images and attachment views it owns.
+        while (!generations.empty())
+        {
+            ReleaseImages(generations.back().number);
+        }
+        backend.reset();
         --owner.liveChildren;
     }
 
@@ -63,24 +71,68 @@ namespace origo::rhi
         return {};
     }
 
-    const detail::ResourceUse& Swapchain::Impl::Target() const
+    TextureHandle Swapchain::Impl::CurrentImage(uint32_t index) const
     {
-        return *textures[outstanding->imageIndex].m_Impl;
+        return generations.back().images[index];
     }
 
-    void Swapchain::Impl::RefreshImages()
+    detail::TextureSlot& Swapchain::Impl::Target() const
+    {
+        return owner.resources.textures.BorrowedSlot(CurrentImage(outstanding->imageIndex));
+    }
+
+    std::optional<RhiError> Swapchain::Impl::RefreshImages()
     {
         const auto info = backend->GetInfo();
-        textures.clear();
-        textures.reserve(info.imageCount);
-        for (uint32_t index = 0; index < info.imageCount; ++index)
+        auto& generation = generations.emplace_back(Generation{info.generation, {}});
+        generation.images.reserve(info.imageCount);
+        auto& registry = owner.resources.textures;
+        for (uint32_t imageIndex = 0; imageIndex < info.imageCount; ++imageIndex)
         {
-            auto texture = std::make_shared<Texture::Impl>(
-                owner, TextureDesc{info.extent.width, info.extent.height, info.format});
-            texture->backend = backend->BorrowImage(index);
-            texture->swapchainImage = true;
-            textures.push_back(Texture(std::move(texture)));
+            auto native = backend->BorrowImage(imageIndex);
+            const auto index = registry.Reserve();
+            if (!index)
+            {
+                ReleaseImages(generation.number);
+                return RhiError{"register swapchain images", "texture slots are exhausted"};
+            }
+            detail::TextureSlot slot;
+            slot.desc = {info.extent.width, info.extent.height, info.format};
+            slot.backend = std::move(native);
+            slot.swapchainImage = true;
+            slot.presentationPending = true;
+            generation.images.push_back(registry.Publish(index, std::move(slot)));
         }
+        return {};
+    }
+
+    void Swapchain::Impl::RetireImages(uint64_t generation)
+    {
+        const auto found = std::ranges::find(generations, generation, &Generation::number);
+        if (found != generations.end())
+        {
+            for (const auto image : found->images)
+            {
+                owner.resources.textures.Retire(image);
+            }
+        }
+    }
+
+    void Swapchain::Impl::ReleaseImages(uint64_t generation)
+    {
+        const auto found = std::ranges::find(generations, generation, &Generation::number);
+        if (found == generations.end())
+        {
+            return;
+        }
+        auto& registry = owner.resources.textures;
+        for (const auto image : found->images)
+        {
+            registry.Retire(image);
+            registry.BorrowedSlot(image).presentationPending = false;
+        }
+        generations.erase(found);
+        owner.resources.Collect();
     }
 
     std::variant<const detail::SubmissionSync*, RhiError> Swapchain::Impl::PrepareSubmission()
@@ -99,7 +151,6 @@ namespace origo::rhi
         backend->Submitted(image.imageIndex, value);
         image.stage = Stage::Presentable;
         image.point = value;
-        textures[image.imageIndex].m_Impl->acquired = false;
         return PresentableImage(*this, image.acquisitionId, image.generation, image.imageIndex);
     }
 
@@ -134,7 +185,6 @@ namespace origo::rhi
             return detail::UsageError("cancel acquired image",
                                       "the pending list uses the acquired image");
         }
-        textures[outstanding->imageIndex].m_Impl->acquired = false;
         outstanding.reset();
         image.m_Owner = nullptr;
         return ReleasedImage{};
@@ -149,9 +199,7 @@ namespace origo::rhi
             return detail::UsageError("cancel acquired image",
                                       "the list is not the present queue's pending batch");
         }
-        const auto& texture = textures[outstanding->imageIndex].m_Impl;
-        if (auto error =
-                queue.RecordImageReturn(texture, *texture->backend, texture->desc, recordReturn))
+        if (auto error = queue.RecordImageReturn(Target(), recordReturn))
         {
             return std::move(*error);
         }
@@ -293,9 +341,14 @@ namespace origo::rhi
         {
             return owner.RememberFault(std::move(*error));
         }
-        return Swapchain(std::make_unique<Impl>(
+        auto impl = std::make_unique<Impl>(
             owner, presentQueue, target,
-            std::get<std::unique_ptr<detail::SwapchainBackend>>(std::move(created))));
+            std::get<std::unique_ptr<detail::SwapchainBackend>>(std::move(created)));
+        if (auto error = impl->RefreshImages())
+        {
+            return std::move(*error);
+        }
+        return Swapchain(std::move(impl));
     }
 
     std::optional<RhiError> Swapchain::Shutdown() &&
@@ -345,6 +398,10 @@ namespace origo::rhi
         {
             return *impl.owner.fault;
         }
+        if (impl.registrationError)
+        {
+            return *impl.registrationError;
+        }
         if (impl.outstanding)
         {
             return detail::UsageError("acquire swapchain image",
@@ -360,12 +417,10 @@ namespace origo::rhi
             return *status;
         }
         const auto [index, suboptimal] = std::get<detail::AcquiredIndex>(acquired);
-        auto& texture = impl.textures[index];
-        texture.m_Impl->acquired = true;
         const auto generation = impl.backend->GetInfo().generation;
         const auto id = nextAcquisitionId.fetch_add(1, std::memory_order_relaxed);
         impl.outstanding = Impl::Outstanding{id, generation, index};
-        return AcquiredImage(impl, texture, id, generation, index, suboptimal);
+        return AcquiredImage(impl, impl.CurrentImage(index), id, generation, index, suboptimal);
     }
 
     std::variant<PresentStatus, PresentNotEnqueued, RhiError>
@@ -472,11 +527,15 @@ namespace origo::rhi
         // A native generation can change even if collecting older generations fails.
         if (impl.backend->GetInfo().generation != generation)
         {
-            impl.RefreshImages();
+            impl.registrationError = impl.RefreshImages();
         }
         if (auto* error = std::get_if<RhiError>(&result))
         {
             return impl.owner.RememberFault(std::move(*error));
+        }
+        if (impl.registrationError)
+        {
+            return *impl.registrationError;
         }
         return result;
     }

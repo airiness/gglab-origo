@@ -6,25 +6,44 @@
 
 namespace origo::rhi
 {
-    void Queue::Impl::Batch::Use(const std::shared_ptr<detail::ResourceUse>& resource)
+    void Queue::Impl::Batch::Use(detail::ResourceUse& resource)
     {
-        if (std::ranges::find(uses, resource) == uses.end())
+        if (!resource.pending)
         {
-            uses.push_back(resource);
+            uses.push_back(&resource);
+            resource.pending = true;
         }
     }
 
-    bool Queue::Impl::Batch::Uses(const detail::ResourceUse& resource) const
+    void Queue::Impl::Batch::SettleUses(bool enqueued)
     {
-        return std::ranges::any_of(uses,
-                                   [&resource](const auto& use) { return use.get() == &resource; });
+        if (enqueued)
+        {
+            for (auto* resource : uses)
+            {
+                resource->lastSubmittedUse = value;
+            }
+        }
+        for (auto* buffer : readbacks)
+        {
+            if (enqueued)
+            {
+                buffer->latestCopy->completion = value;
+            }
+            else
+            {
+                buffer->latestCopy.reset();
+            }
+        }
+        readbacks.clear();
+        for (auto* resource : uses)
+        {
+            resource->pending = false;
+        }
+        uses.clear();
     }
 
-    Queue::Impl::~Impl()
-    {
-        // Recorded commands are released before the last references to their resources.
-        m_Storages.clear();
-    }
+    Queue::Impl::~Impl() = default;
 
     std::variant<size_t, RhiError> Queue::Impl::AcquireStorage()
     {
@@ -67,15 +86,13 @@ namespace origo::rhi
     void Queue::Impl::CompleteThrough(uint64_t value)
     {
         m_Completed = std::max(m_Completed, value);
-        while (!m_Batches.empty() && m_Batches.front().value <= m_Completed)
-        {
-            m_Batches.pop_front();
-        }
+        owner.resources.completed = m_Completed;
+        owner.resources.Collect();
     }
 
     void Queue::Impl::ReleaseCompletedStorage()
     {
-        const size_t recording = m_Pending ? m_Batches.back().storage : m_Storages.size();
+        const size_t recording = m_Batch ? m_Batch->storage : m_Storages.size();
         for (size_t index = 0; index < m_Storages.size(); ++index)
         {
             auto& storage = m_Storages[index];
@@ -126,34 +143,29 @@ namespace origo::rhi
         return m_Backend.DescribeTimeout(context);
     }
 
-    bool Queue::Impl::HasPendingUse(const detail::ResourceUse& resource) const
-    {
-        return m_Pending && m_Batches.back().Uses(resource);
-    }
-
     bool Queue::Impl::HasPendingImage() const
     {
-        return m_Pending && m_Batches.back().swapchainTarget;
+        return m_Batch && m_Batch->swapchainTarget;
     }
 
     bool Queue::Impl::TargetsPendingImage(const detail::ResourceUse& image) const
     {
-        return m_Pending && m_Batches.back().swapchainTarget == &image;
+        return m_Batch && m_Batch->swapchainTarget == &image;
     }
 
     std::optional<ImageLayout>
     Queue::Impl::PendingImageLayout(const detail::ResourceUse& image) const
     {
-        return TargetsPendingImage(image) ? m_Batches.back().swapchainLayout : std::nullopt;
+        return TargetsPendingImage(image) ? m_Batch->swapchainLayout : std::nullopt;
     }
 
     bool Queue::Impl::CanSubmitPending() const
     {
-        if (!m_Pending)
+        if (!m_Batch)
         {
             return false;
         }
-        const auto& batch = m_Batches.back();
+        const auto& batch = *m_Batch;
         return !batch.rendering && batch.recording != Recording::Invalid;
     }
 
@@ -165,37 +177,36 @@ namespace origo::rhi
         {
             return *owner.fault;
         }
-        if (!m_Pending || m_Batches.back().recording != Recording::Open ||
-            m_Batches.back().rendering != insideRendering)
+        if (!m_Batch || m_Batch->recording != Recording::Open ||
+            m_Batch->rendering != insideRendering)
         {
             return detail::UsageError(operation, "command list is in the wrong recording state");
         }
         return {};
     }
 
-    void Queue::Impl::UseResource(const std::shared_ptr<detail::ResourceUse>& resource)
+    void Queue::Impl::UseResource(detail::ResourceUse& resource)
     {
-        m_Batches.back().Use(resource);
+        m_Batch->Use(resource);
     }
 
-    std::optional<RhiError>
-    Queue::Impl::UseSwapchainImage(const std::shared_ptr<detail::ResourceUse>& image,
-                                   const char* operation)
+    std::optional<RhiError> Queue::Impl::UseSwapchainImage(detail::TextureSlot& image,
+                                                           const char* operation)
     {
-        auto& batch = m_Batches.back();
-        if (batch.swapchainTarget && batch.swapchainTarget != image.get())
+        auto& batch = *m_Batch;
+        if (batch.swapchainTarget && batch.swapchainTarget != &image)
         {
             return detail::UsageError(operation,
                                       "the batch already writes another swapchain image");
         }
-        batch.swapchainTarget = image.get();
         batch.Use(image);
+        batch.swapchainTarget = &image;
         return {};
     }
 
     detail::CommandStorage& Queue::Impl::Commands() const
     {
-        return *m_Storages[m_Batches.back().storage].backend;
+        return *m_Storages[m_Batch->storage].backend;
     }
 
     void Queue::Impl::RecordTextureBarrier(detail::TextureBackend& texture,
@@ -205,20 +216,20 @@ namespace origo::rhi
         Commands().Barrier(texture, transition);
         if (transition.before != transition.after && TargetsPendingImage(use))
         {
-            m_Batches.back().swapchainLayout = transition.after;
+            m_Batch->swapchainLayout = transition.after;
         }
     }
 
-    void Queue::Impl::RecordBufferBarrier(const std::shared_ptr<Buffer::Impl>& buffer,
-                                          AccessScope source, AccessScope destination)
+    void Queue::Impl::RecordBufferBarrier(detail::BufferSlot& buffer, AccessScope source,
+                                          AccessScope destination)
     {
-        auto& batch = m_Batches.back();
+        auto& batch = *m_Batch;
         batch.Use(buffer);
-        Commands().Barrier(*buffer->backend, source, destination);
+        Commands().Barrier(*buffer.backend, source, destination);
         if (source.access == Access::CopyWrite && destination.access == Access::HostRead &&
-            std::ranges::find(batch.readbacks, buffer.get()) != batch.readbacks.end())
+            std::ranges::find(batch.readbacks, &buffer) != batch.readbacks.end())
         {
-            buffer->latestCopy->hostReadBarrier = true;
+            buffer.latestCopy->hostReadBarrier = true;
         }
     }
 
@@ -226,71 +237,75 @@ namespace origo::rhi
                                            const std::array<float, 4>& color)
     {
         Commands().BeginClear(texture, desc, color);
-        m_Batches.back().rendering = true;
+        m_Batch->rendering = true;
     }
 
     void Queue::Impl::RecordEndRendering()
     {
         Commands().EndClear();
-        m_Batches.back().rendering = false;
+        m_Batch->rendering = false;
     }
 
-    uint64_t Queue::Impl::RecordReadbackCopy(const std::shared_ptr<detail::ResourceUse>& sourceUse,
-                                             detail::TextureBackend& source,
-                                             const TextureDesc& desc,
-                                             const std::shared_ptr<Buffer::Impl>& destination,
+    uint64_t Queue::Impl::RecordReadbackCopy(detail::TextureSlot& source,
+                                             detail::BufferSlot& destination,
                                              BufferImageLayout layout, size_t sizeBytes)
     {
-        auto& batch = m_Batches.back();
-        batch.Use(sourceUse);
-        batch.Use(destination);
-        if (std::ranges::find(batch.readbacks, destination.get()) == batch.readbacks.end())
+        auto& batch = *m_Batch;
+        // Reserve both resource references and the readback entry before publishing any use.
+        if (batch.uses.capacity() - batch.uses.size() < 2)
         {
-            batch.readbacks.push_back(destination.get());
+            batch.uses.reserve(batch.uses.size() * 2 + 2);
         }
-        const auto serial = ++destination->copySerial;
-        destination->latestCopy = Buffer::Impl::Copy{desc, layout, sizeBytes, serial};
-        Commands().Copy(source, desc, *destination->backend, layout);
+        if (std::ranges::find(batch.readbacks, &destination) == batch.readbacks.end())
+        {
+            batch.readbacks.push_back(&destination);
+        }
+        batch.Use(source);
+        batch.Use(destination);
+        const auto serial = ++destination.copySerial;
+        destination.latestCopy = detail::BufferSlot::Copy{source.desc, layout, sizeBytes, serial};
+        Commands().Copy(*source.backend, source.desc, *destination.backend, layout);
         return serial;
     }
 
     std::optional<RhiError>
-    Queue::Impl::RecordImageReturn(const std::shared_ptr<detail::ResourceUse>& image,
-                                   detail::TextureBackend& texture, const TextureDesc& desc,
+    Queue::Impl::RecordImageReturn(detail::TextureSlot& image,
                                    detail::RecordReturnCommands recordReturn)
     {
         if (auto error = RestartBatch())
         {
             return error;
         }
-        auto& batch = m_Batches.back();
+        auto& batch = *m_Batch;
         batch.Use(image);
-        batch.swapchainTarget = image.get();
-        recordReturn(Commands(), texture, desc);
+        batch.swapchainTarget = &image;
+        recordReturn(Commands(), *image.backend, image.desc);
         batch.swapchainLayout = ImageLayout::Present;
         return {};
     }
 
     std::optional<RhiError> Queue::Impl::RestartBatch()
     {
-        auto& batch = m_Batches.back();
-        for (auto* buffer : batch.readbacks)
+        auto& batch = *m_Batch;
+        auto& storage = m_Storages[batch.storage].backend;
+        if (!storage)
         {
-            buffer->latestCopy.reset();
+            return detail::UsageError("record swapchain return", "cancel the invalid list first");
         }
-        batch.readbacks.clear();
-        // The discarded commands never run. Earlier submissions keep their own references.
-        batch.uses.clear();
+        if (auto error = storage->Reset())
+        {
+            auto failure = owner.RememberFault(std::move(*error));
+            storage.reset();
+            batch.recording = Recording::Invalid;
+            return failure;
+        }
+        batch.SettleUses(false);
+        owner.resources.Collect();
         batch.swapchainTarget = nullptr;
         batch.swapchainLayout.reset();
         batch.rendering = false;
         batch.recording = Recording::Invalid;
-        auto& storage = Commands();
-        if (auto error = storage.Reset())
-        {
-            return owner.RememberFault(std::move(*error));
-        }
-        if (auto error = storage.Begin())
+        if (auto error = storage->Begin())
         {
             return owner.RememberFault(std::move(*error));
         }
@@ -301,7 +316,7 @@ namespace origo::rhi
     Queue::Impl::SubmitOutcome Queue::Impl::SubmitPending(const detail::SubmissionSync* present,
                                                           const char* context, RhiError& error)
     {
-        auto& batch = m_Batches.back();
+        auto& batch = *m_Batch;
         auto& commands = Commands();
         if (batch.recording == Recording::Open)
         {
@@ -321,8 +336,14 @@ namespace origo::rhi
         }
         if (auto* failed = std::get_if<RhiError>(&result))
         {
-            Quarantine();
+            if (failed->kind != RhiErrorKind::DeviceLost)
+            {
+                failed->kind = RhiErrorKind::ExecutionUnknown;
+            }
             error = owner.RememberFault(std::move(*failed));
+            // Unknown work cannot be reset. Backend retention protects its storage and payloads.
+            m_Storages[batch.storage].backend.reset();
+            FinishBatch(false);
             return SubmitOutcome::Lost;
         }
         Settle(true);
@@ -331,51 +352,30 @@ namespace origo::rhi
 
     void Queue::Impl::Settle(bool enqueued)
     {
-        auto& batch = m_Batches.back();
-        for (auto* buffer : batch.readbacks)
+        auto& batch = *m_Batch;
+        auto& storage = m_Storages[batch.storage];
+        if (enqueued)
         {
-            if (enqueued)
-            {
-                buffer->latestCopy->completion = batch.value;
-            }
-            else
-            {
-                buffer->latestCopy.reset();
-            }
+            storage.lastSubmission = batch.value;
+            m_Submitted = batch.value;
         }
-        batch.readbacks.clear();
-        m_Pending = false;
-        if (!enqueued)
+        else if (batch.recording == Recording::Invalid)
         {
-            // The batch never runs. Earlier submissions keep their own resource references. The
-            // native commands are discarded before the batch releases the resources they name,
-            // and a storage that cannot be reset leaves the pool.
-            auto& storage = m_Storages[batch.storage].backend;
-            if (batch.recording == Recording::Invalid)
-            {
-                storage.reset();
-            }
-            else if (auto error = storage->Reset())
-            {
-                storage.reset();
-                static_cast<void>(owner.RememberFault(std::move(*error)));
-            }
-            m_Batches.pop_back();
-            return;
+            storage.backend.reset();
         }
-        m_Storages[batch.storage].lastSubmission = batch.value;
-        for (const auto& resource : batch.uses)
+        else if (auto error = storage.backend->Reset())
         {
-            resource->lastSubmittedUse = batch.value;
+            static_cast<void>(owner.RememberFault(std::move(*error)));
+            storage.backend.reset();
         }
-        m_Submitted = batch.value;
+        FinishBatch(enqueued);
     }
 
-    void Queue::Impl::Quarantine()
+    void Queue::Impl::FinishBatch(bool enqueued)
     {
-        // Keep the command storage and every resource reference until device teardown. The
-        // abandoned value must never become a public completion point.
-        m_Pending = false;
+        m_Batch->SettleUses(enqueued);
+        m_Batch.reset();
+        owner.resources.Collect();
     }
 
     RhiError Queue::Impl::DescribeCompletion(RhiError error) const
@@ -392,7 +392,7 @@ namespace origo::rhi
         {
             return *owner.fault;
         }
-        if (m_Pending)
+        if (m_Batch)
         {
             return detail::UsageError("begin command list",
                                       "the queue already has a pending batch");
@@ -419,8 +419,7 @@ namespace origo::rhi
             m_Storages[index].backend.reset();
             return owner.RememberFault(std::move(*error));
         }
-        m_Batches.push_back({m_Submitted + 1, index});
-        m_Pending = true;
+        m_Batch.emplace(Batch{m_Submitted + 1, index});
         return {};
     }
 
@@ -562,7 +561,7 @@ namespace origo::rhi
     {
         m_Impl->owner.CheckThread();
         // An abandoned list has no published point. Earlier submissions keep their own
-        // references, so discarding the unsubmitted commands is safe even on the error path.
+        // completion requirements, so discarding the unsubmitted commands is safe even on the error path.
         m_Impl->DiscardPending();
     }
 

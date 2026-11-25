@@ -42,8 +42,8 @@ namespace origo::rhi::tests
     ImageRecord DescribeImage(const PresentableImage& image, SyncPoint point);
     bool IsUsageError(const RhiError* error);
 
-    std::optional<RhiError> BeginColorTarget(CommandList& list, const Texture& texture);
-    std::optional<RhiError> FinishClear(CommandList& list, const Texture& texture,
+    std::optional<RhiError> BeginColorTarget(CommandList& list, const AcquiredImage& image);
+    std::optional<RhiError> FinishClear(CommandList& list, const AcquiredImage& image,
                                         const ClearColor& color);
     std::variant<CommandList, RhiError> RecordFrame(Queue& queue, AcquiredImage& image,
                                                     const ClearColor& color);

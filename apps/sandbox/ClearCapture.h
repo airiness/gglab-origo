@@ -15,7 +15,8 @@ namespace origo::sandbox
 
     // Clears the whole target and leaves it in `after`. The window and offscreen paths both
     // record their frames with it.
-    std::optional<rhi::RhiError> RecordClear(rhi::CommandList& list, const rhi::Texture& target,
+    std::optional<rhi::RhiError> RecordClear(rhi::CommandList& list,
+                                             const rhi::AcquiredImage& image,
                                              rhi::ImageLayout before, rhi::ImageLayout after,
                                              const ClearColor& color);
 

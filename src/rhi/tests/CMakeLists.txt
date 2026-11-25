@@ -18,6 +18,7 @@ add_executable(origo-rhi-contract-tests EXCLUDE_FROM_ALL
     ContractTests.cpp
     FakeBackend.cpp
     FakeBackend.h
+    ResourceContractTests.cpp
 )
 if(WIN32)
     target_sources(origo-rhi-contract-tests PRIVATE WindowContractTests.cpp)
@@ -54,7 +55,8 @@ if(BUILD_TESTING)
     add_test(NAME origo-rhi-adapter-selection COMMAND origo-rhi-adapter-selection-tests)
     set_property(TARGET origo-rhi-contract-tests PROPERTY EXCLUDE_FROM_ALL OFF)
     foreach(scenario IN ITEMS smoke submit-not-enqueued cancel-rejected-submit wait-timeout
-                              device-lost execution-unknown shutdown-timeout)
+                              device-lost execution-unknown shutdown-timeout resource-identity
+                              resource-retirement resource-readback)
         add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})
     endforeach()
     if(WIN32)
@@ -63,7 +65,7 @@ if(BUILD_TESTING)
                 present-not-enqueued cleanup-present-not-enqueued present-error-returned
                 present-execution-unknown wait-timeout wait-exhausted
                 shutdown-timeout shutdown-unconfirmed device-lost execution-unknown
-                rebuild-collect-error rebuild-device-lost)
+                rebuild-collect-error rebuild-device-lost expired-acquisition)
             add_test(NAME origo-rhi-contract-window-${scenario}
                      COMMAND origo-rhi-contract-tests window-${scenario})
         endforeach()

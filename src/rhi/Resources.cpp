@@ -5,68 +5,172 @@
 
 namespace origo::rhi
 {
-    Texture::Texture(std::shared_ptr<Impl> impl) : m_Impl(std::move(impl))
+    void detail::DeviceResources::AddBorrow()
     {
-        ++m_Impl->owner.liveChildren;
+        ++owner.liveChildren;
     }
-    Texture::Texture(Texture&&) noexcept = default;
 
-    Texture::~Texture()
+    void detail::DeviceResources::Release(TextureHandle handle) noexcept
     {
-        if (m_Impl)
+        owner.CheckThread();
+        textures.Retire(handle, ReclaimThrough());
+        --owner.liveChildren;
+    }
+
+    void detail::DeviceResources::Release(BufferHandle handle) noexcept
+    {
+        owner.CheckThread();
+        buffers.Retire(handle, ReclaimThrough());
+        --owner.liveChildren;
+    }
+
+    void detail::DeviceResources::Unmap(BufferHandle handle) noexcept
+    {
+        owner.CheckThread();
+        auto& buffer = buffers.BorrowedSlot(handle);
+        buffer.backend->Unmap();
+        buffer.mapped = false;
+        --owner.liveChildren;
+        Collect();
+    }
+
+    void detail::DeviceResources::Collect()
+    {
+        if (const auto value = ReclaimThrough())
         {
-            m_Impl->owner.CheckThread();
-            --m_Impl->owner.liveChildren;
+            textures.Collect(*value);
+            buffers.Collect(*value);
         }
     }
 
-    TextureDesc Texture::GetDesc() const
+    std::optional<uint64_t> detail::DeviceResources::ReclaimThrough() const
     {
-        m_Impl->owner.CheckThread();
-        return m_Impl->desc;
+        if (retained)
+        {
+            return {};
+        }
+        return lost ? std::numeric_limits<uint64_t>::max() : completed;
     }
 
-    std::variant<Texture, RhiError> Device::CreateTexture(const TextureDesc& desc)
+    OwnedTexture::OwnedTexture(detail::DeviceResources& resources, TextureHandle handle)
+        : m_Resources(&resources), m_Handle(handle)
     {
+        resources.AddBorrow();
+    }
+
+    OwnedTexture::OwnedTexture(OwnedTexture&& other) noexcept
+        : m_Resources(std::exchange(other.m_Resources, nullptr)),
+          m_Handle(std::exchange(other.m_Handle, {}))
+    {
+    }
+
+    OwnedTexture& OwnedTexture::operator=(OwnedTexture&& other) noexcept
+    {
+        if (this != &other)
+        {
+            Reset();
+            m_Resources = std::exchange(other.m_Resources, nullptr);
+            m_Handle = std::exchange(other.m_Handle, {});
+        }
+        return *this;
+    }
+
+    OwnedTexture::~OwnedTexture()
+    {
+        Reset();
+    }
+
+    void OwnedTexture::Reset() noexcept
+    {
+        if (auto* resources = std::exchange(m_Resources, nullptr))
+        {
+            resources->Release(std::exchange(m_Handle, {}));
+        }
+    }
+
+    std::variant<OwnedTexture, RhiError> Device::CreateTexture(const TextureDesc& desc)
+    {
+        constexpr const char* operation = "create texture";
         auto& owner = *m_Impl;
         owner.CheckThread();
         if (owner.fault)
         {
             return *owner.fault;
         }
-        if (!detail::IsColorTexture(desc) || desc.width > owner.backend->MaxColorExtent().width ||
-            desc.height > owner.backend->MaxColorExtent().height)
+        const auto extent = owner.backend->MaxColorExtent();
+        if (!detail::IsColorTexture(desc) || desc.width > extent.width ||
+            desc.height > extent.height)
         {
-            return detail::UsageError("create texture", "unsupported texture description");
+            return detail::UsageError(operation, "unsupported texture description");
         }
-        auto impl = std::make_shared<Texture::Impl>(owner, desc);
+        auto& registry = owner.resources.textures;
+        const auto index = registry.Reserve();
+        if (!index)
+        {
+            return RhiError{operation, "texture slots are exhausted"};
+        }
         auto allocated = owner.backend->CreateTexture(desc);
         if (auto* error = std::get_if<RhiError>(&allocated))
         {
+            registry.Discard(index);
             return owner.RememberFault(std::move(*error));
         }
-        impl->backend = std::get<std::unique_ptr<detail::TextureBackend>>(std::move(allocated));
-        return Texture(std::move(impl));
+        detail::TextureSlot slot;
+        slot.desc = desc;
+        slot.backend = std::get<std::unique_ptr<detail::TextureBackend>>(std::move(allocated));
+        return OwnedTexture(owner.resources, registry.Publish(index, std::move(slot)));
     }
 
-    Buffer::Buffer(std::shared_ptr<Impl> impl) : m_Impl(std::move(impl))
+    std::variant<TextureDesc, RhiError> Device::GetTextureDesc(TextureHandle handle) const
     {
-        ++m_Impl->owner.liveChildren;
-    }
-    Buffer::Buffer(Buffer&&) noexcept = default;
-
-    Buffer::~Buffer()
-    {
-        if (m_Impl)
+        auto& owner = *m_Impl;
+        owner.CheckThread();
+        if (const auto* texture = owner.resources.textures.Find(handle))
         {
-            m_Impl->owner.CheckThread();
-            ORIGO_DEV_ASSERT(!m_Impl->mapped);
-            --m_Impl->owner.liveChildren;
+            return texture->desc;
+        }
+        return detail::UsageError("query texture description", "texture handle is invalid");
+    }
+
+    OwnedBuffer::OwnedBuffer(detail::DeviceResources& resources, BufferHandle handle)
+        : m_Resources(&resources), m_Handle(handle)
+    {
+        resources.AddBorrow();
+    }
+
+    OwnedBuffer::OwnedBuffer(OwnedBuffer&& other) noexcept
+        : m_Resources(std::exchange(other.m_Resources, nullptr)),
+          m_Handle(std::exchange(other.m_Handle, {}))
+    {
+    }
+
+    OwnedBuffer& OwnedBuffer::operator=(OwnedBuffer&& other) noexcept
+    {
+        if (this != &other)
+        {
+            Reset();
+            m_Resources = std::exchange(other.m_Resources, nullptr);
+            m_Handle = std::exchange(other.m_Handle, {});
+        }
+        return *this;
+    }
+
+    OwnedBuffer::~OwnedBuffer()
+    {
+        Reset();
+    }
+
+    void OwnedBuffer::Reset() noexcept
+    {
+        if (auto* resources = std::exchange(m_Resources, nullptr))
+        {
+            resources->Release(std::exchange(m_Handle, {}));
         }
     }
 
-    std::variant<Buffer, RhiError> Device::CreateReadbackBuffer(uint64_t sizeBytes)
+    std::variant<OwnedBuffer, RhiError> Device::CreateReadbackBuffer(uint64_t sizeBytes)
     {
+        constexpr const char* operation = "create readback buffer";
         auto& owner = *m_Impl;
         owner.CheckThread();
         if (owner.fault)
@@ -76,38 +180,47 @@ namespace origo::rhi
         if (!sizeBytes || sizeBytes > owner.backend->MaxBufferSize() ||
             sizeBytes > std::numeric_limits<size_t>::max())
         {
-            return detail::UsageError("create readback buffer", "unsupported buffer size");
+            return detail::UsageError(operation, "unsupported buffer size");
         }
-        auto impl = std::make_shared<Buffer::Impl>(owner, sizeBytes);
+        auto& registry = owner.resources.buffers;
+        const auto index = registry.Reserve();
+        if (!index)
+        {
+            return RhiError{operation, "buffer slots are exhausted"};
+        }
         auto allocated = owner.backend->CreateReadbackBuffer(sizeBytes);
         if (auto* error = std::get_if<RhiError>(&allocated))
         {
+            registry.Discard(index);
             return owner.RememberFault(std::move(*error));
         }
-        impl->backend = std::get<std::unique_ptr<detail::BufferBackend>>(std::move(allocated));
-        return Buffer(std::move(impl));
+        detail::BufferSlot slot;
+        slot.sizeBytes = sizeBytes;
+        slot.backend = std::get<std::unique_ptr<detail::BufferBackend>>(std::move(allocated));
+        return OwnedBuffer(owner.resources, registry.Publish(index, std::move(slot)));
     }
 
-    std::variant<ReadbackBufferMapping, RhiError> Buffer::Map(const ReadbackRecord& record)
+    std::variant<ReadbackBufferMapping, RhiError> Device::MapReadback(BufferHandle handle,
+                                                                      const ReadbackRecord& record)
     {
         constexpr const char* operation = "map readback";
-        if (!m_Impl)
-        {
-            return detail::UsageError(operation, "no buffer");
-        }
-        auto& impl = *m_Impl;
-        auto& owner = impl.owner;
+        auto& owner = *m_Impl;
         owner.CheckThread();
         if (owner.fault)
         {
             return *owner.fault;
         }
-        const auto& copy = impl.latestCopy;
-        if (record.m_BufferId != impl.id || !copy || record.m_Serial != copy->serial)
+        auto* buffer = owner.resources.buffers.Find(handle);
+        if (!buffer)
+        {
+            return detail::UsageError(operation, "buffer handle is invalid");
+        }
+        const auto& copy = buffer->latestCopy;
+        if (record.m_Buffer != handle || !copy || record.m_Serial != copy->serial)
         {
             return detail::UsageError(operation, "record is not this buffer's current copy");
         }
-        if (impl.mapped)
+        if (buffer->mapped)
         {
             return detail::UsageError(operation, "buffer is already mapped");
         }
@@ -115,63 +228,64 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "copy has no submitted host-read barrier");
         }
-        auto& queue = *owner.graphics.m_Impl;
-        if (queue.HasPendingUse(impl))
+        if (buffer->pending)
         {
             return detail::UsageError(operation, "buffer is referenced by a pending list");
         }
-        if (impl.lastSubmittedUse > queue.LastCompleted())
+        auto& queue = *owner.graphics.m_Impl;
+        if (buffer->lastSubmittedUse > queue.LastCompleted())
         {
             if (auto error = queue.Poll())
             {
                 return std::move(*error);
             }
-            if (impl.lastSubmittedUse > queue.LastCompleted())
+            if (buffer->lastSubmittedUse > queue.LastCompleted())
             {
                 return detail::UsageError(operation, "buffer use has not completed");
             }
         }
-        auto mapped = impl.backend->Map(copy->layout.offsetBytes, copy->sizeBytes);
+        auto mapped = buffer->backend->Map(copy->layout.offsetBytes, copy->sizeBytes);
         if (auto* error = std::get_if<RhiError>(&mapped))
         {
             return owner.RememberFault(std::move(*error));
         }
-        return ReadbackBufferMapping(m_Impl, std::get<std::span<const std::byte>>(mapped));
+        buffer->mapped = true;
+        owner.resources.AddBorrow();
+        return ReadbackBufferMapping(owner.resources, handle, copy->texture, copy->layout,
+                                     std::get<std::span<const std::byte>>(mapped));
     }
 
-    ReadbackBufferMapping::ReadbackBufferMapping(std::shared_ptr<Buffer::Impl> impl,
+    ReadbackBufferMapping::ReadbackBufferMapping(detail::DeviceResources& resources,
+                                                 BufferHandle handle, TextureDesc texture,
+                                                 BufferImageLayout layout,
                                                  std::span<const std::byte> bytes)
-        : m_Impl(std::move(impl)), m_Bytes(bytes)
+        : m_Resources(&resources), m_Handle(handle), m_Texture(texture), m_Layout(layout),
+          m_Bytes(bytes)
     {
-        m_Impl->mapped = true;
-        ++m_Impl->owner.liveChildren;
     }
 
     ReadbackBufferMapping::ReadbackBufferMapping(ReadbackBufferMapping&& other) noexcept
-        : m_Impl(std::move(other.m_Impl)), m_Bytes(std::exchange(other.m_Bytes, {}))
+        : m_Resources(std::exchange(other.m_Resources, nullptr)), m_Handle(other.m_Handle),
+          m_Texture(other.m_Texture), m_Layout(other.m_Layout),
+          m_Bytes(std::exchange(other.m_Bytes, {}))
     {
     }
 
     ReadbackBufferMapping::~ReadbackBufferMapping()
     {
-        if (m_Impl)
+        if (m_Resources)
         {
-            m_Impl->owner.CheckThread();
-            m_Impl->backend->Unmap();
-            m_Impl->mapped = false;
-            --m_Impl->owner.liveChildren;
+            m_Resources->Unmap(m_Handle);
         }
     }
 
     TextureDesc ReadbackBufferMapping::GetTextureDesc() const
     {
-        m_Impl->owner.CheckThread();
-        return m_Impl->latestCopy->texture;
+        return m_Texture;
     }
 
     BufferImageLayout ReadbackBufferMapping::GetLayout() const
     {
-        m_Impl->owner.CheckThread();
-        return m_Impl->latestCopy->layout;
+        return m_Layout;
     }
 }

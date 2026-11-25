@@ -25,6 +25,7 @@ namespace origo::rhi::tests
 
     // Returns true when the name identifies a window contract.
     bool RunWindowContract(std::string_view name);
+    bool RunResourceContract(std::string_view name);
 
     inline void Require(bool condition, const std::string& message)
     {

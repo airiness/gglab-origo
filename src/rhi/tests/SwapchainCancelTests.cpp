@@ -54,8 +54,7 @@ namespace origo::rhi::tests
                     "window cancellation test", "an empty list produced a presentable image", {}};
             }
 
-            const auto& texture = image.GetTexture();
-            if (auto error = BeginColorTarget(list, texture))
+            if (auto error = BeginColorTarget(list, image))
             {
                 return std::move(*error);
             }
@@ -66,7 +65,7 @@ namespace origo::rhi::tests
                                 "a list without a Present layout was submitted",
                                 {}};
             }
-            if (auto error = FinishClear(list, texture, kRed))
+            if (auto error = FinishClear(list, image, kRed))
             {
                 return std::move(*error);
             }

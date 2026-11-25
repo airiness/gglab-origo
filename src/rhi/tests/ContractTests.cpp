@@ -37,7 +37,7 @@ namespace
         auto texture = Take(device.CreateTexture(kTarget));
         auto& queue = device.GetGraphicsQueue();
         auto list = Take(queue.Begin());
-        Check(list.Barrier(texture, kToColorTarget));
+        Check(list.Barrier(texture.GetHandle(), kToColorTarget));
         return queue.Submit(std::move(list));
     }
 
@@ -65,9 +65,9 @@ namespace
             const auto unfinished = list.EndRendering();
             Require(unfinished && unfinished->kind == RhiErrorKind::InvalidUsage,
                     "ending rendering before it began was accepted");
-            Check(list.Barrier(texture, kToColorTarget));
-            Check(list.BeginRendering(texture, {1.0f, 0.0f, 0.0f, 1.0f}));
-            const auto barrier = list.Barrier(texture, kToColorTarget);
+            Check(list.Barrier(texture.GetHandle(), kToColorTarget));
+            Check(list.BeginRendering(texture.GetHandle(), {1.0f, 0.0f, 0.0f, 1.0f}));
+            const auto barrier = list.Barrier(texture.GetHandle(), kToColorTarget);
             Require(barrier && barrier->kind == RhiErrorKind::InvalidUsage,
                     "a barrier inside rendering was accepted");
             const auto submittedEarly = Take<rhi::RhiError>(queue.Submit(std::move(list)));
@@ -190,8 +190,8 @@ namespace
                     "the first batch did not finish before the fault");
 
             RequireError(Take<rhi::RhiError>(SubmitTexture(device)), fault);
-            Require(gpu.live.textures == 1,
-                    "the faulted batch released its texture before teardown");
+            Require(gpu.live.textures == (kind == RhiErrorKind::ExecutionUnknown ? size_t{1} : 0),
+                    "the faulted batch did not settle the texture according to the fault type");
             const auto callCount = gpu.calls.size();
             RequireError(Take<rhi::RhiError>(queue.Begin()), fault);
             RequireError(Take<rhi::RhiError>(queue.Query(first)), fault);
@@ -274,6 +274,10 @@ int main(int argc, char** argv)
                 test.check();
                 return 0;
             }
+        }
+        if (origo::rhi::tests::RunResourceContract(name))
+        {
+            return 0;
         }
 #if ORIGO_PLATFORM(WINDOWS)
         if (origo::rhi::tests::RunWindowContract(name))

@@ -13,6 +13,20 @@ namespace origo::rhi
         return next.fetch_add(1, std::memory_order_relaxed);
     }
 
+    uint64_t detail::TakeDeviceId()
+    {
+        static std::atomic<uint64_t> next{1};
+        auto id = next.load(std::memory_order_relaxed);
+        while (id)
+        {
+            if (next.compare_exchange_weak(id, id + 1, std::memory_order_relaxed))
+            {
+                return id;
+            }
+        }
+        return 0;
+    }
+
     RhiError detail::UsageError(const char* operation, const char* message)
     {
         return {operation, message, {}, RhiErrorKind::InvalidUsage};
@@ -56,9 +70,11 @@ namespace origo::rhi
                              GetCopySize(desc, pitch)};
     }
 
-    Device::Impl::Impl(Instance::Impl& owner, detail::CreatedDevice created, bool presentation)
+    Device::Impl::Impl(Instance::Impl& owner, detail::CreatedDevice created, bool presentation,
+                       uint64_t id)
         : instance(owner), backend(std::move(created.backend)), adapter(std::move(created.info)),
-          presentation(presentation), graphics(std::make_unique<Queue::Impl>(*this))
+          presentation(presentation), resources(*this, id),
+          graphics(std::make_unique<Queue::Impl>(*this))
     {
     }
 
@@ -68,6 +84,15 @@ namespace origo::rhi
                        error.kind == RhiErrorKind::ExecutionUnknown))
         {
             fault = error;
+            if (error.kind == RhiErrorKind::ExecutionUnknown)
+            {
+                RetainNativeUntilExit();
+            }
+            else
+            {
+                resources.lost = true;
+                resources.Collect();
+            }
         }
         return error;
     }
@@ -110,6 +135,7 @@ namespace origo::rhi
     {
         // A child may already have abandoned its native handles. Keep its parents alive
         // even if a later wait succeeds or confirms device loss.
+        resources.retained = true;
         backend->RetainNativeUntilExit();
         instance->backend->RetainNativeUntilExit();
     }

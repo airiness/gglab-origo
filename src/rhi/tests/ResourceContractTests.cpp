@@ -1,0 +1,250 @@
+#include "ContractTestSupport.h"
+#include "ResourceRegistry.h"
+
+#include <limits>
+
+namespace origo::rhi::detail
+{
+    struct ResourceRegistryAccess
+    {
+        static void SetLastGeneration(ResourceRegistry<TextureHandle, TextureSlot>& registry,
+                                      uint32_t index)
+        {
+            registry.At(index).generation = std::numeric_limits<uint64_t>::max();
+        }
+    };
+}
+
+namespace origo::rhi::tests
+{
+    namespace
+    {
+        static_assert(std::is_trivially_copyable_v<BufferHandle>);
+        static_assert(std::is_trivially_copyable_v<TextureHandle>);
+        static_assert(!std::is_convertible_v<BufferHandle, TextureHandle>);
+        static_assert(!std::is_convertible_v<TextureHandle, BufferHandle>);
+        static_assert(std::is_move_assignable_v<OwnedBuffer> &&
+                      !std::is_copy_constructible_v<OwnedBuffer>);
+        static_assert(std::is_move_assignable_v<OwnedTexture> &&
+                      !std::is_copy_constructible_v<OwnedTexture>);
+
+        constexpr TextureDesc kTarget{4, 4};
+        constexpr AccessScope kCopyWrite{PipelineStage::Copy, Access::CopyWrite};
+        constexpr AccessScope kHostRead{PipelineStage::Host, Access::HostRead};
+        constexpr TextureTransition kToColor{
+            ImageLayout::Undefined,
+            ImageLayout::ColorAttachment,
+            {},
+            {PipelineStage::ColorAttachmentOutput, Access::ColorAttachmentWrite}};
+
+        template <typename... Results>
+        void RequireUsage(const std::variant<Results...>& result, const char* message)
+        {
+            const auto* error = std::get_if<RhiError>(&result);
+            Require(error && error->kind == RhiErrorKind::InvalidUsage, message);
+        }
+
+        void RequireUsage(const std::optional<RhiError>& error, const char* message)
+        {
+            Require(error && error->kind == RhiErrorKind::InvalidUsage, message);
+        }
+
+        void CheckGenerationExhaustion()
+        {
+            detail::ResourceRegistry<TextureHandle, detail::TextureSlot> registry(1);
+            const auto index = registry.Reserve();
+            registry.Discard(index);
+            Require(registry.Reserve() == index, "discarded slot was not returned to the table");
+            const auto stale = registry.Publish(index, {});
+            registry.Retire(stale);
+            registry.Collect(0);
+            Require(registry.Reserve() == index, "completed slot was not reused");
+            detail::ResourceRegistryAccess::SetLastGeneration(registry, index);
+            const auto last = registry.Publish(index, {});
+            Require(!registry.Find(stale) && registry.Find(last),
+                    "reissued slot accepted its previous generation");
+            registry.Retire(last);
+            registry.Collect(0);
+            Require(!registry.Find(last) && registry.Reserve() != index,
+                    "the exhausted slot was reused");
+        }
+
+        void CheckIdentity()
+        {
+            CheckGenerationExhaustion();
+            fake::Gpu gpu;
+            fake::Gpu otherGpu;
+            const RhiError creationFailed{"create texture view", "allocation failed"};
+            gpu.Plan(Operation::CreateTexture, 1, creationFailed);
+            gpu.Plan(Operation::CreateBuffer, 1, creationFailed);
+            {
+                auto instance = fake::CreateInstance(gpu);
+                auto otherInstance = fake::CreateInstance(otherGpu);
+                auto device = CreateDevice(instance);
+                auto otherDevice = CreateDevice(otherInstance);
+                RequireError(Take<RhiError>(device.CreateTexture(kTarget)), creationFailed);
+                RequireError(Take<RhiError>(device.CreateReadbackBuffer(64)), creationFailed);
+                Require(!gpu.live.textures && !gpu.live.buffers,
+                        "failed creation left a live payload");
+                auto owner = Take(device.CreateTexture(kTarget));
+                auto replaced = Take(device.CreateTexture(kTarget));
+                const auto first = owner.GetHandle();
+                const auto dropped = replaced.GetHandle();
+                auto moved = std::move(device);
+                Require(Take(moved.GetTextureDesc(first)).width == kTarget.width,
+                        "moving a device invalidated its handle");
+                replaced = std::move(owner);
+                Require(owner.GetHandle() == TextureHandle{} && replaced.GetHandle() == first &&
+                            gpu.live.textures == 1,
+                        "move assignment did not transfer exactly one ownership");
+                auto* same = &replaced;
+                replaced = std::move(*same);
+                Require(replaced.GetHandle() == first, "self-move changed ownership");
+                RequireUsage(moved.GetTextureDesc(dropped), "a retired handle was queried");
+                RequireUsage(moved.GetTextureDesc({}), "an empty handle was queried");
+                RequireUsage(otherDevice.GetTextureDesc(first), "a foreign handle was queried");
+                auto list = Take(otherDevice.GetGraphicsQueue().Begin());
+                RequireUsage(list.Barrier(first, kToColor), "a foreign handle was recorded");
+                Require(!otherGpu.CountCalls(Operation::RecordResource),
+                        "foreign validation reached the backend");
+                Take(otherDevice.GetGraphicsQueue().Cancel(std::move(list)));
+                RequireUsage(std::move(moved).Shutdown(), "shutdown accepted a live owner");
+                replaced.Reset();
+                replaced.Reset();
+                Check(std::move(moved).Shutdown());
+
+                auto replacement = CreateDevice(instance);
+                auto fresh = Take(replacement.CreateTexture(kTarget));
+                RequireUsage(replacement.GetTextureDesc(first),
+                             "a new device on the same adapter accepted the old handle");
+                Require(Take(replacement.GetTextureDesc(fresh.GetHandle())).height ==
+                            kTarget.height,
+                        "the new device could not use its own resource");
+                fresh.Reset();
+                Check(std::move(replacement).Shutdown());
+                Check(std::move(otherDevice).Shutdown());
+            }
+            RequireClean(gpu);
+            RequireClean(otherGpu);
+        }
+
+        void CheckRetirement()
+        {
+            fake::Gpu gpu;
+            {
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateDevice(instance);
+                auto& queue = device.GetGraphicsQueue();
+                auto texture = Take(device.CreateTexture(kTarget));
+                const auto handle = texture.GetHandle();
+                auto first = Take(queue.Begin());
+                Check(first.Barrier(handle, kToColor));
+                const auto firstPoint = Take(queue.Submit(std::move(first)));
+                auto second = Take(queue.Begin());
+                Check(second.Barrier(handle, kToColor));
+                texture.Reset();
+                RequireUsage(second.Barrier(handle, kToColor),
+                             "a retired handle still recorded in its original batch");
+                Require(gpu.CountCalls(Operation::RecordResource) == 2,
+                        "retired validation reached the backend");
+                const auto secondPoint = Take(queue.Submit(std::move(second)));
+                gpu.Complete(firstPoint.GetValue());
+                Require(Take(queue.Query(firstPoint)) == CompletionStatus::Completed &&
+                            gpu.live.textures == 1,
+                        "completing the first submission retired the second one's texture");
+                gpu.Complete(secondPoint.GetValue());
+                Require(Take(queue.Query(secondPoint)) == CompletionStatus::Completed &&
+                            !gpu.live.textures,
+                        "the texture was not retired at the last submitted point");
+
+                auto replacement = Take(device.CreateTexture(kTarget));
+                auto discarded = Take(queue.Begin());
+                RequireUsage(discarded.Barrier(handle, kToColor),
+                             "old handle accepted after slot reuse");
+                Check(discarded.Barrier(replacement.GetHandle(), kToColor));
+                replacement.Reset();
+                const auto beforeCancel = gpu.calls.size();
+                Require(!Take(queue.Cancel(std::move(discarded))), "cancel published a point");
+                Require(!gpu.live.textures && gpu.calls.size() == beforeCancel + 2 &&
+                            gpu.calls[beforeCancel].operation == Operation::Reset &&
+                            gpu.calls[beforeCancel + 1].operation == Operation::DestroyResource,
+                        "cancel did not discard native commands before retiring their texture");
+                Check(std::move(device).Shutdown());
+            }
+            RequireClean(gpu);
+        }
+
+        void CheckMapping()
+        {
+            fake::Gpu gpu;
+            const RhiError mapFailed{"map readback", "native map failed"};
+            gpu.Plan(Operation::Map, 1, mapFailed);
+            {
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateDevice(instance);
+                auto& queue = device.GetGraphicsQueue();
+                auto texture = Take(device.CreateTexture(kTarget));
+                const auto footprint = Take(device.GetCopyFootprint(kTarget));
+                auto buffer = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
+                const auto handle = buffer.GetHandle();
+                constexpr uint64_t kOffset = 0;
+                auto list = Take(queue.Begin());
+                const auto copy = Take(list.CopyTextureToBuffer(
+                    texture.GetHandle(), handle, {kOffset, footprint.rowPitchBytes}));
+                Check(list.Barrier(handle, kCopyWrite, kHostRead));
+                const auto point = Take(queue.Submit(std::move(list)));
+                RequireUsage(device.MapReadback(handle, copy), "in-flight readback was mapped");
+                gpu.Complete(point.GetValue());
+                RequireError(Take<RhiError>(device.MapReadback(handle, copy)), mapFailed);
+                texture.Reset();
+                {
+                    auto mapping = Take(device.MapReadback(handle, copy));
+                    RequireUsage(device.MapReadback(handle, copy), "a second mapping was issued");
+                    auto pending = Take(queue.Begin());
+                    RequireUsage(pending.Barrier(handle, kCopyWrite, kHostRead),
+                                 "GPU use of a mapped buffer was recorded");
+                    Take(queue.Cancel(std::move(pending)));
+                    auto moved = std::move(mapping);
+                    buffer.Reset();
+                    RequireUsage(device.MapReadback(handle, copy), "a retired buffer was mapped");
+                    RequireUsage(std::move(device).Shutdown(), "shutdown accepted a live mapping");
+                    Require(gpu.live.buffers == 1 &&
+                                moved.GetBytes().size() == footprint.sizeBytes &&
+                                moved.GetTextureDesc().height == kTarget.height,
+                            "the live mapping did not protect its buffer and metadata");
+                }
+                Require(!gpu.live.buffers && gpu.CountCalls(Operation::Unmap) == 1 &&
+                            gpu.calls[gpu.calls.size() - 2].operation == Operation::Unmap &&
+                            gpu.calls.back().operation == Operation::DestroyResource,
+                        "releasing a mapping did not unmap before retirement");
+                auto replacement = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
+                RequireUsage(device.MapReadback(replacement.GetHandle(), copy),
+                             "a record from a previous generation was accepted");
+                replacement.Reset();
+                Check(std::move(device).Shutdown());
+            }
+            RequireClean(gpu);
+        }
+    }
+
+    bool RunResourceContract(std::string_view name)
+    {
+        if (name == "resource-identity")
+        {
+            CheckIdentity();
+        }
+        else if (name == "resource-retirement")
+        {
+            CheckRetirement();
+        }
+        else if (name == "resource-readback")
+        {
+            CheckMapping();
+        }
+        else
+        {
+            return false;
+        }
+        return true;
+    }
+}

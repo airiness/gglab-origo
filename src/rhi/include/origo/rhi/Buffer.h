@@ -1,13 +1,10 @@
 #pragma once
 
-#include <origo/rhi/RhiError.h>
 #include <origo/rhi/Texture.h>
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <span>
-#include <variant>
 
 namespace origo::rhi
 {
@@ -21,38 +18,31 @@ namespace origo::rhi
     {
     private:
         friend class CommandList;
-        friend class Buffer;
+        friend class Device;
 
-        ReadbackRecord(uint64_t bufferId, uint64_t serial) : m_BufferId(bufferId), m_Serial(serial)
-        {
-        }
+        ReadbackRecord(BufferHandle buffer, uint64_t serial) : m_Buffer(buffer), m_Serial(serial) {}
 
-        uint64_t m_BufferId;
+        BufferHandle m_Buffer;
         uint64_t m_Serial;
     };
 
-    class ReadbackBufferMapping;
-
-    class Buffer
+    class OwnedBuffer
     {
     public:
-        Buffer(Buffer&&) noexcept;
-        ~Buffer();
+        OwnedBuffer() = default;
+        OwnedBuffer(OwnedBuffer&& other) noexcept;
+        OwnedBuffer& operator=(OwnedBuffer&& other) noexcept;
+        ~OwnedBuffer();
 
-        // The record must name the latest copy in a completed batch that included its host-read
-        // barrier. The mapping borrows the whole buffer until its destructor unmaps it.
-        [[nodiscard]] std::variant<ReadbackBufferMapping, RhiError>
-        Map(const ReadbackRecord& record);
+        [[nodiscard]] BufferHandle GetHandle() const { return m_Handle; }
+        void Reset() noexcept;
 
     private:
         friend class Device;
-        friend class Queue;
-        friend class CommandList;
-        friend class ReadbackBufferMapping;
 
-        struct Impl;
-        explicit Buffer(std::shared_ptr<Impl> impl);
-        std::shared_ptr<Impl> m_Impl;
+        OwnedBuffer(detail::DeviceResources& resources, BufferHandle handle);
+        detail::DeviceResources* m_Resources = nullptr;
+        BufferHandle m_Handle;
     };
 
     class ReadbackBufferMapping
@@ -67,10 +57,15 @@ namespace origo::rhi
         [[nodiscard]] std::span<const std::byte> GetBytes() const { return m_Bytes; }
 
     private:
-        friend class Buffer;
-        ReadbackBufferMapping(std::shared_ptr<Buffer::Impl> impl, std::span<const std::byte> bytes);
+        friend class Device;
+        ReadbackBufferMapping(detail::DeviceResources& resources, BufferHandle handle,
+                              TextureDesc texture, BufferImageLayout layout,
+                              std::span<const std::byte> bytes);
 
-        std::shared_ptr<Buffer::Impl> m_Impl;
+        detail::DeviceResources* m_Resources;
+        BufferHandle m_Handle;
+        TextureDesc m_Texture;
+        BufferImageLayout m_Layout;
         std::span<const std::byte> m_Bytes;
     };
 }

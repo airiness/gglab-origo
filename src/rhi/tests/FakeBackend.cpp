@@ -67,6 +67,7 @@ namespace origo::rhi::fake
             ~Resource()
             {
                 const auto use = m_Gpu.resourceUses.find(m_Id);
+                static_cast<void>(m_Gpu.Record(Operation::DestroyResource, m_Id));
                 DestroyDeviceObject(m_Gpu, m_Gpu.live.*m_Live, use->second, m_Kind);
                 m_Gpu.resourceUses.erase(use);
             }
@@ -122,7 +123,10 @@ namespace origo::rhi::fake
                 return std::span<const std::byte>(memory).subspan(static_cast<size_t>(offset),
                                                                   size);
             }
-            void Unmap() override {}
+            void Unmap() override
+            {
+                static_cast<void>(resource.GetGpu().Record(Operation::Unmap, resource.GetId()));
+            }
 
             Resource resource;
             std::vector<std::byte> memory;
@@ -222,6 +226,7 @@ namespace origo::rhi::fake
             void Use(uint64_t id)
             {
                 Expect(State::Recording, "recorded outside recording");
+                static_cast<void>(gpu.Record(Operation::RecordResource, id));
                 resources.push_back(id);
             }
 
@@ -516,6 +521,7 @@ namespace origo::rhi::fake
                 }
                 AddImages();
                 m_Info.extent = extent;
+                RetireImageBorrows(m_Info.generation);
                 ++m_Info.generation;
                 m_NextImage = 0;
                 // The scripted result is the collection outcome after publication.
@@ -603,21 +609,23 @@ namespace origo::rhi::fake
             std::variant<std::unique_ptr<detail::TextureBackend>, RhiError>
             CreateTexture(const TextureDesc&) override
             {
+                auto texture = std::make_unique<Texture>(gpu);
                 if (auto planned = gpu.Record(Operation::CreateTexture))
                 {
                     return TakeError(std::move(*planned));
                 }
-                return std::make_unique<Texture>(gpu);
+                return texture;
             }
 
             std::variant<std::unique_ptr<detail::BufferBackend>, RhiError>
             CreateReadbackBuffer(uint64_t size) override
             {
+                auto buffer = std::make_unique<Buffer>(gpu, size);
                 if (auto planned = gpu.Record(Operation::CreateBuffer))
                 {
                     return TakeError(std::move(*planned));
                 }
-                return std::make_unique<Buffer>(gpu, size);
+                return buffer;
             }
 
             std::variant<std::unique_ptr<detail::SwapchainBackend>, RhiError>

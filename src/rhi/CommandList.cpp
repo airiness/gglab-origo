@@ -1,5 +1,6 @@
 #include "RhiImpl.h"
 
+#include <limits>
 #include <utility>
 
 namespace origo::rhi
@@ -23,8 +24,7 @@ namespace origo::rhi
         }
 
         // Swapchain images present but are never copied; offscreen textures are the reverse.
-        template <typename TextureState>
-        bool IsTextureLayout(const TextureState& texture, ImageLayout layout)
+        bool IsTextureLayout(const detail::TextureSlot& texture, ImageLayout layout)
         {
             const auto excluded =
                 texture.swapchainImage ? ImageLayout::CopySource : ImageLayout::Present;
@@ -39,22 +39,16 @@ namespace origo::rhi
             return false;
         }
 
-        // A swapchain image is writable only while acquired.
-        template <typename QueueState, typename TextureState>
-        std::optional<RhiError> UseTexture(QueueState& queue,
-                                           const std::shared_ptr<TextureState>& texture,
+        template <typename QueueState>
+        std::optional<RhiError> UseTexture(QueueState& queue, detail::TextureSlot& texture,
                                            const char* operation)
         {
-            if (!texture->swapchainImage)
+            if (texture.swapchainImage)
             {
-                queue.UseResource(texture);
-                return {};
+                return queue.UseSwapchainImage(texture, operation);
             }
-            if (!texture->acquired)
-            {
-                return detail::UsageError(operation, "the swapchain image is not acquired");
-            }
-            return queue.UseSwapchainImage(texture, operation);
+            queue.UseResource(texture);
+            return {};
         }
 
         bool IsColorTextureAccess(Access access)
@@ -93,8 +87,45 @@ namespace origo::rhi
         return m_Queue->m_Impl->CheckRecording(operation, insideRendering);
     }
 
-    std::optional<RhiError> CommandList::Barrier(const Texture& texture,
+    detail::TextureSlot* CommandList::ResolveTarget(TextureHandle handle,
+                                                    const AcquiredImage* image) const
+    {
+        auto& queue = *m_Queue->m_Impl;
+        auto* texture = queue.owner.resources.textures.Find(handle);
+        if (!texture || texture->swapchainImage != (image != nullptr))
+        {
+            return nullptr;
+        }
+        if (image)
+        {
+            const auto* swapchain = image->m_Owner;
+            if (!swapchain || &swapchain->queue != &queue ||
+                !swapchain->Holds(image->m_AcquisitionId, Swapchain::Impl::Stage::Acquired) ||
+                swapchain->outstanding->generation != image->m_Generation ||
+                swapchain->outstanding->imageIndex != image->m_ImageIndex ||
+                swapchain->CurrentImage(image->m_ImageIndex) != handle)
+            {
+                return nullptr;
+            }
+        }
+        return texture;
+    }
+
+    std::optional<RhiError> CommandList::Barrier(TextureHandle texture,
                                                  const TextureTransition& transition)
+    {
+        return RecordBarrier(texture, nullptr, transition);
+    }
+
+    std::optional<RhiError> CommandList::Barrier(const AcquiredImage& image,
+                                                 const TextureTransition& transition)
+    {
+        return RecordBarrier(image.m_Texture, &image, transition);
+    }
+
+    std::optional<RhiError> CommandList::RecordBarrier(TextureHandle handle,
+                                                       const AcquiredImage* image,
+                                                       const TextureTransition& transition)
     {
         constexpr const char* operation = "texture barrier";
         if (auto error = CheckRecording(operation, false))
@@ -102,34 +133,35 @@ namespace origo::rhi
             return error;
         }
         auto& queue = *m_Queue->m_Impl;
-        if (!texture.m_Impl || &texture.m_Impl->owner != &queue.owner)
+        auto* texture = ResolveTarget(handle, image);
+        if (!texture)
         {
-            return detail::UsageError(operation, "texture does not belong to this device");
+            return detail::UsageError(operation, "texture handle or acquisition is invalid");
         }
         if (transition.after == ImageLayout::Undefined || !IsAccessScope(transition.source) ||
             !IsAccessScope(transition.destination) ||
             !IsColorTextureAccess(transition.source.access) ||
             !IsColorTextureAccess(transition.destination.access) ||
-            !IsTextureLayout(*texture.m_Impl, transition.before) ||
-            !IsTextureLayout(*texture.m_Impl, transition.after))
+            !IsTextureLayout(*texture, transition.before) ||
+            !IsTextureLayout(*texture, transition.after))
         {
             return detail::UsageError(operation, "unsupported texture transition");
         }
-        const auto layout = queue.PendingImageLayout(*texture.m_Impl);
+        const auto layout = queue.PendingImageLayout(*texture);
         if (transition.before != transition.after && layout &&
             transition.before != ImageLayout::Undefined && transition.before != *layout)
         {
             return detail::UsageError(operation, "the old layout disagrees with this batch");
         }
-        if (auto error = UseTexture(queue, texture.m_Impl, operation))
+        if (auto error = UseTexture(queue, *texture, operation))
         {
             return error;
         }
-        queue.RecordTextureBarrier(*texture.m_Impl->backend, *texture.m_Impl, transition);
+        queue.RecordTextureBarrier(*texture->backend, *texture, transition);
         return {};
     }
 
-    std::optional<RhiError> CommandList::Barrier(Buffer& buffer, AccessScope source,
+    std::optional<RhiError> CommandList::Barrier(BufferHandle handle, AccessScope source,
                                                  AccessScope destination)
     {
         constexpr const char* operation = "buffer barrier";
@@ -138,12 +170,12 @@ namespace origo::rhi
             return error;
         }
         auto& queue = *m_Queue->m_Impl;
-        if (!buffer.m_Impl || &buffer.m_Impl->owner != &queue.owner)
+        auto* buffer = queue.owner.resources.buffers.Find(handle);
+        if (!buffer)
         {
-            return detail::UsageError(operation, "buffer does not belong to this device");
+            return detail::UsageError(operation, "buffer handle is invalid");
         }
-        auto& impl = *buffer.m_Impl;
-        if (impl.mapped)
+        if (buffer->mapped)
         {
             return detail::UsageError(operation, "buffer is mapped");
         }
@@ -152,12 +184,25 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "unsupported readback buffer access scope");
         }
-        queue.RecordBufferBarrier(buffer.m_Impl, source, destination);
+        queue.RecordBufferBarrier(*buffer, source, destination);
         return {};
     }
 
-    std::optional<RhiError> CommandList::BeginRendering(const Texture& target,
+    std::optional<RhiError> CommandList::BeginRendering(TextureHandle target,
                                                         const std::array<float, 4>& color)
+    {
+        return RecordClear(target, nullptr, color);
+    }
+
+    std::optional<RhiError> CommandList::BeginRendering(const AcquiredImage& image,
+                                                        const std::array<float, 4>& color)
+    {
+        return RecordClear(image.m_Texture, &image, color);
+    }
+
+    std::optional<RhiError> CommandList::RecordClear(TextureHandle handle,
+                                                     const AcquiredImage* image,
+                                                     const std::array<float, 4>& color)
     {
         constexpr const char* operation = "begin rendering";
         if (auto error = CheckRecording(operation, false))
@@ -165,21 +210,22 @@ namespace origo::rhi
             return error;
         }
         auto& queue = *m_Queue->m_Impl;
-        if (!target.m_Impl || &target.m_Impl->owner != &queue.owner)
+        auto* target = ResolveTarget(handle, image);
+        if (!target)
         {
-            return detail::UsageError(operation, "target does not belong to this device");
+            return detail::UsageError(operation, "texture handle or acquisition is invalid");
         }
-        if (target.m_Impl->swapchainImage &&
-            queue.PendingImageLayout(*target.m_Impl) != ImageLayout::ColorAttachment)
+        if (target->swapchainImage &&
+            queue.PendingImageLayout(*target) != ImageLayout::ColorAttachment)
         {
             return detail::UsageError(operation,
                                       "transition the acquired image to ColorAttachment first");
         }
-        if (auto error = UseTexture(queue, target.m_Impl, operation))
+        if (auto error = UseTexture(queue, *target, operation))
         {
             return error;
         }
-        queue.RecordBeginRendering(*target.m_Impl->backend, target.m_Impl->desc, color);
+        queue.RecordBeginRendering(*target->backend, target->desc, color);
         return {};
     }
 
@@ -194,7 +240,7 @@ namespace origo::rhi
     }
 
     std::variant<ReadbackRecord, RhiError>
-    CommandList::CopyTextureToBuffer(const Texture& source, Buffer& destination,
+    CommandList::CopyTextureToBuffer(TextureHandle source, BufferHandle destination,
                                      BufferImageLayout layout)
     {
         constexpr const char* operation = "copy texture to buffer";
@@ -203,21 +249,21 @@ namespace origo::rhi
             return std::move(*error);
         }
         auto& queue = *m_Queue->m_Impl;
-        if (!source.m_Impl || !destination.m_Impl || &source.m_Impl->owner != &queue.owner ||
-            &destination.m_Impl->owner != &queue.owner)
+        auto* texture = queue.owner.resources.textures.Find(source);
+        auto* buffer = queue.owner.resources.buffers.Find(destination);
+        if (!texture || texture->swapchainImage || !buffer)
         {
-            return detail::UsageError(operation, "copy resources must belong to this device");
+            return detail::UsageError(operation, "copy resource handle is invalid");
         }
-        if (source.m_Impl->swapchainImage)
-        {
-            return detail::UsageError(operation, "swapchain images cannot be copied");
-        }
-        auto& buffer = *destination.m_Impl;
-        if (buffer.mapped)
+        if (buffer->mapped)
         {
             return detail::UsageError(operation, "destination buffer is mapped");
         }
-        const auto& desc = source.m_Impl->desc;
+        if (buffer->copySerial == std::numeric_limits<uint64_t>::max())
+        {
+            return detail::UsageError(operation, "readback copy serial is exhausted");
+        }
+        const auto& desc = texture->desc;
         constexpr auto texelBytes = detail::kRgba8BytesPerTexel;
         const uint64_t rowBytes = static_cast<uint64_t>(desc.width) * texelBytes;
         const auto& backend = *queue.owner.backend;
@@ -228,13 +274,12 @@ namespace origo::rhi
             return detail::UsageError(operation, "unsupported offset or row pitch");
         }
         const uint64_t size = detail::GetCopySize(desc, layout.rowPitchBytes);
-        if (layout.offsetBytes > buffer.sizeBytes || size > buffer.sizeBytes - layout.offsetBytes)
+        if (layout.offsetBytes > buffer->sizeBytes || size > buffer->sizeBytes - layout.offsetBytes)
         {
             return detail::UsageError(operation, "copy layout exceeds the destination buffer");
         }
         const auto serial =
-            queue.RecordReadbackCopy(source.m_Impl, *source.m_Impl->backend, desc,
-                                     destination.m_Impl, layout, static_cast<size_t>(size));
-        return ReadbackRecord(buffer.id, serial);
+            queue.RecordReadbackCopy(*texture, *buffer, layout, static_cast<size_t>(size));
+        return ReadbackRecord(destination, serial);
     }
 }

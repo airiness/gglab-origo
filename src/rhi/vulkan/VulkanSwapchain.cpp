@@ -123,6 +123,7 @@ namespace origo::rhi::vulkan
             return;
         }
         currentUsable = false;
+        RetireImageBorrows(Current().number);
         if (!Current().native->HasQueuedPresent())
         {
             // Nothing was presented from it, and the present queue is idle.
@@ -133,6 +134,7 @@ namespace origo::rhi::vulkan
     void WindowSwapchain::Release(size_t index, const char* reason)
     {
         const auto number = generations[index].number;
+        ReleaseImageBorrows(number);
         generations.erase(generations.begin() + static_cast<std::ptrdiff_t>(index));
         const auto message = std::format("Released swapchain generation {}: {}\n", number, reason);
         std::fputs(message.c_str(), stderr);

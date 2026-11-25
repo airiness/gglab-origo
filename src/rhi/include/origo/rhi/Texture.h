@@ -1,10 +1,16 @@
 #pragma once
 
+#include <origo/rhi/ResourceHandle.h>
+
 #include <cstdint>
-#include <memory>
 
 namespace origo::rhi
 {
+    namespace detail
+    {
+        struct DeviceResources;
+    }
+
     // Created textures are Rgba8Unorm. A swapchain may also report the other formats.
     enum class TextureFormat
     {
@@ -21,21 +27,22 @@ namespace origo::rhi
         TextureFormat format = TextureFormat::Rgba8Unorm;
     };
 
-    class Texture
+    class OwnedTexture
     {
     public:
-        Texture(Texture&&) noexcept;
-        ~Texture();
+        OwnedTexture() = default;
+        OwnedTexture(OwnedTexture&& other) noexcept;
+        OwnedTexture& operator=(OwnedTexture&& other) noexcept;
+        ~OwnedTexture();
 
-        [[nodiscard]] TextureDesc GetDesc() const;
+        [[nodiscard]] TextureHandle GetHandle() const { return m_Handle; }
+        void Reset() noexcept;
 
     private:
         friend class Device;
-        friend class CommandList;
-        friend class Swapchain;
 
-        struct Impl;
-        explicit Texture(std::shared_ptr<Impl> impl);
-        std::shared_ptr<Impl> m_Impl;
+        OwnedTexture(detail::DeviceResources& resources, TextureHandle handle);
+        detail::DeviceResources* m_Resources = nullptr;
+        TextureHandle m_Handle;
     };
 }
