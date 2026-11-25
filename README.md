@@ -10,15 +10,16 @@ See the [design and roadmap](https://github.com/airiness/gglab-origo-docs).
 
 Install Visual Studio 2026 or 2022 with the x64 MSVC and CMake tools, and
 Python 3.8 or newer for the default build. CMake fetches the Vulkan build
-dependencies, the D3D12 Agility SDK, and the offline shader toolchain. Running
-Vulkan requires a Vulkan 1.4 loader and a compatible graphics driver.
+dependencies, the D3D12 Agility SDK, and the offline shader toolchain.
+Executables linked to the Vulkan backend need the system `vulkan-1.dll` at
+startup, even when you select D3D12. To run Vulkan, use a loader and graphics
+driver that support Vulkan 1.4.
 
 Open the solution with [open-vs.bat](open-vs.bat). The launcher looks for VS 2026
 first and falls back to VS 2022 if no installation has the required tools.
 Pass `windows-vs2026-x64` for VS 2026 or `windows-x64` for VS 2022 to select
 that version explicitly. The launcher refreshes the solution on each run.
-Both presets include the sandbox, tests, D3D12 capability probe, and shader
-compiler and sample.
+Both presets include the sandbox, tests, shader compiler, and shader sample.
 
 To build and run from PowerShell:
 
@@ -29,9 +30,10 @@ cmake --build --preset vs2026-develop
 ```
 
 The VS 2026 preset requires CMake 4.2 or newer. For VS 2022, use the `windows-x64`
-and `develop` presets. The Windows build enables both backends by default;
-set `ORIGO_ENABLE_VULKAN` or `ORIGO_ENABLE_D3D12` to `OFF` for a single-backend
-build.
+and `develop` presets. The Windows build enables both backends by default.
+For D3D12-only, configure with `-DORIGO_ENABLE_VULKAN=OFF` to skip Vulkan build
+and runtime dependencies. For Vulkan-only, use `-DORIGO_ENABLE_D3D12=OFF` to
+skip the Agility SDK.
 
 ## Shader toolchain
 

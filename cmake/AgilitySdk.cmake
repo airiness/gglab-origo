@@ -46,7 +46,7 @@ function(origo_deploy_agility_sdk target)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${sdkBin}/D3D12Core.dll" "$<TARGET_FILE_DIR:${target}>/D3D12"
         VERBATIM)
-    if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER OR ARGV1 STREQUAL "DEBUG_LAYER")
+    if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
         add_custom_command(TARGET ${target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${sdkBin}/d3d12SDKLayers.dll" "$<TARGET_FILE_DIR:${target}>/D3D12"

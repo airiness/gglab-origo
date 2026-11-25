@@ -10,7 +10,6 @@
         "CMAKE_CONFIGURATION_TYPES": "Debug;Develop;Release",
         "CMAKE_USER_MAKE_RULES_OVERRIDE_CXX": "${sourceDir}/cmake/Develop.cmake",
         "CMAKE_MAP_IMPORTED_CONFIG_DEVELOP": "Develop;RelWithDebInfo;Release;",
-        "ORIGO_BUILD_D3D12_CAPABILITY_PROBE": "ON",
         "ORIGO_BUILD_SHADERC": "ON",
         "ORIGO_BUILD_SHADER_SAMPLE": "ON"
       },
