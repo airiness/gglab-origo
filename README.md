@@ -26,7 +26,7 @@ To build and run from PowerShell:
 ```powershell
 cmake --preset windows-vs2026-x64
 cmake --build --preset vs2026-develop
-.\build\windows-vs2026-x64\Develop\origo-sandbox.exe --window
+.\build\windows-vs2026-x64\Develop\origo-sandbox.exe
 ```
 
 The VS 2026 preset requires CMake 4.2 or newer. For VS 2022, use the `windows-x64`

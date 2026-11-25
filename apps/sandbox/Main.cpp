@@ -81,16 +81,12 @@ namespace
         return ExitCode::Success;
     }
 
-    ExitCode RunOffscreen(const origo::sandbox::OffscreenOptions& options)
+    ExitCode RunCapture(const origo::sandbox::CaptureOptions& options)
     {
         const auto& requested = options.requestedAdapter;
-        const auto* capture = std::get_if<origo::sandbox::ClearPair>(&options.action);
-        const auto fail = [capture](const rhi::RhiError& error)
+        const auto fail = [](const rhi::RhiError& error)
         {
-            if (capture)
-            {
-                origo::sandbox::ReportCaptureError(error);
-            }
+            origo::sandbox::ReportCaptureError(error);
             return PrintError(error);
         };
         std::cout << "Offscreen initialization\nRequested adapter: "
@@ -147,9 +143,8 @@ namespace
                          "Graphics queue: acquired (index 0)\n";
         }
         std::cout << "Renderer features (mesh/task, bindless, AS, RayQuery): not checked\n";
-        const auto exitCode = capture ? origo::sandbox::CaptureFrames(instance, device, *capture,
-                                                                      options.readbackRowAlignment)
-                                      : ExitCode::Success;
+        const auto exitCode = origo::sandbox::CaptureFrames(instance, device, options.colors,
+                                                            options.readbackRowAlignment);
         if (auto error = std::move(device).Shutdown())
         {
             return exitCode == ExitCode::Success ? fail(*error) : PrintError(*error);
@@ -184,7 +179,7 @@ namespace
             return ExitCode::Failure;
 #endif
         }
-        return RunOffscreen(std::get<origo::sandbox::OffscreenOptions>(parsed));
+        return RunCapture(std::get<origo::sandbox::CaptureOptions>(parsed));
     }
 }
 

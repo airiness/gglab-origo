@@ -21,10 +21,6 @@ namespace origo::sandbox
         rhi::BackendKind backend = rhi::BackendKind::Vulkan;
     };
 
-    struct InitializeOnly
-    {
-    };
-
     struct WindowOptions
     {
         rhi::BackendKind backend = rhi::BackendKind::Vulkan;
@@ -32,11 +28,11 @@ namespace origo::sandbox
         bool background = false;
     };
 
-    struct OffscreenOptions
+    struct CaptureOptions
     {
         rhi::BackendKind backend = rhi::BackendKind::Vulkan;
         std::optional<rhi::AdapterRequest> requestedAdapter;
-        std::variant<InitializeOnly, ClearPair> action;
+        ClearPair colors{};
         uint32_t readbackRowAlignment = 1;
     };
 
@@ -45,7 +41,7 @@ namespace origo::sandbox
         std::string_view message;
     };
 
-    using CommandLineResult = std::variant<HelpCommand, ListAdaptersCommand, OffscreenOptions,
+    using CommandLineResult = std::variant<HelpCommand, ListAdaptersCommand, CaptureOptions,
                                            WindowOptions, CommandLineError>;
 
     [[nodiscard]] CommandLineResult ParseCommandLine(int argc, const char* const* argv);
