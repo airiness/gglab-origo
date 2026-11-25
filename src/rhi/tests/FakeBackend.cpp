@@ -618,9 +618,9 @@ namespace origo::rhi::fake
             }
 
             std::variant<std::unique_ptr<detail::BufferBackend>, RhiError>
-            CreateReadbackBuffer(uint64_t size) override
+            CreateBuffer(const BufferDesc& desc) override
             {
-                auto buffer = std::make_unique<Buffer>(gpu, size);
+                auto buffer = std::make_unique<Buffer>(gpu, desc.sizeBytes);
                 if (auto planned = gpu.Record(Operation::CreateBuffer))
                 {
                     return TakeError(std::move(*planned));

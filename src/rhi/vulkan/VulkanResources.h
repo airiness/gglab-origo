@@ -25,10 +25,10 @@ namespace origo::rhi::vulkan
         bool borrowed = false;
     };
 
-    struct ReadbackBuffer final : detail::BufferBackend
+    struct Buffer final : detail::BufferBackend
     {
-        explicit ReadbackBuffer(Device& owner) : owner(owner) {}
-        ~ReadbackBuffer() override;
+        explicit Buffer(Device& owner) : owner(owner) {}
+        ~Buffer() override;
 
         std::variant<std::span<const std::byte>, RhiError> Map(uint64_t offset,
                                                                size_t size) override;

@@ -31,7 +31,7 @@ namespace origo::rhi::d3d12
         std::variant<std::unique_ptr<detail::TextureBackend>, RhiError>
         CreateTexture(const TextureDesc& desc) override;
         std::variant<std::unique_ptr<detail::BufferBackend>, RhiError>
-        CreateReadbackBuffer(uint64_t size) override;
+        CreateBuffer(const BufferDesc& desc) override;
         std::variant<std::unique_ptr<detail::SwapchainBackend>, RhiError>
         CreateSwapchain(detail::SurfaceBackend&, const SwapchainDesc&) override;
         void RetainNativeUntilExit() override { retainNative = true; }

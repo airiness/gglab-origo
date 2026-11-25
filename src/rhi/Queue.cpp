@@ -250,6 +250,8 @@ namespace origo::rhi
                                              detail::BufferSlot& destination,
                                              BufferImageLayout layout, size_t sizeBytes)
     {
+        const auto serial = destination.copySerial + 1;
+        detail::BufferSlot::Copy copy{source.desc, layout, sizeBytes, serial};
         auto& batch = *m_Batch;
         // Reserve both resource references and the readback entry before publishing any use.
         if (batch.uses.capacity() - batch.uses.size() < 2)
@@ -262,9 +264,9 @@ namespace origo::rhi
         }
         batch.Use(source);
         batch.Use(destination);
-        const auto serial = ++destination.copySerial;
-        destination.latestCopy = detail::BufferSlot::Copy{source.desc, layout, sizeBytes, serial};
         Commands().Copy(*source.backend, source.desc, *destination.backend, layout);
+        destination.copySerial = serial;
+        destination.latestCopy = std::move(copy);
         return serial;
     }
 

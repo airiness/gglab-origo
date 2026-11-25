@@ -56,7 +56,7 @@ if(BUILD_TESTING)
     set_property(TARGET origo-rhi-contract-tests PROPERTY EXCLUDE_FROM_ALL OFF)
     foreach(scenario IN ITEMS smoke submit-not-enqueued cancel-rejected-submit wait-timeout
                               device-lost execution-unknown shutdown-timeout resource-identity
-                              resource-retirement resource-readback)
+                              resource-retirement resource-readback resource-descriptions)
         add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})
     endforeach()
     if(WIN32)

@@ -41,7 +41,9 @@ namespace origo::rhi
         [[nodiscard]] const AdapterInfo& GetAdapterInfo() const;
         [[nodiscard]] Queue& GetGraphicsQueue();
         [[nodiscard]] std::variant<OwnedTexture, RhiError> CreateTexture(const TextureDesc& desc);
+        [[nodiscard]] std::variant<OwnedBuffer, RhiError> CreateBuffer(const BufferDesc& desc);
         [[nodiscard]] std::variant<OwnedBuffer, RhiError> CreateReadbackBuffer(uint64_t sizeBytes);
+        [[nodiscard]] std::variant<BufferDesc, RhiError> GetBufferDesc(BufferHandle buffer) const;
         [[nodiscard]] std::variant<TextureDesc, RhiError>
         GetTextureDesc(TextureHandle texture) const;
         // The latest copy must have a submitted host-read barrier and completed GPU use.

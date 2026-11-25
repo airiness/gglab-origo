@@ -17,7 +17,7 @@ target_compile_definitions(origo_rhi PUBLIC
     ORIGO_RHI_HAS_VULKAN=$<BOOL:${ORIGO_ENABLE_VULKAN}>
     ORIGO_RHI_HAS_D3D12=$<BOOL:${ORIGO_ENABLE_D3D12}>
 )
-target_link_libraries(origo_rhi PRIVATE origo::core)
+target_link_libraries(origo_rhi PUBLIC origo::core)
 target_sources(origo_rhi PUBLIC
     FILE_SET HEADERS
     BASE_DIRS include
@@ -133,8 +133,7 @@ else()
     origo_exclude_sources(${origo_d3d12_sources})
 endif()
 
-# Compiles each public RHI header in its own translation unit without backend SDK include paths, so
-# a header that needs a backend type or another header it does not include fails the build.
+# Compile each public RHI header in its own translation unit with an RHI consumer's dependencies.
 if(PROJECT_IS_TOP_LEVEL)
     get_target_property(origo_rhi_public_headers origo_rhi HEADER_SET)
     set(origo_rhi_header_checks)
@@ -151,9 +150,7 @@ if(PROJECT_IS_TOP_LEVEL)
     endforeach()
     add_library(origo_rhi_public_headers OBJECT ${origo_rhi_header_checks})
     origo_set_msvc_options(origo_rhi_public_headers)
-    target_compile_features(origo_rhi_public_headers PRIVATE cxx_std_20)
-    target_include_directories(origo_rhi_public_headers PRIVATE include)
-    target_link_libraries(origo_rhi_public_headers PRIVATE origo::core)
+    target_link_libraries(origo_rhi_public_headers PRIVATE origo::rhi)
     set_property(TARGET origo_rhi_public_headers PROPERTY FOLDER "Checks")
 endif()
 

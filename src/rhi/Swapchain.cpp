@@ -97,7 +97,8 @@ namespace origo::rhi
                 return RhiError{"register swapchain images", "texture slots are exhausted"};
             }
             detail::TextureSlot slot;
-            slot.desc = {info.extent.width, info.extent.height, info.format};
+            slot.desc = {info.extent.width, info.extent.height, info.format,
+                         TextureUsage::ColorAttachment};
             slot.backend = std::move(native);
             slot.swapchainImage = true;
             slot.presentationPending = true;

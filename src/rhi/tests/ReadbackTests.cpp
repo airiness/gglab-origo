@@ -234,6 +234,43 @@ namespace
         Check(std::move(device).Shutdown());
     }
 
+    void CheckResourceDescriptions(rhi::Device& device)
+    {
+        using rhi::BufferUsage;
+        using rhi::MemoryUsage;
+        constexpr uint64_t kBufferSize = 64;
+        const rhi::BufferDesc buffers[] = {
+            {kBufferSize, MemoryUsage::GpuOnly, BufferUsage::CopySource, "GPU copy source"},
+            {kBufferSize, MemoryUsage::GpuOnly, BufferUsage::CopyDestination,
+             "GPU copy destination"},
+            {kBufferSize, MemoryUsage::GpuOnly,
+             BufferUsage::CopySource | BufferUsage::CopyDestination,
+             "GPU staging destination and readback source"},
+            {kBufferSize, MemoryUsage::Upload, BufferUsage::CopySource, "Upload buffer"},
+            {kBufferSize, MemoryUsage::Readback, BufferUsage::CopyDestination, "Readback buffer"},
+        };
+        for (const auto& desc : buffers)
+        {
+            auto owned = Take(device.CreateBuffer(desc));
+            const auto saved = Take(device.GetBufferDesc(owned.GetHandle()));
+            Require(saved.sizeBytes == desc.sizeBytes && saved.memoryUsage == desc.memoryUsage &&
+                        saved.usage == desc.usage && saved.debugName == desc.debugName,
+                    "Buffer description differs from its creation fields");
+        }
+        for (const auto usage : {rhi::TextureUsage::ColorAttachment, rhi::TextureUsage::CopySource})
+        {
+            auto desc = kTarget;
+            desc.usage = usage;
+            desc.debugName = "Single-usage offscreen texture";
+            auto owned = Take(device.CreateTexture(desc));
+            const auto saved = Take(device.GetTextureDesc(owned.GetHandle()));
+            Require(saved.width == desc.width && saved.height == desc.height &&
+                        saved.format == desc.format && saved.usage == usage &&
+                        saved.debugName == desc.debugName,
+                    "Texture description differs from its creation fields");
+        }
+    }
+
     void CheckDeviceIdentity(rhi::Instance& instance, rhi::AdapterId adapter, rhi::Device& device)
     {
         auto source = Take(device.CreateTexture(kTarget));
@@ -285,6 +322,7 @@ int main(int argc, char** argv)
             std::cout << "Adapter: " << candidate.adapter.name << std::endl;
             auto device = Take(std::move(created));
             CheckDeviceIdentity(instance, candidate.id, device);
+            CheckResourceDescriptions(device);
             CheckDevice(device);
             std::cout << "Readback and retirement: passed\n";
             ++tested;

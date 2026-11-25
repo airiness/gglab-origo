@@ -174,6 +174,117 @@ namespace origo::rhi::tests
             RequireClean(gpu);
         }
 
+        void CheckDescriptions()
+        {
+            fake::Gpu gpu;
+            {
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateDevice(instance);
+                constexpr uint64_t kBufferSize = 64;
+                constexpr auto kCopyBoth = BufferUsage::CopySource | BufferUsage::CopyDestination;
+                constexpr auto kUnknownBufferUsage = static_cast<BufferUsage>(1u << 31);
+                const BufferDesc invalidBuffers[] = {
+                    {0, MemoryUsage::GpuOnly, BufferUsage::CopySource},
+                    {std::numeric_limits<uint64_t>::max(), MemoryUsage::GpuOnly, kCopyBoth},
+                    {kBufferSize, MemoryUsage::GpuOnly, BufferUsage::None},
+                    {kBufferSize, MemoryUsage::GpuOnly,
+                     BufferUsage::CopySource | kUnknownBufferUsage},
+                    {kBufferSize, MemoryUsage::Upload, kCopyBoth},
+                    {kBufferSize, MemoryUsage::Upload, BufferUsage::CopyDestination},
+                    {kBufferSize, MemoryUsage::Readback, BufferUsage::CopySource},
+                    {kBufferSize, MemoryUsage::Readback, kCopyBoth},
+                    {kBufferSize, MemoryUsage::Dynamic, BufferUsage::CopySource},
+                    {kBufferSize, static_cast<MemoryUsage>(-1), BufferUsage::CopySource},
+                };
+                for (const auto& desc : invalidBuffers)
+                {
+                    RequireUsage(device.CreateBuffer(desc), "an unsupported buffer was accepted");
+                }
+                for (auto usage :
+                     {TextureUsage::None, TextureUsage::CopyDestination,
+                      TextureUsage::ColorAttachment | TextureUsage::CopyDestination,
+                      TextureUsage::ColorAttachment | static_cast<TextureUsage>(1u << 31)})
+                {
+                    auto desc = kTarget;
+                    desc.usage = usage;
+                    RequireUsage(device.CreateTexture(desc), "an unsupported texture was accepted");
+                }
+                auto badExtent = kTarget;
+                badExtent.width = 0;
+                RequireUsage(device.CreateTexture(badExtent), "an empty texture was accepted");
+                badExtent.width = std::numeric_limits<uint32_t>::max();
+                RequireUsage(device.CreateTexture(badExtent), "an oversized texture was accepted");
+                Require(!gpu.CountCalls(Operation::CreateBuffer) &&
+                            !gpu.CountCalls(Operation::CreateTexture),
+                        "invalid descriptions reached the backend");
+
+                BufferDesc uploadDesc{kBufferSize, MemoryUsage::Upload, BufferUsage::CopySource,
+                                      "Resource description upload buffer"};
+                const auto originalName = uploadDesc.debugName;
+                auto upload = Take(device.CreateBuffer(uploadDesc));
+                uploadDesc.debugName.clear();
+                auto described = Take(device.GetBufferDesc(upload.GetHandle()));
+                Require(described.sizeBytes == kBufferSize &&
+                            described.memoryUsage == MemoryUsage::Upload &&
+                            described.usage == BufferUsage::CopySource &&
+                            described.debugName == originalName,
+                        "the upload description did not retain its creation fields");
+                described.debugName.clear();
+                Require(Take(device.GetBufferDesc(upload.GetHandle())).debugName == originalName,
+                        "the returned description could modify the registry");
+                auto readback = Take(device.CreateReadbackBuffer(kBufferSize));
+                const auto readbackDesc = Take(device.GetBufferDesc(readback.GetHandle()));
+                Require(readbackDesc.sizeBytes == kBufferSize &&
+                            readbackDesc.memoryUsage == MemoryUsage::Readback &&
+                            readbackDesc.usage == BufferUsage::CopyDestination,
+                        "the readback convenience API did not declare its memory and usage");
+
+                auto colorDesc = kTarget;
+                colorDesc.usage = TextureUsage::ColorAttachment;
+                colorDesc.debugName = "Resource description color attachment";
+                auto color = Take(device.CreateTexture(colorDesc));
+                const auto savedColor = Take(device.GetTextureDesc(color.GetHandle()));
+                Require(savedColor.usage == colorDesc.usage &&
+                            savedColor.debugName == colorDesc.debugName,
+                        "the texture description did not retain its usage and name");
+                auto copyDesc = kTarget;
+                copyDesc.usage = TextureUsage::CopySource;
+                auto source = Take(device.CreateTexture(copyDesc));
+                auto gpuDestination =
+                    Take(device.CreateBuffer({kBufferSize, MemoryUsage::GpuOnly, kCopyBoth}));
+
+                auto& queue = device.GetGraphicsQueue();
+                auto list = Take(queue.Begin());
+                constexpr AccessScope kCopyRead{PipelineStage::Copy, Access::CopyRead};
+                RequireUsage(
+                    list.Barrier(color.GetHandle(),
+                                 {ImageLayout::Undefined, ImageLayout::CopySource, {}, kCopyRead}),
+                    "a color-only texture allowed a copy source transition");
+                RequireUsage(list.Barrier(source.GetHandle(), kToColor),
+                             "a copy-only texture allowed a color attachment transition");
+                RequireUsage(list.BeginRendering(source.GetHandle(), {1.0f, 0.0f, 0.0f, 1.0f}),
+                             "a copy-only texture was accepted as a render target");
+                const auto footprint = Take(device.GetCopyFootprint(copyDesc));
+                const BufferImageLayout layout{0, footprint.rowPitchBytes};
+                RequireUsage(
+                    list.CopyTextureToBuffer(color.GetHandle(), readback.GetHandle(), layout),
+                    "a color-only texture was accepted as a copy source");
+                RequireUsage(list.CopyTextureToBuffer(source.GetHandle(),
+                                                      gpuDestination.GetHandle(), layout),
+                             "a GPU-only buffer was accepted as a readback destination");
+                RequireUsage(list.Barrier(upload.GetHandle(), kCopyWrite, kHostRead),
+                             "an upload buffer allowed a readback barrier");
+                Require(!gpu.CountCalls(Operation::RecordResource),
+                        "unsupported resource uses reached recording");
+                Take(queue.Cancel(std::move(list)));
+                const auto stale = upload.GetHandle();
+                upload.Reset();
+                RequireUsage(device.GetBufferDesc(stale),
+                             "a retired buffer description was returned");
+            }
+            RequireClean(gpu);
+        }
+
         void CheckMapping()
         {
             fake::Gpu gpu;
@@ -183,8 +294,10 @@ namespace origo::rhi::tests
                 auto instance = fake::CreateInstance(gpu);
                 auto device = CreateDevice(instance);
                 auto& queue = device.GetGraphicsQueue();
-                auto texture = Take(device.CreateTexture(kTarget));
-                const auto footprint = Take(device.GetCopyFootprint(kTarget));
+                auto desc = kTarget;
+                desc.debugName = "Resource description captured before retirement";
+                auto texture = Take(device.CreateTexture(desc));
+                const auto footprint = Take(device.GetCopyFootprint(desc));
                 auto buffer = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
                 const auto handle = buffer.GetHandle();
                 constexpr uint64_t kOffset = 0;
@@ -208,10 +321,12 @@ namespace origo::rhi::tests
                     buffer.Reset();
                     RequireUsage(device.MapReadback(handle, copy), "a retired buffer was mapped");
                     RequireUsage(std::move(device).Shutdown(), "shutdown accepted a live mapping");
-                    Require(gpu.live.buffers == 1 &&
-                                moved.GetBytes().size() == footprint.sizeBytes &&
-                                moved.GetTextureDesc().height == kTarget.height,
-                            "the live mapping did not protect its buffer and metadata");
+                    const auto mappedDesc = moved.GetTextureDesc();
+                    Require(
+                        gpu.live.buffers == 1 && moved.GetBytes().size() == footprint.sizeBytes &&
+                            mappedDesc.height == desc.height && mappedDesc.usage == desc.usage &&
+                            mappedDesc.debugName == desc.debugName,
+                        "the live mapping did not protect its buffer and metadata");
                 }
                 Require(!gpu.live.buffers && gpu.CountCalls(Operation::Unmap) == 1 &&
                             gpu.calls[gpu.calls.size() - 2].operation == Operation::Unmap &&
@@ -240,6 +355,10 @@ namespace origo::rhi::tests
         else if (name == "resource-readback")
         {
             CheckMapping();
+        }
+        else if (name == "resource-descriptions")
+        {
+            CheckDescriptions();
         }
         else
         {

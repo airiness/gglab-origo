@@ -364,7 +364,8 @@ namespace origo::rhi
             {
                 return AdapterRejection{{"requested readback exceeds the maximum buffer size"}};
             }
-            auto probe = state->CreateReadbackBuffer(size);
+            auto probe =
+                state->CreateBuffer({size, MemoryUsage::Readback, BufferUsage::CopyDestination});
             if (auto* error = std::get_if<RhiError>(&probe))
             {
                 if (error->backendCode && error->backendCode->value == VK_ERROR_FEATURE_NOT_PRESENT)

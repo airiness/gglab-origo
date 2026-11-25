@@ -3,6 +3,8 @@
 #include "VulkanDevice.h"
 #include "VulkanResults.h"
 
+#include <origo/core/EnumFlags.h>
+
 #include <vk_mem_alloc.h>
 
 namespace origo::rhi::vulkan
@@ -16,7 +18,7 @@ namespace origo::rhi::vulkan
         }
     }
 
-    ReadbackBuffer::~ReadbackBuffer()
+    Buffer::~Buffer()
     {
         if (!owner.retainNative && allocation)
         {
@@ -28,6 +30,8 @@ namespace origo::rhi::vulkan
     Device::CreateTexture(const TextureDesc& desc)
     {
         auto state = std::make_unique<ColorImage>(*this);
+        const bool colorAttachment = core::HasAnyFlags(desc.usage, TextureUsage::ColorAttachment);
+        const char* name = desc.debugName.empty() ? "color texture" : desc.debugName.c_str();
         VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         image.imageType = VK_IMAGE_TYPE_2D;
         image.format = VK_FORMAT_R8G8B8A8_UNORM;
@@ -36,14 +40,25 @@ namespace origo::rhi::vulkan
         image.arrayLayers = 1;
         image.samples = VK_SAMPLE_COUNT_1_BIT;
         image.tiling = VK_IMAGE_TILING_OPTIMAL;
-        image.usage = vulkan::kColorTargetUsage;
+        if (colorAttachment)
+        {
+            image.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        }
+        if (core::HasAnyFlags(desc.usage, TextureUsage::CopySource))
+        {
+            image.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        }
         VmaAllocationCreateInfo allocation{};
         allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
         auto result = vmaCreateImage(allocator, &image, &allocation, &state->image,
                                      &state->allocation, nullptr);
         if (result != VK_SUCCESS)
         {
-            return Error("vmaCreateImage", "color texture", result);
+            return Error("vmaCreateImage", name, result);
+        }
+        if (!colorAttachment)
+        {
+            return state;
         }
         VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         view.image = state->image;
@@ -54,33 +69,54 @@ namespace origo::rhi::vulkan
         if (result != VK_SUCCESS)
         {
             state->view = VK_NULL_HANDLE;
-            return Error("vkCreateImageView", "color texture", result);
+            return Error("vkCreateImageView", name, result);
         }
         return state;
     }
 
     std::variant<std::unique_ptr<detail::BufferBackend>, RhiError>
-    Device::CreateReadbackBuffer(uint64_t sizeBytes)
+    Device::CreateBuffer(const BufferDesc& desc)
     {
-        auto state = std::make_unique<ReadbackBuffer>(*this);
+        auto state = std::make_unique<Buffer>(*this);
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        info.size = sizeBytes;
-        info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        info.size = desc.sizeBytes;
+        if (core::HasAnyFlags(desc.usage, BufferUsage::CopySource))
+        {
+            info.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        }
+        if (core::HasAnyFlags(desc.usage, BufferUsage::CopyDestination))
+        {
+            info.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        }
         VmaAllocationCreateInfo allocation{};
-        allocation.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
         allocation.usage = VMA_MEMORY_USAGE_AUTO;
-        allocation.preferredFlags = VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+        switch (desc.memoryUsage)
+        {
+        case MemoryUsage::GpuOnly:
+            allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+            break;
+        case MemoryUsage::Upload:
+            allocation.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+            break;
+        case MemoryUsage::Readback:
+            allocation.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
+            allocation.preferredFlags = VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+            break;
+        case MemoryUsage::Dynamic:
+        default:
+            return detail::UsageError("create buffer", "unsupported buffer memory usage");
+        }
         const auto result = vmaCreateBuffer(allocator, &info, &allocation, &state->buffer,
                                             &state->allocation, nullptr);
         if (result != VK_SUCCESS)
         {
-            return Error("vmaCreateBuffer", "readback buffer", result);
+            const char* name = desc.debugName.empty() ? "buffer" : desc.debugName.c_str();
+            return Error("vmaCreateBuffer", name, result);
         }
         return state;
     }
 
-    std::variant<std::span<const std::byte>, RhiError> ReadbackBuffer::Map(uint64_t offset,
-                                                                           size_t size)
+    std::variant<std::span<const std::byte>, RhiError> Buffer::Map(uint64_t offset, size_t size)
     {
         void* mapped = nullptr;
         auto result = vmaMapMemory(owner.allocator, allocation, &mapped);
@@ -98,7 +134,7 @@ namespace origo::rhi::vulkan
         return std::span<const std::byte>{start, size};
     }
 
-    void ReadbackBuffer::Unmap()
+    void Buffer::Unmap()
     {
         vmaUnmapMemory(owner.allocator, allocation);
     }

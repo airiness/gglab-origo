@@ -168,7 +168,7 @@ namespace origo::rhi::detail
         virtual std::variant<std::unique_ptr<TextureBackend>, RhiError>
         CreateTexture(const TextureDesc& desc) = 0;
         virtual std::variant<std::unique_ptr<BufferBackend>, RhiError>
-        CreateReadbackBuffer(uint64_t size) = 0;
+        CreateBuffer(const BufferDesc& desc) = 0;
         virtual std::variant<std::unique_ptr<SwapchainBackend>, RhiError>
         CreateSwapchain(SurfaceBackend& surface, const SwapchainDesc& desc) = 0;
         virtual void RetainNativeUntilExit() = 0;

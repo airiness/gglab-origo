@@ -48,7 +48,7 @@ namespace origo::rhi::detail
             bool hostReadBarrier = false;
         };
 
-        uint64_t sizeBytes = 0;
+        BufferDesc desc;
         uint64_t copySerial = 0;
         std::unique_ptr<BufferBackend> backend;
         std::optional<Copy> latestCopy;

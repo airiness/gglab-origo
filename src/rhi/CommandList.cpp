@@ -1,5 +1,7 @@
 #include "RhiImpl.h"
 
+#include <origo/core/EnumFlags.h>
+
 #include <limits>
 #include <utility>
 
@@ -23,18 +25,18 @@ namespace origo::rhi
             return false;
         }
 
-        // Swapchain images present but are never copied; offscreen textures are the reverse.
         bool IsTextureLayout(const detail::TextureSlot& texture, ImageLayout layout)
         {
-            const auto excluded =
-                texture.swapchainImage ? ImageLayout::CopySource : ImageLayout::Present;
             switch (layout)
             {
             case ImageLayout::Undefined:
+                return true;
             case ImageLayout::ColorAttachment:
+                return core::HasAnyFlags(texture.desc.usage, TextureUsage::ColorAttachment);
             case ImageLayout::CopySource:
+                return core::HasAnyFlags(texture.desc.usage, TextureUsage::CopySource);
             case ImageLayout::Present:
-                return layout != excluded;
+                return texture.swapchainImage;
             }
             return false;
         }
@@ -51,10 +53,21 @@ namespace origo::rhi
             return {};
         }
 
-        bool IsColorTextureAccess(Access access)
+        bool IsTextureAccess(TextureUsage usage, Access access)
         {
-            return access == Access::None || access == Access::ColorAttachmentWrite ||
-                   access == Access::CopyRead;
+            switch (access)
+            {
+            case Access::None:
+                return true;
+            case Access::ColorAttachmentWrite:
+                return core::HasAnyFlags(usage, TextureUsage::ColorAttachment);
+            case Access::CopyRead:
+                return core::HasAnyFlags(usage, TextureUsage::CopySource);
+            case Access::CopyWrite:
+            case Access::HostRead:
+                return false;
+            }
+            return false;
         }
 
         bool IsReadbackAccess(Access access)
@@ -140,8 +153,8 @@ namespace origo::rhi
         }
         if (transition.after == ImageLayout::Undefined || !IsAccessScope(transition.source) ||
             !IsAccessScope(transition.destination) ||
-            !IsColorTextureAccess(transition.source.access) ||
-            !IsColorTextureAccess(transition.destination.access) ||
+            !IsTextureAccess(texture->desc.usage, transition.source.access) ||
+            !IsTextureAccess(texture->desc.usage, transition.destination.access) ||
             !IsTextureLayout(*texture, transition.before) ||
             !IsTextureLayout(*texture, transition.after))
         {
@@ -174,6 +187,10 @@ namespace origo::rhi
         if (!buffer)
         {
             return detail::UsageError(operation, "buffer handle is invalid");
+        }
+        if (buffer->desc.memoryUsage != MemoryUsage::Readback)
+        {
+            return detail::UsageError(operation, "buffer must use readback memory");
         }
         if (buffer->mapped)
         {
@@ -215,6 +232,10 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "texture handle or acquisition is invalid");
         }
+        if (!core::HasAnyFlags(target->desc.usage, TextureUsage::ColorAttachment))
+        {
+            return detail::UsageError(operation, "target must have color attachment usage");
+        }
         if (target->swapchainImage &&
             queue.PendingImageLayout(*target) != ImageLayout::ColorAttachment)
         {
@@ -255,6 +276,14 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "copy resource handle is invalid");
         }
+        if (!core::HasAnyFlags(texture->desc.usage, TextureUsage::CopySource))
+        {
+            return detail::UsageError(operation, "texture must have copy source usage");
+        }
+        if (buffer->desc.memoryUsage != MemoryUsage::Readback)
+        {
+            return detail::UsageError(operation, "destination must use readback memory");
+        }
         if (buffer->mapped)
         {
             return detail::UsageError(operation, "destination buffer is mapped");
@@ -274,7 +303,8 @@ namespace origo::rhi
             return detail::UsageError(operation, "unsupported offset or row pitch");
         }
         const uint64_t size = detail::GetCopySize(desc, layout.rowPitchBytes);
-        if (layout.offsetBytes > buffer->sizeBytes || size > buffer->sizeBytes - layout.offsetBytes)
+        if (layout.offsetBytes > buffer->desc.sizeBytes ||
+            size > buffer->desc.sizeBytes - layout.offsetBytes)
         {
             return detail::UsageError(operation, "copy layout exceeds the destination buffer");
         }

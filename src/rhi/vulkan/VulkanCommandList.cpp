@@ -179,7 +179,7 @@ namespace origo::rhi::vulkan
         barrier.dstAccessMask = nativeDestination->access;
         barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.buffer = static_cast<ReadbackBuffer&>(buffer).buffer;
+        barrier.buffer = static_cast<Buffer&>(buffer).buffer;
         barrier.size = VK_WHOLE_SIZE;
         VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         dependency.bufferMemoryBarrierCount = 1;
@@ -222,6 +222,6 @@ namespace origo::rhi::vulkan
         copy.imageExtent = {desc.width, desc.height, 1};
         vkCmdCopyImageToBuffer(commands, static_cast<ColorImage&>(texture).image,
                                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                               static_cast<ReadbackBuffer&>(buffer).buffer, 1, &copy);
+                               static_cast<Buffer&>(buffer).buffer, 1, &copy);
     }
 }

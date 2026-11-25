@@ -5,6 +5,28 @@
 
 namespace origo::rhi
 {
+    namespace
+    {
+        bool IsBufferUsageSupported(const BufferDesc& desc)
+        {
+            switch (desc.memoryUsage)
+            {
+            case MemoryUsage::GpuOnly:
+            {
+                constexpr auto allowed = BufferUsage::CopySource | BufferUsage::CopyDestination;
+                return desc.usage != BufferUsage::None && (desc.usage & allowed) == desc.usage;
+            }
+            case MemoryUsage::Upload:
+                return desc.usage == BufferUsage::CopySource;
+            case MemoryUsage::Readback:
+                return desc.usage == BufferUsage::CopyDestination;
+            case MemoryUsage::Dynamic:
+                return false;
+            }
+            return false;
+        }
+    }
+
     void detail::DeviceResources::AddBorrow()
     {
         ++owner.liveChildren;
@@ -103,20 +125,25 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "unsupported texture description");
         }
+        constexpr auto allowed = TextureUsage::ColorAttachment | TextureUsage::CopySource;
+        if (desc.usage == TextureUsage::None || (desc.usage & allowed) != desc.usage)
+        {
+            return detail::UsageError(operation, "unsupported texture usage");
+        }
+        detail::TextureSlot slot;
+        slot.desc = desc;
         auto& registry = owner.resources.textures;
         const auto index = registry.Reserve();
         if (!index)
         {
             return RhiError{operation, "texture slots are exhausted"};
         }
-        auto allocated = owner.backend->CreateTexture(desc);
+        auto allocated = owner.backend->CreateTexture(slot.desc);
         if (auto* error = std::get_if<RhiError>(&allocated))
         {
             registry.Discard(index);
             return owner.RememberFault(std::move(*error));
         }
-        detail::TextureSlot slot;
-        slot.desc = desc;
         slot.backend = std::get<std::unique_ptr<detail::TextureBackend>>(std::move(allocated));
         return OwnedTexture(owner.resources, registry.Publish(index, std::move(slot)));
     }
@@ -170,34 +197,54 @@ namespace origo::rhi
 
     std::variant<OwnedBuffer, RhiError> Device::CreateReadbackBuffer(uint64_t sizeBytes)
     {
-        constexpr const char* operation = "create readback buffer";
+        return CreateBuffer({sizeBytes, MemoryUsage::Readback, BufferUsage::CopyDestination});
+    }
+
+    std::variant<OwnedBuffer, RhiError> Device::CreateBuffer(const BufferDesc& desc)
+    {
+        constexpr const char* operation = "create buffer";
         auto& owner = *m_Impl;
         owner.CheckThread();
         if (owner.fault)
         {
             return *owner.fault;
         }
-        if (!sizeBytes || sizeBytes > owner.backend->MaxBufferSize() ||
-            sizeBytes > std::numeric_limits<size_t>::max())
+        if (!desc.sizeBytes || desc.sizeBytes > owner.backend->MaxBufferSize() ||
+            desc.sizeBytes > std::numeric_limits<size_t>::max())
         {
             return detail::UsageError(operation, "unsupported buffer size");
         }
+        if (!IsBufferUsageSupported(desc))
+        {
+            return detail::UsageError(operation, "unsupported buffer memory and usage combination");
+        }
+        detail::BufferSlot slot;
+        slot.desc = desc;
         auto& registry = owner.resources.buffers;
         const auto index = registry.Reserve();
         if (!index)
         {
             return RhiError{operation, "buffer slots are exhausted"};
         }
-        auto allocated = owner.backend->CreateReadbackBuffer(sizeBytes);
+        auto allocated = owner.backend->CreateBuffer(slot.desc);
         if (auto* error = std::get_if<RhiError>(&allocated))
         {
             registry.Discard(index);
             return owner.RememberFault(std::move(*error));
         }
-        detail::BufferSlot slot;
-        slot.sizeBytes = sizeBytes;
         slot.backend = std::get<std::unique_ptr<detail::BufferBackend>>(std::move(allocated));
         return OwnedBuffer(owner.resources, registry.Publish(index, std::move(slot)));
+    }
+
+    std::variant<BufferDesc, RhiError> Device::GetBufferDesc(BufferHandle handle) const
+    {
+        auto& owner = *m_Impl;
+        owner.CheckThread();
+        if (const auto* buffer = owner.resources.buffers.Find(handle))
+        {
+            return buffer->desc;
+        }
+        return detail::UsageError("query buffer description", "buffer handle is invalid");
     }
 
     std::variant<ReadbackBufferMapping, RhiError> Device::MapReadback(BufferHandle handle,
@@ -214,6 +261,10 @@ namespace origo::rhi
         if (!buffer)
         {
             return detail::UsageError(operation, "buffer handle is invalid");
+        }
+        if (buffer->desc.memoryUsage != MemoryUsage::Readback)
+        {
+            return detail::UsageError(operation, "buffer must use readback memory");
         }
         const auto& copy = buffer->latestCopy;
         if (record.m_Buffer != handle || !copy || record.m_Serial != copy->serial)
@@ -244,6 +295,8 @@ namespace origo::rhi
                 return detail::UsageError(operation, "buffer use has not completed");
             }
         }
+        // Copy the description before acquiring the native mapping.
+        auto texture = copy->texture;
         auto mapped = buffer->backend->Map(copy->layout.offsetBytes, copy->sizeBytes);
         if (auto* error = std::get_if<RhiError>(&mapped))
         {
@@ -251,7 +304,7 @@ namespace origo::rhi
         }
         buffer->mapped = true;
         owner.resources.AddBorrow();
-        return ReadbackBufferMapping(owner.resources, handle, copy->texture, copy->layout,
+        return ReadbackBufferMapping(owner.resources, handle, std::move(texture), copy->layout,
                                      std::get<std::span<const std::byte>>(mapped));
     }
 
@@ -259,14 +312,14 @@ namespace origo::rhi
                                                  BufferHandle handle, TextureDesc texture,
                                                  BufferImageLayout layout,
                                                  std::span<const std::byte> bytes)
-        : m_Resources(&resources), m_Handle(handle), m_Texture(texture), m_Layout(layout),
-          m_Bytes(bytes)
+        : m_Resources(&resources), m_Handle(handle), m_Texture(std::move(texture)),
+          m_Layout(layout), m_Bytes(bytes)
     {
     }
 
     ReadbackBufferMapping::ReadbackBufferMapping(ReadbackBufferMapping&& other) noexcept
         : m_Resources(std::exchange(other.m_Resources, nullptr)), m_Handle(other.m_Handle),
-          m_Texture(other.m_Texture), m_Layout(other.m_Layout),
+          m_Texture(std::move(other.m_Texture)), m_Layout(other.m_Layout),
           m_Bytes(std::exchange(other.m_Bytes, {}))
     {
     }

@@ -1,13 +1,48 @@
 #pragma once
 
+#include <origo/core/EnumFlags.h>
 #include <origo/rhi/Texture.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 
 namespace origo::rhi
 {
+    enum class MemoryUsage
+    {
+        GpuOnly,
+        Upload,
+        Dynamic,
+        Readback
+    };
+
+    enum class BufferUsage : uint32_t
+    {
+        None = 0,
+        CopySource = 1u << 0,
+        CopyDestination = 1u << 1
+    };
+}
+
+namespace origo::core
+{
+    template <> inline constexpr bool kEnableEnumFlags<rhi::BufferUsage> = true;
+}
+
+namespace origo::rhi
+{
+    ORIGO_DEFINE_ENUM_FLAG_OPERATORS(BufferUsage);
+
+    struct BufferDesc
+    {
+        uint64_t sizeBytes = 0;
+        MemoryUsage memoryUsage = MemoryUsage::GpuOnly;
+        BufferUsage usage = BufferUsage::None;
+        std::string debugName;
+    };
+
     struct BufferImageLayout
     {
         uint64_t offsetBytes = 0;

@@ -217,7 +217,8 @@ namespace origo::rhi
                 return AdapterRejection{{std::move(error->message)}};
             }
             auto allocation =
-                state->CreateReadbackBuffer(std::get<CopyFootprint>(footprint).sizeBytes);
+                state->CreateBuffer({std::get<CopyFootprint>(footprint).sizeBytes,
+                                     MemoryUsage::Readback, BufferUsage::CopyDestination});
             if (auto* error = std::get_if<RhiError>(&allocation))
             {
                 return std::move(*error);
