@@ -11,9 +11,14 @@ endif()
 set(origoCachedDxc
     "${origoNugetCache}/microsoft.direct3d.dxc/${ORIGO_DXC_VERSION}/${origoDxcArchive}")
 if(ORIGO_SHADER_PACKAGE_CACHE AND EXISTS "${ORIGO_SHADER_PACKAGE_CACHE}/${origoDxcArchive}")
-    set(origoDxcUrl "${ORIGO_SHADER_PACKAGE_CACHE}/${origoDxcArchive}")
-elseif(IS_ABSOLUTE "${origoCachedDxc}" AND EXISTS "${origoCachedDxc}")
-    set(origoDxcUrl "${origoCachedDxc}")
+    set(origoCachedDxc "${ORIGO_SHADER_PACKAGE_CACHE}/${origoDxcArchive}")
+elseif(NOT IS_ABSOLUTE "${origoCachedDxc}" OR NOT EXISTS "${origoCachedDxc}")
+    set(origoCachedDxc "")
+endif()
+if(origoCachedDxc)
+    # CMake identifies local ZIP archives by their filename extension.
+    set(origoDxcUrl "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${origoDxcArchive}.zip")
+    configure_file("${origoCachedDxc}" "${origoDxcUrl}" COPYONLY)
 endif()
 FetchContent_Declare(origo_dxc
     URL "${origoDxcUrl}"

@@ -126,6 +126,20 @@ namespace
             Require(!Take(queue.Cancel(std::move(next))), "Unused reservation was submitted");
         }
 
+        {
+            // A barrier can reference an existing copy without replacing its record.
+            auto pending = Take(queue.Begin());
+            CheckPixels(Take(buffer.Map(red)), layout);
+            Check(pending.Barrier(buffer, kCopyWrite, kHostRead));
+            const auto denied = buffer.Map(red);
+            RequireUsageError(denied, "A buffer used by a pending list could be mapped");
+            Require(std::get<rhi::RhiError>(denied).message ==
+                        "buffer is referenced by a pending list",
+                    "The pending buffer use was not reported");
+            Require(!Take(queue.Cancel(std::move(pending))), "Barrier-only list was submitted");
+            CheckPixels(Take(buffer.Map(red)), layout);
+        }
+
         auto next = Take(queue.Begin());
         const auto newer = Copy(next, target, buffer, layout);
         RequireUsageError(buffer.Map(red),

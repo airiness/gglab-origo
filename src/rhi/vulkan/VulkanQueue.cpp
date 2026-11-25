@@ -1,4 +1,8 @@
+#include "VulkanQueue.h"
+
+#include "VulkanCommandList.h"
 #include "VulkanDevice.h"
+#include "VulkanResults.h"
 
 namespace origo::rhi::vulkan
 {

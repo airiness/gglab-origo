@@ -1,0 +1,176 @@
+#include "ProgramArtifacts.h"
+
+#include "ContainerFiles.h"
+#include "Manifest.h"
+#include "PathEncoding.h"
+#include "ShaderCompiler.h"
+#include "ShaderContainerWriter.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <fstream>
+#include <iterator>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace origo::shaderc
+{
+    namespace fs = std::filesystem;
+
+    namespace
+    {
+        constexpr std::uint64_t kHashSeed = 14695981039346656037ull;
+
+        // Delimit each hashed field by its little-endian byte length.
+        void HashField(std::uint64_t& hash, std::span<const std::byte> bytes)
+        {
+            constexpr std::uint64_t prime = 1099511628211ull;
+            const auto length = static_cast<std::uint64_t>(bytes.size());
+            for (unsigned i = 0; i < 64; i += 8)
+            {
+                hash = (hash ^ ((length >> i) & 0xff)) * prime;
+            }
+            for (const auto value : bytes)
+            {
+                hash = (hash ^ std::to_integer<unsigned char>(value)) * prime;
+            }
+        }
+
+        void HashField(std::uint64_t& hash, std::string_view text)
+        {
+            HashField(hash, std::as_bytes(std::span(text)));
+        }
+
+        std::uint64_t HashCompilerOptions(std::span<const std::string_view> fields,
+                                          std::span<const ShaderVariant> variants)
+        {
+            std::uint64_t hash = kHashSeed;
+            for (const auto field : fields)
+            {
+                HashField(hash, field);
+            }
+            for (const auto& variant : variants)
+            {
+                HashField(hash, variant.name);
+                HashField(hash, std::to_string(variant.macros.size()));
+                for (const auto& [name, value] : variant.macros)
+                {
+                    HashField(hash, name);
+                    HashField(hash, value);
+                }
+            }
+            return hash;
+        }
+
+        std::string EscapeDepfilePath(const fs::path& path)
+        {
+            std::string result;
+            for (char c : ToUtf8(path))
+            {
+                if (c == '#' || c == ' ')
+                {
+                    result += '\\';
+                }
+                else if (c == '$')
+                {
+                    result += '$';
+                }
+                result += c;
+            }
+            return result;
+        }
+
+        std::string GenerateHeader(const ShaderProgram& declaration, const SharedLayout& layout,
+                                   shader::ShaderIdentity identity)
+        {
+            std::string header = "#pragma once\n\n#include <cstdint>\n";
+            if (!layout.Empty())
+            {
+                header += "#include <origo/shader/SharedTypes.h>\n#include <cstddef>\n#include "
+                          "<type_traits>\n";
+            }
+            for (const auto& shared : declaration.sharedHeaders)
+            {
+                header += "#include \"" + shared.includeName + "\"\n";
+            }
+            header += "\nnamespace origo::shader::ids::" + declaration.qualifiedName +
+                      "\n{\n    inline constexpr std::uint64_t kProgramId = " +
+                      std::to_string(identity.programId) +
+                      "ull;\n    inline constexpr std::uint64_t kLayoutSignature = " +
+                      std::to_string(identity.layoutSignature) + "ull;\n";
+            for (const auto& variant : declaration.variants)
+            {
+                const auto identifier = variant.name == "default" ? "Default" : variant.name;
+                header += "    inline constexpr std::uint64_t k" + identifier +
+                          "VariantId = " + std::to_string(variant.id) + "ull;\n";
+            }
+            header += "}\n";
+            layout.AppendAssertions(header);
+            return header;
+        }
+
+        void WriteHeader(const fs::path& path, const std::string& contents)
+        {
+            std::ifstream previous(path, std::ios::binary);
+            if (previous)
+            {
+                const std::string oldContents{std::istreambuf_iterator<char>{previous},
+                                              std::istreambuf_iterator<char>{}};
+                previous.close();
+                if (oldContents == contents)
+                {
+                    return;
+                }
+            }
+            WriteFile(path, contents);
+        }
+    }
+
+    void WriteProgramArtifacts(const ShaderProgram& declaration, const CompiledProgram& compiled,
+                               const fs::path& outputDirectory, const fs::path& stamp)
+    {
+        std::string depfile = EscapeDepfilePath(stamp) + ':';
+        std::uint64_t sourceHash = kHashSeed;
+        for (const auto& path : compiled.dependencies)
+        {
+            depfile += ' ';
+            depfile += EscapeDepfilePath(path);
+            const auto relative = path.lexically_relative(declaration.source.parent_path());
+            HashField(sourceHash, ToUtf8(relative.empty() ? path : relative));
+            HashField(sourceHash, ReadFile(path));
+        }
+        depfile += '\n';
+
+        const auto optionsHash =
+            HashCompilerOptions(compiled.compilerOptionFields, declaration.variants);
+        std::vector<shader::ShaderEntry> entries;
+        for (const auto& entry : compiled.entries)
+        {
+            entries.push_back(entry.View());
+        }
+        if (!compiled.sharedLayout.Empty() && declaration.sharedHeaders.empty())
+        {
+            throw std::runtime_error("A program using OrigoShared types requires sharedHeaders");
+        }
+        const shader::ShaderIdentity identity{declaration.id, compiled.sharedLayout.GetSignature()};
+        auto encoded = shader::EncodeShaderContainer(
+            identity, {compiled.slangVersion, compiled.dxcVersion, optionsHash, sourceHash},
+            entries);
+        if (const auto* error = std::get_if<shader::ContainerError>(&encoded))
+        {
+            throw std::runtime_error(std::string(shader::DescribeContainerError(*error)));
+        }
+        const auto& bytes = std::get<std::vector<std::byte>>(encoded);
+        const auto header = GenerateHeader(declaration, compiled.sharedLayout, identity);
+
+        fs::create_directories(outputDirectory);
+        WriteHeader(outputDirectory / (declaration.name + ".h"), header);
+        WriteFile(outputDirectory / (declaration.name + ".d"), depfile);
+        WriteFile(outputDirectory / (declaration.name + ".orsc"),
+                  {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+    }
+}

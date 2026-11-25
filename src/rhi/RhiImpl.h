@@ -142,6 +142,74 @@ namespace origo::rhi
 
     struct Queue::Impl final : detail::QueueProgress
     {
+        enum class SubmitOutcome
+        {
+            // Settled at the reserved value.
+            Enqueued,
+            // Finalizing the commands failed before anything was submitted.
+            Unfinished,
+            // The backend guarantees nothing changed. The batch keeps its reservation.
+            NotEnqueued,
+            // Execution unknown or device lost. The batch is quarantined.
+            Lost
+        };
+
+        explicit Impl(Device::Impl& owner) : owner(owner), m_Backend(owner.backend->Graphics()) {}
+        ~Impl();
+
+        [[nodiscard]] uint64_t GetId() const { return m_Id; }
+        [[nodiscard]] uint64_t LastSubmitted() const override { return m_Submitted; }
+        [[nodiscard]] uint64_t LastCompleted() const override { return m_Completed; }
+        [[nodiscard]] std::optional<RhiError> Poll() override;
+        [[nodiscard]] std::variant<CompletionStatus, RhiError> Wait(uint64_t value,
+                                                                    uint64_t timeoutNs) override;
+        void ReleaseCompletedStorage() override;
+        // Always calls the native wait, even for a value already seen complete, so that
+        // shutdown confirms its point through the backend.
+        [[nodiscard]] std::variant<CompletionStatus, RhiError>
+        WaitNative(uint64_t value, uint64_t timeoutNs, const char* context);
+        [[nodiscard]] RhiError DescribeTimeout(const char* context) const;
+        // Appends the last submitted and confirmed points to a shutdown error.
+        [[nodiscard]] RhiError DescribeCompletion(RhiError error) const;
+
+        [[nodiscard]] std::optional<RhiError> BeginBatch();
+        [[nodiscard]] bool HasPendingBatch() const { return m_Pending; }
+        [[nodiscard]] bool HasPendingUse(const detail::ResourceUse& resource) const;
+        [[nodiscard]] bool HasPendingImage() const;
+        [[nodiscard]] bool TargetsPendingImage(const detail::ResourceUse& image) const;
+        [[nodiscard]] std::optional<ImageLayout>
+        PendingImageLayout(const detail::ResourceUse& image) const;
+        [[nodiscard]] bool CanSubmitPending() const;
+        [[nodiscard]] SubmitOutcome SubmitPending(const detail::SubmissionSync* present,
+                                                  const char* context, RhiError& error);
+        void DiscardPending() { Settle(false); }
+
+        [[nodiscard]] std::optional<RhiError> CheckRecording(const char* operation,
+                                                             bool insideRendering) const;
+        void UseResource(const std::shared_ptr<detail::ResourceUse>& resource);
+        [[nodiscard]] std::optional<RhiError>
+        UseSwapchainImage(const std::shared_ptr<detail::ResourceUse>& image, const char* operation);
+        void RecordTextureBarrier(detail::TextureBackend& texture, const detail::ResourceUse& use,
+                                  const TextureTransition& transition);
+        void RecordBufferBarrier(const std::shared_ptr<Buffer::Impl>& buffer, AccessScope source,
+                                 AccessScope destination);
+        void RecordBeginRendering(detail::TextureBackend& texture, const TextureDesc& desc,
+                                  const std::array<float, 4>& color);
+        void RecordEndRendering();
+        [[nodiscard]] uint64_t
+        RecordReadbackCopy(const std::shared_ptr<detail::ResourceUse>& sourceUse,
+                           detail::TextureBackend& source, const TextureDesc& desc,
+                           const std::shared_ptr<Buffer::Impl>& destination,
+                           BufferImageLayout layout, size_t sizeBytes);
+        // Discards the pending recording and replaces it with the backend's return commands.
+        [[nodiscard]] std::optional<RhiError>
+        RecordImageReturn(const std::shared_ptr<detail::ResourceUse>& image,
+                          detail::TextureBackend& texture, const TextureDesc& desc,
+                          detail::RecordReturnCommands recordReturn);
+
+        Device::Impl& owner;
+
+    private:
         enum class Recording
         {
             Open,
@@ -163,62 +231,30 @@ namespace origo::rhi
             std::optional<ImageLayout> swapchainLayout;
 
             void Use(const std::shared_ptr<detail::ResourceUse>& resource);
-            [[nodiscard]] bool Uses(const detail::ResourceUse* resource) const;
+            [[nodiscard]] bool Uses(const detail::ResourceUse& resource) const;
         };
-
-        enum class SubmitOutcome
-        {
-            // Settled at the reserved value.
-            Enqueued,
-            // Finalizing the commands failed before anything was submitted.
-            Unfinished,
-            // The backend guarantees nothing changed. The batch keeps its reservation.
-            NotEnqueued,
-            // Execution unknown or device lost. The batch is quarantined.
-            Lost
-        };
-
-        explicit Impl(Device::Impl& owner) : owner(owner), backend(owner.backend->Graphics()) {}
-        ~Impl();
-
-        [[nodiscard]] std::variant<size_t, RhiError> AcquireStorage();
-        void CompleteThrough(uint64_t value);
-        [[nodiscard]] std::optional<RhiError> Poll() override;
-        [[nodiscard]] std::variant<CompletionStatus, RhiError> Wait(uint64_t value,
-                                                                    uint64_t timeoutNs) override;
-        void ReleaseCompletedStorage() override;
-        // Always calls the native wait, even for a value already seen complete, so that
-        // shutdown confirms its point through the backend.
-        [[nodiscard]] std::variant<CompletionStatus, RhiError>
-        WaitNative(uint64_t value, uint64_t timeoutNs, const char* context);
-        [[nodiscard]] detail::CommandStorage& Commands() const;
-        // Discards what the pending batch recorded and opens its command storage again.
-        [[nodiscard]] std::optional<RhiError> RestartBatch();
-        [[nodiscard]] SubmitOutcome SubmitPending(const detail::SubmissionSync* present,
-                                                  const char* context, RhiError& error);
-        void Settle(bool enqueued);
-        void Quarantine();
-        // Appends the last submitted and confirmed points to a shutdown error.
-        [[nodiscard]] RhiError DescribeCompletion(RhiError error) const;
-
-        Device::Impl& owner;
-        detail::QueueBackend& backend;
-        uint64_t id = detail::TakeObjectId();
-        uint64_t submitted = 0;
-        uint64_t completed = 0;
-
-        [[nodiscard]] uint64_t LastSubmitted() const override { return submitted; }
-        [[nodiscard]] uint64_t LastCompleted() const override { return completed; }
 
         struct Storage
         {
             std::unique_ptr<detail::CommandStorage> backend;
             uint64_t lastSubmission = 0;
         };
-        std::vector<Storage> storages;
+
+        [[nodiscard]] std::variant<size_t, RhiError> AcquireStorage();
+        [[nodiscard]] detail::CommandStorage& Commands() const;
+        [[nodiscard]] std::optional<RhiError> RestartBatch();
+        void CompleteThrough(uint64_t value);
+        void Settle(bool enqueued);
+        void Quarantine();
+
+        detail::QueueBackend& m_Backend;
+        uint64_t m_Id = detail::TakeObjectId();
+        uint64_t m_Submitted = 0;
+        uint64_t m_Completed = 0;
+        std::vector<Storage> m_Storages;
         // Submitted batches are ordered by timeline. A pending batch, when present, is last.
-        std::list<Batch> batches;
-        bool pending = false;
+        std::list<Batch> m_Batches;
+        bool m_Pending = false;
     };
 
     struct Swapchain::Impl
@@ -248,7 +284,7 @@ namespace origo::rhi
         [[nodiscard]] bool Holds(uint64_t acquisitionId, Stage stage) const;
         [[nodiscard]] std::optional<RhiError> CheckToken(const Impl* owner, uint64_t acquisitionId,
                                                          Stage stage, const char* operation) const;
-        [[nodiscard]] detail::ResourceUse* Target();
+        [[nodiscard]] const detail::ResourceUse& Target() const;
         void RefreshImages();
         [[nodiscard]] std::variant<const detail::SubmissionSync*, RhiError> PrepareSubmission();
         [[nodiscard]] PresentableImage Submitted(uint64_t value);

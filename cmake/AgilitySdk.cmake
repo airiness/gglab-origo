@@ -14,7 +14,9 @@ set(ORIGO_AGILITY_CACHED_PACKAGE
 set(ORIGO_AGILITY_PACKAGE_URL
     "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/${ORIGO_AGILITY_PACKAGE_VERSION}/${ORIGO_AGILITY_PACKAGE_FILE}")
 if(IS_ABSOLUTE "${ORIGO_AGILITY_CACHED_PACKAGE}" AND EXISTS "${ORIGO_AGILITY_CACHED_PACKAGE}")
-    set(ORIGO_AGILITY_PACKAGE_URL "${ORIGO_AGILITY_CACHED_PACKAGE}")
+    # CMake identifies local ZIP archives by their filename extension.
+    set(ORIGO_AGILITY_PACKAGE_URL "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${ORIGO_AGILITY_PACKAGE_FILE}.zip")
+    configure_file("${ORIGO_AGILITY_CACHED_PACKAGE}" "${ORIGO_AGILITY_PACKAGE_URL}" COPYONLY)
 endif()
 FetchContent_Declare(origo_agility_sdk
     URL "${ORIGO_AGILITY_PACKAGE_URL}"
@@ -44,7 +46,7 @@ function(origo_deploy_agility_sdk target)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${sdkBin}/D3D12Core.dll" "$<TARGET_FILE_DIR:${target}>/D3D12"
         VERBATIM)
-    if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER OR ARGV1 STREQUAL "DEBUG_LAYER")
+    if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
         add_custom_command(TARGET ${target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${sdkBin}/d3d12SDKLayers.dll" "$<TARGET_FILE_DIR:${target}>/D3D12"

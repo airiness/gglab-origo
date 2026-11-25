@@ -116,17 +116,17 @@ namespace origo::rhi
             return detail::UsageError(operation, "copy has no submitted host-read barrier");
         }
         auto& queue = *owner.graphics.m_Impl;
-        if (queue.pending && queue.batches.back().Uses(&impl))
+        if (queue.HasPendingUse(impl))
         {
             return detail::UsageError(operation, "buffer is referenced by a pending list");
         }
-        if (impl.lastSubmittedUse > queue.completed)
+        if (impl.lastSubmittedUse > queue.LastCompleted())
         {
             if (auto error = queue.Poll())
             {
                 return std::move(*error);
             }
-            if (impl.lastSubmittedUse > queue.completed)
+            if (impl.lastSubmittedUse > queue.LastCompleted())
             {
                 return detail::UsageError(operation, "buffer use has not completed");
             }

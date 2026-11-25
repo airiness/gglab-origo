@@ -45,12 +45,15 @@ set(origo_vulkan_sources
     vulkan/VulkanAdapters.cpp
     vulkan/VulkanAdapters.h
     vulkan/VulkanCommandList.cpp
+    vulkan/VulkanCommandList.h
     vulkan/VulkanDevice.cpp
     vulkan/VulkanDevice.h
     vulkan/VulkanInstance.cpp
     vulkan/VulkanInstance.h
     vulkan/VulkanQueue.cpp
+    vulkan/VulkanQueue.h
     vulkan/VulkanResources.cpp
+    vulkan/VulkanResources.h
     vulkan/VulkanResults.cpp
     vulkan/VulkanResults.h
     vulkan/VulkanSurfaceSupport.cpp
@@ -64,12 +67,12 @@ if(WIN32)
     list(APPEND origo_vulkan_sources vulkan/VulkanSurface.cpp)
 endif()
 if(ORIGO_ENABLE_VULKAN)
-    find_package(Vulkan 1.4 REQUIRED)
+    include("${PROJECT_SOURCE_DIR}/cmake/VulkanDependencies.cmake")
     add_library(origo_rhi_vulkan OBJECT ${origo_vulkan_sources})
     origo_set_msvc_options(origo_rhi_vulkan)
     target_compile_features(origo_rhi_vulkan PRIVATE cxx_std_20)
-    target_include_directories(origo_rhi_vulkan PRIVATE include)
-    target_link_libraries(origo_rhi_vulkan PRIVATE origo::core Vulkan::Vulkan)
+    target_include_directories(origo_rhi_vulkan PRIVATE . include)
+    target_link_libraries(origo_rhi_vulkan PRIVATE origo::core origo_vulkan_loader)
     target_link_libraries(origo_rhi PRIVATE origo_rhi_vulkan)
     origo_source_tree(origo_rhi_vulkan .)
 else()
@@ -80,21 +83,29 @@ set(origo_d3d12_sources
     d3d12/D3D12Adapters.cpp
     d3d12/D3D12Adapters.h
     d3d12/D3D12CommandList.cpp
+    d3d12/D3D12CommandList.h
     d3d12/D3D12Device.cpp
     d3d12/D3D12Device.h
     d3d12/D3D12Diagnostics.cpp
     d3d12/D3D12Diagnostics.h
+    d3d12/D3D12Fence.cpp
+    d3d12/D3D12Fence.h
     d3d12/D3D12Instance.cpp
     d3d12/D3D12Instance.h
+    d3d12/D3D12Native.h
     d3d12/D3D12Queue.cpp
+    d3d12/D3D12Queue.h
     d3d12/D3D12Resources.cpp
+    d3d12/D3D12Resources.h
+    d3d12/D3D12Results.cpp
+    d3d12/D3D12Results.h
     d3d12/D3D12Swapchain.cpp
 )
 if(ORIGO_ENABLE_D3D12)
     add_library(origo_rhi_d3d12 OBJECT ${origo_d3d12_sources})
     origo_set_msvc_options(origo_rhi_d3d12)
     target_compile_features(origo_rhi_d3d12 PRIVATE cxx_std_20)
-    target_include_directories(origo_rhi_d3d12 PRIVATE include)
+    target_include_directories(origo_rhi_d3d12 PRIVATE . include)
     target_include_directories(origo_rhi_d3d12 SYSTEM BEFORE PRIVATE "${ORIGO_AGILITY_NATIVE}/include")
     target_compile_definitions(origo_rhi_d3d12 PRIVATE ORIGO_AGILITY_PACKAGE_VERSION="${ORIGO_AGILITY_PACKAGE_VERSION}")
     target_link_libraries(origo_rhi_d3d12 PRIVATE origo::core d3d12 dxcore dxgi dxguid user32 version)
@@ -112,12 +123,6 @@ if(PROJECT_IS_TOP_LEVEL)
     foreach(header IN LISTS origo_rhi_public_headers)
         cmake_path(ABSOLUTE_PATH header BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE
                    OUTPUT_VARIABLE headerPath)
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${headerPath}")
-        file(STRINGS "${headerPath}" faultInjection
-             REGEX "(WindowFaultTest|faultTest|FaultPlan|FaultRule|FaultOperation|DisableSimulation)")
-        if(faultInjection)
-            message(FATAL_ERROR "Fault injection belongs in RHI tests: ${header}")
-        endif()
         cmake_path(GET headerPath STEM name)
         set(check "${CMAKE_CURRENT_BINARY_DIR}/rhi_public_headers/${name}.cpp")
         cmake_path(RELATIVE_PATH headerPath

@@ -1,4 +1,8 @@
+#include "D3D12CommandList.h"
+
 #include "D3D12Device.h"
+#include "D3D12Queue.h"
+#include "D3D12Resources.h"
 
 namespace origo::rhi::d3d12
 {

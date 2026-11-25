@@ -12,12 +12,6 @@
 
 namespace origo::rhi::vulkan
 {
-    [[nodiscard]] inline BackendCode Code(VkResult result)
-    {
-        const auto value = static_cast<int32_t>(result);
-        return {"VkResult", value, "VkResult " + std::to_string(value)};
-    }
-
     struct DestroyInstance
     {
         void operator()(VkInstance instance) const { vkDestroyInstance(instance, nullptr); }

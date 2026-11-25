@@ -1,4 +1,9 @@
 #include "VulkanSwapchain.h"
+
+#include "VulkanDevice.h"
+#include "VulkanInstance.h"
+#include "VulkanResources.h"
+#include "VulkanResults.h"
 #include "VulkanSurfaceSupport.h"
 
 #include <algorithm>

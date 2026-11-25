@@ -62,7 +62,18 @@ namespace
             auto& queue = device.GetGraphicsQueue();
             auto texture = Take(device.CreateTexture(kTarget));
             auto list = Take(queue.Begin());
+            const auto unfinished = list.EndRendering();
+            Require(unfinished && unfinished->kind == RhiErrorKind::InvalidUsage,
+                    "ending rendering before it began was accepted");
             Check(list.Barrier(texture, kToColorTarget));
+            Check(list.BeginRendering(texture, {1.0f, 0.0f, 0.0f, 1.0f}));
+            const auto barrier = list.Barrier(texture, kToColorTarget);
+            Require(barrier && barrier->kind == RhiErrorKind::InvalidUsage,
+                    "a barrier inside rendering was accepted");
+            const auto submittedEarly = Take<rhi::RhiError>(queue.Submit(std::move(list)));
+            Require(submittedEarly.kind == RhiErrorKind::InvalidUsage,
+                    "submission did not reject an open rendering scope");
+            Check(list.EndRendering());
             const auto point = Take(queue.Submit(std::move(list)));
             Require(gpu.submitted == point.GetValue(), "the batch did not reach the fake queue");
             {

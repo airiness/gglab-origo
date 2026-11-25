@@ -71,6 +71,53 @@ void offsetProbe() {}
         raise RuntimeError(diagnostic)
 
 
+def write_compute_probe(source, declarations):
+    source.mkdir()
+    write(source / "Probe.slang", f"""\
+[__AttributeUsage(_AttributeTargets.Struct)]
+struct OrigoSharedAttribute {{ string cppType; }};
+
+{declarations}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void probe() {{}}
+""")
+    manifest = {"namespace": "LayoutTests", "programs": [
+        {"name": "Probe", "source": "Probe.slang"}]}
+    write(source / "programs.json", json.dumps(manifest))
+
+
+def check_duplicate_use_mismatch(args, scratch):
+    source = scratch / "duplicate-use"
+    write_compute_probe(source, """\
+[OrigoShared("LayoutTests::DuplicateValue")]
+struct FloatValue { float value; };
+[OrigoShared("LayoutTests::DuplicateValue")]
+struct UintValue { uint value; };
+RWStructuredBuffer<FloatValue> first;
+RWStructuredBuffer<UintValue> second;
+""")
+    diagnostic = compile_shader(args, source, scratch / "duplicate-use-out", "LayoutTests::Probe",
+                                "LayoutTests::DuplicateValue.value scalar 1 vs 3")
+    if "Shared layout LayoutTests::DuplicateValue (StructuredBuffer) [" not in diagnostic:
+        raise RuntimeError(diagnostic)
+
+
+def check_record_stride_mismatch(args, scratch):
+    source = scratch / "record-stride"
+    write_compute_probe(source, """\
+[OrigoShared("LayoutTests::StrideValue")]
+struct StrideValue { float4 color; float bias; };
+RWStructuredBuffer<StrideValue> values;
+""")
+    diagnostic = compile_shader(args, source, scratch / "record-stride-out", "LayoutTests::Probe",
+                                "Shared layout mismatch (StructuredBuffer): "
+                                "LayoutTests::StrideValue record stride 32 vs 20")
+    if "spirv_1_6" not in diagnostic or "sm_6_6" not in diagnostic:
+        raise RuntimeError(diagnostic)
+
+
 def check_variant_mismatch(args, scratch):
     source = scratch / "variant"
     shutil.copytree(args.source, source)
@@ -145,8 +192,10 @@ def main():
             raise RuntimeError(f"{program} expected {signature}\n{output}")
     with tempfile.TemporaryDirectory(prefix="abi-", dir=args.scratch) as directory:
         scratch = Path(directory)
+        check_duplicate_use_mismatch(args, scratch)
         if args.spirv and args.dxil:
             check_offset_mismatch(args, scratch)
+            check_record_stride_mismatch(args, scratch)
         check_variant_mismatch(args, scratch)
         check_cpp_mismatch(args, scratch)
         check_container_mismatch(args, scratch)

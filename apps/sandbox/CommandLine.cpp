@@ -13,9 +13,8 @@ namespace origo::sandbox
     {
         constexpr std::string_view kUsage =
             "Usage:\n"
-            "  origo-sandbox [--backend <backend>] [--adapter <id>]\n"
+            "  origo-sandbox [--window] [--background] [--backend <backend>] [--adapter <id>]\n"
             "  origo-sandbox --list-adapters [--backend <backend>]\n"
-            "  origo-sandbox --window [--background] [--backend <backend>] [--adapter <id>]\n"
             "  origo-sandbox --capture-clears R G B A R G B A [--readback-row-alignment <bytes>]\n"
             "                [--backend <backend>] [--adapter <id>]\n"
             "  origo-sandbox --help";
@@ -24,6 +23,13 @@ namespace origo::sandbox
         constexpr std::array kBackends{rhi::BackendKind::Vulkan, rhi::BackendKind::D3D12};
         constexpr rhi::BackendKind kDefaultBackend =
             ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
+
+        enum class Action
+        {
+            Window,
+            ListAdapters,
+            Capture
+        };
     }
 
     std::string_view FormatBackend(rhi::BackendKind backend)
@@ -39,11 +45,11 @@ namespace origo::sandbox
                                            : defaultBackend;
         output
             << kUsage
-            << "\n\nWith no action, initialize an offscreen device and exit.\n\n"
+            << "\n\nThe default action opens a clear-color window (Windows only).\n\n"
                "Options:\n"
                "  -h, --help                 Show this help and exit.\n"
                "  --list-adapters            List adapters and capabilities.\n"
-               "  --window                   Open a clear-color window (Windows only).\n"
+               "  --window                   Explicitly open the window.\n"
                "  --background               Open the window without activating it.\n"
                "  --capture-clears           Read back two clears with RGBA channels in [0, 1].\n"
                "  --readback-row-alignment   Request power-of-two row alignment for captures.\n"
@@ -60,40 +66,38 @@ namespace origo::sandbox
         {
             return HelpCommand{};
         }
-        OffscreenOptions options;
-        options.backend = kDefaultBackend;
-        bool list = false;
-        bool window = false;
+        auto backend = kDefaultBackend;
+        std::optional<rhi::AdapterRequest> requestedAdapter;
+        std::optional<Action> action;
+        ClearPair colors{};
+        uint32_t readbackRowAlignment = 1;
         bool background = false;
         bool rowAlignmentSet = false;
         bool backendSet = false;
         for (int i = 1; i < argc; ++i)
         {
             const std::string_view arg = argv[i];
-            const bool canSetAction =
-                !list && !window && std::holds_alternative<InitializeOnly>(options.action);
-            if (arg == "--list-adapters" && canSetAction)
+            if (arg == "--list-adapters" && !action)
             {
-                list = true;
+                action = Action::ListAdapters;
             }
             else if (arg == "--backend" && !backendSet && i + 1 < argc)
             {
                 const std::string_view name = argv[++i];
-                const auto backend = std::ranges::find(kBackends, name, FormatBackend);
-                if (backend == kBackends.end())
+                const auto found = std::ranges::find(kBackends, name, FormatBackend);
+                if (found == kBackends.end())
                 {
                     return CommandLineError{"Expected --backend vulkan or --backend d3d12."};
                 }
-                options.backend = *backend;
+                backend = *found;
                 backendSet = true;
             }
-            else if (arg == "--window" && canSetAction)
+            else if (arg == "--window" && !action)
             {
-                window = true;
+                action = Action::Window;
             }
-            else if (arg == "--capture-clears" && canSetAction && argc - i > kCaptureChannelCount)
+            else if (arg == "--capture-clears" && !action && argc - i > kCaptureChannelCount)
             {
-                ClearPair colors{};
                 for (auto& color : colors)
                 {
                     for (auto& channel : color)
@@ -108,15 +112,15 @@ namespace origo::sandbox
                         }
                     }
                 }
-                options.action = colors;
+                action = Action::Capture;
             }
             else if (arg == "--readback-row-alignment" && !rowAlignmentSet && i + 1 < argc)
             {
                 const std::string_view text = argv[++i];
                 const char* end = text.data() + text.size();
-                const auto parsed = std::from_chars(text.data(), end, options.readbackRowAlignment);
+                const auto parsed = std::from_chars(text.data(), end, readbackRowAlignment);
                 if (parsed.ec != std::errc{} || parsed.ptr != end ||
-                    !std::has_single_bit(options.readbackRowAlignment))
+                    !std::has_single_bit(readbackRowAlignment))
                 {
                     return CommandLineError{"Expected a nonzero power-of-two row alignment."};
                 }
@@ -126,10 +130,10 @@ namespace origo::sandbox
             {
                 background = true;
             }
-            else if (arg == "--adapter" && !options.requestedAdapter && i + 1 < argc)
+            else if (arg == "--adapter" && !requestedAdapter && i + 1 < argc)
             {
-                options.requestedAdapter = rhi::ParseAdapterRequest(argv[++i]);
-                if (!options.requestedAdapter)
+                requestedAdapter = rhi::ParseAdapterRequest(argv[++i]);
+                if (!requestedAdapter)
                 {
                     return CommandLineError{"Invalid adapter (expected a UUID in 8-4-4-4-12 "
                                             "hexadecimal digits, or luid: and 16 hexadecimal "
@@ -141,26 +145,26 @@ namespace origo::sandbox
                 return CommandLineError{kUsage};
             }
         }
-        if (rowAlignmentSet && !std::holds_alternative<ClearPair>(options.action))
+        if (action == Action::Capture)
         {
-            return CommandLineError{kUsage};
-        }
-        if (list)
-        {
-            if (background || options.requestedAdapter)
+            if (background)
             {
                 return CommandLineError{kUsage};
             }
-            return ListAdaptersCommand{options.backend};
+            return CaptureOptions{backend, requestedAdapter, colors, readbackRowAlignment};
         }
-        if (window)
-        {
-            return WindowOptions{options.backend, options.requestedAdapter, background};
-        }
-        if (background)
+        if (rowAlignmentSet)
         {
             return CommandLineError{kUsage};
         }
-        return options;
+        if (action == Action::ListAdapters)
+        {
+            if (background || requestedAdapter)
+            {
+                return CommandLineError{kUsage};
+            }
+            return ListAdaptersCommand{backend};
+        }
+        return WindowOptions{backend, requestedAdapter, background};
     }
 }

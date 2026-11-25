@@ -34,6 +34,8 @@ namespace origo::shaderc
         StructuredBuffer = 2
     };
 
+    inline constexpr std::uint64_t kSharedStructAlignment = 16;
+
     struct LayoutNode
     {
         LayoutKind kind{};
@@ -73,6 +75,9 @@ namespace origo::shaderc
             std::set<Key> keys;
             std::string profile;
         };
+
+        [[nodiscard]] static std::map<Key, Use> CollectUses(slang::ProgramLayout& program,
+                                                            const std::string& location);
 
         std::map<Key, Use> m_Uses;
         std::map<std::string, Variant, std::less<>> m_Variants;

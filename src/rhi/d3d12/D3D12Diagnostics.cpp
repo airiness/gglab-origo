@@ -1,6 +1,10 @@
 #include "D3D12Diagnostics.h"
 
+#include "D3D12Results.h"
+
+#include <cstddef>
 #include <cstdio>
+#include <vector>
 
 namespace origo::rhi::d3d12
 {

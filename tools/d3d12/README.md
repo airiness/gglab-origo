@@ -1,24 +1,22 @@
-# D3D12 tools
+# Agility SDK deployment and diagnostics
 
 `AgilityExports.cpp` is linked into every executable that deploys the pinned
 D3D12 Agility SDK. It exports the SDK version and the `D3D12` folder next to
 the executable, where the build copies `D3D12Core.dll`.
 
-## Capability probe
+CMake takes the Agility SDK package from the global NuGet packages cache when
+it is there, otherwise it downloads the SHA-256-pinned package. Builds with
+`ORIGO_ENABLE_D3D12=OFF` do not fetch or deploy it.
 
-The probe checks the pinned Agility SDK against the machine's hardware
-adapters. It can be enabled independently of the D3D12 RHI backend. Enable it
-at configure time and build it explicitly.
+## Diagnostics
+
+From a build with the D3D12 backend enabled, run the sandbox to report the
+requested and loaded SDK versions, the actual `D3D12Core.dll` path, adapter
+LUIDs, and any adapter rejection reasons:
 
 ```powershell
-cmake --preset windows-vs2026-x64 -DORIGO_BUILD_D3D12_CAPABILITY_PROBE=ON
-cmake --build --preset vs2026-develop --target origo-d3d12-capability-probe
-./build/windows-vs2026-x64/Develop/origo-d3d12-capability-probe.exe
+.\build\windows-vs2026-x64\Develop\origo-sandbox.exe --backend d3d12 --list-adapters
 ```
 
-It reports the actual D3D12 runtime, the adapter LUIDs, and the results of the
-Enhanced Barriers, RGBA8 and readback checks with the D3D12 and DXGI debug
-layers active.
-
-CMake takes the Agility SDK package from the global NuGet packages cache when
-it is there, otherwise it downloads the SHA-256-pinned package.
+The [RHI test guide](../../src/rhi/tests/README.md) describes how to run the
+readback and swapchain tests and enable the matching Debug Layer.

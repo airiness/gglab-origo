@@ -1,7 +1,5 @@
 #include "VulkanResults.h"
 
-#include "VulkanAdapters.h"
-
 namespace origo::rhi::vulkan
 {
     namespace

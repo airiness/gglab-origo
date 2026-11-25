@@ -1,6 +1,8 @@
 #include "D3D12Device.h"
-
+#include "D3D12Fence.h"
 #include "D3D12Instance.h"
+#include "D3D12Resources.h"
+#include "D3D12Results.h"
 
 #include <chrono>
 #include <cstdio>

@@ -6,8 +6,8 @@ Build it as described in the
 branch notes of the [Origo design documents](https://github.com/airiness/gglab-origo-docs).
 
 In Visual Studio, **origo-sandbox** is the default startup project with
-`--list-adapters` as its debugger argument. Change the argument to `--window`
-in the project's debugging properties to see the window on F5. Press Ctrl+F5 to
+`--list-adapters` as its debugger argument. Clear the argument in the project's
+debugging properties to open the window on F5. Press Ctrl+F5 to
 keep the console open without the debugger.
 
 ## Command line
@@ -16,10 +16,9 @@ keep the console open without the debugger.
 |---|---|
 | `--help` or `-h` | Use on its own to show the command-line options and the backends in this build. |
 | `--list-adapters` | List the selected runtime, GPU identities, backend capabilities and adapter rejection reasons. |
-| none | Select an adapter, create the offscreen device and queue, and exit. |
+| none or `--window` | On Windows, render red for about one second, then cyan until the window is closed. |
+| `--background` | Open the window without activating it. |
 | `--capture-clears R G B A R G B A` | Clear the 7×5 RGBA8 target to two colors in turn and print both readbacks for the recipe runner. Channels are in [0, 1]. |
-| `--window` | Render red for about one second, then cyan until the window is closed. |
-| `--window --background` | Run the same window without activating it. |
 
 The sandbox defaults to Vulkan when it is enabled and to D3D12 in a D3D12-only
 build. Use `--backend vulkan` or `--backend d3d12` to select a backend explicitly.
@@ -38,7 +37,7 @@ Run from a Windows desktop session:
 
 ```powershell
 $sandbox = './build/windows-vs2026-x64/Develop/origo-sandbox.exe'
-& $sandbox --window
+& $sandbox
 ```
 
 Resize, minimize and restore the window, then close it with Escape or the close

@@ -1,4 +1,7 @@
+#include "VulkanResources.h"
+
 #include "VulkanDevice.h"
+#include "VulkanResults.h"
 
 namespace origo::rhi::vulkan
 {
@@ -20,6 +23,20 @@ namespace origo::rhi::vulkan
             }
             return result;
         }
+    }
+
+    std::optional<uint32_t> FindMemoryType(const VkPhysicalDeviceMemoryProperties& memory,
+                                           uint32_t allowedTypes, VkMemoryPropertyFlags required)
+    {
+        for (uint32_t i = 0; i < memory.memoryTypeCount; ++i)
+        {
+            if ((allowedTypes & (1u << i)) &&
+                (memory.memoryTypes[i].propertyFlags & required) == required)
+            {
+                return i;
+            }
+        }
+        return {};
     }
 
     ColorImage::~ColorImage()

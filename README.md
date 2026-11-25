@@ -8,23 +8,32 @@ See the [design and roadmap](https://github.com/airiness/gglab-origo-docs).
 
 ## Build on Windows
 
-Install Visual Studio 2026 or 2022 with the x64 C++ and CMake tools, Python 3.8
-or newer for the default build, and the Vulkan 1.4 SDK for Vulkan. CMake fetches
-the D3D12 Agility SDK when D3D12 is enabled.
+Install Visual Studio 2026 or 2022 with the x64 MSVC and CMake tools, and
+Python 3.8 or newer for the default build. CMake fetches the Vulkan build
+dependencies, the D3D12 Agility SDK, and the offline shader toolchain.
+Executables linked to the Vulkan backend need the system `vulkan-1.dll` at
+startup, even when you select D3D12. To run Vulkan, use a loader and graphics
+driver that support Vulkan 1.4.
 
-Open the solution with [open-vs.bat](open-vs.bat) for VS 2026, or run
-`.\open-vs.bat windows-x64` for VS 2022. To build and run from PowerShell:
+Open the solution with [open-vs.bat](open-vs.bat). The launcher looks for VS 2026
+first and falls back to VS 2022 if no installation has the required tools.
+Pass `windows-vs2026-x64` for VS 2026 or `windows-x64` for VS 2022 to select
+that version explicitly. The launcher refreshes the solution on each run.
+Both presets include the sandbox, tests, shader compiler, and shader sample.
+
+To build and run from PowerShell:
 
 ```powershell
 cmake --preset windows-vs2026-x64
 cmake --build --preset vs2026-develop
-.\build\windows-vs2026-x64\Develop\origo-sandbox.exe --window
+.\build\windows-vs2026-x64\Develop\origo-sandbox.exe
 ```
 
 The VS 2026 preset requires CMake 4.2 or newer. For VS 2022, use the `windows-x64`
-and `develop` presets. The Windows build enables both backends by default;
-set `ORIGO_ENABLE_VULKAN` or `ORIGO_ENABLE_D3D12` to `OFF` for a single-backend
-build.
+and `develop` presets. The Windows build enables both backends by default.
+For D3D12-only, configure with `-DORIGO_ENABLE_VULKAN=OFF` to skip Vulkan build
+and runtime dependencies. For Vulkan-only, use `-DORIGO_ENABLE_D3D12=OFF` to
+skip the Agility SDK.
 
 ## Shader toolchain
 
@@ -33,12 +42,12 @@ packages each program in a `.orsc` container, and generates C++ IDs and
 shared-layout checks. `origo::shader` reads the containers without compiler
 dependencies.
 
-Build and run the offline sample on Windows x64:
+Build and run the offline sample from PowerShell with the VS 2026 preset:
 
 ```powershell
-cmake --preset windows-vs2026-x64 -B build/shader-sample -DORIGO_BUILD_SHADER_SAMPLE=ON
-cmake --build build/shader-sample --config Develop --target origo-shader-sample
-.\build\shader-sample\apps\shader-sample\run\Develop\origo-shader-sample.exe
+cmake --preset windows-vs2026-x64
+cmake --build --preset vs2026-develop --target origo-shader-sample
+.\build\windows-vs2026-x64\apps\shader-sample\run\Develop\origo-shader-sample.exe
 ```
 
 The sample loads containers for the compute and graphics programs in its

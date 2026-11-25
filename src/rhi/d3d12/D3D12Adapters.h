@@ -1,20 +1,12 @@
 #pragma once
 
+#include "D3D12Native.h"
+
 #include <origo/rhi/AdapterInfo.h>
 #include <origo/rhi/RhiError.h>
 #include <origo/rhi/Texture.h>
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-
-#include <d3d12.h>
 #include <dxgi1_6.h>
-#include <wrl/client.h>
 
 #include <optional>
 #include <string>
@@ -23,11 +15,8 @@
 
 namespace origo::rhi::d3d12
 {
-    using Microsoft::WRL::ComPtr;
     constexpr D3D_FEATURE_LEVEL kMinimumFeatureLevel = D3D_FEATURE_LEVEL_11_0;
 
-    // "HRESULT 0x887A0005": hexadecimal, as Windows documents its codes.
-    [[nodiscard]] BackendCode Code(HRESULT result);
     [[nodiscard]] std::string ToUtf8(const wchar_t* text);
 
     // One adapter of the latest DXGI enumeration.

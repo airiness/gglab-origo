@@ -84,10 +84,10 @@ namespace origo::rhi
             }
             return queue.DescribeCompletion(*fault);
         }
-        if (queue.submitted)
+        if (const auto submitted = queue.LastSubmitted())
         {
-            auto waited = queue.WaitNative(queue.submitted, detail::kGraphicsWaitTimeoutNs,
-                                           "device shutdown");
+            auto waited =
+                queue.WaitNative(submitted, detail::kGraphicsWaitTimeoutNs, "device shutdown");
             if (const auto* error = std::get_if<RhiError>(&waited))
             {
                 if (error->kind != RhiErrorKind::DeviceLost)
@@ -100,7 +100,7 @@ namespace origo::rhi
             {
                 RetainNativeUntilExit();
                 return queue.DescribeCompletion(
-                    queue.backend.DescribeTimeout("device shutdown: graphics timeline"));
+                    queue.DescribeTimeout("device shutdown: graphics timeline"));
             }
         }
         return {};
@@ -117,7 +117,7 @@ namespace origo::rhi
     Device::Impl::~Impl()
     {
         CheckThread();
-        ORIGO_DEV_ASSERT(liveChildren == 0 && !graphics.m_Impl->pending);
+        ORIGO_DEV_ASSERT(liveChildren == 0 && !graphics.m_Impl->HasPendingBatch());
         if (!drained)
         {
             if (const auto error = Drain())
@@ -142,7 +142,7 @@ namespace origo::rhi
             return detail::UsageError("device shutdown", "no device");
         }
         m_Impl->CheckThread();
-        if (m_Impl->liveChildren || m_Impl->graphics.m_Impl->pending)
+        if (m_Impl->liveChildren || m_Impl->graphics.m_Impl->HasPendingBatch())
         {
             return detail::UsageError("device shutdown",
                                       "resources or a pending command list still exist");

@@ -1,11 +1,14 @@
 #pragma once
 
+#include "Backend.h"
+#include "VulkanQueue.h"
 #include "VulkanSwapchainGeneration.h"
-#include "VulkanDevice.h"
-#include "VulkanInstance.h"
 
 namespace origo::rhi::vulkan
 {
+    struct Device;
+    struct Surface;
+
     struct WindowSwapchain final : detail::SwapchainBackend
     {
         WindowSwapchain(Device& device, Surface& target, PresentMode mode);

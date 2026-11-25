@@ -1,5 +1,7 @@
 #include "../RhiImpl.h"
 #include "../d3d12/D3D12Device.h"
+#include "../d3d12/D3D12Fence.h"
+#include "../d3d12/D3D12Results.h"
 
 #include <iostream>
 #include <stdexcept>
