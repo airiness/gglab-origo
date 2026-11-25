@@ -2,15 +2,12 @@
 
 #include "D3D12Device.h"
 
+#include <D3D12MemAlloc.h>
+
 namespace origo::rhi::d3d12
 {
     namespace
     {
-        D3D12_HEAP_PROPERTIES Heap(D3D12_HEAP_TYPE type)
-        {
-            return {.Type = type, .CreationNodeMask = 1, .VisibleNodeMask = 1};
-        }
-
         struct OwnedTexture final : Texture
         {
             explicit OwnedTexture(Device& owner) : owner(owner) {}
@@ -19,14 +16,20 @@ namespace origo::rhi::d3d12
                 if (owner.retainNative)
                 {
                     static_cast<void>(heap.Detach());
+                    static_cast<void>(ownedResource.Detach());
                     static_cast<void>(allocation.Detach());
                 }
             }
 
             Device& owner;
-            ComPtr<ID3D12Resource> allocation;
+            ComPtr<D3D12MA::Allocation> allocation;
+            ComPtr<ID3D12Resource> ownedResource;
             ComPtr<ID3D12DescriptorHeap> heap;
         };
+    }
+
+    Buffer::Buffer(Device& owner) : owner(owner)
+    {
     }
 
     Buffer::~Buffer()
@@ -34,6 +37,7 @@ namespace origo::rhi::d3d12
         if (owner.retainNative)
         {
             static_cast<void>(resource.Detach());
+            static_cast<void>(allocation.Detach());
         }
     }
 
@@ -60,7 +64,7 @@ namespace origo::rhi::d3d12
     Device::CreateTexture(const TextureDesc& desc)
     {
         auto target = std::make_unique<OwnedTexture>(*this);
-        const auto heap = Heap(D3D12_HEAP_TYPE_DEFAULT);
+        const D3D12MA::ALLOCATION_DESC allocation{.HeapType = D3D12_HEAP_TYPE_DEFAULT};
         const D3D12_RESOURCE_DESC1 native{.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                                           .Width = desc.width,
                                           .Height = desc.height,
@@ -69,13 +73,12 @@ namespace origo::rhi::d3d12
                                           .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
                                           .SampleDesc = {1, 0},
                                           .Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET};
-        auto result = device->CreateCommittedResource3(
-            &heap, D3D12_HEAP_FLAG_NONE, &native, D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr, nullptr,
-            0, nullptr, IID_PPV_ARGS(&target->allocation));
+        auto result = allocator->CreateResource3(
+            &allocation, &native, D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr, 0, nullptr,
+            &target->allocation, IID_PPV_ARGS(&target->ownedResource));
         if (FAILED(result))
         {
-            return Error("ID3D12Device10::CreateCommittedResource3", "offscreen color texture",
-                         result);
+            return Error("D3D12MA::Allocator::CreateResource3", "offscreen color texture", result);
         }
         const D3D12_DESCRIPTOR_HEAP_DESC rtv{.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
                                              .NumDescriptors = 1};
@@ -84,7 +87,7 @@ namespace origo::rhi::d3d12
         {
             return Error("ID3D12Device::CreateDescriptorHeap", "offscreen RTV", result);
         }
-        target->resource = target->allocation.Get();
+        target->resource = target->ownedResource.Get();
         target->rtv = target->heap->GetCPUDescriptorHandleForHeapStart();
         device->CreateRenderTargetView(target->resource, nullptr, target->rtv);
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
@@ -97,7 +100,7 @@ namespace origo::rhi::d3d12
     Device::CreateReadbackBuffer(uint64_t size)
     {
         auto readback = std::make_unique<Buffer>(*this);
-        const auto heap = Heap(D3D12_HEAP_TYPE_READBACK);
+        const D3D12MA::ALLOCATION_DESC allocation{.HeapType = D3D12_HEAP_TYPE_READBACK};
         const D3D12_RESOURCE_DESC1 desc{.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
                                         .Width = size,
                                         .Height = 1,
@@ -105,12 +108,12 @@ namespace origo::rhi::d3d12
                                         .MipLevels = 1,
                                         .SampleDesc = {1, 0},
                                         .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
-        const auto result = device->CreateCommittedResource3(
-            &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr, nullptr, 0,
-            nullptr, IID_PPV_ARGS(&readback->resource));
+        const auto result = allocator->CreateResource3(
+            &allocation, &desc, D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr, 0, nullptr,
+            &readback->allocation, IID_PPV_ARGS(&readback->resource));
         if (FAILED(result))
         {
-            return Error("ID3D12Device10::CreateCommittedResource3", "readback buffer", result);
+            return Error("D3D12MA::Allocator::CreateResource3", "readback buffer", result);
         }
         return readback;
     }

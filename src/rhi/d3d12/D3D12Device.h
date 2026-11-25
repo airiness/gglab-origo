@@ -4,14 +4,20 @@
 #include "D3D12Diagnostics.h"
 #include "D3D12Queue.h"
 
+namespace D3D12MA
+{
+    class Allocator;
+}
+
 namespace origo::rhi::d3d12
 {
     struct Instance;
 
     struct Device final : detail::DeviceBackend
     {
-        explicit Device(Instance& instance) : instance(instance) {}
+        explicit Device(Instance& instance);
         ~Device() override;
+        [[nodiscard]] std::optional<RhiError> InitializeAllocator(IDXGIAdapter& adapter);
 
         detail::QueueBackend& Graphics() override { return graphics; }
         Extent2D MaxColorExtent() const override;
@@ -34,6 +40,7 @@ namespace origo::rhi::d3d12
 
         Instance& instance;
         ComPtr<ID3D12Device10> device;
+        ComPtr<D3D12MA::Allocator> allocator;
         bool retainNative = false;
         DeviceDiagnostics diagnostics{"device"};
         GraphicsQueue graphics{*this};

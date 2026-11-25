@@ -4,14 +4,12 @@
 
 #include <vulkan/vulkan_core.h>
 
+struct VmaAllocation_T;
+
 namespace origo::rhi::vulkan
 {
     constexpr VkImageUsageFlags kColorTargetUsage =
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-
-    [[nodiscard]] std::optional<uint32_t>
-    FindMemoryType(const VkPhysicalDeviceMemoryProperties& memory, uint32_t allowedTypes,
-                   VkMemoryPropertyFlags required);
 
     struct Device;
 
@@ -23,7 +21,7 @@ namespace origo::rhi::vulkan
         Device& owner;
         VkImage image = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VmaAllocation_T* allocation = nullptr;
         bool borrowed = false;
     };
 
@@ -38,7 +36,6 @@ namespace origo::rhi::vulkan
 
         Device& owner;
         VkBuffer buffer = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
-        bool coherent = false;
+        VmaAllocation_T* allocation = nullptr;
     };
 }

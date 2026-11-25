@@ -81,7 +81,10 @@ namespace origo::rhi
             }
             VkPhysicalDeviceMemoryProperties memory{};
             vkGetPhysicalDeviceMemoryProperties(gpu.handle, &memory);
-            if (!vulkan::FindMemoryType(memory, UINT32_MAX, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+            if (!std::ranges::any_of(
+                    std::span(memory.memoryTypes, memory.memoryTypeCount),
+                    [](const VkMemoryType& type)
+                    { return (type.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0; }))
             {
                 reasons.emplace_back("no host-visible memory type");
             }
@@ -328,7 +331,10 @@ namespace origo::rhi
         {
             SetPresentationDetails(adapter, queue.familyIndex, presentFenceExtension);
         }
-        vkGetPhysicalDeviceMemoryProperties(gpu.handle, &state->memory);
+        if (auto error = state->InitializeAllocator(instance.get()))
+        {
+            return std::move(*error);
+        }
         VkPhysicalDeviceVulkan13Properties vulkan13{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
         VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
@@ -358,24 +364,15 @@ namespace origo::rhi
             {
                 return AdapterRejection{{"requested readback exceeds the maximum buffer size"}};
             }
-            VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-            bufferInfo.size = size;
-            bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-            VkBuffer probe = VK_NULL_HANDLE;
-            const auto native = state->device;
-            const auto result = vkCreateBuffer(native, &bufferInfo, nullptr, &probe);
-            if (result != VK_SUCCESS)
+            auto probe = state->CreateReadbackBuffer(size);
+            if (auto* error = std::get_if<RhiError>(&probe))
             {
-                return vulkan::Error("vkCreateBuffer", "readback buffer probe", result);
-            }
-            VkMemoryRequirements requirements{};
-            vkGetBufferMemoryRequirements(native, probe, &requirements);
-            vkDestroyBuffer(native, probe, nullptr);
-            if (!vulkan::FindMemoryType(state->memory, requirements.memoryTypeBits,
-                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
-            {
-                return AdapterRejection{
-                    {"transfer destination buffer has no compatible host-visible memory type"}};
+                if (error->backendCode && error->backendCode->value == VK_ERROR_FEATURE_NOT_PRESENT)
+                {
+                    return AdapterRejection{
+                        {"transfer destination buffer has no compatible host-visible memory type"}};
+                }
+                return std::move(*error);
             }
         }
 

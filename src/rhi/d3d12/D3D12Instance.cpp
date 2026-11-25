@@ -205,6 +205,10 @@ namespace origo::rhi
                                                  : "RGBA8_UNORM render target unavailable"}};
             }
         }
+        if (auto error = state->InitializeAllocator(*adapter.adapter.Get()))
+        {
+            return std::move(*error);
+        }
         if (colorReadback)
         {
             auto footprint = detail::DescribeCopyFootprint(*state, *colorReadback, 1);

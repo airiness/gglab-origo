@@ -43,6 +43,8 @@ if(WIN32)
 endif()
 origo_source_tree(origo_rhi .)
 
+include("${PROJECT_SOURCE_DIR}/cmake/AllocatorDependencies.cmake")
+
 set(origo_vulkan_sources
     vulkan/VulkanAdapters.cpp
     vulkan/VulkanAdapters.h
@@ -52,6 +54,7 @@ set(origo_vulkan_sources
     vulkan/VulkanDevice.h
     vulkan/VulkanInstance.cpp
     vulkan/VulkanInstance.h
+    vulkan/VulkanMemoryAllocator.cpp
     vulkan/VulkanQueue.cpp
     vulkan/VulkanQueue.h
     vulkan/VulkanResources.cpp
@@ -74,6 +77,7 @@ if(ORIGO_ENABLE_VULKAN)
     origo_set_msvc_options(origo_rhi_vulkan)
     target_compile_features(origo_rhi_vulkan PRIVATE cxx_std_20)
     target_include_directories(origo_rhi_vulkan PRIVATE . include)
+    target_include_directories(origo_rhi_vulkan SYSTEM PRIVATE "${origo_vma_SOURCE_DIR}/include")
     target_link_libraries(origo_rhi_vulkan PRIVATE origo::core origo_vulkan_loader)
     target_link_libraries(origo_rhi PRIVATE origo_rhi_vulkan)
     origo_source_tree(origo_rhi_vulkan .)
@@ -104,11 +108,23 @@ set(origo_d3d12_sources
     d3d12/D3D12Swapchain.cpp
 )
 if(ORIGO_ENABLE_D3D12)
+    add_library(origo_d3d12ma OBJECT "${origo_d3d12ma_SOURCE_DIR}/src/D3D12MemAlloc.cpp")
+    target_compile_features(origo_d3d12ma PRIVATE cxx_std_20)
+    target_include_directories(origo_d3d12ma SYSTEM PRIVATE
+        "${ORIGO_AGILITY_NATIVE}/include"
+        "${origo_d3d12ma_SOURCE_DIR}/include"
+    )
+    target_sources(origo_rhi PRIVATE $<TARGET_OBJECTS:origo_d3d12ma>)
+    if(PROJECT_IS_TOP_LEVEL)
+        set_property(TARGET origo_d3d12ma PROPERTY FOLDER "Libs")
+    endif()
+
     add_library(origo_rhi_d3d12 OBJECT ${origo_d3d12_sources})
     origo_set_msvc_options(origo_rhi_d3d12)
     target_compile_features(origo_rhi_d3d12 PRIVATE cxx_std_20)
     target_include_directories(origo_rhi_d3d12 PRIVATE . include)
     target_include_directories(origo_rhi_d3d12 SYSTEM BEFORE PRIVATE "${ORIGO_AGILITY_NATIVE}/include")
+    target_include_directories(origo_rhi_d3d12 SYSTEM PRIVATE "${origo_d3d12ma_SOURCE_DIR}/include")
     target_compile_definitions(origo_rhi_d3d12 PRIVATE ORIGO_AGILITY_PACKAGE_VERSION="${ORIGO_AGILITY_PACKAGE_VERSION}")
     target_link_libraries(origo_rhi_d3d12 PRIVATE origo::core d3d12 dxcore dxgi dxguid user32 version)
     target_link_libraries(origo_rhi PRIVATE origo_rhi_d3d12)

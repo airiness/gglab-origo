@@ -7,11 +7,14 @@
 
 #include <string>
 
+struct VmaAllocator_T;
+
 namespace origo::rhi::vulkan
 {
     struct Device final : detail::DeviceBackend
     {
         ~Device() override;
+        [[nodiscard]] std::optional<RhiError> InitializeAllocator(VkInstance instance);
 
         detail::QueueBackend& Graphics() override { return graphics; }
         Extent2D MaxColorExtent() const override { return maxColorExtent; }
@@ -30,7 +33,7 @@ namespace origo::rhi::vulkan
 
         VkPhysicalDevice gpu = VK_NULL_HANDLE;
         VkDevice device = VK_NULL_HANDLE;
-        VkPhysicalDeviceMemoryProperties memory{};
+        VmaAllocator_T* allocator = nullptr;
         std::string adapterName;
         Extent2D maxColorExtent{};
         uint64_t maxBufferSize = 0;

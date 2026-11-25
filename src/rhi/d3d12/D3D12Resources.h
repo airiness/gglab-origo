@@ -3,6 +3,11 @@
 #include "Backend.h"
 #include "D3D12Native.h"
 
+namespace D3D12MA
+{
+    class Allocation;
+}
+
 namespace origo::rhi::d3d12
 {
     struct Device;
@@ -18,7 +23,7 @@ namespace origo::rhi::d3d12
 
     struct Buffer final : detail::BufferBackend
     {
-        explicit Buffer(Device& owner) : owner(owner) {}
+        explicit Buffer(Device& owner);
         ~Buffer() override;
 
         std::variant<std::span<const std::byte>, RhiError> Map(uint64_t offset,
@@ -26,6 +31,7 @@ namespace origo::rhi::d3d12
         void Unmap() override;
 
         Device& owner;
+        ComPtr<D3D12MA::Allocation> allocation;
         ComPtr<ID3D12Resource> resource;
     };
 }
