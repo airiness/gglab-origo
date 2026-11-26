@@ -46,6 +46,9 @@ namespace origo::rhi
         [[nodiscard]] std::variant<BufferDesc, RhiError> GetBufferDesc(BufferHandle buffer) const;
         [[nodiscard]] std::variant<TextureDesc, RhiError>
         GetTextureDesc(TextureHandle texture) const;
+        // Writes synchronously. The whole buffer must be free of pending and in-flight use.
+        [[nodiscard]] std::optional<RhiError> WriteBuffer(BufferHandle buffer, uint64_t offsetBytes,
+                                                          std::span<const std::byte> bytes);
         // The latest copy must have a submitted host-read barrier and completed GPU use.
         // An existing mapping keeps its bytes valid until it goes out of scope.
         [[nodiscard]] std::variant<ReadbackBufferMapping, RhiError>

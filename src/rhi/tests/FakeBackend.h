@@ -31,6 +31,7 @@ namespace origo::rhi::fake
         Query,
         Wait,
         ShutdownWait,
+        WriteBuffer,
         Map,
         Unmap,
         RecordResource,

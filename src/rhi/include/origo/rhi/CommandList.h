@@ -77,6 +77,11 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> BeginRendering(const AcquiredImage& image,
                                                              const std::array<float, 4>& color);
         [[nodiscard]] std::optional<RhiError> EndRendering();
+        [[nodiscard]] std::optional<RhiError>
+        CopyBuffer(BufferHandle source, BufferHandle destination, BufferCopyRegion region);
+        [[nodiscard]] std::variant<ReadbackRecord, RhiError>
+        CopyBufferToReadback(BufferHandle source, BufferHandle destination,
+                             BufferCopyRegion region);
         [[nodiscard]] std::variant<ReadbackRecord, RhiError>
         CopyTextureToBuffer(TextureHandle source, BufferHandle destination,
                             BufferImageLayout layout);
@@ -94,6 +99,9 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> RecordClear(TextureHandle texture,
                                                           const AcquiredImage* image,
                                                           const std::array<float, 4>& color);
+        [[nodiscard]] std::variant<uint64_t, RhiError>
+        RecordBufferCopy(BufferHandle source, BufferHandle destination, BufferCopyRegion region,
+                         MemoryUsage destinationMemory, const char* operation);
 
         Queue* m_Queue;
     };

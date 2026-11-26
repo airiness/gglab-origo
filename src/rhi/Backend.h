@@ -15,6 +15,11 @@ namespace origo::rhi::detail
     [[nodiscard]] bool IsColorTexture(const TextureDesc& desc);
     [[nodiscard]] uint64_t GetCopySize(const TextureDesc& desc, uint32_t rowPitchBytes);
 
+    [[nodiscard]] inline bool IsBufferRange(uint64_t capacity, uint64_t offset, uint64_t size)
+    {
+        return size != 0 && offset <= capacity && size <= capacity - offset;
+    }
+
     struct TextureBackend
     {
         virtual ~TextureBackend() = default;
@@ -23,6 +28,8 @@ namespace origo::rhi::detail
     struct BufferBackend
     {
         virtual ~BufferBackend() = default;
+        virtual std::optional<RhiError> Write(uint64_t offset,
+                                              std::span<const std::byte> bytes) = 0;
         virtual std::variant<std::span<const std::byte>, RhiError> Map(uint64_t offset,
                                                                        size_t size) = 0;
         virtual void Unmap() = 0;
@@ -49,6 +56,8 @@ namespace origo::rhi::detail
         virtual void BeginClear(TextureBackend& texture, const TextureDesc& desc,
                                 const std::array<float, 4>& color) = 0;
         virtual void EndClear() = 0;
+        virtual void Copy(BufferBackend& source, BufferBackend& destination,
+                          BufferCopyRegion region) = 0;
         virtual void Copy(TextureBackend& texture, const TextureDesc& desc, BufferBackend& buffer,
                           BufferImageLayout layout) = 0;
     };

@@ -15,6 +15,23 @@ namespace origo::rhi
         }
     }
 
+    void Queue::Impl::Batch::UseCopy(detail::ResourceUse& source, detail::BufferSlot& destination)
+    {
+        // Allocate before registering either reference or replacing a readback record.
+        const size_t additionalUses = static_cast<size_t>(!source.pending) + !destination.pending;
+        if (uses.capacity() - uses.size() < additionalUses)
+        {
+            uses.reserve(uses.size() * 2 + additionalUses);
+        }
+        if (destination.desc.memoryUsage == MemoryUsage::Readback &&
+            std::ranges::find(readbacks, &destination) == readbacks.end())
+        {
+            readbacks.push_back(&destination);
+        }
+        Use(source);
+        Use(destination);
+    }
+
     void Queue::Impl::Batch::SettleUses(bool enqueued)
     {
         if (enqueued)
@@ -246,28 +263,27 @@ namespace origo::rhi
         m_Batch->rendering = false;
     }
 
+    uint64_t Queue::Impl::RecordBufferCopy(detail::BufferSlot& source,
+                                           detail::BufferSlot& destination, BufferCopyRegion region)
+    {
+        m_Batch->UseCopy(source, destination);
+        Commands().Copy(*source.backend, *destination.backend, region);
+        if (destination.desc.memoryUsage == MemoryUsage::Readback)
+        {
+            return destination.SetReadback(region.destinationOffsetBytes,
+                                           static_cast<size_t>(region.sizeBytes));
+        }
+        return 0;
+    }
+
     uint64_t Queue::Impl::RecordReadbackCopy(detail::TextureSlot& source,
                                              detail::BufferSlot& destination,
                                              BufferImageLayout layout, size_t sizeBytes)
     {
-        const auto serial = destination.copySerial + 1;
-        detail::BufferSlot::Copy copy{source.desc, layout, sizeBytes, serial};
-        auto& batch = *m_Batch;
-        // Reserve both resource references and the readback entry before publishing any use.
-        if (batch.uses.capacity() - batch.uses.size() < 2)
-        {
-            batch.uses.reserve(batch.uses.size() * 2 + 2);
-        }
-        if (std::ranges::find(batch.readbacks, &destination) == batch.readbacks.end())
-        {
-            batch.readbacks.push_back(&destination);
-        }
-        batch.Use(source);
-        batch.Use(destination);
+        TextureReadbackInfo textureCopy{source.desc, layout};
+        m_Batch->UseCopy(source, destination);
         Commands().Copy(*source.backend, source.desc, *destination.backend, layout);
-        destination.copySerial = serial;
-        destination.latestCopy = std::move(copy);
-        return serial;
+        return destination.SetReadback(layout.offsetBytes, sizeBytes, std::move(textureCopy));
     }
 
     std::optional<RhiError>

@@ -98,9 +98,30 @@ namespace origo::rhi::fake
         struct Buffer final : detail::BufferBackend
         {
             Buffer(Gpu& gpu, uint64_t size)
-                : resource(gpu, &LiveObjects::buffers, "readback buffer"),
-                  memory(static_cast<size_t>(size))
+                : resource(gpu, &LiveObjects::buffers, "buffer"), memory(static_cast<size_t>(size))
             {
+            }
+
+            std::optional<RhiError> Write(uint64_t offset,
+                                          std::span<const std::byte> bytes) override
+            {
+                auto& gpu = resource.GetGpu();
+                if (auto planned = gpu.Record(Operation::WriteBuffer, resource.GetId()))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                if (gpu.InUse(resource.GetLastUse()))
+                {
+                    gpu.RecordViolation("wrote a buffer that submitted work still uses");
+                }
+                if (!detail::IsBufferRange(memory.size(), offset, bytes.size()))
+                {
+                    gpu.RecordViolation("wrote past the end of a buffer");
+                    return RhiError{"write buffer", "the range exceeds the fake buffer"};
+                }
+                std::ranges::copy(bytes,
+                                  std::span(memory).subspan(static_cast<size_t>(offset)).begin());
+                return {};
             }
 
             std::variant<std::span<const std::byte>, RhiError> Map(uint64_t offset,
@@ -207,6 +228,13 @@ namespace origo::rhi::fake
             }
 
             void EndClear() override { Expect(State::Recording, "recorded outside recording"); }
+
+            void Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
+                      BufferCopyRegion) override
+            {
+                Use(static_cast<Buffer&>(source).resource.GetId());
+                Use(static_cast<Buffer&>(destination).resource.GetId());
+            }
 
             void Copy(detail::TextureBackend& texture, const TextureDesc&,
                       detail::BufferBackend& buffer, BufferImageLayout) override

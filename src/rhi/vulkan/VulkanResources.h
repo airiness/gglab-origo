@@ -27,6 +27,7 @@ namespace origo::rhi::vulkan
 
     struct Buffer final : detail::BufferBackend
     {
+        std::optional<RhiError> Write(uint64_t offset, std::span<const std::byte> bytes) override;
         explicit Buffer(Device& owner) : owner(owner) {}
         ~Buffer() override;
 

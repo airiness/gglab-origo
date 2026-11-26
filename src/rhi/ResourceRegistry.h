@@ -40,13 +40,21 @@ namespace origo::rhi::detail
     {
         struct Copy
         {
-            TextureDesc texture;
-            BufferImageLayout layout;
+            std::optional<TextureReadbackInfo> textureCopy;
+            uint64_t offsetBytes;
             size_t sizeBytes;
             uint64_t serial;
             uint64_t completion = 0;
             bool hostReadBarrier = false;
         };
+
+        uint64_t SetReadback(uint64_t offsetBytes, size_t sizeBytes,
+                             std::optional<TextureReadbackInfo> textureCopy = {})
+        {
+            const auto serial = ++copySerial;
+            latestCopy = Copy{std::move(textureCopy), offsetBytes, sizeBytes, serial};
+            return serial;
+        }
 
         BufferDesc desc;
         uint64_t copySerial = 0;

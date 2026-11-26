@@ -23,7 +23,8 @@ namespace origo::rhi::d3d12
 
     struct Buffer final : detail::BufferBackend
     {
-        explicit Buffer(Device& owner);
+        std::optional<RhiError> Write(uint64_t offset, std::span<const std::byte> bytes) override;
+        Buffer(Device& owner, MemoryUsage memoryUsage);
         ~Buffer() override;
 
         std::variant<std::span<const std::byte>, RhiError> Map(uint64_t offset,
@@ -31,6 +32,7 @@ namespace origo::rhi::d3d12
         void Unmap() override;
 
         Device& owner;
+        MemoryUsage memoryUsage;
         ComPtr<D3D12MA::Allocation> allocation;
         ComPtr<ID3D12Resource> resource;
     };

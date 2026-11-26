@@ -6,6 +6,8 @@
 
 #include <D3D12MemAlloc.h>
 
+#include <cstring>
+
 namespace origo::rhi::d3d12
 {
     namespace
@@ -30,7 +32,7 @@ namespace origo::rhi::d3d12
         };
     }
 
-    Buffer::Buffer(Device& owner) : owner(owner)
+    Buffer::Buffer(Device& owner, MemoryUsage memoryUsage) : owner(owner), memoryUsage(memoryUsage)
     {
     }
 
@@ -41,6 +43,22 @@ namespace origo::rhi::d3d12
             static_cast<void>(resource.Detach());
             static_cast<void>(allocation.Detach());
         }
+    }
+
+    std::optional<RhiError> Buffer::Write(uint64_t offset, std::span<const std::byte> bytes)
+    {
+        const D3D12_RANGE noReads{};
+        void* data = nullptr;
+        const auto result = resource->Map(0, &noReads, &data);
+        if (FAILED(result))
+        {
+            return owner.Error("ID3D12Resource::Map", "upload buffer", result);
+        }
+        const auto begin = static_cast<size_t>(offset);
+        std::memcpy(static_cast<std::byte*>(data) + begin, bytes.data(), bytes.size());
+        const D3D12_RANGE written{begin, begin + bytes.size()};
+        resource->Unmap(0, &written);
+        return {};
     }
 
     std::variant<std::span<const std::byte>, RhiError> Buffer::Map(uint64_t offset, size_t size)
@@ -127,7 +145,7 @@ namespace origo::rhi::d3d12
         default:
             return detail::UsageError("create buffer", "unsupported buffer memory usage");
         }
-        auto buffer = std::make_unique<Buffer>(*this);
+        auto buffer = std::make_unique<Buffer>(*this, desc.memoryUsage);
         const D3D12_RESOURCE_DESC1 native{.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
                                           .Width = desc.sizeBytes,
                                           .Height = 1,

@@ -83,6 +83,13 @@ namespace
                 "Mapped layout differs from recorded copy");
         const auto bytes = mapped.GetBytes();
         const auto desc = mapped.GetTextureDesc();
+        const auto textureCopy = mapped.GetTextureCopy();
+        Require(mapped.GetOffsetBytes() == expected.offsetBytes && textureCopy &&
+                    textureCopy->layout.offsetBytes == layout.offsetBytes &&
+                    textureCopy->layout.rowPitchBytes == layout.rowPitchBytes &&
+                    textureCopy->texture.width == desc.width &&
+                    textureCopy->texture.height == desc.height,
+                "Texture metadata differs from the compatibility accessors");
         for (size_t row = 0; row < desc.height; ++row)
         {
             for (size_t col = 0; col < desc.width; ++col)
@@ -223,6 +230,75 @@ namespace
         Require(inFlightAtCancel, "The earlier submission completed before every cancel");
     }
 
+    void CheckLinearBytes(rhi::Device& device, rhi::BufferHandle buffer,
+                          const rhi::ReadbackRecord& record, uint64_t offset,
+                          std::span<const std::byte> expected)
+    {
+        const auto mapping = Take(device.MapReadback(buffer, record));
+        Require(mapping.GetOffsetBytes() == offset && !mapping.GetTextureCopy(),
+                "Linear mapping metadata differs from the recorded range");
+        Require(std::ranges::equal(mapping.GetBytes(), expected), "Linear readback bytes differ");
+    }
+
+    void CheckLinearReadback(rhi::Device& device)
+    {
+        using rhi::BufferUsage;
+        using rhi::MemoryUsage;
+        constexpr uint64_t kUploadOffset = 3;
+        constexpr uint64_t kGpuOffset = 5;
+        constexpr uint64_t kOldOffset = 9;
+        constexpr uint64_t kNewOffset = 11;
+        constexpr uint64_t kPatchSource = 27;
+        constexpr uint64_t kPatchOffset = 5;
+        std::array<std::byte, 17> original{};
+        for (size_t index = 0; index < original.size(); ++index)
+        {
+            original[index] = std::byte(0x70 + index);
+        }
+        constexpr std::array patch{std::byte{1}, std::byte{3},  std::byte{5}, std::byte{7},
+                                   std::byte{9}, std::byte{11}, std::byte{13}};
+        auto expected = original;
+        std::ranges::copy(patch, expected.begin() + kPatchOffset);
+
+        auto staging =
+            Take(device.CreateBuffer({48, MemoryUsage::Upload, BufferUsage::CopySource}));
+        auto gpu = Take(device.CreateBuffer(
+            {32, MemoryUsage::GpuOnly, BufferUsage::CopySource | BufferUsage::CopyDestination}));
+        auto oldResult = Take(device.CreateReadbackBuffer(32));
+        auto newResult = Take(device.CreateReadbackBuffer(32));
+        const auto upload = staging.GetHandle();
+        const auto target = gpu.GetHandle();
+        const auto oldBuffer = oldResult.GetHandle();
+        const auto newBuffer = newResult.GetHandle();
+        Check(device.WriteBuffer(upload, kUploadOffset, original));
+        Check(device.WriteBuffer(upload, kPatchSource, patch));
+
+        auto& queue = device.GetGraphicsQueue();
+        auto list = Take(queue.Begin());
+        Check(list.CopyBuffer(upload, target, {kUploadOffset, kGpuOffset, original.size()}));
+        Check(list.Barrier(target, kCopyWrite, kCopyRead));
+        const auto oldRecord = Take(list.CopyBufferToReadback(
+            target, oldBuffer, {kGpuOffset, kOldOffset, original.size()}));
+        Check(list.Barrier(oldBuffer, kCopyWrite, kHostRead));
+        const auto overwritten = Take(list.CopyBufferToReadback(
+            target, newBuffer, {kGpuOffset, kNewOffset, original.size()}));
+        Check(list.Barrier(target, kCopyRead, kCopyWrite));
+        Check(list.Barrier(upload, kCopyRead, kCopyRead));
+        Check(list.CopyBuffer(upload, target,
+                              {kPatchSource, kGpuOffset + kPatchOffset, patch.size()}));
+        Check(list.Barrier(target, kCopyWrite, kCopyRead));
+        Check(list.Barrier(newBuffer, kCopyWrite, kCopyWrite));
+        const auto newRecord = Take(list.CopyBufferToReadback(
+            target, newBuffer, {kGpuOffset, kNewOffset, expected.size()}));
+        Check(list.Barrier(newBuffer, kCopyWrite, kHostRead));
+        RequireUsageError(device.MapReadback(newBuffer, overwritten), "Replaced record was mapped");
+        RequireUsageError(device.MapReadback(newBuffer, newRecord), "Unsubmitted copy was mapped");
+        Wait(queue, Take(queue.Submit(std::move(list))));
+        CheckLinearBytes(device, oldBuffer, oldRecord, kOldOffset, original);
+        CheckLinearBytes(device, newBuffer, newRecord, kNewOffset, expected);
+        Check(device.WriteBuffer(upload, kPatchSource, patch));
+    }
+
     void CheckDevice(rhi::Device& device)
     {
         {
@@ -297,39 +373,64 @@ int main(int argc, char** argv)
     {
         rhi::InstanceDesc desc;
         desc.backend = ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
-        if (argc == 2 && std::string_view(argv[1]) == "--d3d12")
+        bool linear = false;
+        std::optional<rhi::AdapterRequest> adapter;
+        for (int index = 1; index < argc; ++index)
         {
-            desc.backend = rhi::BackendKind::D3D12;
-        }
-        else if (argc != 1)
-        {
-            throw std::runtime_error("Usage: origo-rhi-readback-tests [--d3d12]");
+            const std::string_view arg = argv[index];
+            if (arg == "--d3d12")
+            {
+                desc.backend = rhi::BackendKind::D3D12;
+            }
+            else if (arg == "--linear")
+            {
+                linear = true;
+            }
+            else if (arg == "--adapter" && index + 1 < argc)
+            {
+                adapter = rhi::ParseAdapterRequest(argv[++index]);
+                Require(adapter.has_value(), "Expected an adapter UUID or luid:<16 hex digits>");
+            }
+            else
+            {
+                throw std::runtime_error(
+                    "Usage: origo-rhi-readback-tests [--d3d12] [--linear] [--adapter ID]");
+            }
         }
         auto instance = Take(rhi::Instance::Create(desc));
-        auto candidates = Take(instance.EnumerateAdapters({.colorReadback = kTarget}));
+        const auto colorReadback = linear ? std::nullopt : std::optional{kTarget};
+        auto selection = rhi::SelectAdapters(
+            Take(instance.EnumerateAdapters({.colorReadback = colorReadback})), adapter);
         size_t tested = 0;
-        for (const auto& candidate : candidates)
+        for (const auto index : selection.attempts)
         {
-            if (!candidate.rejectionReasons.empty())
-            {
-                continue;
-            }
-            auto created = instance.CreateDevice(candidate.id, {.colorReadback = kTarget});
+            const auto& candidate = selection.candidates[index];
+            auto created = instance.CreateDevice(candidate.id, {.colorReadback = colorReadback});
             if (std::holds_alternative<rhi::AdapterRejection>(created))
             {
                 continue;
             }
             std::cout << "Adapter: " << candidate.adapter.name << std::endl;
             auto device = Take(std::move(created));
-            CheckDeviceIdentity(instance, candidate.id, device);
-            CheckResourceDescriptions(device);
-            CheckDevice(device);
-            std::cout << "Readback and retirement: passed\n";
+            if (linear)
+            {
+                CheckLinearReadback(device);
+                Check(std::move(device).Shutdown());
+                std::cout << "Linear staging, barriers and readback: passed\n";
+            }
+            else
+            {
+                CheckDeviceIdentity(instance, candidate.id, device);
+                CheckResourceDescriptions(device);
+                CheckDevice(device);
+                std::cout << "Readback and retirement: passed\n";
+            }
             ++tested;
         }
         if (!tested)
         {
-            std::cout << "No adapter supports the readback target.\n";
+            const auto error = rhi::DescribeSelectionFailure(selection, "readback device");
+            std::cout << error.message << '\n';
             return 77;
         }
         return 0;

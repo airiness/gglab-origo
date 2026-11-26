@@ -43,20 +43,30 @@ if(BUILD_TESTING)
     set_property(TARGET origo-rhi-readback-tests PROPERTY EXCLUDE_FROM_ALL OFF)
     if(ORIGO_ENABLE_VULKAN)
         add_test(NAME origo-rhi-readback COMMAND origo-rhi-readback-tests)
-        set_tests_properties(origo-rhi-readback PROPERTIES SKIP_RETURN_CODE 77)
+        add_test(NAME origo-rhi-linear-readback COMMAND origo-rhi-readback-tests --linear)
+        set_tests_properties(origo-rhi-readback origo-rhi-linear-readback
+            PROPERTIES SKIP_RETURN_CODE 77)
+        set_tests_properties(origo-rhi-linear-readback PROPERTIES
+            FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
         set_property(TARGET origo-rhi-vulkan-result-tests PROPERTY EXCLUDE_FROM_ALL OFF)
         add_test(NAME origo-rhi-vulkan-classification COMMAND origo-rhi-vulkan-result-tests)
     endif()
     if(ORIGO_ENABLE_D3D12)
         add_test(NAME origo-rhi-readback-d3d12 COMMAND origo-rhi-readback-tests --d3d12)
-        set_tests_properties(origo-rhi-readback-d3d12 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+        add_test(NAME origo-rhi-linear-readback-d3d12
+                 COMMAND origo-rhi-readback-tests --d3d12 --linear)
+        set_tests_properties(origo-rhi-readback-d3d12 origo-rhi-linear-readback-d3d12
+            PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+        set_tests_properties(origo-rhi-linear-readback-d3d12 PROPERTIES
+            FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
     endif()
     set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY EXCLUDE_FROM_ALL OFF)
     add_test(NAME origo-rhi-adapter-selection COMMAND origo-rhi-adapter-selection-tests)
     set_property(TARGET origo-rhi-contract-tests PROPERTY EXCLUDE_FROM_ALL OFF)
     foreach(scenario IN ITEMS smoke submit-not-enqueued cancel-rejected-submit wait-timeout
                               device-lost execution-unknown shutdown-timeout resource-identity
-                              resource-retirement resource-readback resource-descriptions)
+                              resource-retirement resource-readback resource-descriptions
+                              linear-readback linear-readback-fault)
         add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})
     endforeach()
     if(WIN32)

@@ -209,6 +209,15 @@ namespace origo::rhi::vulkan
         vkCmdEndRendering(commands);
     }
 
+    void GraphicsCommands::Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
+                                BufferCopyRegion region)
+    {
+        const VkBufferCopy copy{region.sourceOffsetBytes, region.destinationOffsetBytes,
+                                region.sizeBytes};
+        vkCmdCopyBuffer(commands, static_cast<Buffer&>(source).buffer,
+                        static_cast<Buffer&>(destination).buffer, 1, &copy);
+    }
+
     void GraphicsCommands::Copy(detail::TextureBackend& texture, const TextureDesc& desc,
                                 detail::BufferBackend& buffer, BufferImageLayout layout)
     {

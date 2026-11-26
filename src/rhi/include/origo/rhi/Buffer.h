@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -43,10 +44,23 @@ namespace origo::rhi
         std::string debugName;
     };
 
+    struct BufferCopyRegion
+    {
+        uint64_t sourceOffsetBytes = 0;
+        uint64_t destinationOffsetBytes = 0;
+        uint64_t sizeBytes = 0;
+    };
+
     struct BufferImageLayout
     {
         uint64_t offsetBytes = 0;
         uint32_t rowPitchBytes = 0;
+    };
+
+    struct TextureReadbackInfo
+    {
+        TextureDesc texture;
+        BufferImageLayout layout;
     };
 
     class ReadbackRecord
@@ -86,21 +100,24 @@ namespace origo::rhi
         ReadbackBufferMapping(ReadbackBufferMapping&&) noexcept;
         ~ReadbackBufferMapping();
 
+        [[nodiscard]] uint64_t GetOffsetBytes() const { return m_OffsetBytes; }
+        [[nodiscard]] std::optional<TextureReadbackInfo> GetTextureCopy() const;
+        // These accessors require a texture copy.
         [[nodiscard]] TextureDesc GetTextureDesc() const;
         [[nodiscard]] BufferImageLayout GetLayout() const;
-        // Starts at GetLayout().offsetBytes. Only the texel bytes within each row are defined.
+        // Starts at GetOffsetBytes(). For textures, only the texel bytes in each row are defined.
         [[nodiscard]] std::span<const std::byte> GetBytes() const { return m_Bytes; }
 
     private:
         friend class Device;
         ReadbackBufferMapping(detail::DeviceResources& resources, BufferHandle handle,
-                              TextureDesc texture, BufferImageLayout layout,
+                              uint64_t offsetBytes, std::optional<TextureReadbackInfo> textureCopy,
                               std::span<const std::byte> bytes);
 
         detail::DeviceResources* m_Resources;
         BufferHandle m_Handle;
-        TextureDesc m_Texture;
-        BufferImageLayout m_Layout;
+        uint64_t m_OffsetBytes;
+        std::optional<TextureReadbackInfo> m_TextureCopy;
         std::span<const std::byte> m_Bytes;
     };
 }

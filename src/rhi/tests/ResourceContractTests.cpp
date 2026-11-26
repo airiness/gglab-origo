@@ -29,6 +29,7 @@ namespace origo::rhi::tests
                       !std::is_copy_constructible_v<OwnedTexture>);
 
         constexpr TextureDesc kTarget{4, 4};
+        constexpr AccessScope kCopyRead{PipelineStage::Copy, Access::CopyRead};
         constexpr AccessScope kCopyWrite{PipelineStage::Copy, Access::CopyWrite};
         constexpr AccessScope kHostRead{PipelineStage::Host, Access::HostRead};
         constexpr TextureTransition kToColor{
@@ -255,7 +256,6 @@ namespace origo::rhi::tests
 
                 auto& queue = device.GetGraphicsQueue();
                 auto list = Take(queue.Begin());
-                constexpr AccessScope kCopyRead{PipelineStage::Copy, Access::CopyRead};
                 RequireUsage(
                     list.Barrier(color.GetHandle(),
                                  {ImageLayout::Undefined, ImageLayout::CopySource, {}, kCopyRead}),
@@ -340,6 +340,181 @@ namespace origo::rhi::tests
             }
             RequireClean(gpu);
         }
+        void CheckLinearReadback()
+        {
+            fake::Gpu gpu;
+            fake::Gpu foreignGpu;
+            const RhiError writeFailed{"write buffer", "native write failed"};
+            const RhiError notEnqueued{"submit", "not enqueued"};
+            gpu.Plan(Operation::WriteBuffer, 1, writeFailed);
+            gpu.Plan(Operation::Submit, 1, detail::NativeNotEnqueued{notEnqueued});
+            {
+                constexpr BufferDesc uploadDesc{64, MemoryUsage::Upload, BufferUsage::CopySource};
+                constexpr BufferCopyRegion region{3, 5, 11};
+                constexpr std::array data{std::byte{0x12}, std::byte{0x34}};
+                constexpr AccessScope kCopyNone{PipelineStage::Copy, Access::None};
+                auto instance = fake::CreateInstance(gpu);
+                auto foreignInstance = fake::CreateInstance(foreignGpu);
+                auto device = CreateDevice(instance);
+                auto foreignDevice = CreateDevice(foreignInstance);
+                auto upload = Take(device.CreateBuffer(uploadDesc));
+                auto foreign = Take(foreignDevice.CreateBuffer(uploadDesc));
+                auto target = Take(
+                    device.CreateBuffer({64, MemoryUsage::GpuOnly,
+                                         BufferUsage::CopySource | BufferUsage::CopyDestination}));
+                auto readback = Take(device.CreateReadbackBuffer(64));
+                auto other = Take(device.CreateReadbackBuffer(64));
+                const auto source = upload.GetHandle();
+                const auto local = target.GetHandle();
+                const auto result = readback.GetHandle();
+                RequireUsage(device.WriteBuffer(source, 0, {}), "empty buffer write was accepted");
+                RequireUsage(device.WriteBuffer(source, 63, data),
+                             "out-of-range write was accepted");
+                RequireUsage(device.WriteBuffer(source, UINT64_MAX, data), "write offset wrapped");
+                RequireUsage(device.WriteBuffer(local, 0, data), "GPU buffer accepted CPU writes");
+                RequireUsage(device.WriteBuffer(result, 0, data), "readback accepted CPU writes");
+                RequireUsage(device.WriteBuffer(foreign.GetHandle(), 0, data),
+                             "foreign upload accepted CPU writes");
+                Require(!gpu.CountCalls(Operation::WriteBuffer),
+                        "invalid writes reached the backend");
+                const auto failure = device.WriteBuffer(source, 3, data);
+                Require(failure.has_value(), "native write error was lost");
+                RequireError(*failure, writeFailed);
+                Check(device.WriteBuffer(source, 3, data));
+
+                auto& queue = device.GetGraphicsQueue();
+                auto list = Take(queue.Begin());
+                RequireUsage(list.CopyBuffer(source, local, {0, 0, 0}), "zero copy was recorded");
+                RequireUsage(list.CopyBuffer(source, local, {63, 0, 2}),
+                             "source overflow was accepted");
+                RequireUsage(list.CopyBuffer(source, local, {0, 63, UINT64_MAX}),
+                             "copy size wrapped");
+                RequireUsage(list.CopyBuffer(local, local, region), "self copy was recorded");
+                RequireUsage(list.CopyBuffer(foreign.GetHandle(), local, region),
+                             "foreign buffer was copied");
+                RequireUsage(list.CopyBuffer(result, local, region), "readback was a copy source");
+                RequireUsage(list.CopyBuffer(source, result, region), "readback bypassed its API");
+                RequireUsage(list.CopyBufferToReadback(source, local, region),
+                             "readback used GPU-only memory");
+                RequireUsage(list.CopyBufferToReadback(local, result, {0, UINT64_MAX, 2}),
+                             "readback offset wrapped");
+                RequireUsage(list.Barrier(local, kCopyNone, kCopyWrite),
+                             "Copy/None source accepted");
+                RequireUsage(list.Barrier(local, kCopyRead, kCopyNone),
+                             "Copy/None target accepted");
+                RequireUsage(list.Barrier(local, kCopyWrite, kHostRead),
+                             "GPU buffer used host access");
+                Require(!gpu.CountCalls(Operation::RecordResource),
+                        "invalid commands reached the backend");
+
+                Check(list.CopyBuffer(source, local, region));
+                Check(list.Barrier(local, kCopyWrite, kCopyRead));
+                const auto first = Take(list.CopyBufferToReadback(local, result, region));
+                Check(list.Barrier(result, kCopyWrite, kHostRead));
+                RequireUsage(device.MapReadback(result, first), "unsubmitted copy was mapped");
+                RequireUsage(device.WriteBuffer(source, 60, data),
+                             "pending upload allowed an overwrite");
+                auto rejected = Take<NotEnqueued>(queue.Submit(std::move(list)));
+                RequireError(rejected.error, notEnqueued);
+                RequireUsage(device.WriteBuffer(source, 60, data),
+                             "failed submit released a pending upload reference");
+                const auto point = Take(queue.Submit(std::move(rejected.list)));
+                RequireCalls(gpu, Operation::Submit, {point.GetValue(), point.GetValue()},
+                             "retry did not reuse the reserved point");
+                RequireUsage(device.WriteBuffer(source, 60, data),
+                             "in-flight upload allowed an overwrite");
+                auto later = Take(queue.Begin());
+                Check(later.CopyBuffer(source, local, region));
+                Take(queue.Cancel(std::move(later)));
+                RequireUsage(device.WriteBuffer(source, 60, data),
+                             "cancel released the upload's earlier in-flight use");
+                RequireUsage(device.MapReadback(result, first), "in-flight readback was mapped");
+                RequireUsage(device.MapReadback(other.GetHandle(), first),
+                             "foreign record was mapped");
+                gpu.Complete(point.GetValue());
+                Check(device.WriteBuffer(source, 60, data));
+
+                {
+                    const auto mapping = Take(device.MapReadback(result, first));
+                    Require(!mapping.GetTextureCopy() && mapping.GetOffsetBytes() == 5 &&
+                                mapping.GetBytes().size() == 11,
+                            "linear mapping did not return the exact byte range");
+                    auto blocked = Take(queue.Begin());
+                    const auto commands = gpu.CountCalls(Operation::RecordResource);
+                    RequireUsage(blocked.CopyBufferToReadback(local, result, region),
+                                 "GPU wrote to a CPU-mapped readback");
+                    Require(gpu.CountCalls(Operation::RecordResource) == commands,
+                            "the rejected copy reached the backend");
+                    Take(queue.Cancel(std::move(blocked)));
+                }
+                auto barrierOnly = Take(queue.Begin());
+                Check(barrierOnly.Barrier(result, kCopyWrite, kHostRead));
+                Take(queue.Cancel(std::move(barrierOnly)));
+                static_cast<void>(Take(device.MapReadback(result, first)));
+
+                auto next = Take(queue.Begin());
+                const auto second = Take(next.CopyBufferToReadback(source, result, region));
+                const auto expired = Take<RhiError>(device.MapReadback(result, first));
+                Require(expired.kind == RhiErrorKind::InvalidUsage &&
+                            expired.message == "record is not this buffer's current copy",
+                        "record was not replaced at recording time");
+                Take(queue.Cancel(std::move(next)));
+                RequireUsage(device.MapReadback(result, first), "cancel restored the old copy");
+                RequireUsage(device.MapReadback(result, second), "cancel left a new copy record");
+                Check(device.WriteBuffer(source, 60, data));
+
+                auto unmarked = Take(queue.Begin());
+                const auto unmarkedRecord =
+                    Take(unmarked.CopyBufferToReadback(source, result, region));
+                const auto unmarkedPoint = Take(queue.Submit(std::move(unmarked)));
+                gpu.Complete(unmarkedPoint.GetValue());
+                RequireUsage(device.MapReadback(result, unmarkedRecord),
+                             "readback lacked a host barrier");
+            }
+            RequireClean(gpu);
+            RequireClean(foreignGpu);
+        }
+
+        void CheckLinearReadbackFault()
+        {
+            fake::Gpu gpu;
+            const RhiError fault{
+                "fake submit", "execution is unknown", {}, RhiErrorKind::ExecutionUnknown};
+            gpu.Plan(Operation::Submit, 1, fault);
+            {
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateDevice(instance);
+                auto& queue = device.GetGraphicsQueue();
+                auto upload =
+                    Take(device.CreateBuffer({64, MemoryUsage::Upload, BufferUsage::CopySource}));
+                auto target = Take(
+                    device.CreateBuffer({64, MemoryUsage::GpuOnly,
+                                         BufferUsage::CopySource | BufferUsage::CopyDestination}));
+                auto readback = Take(device.CreateReadbackBuffer(64));
+                const auto uploadHandle = upload.GetHandle();
+                auto list = Take(queue.Begin());
+                Check(list.CopyBuffer(uploadHandle, target.GetHandle(), {1, 3, 9}));
+                Check(list.Barrier(target.GetHandle(), kCopyWrite, kCopyRead));
+                const auto record = Take(
+                    list.CopyBufferToReadback(target.GetHandle(), readback.GetHandle(), {3, 5, 9}));
+                Check(list.Barrier(readback.GetHandle(), kCopyWrite, kHostRead));
+                upload.Reset();
+                target.Reset();
+                RequireError(Take<RhiError>(queue.Submit(std::move(list))), fault);
+                RequireError(Take<RhiError>(device.MapReadback(readback.GetHandle(), record)),
+                             fault);
+                constexpr std::array bytes{std::byte{1}};
+                RequireError(device.WriteBuffer(uploadHandle, 0, bytes).value(), fault);
+                readback.Reset();
+                Require(gpu.submitted == 1 && !gpu.completed && gpu.retainDevice &&
+                            gpu.live.buffers == 3,
+                        "faulted copies did not protect possibly in-flight buffers");
+                RequireShutdownError(device, fault, 0, 0);
+            }
+            RequireNoViolations(gpu);
+            Require(gpu.live.devices == 1 && gpu.live.storages == 1 && gpu.live.buffers == 3,
+                    "execution-unknown teardown did not retain native storage and allocations");
+        }
     }
 
     bool RunResourceContract(std::string_view name)
@@ -359,6 +534,14 @@ namespace origo::rhi::tests
         else if (name == "resource-descriptions")
         {
             CheckDescriptions();
+        }
+        else if (name == "linear-readback")
+        {
+            CheckLinearReadback();
+        }
+        else if (name == "linear-readback-fault")
+        {
+            CheckLinearReadbackFault();
         }
         else
         {

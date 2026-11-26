@@ -70,10 +70,40 @@ namespace origo::rhi
             return false;
         }
 
-        bool IsReadbackAccess(Access access)
+        bool IsBufferAccess(const BufferDesc& desc, Access access)
         {
-            return access == Access::None || access == Access::CopyWrite ||
-                   access == Access::HostRead;
+            switch (access)
+            {
+            case Access::None:
+                return true;
+            case Access::CopyRead:
+                return core::HasAnyFlags(desc.usage, BufferUsage::CopySource);
+            case Access::CopyWrite:
+                return core::HasAnyFlags(desc.usage, BufferUsage::CopyDestination);
+            case Access::HostRead:
+                return desc.memoryUsage == MemoryUsage::Readback;
+            case Access::ColorAttachmentWrite:
+                return false;
+            }
+            return false;
+        }
+
+        std::optional<RhiError> CheckReadbackDestination(const detail::BufferSlot& buffer,
+                                                         const char* operation)
+        {
+            if (buffer.desc.memoryUsage != MemoryUsage::Readback)
+            {
+                return detail::UsageError(operation, "destination must use readback memory");
+            }
+            if (buffer.mapped)
+            {
+                return detail::UsageError(operation, "destination buffer is mapped");
+            }
+            if (buffer.copySerial == std::numeric_limits<uint64_t>::max())
+            {
+                return detail::UsageError(operation, "readback copy serial is exhausted");
+            }
+            return {};
         }
     }
 
@@ -188,18 +218,15 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "buffer handle is invalid");
         }
-        if (buffer->desc.memoryUsage != MemoryUsage::Readback)
-        {
-            return detail::UsageError(operation, "buffer must use readback memory");
-        }
         if (buffer->mapped)
         {
             return detail::UsageError(operation, "buffer is mapped");
         }
         if (!IsAccessScope(source) || !IsAccessScope(destination) ||
-            !IsReadbackAccess(source.access) || !IsReadbackAccess(destination.access))
+            !IsBufferAccess(buffer->desc, source.access) ||
+            !IsBufferAccess(buffer->desc, destination.access))
         {
-            return detail::UsageError(operation, "unsupported readback buffer access scope");
+            return detail::UsageError(operation, "unsupported buffer access scope");
         }
         queue.RecordBufferBarrier(*buffer, source, destination);
         return {};
@@ -260,6 +287,72 @@ namespace origo::rhi
         return {};
     }
 
+    std::optional<RhiError> CommandList::CopyBuffer(BufferHandle source, BufferHandle destination,
+                                                    BufferCopyRegion region)
+    {
+        auto copied =
+            RecordBufferCopy(source, destination, region, MemoryUsage::GpuOnly, "copy buffer");
+        if (auto* error = std::get_if<RhiError>(&copied))
+        {
+            return std::move(*error);
+        }
+        return {};
+    }
+
+    std::variant<ReadbackRecord, RhiError>
+    CommandList::CopyBufferToReadback(BufferHandle source, BufferHandle destination,
+                                      BufferCopyRegion region)
+    {
+        auto copied = RecordBufferCopy(source, destination, region, MemoryUsage::Readback,
+                                       "copy buffer to readback");
+        if (auto* error = std::get_if<RhiError>(&copied))
+        {
+            return std::move(*error);
+        }
+        return ReadbackRecord(destination, std::get<uint64_t>(copied));
+    }
+
+    std::variant<uint64_t, RhiError> CommandList::RecordBufferCopy(BufferHandle source,
+                                                                   BufferHandle destination,
+                                                                   BufferCopyRegion region,
+                                                                   MemoryUsage destinationMemory,
+                                                                   const char* operation)
+    {
+        if (auto error = CheckRecording(operation, false))
+        {
+            return std::move(*error);
+        }
+        auto& queue = *m_Queue->m_Impl;
+        auto& buffers = queue.owner.resources.buffers;
+        auto* from = buffers.Find(source);
+        auto* to = buffers.Find(destination);
+        if (!from || !to || from == to)
+        {
+            return detail::UsageError(operation, "copy requires two distinct valid buffers");
+        }
+        if (!core::HasAnyFlags(from->desc.usage, BufferUsage::CopySource) ||
+            !core::HasAnyFlags(to->desc.usage, BufferUsage::CopyDestination) ||
+            to->desc.memoryUsage != destinationMemory)
+        {
+            return detail::UsageError(operation, "unsupported buffer copy usages");
+        }
+        if (destinationMemory == MemoryUsage::Readback)
+        {
+            if (auto error = CheckReadbackDestination(*to, operation))
+            {
+                return std::move(*error);
+            }
+        }
+        if (!detail::IsBufferRange(from->desc.sizeBytes, region.sourceOffsetBytes,
+                                   region.sizeBytes) ||
+            !detail::IsBufferRange(to->desc.sizeBytes, region.destinationOffsetBytes,
+                                   region.sizeBytes))
+        {
+            return detail::UsageError(operation, "invalid copy range");
+        }
+        return queue.RecordBufferCopy(*from, *to, region);
+    }
+
     std::variant<ReadbackRecord, RhiError>
     CommandList::CopyTextureToBuffer(TextureHandle source, BufferHandle destination,
                                      BufferImageLayout layout)
@@ -280,17 +373,9 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "texture must have copy source usage");
         }
-        if (buffer->desc.memoryUsage != MemoryUsage::Readback)
+        if (auto error = CheckReadbackDestination(*buffer, operation))
         {
-            return detail::UsageError(operation, "destination must use readback memory");
-        }
-        if (buffer->mapped)
-        {
-            return detail::UsageError(operation, "destination buffer is mapped");
-        }
-        if (buffer->copySerial == std::numeric_limits<uint64_t>::max())
-        {
-            return detail::UsageError(operation, "readback copy serial is exhausted");
+            return std::move(*error);
         }
         const auto& desc = texture->desc;
         constexpr auto texelBytes = detail::kRgba8BytesPerTexel;
@@ -303,8 +388,7 @@ namespace origo::rhi
             return detail::UsageError(operation, "unsupported offset or row pitch");
         }
         const uint64_t size = detail::GetCopySize(desc, layout.rowPitchBytes);
-        if (layout.offsetBytes > buffer->desc.sizeBytes ||
-            size > buffer->desc.sizeBytes - layout.offsetBytes)
+        if (!detail::IsBufferRange(buffer->desc.sizeBytes, layout.offsetBytes, size))
         {
             return detail::UsageError(operation, "copy layout exceeds the destination buffer");
         }

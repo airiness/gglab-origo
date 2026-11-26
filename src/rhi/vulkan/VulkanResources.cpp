@@ -7,6 +7,8 @@
 
 #include <vk_mem_alloc.h>
 
+#include <cstring>
+
 namespace origo::rhi::vulkan
 {
     ColorImage::~ColorImage()
@@ -114,6 +116,24 @@ namespace origo::rhi::vulkan
             return Error("vmaCreateBuffer", name, result);
         }
         return state;
+    }
+
+    std::optional<RhiError> Buffer::Write(uint64_t offset, std::span<const std::byte> bytes)
+    {
+        void* mapped = nullptr;
+        auto result = vmaMapMemory(owner.allocator, allocation, &mapped);
+        if (result != VK_SUCCESS)
+        {
+            return Error("vmaMapMemory", "upload buffer", result);
+        }
+        std::memcpy(static_cast<std::byte*>(mapped) + offset, bytes.data(), bytes.size());
+        result = vmaFlushAllocation(owner.allocator, allocation, offset, bytes.size());
+        vmaUnmapMemory(owner.allocator, allocation);
+        if (result != VK_SUCCESS)
+        {
+            return Error("vmaFlushAllocation", "upload buffer", result);
+        }
+        return {};
     }
 
     std::variant<std::span<const std::byte>, RhiError> Buffer::Map(uint64_t offset, size_t size)

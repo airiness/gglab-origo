@@ -88,6 +88,8 @@ namespace origo::rhi
 
         void CheckThread() const { instance->CheckThread(); }
         [[nodiscard]] RhiError RememberFault(RhiError error);
+        [[nodiscard]] std::optional<RhiError> CheckCpuAccess(const detail::BufferSlot& buffer,
+                                                             const char* operation);
         [[nodiscard]] std::optional<RhiError> Drain();
         void RetainNativeUntilExit();
 
@@ -157,6 +159,9 @@ namespace origo::rhi
         void RecordBeginRendering(detail::TextureBackend& texture, const TextureDesc& desc,
                                   const std::array<float, 4>& color);
         void RecordEndRendering();
+        [[nodiscard]] uint64_t RecordBufferCopy(detail::BufferSlot& source,
+                                                detail::BufferSlot& destination,
+                                                BufferCopyRegion region);
         [[nodiscard]] uint64_t RecordReadbackCopy(detail::TextureSlot& source,
                                                   detail::BufferSlot& destination,
                                                   BufferImageLayout layout, size_t sizeBytes);
@@ -188,6 +193,7 @@ namespace origo::rhi
             std::optional<ImageLayout> swapchainLayout;
 
             void Use(detail::ResourceUse& resource);
+            void UseCopy(detail::ResourceUse& source, detail::BufferSlot& destination);
             void SettleUses(bool enqueued);
         };
 

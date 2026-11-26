@@ -247,6 +247,67 @@ namespace origo::rhi
         return detail::UsageError("query buffer description", "buffer handle is invalid");
     }
 
+    std::optional<RhiError> Device::Impl::CheckCpuAccess(const detail::BufferSlot& buffer,
+                                                         const char* operation)
+    {
+        if (buffer.mapped)
+        {
+            return detail::UsageError(operation, "buffer is already mapped");
+        }
+        if (buffer.pending)
+        {
+            return detail::UsageError(operation, "buffer is referenced by a pending list");
+        }
+        auto& queue = *graphics.m_Impl;
+        if (buffer.lastSubmittedUse > queue.LastCompleted())
+        {
+            if (auto error = queue.Poll())
+            {
+                return error;
+            }
+            if (buffer.lastSubmittedUse > queue.LastCompleted())
+            {
+                return detail::UsageError(operation, "buffer use has not completed");
+            }
+        }
+        return {};
+    }
+
+    std::optional<RhiError> Device::WriteBuffer(BufferHandle handle, uint64_t offsetBytes,
+                                                std::span<const std::byte> bytes)
+    {
+        constexpr const char* operation = "write buffer";
+        auto& owner = *m_Impl;
+        owner.CheckThread();
+        if (owner.fault)
+        {
+            return *owner.fault;
+        }
+        auto* buffer = owner.resources.buffers.Find(handle);
+        if (!buffer)
+        {
+            return detail::UsageError(operation, "buffer handle is invalid");
+        }
+        if (buffer->desc.memoryUsage != MemoryUsage::Upload &&
+            buffer->desc.memoryUsage != MemoryUsage::Dynamic)
+        {
+            return detail::UsageError(operation, "buffer must use upload or dynamic memory");
+        }
+        if (!detail::IsBufferRange(buffer->desc.sizeBytes, offsetBytes, bytes.size()))
+        {
+            return detail::UsageError(operation, "invalid write range");
+        }
+        if (auto error = owner.CheckCpuAccess(*buffer, operation))
+        {
+            return error;
+        }
+        if (auto error = buffer->backend->Write(offsetBytes, bytes))
+        {
+            return owner.RememberFault(std::move(*error));
+        }
+        return {};
+    }
+
     std::variant<ReadbackBufferMapping, RhiError> Device::MapReadback(BufferHandle handle,
                                                                       const ReadbackRecord& record)
     {
@@ -271,55 +332,40 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "record is not this buffer's current copy");
         }
-        if (buffer->mapped)
-        {
-            return detail::UsageError(operation, "buffer is already mapped");
-        }
         if (!copy->completion || !copy->hostReadBarrier)
         {
             return detail::UsageError(operation, "copy has no submitted host-read barrier");
         }
-        if (buffer->pending)
+        if (auto error = owner.CheckCpuAccess(*buffer, operation))
         {
-            return detail::UsageError(operation, "buffer is referenced by a pending list");
+            return std::move(*error);
         }
-        auto& queue = *owner.graphics.m_Impl;
-        if (buffer->lastSubmittedUse > queue.LastCompleted())
-        {
-            if (auto error = queue.Poll())
-            {
-                return std::move(*error);
-            }
-            if (buffer->lastSubmittedUse > queue.LastCompleted())
-            {
-                return detail::UsageError(operation, "buffer use has not completed");
-            }
-        }
-        // Copy the description before acquiring the native mapping.
-        auto texture = copy->texture;
-        auto mapped = buffer->backend->Map(copy->layout.offsetBytes, copy->sizeBytes);
+        // Copy the metadata before acquiring the native mapping.
+        auto textureCopy = copy->textureCopy;
+        auto mapped = buffer->backend->Map(copy->offsetBytes, copy->sizeBytes);
         if (auto* error = std::get_if<RhiError>(&mapped))
         {
             return owner.RememberFault(std::move(*error));
         }
         buffer->mapped = true;
         owner.resources.AddBorrow();
-        return ReadbackBufferMapping(owner.resources, handle, std::move(texture), copy->layout,
+        return ReadbackBufferMapping(owner.resources, handle, copy->offsetBytes,
+                                     std::move(textureCopy),
                                      std::get<std::span<const std::byte>>(mapped));
     }
 
     ReadbackBufferMapping::ReadbackBufferMapping(detail::DeviceResources& resources,
-                                                 BufferHandle handle, TextureDesc texture,
-                                                 BufferImageLayout layout,
+                                                 BufferHandle handle, uint64_t offsetBytes,
+                                                 std::optional<TextureReadbackInfo> textureCopy,
                                                  std::span<const std::byte> bytes)
-        : m_Resources(&resources), m_Handle(handle), m_Texture(std::move(texture)),
-          m_Layout(layout), m_Bytes(bytes)
+        : m_Resources(&resources), m_Handle(handle), m_OffsetBytes(offsetBytes),
+          m_TextureCopy(std::move(textureCopy)), m_Bytes(bytes)
     {
     }
 
     ReadbackBufferMapping::ReadbackBufferMapping(ReadbackBufferMapping&& other) noexcept
         : m_Resources(std::exchange(other.m_Resources, nullptr)), m_Handle(other.m_Handle),
-          m_Texture(std::move(other.m_Texture)), m_Layout(other.m_Layout),
+          m_OffsetBytes(other.m_OffsetBytes), m_TextureCopy(std::move(other.m_TextureCopy)),
           m_Bytes(std::exchange(other.m_Bytes, {}))
     {
     }
@@ -332,13 +378,18 @@ namespace origo::rhi
         }
     }
 
+    std::optional<TextureReadbackInfo> ReadbackBufferMapping::GetTextureCopy() const
+    {
+        return m_TextureCopy;
+    }
+
     TextureDesc ReadbackBufferMapping::GetTextureDesc() const
     {
-        return m_Texture;
+        return m_TextureCopy.value().texture;
     }
 
     BufferImageLayout ReadbackBufferMapping::GetLayout() const
     {
-        return m_Layout;
+        return m_TextureCopy.value().layout;
     }
 }
