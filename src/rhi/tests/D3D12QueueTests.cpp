@@ -1,7 +1,9 @@
 #include "../RhiImpl.h"
 #include "../d3d12/D3D12Device.h"
 #include "../d3d12/D3D12Fence.h"
+#include "../d3d12/D3D12Resources.h"
 #include "../d3d12/D3D12Results.h"
+#include "DynamicBufferTests.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -16,6 +18,12 @@ namespace origo::rhi
         static d3d12::Device& Native(Device& device)
         {
             return static_cast<d3d12::Device&>(*device.m_Impl->backend);
+        }
+
+        static d3d12::Buffer& GetNativeBuffer(Device& device, BufferHandle handle)
+        {
+            auto& slot = *device.m_Impl->resources.buffers.Find(handle);
+            return static_cast<d3d12::Buffer&>(*slot.backend);
         }
 
         static void RecordUncheckedTextureBarrier(Device& device, TextureHandle handle,
@@ -112,6 +120,24 @@ namespace
         uint64_t queued = 0;
         uint64_t released = 0;
     };
+
+    void CheckDynamicBuffers(rhi::Device& device)
+    {
+        QueueGate gate(device);
+        rhi::tests::CheckDynamicBufferSlots(
+            device, {[&] { gate.Block(); }, [&] { gate.Release(); },
+                     [&](size_t slot, rhi::BufferHandle handle)
+                     {
+                         const auto& buffer = rhi::DeviceAccess::GetNativeBuffer(device, handle);
+                         D3D12_HEAP_PROPERTIES properties{};
+                         Check(buffer.resource->GetHeapProperties(&properties, nullptr),
+                               "get Dynamic buffer heap properties");
+                         Require(properties.Type == D3D12_HEAP_TYPE_UPLOAD,
+                                 "Dynamic buffer did not use a D3D12 UPLOAD heap");
+                         std::cout << "Dynamic slot " << slot
+                                   << " allocation: D3D12_HEAP_TYPE_UPLOAD\n";
+                     }});
+    }
 
     void CheckClassification()
     {
@@ -302,8 +328,15 @@ int main(int argc, char** argv)
 {
     try
     {
-        Require(argc == 2, "expected a queue test name");
+        Require(argc == 2 || (argc == 4 && std::string_view(argv[2]) == "--adapter"),
+                "Usage: origo-rhi-d3d12-queue-tests TEST [--adapter ID]");
         const std::string_view mode = argv[1];
+        std::optional<rhi::AdapterRequest> requested;
+        if (argc == 4)
+        {
+            requested = rhi::ParseAdapterRequest(argv[3]);
+            Require(requested.has_value(), "Expected an adapter UUID or LUID");
+        }
         if (mode == "classification")
         {
             CheckClassification();
@@ -311,15 +344,14 @@ int main(int argc, char** argv)
         }
         auto instance = Take(rhi::Instance::Create({.backend = rhi::BackendKind::D3D12}));
         size_t tested = 0;
-        for (const auto& candidate : Take(instance.EnumerateAdapters()))
+        const auto selection = rhi::SelectAdapters(Take(instance.EnumerateAdapters()), requested);
+        for (const size_t index : selection.attempts)
         {
-            if (!candidate.rejectionReasons.empty())
-            {
-                continue;
-            }
+            const auto& candidate = selection.candidates[index];
             std::cout << "Adapter: " << candidate.adapter.name << '\n';
             auto device = Take(instance.CreateDevice(candidate.id));
-            if (mode == "waits" || mode == "storage" || mode == "cancel-close-error")
+            if (mode == "waits" || mode == "storage" || mode == "cancel-close-error" ||
+                mode == "dynamic")
             {
                 if (mode == "waits")
                 {
@@ -328,6 +360,10 @@ int main(int argc, char** argv)
                 else if (mode == "storage")
                 {
                     CheckStorageReset(device);
+                }
+                else if (mode == "dynamic")
+                {
+                    CheckDynamicBuffers(device);
                 }
                 else
                 {

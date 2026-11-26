@@ -86,10 +86,35 @@ if(BUILD_TESTING)
         endforeach()
     endif()
 endif()
+set(origo_dynamic_buffer_tests DynamicBufferTests.cpp DynamicBufferTests.h)
+set(origo_vulkan_queue_test VulkanQueueTests.cpp)
+if(ORIGO_ENABLE_VULKAN)
+    add_executable(origo-rhi-vulkan-queue-tests EXCLUDE_FROM_ALL)
+    target_sources(origo-rhi-vulkan-queue-tests PRIVATE
+        ${origo_vulkan_queue_test}
+        ${origo_dynamic_buffer_tests}
+    )
+    origo_set_msvc_options(origo-rhi-vulkan-queue-tests)
+    target_include_directories(origo-rhi-vulkan-queue-tests PRIVATE ..)
+    target_include_directories(origo-rhi-vulkan-queue-tests SYSTEM PRIVATE "${origo_vma_SOURCE_DIR}/include")
+    target_link_libraries(origo-rhi-vulkan-queue-tests PRIVATE origo::rhi origo_vulkan_loader)
+    set_property(TARGET origo-rhi-vulkan-queue-tests PROPERTY FOLDER "Tests")
+    origo_source_tree(origo-rhi-vulkan-queue-tests .)
+    if(BUILD_TESTING)
+        set_property(TARGET origo-rhi-vulkan-queue-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+        add_test(NAME origo-rhi-vulkan-dynamic COMMAND origo-rhi-vulkan-queue-tests)
+        set_tests_properties(origo-rhi-vulkan-dynamic PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45
+            FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
+    endif()
+else()
+    origo_exclude_sources(${origo_vulkan_queue_test})
+endif()
+
 set(origo_d3d12_queue_test D3D12QueueTests.cpp)
 if(ORIGO_ENABLE_D3D12)
     add_executable(origo-rhi-d3d12-queue-tests EXCLUDE_FROM_ALL
         ${origo_d3d12_queue_test}
+        ${origo_dynamic_buffer_tests}
     )
     origo_set_msvc_options(origo-rhi-d3d12-queue-tests)
     target_include_directories(origo-rhi-d3d12-queue-tests PRIVATE ..)
@@ -102,6 +127,9 @@ if(ORIGO_ENABLE_D3D12)
         add_test(NAME origo-rhi-d3d12-classification COMMAND origo-rhi-d3d12-queue-tests classification)
         add_test(NAME origo-rhi-d3d12-waits COMMAND origo-rhi-d3d12-queue-tests waits)
         add_test(NAME origo-rhi-d3d12-storage COMMAND origo-rhi-d3d12-queue-tests storage)
+        add_test(NAME origo-rhi-d3d12-dynamic COMMAND origo-rhi-d3d12-queue-tests dynamic)
+        set_tests_properties(origo-rhi-d3d12-dynamic PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45
+            FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
         add_test(NAME origo-rhi-d3d12-removal COMMAND origo-rhi-d3d12-queue-tests removal
                  CONFIGURATIONS Debug Develop)
         set_tests_properties(origo-rhi-d3d12-waits origo-rhi-d3d12-storage

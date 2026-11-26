@@ -15,6 +15,7 @@ namespace origo::rhi
     {
         GpuOnly,
         Upload,
+        // The GPU reads directly from the CPU-written allocation.
         Dynamic,
         Readback
     };

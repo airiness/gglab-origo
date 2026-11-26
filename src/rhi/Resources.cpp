@@ -17,11 +17,10 @@ namespace origo::rhi
                 return desc.usage != BufferUsage::None && (desc.usage & allowed) == desc.usage;
             }
             case MemoryUsage::Upload:
+            case MemoryUsage::Dynamic:
                 return desc.usage == BufferUsage::CopySource;
             case MemoryUsage::Readback:
                 return desc.usage == BufferUsage::CopyDestination;
-            case MemoryUsage::Dynamic:
-                return false;
             }
             return false;
         }

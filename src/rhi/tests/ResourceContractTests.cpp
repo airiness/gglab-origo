@@ -194,7 +194,8 @@ namespace origo::rhi::tests
                     {kBufferSize, MemoryUsage::Upload, BufferUsage::CopyDestination},
                     {kBufferSize, MemoryUsage::Readback, BufferUsage::CopySource},
                     {kBufferSize, MemoryUsage::Readback, kCopyBoth},
-                    {kBufferSize, MemoryUsage::Dynamic, BufferUsage::CopySource},
+                    {kBufferSize, MemoryUsage::Dynamic, BufferUsage::CopyDestination},
+                    {kBufferSize, MemoryUsage::Dynamic, kCopyBoth},
                     {kBufferSize, static_cast<MemoryUsage>(-1), BufferUsage::CopySource},
                 };
                 for (const auto& desc : invalidBuffers)

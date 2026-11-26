@@ -104,11 +104,14 @@ namespace origo::rhi::vulkan
         case MemoryUsage::Upload:
             allocation.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
             break;
+        case MemoryUsage::Dynamic:
+            allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+            allocation.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+            break;
         case MemoryUsage::Readback:
             allocation.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
             allocation.preferredFlags = VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
             break;
-        case MemoryUsage::Dynamic:
         default:
             return detail::UsageError("create buffer", "unsupported buffer memory usage");
         }
@@ -128,14 +131,14 @@ namespace origo::rhi::vulkan
         auto result = vmaMapMemory(owner.allocator, allocation, &mapped);
         if (result != VK_SUCCESS)
         {
-            return Error("vmaMapMemory", "upload buffer", result);
+            return Error("vmaMapMemory", "CPU-writable buffer", result);
         }
         std::memcpy(static_cast<std::byte*>(mapped) + offset, bytes.data(), bytes.size());
         result = vmaFlushAllocation(owner.allocator, allocation, offset, bytes.size());
         vmaUnmapMemory(owner.allocator, allocation);
         if (result != VK_SUCCESS)
         {
-            return Error("vmaFlushAllocation", "upload buffer", result);
+            return Error("vmaFlushAllocation", "CPU-writable buffer", result);
         }
         return {};
     }

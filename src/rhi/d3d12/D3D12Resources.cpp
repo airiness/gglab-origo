@@ -136,12 +136,12 @@ namespace origo::rhi::d3d12
             allocation.HeapType = D3D12_HEAP_TYPE_DEFAULT;
             break;
         case MemoryUsage::Upload:
+        case MemoryUsage::Dynamic:
             allocation.HeapType = D3D12_HEAP_TYPE_UPLOAD;
             break;
         case MemoryUsage::Readback:
             allocation.HeapType = D3D12_HEAP_TYPE_READBACK;
             break;
-        case MemoryUsage::Dynamic:
         default:
             return detail::UsageError("create buffer", "unsupported buffer memory usage");
         }
