@@ -48,12 +48,31 @@ namespace origo::rhi::d3d12
                 return D3D12_BARRIER_LAYOUT_RENDER_TARGET;
             case ImageLayout::CopySource:
                 return D3D12_BARRIER_LAYOUT_COPY_SOURCE;
+            case ImageLayout::CopyDestination:
+                return D3D12_BARRIER_LAYOUT_COPY_DEST;
             case ImageLayout::Present:
                 return D3D12_BARRIER_LAYOUT_PRESENT;
             case ImageLayout::Undefined:
                 return D3D12_BARRIER_LAYOUT_UNDEFINED;
             }
             return D3D12_BARRIER_LAYOUT_UNDEFINED;
+        }
+
+        D3D12_TEXTURE_COPY_LOCATION TextureLocation(const Texture& texture)
+        {
+            return {.pResource = texture.resource,
+                    .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    .SubresourceIndex = 0};
+        }
+
+        D3D12_TEXTURE_COPY_LOCATION BufferLocation(const Buffer& buffer, const Texture& texture,
+                                                   BufferImageLayout layout)
+        {
+            auto footprint = texture.footprint;
+            footprint.RowPitch = layout.rowPitchBytes;
+            return {.pResource = buffer.resource.Get(),
+                    .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                    .PlacedFootprint = {.Offset = layout.offsetBytes, .Footprint = footprint}};
         }
     }
 
@@ -200,19 +219,21 @@ namespace origo::rhi::d3d12
                                region.sourceOffsetBytes, region.sizeBytes);
     }
 
+    void GraphicsCommands::Copy(detail::BufferBackend& buffer, detail::TextureBackend& texture,
+                                const TextureDesc&, BufferImageLayout layout)
+    {
+        const auto& target = static_cast<Texture&>(texture);
+        const auto from = BufferLocation(static_cast<Buffer&>(buffer), target, layout);
+        const auto to = TextureLocation(target);
+        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    }
+
     void GraphicsCommands::Copy(detail::TextureBackend& texture, const TextureDesc&,
                                 detail::BufferBackend& buffer, BufferImageLayout layout)
     {
         const auto& source = static_cast<Texture&>(texture);
-        auto footprint = source.footprint;
-        footprint.RowPitch = layout.rowPitchBytes;
-        const D3D12_TEXTURE_COPY_LOCATION from{.pResource = source.resource,
-                                               .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                                               .SubresourceIndex = 0};
-        const D3D12_TEXTURE_COPY_LOCATION to{
-            .pResource = static_cast<Buffer&>(buffer).resource.Get(),
-            .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            .PlacedFootprint = {.Offset = layout.offsetBytes, .Footprint = footprint}};
+        const auto from = TextureLocation(source);
+        const auto to = BufferLocation(static_cast<Buffer&>(buffer), source, layout);
         list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     }
 }

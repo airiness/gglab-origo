@@ -15,7 +15,8 @@ namespace origo::rhi
         }
     }
 
-    void Queue::Impl::Batch::UseCopy(detail::ResourceUse& source, detail::BufferSlot& destination)
+    void Queue::Impl::Batch::UseCopy(detail::ResourceUse& source, detail::ResourceUse& destination,
+                                     detail::BufferSlot* readback)
     {
         // Allocate before registering either reference or replacing a readback record.
         const size_t additionalUses = static_cast<size_t>(!source.pending) + !destination.pending;
@@ -23,13 +24,21 @@ namespace origo::rhi
         {
             uses.reserve(uses.size() * 2 + additionalUses);
         }
-        if (destination.desc.memoryUsage == MemoryUsage::Readback &&
-            std::ranges::find(readbacks, &destination) == readbacks.end())
+        if (readback && std::ranges::find(readbacks, readback) == readbacks.end())
         {
-            readbacks.push_back(&destination);
+            readbacks.push_back(readback);
         }
         Use(source);
         Use(destination);
+    }
+
+    void Queue::Impl::Batch::SetImageLayout(detail::TextureSlot& texture, ImageLayout layout)
+    {
+        if (!texture.pendingLayout)
+        {
+            transitionedTextures.push_back(&texture);
+        }
+        texture.pendingLayout = layout;
     }
 
     void Queue::Impl::Batch::SettleUses(bool enqueued)
@@ -53,6 +62,11 @@ namespace origo::rhi
             }
         }
         readbacks.clear();
+        for (auto* texture : transitionedTextures)
+        {
+            texture->pendingLayout.reset();
+        }
+        transitionedTextures.clear();
         for (auto* resource : uses)
         {
             resource->pending = false;
@@ -170,12 +184,6 @@ namespace origo::rhi
         return m_Batch && m_Batch->swapchainTarget == &image;
     }
 
-    std::optional<ImageLayout>
-    Queue::Impl::PendingImageLayout(const detail::ResourceUse& image) const
-    {
-        return TargetsPendingImage(image) ? m_Batch->swapchainLayout : std::nullopt;
-    }
-
     bool Queue::Impl::CanSubmitPending() const
     {
         if (!m_Batch)
@@ -226,15 +234,15 @@ namespace origo::rhi
         return *m_Storages[m_Batch->storage].backend;
     }
 
-    void Queue::Impl::RecordTextureBarrier(detail::TextureBackend& texture,
-                                           const detail::ResourceUse& use,
+    void Queue::Impl::RecordTextureBarrier(detail::TextureSlot& texture,
                                            const TextureTransition& transition)
     {
-        Commands().Barrier(texture, transition);
-        if (transition.before != transition.after && TargetsPendingImage(use))
+        // An acquired image still needs an initial transition before it can be rendered.
+        if (!texture.swapchainImage || transition.before != transition.after)
         {
-            m_Batch->swapchainLayout = transition.after;
+            m_Batch->SetImageLayout(texture, transition.after);
         }
+        Commands().Barrier(*texture.backend, transition);
     }
 
     void Queue::Impl::RecordBufferBarrier(detail::BufferSlot& buffer, AccessScope source,
@@ -266,9 +274,10 @@ namespace origo::rhi
     uint64_t Queue::Impl::RecordBufferCopy(detail::BufferSlot& source,
                                            detail::BufferSlot& destination, BufferCopyRegion region)
     {
-        m_Batch->UseCopy(source, destination);
+        const bool readback = destination.desc.memoryUsage == MemoryUsage::Readback;
+        m_Batch->UseCopy(source, destination, readback ? &destination : nullptr);
         Commands().Copy(*source.backend, *destination.backend, region);
-        if (destination.desc.memoryUsage == MemoryUsage::Readback)
+        if (readback)
         {
             return destination.SetReadback(region.destinationOffsetBytes,
                                            static_cast<size_t>(region.sizeBytes));
@@ -276,12 +285,20 @@ namespace origo::rhi
         return 0;
     }
 
+    void Queue::Impl::RecordTextureUpload(detail::BufferSlot& source,
+                                          detail::TextureSlot& destination,
+                                          BufferImageLayout layout)
+    {
+        m_Batch->UseCopy(source, destination);
+        Commands().Copy(*source.backend, *destination.backend, destination.desc, layout);
+    }
+
     uint64_t Queue::Impl::RecordReadbackCopy(detail::TextureSlot& source,
                                              detail::BufferSlot& destination,
                                              BufferImageLayout layout, size_t sizeBytes)
     {
         TextureReadbackInfo textureCopy{source.desc, layout};
-        m_Batch->UseCopy(source, destination);
+        m_Batch->UseCopy(source, destination, &destination);
         Commands().Copy(*source.backend, source.desc, *destination.backend, layout);
         return destination.SetReadback(layout.offsetBytes, sizeBytes, std::move(textureCopy));
     }
@@ -297,8 +314,8 @@ namespace origo::rhi
         auto& batch = *m_Batch;
         batch.Use(image);
         batch.swapchainTarget = &image;
+        batch.SetImageLayout(image, ImageLayout::Present);
         recordReturn(Commands(), *image.backend, image.desc);
-        batch.swapchainLayout = ImageLayout::Present;
         return {};
     }
 
@@ -320,7 +337,6 @@ namespace origo::rhi
         batch.SettleUses(false);
         owner.resources.Collect();
         batch.swapchainTarget = nullptr;
-        batch.swapchainLayout.reset();
         batch.rendering = false;
         batch.recording = Recording::Invalid;
         if (auto error = storage->Begin())
@@ -523,7 +539,7 @@ namespace origo::rhi
         {
             return detail::UsageError("submit", "the batch must reference the acquired image");
         }
-        if (impl.PendingImageLayout(target) != ImageLayout::Present)
+        if (target.pendingLayout != ImageLayout::Present)
         {
             return detail::UsageError("submit",
                                       "the batch must leave the acquired image in Present");

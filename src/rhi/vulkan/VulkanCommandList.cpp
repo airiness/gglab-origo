@@ -71,10 +71,25 @@ namespace origo::rhi::vulkan
                 return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             case ImageLayout::CopySource:
                 return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            case ImageLayout::CopyDestination:
+                return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
             case ImageLayout::Present:
                 return VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
             }
             return VK_IMAGE_LAYOUT_MAX_ENUM;
+        }
+
+        VkBufferImageCopy MakeTextureCopyRegion(const TextureDesc& desc, BufferImageLayout layout)
+        {
+            constexpr auto texelBytes = detail::kRgba8BytesPerTexel;
+            const auto rowBytes = static_cast<uint64_t>(desc.width) * texelBytes;
+            VkBufferImageCopy copy{};
+            copy.bufferOffset = layout.offsetBytes;
+            copy.bufferRowLength =
+                layout.rowPitchBytes == rowBytes ? 0 : layout.rowPitchBytes / texelBytes;
+            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.imageExtent = {desc.width, desc.height, 1};
+            return copy;
         }
     }
 
@@ -218,17 +233,19 @@ namespace origo::rhi::vulkan
                         static_cast<Buffer&>(destination).buffer, 1, &copy);
     }
 
+    void GraphicsCommands::Copy(detail::BufferBackend& buffer, detail::TextureBackend& texture,
+                                const TextureDesc& desc, BufferImageLayout layout)
+    {
+        const auto copy = MakeTextureCopyRegion(desc, layout);
+        vkCmdCopyBufferToImage(commands, static_cast<Buffer&>(buffer).buffer,
+                               static_cast<ColorImage&>(texture).image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    }
+
     void GraphicsCommands::Copy(detail::TextureBackend& texture, const TextureDesc& desc,
                                 detail::BufferBackend& buffer, BufferImageLayout layout)
     {
-        constexpr auto texelBytes = detail::kRgba8BytesPerTexel;
-        const auto rowBytes = static_cast<uint64_t>(desc.width) * texelBytes;
-        VkBufferImageCopy copy{};
-        copy.bufferOffset = layout.offsetBytes;
-        copy.bufferRowLength =
-            layout.rowPitchBytes == rowBytes ? 0 : layout.rowPitchBytes / texelBytes;
-        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        copy.imageExtent = {desc.width, desc.height, 1};
+        const auto copy = MakeTextureCopyRegion(desc, layout);
         vkCmdCopyImageToBuffer(commands, static_cast<ColorImage&>(texture).image,
                                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                static_cast<Buffer&>(buffer).buffer, 1, &copy);

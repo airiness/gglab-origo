@@ -44,9 +44,11 @@ if(BUILD_TESTING)
     if(ORIGO_ENABLE_VULKAN)
         add_test(NAME origo-rhi-readback COMMAND origo-rhi-readback-tests)
         add_test(NAME origo-rhi-linear-readback COMMAND origo-rhi-readback-tests --linear)
+        add_test(NAME origo-rhi-texture-transfer COMMAND origo-rhi-readback-tests --texture-transfer)
         set_tests_properties(origo-rhi-readback origo-rhi-linear-readback
+            origo-rhi-texture-transfer
             PROPERTIES SKIP_RETURN_CODE 77)
-        set_tests_properties(origo-rhi-linear-readback PROPERTIES
+        set_tests_properties(origo-rhi-linear-readback origo-rhi-texture-transfer PROPERTIES
             FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
         set_property(TARGET origo-rhi-vulkan-result-tests PROPERTY EXCLUDE_FROM_ALL OFF)
         add_test(NAME origo-rhi-vulkan-classification COMMAND origo-rhi-vulkan-result-tests)
@@ -55,9 +57,12 @@ if(BUILD_TESTING)
         add_test(NAME origo-rhi-readback-d3d12 COMMAND origo-rhi-readback-tests --d3d12)
         add_test(NAME origo-rhi-linear-readback-d3d12
                  COMMAND origo-rhi-readback-tests --d3d12 --linear)
+        add_test(NAME origo-rhi-texture-transfer-d3d12
+                 COMMAND origo-rhi-readback-tests --d3d12 --texture-transfer)
         set_tests_properties(origo-rhi-readback-d3d12 origo-rhi-linear-readback-d3d12
+            origo-rhi-texture-transfer-d3d12
             PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
-        set_tests_properties(origo-rhi-linear-readback-d3d12 PROPERTIES
+        set_tests_properties(origo-rhi-linear-readback-d3d12 origo-rhi-texture-transfer-d3d12 PROPERTIES
             FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
     endif()
     set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY EXCLUDE_FROM_ALL OFF)
@@ -66,7 +71,7 @@ if(BUILD_TESTING)
     foreach(scenario IN ITEMS smoke submit-not-enqueued cancel-rejected-submit wait-timeout
                               device-lost execution-unknown shutdown-timeout resource-identity
                               resource-retirement resource-readback resource-descriptions
-                              linear-readback linear-readback-fault)
+                              linear-readback linear-readback-fault texture-transfer)
         add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})
     endforeach()
     if(WIN32)

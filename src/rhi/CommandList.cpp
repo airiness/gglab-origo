@@ -35,6 +35,8 @@ namespace origo::rhi
                 return core::HasAnyFlags(texture.desc.usage, TextureUsage::ColorAttachment);
             case ImageLayout::CopySource:
                 return core::HasAnyFlags(texture.desc.usage, TextureUsage::CopySource);
+            case ImageLayout::CopyDestination:
+                return core::HasAnyFlags(texture.desc.usage, TextureUsage::CopyDestination);
             case ImageLayout::Present:
                 return texture.swapchainImage;
             }
@@ -53,17 +55,23 @@ namespace origo::rhi
             return {};
         }
 
-        bool IsTextureAccess(TextureUsage usage, Access access)
+        bool IsTextureAccess(TextureUsage usage, ImageLayout layout, Access access)
         {
             switch (access)
             {
             case Access::None:
                 return true;
             case Access::ColorAttachmentWrite:
-                return core::HasAnyFlags(usage, TextureUsage::ColorAttachment);
+                return (layout == ImageLayout::ColorAttachment ||
+                        layout == ImageLayout::Undefined) &&
+                       core::HasAnyFlags(usage, TextureUsage::ColorAttachment);
             case Access::CopyRead:
-                return core::HasAnyFlags(usage, TextureUsage::CopySource);
+                return (layout == ImageLayout::CopySource || layout == ImageLayout::Undefined) &&
+                       core::HasAnyFlags(usage, TextureUsage::CopySource);
             case Access::CopyWrite:
+                return (layout == ImageLayout::CopyDestination ||
+                        layout == ImageLayout::Undefined) &&
+                       core::HasAnyFlags(usage, TextureUsage::CopyDestination);
             case Access::HostRead:
                 return false;
             }
@@ -104,6 +112,28 @@ namespace origo::rhi
                 return detail::UsageError(operation, "readback copy serial is exhausted");
             }
             return {};
+        }
+
+        std::variant<size_t, RhiError> GetTextureCopySize(const detail::DeviceBackend& backend,
+                                                          const TextureDesc& texture,
+                                                          const BufferDesc& buffer,
+                                                          BufferImageLayout layout,
+                                                          const char* operation)
+        {
+            const uint64_t rowBytes =
+                static_cast<uint64_t>(texture.width) * detail::kRgba8BytesPerTexel;
+            if (layout.offsetBytes % backend.CopyOffsetAlignment() ||
+                layout.rowPitchBytes % backend.CopyRowAlignment() ||
+                layout.rowPitchBytes < rowBytes || layout.rowPitchBytes > backend.MaxCopyRowPitch())
+            {
+                return detail::UsageError(operation, "unsupported offset or row pitch");
+            }
+            const uint64_t size = detail::GetCopySize(texture, layout.rowPitchBytes);
+            if (!detail::IsBufferRange(buffer.sizeBytes, layout.offsetBytes, size))
+            {
+                return detail::UsageError(operation, "copy layout exceeds the buffer");
+            }
+            return static_cast<size_t>(size);
         }
     }
 
@@ -183,16 +213,16 @@ namespace origo::rhi
         }
         if (transition.after == ImageLayout::Undefined || !IsAccessScope(transition.source) ||
             !IsAccessScope(transition.destination) ||
-            !IsTextureAccess(texture->desc.usage, transition.source.access) ||
-            !IsTextureAccess(texture->desc.usage, transition.destination.access) ||
+            !IsTextureAccess(texture->desc.usage, transition.before, transition.source.access) ||
+            !IsTextureAccess(texture->desc.usage, transition.after,
+                             transition.destination.access) ||
             !IsTextureLayout(*texture, transition.before) ||
             !IsTextureLayout(*texture, transition.after))
         {
             return detail::UsageError(operation, "unsupported texture transition");
         }
-        const auto layout = queue.PendingImageLayout(*texture);
-        if (transition.before != transition.after && layout &&
-            transition.before != ImageLayout::Undefined && transition.before != *layout)
+        if (texture->pendingLayout && transition.before != ImageLayout::Undefined &&
+            transition.before != *texture->pendingLayout)
         {
             return detail::UsageError(operation, "the old layout disagrees with this batch");
         }
@@ -200,7 +230,7 @@ namespace origo::rhi
         {
             return error;
         }
-        queue.RecordTextureBarrier(*texture->backend, *texture, transition);
+        queue.RecordTextureBarrier(*texture, transition);
         return {};
     }
 
@@ -263,11 +293,10 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "target must have color attachment usage");
         }
-        if (target->swapchainImage &&
-            queue.PendingImageLayout(*target) != ImageLayout::ColorAttachment)
+        if ((target->swapchainImage || target->pendingLayout) &&
+            target->pendingLayout != ImageLayout::ColorAttachment)
         {
-            return detail::UsageError(operation,
-                                      "transition the acquired image to ColorAttachment first");
+            return detail::UsageError(operation, "target must be in the ColorAttachment layout");
         }
         if (auto error = UseTexture(queue, *target, operation))
         {
@@ -353,6 +382,41 @@ namespace origo::rhi
         return queue.RecordBufferCopy(*from, *to, region);
     }
 
+    std::optional<RhiError> CommandList::CopyBufferToTexture(BufferHandle source,
+                                                             TextureHandle destination,
+                                                             BufferImageLayout layout)
+    {
+        constexpr const char* operation = "copy buffer to texture";
+        if (auto error = CheckRecording(operation, false))
+        {
+            return error;
+        }
+        auto& queue = *m_Queue->m_Impl;
+        auto* buffer = queue.owner.resources.buffers.Find(source);
+        auto* texture = ResolveTarget(destination, nullptr);
+        if (!buffer || !texture)
+        {
+            return detail::UsageError(operation, "copy resource handle is invalid");
+        }
+        if (!core::HasAnyFlags(buffer->desc.usage, BufferUsage::CopySource) ||
+            !core::HasAnyFlags(texture->desc.usage, TextureUsage::CopyDestination))
+        {
+            return detail::UsageError(operation, "unsupported buffer to texture copy usages");
+        }
+        if (texture->pendingLayout && texture->pendingLayout != ImageLayout::CopyDestination)
+        {
+            return detail::UsageError(operation, "texture must be in the CopyDestination layout");
+        }
+        auto size = GetTextureCopySize(*queue.owner.backend, texture->desc, buffer->desc, layout,
+                                       operation);
+        if (auto* error = std::get_if<RhiError>(&size))
+        {
+            return std::move(*error);
+        }
+        queue.RecordTextureUpload(*buffer, *texture, layout);
+        return {};
+    }
+
     std::variant<ReadbackRecord, RhiError>
     CommandList::CopyTextureToBuffer(TextureHandle source, BufferHandle destination,
                                      BufferImageLayout layout)
@@ -363,9 +427,9 @@ namespace origo::rhi
             return std::move(*error);
         }
         auto& queue = *m_Queue->m_Impl;
-        auto* texture = queue.owner.resources.textures.Find(source);
+        auto* texture = ResolveTarget(source, nullptr);
         auto* buffer = queue.owner.resources.buffers.Find(destination);
-        if (!texture || texture->swapchainImage || !buffer)
+        if (!texture || !buffer)
         {
             return detail::UsageError(operation, "copy resource handle is invalid");
         }
@@ -373,27 +437,22 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "texture must have copy source usage");
         }
+        if (texture->pendingLayout && texture->pendingLayout != ImageLayout::CopySource)
+        {
+            return detail::UsageError(operation, "texture must be in the CopySource layout");
+        }
         if (auto error = CheckReadbackDestination(*buffer, operation))
         {
             return std::move(*error);
         }
-        const auto& desc = texture->desc;
-        constexpr auto texelBytes = detail::kRgba8BytesPerTexel;
-        const uint64_t rowBytes = static_cast<uint64_t>(desc.width) * texelBytes;
-        const auto& backend = *queue.owner.backend;
-        if (layout.offsetBytes % backend.CopyOffsetAlignment() ||
-            layout.rowPitchBytes % backend.CopyRowAlignment() || layout.rowPitchBytes < rowBytes ||
-            layout.rowPitchBytes > backend.MaxCopyRowPitch())
+        auto size = GetTextureCopySize(*queue.owner.backend, texture->desc, buffer->desc, layout,
+                                       operation);
+        if (auto* error = std::get_if<RhiError>(&size))
         {
-            return detail::UsageError(operation, "unsupported offset or row pitch");
-        }
-        const uint64_t size = detail::GetCopySize(desc, layout.rowPitchBytes);
-        if (!detail::IsBufferRange(buffer->desc.sizeBytes, layout.offsetBytes, size))
-        {
-            return detail::UsageError(operation, "copy layout exceeds the destination buffer");
+            return std::move(*error);
         }
         const auto serial =
-            queue.RecordReadbackCopy(*texture, *buffer, layout, static_cast<size_t>(size));
+            queue.RecordReadbackCopy(*texture, *buffer, layout, std::get<size_t>(size));
         return ReadbackRecord(destination, serial);
     }
 }

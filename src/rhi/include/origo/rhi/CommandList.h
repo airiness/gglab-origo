@@ -47,7 +47,9 @@ namespace origo::rhi
         // Offscreen textures only.
         CopySource,
         // Acquired swapchain images only.
-        Present
+        Present,
+        // Offscreen textures only.
+        CopyDestination
     };
 
     struct TextureTransition
@@ -82,6 +84,10 @@ namespace origo::rhi
         [[nodiscard]] std::variant<ReadbackRecord, RhiError>
         CopyBufferToReadback(BufferHandle source, BufferHandle destination,
                              BufferCopyRegion region);
+        // Copies the whole texture in CopyDestination or CopySource layout, respectively.
+        [[nodiscard]] std::optional<RhiError> CopyBufferToTexture(BufferHandle source,
+                                                                  TextureHandle destination,
+                                                                  BufferImageLayout layout);
         [[nodiscard]] std::variant<ReadbackRecord, RhiError>
         CopyTextureToBuffer(TextureHandle source, BufferHandle destination,
                             BufferImageLayout layout);

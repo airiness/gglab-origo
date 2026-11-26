@@ -58,6 +58,8 @@ namespace origo::rhi::detail
         virtual void EndClear() = 0;
         virtual void Copy(BufferBackend& source, BufferBackend& destination,
                           BufferCopyRegion region) = 0;
+        virtual void Copy(BufferBackend& buffer, TextureBackend& texture, const TextureDesc& desc,
+                          BufferImageLayout layout) = 0;
         virtual void Copy(TextureBackend& texture, const TextureDesc& desc, BufferBackend& buffer,
                           BufferImageLayout layout) = 0;
     };

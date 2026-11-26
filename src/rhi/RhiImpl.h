@@ -140,8 +140,6 @@ namespace origo::rhi
         [[nodiscard]] bool HasPendingBatch() const { return m_Batch.has_value(); }
         [[nodiscard]] bool HasPendingImage() const;
         [[nodiscard]] bool TargetsPendingImage(const detail::ResourceUse& image) const;
-        [[nodiscard]] std::optional<ImageLayout>
-        PendingImageLayout(const detail::ResourceUse& image) const;
         [[nodiscard]] bool CanSubmitPending() const;
         [[nodiscard]] SubmitOutcome SubmitPending(const detail::SubmissionSync* present,
                                                   const char* context, RhiError& error);
@@ -152,7 +150,7 @@ namespace origo::rhi
         void UseResource(detail::ResourceUse& resource);
         [[nodiscard]] std::optional<RhiError> UseSwapchainImage(detail::TextureSlot& image,
                                                                 const char* operation);
-        void RecordTextureBarrier(detail::TextureBackend& texture, const detail::ResourceUse& use,
+        void RecordTextureBarrier(detail::TextureSlot& texture,
                                   const TextureTransition& transition);
         void RecordBufferBarrier(detail::BufferSlot& buffer, AccessScope source,
                                  AccessScope destination);
@@ -162,6 +160,8 @@ namespace origo::rhi
         [[nodiscard]] uint64_t RecordBufferCopy(detail::BufferSlot& source,
                                                 detail::BufferSlot& destination,
                                                 BufferCopyRegion region);
+        void RecordTextureUpload(detail::BufferSlot& source, detail::TextureSlot& destination,
+                                 BufferImageLayout layout);
         [[nodiscard]] uint64_t RecordReadbackCopy(detail::TextureSlot& source,
                                                   detail::BufferSlot& destination,
                                                   BufferImageLayout layout, size_t sizeBytes);
@@ -188,12 +188,14 @@ namespace origo::rhi
             std::vector<detail::ResourceUse*> uses;
             // Each readback slot is protected by a pending use until settlement.
             std::vector<detail::BufferSlot*> readbacks;
+            std::vector<detail::TextureSlot*> transitionedTextures;
             // The acquired swapchain image the batch references, if any.
             detail::ResourceUse* swapchainTarget = nullptr;
-            std::optional<ImageLayout> swapchainLayout;
 
             void Use(detail::ResourceUse& resource);
-            void UseCopy(detail::ResourceUse& source, detail::BufferSlot& destination);
+            void UseCopy(detail::ResourceUse& source, detail::ResourceUse& destination,
+                         detail::BufferSlot* readback = nullptr);
+            void SetImageLayout(detail::TextureSlot& texture, ImageLayout layout);
             void SettleUses(bool enqueued);
         };
 

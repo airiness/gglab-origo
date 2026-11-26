@@ -201,10 +201,8 @@ namespace origo::rhi::tests
                 {
                     RequireUsage(device.CreateBuffer(desc), "an unsupported buffer was accepted");
                 }
-                for (auto usage :
-                     {TextureUsage::None, TextureUsage::CopyDestination,
-                      TextureUsage::ColorAttachment | TextureUsage::CopyDestination,
-                      TextureUsage::ColorAttachment | static_cast<TextureUsage>(1u << 31)})
+                for (auto usage : {TextureUsage::None, TextureUsage::ColorAttachment |
+                                                           static_cast<TextureUsage>(1u << 31)})
                 {
                     auto desc = kTarget;
                     desc.usage = usage;
@@ -475,6 +473,116 @@ namespace origo::rhi::tests
             RequireClean(foreignGpu);
         }
 
+        void CheckTextureTransfer()
+        {
+            fake::Gpu gpu;
+            {
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateDevice(instance);
+                auto& queue = device.GetGraphicsQueue();
+                auto desc = kTarget;
+                desc.usage = TextureUsage::CopySource | TextureUsage::CopyDestination;
+                auto texture = Take(device.CreateTexture(desc));
+                desc.usage = TextureUsage::CopyDestination;
+                auto destinationOnly = Take(device.CreateTexture(desc));
+                desc.usage = TextureUsage::CopySource;
+                auto sourceOnly = Take(device.CreateTexture(desc));
+                const auto footprint = Take(device.GetCopyFootprint(desc, 32));
+                const BufferImageLayout layout{footprint.offsetAlignment, footprint.rowPitchBytes};
+                const auto size = layout.offsetBytes + footprint.sizeBytes;
+                auto upload =
+                    Take(device.CreateBuffer({size, MemoryUsage::Upload, BufferUsage::CopySource}));
+                auto readback = Take(device.CreateReadbackBuffer(size));
+                const auto target = texture.GetHandle();
+                const auto source = upload.GetHandle();
+                const auto result = readback.GetHandle();
+
+                auto list = Take(queue.Begin());
+                constexpr TextureTransition toDestination{
+                    ImageLayout::Undefined, ImageLayout::CopyDestination, {}, kCopyWrite};
+                constexpr TextureTransition toSource{
+                    ImageLayout::CopyDestination, ImageLayout::CopySource, kCopyWrite, kCopyRead};
+                RequireUsage(
+                    list.Barrier(target,
+                                 {ImageLayout::Undefined, ImageLayout::CopySource, {}, kCopyWrite}),
+                    "accepted write in CopySource");
+                RequireUsage(list.Barrier(sourceOnly.GetHandle(), toDestination),
+                             "accepted CopyDestination without the usage");
+                RequireUsage(list.CopyBufferToTexture(source, sourceOnly.GetHandle(), layout),
+                             "uploaded into a source-only texture");
+                RequireUsage(list.CopyBufferToTexture(result, target, layout),
+                             "uploaded from readback memory");
+                RequireUsage(list.CopyTextureToBuffer(destinationOnly.GetHandle(), result, layout),
+                             "read back a destination-only texture");
+                Require(!gpu.CountCalls(Operation::RecordResource),
+                        "invalid uses reached the backend");
+
+                Check(list.Barrier(target, toDestination));
+                const auto beforeUpload = gpu.CountCalls(Operation::RecordResource);
+                RequireUsage(list.CopyTextureToBuffer(target, result, layout),
+                             "readback accepted this batch's CopyDestination layout");
+                RequireUsage(list.Barrier(target, {ImageLayout::CopySource, ImageLayout::CopySource,
+                                                   kCopyRead, kCopyRead}),
+                             "same-layout barrier accepted the wrong declared layout");
+                const BufferImageLayout invalid[] = {
+                    {layout.offsetBytes + 1, layout.rowPitchBytes},
+                    {layout.offsetBytes, 4},
+                    {layout.offsetBytes, layout.rowPitchBytes + 1},
+                    {layout.offsetBytes + footprint.offsetAlignment, layout.rowPitchBytes},
+                    {UINT64_MAX - (footprint.offsetAlignment - 1), layout.rowPitchBytes},
+                };
+                for (const auto& bad : invalid)
+                {
+                    RequireUsage(list.CopyBufferToTexture(source, target, bad),
+                                 "upload accepted an invalid footprint");
+                }
+                Require(gpu.CountCalls(Operation::RecordResource) == beforeUpload,
+                        "invalid upload or barrier reached native recording");
+                Check(list.CopyBufferToTexture(source, target, layout));
+                constexpr std::array bytes{std::byte{7}};
+                RequireUsage(device.WriteBuffer(source, 0, bytes),
+                             "pending texture upload allowed a staging overwrite");
+                Check(list.Barrier(target, toSource));
+                const auto beforeReadback = gpu.CountCalls(Operation::RecordResource);
+                RequireUsage(list.CopyBufferToTexture(source, target, layout),
+                             "upload accepted this batch's CopySource layout");
+                for (const auto& bad : invalid)
+                {
+                    RequireUsage(list.CopyTextureToBuffer(target, result, bad),
+                                 "readback accepted an invalid footprint");
+                }
+                Require(gpu.CountCalls(Operation::RecordResource) == beforeReadback,
+                        "invalid readback reached native recording");
+                const auto first = Take(list.CopyTextureToBuffer(target, result, layout));
+                Check(list.Barrier(result, kCopyWrite, kHostRead));
+                const auto point = Take(queue.Submit(std::move(list)));
+                RequireUsage(device.WriteBuffer(source, 0, bytes),
+                             "in-flight texture upload allowed a staging overwrite");
+                gpu.Complete(point.GetValue());
+                Check(device.WriteBuffer(source, 0, bytes));
+                static_cast<void>(Take(device.MapReadback(result, first)));
+
+                auto cancelled = Take(queue.Begin());
+                const auto second = Take(cancelled.CopyTextureToBuffer(target, result, layout));
+                Check(cancelled.Barrier(target,
+                                        {ImageLayout::CopySource, ImageLayout::CopyDestination,
+                                         kCopyRead, kCopyWrite}));
+                const auto expired = Take<RhiError>(device.MapReadback(result, first));
+                Require(expired.kind == RhiErrorKind::InvalidUsage &&
+                            expired.message == "record is not this buffer's current copy",
+                        "the old readback was not replaced at recording time");
+                Require(!Take(queue.Cancel(std::move(cancelled))), "cancel published a point");
+                RequireUsage(device.MapReadback(result, first), "cancel restored the old record");
+                RequireUsage(device.MapReadback(result, second), "cancel kept the new record");
+                auto inherited = Take(queue.Begin());
+                Check(inherited.Barrier(target, {ImageLayout::CopySource, ImageLayout::CopySource,
+                                                 kCopyRead, kCopyRead}));
+                Require(!Take(queue.Cancel(std::move(inherited))),
+                        "a cancelled layout leaked into the next batch");
+            }
+            RequireClean(gpu);
+        }
+
         void CheckLinearReadbackFault()
         {
             fake::Gpu gpu;
@@ -542,6 +650,10 @@ namespace origo::rhi::tests
         else if (name == "linear-readback-fault")
         {
             CheckLinearReadbackFault();
+        }
+        else if (name == "texture-transfer")
+        {
+            CheckTextureTransfer();
         }
         else
         {

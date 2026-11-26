@@ -17,6 +17,16 @@ namespace origo::rhi
         {
             return static_cast<d3d12::Device&>(*device.m_Impl->backend);
         }
+
+        static void RecordUncheckedTextureBarrier(Device& device, TextureHandle handle,
+                                                  const TextureTransition& transition)
+        {
+            auto& owner = *device.m_Impl;
+            auto& queue = *owner.graphics.m_Impl;
+            auto& texture = *owner.resources.textures.Find(handle);
+            queue.UseResource(texture);
+            queue.RecordTextureBarrier(texture, transition);
+        }
     };
 }
 
@@ -159,24 +169,41 @@ namespace
         Require(messages.Get() != nullptr, "the close failure test requires the Debug Layer");
         auto texture = Take(device.CreateTexture({2, 2}));
         auto& queue = device.GetGraphicsQueue();
-        auto list = Take(queue.Begin());
-        const auto messageIndex = messages->GetNumStoredMessagesAllowedByRetrievalFilter();
 
         // The Debug Layer rejects copy access in a render-target layout and makes Close fail.
         constexpr rhi::AccessScope copyRead{rhi::PipelineStage::Copy, rhi::Access::CopyRead};
-        Check(list.Barrier(
-            texture.GetHandle(),
-            {rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, copyRead}));
-        Require(!Take(queue.Cancel(std::move(list))), "cancelling the invalid list submitted work");
+        constexpr rhi::TextureTransition invalid{
+            rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, copyRead};
+        for (const bool submitBeforeCancel : {false, true})
+        {
+            auto list = Take(queue.Begin());
+            const auto messageIndex = messages->GetNumStoredMessagesAllowedByRetrievalFilter();
+            const auto rejected = list.Barrier(texture.GetHandle(), invalid);
+            Require(rejected && rejected->kind == RhiErrorKind::InvalidUsage,
+                    "the public RHI accepted an incompatible barrier");
+            Require(messages->GetNumStoredMessagesAllowedByRetrievalFilter() == messageIndex,
+                    "the rejected public barrier reached native recording");
+            rhi::DeviceAccess::RecordUncheckedTextureBarrier(device, texture.GetHandle(), invalid);
+            if (submitBeforeCancel)
+            {
+                const auto submit = queue.Submit(std::move(list));
+                const auto* failed = std::get_if<rhi::RhiError>(&submit);
+                Require(failed && failed->kind == RhiErrorKind::Backend &&
+                            failed->operation == "ID3D12GraphicsCommandList::Close",
+                        "the invalid native list did not fail at Close");
+            }
+            Require(!Take(queue.Cancel(std::move(list))),
+                    "cancelling the invalid list submitted work");
 
-        SIZE_T size = 0;
-        Check(messages->GetMessage(messageIndex, nullptr, &size), "size of barrier diagnostic");
-        std::vector<std::byte> storage(size);
-        auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-        Check(messages->GetMessage(messageIndex, message, &size), "read barrier diagnostic");
-        Require(message->ID == D3D12_MESSAGE_ID_INCOMPATIBLE_BARRIER_VALUES &&
-                    message->Severity == D3D12_MESSAGE_SEVERITY_ERROR,
-                "the Debug Layer did not reject the incompatible barrier");
+            SIZE_T size = 0;
+            Check(messages->GetMessage(messageIndex, nullptr, &size), "size of barrier diagnostic");
+            std::vector<std::byte> storage(size);
+            auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
+            Check(messages->GetMessage(messageIndex, message, &size), "read barrier diagnostic");
+            Require(message->ID == D3D12_MESSAGE_ID_INCOMPATIBLE_BARRIER_VALUES &&
+                        message->Severity == D3D12_MESSAGE_SEVERITY_ERROR,
+                    "the Debug Layer did not reject the incompatible barrier");
+        }
 
         const auto point = SubmitEmpty(queue);
         Require(point.GetValue() == 1, "cancelling the invalid list consumed a reservation");

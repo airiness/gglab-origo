@@ -33,6 +33,8 @@ namespace origo::rhi::detail
     {
         TextureDesc desc;
         std::unique_ptr<TextureBackend> backend;
+        // Declared by a barrier in the current batch and cleared when that batch is settled.
+        std::optional<ImageLayout> pendingLayout;
         bool swapchainImage = false;
     };
 

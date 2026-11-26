@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -18,6 +19,10 @@ namespace
 
     constexpr rhi::TextureDesc kTarget{2, 2};
     constexpr rhi::TextureDesc kBusyTarget{2048, 2048};
+    constexpr rhi::TextureDesc kTransferTarget{65, 3, rhi::TextureFormat::Rgba8Unorm,
+                                               rhi::TextureUsage::CopySource |
+                                                   rhi::TextureUsage::CopyDestination};
+    constexpr size_t kTransferRowBytes = static_cast<size_t>(kTransferTarget.width) * 4;
     constexpr uint32_t kRowAlignment = 256;
     constexpr uint64_t kWaitNs = 5'000'000'000;
     constexpr int kCancelAttempts = 16;
@@ -299,6 +304,108 @@ namespace
         Check(device.WriteBuffer(upload, kPatchSource, patch));
     }
 
+    std::vector<std::byte> MakeTexturePayload(const rhi::CopyFootprint& footprint, unsigned seed)
+    {
+        std::vector<std::byte> payload(static_cast<size_t>(footprint.sizeBytes), std::byte{0xd5});
+        for (size_t row = 0; row < kTransferTarget.height; ++row)
+        {
+            for (size_t col = 0; col < kTransferTarget.width; ++col)
+            {
+                for (size_t channel = 0; channel < 4; ++channel)
+                {
+                    const auto index = row * footprint.rowPitchBytes + col * 4 + channel;
+                    payload[index] =
+                        static_cast<std::byte>((seed + row * 53 + col * 3 + channel * 29) % 256);
+                }
+            }
+        }
+        return payload;
+    }
+
+    void CheckTexturePayload(rhi::Device& device, rhi::BufferHandle buffer,
+                             const rhi::ReadbackRecord& record, rhi::BufferImageLayout layout,
+                             std::span<const std::byte> expected)
+    {
+        const auto mapping = Take(device.MapReadback(buffer, record));
+        const auto copy = mapping.GetTextureCopy();
+        Require(copy && copy->texture.width == kTransferTarget.width &&
+                    copy->texture.height == kTransferTarget.height &&
+                    copy->texture.format == kTransferTarget.format &&
+                    copy->layout.offsetBytes == layout.offsetBytes &&
+                    copy->layout.rowPitchBytes == layout.rowPitchBytes &&
+                    mapping.GetOffsetBytes() == layout.offsetBytes &&
+                    mapping.GetBytes().size() == expected.size(),
+                "Texture transfer readback metadata differs from its recorded footprint");
+        for (size_t row = 0; row < kTransferTarget.height; ++row)
+        {
+            const auto offset = row * layout.rowPitchBytes;
+            Require(std::ranges::equal(mapping.GetBytes().subspan(offset, kTransferRowBytes),
+                                       expected.subspan(offset, kTransferRowBytes)),
+                    "Texture transfer returned different texels");
+        }
+    }
+
+    void CheckTextureTransfer(rhi::Device& device)
+    {
+        using rhi::BufferUsage;
+        using rhi::MemoryUsage;
+        auto texture = Take(device.CreateTexture(kTransferTarget));
+        const auto footprint = Take(device.GetCopyFootprint(kTransferTarget, kRowAlignment));
+        const rhi::BufferImageLayout uploadLayout{footprint.offsetAlignment,
+                                                  footprint.rowPitchBytes};
+        const rhi::BufferImageLayout readbackLayout{uint64_t{2} * footprint.offsetAlignment,
+                                                    footprint.rowPitchBytes};
+        Require(uploadLayout.offsetBytes && footprint.rowPitchBytes > kTransferRowBytes,
+                "Expected a nonzero offset and padded rows");
+        const rhi::BufferDesc uploadDesc{uploadLayout.offsetBytes + footprint.sizeBytes,
+                                         MemoryUsage::Upload, BufferUsage::CopySource};
+        auto original = Take(device.CreateBuffer(uploadDesc));
+        auto replacement = Take(device.CreateBuffer(uploadDesc));
+        auto firstResult =
+            Take(device.CreateReadbackBuffer(readbackLayout.offsetBytes + footprint.sizeBytes));
+        auto finalResult =
+            Take(device.CreateReadbackBuffer(readbackLayout.offsetBytes + footprint.sizeBytes));
+        const auto before = MakeTexturePayload(footprint, 13);
+        const auto after = MakeTexturePayload(footprint, 151);
+        Check(device.WriteBuffer(original.GetHandle(), uploadLayout.offsetBytes, before));
+        Check(device.WriteBuffer(replacement.GetHandle(), uploadLayout.offsetBytes, after));
+        const auto target = texture.GetHandle();
+        const rhi::TextureTransition toSource{ImageLayout::CopyDestination, ImageLayout::CopySource,
+                                              kCopyWrite, kCopyRead};
+
+        auto& queue = device.GetGraphicsQueue();
+        auto first = Take(queue.Begin());
+        Check(first.Barrier(
+            target, {ImageLayout::Undefined, ImageLayout::CopyDestination, kNoAccess, kCopyWrite}));
+        Check(first.CopyBufferToTexture(original.GetHandle(), target, uploadLayout));
+        Check(first.Barrier(target, toSource));
+        const auto firstRecord = Copy(first, target, firstResult.GetHandle(), readbackLayout);
+        Wait(queue, Take(queue.Submit(std::move(first))));
+        CheckTexturePayload(device, firstResult.GetHandle(), firstRecord, readbackLayout, before);
+
+        auto producer = Take(queue.Begin());
+        Check(producer.Barrier(target, {ImageLayout::CopySource, ImageLayout::CopyDestination,
+                                        kCopyRead, kCopyWrite}));
+        Check(producer.CopyBufferToTexture(original.GetHandle(), target, uploadLayout));
+        Check(producer.Barrier(target, {ImageLayout::CopyDestination, ImageLayout::CopyDestination,
+                                        kCopyWrite, kCopyWrite}));
+        Check(producer.CopyBufferToTexture(replacement.GetHandle(), target, uploadLayout));
+        const auto produced = Take(queue.Submit(std::move(producer)));
+
+        // The consumer inherits the producer's layout and submits on the same queue.
+        auto consumer = Take(queue.Begin());
+        Check(consumer.Barrier(target, toSource));
+        const auto finalRecord = Copy(consumer, target, finalResult.GetHandle(), readbackLayout);
+        const auto consumed = Take(queue.Submit(std::move(consumer)));
+        Require(consumed.GetValue() == produced.GetValue() + 1,
+                "Texture transfer did not use consecutive submissions on the graphics queue");
+        Wait(queue, consumed);
+        CheckTexturePayload(device, finalResult.GetHandle(), finalRecord, readbackLayout, after);
+        std::cout << "Texture transfer: passed (65x3 RGBA8, upload offset "
+                  << uploadLayout.offsetBytes << ", readback offset " << readbackLayout.offsetBytes
+                  << ", row pitch " << footprint.rowPitchBytes << " bytes)\n";
+    }
+
     void CheckDevice(rhi::Device& device)
     {
         {
@@ -333,7 +440,10 @@ namespace
                         saved.usage == desc.usage && saved.debugName == desc.debugName,
                     "Buffer description differs from its creation fields");
         }
-        for (const auto usage : {rhi::TextureUsage::ColorAttachment, rhi::TextureUsage::CopySource})
+        for (const auto usage :
+             {rhi::TextureUsage::ColorAttachment, rhi::TextureUsage::CopySource,
+              rhi::TextureUsage::CopyDestination,
+              rhi::TextureUsage::ColorAttachment | rhi::TextureUsage::CopyDestination})
         {
             auto desc = kTarget;
             desc.usage = usage;
@@ -373,7 +483,13 @@ int main(int argc, char** argv)
     {
         rhi::InstanceDesc desc;
         desc.backend = ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
-        bool linear = false;
+        enum class Scenario
+        {
+            Readback,
+            Linear,
+            TextureTransfer
+        };
+        auto scenario = Scenario::Readback;
         std::optional<rhi::AdapterRequest> adapter;
         for (int index = 1; index < argc; ++index)
         {
@@ -384,7 +500,11 @@ int main(int argc, char** argv)
             }
             else if (arg == "--linear")
             {
-                linear = true;
+                scenario = Scenario::Linear;
+            }
+            else if (arg == "--texture-transfer")
+            {
+                scenario = Scenario::TextureTransfer;
             }
             else if (arg == "--adapter" && index + 1 < argc)
             {
@@ -393,12 +513,20 @@ int main(int argc, char** argv)
             }
             else
             {
-                throw std::runtime_error(
-                    "Usage: origo-rhi-readback-tests [--d3d12] [--linear] [--adapter ID]");
+                throw std::runtime_error("Usage: origo-rhi-readback-tests [--d3d12] "
+                                         "[--linear|--texture-transfer] [--adapter ID]");
             }
         }
         auto instance = Take(rhi::Instance::Create(desc));
-        const auto colorReadback = linear ? std::nullopt : std::optional{kTarget};
+        auto colorReadback = std::optional{kTarget};
+        if (scenario == Scenario::Linear)
+        {
+            colorReadback.reset();
+        }
+        else if (scenario == Scenario::TextureTransfer)
+        {
+            colorReadback = kTransferTarget;
+        }
         auto selection = rhi::SelectAdapters(
             Take(instance.EnumerateAdapters({.colorReadback = colorReadback})), adapter);
         size_t tested = 0;
@@ -412,11 +540,16 @@ int main(int argc, char** argv)
             }
             std::cout << "Adapter: " << candidate.adapter.name << std::endl;
             auto device = Take(std::move(created));
-            if (linear)
+            if (scenario == Scenario::Linear)
             {
                 CheckLinearReadback(device);
                 Check(std::move(device).Shutdown());
                 std::cout << "Linear staging, barriers and readback: passed\n";
+            }
+            else if (scenario == Scenario::TextureTransfer)
+            {
+                CheckTextureTransfer(device);
+                Check(std::move(device).Shutdown());
             }
             else
             {

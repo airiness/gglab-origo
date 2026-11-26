@@ -50,6 +50,10 @@ namespace origo::rhi::vulkan
         {
             image.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         }
+        if (core::HasAnyFlags(desc.usage, TextureUsage::CopyDestination))
+        {
+            image.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        }
         VmaAllocationCreateInfo allocation{};
         allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
         auto result = vmaCreateImage(allocator, &image, &allocation, &state->image,

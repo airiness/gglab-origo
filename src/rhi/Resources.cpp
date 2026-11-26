@@ -125,7 +125,8 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "unsupported texture description");
         }
-        constexpr auto allowed = TextureUsage::ColorAttachment | TextureUsage::CopySource;
+        constexpr auto allowed = TextureUsage::ColorAttachment | TextureUsage::CopySource |
+                                 TextureUsage::CopyDestination;
         if (desc.usage == TextureUsage::None || (desc.usage & allowed) != desc.usage)
         {
             return detail::UsageError(operation, "unsupported texture usage");

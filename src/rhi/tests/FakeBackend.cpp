@@ -236,6 +236,13 @@ namespace origo::rhi::fake
                 Use(static_cast<Buffer&>(destination).resource.GetId());
             }
 
+            void Copy(detail::BufferBackend& buffer, detail::TextureBackend& texture,
+                      const TextureDesc&, BufferImageLayout) override
+            {
+                Use(static_cast<Buffer&>(buffer).resource.GetId());
+                Use(static_cast<Texture&>(texture).id);
+            }
+
             void Copy(detail::TextureBackend& texture, const TextureDesc&,
                       detail::BufferBackend& buffer, BufferImageLayout) override
             {
