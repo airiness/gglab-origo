@@ -17,7 +17,24 @@ namespace origo::rhi::vulkan
             VkAccessFlags2 access;
         };
 
-        std::optional<NativeScope> ToNative(AccessScope scope)
+        NativeScope ShaderScope(VkPipelineStageFlags2 stage, Access access, bool sampled)
+        {
+            switch (access)
+            {
+            case Access::ShaderRead:
+                return {stage, sampled ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+                                       : VK_ACCESS_2_SHADER_STORAGE_READ_BIT};
+            case Access::ShaderReadWrite:
+                return {stage,
+                        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
+            case Access::ConstantRead:
+                return {stage, VK_ACCESS_2_UNIFORM_READ_BIT};
+            default:
+                return {stage, VK_ACCESS_2_NONE};
+            }
+        }
+
+        std::optional<NativeScope> ToNative(AccessScope scope, bool sampled = false)
         {
             switch (scope.stage)
             {
@@ -57,6 +74,12 @@ namespace origo::rhi::vulkan
                     return NativeScope{VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT};
                 }
                 break;
+            case PipelineStage::VertexShader:
+                return ShaderScope(VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, scope.access, sampled);
+            case PipelineStage::FragmentShader:
+                return ShaderScope(VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, scope.access, sampled);
+            case PipelineStage::ComputeShader:
+                return ShaderScope(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, scope.access, sampled);
             }
             return {};
         }
@@ -73,6 +96,8 @@ namespace origo::rhi::vulkan
                 return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
             case ImageLayout::CopyDestination:
                 return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            case ImageLayout::ShaderReadOnly:
+                return VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             case ImageLayout::Present:
                 return VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
             }
@@ -156,8 +181,8 @@ namespace origo::rhi::vulkan
     void GraphicsCommands::Barrier(detail::TextureBackend& texture,
                                    const TextureTransition& transition)
     {
-        auto source = ToNative(transition.source);
-        const auto destination = ToNative(transition.destination);
+        auto source = ToNative(transition.source, true);
+        const auto destination = ToNative(transition.destination, true);
         const auto& image = static_cast<const ColorImage&>(texture);
         if (image.borrowed && transition.before == ImageLayout::Undefined &&
             transition.after == ImageLayout::ColorAttachment)

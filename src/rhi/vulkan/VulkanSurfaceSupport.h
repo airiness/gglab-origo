@@ -31,5 +31,5 @@ namespace origo::rhi::vulkan
     [[nodiscard]] std::variant<PresentationSetup, std::monostate, RhiError>
     ProbePresentation(const PhysicalAdapter& gpu, VkSurfaceKHR surface,
                       std::span<const char* const> instanceExtensions,
-                      std::vector<std::string>& reasons);
+                      std::vector<std::string>& reasons, bool requiresCompute = false);
 }

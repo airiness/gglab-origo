@@ -16,6 +16,12 @@ namespace origo::rhi::d3d12
                 return D3D12_BARRIER_SYNC_RENDER_TARGET;
             case PipelineStage::Copy:
                 return D3D12_BARRIER_SYNC_COPY;
+            case PipelineStage::VertexShader:
+                return D3D12_BARRIER_SYNC_VERTEX_SHADING;
+            case PipelineStage::FragmentShader:
+                return D3D12_BARRIER_SYNC_PIXEL_SHADING;
+            case PipelineStage::ComputeShader:
+                return D3D12_BARRIER_SYNC_COMPUTE_SHADING;
             case PipelineStage::None:
             case PipelineStage::Host:
                 return D3D12_BARRIER_SYNC_NONE;
@@ -33,6 +39,12 @@ namespace origo::rhi::d3d12
                 return D3D12_BARRIER_ACCESS_COPY_SOURCE;
             case Access::CopyWrite:
                 return D3D12_BARRIER_ACCESS_COPY_DEST;
+            case Access::ShaderRead:
+                return D3D12_BARRIER_ACCESS_SHADER_RESOURCE;
+            case Access::ShaderReadWrite:
+                return D3D12_BARRIER_ACCESS_UNORDERED_ACCESS;
+            case Access::ConstantRead:
+                return D3D12_BARRIER_ACCESS_CONSTANT_BUFFER;
             case Access::None:
             case Access::HostRead:
                 return D3D12_BARRIER_ACCESS_NO_ACCESS;
@@ -50,6 +62,8 @@ namespace origo::rhi::d3d12
                 return D3D12_BARRIER_LAYOUT_COPY_SOURCE;
             case ImageLayout::CopyDestination:
                 return D3D12_BARRIER_LAYOUT_COPY_DEST;
+            case ImageLayout::ShaderReadOnly:
+                return D3D12_BARRIER_LAYOUT_SHADER_RESOURCE;
             case ImageLayout::Present:
                 return D3D12_BARRIER_LAYOUT_PRESENT;
             case ImageLayout::Undefined:
@@ -133,6 +147,7 @@ namespace origo::rhi::d3d12
             return owner.Error("ID3D12GraphicsCommandList::Reset", "graphics commands", result);
         }
         open = true;
+        computeBindingsSet = false;
         return {};
     }
 
@@ -173,7 +188,8 @@ namespace origo::rhi::d3d12
                                    AccessScope destination)
     {
         // CPU visibility comes from the producing fence and Map.
-        if (source.stage != PipelineStage::Copy || destination.stage != PipelineStage::Copy)
+        if (source.stage == PipelineStage::Host || destination.stage == PipelineStage::Host ||
+            (source.stage == PipelineStage::None && destination.stage == PipelineStage::None))
         {
             return;
         }
@@ -184,7 +200,7 @@ namespace origo::rhi::d3d12
         const auto accessAfter = AccessBits(destination.access);
         if (native.memoryUsage != MemoryUsage::GpuOnly)
         {
-            // CPU-visible heaps can have fixed legacy states. A global copy barrier orders
+            // CPU-visible heaps can have fixed legacy states. A global barrier orders
             // these accesses without referencing a resource with a legacy state.
             const D3D12_GLOBAL_BARRIER barrier{syncBefore, syncAfter, accessBefore, accessAfter};
             const D3D12_BARRIER_GROUP group{

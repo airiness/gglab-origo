@@ -2,6 +2,11 @@
 
 #include "ResourceRegistry.h"
 
+namespace origo::rhi
+{
+    struct DeviceAccess;
+}
+
 namespace origo::rhi::detail
 {
     struct DescriptorSlot : ResourceUse
@@ -80,6 +85,7 @@ namespace origo::rhi::detail
 
     private:
         friend class DescriptorOwner;
+        friend struct ::origo::rhi::DeviceAccess;
 
         struct Pool
         {

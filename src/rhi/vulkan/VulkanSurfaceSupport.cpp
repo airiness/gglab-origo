@@ -194,7 +194,7 @@ namespace origo::rhi
     std::variant<vulkan::PresentationSetup, std::monostate, RhiError>
     vulkan::ProbePresentation(const PhysicalAdapter& gpu, VkSurfaceKHR surface,
                               std::span<const char* const> instanceExtensions,
-                              std::vector<std::string>& reasons)
+                              std::vector<std::string>& reasons, bool requiresCompute)
     {
         const auto& name = gpu.info.name;
         const auto extensions = QueryList<VkExtensionProperties>(
@@ -217,10 +217,11 @@ namespace origo::rhi
         std::vector<VkQueueFamilyProperties> families(count);
         vkGetPhysicalDeviceQueueFamilyProperties(gpu.handle, &count, families.data());
         std::optional<uint32_t> graphicsPresentFamily;
+        const VkQueueFlags required =
+            requiresCompute ? VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT : VK_QUEUE_GRAPHICS_BIT;
         for (uint32_t index = 0; index < count; ++index)
         {
-            if (!families[index].queueCount ||
-                !(families[index].queueFlags & VK_QUEUE_GRAPHICS_BIT))
+            if (!families[index].queueCount || (families[index].queueFlags & required) != required)
             {
                 continue;
             }
@@ -240,7 +241,9 @@ namespace origo::rhi
         if (!graphicsPresentFamily)
         {
             reasons.emplace_back(
-                "no queue family supports both graphics and presentation to this window");
+                requiresCompute
+                    ? "no queue family supports graphics, compute and presentation to this window"
+                    : "no queue family supports both graphics and presentation to this window");
             return std::monostate{};
         }
 

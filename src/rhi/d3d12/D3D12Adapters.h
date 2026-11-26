@@ -3,6 +3,7 @@
 #include "D3D12Native.h"
 
 #include <origo/rhi/AdapterInfo.h>
+#include <origo/rhi/Bindless.h>
 #include <origo/rhi/RhiError.h>
 
 #include <dxgi1_6.h>
@@ -33,10 +34,9 @@ namespace origo::rhi::d3d12
 
     // Creates a temporary device on a hardware adapter and records the capabilities it lacks and
     // the adapter facts that need a device. A native query failure is an error.
-    [[nodiscard]] std::optional<RhiError> ProbeAdapter(ID3D12DeviceFactory& devices,
-                                                       Adapter& adapter, bool presentation,
-                                                       std::vector<std::string>& reasons,
-                                                       bool debugLayer);
+    [[nodiscard]] std::optional<RhiError>
+    ProbeAdapter(ID3D12DeviceFactory& devices, Adapter& adapter, bool presentation,
+                 std::vector<std::string>& reasons, bool debugLayer, const BindlessDesc* request);
 
     constexpr D3D12_FORMAT_SUPPORT1 kPresentationColorSupport =
         D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_RENDER_TARGET |

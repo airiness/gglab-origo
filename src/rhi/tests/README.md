@@ -41,7 +41,7 @@ native diagnostic queues.
 
 ## Validation evidence
 
-### Native bindless ABI probe
+### Bindless GPU probes
 
 Enable the probe in a Windows x64 build with `-DORIGO_BUILD_BINDLESS_ABI_PROBE=ON`.
 Enable `-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON` for D3D12 validation and install the
@@ -50,6 +50,7 @@ build the enabled probe targets and run their CTest entries from that build:
 
 ```powershell
 cmake --build $build --config Develop --target origo-rhi-bindless-vulkan-probe origo-rhi-bindless-d3d12-probe
+cmake --build $build --config Develop --target origo-rhi-bindless-vulkan-device origo-rhi-bindless-d3d12-device
 ctest --test-dir $build -C Develop -V -R '^origo-rhi-bindless-'
 ```
 
@@ -60,6 +61,12 @@ the executable directly with its bytecode path, `--adapter` and a case-sensitive
 adapter-name substring. Add `--default-capacity` for the default allocation.
 For a direct D3D12 run, set `ORIGO_D3D12_DEBUG_LAYER=1` after deploying the layer.
 Exit 77 indicates that no matching hardware adapter meets the probe requirements.
+
+The `-device` targets create views and record through the RHI. They dispatch
+again after reusing slots across view types, then compare a gated readback
+after the device enters quarantine. The test itself supplies the compute
+pipeline and the queue gate. For a direct Vulkan `-device` run, enable the
+Khronos synchronization validation layer in the environment.
 
 ### Swapchain checks
 

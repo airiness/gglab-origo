@@ -54,6 +54,31 @@ namespace origo::rhi::vulkan
         {
             image.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         }
+        if (core::HasAnyFlags(desc.usage, TextureUsage::Sampled))
+        {
+            image.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+            VkImageFormatProperties properties{};
+            const auto checked = vkGetPhysicalDeviceImageFormatProperties(
+                gpu, image.format, image.imageType, image.tiling, image.usage, image.flags,
+                &properties);
+            if (checked == VK_ERROR_FORMAT_NOT_SUPPORTED)
+            {
+                return detail::UsageError(
+                    "create texture",
+                    "RGBA8 does not support the requested sampled texture usages");
+            }
+            if (checked != VK_SUCCESS)
+            {
+                return Error("vkGetPhysicalDeviceImageFormatProperties", name, checked);
+            }
+            if (desc.width > properties.maxExtent.width ||
+                desc.height > properties.maxExtent.height ||
+                !(properties.sampleCounts & VK_SAMPLE_COUNT_1_BIT))
+            {
+                return detail::UsageError(
+                    "create texture", "sampled texture exceeds the limits of the requested usages");
+            }
+        }
         VmaAllocationCreateInfo allocation{};
         allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
         auto result = vmaCreateImage(allocator, &image, &allocation, &state->image,
@@ -93,6 +118,14 @@ namespace origo::rhi::vulkan
         if (core::HasAnyFlags(desc.usage, BufferUsage::CopyDestination))
         {
             info.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        }
+        if (core::HasAnyFlags(desc.usage, BufferUsage::ShaderRead | BufferUsage::ShaderReadWrite))
+        {
+            info.usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        }
+        if (core::HasAnyFlags(desc.usage, BufferUsage::ConstantBuffer))
+        {
+            info.usage |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
         }
         VmaAllocationCreateInfo allocation{};
         allocation.usage = VMA_MEMORY_USAGE_AUTO;

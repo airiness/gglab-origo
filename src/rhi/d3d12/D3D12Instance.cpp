@@ -1,5 +1,6 @@
 #include "D3D12Instance.h"
 
+#include "D3D12Bindless.h"
 #include "D3D12Device.h"
 #include "D3D12Results.h"
 
@@ -124,6 +125,20 @@ namespace origo::rhi
     std::variant<std::vector<AdapterCandidate>, RhiError>
     d3d12::Instance::Enumerate(const detail::SurfaceBackend* surface)
     {
+        return EnumerateAdapters(surface, nullptr);
+    }
+
+    std::variant<std::vector<AdapterCandidate>, RhiError>
+    d3d12::Instance::EnumerateBindless(const detail::SurfaceBackend* surface,
+                                       const BindlessDesc& request)
+    {
+        return EnumerateAdapters(surface, &request);
+    }
+
+    std::variant<std::vector<AdapterCandidate>, RhiError>
+    d3d12::Instance::EnumerateAdapters(const detail::SurfaceBackend* surface,
+                                       const BindlessDesc* request)
+    {
         const auto factoryFlags = diagnostics.FactoryFlags();
         auto enumerated = d3d12::EnumerateDxgiAdapters(factory, factoryFlags);
         if (auto* error = std::get_if<RhiError>(&enumerated))
@@ -141,7 +156,7 @@ namespace origo::rhi
                 reasons.emplace_back("software adapter");
             }
             else if (auto error = d3d12::ProbeAdapter(*devices.Get(), adapter, surface != nullptr,
-                                                      reasons, factoryFlags != 0))
+                                                      reasons, factoryFlags != 0, request))
             {
                 return std::move(*error);
             }
@@ -153,6 +168,20 @@ namespace origo::rhi
 
     std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
     d3d12::Instance::CreateDevice(uint32_t index, const detail::SurfaceBackend* surface)
+    {
+        return CreateDevice(index, surface, nullptr);
+    }
+
+    std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
+    d3d12::Instance::CreateBindlessDevice(uint32_t index, const detail::SurfaceBackend* surface,
+                                          const BindlessDesc& request)
+    {
+        return CreateDevice(index, surface, &request);
+    }
+
+    std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
+    d3d12::Instance::CreateDevice(uint32_t index, const detail::SurfaceBackend* surface,
+                                  const BindlessDesc* request)
     {
         const auto& adapter = adapters[index];
         if (adapter.software)
@@ -184,6 +213,18 @@ namespace origo::rhi
         if (!options.EnhancedBarriersSupported)
         {
             return AdapterRejection{{"Enhanced Barriers unavailable"}};
+        }
+        if (request)
+        {
+            AdapterRejection rejection;
+            if (auto error = CheckBindless(*state->device.Get(), *request, rejection.reasons))
+            {
+                return std::move(*error);
+            }
+            if (!rejection.reasons.empty())
+            {
+                return rejection;
+            }
         }
         if (surface)
         {
@@ -224,7 +265,16 @@ namespace origo::rhi
             return state->Error("CreateEventW", "graphics fence event",
                                 HRESULT_FROM_WIN32(GetLastError()));
         }
-        return detail::CreatedDevice{std::move(state), adapter.info};
+        std::unique_ptr<Bindless> bindless;
+        if (request)
+        {
+            bindless = std::make_unique<Bindless>(*state, *request);
+            if (auto error = bindless->Initialize())
+            {
+                return std::move(*error);
+            }
+        }
+        return detail::CreatedDevice{std::move(state), adapter.info, std::move(bindless)};
     }
 
     std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>

@@ -32,5 +32,6 @@ namespace origo::rhi::d3d12
         ComPtr<ID3D12CommandAllocator> allocator;
         ComPtr<ID3D12GraphicsCommandList7> list;
         bool open = false;
+        bool computeBindingsSet = false;
     };
 }

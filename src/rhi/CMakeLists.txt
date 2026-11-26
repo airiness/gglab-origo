@@ -53,6 +53,8 @@ include("${PROJECT_SOURCE_DIR}/cmake/AllocatorDependencies.cmake")
 set(origo_vulkan_sources
     vulkan/VulkanAdapters.cpp
     vulkan/VulkanAdapters.h
+    vulkan/VulkanBindless.cpp
+    vulkan/VulkanBindless.h
     vulkan/VulkanCommandList.cpp
     vulkan/VulkanCommandList.h
     vulkan/VulkanDevice.cpp
@@ -93,6 +95,8 @@ endif()
 set(origo_d3d12_sources
     d3d12/D3D12Adapters.cpp
     d3d12/D3D12Adapters.h
+    d3d12/D3D12Bindless.cpp
+    d3d12/D3D12Bindless.h
     d3d12/D3D12CommandList.cpp
     d3d12/D3D12CommandList.h
     d3d12/D3D12Device.cpp

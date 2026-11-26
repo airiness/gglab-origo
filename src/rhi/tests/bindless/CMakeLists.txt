@@ -1,10 +1,14 @@
-option(ORIGO_BUILD_BINDLESS_ABI_PROBE "Build the native Windows bindless ABI probe" OFF)
+option(ORIGO_BUILD_BINDLESS_ABI_PROBE "Build the Windows bindless ABI and Device probes" OFF)
 
 set(commonSources BindlessAbiProbe.cpp BindlessAbiProbe.h BindlessAbiProbe.slang)
 set(vulkanSource VulkanBindlessAbiProbe.cpp)
 set(d3d12Source D3D12BindlessAbiProbe.cpp)
+set(rhiSources BindlessRhiProbe.cpp BindlessRhiProbe.h)
+set(vulkanRhiSource VulkanBindlessRhiProbe.cpp)
+set(d3d12RhiSource D3D12BindlessRhiProbe.cpp)
 if(NOT ORIGO_BUILD_BINDLESS_ABI_PROBE)
-    origo_exclude_sources(${commonSources} ${vulkanSource} ${d3d12Source})
+    origo_exclude_sources(${commonSources} ${vulkanSource} ${d3d12Source}
+                          ${rhiSources} ${vulkanRhiSource} ${d3d12RhiSource})
     return()
 endif()
 
@@ -17,9 +21,8 @@ include("${PROJECT_SOURCE_DIR}/cmake/Slang.cmake")
 set(slangc "${origo_slang_SOURCE_DIR}/bin/slangc.exe")
 set(shaderSource "${CMAKE_CURRENT_SOURCE_DIR}/BindlessAbiProbe.slang")
 
-function(add_bindless_probe backend source bytecode)
-    set(target "origo-rhi-bindless-${backend}-probe")
-    add_executable(${target} ${commonSources} ${source} "${bytecode}")
+function(add_bindless_probe target source bytecode)
+    add_executable(${target} ${commonSources} ${source} ${ARGN} "${bytecode}")
     target_compile_features(${target} PRIVATE cxx_std_20)
     origo_set_msvc_options(${target})
     set_property(TARGET ${target} PROPERTY FOLDER "Tests")
@@ -37,11 +40,22 @@ if(ORIGO_ENABLE_VULKAN)
         COMMAND "${slangc}" "${shaderSource}" -entry main -target spirv -profile spirv_1_6
                 -emit-spirv-directly -bindless-space-index 0 -O3 -o "${spirv}"
         DEPENDS "${shaderSource}" "${slangc}" VERBATIM)
-    add_bindless_probe(vulkan ${vulkanSource} "${spirv}")
+    add_bindless_probe(origo-rhi-bindless-vulkan-probe ${vulkanSource} "${spirv}")
     target_link_libraries(origo-rhi-bindless-vulkan-probe PRIVATE origo_vulkan_loader)
     origo_source_tree(origo-rhi-bindless-vulkan-probe .)
+    set(rhiProbe origo-rhi-bindless-vulkan-device)
+    add_bindless_probe(${rhiProbe} ${vulkanRhiSource} "${spirv}" ${rhiSources})
+    target_include_directories(${rhiProbe} PRIVATE .. ../.. ../../vulkan)
+    target_include_directories(${rhiProbe} SYSTEM PRIVATE "${origo_vma_SOURCE_DIR}/include")
+    target_link_libraries(${rhiProbe} PRIVATE origo::rhi origo_vulkan_loader)
+    origo_source_tree(${rhiProbe} .)
+    if(BUILD_TESTING)
+        set_tests_properties(${rhiProbe} ${rhiProbe}-default-capacity PROPERTIES
+            ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_LOADER_DEBUG=layer;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
+            FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
+    endif()
 else()
-    origo_exclude_sources(${vulkanSource})
+    origo_exclude_sources(${vulkanSource} ${vulkanRhiSource})
 endif()
 
 if(ORIGO_ENABLE_D3D12)
@@ -53,15 +67,25 @@ if(ORIGO_ENABLE_D3D12)
         COMMAND "${ORIGO_DXC_BIN}/dxv.exe" "${dxil}"
         DEPENDS "${shaderSource}" "${slangc}" "${ORIGO_DXC_BIN}/dxcompiler.dll"
                 "${ORIGO_DXC_BIN}/dxil.dll" "${ORIGO_DXC_BIN}/dxv.exe" VERBATIM)
-    add_bindless_probe(d3d12 ${d3d12Source} "${dxil}")
+    add_bindless_probe(origo-rhi-bindless-d3d12-probe ${d3d12Source} "${dxil}")
     target_link_libraries(origo-rhi-bindless-d3d12-probe PRIVATE d3d12 dxgi dxguid)
     origo_deploy_agility_sdk(origo-rhi-bindless-d3d12-probe)
     origo_source_tree(origo-rhi-bindless-d3d12-probe .)
+    set(rhiProbe origo-rhi-bindless-d3d12-device)
+    add_bindless_probe(${rhiProbe} ${d3d12RhiSource} "${dxil}" ${rhiSources})
+    target_include_directories(${rhiProbe} PRIVATE .. ../.. ../../d3d12)
+    target_link_libraries(${rhiProbe} PRIVATE origo::rhi)
+    origo_deploy_agility_sdk(${rhiProbe})
+    origo_source_tree(${rhiProbe} .)
+    if(BUILD_TESTING)
+        set_tests_properties(${rhiProbe} ${rhiProbe}-default-capacity PROPERTIES
+            FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
+    endif()
     if(BUILD_TESTING AND ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
         set_tests_properties(origo-rhi-bindless-d3d12-probe
-            origo-rhi-bindless-d3d12-probe-default-capacity PROPERTIES
+            origo-rhi-bindless-d3d12-probe-default-capacity ${rhiProbe} ${rhiProbe}-default-capacity PROPERTIES
             ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1")
     endif()
 else()
-    origo_exclude_sources(${d3d12Source})
+    origo_exclude_sources(${d3d12Source} ${d3d12RhiSource})
 endif()

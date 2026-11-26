@@ -176,6 +176,8 @@ namespace origo::rhi
         Device::Impl& owner;
 
     private:
+        friend struct DeviceAccess;
+
         enum class Recording
         {
             Open,

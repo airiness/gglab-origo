@@ -1,5 +1,7 @@
 #include "D3D12Adapters.h"
 
+#include "D3D12Bindless.h"
+
 #include "D3D12Diagnostics.h"
 #include "D3D12Results.h"
 
@@ -174,7 +176,8 @@ namespace origo::rhi
 
     std::optional<RhiError> d3d12::ProbeAdapter(ID3D12DeviceFactory& devices, Adapter& adapter,
                                                 bool presentation,
-                                                std::vector<std::string>& reasons, bool debugLayer)
+                                                std::vector<std::string>& reasons, bool debugLayer,
+                                                const BindlessDesc* request)
     {
         auto& info = adapter.info;
         ComPtr<ID3D12Device> device;
@@ -232,6 +235,13 @@ namespace origo::rhi
         if (FAILED(result) || !options.EnhancedBarriersSupported)
         {
             reasons.emplace_back("Enhanced Barriers unavailable");
+        }
+        if (request)
+        {
+            if (auto error = CheckBindless(*device.Get(), *request, reasons))
+            {
+                return error;
+            }
         }
 
         if (presentation)
