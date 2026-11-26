@@ -82,11 +82,6 @@ namespace origo::rhi
     {
         auto& owner = *m_Impl;
         owner.CheckThread();
-        if (query.colorReadback && !detail::IsColorTexture(*query.colorReadback))
-        {
-            return detail::UsageError("enumerate adapters",
-                                      "unsupported readback texture description");
-        }
         const detail::SurfaceBackend* surface = nullptr;
         if (query.surface)
         {
@@ -98,7 +93,7 @@ namespace origo::rhi
             }
             surface = target.backend.get();
         }
-        auto result = owner.backend->Enumerate(surface, query.colorReadback);
+        auto result = owner.backend->Enumerate(surface);
         if (auto* candidates = std::get_if<std::vector<AdapterCandidate>>(&result))
         {
             owner.enumeration = detail::TakeObjectId();
@@ -116,10 +111,6 @@ namespace origo::rhi
     {
         auto& owner = *m_Impl;
         owner.CheckThread();
-        if (desc.colorReadback && !detail::IsColorTexture(*desc.colorReadback))
-        {
-            return detail::UsageError("create device", "unsupported readback texture description");
-        }
         if (adapter.m_Enumeration != owner.enumeration || adapter.m_Index >= owner.adapterCount)
         {
             return detail::UsageError("create device",
@@ -136,7 +127,7 @@ namespace origo::rhi
             }
             surface = target.backend.get();
         }
-        auto result = owner.backend->CreateDevice(adapter.m_Index, surface, desc.colorReadback);
+        auto result = owner.backend->CreateDevice(adapter.m_Index, surface);
         if (auto* error = std::get_if<RhiError>(&result))
         {
             return std::move(*error);
@@ -145,7 +136,13 @@ namespace origo::rhi
         {
             return std::move(*rejected);
         }
+        const auto deviceId = detail::TakeDeviceId();
+        if (!deviceId)
+        {
+            return RhiError{"create device", "device identities are exhausted"};
+        }
         return Device(std::make_unique<Device::Impl>(
-            owner, std::get<detail::CreatedDevice>(std::move(result)), surface != nullptr));
+            owner, std::get<detail::CreatedDevice>(std::move(result)), surface != nullptr,
+            deviceId));
     }
 }

@@ -13,6 +13,20 @@ namespace origo::rhi
         return next.fetch_add(1, std::memory_order_relaxed);
     }
 
+    uint64_t detail::TakeDeviceId()
+    {
+        static std::atomic<uint64_t> next{1};
+        auto id = next.load(std::memory_order_relaxed);
+        while (id)
+        {
+            if (next.compare_exchange_weak(id, id + 1, std::memory_order_relaxed))
+            {
+                return id;
+            }
+        }
+        return 0;
+    }
+
     RhiError detail::UsageError(const char* operation, const char* message)
     {
         return {operation, message, {}, RhiErrorKind::InvalidUsage};
@@ -29,36 +43,11 @@ namespace origo::rhi
                static_cast<uint64_t>(desc.width) * kRgba8BytesPerTexel;
     }
 
-    std::variant<CopyFootprint, RhiError>
-    detail::DescribeCopyFootprint(const DeviceBackend& backend, const TextureDesc& desc,
-                                  uint32_t rowPitchAlignment)
-    {
-        const auto extent = backend.MaxColorExtent();
-        constexpr const char* operation = "query copy footprint";
-        if (!IsColorTexture(desc) || desc.width > extent.width || desc.height > extent.height)
-        {
-            return UsageError(operation, "unsupported texture description");
-        }
-        if (!std::has_single_bit(rowPitchAlignment))
-        {
-            return UsageError(operation, "row alignment must be a nonzero power of two");
-        }
-        constexpr uint32_t texelBytes = kRgba8BytesPerTexel;
-        const uint32_t alignment = std::max(backend.CopyRowAlignment(), rowPitchAlignment);
-        const uint64_t rowBytes = static_cast<uint64_t>(desc.width) * texelBytes;
-        const uint64_t rowPitch = (rowBytes + alignment - 1) & ~(uint64_t{alignment} - 1);
-        if (rowPitch > backend.MaxCopyRowPitch())
-        {
-            return UsageError(operation, "row pitch exceeds the backend limit");
-        }
-        const auto pitch = static_cast<uint32_t>(rowPitch);
-        return CopyFootprint{pitch, alignment, backend.CopyOffsetAlignment(),
-                             GetCopySize(desc, pitch)};
-    }
-
-    Device::Impl::Impl(Instance::Impl& owner, detail::CreatedDevice created, bool presentation)
+    Device::Impl::Impl(Instance::Impl& owner, detail::CreatedDevice created, bool presentation,
+                       uint64_t id)
         : instance(owner), backend(std::move(created.backend)), adapter(std::move(created.info)),
-          presentation(presentation), graphics(std::make_unique<Queue::Impl>(*this))
+          presentation(presentation), resources(*this, id),
+          graphics(std::make_unique<Queue::Impl>(*this))
     {
     }
 
@@ -68,6 +57,15 @@ namespace origo::rhi
                        error.kind == RhiErrorKind::ExecutionUnknown))
         {
             fault = error;
+            if (error.kind == RhiErrorKind::ExecutionUnknown)
+            {
+                RetainNativeUntilExit();
+            }
+            else
+            {
+                resources.lost = true;
+                resources.Collect();
+            }
         }
         return error;
     }
@@ -110,6 +108,7 @@ namespace origo::rhi
     {
         // A child may already have abandoned its native handles. Keep its parents alive
         // even if a later wait succeeds or confirms device loss.
+        resources.retained = true;
         backend->RetainNativeUntilExit();
         instance->backend->RetainNativeUntilExit();
     }
@@ -167,6 +166,28 @@ namespace origo::rhi
                                                                    uint32_t rowPitchAlignment) const
     {
         m_Impl->CheckThread();
-        return detail::DescribeCopyFootprint(*m_Impl->backend, desc, rowPitchAlignment);
+        const auto& backend = *m_Impl->backend;
+        const auto extent = backend.MaxColorExtent();
+        constexpr const char* operation = "query copy footprint";
+        if (!detail::IsColorTexture(desc) || desc.width > extent.width ||
+            desc.height > extent.height)
+        {
+            return detail::UsageError(operation, "unsupported texture description");
+        }
+        if (!std::has_single_bit(rowPitchAlignment))
+        {
+            return detail::UsageError(operation, "row alignment must be a nonzero power of two");
+        }
+        constexpr uint32_t texelBytes = detail::kRgba8BytesPerTexel;
+        const uint32_t alignment = std::max(backend.CopyRowAlignment(), rowPitchAlignment);
+        const uint64_t rowBytes = static_cast<uint64_t>(desc.width) * texelBytes;
+        const uint64_t rowPitch = (rowBytes + alignment - 1) & ~(uint64_t{alignment} - 1);
+        if (rowPitch > backend.MaxCopyRowPitch())
+        {
+            return detail::UsageError(operation, "row pitch exceeds the backend limit");
+        }
+        const auto pitch = static_cast<uint32_t>(rowPitch);
+        return CopyFootprint{pitch, alignment, backend.CopyOffsetAlignment(),
+                             detail::GetCopySize(desc, pitch)};
     }
 }

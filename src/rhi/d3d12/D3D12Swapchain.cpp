@@ -129,6 +129,10 @@ namespace origo::rhi::d3d12
         void WindowSwapchain::ReleaseBuffers(const char* reason)
         {
             const bool hadBuffers = views.Get() != nullptr;
+            if (hadBuffers)
+            {
+                ReleaseImageBorrows(info.generation);
+            }
             views.Reset();
             for (auto& buffer : buffers)
             {

@@ -25,6 +25,7 @@ namespace origo::rhi::tests
 
     // Returns true when the name identifies a window contract.
     bool RunWindowContract(std::string_view name);
+    bool RunResourceContract(std::string_view name);
 
     inline void Require(bool condition, const std::string& message)
     {
@@ -47,7 +48,7 @@ namespace origo::rhi::tests
         }
     }
 
-    template <class Expected = void, class First, class... Results>
+    template <typename Expected = void, typename First, typename... Results>
     auto Take(std::variant<First, Results...> result)
     {
         using Value = std::conditional_t<std::is_void_v<Expected>, First, Expected>;

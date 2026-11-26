@@ -1,10 +1,12 @@
 add_library(origo_core INTERFACE)
 add_library(origo::core ALIAS origo_core)
+target_compile_features(origo_core INTERFACE cxx_std_20)
 target_sources(origo_core PUBLIC
     FILE_SET HEADERS
     BASE_DIRS include
     FILES
         include/origo/core/DevAssert.h
+        include/origo/core/EnumFlags.h
         include/origo/core/Platform.h
 )
 target_compile_definitions(origo_core INTERFACE "ORIGO_DEVELOPMENT_BUILD=$<CONFIG:Debug,Develop>")

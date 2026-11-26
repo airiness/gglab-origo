@@ -67,6 +67,7 @@ namespace origo::rhi::fake
             ~Resource()
             {
                 const auto use = m_Gpu.resourceUses.find(m_Id);
+                static_cast<void>(m_Gpu.Record(Operation::DestroyResource, m_Id));
                 DestroyDeviceObject(m_Gpu, m_Gpu.live.*m_Live, use->second, m_Kind);
                 m_Gpu.resourceUses.erase(use);
             }
@@ -97,9 +98,30 @@ namespace origo::rhi::fake
         struct Buffer final : detail::BufferBackend
         {
             Buffer(Gpu& gpu, uint64_t size)
-                : resource(gpu, &LiveObjects::buffers, "readback buffer"),
-                  memory(static_cast<size_t>(size))
+                : resource(gpu, &LiveObjects::buffers, "buffer"), memory(static_cast<size_t>(size))
             {
+            }
+
+            std::optional<RhiError> Write(uint64_t offset,
+                                          std::span<const std::byte> bytes) override
+            {
+                auto& gpu = resource.GetGpu();
+                if (auto planned = gpu.Record(Operation::WriteBuffer, resource.GetId()))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                if (gpu.InUse(resource.GetLastUse()))
+                {
+                    gpu.RecordViolation("wrote a buffer that submitted work still uses");
+                }
+                if (!detail::IsBufferRange(memory.size(), offset, bytes.size()))
+                {
+                    gpu.RecordViolation("wrote past the end of a buffer");
+                    return RhiError{"write buffer", "the range exceeds the fake buffer"};
+                }
+                std::ranges::copy(bytes,
+                                  std::span(memory).subspan(static_cast<size_t>(offset)).begin());
+                return {};
             }
 
             std::variant<std::span<const std::byte>, RhiError> Map(uint64_t offset,
@@ -122,7 +144,10 @@ namespace origo::rhi::fake
                 return std::span<const std::byte>(memory).subspan(static_cast<size_t>(offset),
                                                                   size);
             }
-            void Unmap() override {}
+            void Unmap() override
+            {
+                static_cast<void>(resource.GetGpu().Record(Operation::Unmap, resource.GetId()));
+            }
 
             Resource resource;
             std::vector<std::byte> memory;
@@ -204,6 +229,20 @@ namespace origo::rhi::fake
 
             void EndClear() override { Expect(State::Recording, "recorded outside recording"); }
 
+            void Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
+                      BufferCopyRegion) override
+            {
+                Use(static_cast<Buffer&>(source).resource.GetId());
+                Use(static_cast<Buffer&>(destination).resource.GetId());
+            }
+
+            void Copy(detail::BufferBackend& buffer, detail::TextureBackend& texture,
+                      const TextureDesc&, BufferImageLayout) override
+            {
+                Use(static_cast<Buffer&>(buffer).resource.GetId());
+                Use(static_cast<Texture&>(texture).id);
+            }
+
             void Copy(detail::TextureBackend& texture, const TextureDesc&,
                       detail::BufferBackend& buffer, BufferImageLayout) override
             {
@@ -222,6 +261,7 @@ namespace origo::rhi::fake
             void Use(uint64_t id)
             {
                 Expect(State::Recording, "recorded outside recording");
+                static_cast<void>(gpu.Record(Operation::RecordResource, id));
                 resources.push_back(id);
             }
 
@@ -516,6 +556,7 @@ namespace origo::rhi::fake
                 }
                 AddImages();
                 m_Info.extent = extent;
+                RetireImageBorrows(m_Info.generation);
                 ++m_Info.generation;
                 m_NextImage = 0;
                 // The scripted result is the collection outcome after publication.
@@ -603,21 +644,23 @@ namespace origo::rhi::fake
             std::variant<std::unique_ptr<detail::TextureBackend>, RhiError>
             CreateTexture(const TextureDesc&) override
             {
+                auto texture = std::make_unique<Texture>(gpu);
                 if (auto planned = gpu.Record(Operation::CreateTexture))
                 {
                     return TakeError(std::move(*planned));
                 }
-                return std::make_unique<Texture>(gpu);
+                return texture;
             }
 
             std::variant<std::unique_ptr<detail::BufferBackend>, RhiError>
-            CreateReadbackBuffer(uint64_t size) override
+            CreateBuffer(const BufferDesc& desc) override
             {
+                auto buffer = std::make_unique<Buffer>(gpu, desc.sizeBytes);
                 if (auto planned = gpu.Record(Operation::CreateBuffer))
                 {
                     return TakeError(std::move(*planned));
                 }
-                return std::make_unique<Buffer>(gpu, size);
+                return buffer;
             }
 
             std::variant<std::unique_ptr<detail::SwapchainBackend>, RhiError>
@@ -654,7 +697,7 @@ namespace origo::rhi::fake
             const std::vector<BackendDetail>& GetBackendDetails() const override { return details; }
 
             std::variant<std::vector<AdapterCandidate>, RhiError>
-            Enumerate(const detail::SurfaceBackend*, const std::optional<TextureDesc>&) override
+            Enumerate(const detail::SurfaceBackend*) override
             {
                 AdapterCandidate candidate;
                 candidate.adapter = DescribeAdapter();
@@ -662,8 +705,7 @@ namespace origo::rhi::fake
             }
 
             std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
-            CreateDevice(uint32_t, const detail::SurfaceBackend*,
-                         const std::optional<TextureDesc>&) override
+            CreateDevice(uint32_t, const detail::SurfaceBackend*) override
             {
                 if (auto planned = gpu.Record(Operation::CreateDevice))
                 {

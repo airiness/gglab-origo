@@ -18,6 +18,7 @@ add_executable(origo-rhi-contract-tests EXCLUDE_FROM_ALL
     ContractTests.cpp
     FakeBackend.cpp
     FakeBackend.h
+    ResourceContractTests.cpp
 )
 if(WIN32)
     target_sources(origo-rhi-contract-tests PRIVATE WindowContractTests.cpp)
@@ -42,19 +43,40 @@ if(BUILD_TESTING)
     set_property(TARGET origo-rhi-readback-tests PROPERTY EXCLUDE_FROM_ALL OFF)
     if(ORIGO_ENABLE_VULKAN)
         add_test(NAME origo-rhi-readback COMMAND origo-rhi-readback-tests)
-        set_tests_properties(origo-rhi-readback PROPERTIES SKIP_RETURN_CODE 77)
+        add_test(NAME origo-rhi-linear-readback COMMAND origo-rhi-readback-tests --linear)
+        add_test(NAME origo-rhi-texture-transfer COMMAND origo-rhi-readback-tests --texture-transfer)
+        set_tests_properties(origo-rhi-readback origo-rhi-linear-readback
+            origo-rhi-texture-transfer
+            PROPERTIES SKIP_RETURN_CODE 77)
+        set_tests_properties(origo-rhi-linear-readback origo-rhi-texture-transfer PROPERTIES
+            FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
         set_property(TARGET origo-rhi-vulkan-result-tests PROPERTY EXCLUDE_FROM_ALL OFF)
         add_test(NAME origo-rhi-vulkan-classification COMMAND origo-rhi-vulkan-result-tests)
     endif()
     if(ORIGO_ENABLE_D3D12)
         add_test(NAME origo-rhi-readback-d3d12 COMMAND origo-rhi-readback-tests --d3d12)
-        set_tests_properties(origo-rhi-readback-d3d12 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+        add_test(NAME origo-rhi-linear-readback-d3d12
+                 COMMAND origo-rhi-readback-tests --d3d12 --linear)
+        add_test(NAME origo-rhi-texture-transfer-d3d12
+                 COMMAND origo-rhi-readback-tests --d3d12 --texture-transfer)
+        set_tests_properties(origo-rhi-readback-d3d12 origo-rhi-linear-readback-d3d12
+            origo-rhi-texture-transfer-d3d12
+            PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+        set_tests_properties(origo-rhi-linear-readback-d3d12 origo-rhi-texture-transfer-d3d12 PROPERTIES
+            FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
+        if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+            set_tests_properties(origo-rhi-texture-transfer-d3d12 PROPERTIES
+                ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1")
+        endif()
     endif()
     set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY EXCLUDE_FROM_ALL OFF)
     add_test(NAME origo-rhi-adapter-selection COMMAND origo-rhi-adapter-selection-tests)
     set_property(TARGET origo-rhi-contract-tests PROPERTY EXCLUDE_FROM_ALL OFF)
     foreach(scenario IN ITEMS smoke submit-not-enqueued cancel-rejected-submit wait-timeout
-                              device-lost execution-unknown shutdown-timeout)
+                              device-lost execution-unknown shutdown-timeout resource-identity
+                              resource-retirement resource-registry-growth resource-readback
+                              resource-descriptions linear-readback linear-readback-fault
+                              texture-transfer)
         add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})
     endforeach()
     if(WIN32)
@@ -63,16 +85,41 @@ if(BUILD_TESTING)
                 present-not-enqueued cleanup-present-not-enqueued present-error-returned
                 present-execution-unknown wait-timeout wait-exhausted
                 shutdown-timeout shutdown-unconfirmed device-lost execution-unknown
-                rebuild-collect-error rebuild-device-lost)
+                rebuild-collect-error rebuild-device-lost expired-acquisition)
             add_test(NAME origo-rhi-contract-window-${scenario}
                      COMMAND origo-rhi-contract-tests window-${scenario})
         endforeach()
     endif()
 endif()
+set(origo_dynamic_buffer_tests DynamicBufferTests.cpp DynamicBufferTests.h)
+set(origo_vulkan_queue_test VulkanQueueTests.cpp)
+if(ORIGO_ENABLE_VULKAN)
+    add_executable(origo-rhi-vulkan-queue-tests EXCLUDE_FROM_ALL)
+    target_sources(origo-rhi-vulkan-queue-tests PRIVATE
+        ${origo_vulkan_queue_test}
+        ${origo_dynamic_buffer_tests}
+    )
+    origo_set_msvc_options(origo-rhi-vulkan-queue-tests)
+    target_include_directories(origo-rhi-vulkan-queue-tests PRIVATE ..)
+    target_include_directories(origo-rhi-vulkan-queue-tests SYSTEM PRIVATE "${origo_vma_SOURCE_DIR}/include")
+    target_link_libraries(origo-rhi-vulkan-queue-tests PRIVATE origo::rhi origo_vulkan_loader)
+    set_property(TARGET origo-rhi-vulkan-queue-tests PROPERTY FOLDER "Tests")
+    origo_source_tree(origo-rhi-vulkan-queue-tests .)
+    if(BUILD_TESTING)
+        set_property(TARGET origo-rhi-vulkan-queue-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+        add_test(NAME origo-rhi-vulkan-dynamic COMMAND origo-rhi-vulkan-queue-tests)
+        set_tests_properties(origo-rhi-vulkan-dynamic PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45
+            FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
+    endif()
+else()
+    origo_exclude_sources(${origo_vulkan_queue_test})
+endif()
+
 set(origo_d3d12_queue_test D3D12QueueTests.cpp)
 if(ORIGO_ENABLE_D3D12)
     add_executable(origo-rhi-d3d12-queue-tests EXCLUDE_FROM_ALL
         ${origo_d3d12_queue_test}
+        ${origo_dynamic_buffer_tests}
     )
     origo_set_msvc_options(origo-rhi-d3d12-queue-tests)
     target_include_directories(origo-rhi-d3d12-queue-tests PRIVATE ..)
@@ -85,6 +132,9 @@ if(ORIGO_ENABLE_D3D12)
         add_test(NAME origo-rhi-d3d12-classification COMMAND origo-rhi-d3d12-queue-tests classification)
         add_test(NAME origo-rhi-d3d12-waits COMMAND origo-rhi-d3d12-queue-tests waits)
         add_test(NAME origo-rhi-d3d12-storage COMMAND origo-rhi-d3d12-queue-tests storage)
+        add_test(NAME origo-rhi-d3d12-dynamic COMMAND origo-rhi-d3d12-queue-tests dynamic)
+        set_tests_properties(origo-rhi-d3d12-dynamic PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45
+            FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
         add_test(NAME origo-rhi-d3d12-removal COMMAND origo-rhi-d3d12-queue-tests removal
                  CONFIGURATIONS Debug Develop)
         set_tests_properties(origo-rhi-d3d12-waits origo-rhi-d3d12-storage

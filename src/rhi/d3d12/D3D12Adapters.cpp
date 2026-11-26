@@ -173,7 +173,6 @@ namespace origo::rhi
     }
 
     std::optional<RhiError> d3d12::ProbeAdapter(ID3D12DeviceFactory& devices, Adapter& adapter,
-                                                const std::optional<TextureDesc>& colorReadback,
                                                 bool presentation,
                                                 std::vector<std::string>& reasons, bool debugLayer)
     {
@@ -248,12 +247,7 @@ namespace origo::rhi
             // the queued presents completes.
             info.backendDetails.push_back(
                 {"swapchainRetirement", "Swapchain retirement", "DXGI queue tail"});
-        }
 
-        if (colorReadback || presentation)
-        {
-            // Every D3D12 device has readback heaps and copies RGBA8 textures to buffers, so only
-            // the render target needs a check.
             D3D12_FEATURE_DATA_FORMAT_SUPPORT format{DXGI_FORMAT_R8G8B8A8_UNORM};
             result =
                 device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &format, sizeof(format));
@@ -262,18 +256,9 @@ namespace origo::rhi
                 return RhiError{"ID3D12Device::CheckFeatureSupport", "RGBA8_UNORM support",
                                 Code(result)};
             }
-            const auto required = RequiredColorSupport(presentation);
-            if ((format.Support1 & required) != required)
+            if ((format.Support1 & kPresentationColorSupport) != kPresentationColorSupport)
             {
-                reasons.emplace_back(presentation ? "RGBA8_UNORM presentation unavailable"
-                                                  : "RGBA8_UNORM render target unavailable");
-            }
-            if (colorReadback && (colorReadback->width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
-                                  colorReadback->height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION))
-            {
-                reasons.emplace_back(std::to_string(colorReadback->width) + "x" +
-                                     std::to_string(colorReadback->height) +
-                                     " single-sample RGBA8_UNORM render target unavailable");
+                reasons.emplace_back("RGBA8_UNORM presentation unavailable");
             }
         }
         return {};

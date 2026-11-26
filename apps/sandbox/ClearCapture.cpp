@@ -14,6 +14,7 @@ namespace origo::sandbox
     {
         using Json = nlohmann::json;
 
+        constexpr rhi::TextureDesc kCaptureTarget{7, 5};
         constexpr rhi::AccessScope kNoAccess{rhi::PipelineStage::None, rhi::Access::None};
         // Discarded contents need no access, but the first write still follows the swapchain
         // acquire wait at color attachment output.
@@ -41,6 +42,29 @@ namespace origo::sandbox
             }
         }
 
+        template <typename Target>
+        std::optional<rhi::RhiError>
+        RecordColorClear(rhi::CommandList& list, const Target& target, rhi::ImageLayout before,
+                         rhi::ImageLayout after, const ClearColor& color)
+        {
+            using rhi::ImageLayout;
+            if (auto error = list.Barrier(target, {before, ImageLayout::ColorAttachment,
+                                                   GetLayoutAccess(before), kColorWrite}))
+            {
+                return error;
+            }
+            if (auto error = list.BeginRendering(target, color))
+            {
+                return error;
+            }
+            if (auto error = list.EndRendering())
+            {
+                return error;
+            }
+            return list.Barrier(
+                target, {ImageLayout::ColorAttachment, after, kColorWrite, GetLayoutAccess(after)});
+        }
+
         struct CaptureFrame
         {
             rhi::ReadbackBufferMapping mapping;
@@ -48,9 +72,10 @@ namespace origo::sandbox
         };
 
         std::variant<CaptureFrame, rhi::RhiError>
-        ReadFrame(rhi::Queue& queue, const rhi::Texture& texture, rhi::Buffer& buffer,
+        ReadFrame(rhi::Device& device, rhi::TextureHandle texture, rhi::BufferHandle buffer,
                   rhi::BufferImageLayout layout, rhi::ImageLayout before, const ClearColor& color)
         {
+            auto& queue = device.GetGraphicsQueue();
             auto begun = queue.Begin();
             if (auto* error = std::get_if<rhi::RhiError>(&begun))
             {
@@ -58,7 +83,7 @@ namespace origo::sandbox
             }
             auto& list = std::get<rhi::CommandList>(begun);
             if (auto error =
-                    RecordClear(list, texture, before, rhi::ImageLayout::CopySource, color))
+                    RecordColorClear(list, texture, before, rhi::ImageLayout::CopySource, color))
             {
                 return std::move(*error);
             }
@@ -93,7 +118,7 @@ namespace origo::sandbox
                     std::format("timed out at graphics timeline {}", point.GetValue()),
                     {}};
             }
-            auto mapped = buffer.Map(std::get<rhi::ReadbackRecord>(copied));
+            auto mapped = device.MapReadback(buffer, std::get<rhi::ReadbackRecord>(copied));
             if (auto* error = std::get_if<rhi::RhiError>(&mapped))
             {
                 return std::move(*error);
@@ -163,26 +188,12 @@ namespace origo::sandbox
         }
     }
 
-    std::optional<rhi::RhiError> RecordClear(rhi::CommandList& list, const rhi::Texture& target,
+    std::optional<rhi::RhiError> RecordClear(rhi::CommandList& list,
+                                             const rhi::AcquiredImage& image,
                                              rhi::ImageLayout before, rhi::ImageLayout after,
                                              const ClearColor& color)
     {
-        using rhi::ImageLayout;
-        if (auto error = list.Barrier(target, {before, ImageLayout::ColorAttachment,
-                                               GetLayoutAccess(before), kColorWrite}))
-        {
-            return error;
-        }
-        if (auto error = list.BeginRendering(target, color))
-        {
-            return error;
-        }
-        if (auto error = list.EndRendering())
-        {
-            return error;
-        }
-        return list.Barrier(
-            target, {ImageLayout::ColorAttachment, after, kColorWrite, GetLayoutAccess(after)});
+        return RecordColorClear(list, image, before, after, color);
     }
 
     std::string FormatAdapterIdentity(const rhi::AdapterInfo& adapter)
@@ -237,14 +248,18 @@ namespace origo::sandbox
         {
             return fail(*error);
         }
-        auto& queue = device.GetGraphicsQueue();
-        auto& texture = std::get<rhi::Texture>(target);
-        auto& buffer = std::get<rhi::Buffer>(readback);
+        std::cout << "Readback buffer: "
+                  << (instance.GetBackendKind() == rhi::BackendKind::D3D12
+                          ? "D3D12 READBACK heap"
+                          : "compatible host-visible memory")
+                  << '\n';
+        const auto texture = std::get<rhi::OwnedTexture>(target).GetHandle();
+        const auto buffer = std::get<rhi::OwnedBuffer>(readback).GetHandle();
         auto before = rhi::ImageLayout::Undefined;
         for (size_t i = 0; i < colors.size(); ++i)
         {
             const auto result =
-                ReadFrame(queue, texture, buffer, {offset, copy.rowPitchBytes}, before, colors[i]);
+                ReadFrame(device, texture, buffer, {offset, copy.rowPitchBytes}, before, colors[i]);
             if (const auto* error = std::get_if<rhi::RhiError>(&result))
             {
                 ReportCaptureError(*error, i);

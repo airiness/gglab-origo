@@ -122,8 +122,7 @@ namespace origo::rhi
     }
 
     std::variant<std::vector<AdapterCandidate>, RhiError>
-    d3d12::Instance::Enumerate(const detail::SurfaceBackend* surface,
-                               const std::optional<TextureDesc>& colorReadback)
+    d3d12::Instance::Enumerate(const detail::SurfaceBackend* surface)
     {
         const auto factoryFlags = diagnostics.FactoryFlags();
         auto enumerated = d3d12::EnumerateDxgiAdapters(factory, factoryFlags);
@@ -141,9 +140,8 @@ namespace origo::rhi
             {
                 reasons.emplace_back("software adapter");
             }
-            else if (auto error =
-                         d3d12::ProbeAdapter(*devices.Get(), adapter, colorReadback,
-                                             surface != nullptr, reasons, factoryFlags != 0))
+            else if (auto error = d3d12::ProbeAdapter(*devices.Get(), adapter, surface != nullptr,
+                                                      reasons, factoryFlags != 0))
             {
                 return std::move(*error);
             }
@@ -154,8 +152,7 @@ namespace origo::rhi
     }
 
     std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
-    d3d12::Instance::CreateDevice(uint32_t index, const detail::SurfaceBackend* surface,
-                                  const std::optional<TextureDesc>& colorReadback)
+    d3d12::Instance::CreateDevice(uint32_t index, const detail::SurfaceBackend* surface)
     {
         const auto& adapter = adapters[index];
         if (adapter.software)
@@ -188,7 +185,7 @@ namespace origo::rhi
         {
             return AdapterRejection{{"Enhanced Barriers unavailable"}};
         }
-        if (colorReadback || surface)
+        if (surface)
         {
             D3D12_FEATURE_DATA_FORMAT_SUPPORT format{DXGI_FORMAT_R8G8B8A8_UNORM};
             result = state->device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &format,
@@ -198,26 +195,14 @@ namespace origo::rhi
                 return state->Error("ID3D12Device::CheckFeatureSupport", "RGBA8_UNORM support",
                                     result);
             }
-            const auto required = RequiredColorSupport(surface != nullptr);
-            if ((format.Support1 & required) != required)
+            if ((format.Support1 & kPresentationColorSupport) != kPresentationColorSupport)
             {
-                return AdapterRejection{{surface ? "RGBA8_UNORM presentation unavailable"
-                                                 : "RGBA8_UNORM render target unavailable"}};
+                return AdapterRejection{{"RGBA8_UNORM presentation unavailable"}};
             }
         }
-        if (colorReadback)
+        if (auto error = state->InitializeAllocator(*adapter.adapter.Get()))
         {
-            auto footprint = detail::DescribeCopyFootprint(*state, *colorReadback, 1);
-            if (auto* error = std::get_if<RhiError>(&footprint))
-            {
-                return AdapterRejection{{std::move(error->message)}};
-            }
-            auto allocation =
-                state->CreateReadbackBuffer(std::get<CopyFootprint>(footprint).sizeBytes);
-            if (auto* error = std::get_if<RhiError>(&allocation))
-            {
-                return std::move(*error);
-            }
+            return std::move(*error);
         }
 
         auto& graphics = state->graphics;

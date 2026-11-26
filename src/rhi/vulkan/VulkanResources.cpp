@@ -3,58 +3,28 @@
 #include "VulkanDevice.h"
 #include "VulkanResults.h"
 
+#include <origo/core/EnumFlags.h>
+
+#include <vk_mem_alloc.h>
+
+#include <cstring>
+
 namespace origo::rhi::vulkan
 {
-    namespace
-    {
-        VkResult AllocateDedicatedMemory(VkDevice device, VkDeviceSize size, uint32_t memoryType,
-                                         const VkMemoryDedicatedAllocateInfo& resource,
-                                         VkDeviceMemory& memory)
-        {
-            VkMemoryAllocateInfo info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-            info.pNext = &resource;
-            info.allocationSize = size;
-            info.memoryTypeIndex = memoryType;
-            VkDeviceMemory allocation = VK_NULL_HANDLE;
-            const auto result = vkAllocateMemory(device, &info, nullptr, &allocation);
-            if (result == VK_SUCCESS)
-            {
-                memory = allocation;
-            }
-            return result;
-        }
-    }
-
-    std::optional<uint32_t> FindMemoryType(const VkPhysicalDeviceMemoryProperties& memory,
-                                           uint32_t allowedTypes, VkMemoryPropertyFlags required)
-    {
-        for (uint32_t i = 0; i < memory.memoryTypeCount; ++i)
-        {
-            if ((allowedTypes & (1u << i)) &&
-                (memory.memoryTypes[i].propertyFlags & required) == required)
-            {
-                return i;
-            }
-        }
-        return {};
-    }
-
     ColorImage::~ColorImage()
     {
-        if (!owner.retainNative && !borrowed)
+        if (!owner.retainNative && allocation)
         {
             vkDestroyImageView(owner.device, view, nullptr);
-            vkDestroyImage(owner.device, image, nullptr);
-            vkFreeMemory(owner.device, memory, nullptr);
+            vmaDestroyImage(owner.allocator, image, allocation);
         }
     }
 
-    ReadbackBuffer::~ReadbackBuffer()
+    Buffer::~Buffer()
     {
-        if (!owner.retainNative)
+        if (!owner.retainNative && allocation)
         {
-            vkDestroyBuffer(owner.device, buffer, nullptr);
-            vkFreeMemory(owner.device, memory, nullptr);
+            vmaDestroyBuffer(owner.allocator, buffer, allocation);
         }
     }
 
@@ -62,6 +32,8 @@ namespace origo::rhi::vulkan
     Device::CreateTexture(const TextureDesc& desc)
     {
         auto state = std::make_unique<ColorImage>(*this);
+        const bool colorAttachment = core::HasAnyFlags(desc.usage, TextureUsage::ColorAttachment);
+        const char* name = desc.debugName.empty() ? "color texture" : desc.debugName.c_str();
         VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         image.imageType = VK_IMAGE_TYPE_2D;
         image.format = VK_FORMAT_R8G8B8A8_UNORM;
@@ -70,33 +42,29 @@ namespace origo::rhi::vulkan
         image.arrayLayers = 1;
         image.samples = VK_SAMPLE_COUNT_1_BIT;
         image.tiling = VK_IMAGE_TILING_OPTIMAL;
-        image.usage = vulkan::kColorTargetUsage;
-        auto result = vkCreateImage(device, &image, nullptr, &state->image);
+        if (colorAttachment)
+        {
+            image.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        }
+        if (core::HasAnyFlags(desc.usage, TextureUsage::CopySource))
+        {
+            image.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        }
+        if (core::HasAnyFlags(desc.usage, TextureUsage::CopyDestination))
+        {
+            image.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        }
+        VmaAllocationCreateInfo allocation{};
+        allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        auto result = vmaCreateImage(allocator, &image, &allocation, &state->image,
+                                     &state->allocation, nullptr);
         if (result != VK_SUCCESS)
         {
-            state->image = VK_NULL_HANDLE;
-            return Error("vkCreateImage", "color texture", result);
+            return Error("vmaCreateImage", name, result);
         }
-        VkMemoryRequirements requirements{};
-        vkGetImageMemoryRequirements(device, state->image, &requirements);
-        const auto type = vulkan::FindMemoryType(memory, requirements.memoryTypeBits,
-                                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (!type)
+        if (!colorAttachment)
         {
-            return RhiError{"select memory type", "no compatible device-local texture memory", {}};
-        }
-        VkMemoryDedicatedAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
-        allocation.image = state->image;
-        result =
-            AllocateDedicatedMemory(device, requirements.size, *type, allocation, state->memory);
-        if (result != VK_SUCCESS)
-        {
-            return Error("vkAllocateMemory", "color texture", result);
-        }
-        result = vkBindImageMemory(device, state->image, state->memory, 0);
-        if (result != VK_SUCCESS)
-        {
-            return Error("vkBindImageMemory", "color texture", result);
+            return state;
         }
         VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         view.image = state->image;
@@ -107,78 +75,94 @@ namespace origo::rhi::vulkan
         if (result != VK_SUCCESS)
         {
             state->view = VK_NULL_HANDLE;
-            return Error("vkCreateImageView", "color texture", result);
+            return Error("vkCreateImageView", name, result);
         }
         return state;
     }
 
     std::variant<std::unique_ptr<detail::BufferBackend>, RhiError>
-    Device::CreateReadbackBuffer(uint64_t sizeBytes)
+    Device::CreateBuffer(const BufferDesc& desc)
     {
-        auto state = std::make_unique<ReadbackBuffer>(*this);
+        auto state = std::make_unique<Buffer>(*this);
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        info.size = sizeBytes;
-        info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        auto result = vkCreateBuffer(device, &info, nullptr, &state->buffer);
+        info.size = desc.sizeBytes;
+        if (core::HasAnyFlags(desc.usage, BufferUsage::CopySource))
+        {
+            info.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        }
+        if (core::HasAnyFlags(desc.usage, BufferUsage::CopyDestination))
+        {
+            info.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        }
+        VmaAllocationCreateInfo allocation{};
+        allocation.usage = VMA_MEMORY_USAGE_AUTO;
+        switch (desc.memoryUsage)
+        {
+        case MemoryUsage::GpuOnly:
+            allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+            break;
+        case MemoryUsage::Upload:
+            allocation.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+            break;
+        case MemoryUsage::Dynamic:
+            allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+            allocation.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+            break;
+        case MemoryUsage::Readback:
+            allocation.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
+            allocation.preferredFlags = VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+            break;
+        default:
+            return detail::UsageError("create buffer", "unsupported buffer memory usage");
+        }
+        const auto result = vmaCreateBuffer(allocator, &info, &allocation, &state->buffer,
+                                            &state->allocation, nullptr);
         if (result != VK_SUCCESS)
         {
-            state->buffer = VK_NULL_HANDLE;
-            return Error("vkCreateBuffer", "readback buffer", result);
-        }
-        VkMemoryRequirements requirements{};
-        vkGetBufferMemoryRequirements(device, state->buffer, &requirements);
-        const auto type = vulkan::FindMemoryType(memory, requirements.memoryTypeBits,
-                                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        if (!type)
-        {
-            return RhiError{"select memory type", "no compatible host-visible readback memory", {}};
-        }
-        state->coherent =
-            (memory.memoryTypes[*type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
-        VkMemoryDedicatedAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
-        allocation.buffer = state->buffer;
-        result =
-            AllocateDedicatedMemory(device, requirements.size, *type, allocation, state->memory);
-        if (result != VK_SUCCESS)
-        {
-            return Error("vkAllocateMemory", "readback buffer", result);
-        }
-        result = vkBindBufferMemory(device, state->buffer, state->memory, 0);
-        if (result != VK_SUCCESS)
-        {
-            return Error("vkBindBufferMemory", "readback buffer", result);
+            const char* name = desc.debugName.empty() ? "buffer" : desc.debugName.c_str();
+            return Error("vmaCreateBuffer", name, result);
         }
         return state;
     }
 
-    std::variant<std::span<const std::byte>, RhiError> ReadbackBuffer::Map(uint64_t offset,
-                                                                           size_t size)
+    std::optional<RhiError> Buffer::Write(uint64_t offset, std::span<const std::byte> bytes)
     {
         void* mapped = nullptr;
-        auto result = vkMapMemory(owner.device, memory, 0, VK_WHOLE_SIZE, 0, &mapped);
+        auto result = vmaMapMemory(owner.allocator, allocation, &mapped);
         if (result != VK_SUCCESS)
         {
-            return Error("vkMapMemory", "readback buffer", result);
+            return Error("vmaMapMemory", "CPU-writable buffer", result);
         }
-        if (!coherent)
+        std::memcpy(static_cast<std::byte*>(mapped) + offset, bytes.data(), bytes.size());
+        result = vmaFlushAllocation(owner.allocator, allocation, offset, bytes.size());
+        vmaUnmapMemory(owner.allocator, allocation);
+        if (result != VK_SUCCESS)
         {
-            // The whole dedicated allocation includes the last non-coherent atom.
-            VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
-            range.memory = memory;
-            range.size = VK_WHOLE_SIZE;
-            result = vkInvalidateMappedMemoryRanges(owner.device, 1, &range);
-            if (result != VK_SUCCESS)
-            {
-                vkUnmapMemory(owner.device, memory);
-                return Error("vkInvalidateMappedMemoryRanges", "readback buffer", result);
-            }
+            return Error("vmaFlushAllocation", "CPU-writable buffer", result);
+        }
+        return {};
+    }
+
+    std::variant<std::span<const std::byte>, RhiError> Buffer::Map(uint64_t offset, size_t size)
+    {
+        void* mapped = nullptr;
+        auto result = vmaMapMemory(owner.allocator, allocation, &mapped);
+        if (result != VK_SUCCESS)
+        {
+            return Error("vmaMapMemory", "readback buffer", result);
+        }
+        result = vmaInvalidateAllocation(owner.allocator, allocation, offset, size);
+        if (result != VK_SUCCESS)
+        {
+            vmaUnmapMemory(owner.allocator, allocation);
+            return Error("vmaInvalidateAllocation", "readback buffer", result);
         }
         const auto* start = static_cast<const std::byte*>(mapped) + offset;
         return std::span<const std::byte>{start, size};
     }
 
-    void ReadbackBuffer::Unmap()
+    void Buffer::Unmap()
     {
-        vkUnmapMemory(owner.device, memory);
+        vmaUnmapMemory(owner.allocator, allocation);
     }
 }

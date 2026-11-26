@@ -41,7 +41,7 @@ namespace origo::rhi::tests
             bool operator==(const ImageIdentity&) const = default;
         };
 
-        template <class Image> ImageIdentity Identify(const Image& image)
+        template <typename Image> ImageIdentity Identify(const Image& image)
         {
             return {image.GetAcquisitionId(), image.GetGeneration(), image.GetImageIndex()};
         }
@@ -55,23 +55,19 @@ namespace origo::rhi::tests
         RecordedFrame RecordFrame(Window& window, const Color& color)
         {
             auto image = Take(window.swapchain.Acquire(kWaitTimeoutNs));
-            const auto& texture = image.GetTexture();
-            const auto extent = window.swapchain.GetInfo().extent;
-            const auto desc = texture.GetDesc();
-            Require(desc.width == extent.width && desc.height == extent.height,
-                    "the acquired texture does not match the current generation extent");
+            Require(image.GetGeneration() == window.swapchain.GetInfo().generation,
+                    "the acquisition does not match the current swapchain generation");
 
             constexpr rhi::AccessScope kColorWrite{rhi::PipelineStage::ColorAttachmentOutput,
                                                    rhi::Access::ColorAttachmentWrite};
             constexpr rhi::AccessScope kNoAccess{rhi::PipelineStage::None, rhi::Access::None};
             auto list = Take(window.queue.Begin());
-            Check(
-                list.Barrier(texture, {rhi::ImageLayout::Undefined,
+            Check(list.Barrier(image, {rhi::ImageLayout::Undefined,
                                        rhi::ImageLayout::ColorAttachment, kNoAccess, kColorWrite}));
-            Check(list.BeginRendering(texture, color));
+            Check(list.BeginRendering(image, color));
             Check(list.EndRendering());
-            Check(list.Barrier(texture, {rhi::ImageLayout::ColorAttachment,
-                                         rhi::ImageLayout::Present, kColorWrite, kNoAccess}));
+            Check(list.Barrier(image, {rhi::ImageLayout::ColorAttachment, rhi::ImageLayout::Present,
+                                       kColorWrite, kNoAccess}));
             return {std::move(image), std::move(list)};
         }
 
@@ -537,6 +533,53 @@ namespace origo::rhi::tests
             RequireClean(gpu);
         }
 
+        void CheckExpiredAcquisition()
+        {
+            fake::Gpu gpu;
+            {
+                Window window(gpu);
+                auto frame = RecordFrame(window, kRed);
+                auto sent =
+                    Take(window.queue.Submit(std::move(frame.list), std::move(frame.image)));
+                Present(window, std::move(sent.image));
+                Confirm(window.queue, sent.point);
+
+                auto returned = Take(window.swapchain.Acquire(kWaitTimeoutNs));
+                const auto returnedIndex = returned.GetImageIndex();
+                auto release =
+                    Take<rhi::ReturnedImage>(window.swapchain.CancelAcquired(std::move(returned)));
+                Present(window, std::move(release.image));
+                Confirm(window.queue, release.point);
+                Confirm(window.queue, PresentFrame(window, kRed));
+                auto reacquired = Take(window.swapchain.Acquire(kWaitTimeoutNs));
+                Require(reacquired.GetImageIndex() == returnedIndex &&
+                            reacquired.GetAcquisitionId() != returned.GetAcquisitionId(),
+                        "the same back buffer was not acquired under a new identity");
+                auto list = Take(window.queue.Begin());
+                const auto calls = gpu.CountCalls(Operation::RecordResource);
+                for (const auto* expired : {&frame.image, &returned})
+                {
+                    const auto error =
+                        list.Barrier(*expired, {rhi::ImageLayout::Undefined,
+                                                rhi::ImageLayout::ColorAttachment,
+                                                {},
+                                                {rhi::PipelineStage::ColorAttachmentOutput,
+                                                 rhi::Access::ColorAttachmentWrite}});
+                    Require(error && error->kind == RhiErrorKind::InvalidUsage,
+                            "an expired acquisition could still record");
+                }
+                Require(gpu.CountCalls(Operation::RecordResource) == calls,
+                        "an expired acquisition reached native recording");
+                Take(window.queue.Cancel(std::move(list)));
+                auto cleanup = Take<rhi::ReturnedImage>(
+                    window.swapchain.CancelAcquired(std::move(reacquired)));
+                Present(window, std::move(cleanup.image));
+                Confirm(window.queue, cleanup.point);
+                Close(window);
+            }
+            RequireClean(gpu);
+        }
+
         struct ContractCase
         {
             std::string_view name;
@@ -565,6 +608,7 @@ namespace origo::rhi::tests
              [] { CheckWindowRebuildFault(RhiErrorKind::Backend); }},
             {"window-rebuild-device-lost",
              [] { CheckWindowRebuildFault(RhiErrorKind::DeviceLost); }},
+            {"window-expired-acquisition", CheckExpiredAcquisition},
         };
     }
 

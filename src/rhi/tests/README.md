@@ -15,8 +15,10 @@ command.
   how each backend classifies native results, and `origo-rhi-adapter-selection`
   checks the shared adapter selection.
 - **Readback and queues.** `origo-rhi-readback` and `origo-rhi-readback-d3d12`
-  run the same resource and retirement checks on each backend. The D3D12 queue
-  tests cover retries after fence wait timeouts and resetting command storage
+  run the same resource and retirement checks on each backend. The texture
+  transfer tests also check an execution-only discard after a clear, followed
+  by a whole-texture upload and readback in the same batch. The D3D12 queue tests
+  cover retries after fence wait timeouts and resetting command storage
   while it is still recording. Debug and Develop builds also remove one of two
   devices on the same adapter.
 - **Swapchains.** These tests create a hidden Win32 window, so run them from a
@@ -30,9 +32,10 @@ command.
 
 Configure with `-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON` to deploy the matching
 Agility SDK Debug Layer next to the test programs. The D3D12 swapchain tests
-then also fail on any D3D12 or DXGI InfoQueue message. When you run the
-readback or queue test programs directly, set `ORIGO_D3D12_DEBUG_LAYER=1` to
-collect both native diagnostic queues.
+then also check the native diagnostic queues, and CTest enables the Debug
+Layer for `origo-rhi-texture-transfer-d3d12`. When you run the readback or
+queue test programs directly, set `ORIGO_D3D12_DEBUG_LAYER=1` to collect both
+native diagnostic queues.
 
 ## Validation evidence
 

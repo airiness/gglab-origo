@@ -1,7 +1,9 @@
 #include "../RhiImpl.h"
 #include "../d3d12/D3D12Device.h"
 #include "../d3d12/D3D12Fence.h"
+#include "../d3d12/D3D12Resources.h"
 #include "../d3d12/D3D12Results.h"
+#include "DynamicBufferTests.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -16,6 +18,22 @@ namespace origo::rhi
         static d3d12::Device& Native(Device& device)
         {
             return static_cast<d3d12::Device&>(*device.m_Impl->backend);
+        }
+
+        static d3d12::Buffer& GetNativeBuffer(Device& device, BufferHandle handle)
+        {
+            auto& slot = *device.m_Impl->resources.buffers.Find(handle);
+            return static_cast<d3d12::Buffer&>(*slot.backend);
+        }
+
+        static void RecordUncheckedTextureBarrier(Device& device, TextureHandle handle,
+                                                  const TextureTransition& transition)
+        {
+            auto& owner = *device.m_Impl;
+            auto& queue = *owner.graphics.m_Impl;
+            auto& texture = *owner.resources.textures.Find(handle);
+            queue.UseResource(texture);
+            queue.RecordTextureBarrier(texture, transition);
         }
     };
 }
@@ -52,7 +70,7 @@ namespace
         }
     }
 
-    template <class T, class... Results> T Take(std::variant<T, Results...> result)
+    template <typename T, typename... Results> T Take(std::variant<T, Results...> result)
     {
         if (const auto* error = std::get_if<rhi::RhiError>(&result))
         {
@@ -102,6 +120,24 @@ namespace
         uint64_t queued = 0;
         uint64_t released = 0;
     };
+
+    void CheckDynamicBuffers(rhi::Device& device)
+    {
+        QueueGate gate(device);
+        rhi::tests::CheckDynamicBufferSlots(
+            device, {[&] { gate.Block(); }, [&] { gate.Release(); },
+                     [&](size_t slot, rhi::BufferHandle handle)
+                     {
+                         const auto& buffer = rhi::DeviceAccess::GetNativeBuffer(device, handle);
+                         D3D12_HEAP_PROPERTIES properties{};
+                         Check(buffer.resource->GetHeapProperties(&properties, nullptr),
+                               "get Dynamic buffer heap properties");
+                         Require(properties.Type == D3D12_HEAP_TYPE_UPLOAD,
+                                 "Dynamic buffer did not use a D3D12 UPLOAD heap");
+                         std::cout << "Dynamic slot " << slot
+                                   << " allocation: D3D12_HEAP_TYPE_UPLOAD\n";
+                     }});
+    }
 
     void CheckClassification()
     {
@@ -159,24 +195,41 @@ namespace
         Require(messages.Get() != nullptr, "the close failure test requires the Debug Layer");
         auto texture = Take(device.CreateTexture({2, 2}));
         auto& queue = device.GetGraphicsQueue();
-        auto list = Take(queue.Begin());
-        const auto messageIndex = messages->GetNumStoredMessagesAllowedByRetrievalFilter();
 
         // The Debug Layer rejects copy access in a render-target layout and makes Close fail.
         constexpr rhi::AccessScope copyRead{rhi::PipelineStage::Copy, rhi::Access::CopyRead};
-        Check(list.Barrier(
-            texture,
-            {rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, copyRead}));
-        Require(!Take(queue.Cancel(std::move(list))), "cancelling the invalid list submitted work");
+        constexpr rhi::TextureTransition invalid{
+            rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, copyRead};
+        for (const bool submitBeforeCancel : {false, true})
+        {
+            auto list = Take(queue.Begin());
+            const auto messageIndex = messages->GetNumStoredMessagesAllowedByRetrievalFilter();
+            const auto rejected = list.Barrier(texture.GetHandle(), invalid);
+            Require(rejected && rejected->kind == RhiErrorKind::InvalidUsage,
+                    "the public RHI accepted an incompatible barrier");
+            Require(messages->GetNumStoredMessagesAllowedByRetrievalFilter() == messageIndex,
+                    "the rejected public barrier reached native recording");
+            rhi::DeviceAccess::RecordUncheckedTextureBarrier(device, texture.GetHandle(), invalid);
+            if (submitBeforeCancel)
+            {
+                const auto submit = queue.Submit(std::move(list));
+                const auto* failed = std::get_if<rhi::RhiError>(&submit);
+                Require(failed && failed->kind == RhiErrorKind::Backend &&
+                            failed->operation == "ID3D12GraphicsCommandList::Close",
+                        "the invalid native list did not fail at Close");
+            }
+            Require(!Take(queue.Cancel(std::move(list))),
+                    "cancelling the invalid list submitted work");
 
-        SIZE_T size = 0;
-        Check(messages->GetMessage(messageIndex, nullptr, &size), "size of barrier diagnostic");
-        std::vector<std::byte> storage(size);
-        auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-        Check(messages->GetMessage(messageIndex, message, &size), "read barrier diagnostic");
-        Require(message->ID == D3D12_MESSAGE_ID_INCOMPATIBLE_BARRIER_VALUES &&
-                    message->Severity == D3D12_MESSAGE_SEVERITY_ERROR,
-                "the Debug Layer did not reject the incompatible barrier");
+            SIZE_T size = 0;
+            Check(messages->GetMessage(messageIndex, nullptr, &size), "size of barrier diagnostic");
+            std::vector<std::byte> storage(size);
+            auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
+            Check(messages->GetMessage(messageIndex, message, &size), "read barrier diagnostic");
+            Require(message->ID == D3D12_MESSAGE_ID_INCOMPATIBLE_BARRIER_VALUES &&
+                        message->Severity == D3D12_MESSAGE_SEVERITY_ERROR,
+                    "the Debug Layer did not reject the incompatible barrier");
+        }
 
         const auto point = SubmitEmpty(queue);
         Require(point.GetValue() == 1, "cancelling the invalid list consumed a reservation");
@@ -202,14 +255,16 @@ namespace
         constexpr rhi::AccessScope copyWrite{rhi::PipelineStage::Copy, rhi::Access::CopyWrite};
         constexpr rhi::AccessScope hostRead{rhi::PipelineStage::Host, rhi::Access::HostRead};
         Check(list.Barrier(
-            texture, {rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, color}));
-        Check(list.BeginRendering(texture, {1.0f, 0.0f, 0.0f, 1.0f}));
+            texture.GetHandle(),
+            {rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, color}));
+        Check(list.BeginRendering(texture.GetHandle(), {1.0f, 0.0f, 0.0f, 1.0f}));
         Check(list.EndRendering());
-        Check(list.Barrier(texture, {rhi::ImageLayout::ColorAttachment,
-                                     rhi::ImageLayout::CopySource, color, copyRead}));
-        const auto record =
-            Take(list.CopyTextureToBuffer(texture, buffer, {0, footprint.rowPitchBytes}));
-        Check(list.Barrier(buffer, copyWrite, hostRead));
+        Check(list.Barrier(texture.GetHandle(), {rhi::ImageLayout::ColorAttachment,
+                                                 rhi::ImageLayout::CopySource, color, copyRead}));
+        const auto record = Take(list.CopyTextureToBuffer(texture.GetHandle(), buffer.GetHandle(),
+                                                          {0, footprint.rowPitchBytes}));
+        Check(list.Barrier(buffer.GetHandle(), copyWrite, hostRead));
+        texture.Reset();
         const auto second = Take(queue.Submit(std::move(list)));
         Require(first.GetValue() + 1 == second.GetValue(), "graphics fence did not advance");
         Require(Take(queue.Wait(first, 0)) == CompletionStatus::Timeout,
@@ -221,7 +276,7 @@ namespace
         gate.Release();
         Require(Take(queue.Wait(first, kWaitNs)) == CompletionStatus::Completed,
                 "retry could not confirm the original point");
-        const auto unready = buffer.Map(record);
+        const auto unready = device.MapReadback(buffer.GetHandle(), record);
         Require(std::get<rhi::RhiError>(unready).kind == RhiErrorKind::InvalidUsage,
                 "the earlier completion allowed a pending copy to be mapped");
         Require(Take(queue.Wait(second, kShortWaitNs)) == CompletionStatus::Timeout,
@@ -229,7 +284,8 @@ namespace
         gate.Release();
         Require(Take(queue.Wait(second, kWaitNs)) == CompletionStatus::Completed,
                 "second gated point did not complete");
-        Require(Take(buffer.Map(record)).GetBytes().size() == footprint.sizeBytes,
+        Require(Take(device.MapReadback(buffer.GetHandle(), record)).GetBytes().size() ==
+                    footprint.sizeBytes,
                 "the completed copy did not map the recorded range");
         // The gate fence must outlive the native waits queued on it.
     }
@@ -272,8 +328,15 @@ int main(int argc, char** argv)
 {
     try
     {
-        Require(argc == 2, "expected a queue test name");
+        Require(argc == 2 || (argc == 4 && std::string_view(argv[2]) == "--adapter"),
+                "Usage: origo-rhi-d3d12-queue-tests TEST [--adapter ID]");
         const std::string_view mode = argv[1];
+        std::optional<rhi::AdapterRequest> requested;
+        if (argc == 4)
+        {
+            requested = rhi::ParseAdapterRequest(argv[3]);
+            Require(requested.has_value(), "Expected an adapter UUID or LUID");
+        }
         if (mode == "classification")
         {
             CheckClassification();
@@ -281,15 +344,14 @@ int main(int argc, char** argv)
         }
         auto instance = Take(rhi::Instance::Create({.backend = rhi::BackendKind::D3D12}));
         size_t tested = 0;
-        for (const auto& candidate : Take(instance.EnumerateAdapters()))
+        const auto selection = rhi::SelectAdapters(Take(instance.EnumerateAdapters()), requested);
+        for (const size_t index : selection.attempts)
         {
-            if (!candidate.rejectionReasons.empty())
-            {
-                continue;
-            }
+            const auto& candidate = selection.candidates[index];
             std::cout << "Adapter: " << candidate.adapter.name << '\n';
             auto device = Take(instance.CreateDevice(candidate.id));
-            if (mode == "waits" || mode == "storage" || mode == "cancel-close-error")
+            if (mode == "waits" || mode == "storage" || mode == "cancel-close-error" ||
+                mode == "dynamic")
             {
                 if (mode == "waits")
                 {
@@ -298,6 +360,10 @@ int main(int argc, char** argv)
                 else if (mode == "storage")
                 {
                     CheckStorageReset(device);
+                }
+                else if (mode == "dynamic")
+                {
+                    CheckDynamicBuffers(device);
                 }
                 else
                 {

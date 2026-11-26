@@ -1,58 +1,90 @@
 #pragma once
 
-#include <origo/rhi/RhiError.h>
+#include <origo/core/EnumFlags.h>
 #include <origo/rhi/Texture.h>
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
+#include <optional>
 #include <span>
-#include <variant>
+#include <string>
 
 namespace origo::rhi
 {
+    enum class MemoryUsage
+    {
+        GpuOnly,
+        Upload,
+        // The GPU reads directly from the CPU-written allocation.
+        Dynamic,
+        Readback
+    };
+
+    enum class BufferUsage : uint32_t
+    {
+        None = 0,
+        CopySource = 1u << 0,
+        CopyDestination = 1u << 1
+    };
+
+    ORIGO_DEFINE_ENUM_FLAG_OPERATORS(BufferUsage);
+
+    struct BufferDesc
+    {
+        uint64_t sizeBytes = 0;
+        MemoryUsage memoryUsage = MemoryUsage::GpuOnly;
+        BufferUsage usage = BufferUsage::None;
+        std::string debugName;
+    };
+
+    struct BufferCopyRegion
+    {
+        uint64_t sourceOffsetBytes = 0;
+        uint64_t destinationOffsetBytes = 0;
+        uint64_t sizeBytes = 0;
+    };
+
     struct BufferImageLayout
     {
         uint64_t offsetBytes = 0;
         uint32_t rowPitchBytes = 0;
     };
 
+    struct TextureReadbackInfo
+    {
+        TextureDesc texture;
+        BufferImageLayout layout;
+    };
+
     class ReadbackRecord
     {
     private:
         friend class CommandList;
-        friend class Buffer;
+        friend class Device;
 
-        ReadbackRecord(uint64_t bufferId, uint64_t serial) : m_BufferId(bufferId), m_Serial(serial)
-        {
-        }
+        ReadbackRecord(BufferHandle buffer, uint64_t serial) : m_Buffer(buffer), m_Serial(serial) {}
 
-        uint64_t m_BufferId;
+        BufferHandle m_Buffer;
         uint64_t m_Serial;
     };
 
-    class ReadbackBufferMapping;
-
-    class Buffer
+    class OwnedBuffer
     {
     public:
-        Buffer(Buffer&&) noexcept;
-        ~Buffer();
+        OwnedBuffer() = default;
+        OwnedBuffer(OwnedBuffer&& other) noexcept;
+        OwnedBuffer& operator=(OwnedBuffer&& other) noexcept;
+        ~OwnedBuffer();
 
-        // The record must name the latest copy in a completed batch that included its host-read
-        // barrier. The mapping borrows the whole buffer until its destructor unmaps it.
-        [[nodiscard]] std::variant<ReadbackBufferMapping, RhiError>
-        Map(const ReadbackRecord& record);
+        [[nodiscard]] BufferHandle GetHandle() const { return m_Handle; }
+        void Reset() noexcept;
 
     private:
         friend class Device;
-        friend class Queue;
-        friend class CommandList;
-        friend class ReadbackBufferMapping;
 
-        struct Impl;
-        explicit Buffer(std::shared_ptr<Impl> impl);
-        std::shared_ptr<Impl> m_Impl;
+        OwnedBuffer(detail::DeviceResources& resources, BufferHandle handle);
+        detail::DeviceResources* m_Resources = nullptr;
+        BufferHandle m_Handle;
     };
 
     class ReadbackBufferMapping
@@ -61,16 +93,24 @@ namespace origo::rhi
         ReadbackBufferMapping(ReadbackBufferMapping&&) noexcept;
         ~ReadbackBufferMapping();
 
+        [[nodiscard]] uint64_t GetOffsetBytes() const { return m_OffsetBytes; }
+        [[nodiscard]] std::optional<TextureReadbackInfo> GetTextureCopy() const;
+        // These accessors require a texture copy.
         [[nodiscard]] TextureDesc GetTextureDesc() const;
         [[nodiscard]] BufferImageLayout GetLayout() const;
-        // Starts at GetLayout().offsetBytes. Only the texel bytes within each row are defined.
+        // Starts at GetOffsetBytes(). For textures, only the texel bytes in each row are defined.
         [[nodiscard]] std::span<const std::byte> GetBytes() const { return m_Bytes; }
 
     private:
-        friend class Buffer;
-        ReadbackBufferMapping(std::shared_ptr<Buffer::Impl> impl, std::span<const std::byte> bytes);
+        friend class Device;
+        ReadbackBufferMapping(detail::DeviceResources& resources, BufferHandle handle,
+                              uint64_t offsetBytes, std::optional<TextureReadbackInfo> textureCopy,
+                              std::span<const std::byte> bytes);
 
-        std::shared_ptr<Buffer::Impl> m_Impl;
+        detail::DeviceResources* m_Resources;
+        BufferHandle m_Handle;
+        uint64_t m_OffsetBytes;
+        std::optional<TextureReadbackInfo> m_TextureCopy;
         std::span<const std::byte> m_Bytes;
     };
 }

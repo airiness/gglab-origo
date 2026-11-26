@@ -98,8 +98,7 @@ namespace
             return fail(*error);
         }
         auto& instance = std::get<rhi::Instance>(created);
-        constexpr auto target = origo::sandbox::kCaptureTarget;
-        auto enumerated = instance.EnumerateAdapters({.colorReadback = target});
+        auto enumerated = instance.EnumerateAdapters();
         if (const auto* error = std::get_if<rhi::RhiError>(&enumerated))
         {
             return fail(*error);
@@ -107,8 +106,8 @@ namespace
         auto selection = rhi::SelectAdapters(
             std::get<std::vector<rhi::AdapterCandidate>>(std::move(enumerated)), requested);
         auto outcome = rhi::CreateOnSelectedAdapter<rhi::Device>(
-            selection, "offscreen device", [&](const rhi::AdapterId& adapter)
-            { return instance.CreateDevice(adapter, {.colorReadback = target}); });
+            selection, "offscreen device",
+            [&](const rhi::AdapterId& adapter) { return instance.CreateDevice(adapter); });
         for (const auto& candidate : selection.candidates)
         {
             std::cout << "Candidate: " << FormatAdapterIdentity(candidate.adapter) << " ("
@@ -128,8 +127,7 @@ namespace
         std::cout << "Target format: RGBA8_UNORM\n";
         if (instance.GetBackendKind() == rhi::BackendKind::D3D12)
         {
-            std::cout << "Readback buffer: D3D12 READBACK heap\n"
-                         "Enabled features: Enhanced Barriers\n"
+            std::cout << "Enabled features: Enhanced Barriers\n"
                          "Graphics queue: direct (index 0)\n";
             for (const auto& detail : instance.GetBackendDetails())
             {
@@ -138,8 +136,7 @@ namespace
         }
         else
         {
-            std::cout << "Readback buffer: compatible host-visible memory\n"
-                         "Enabled features: timelineSemaphore, synchronization2, dynamicRendering\n"
+            std::cout << "Enabled features: timelineSemaphore, synchronization2, dynamicRendering\n"
                          "Graphics queue: acquired (index 0)\n";
         }
         std::cout << "Renderer features (mesh/task, bindless, AS, RayQuery): not checked\n";

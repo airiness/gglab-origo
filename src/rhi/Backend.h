@@ -10,9 +10,15 @@ namespace origo::rhi::detail
     constexpr uint64_t kGraphicsWaitTimeoutNs = 5'000'000'000;
 
     [[nodiscard]] uint64_t TakeObjectId();
+    [[nodiscard]] uint64_t TakeDeviceId();
     [[nodiscard]] RhiError UsageError(const char* operation, const char* message);
     [[nodiscard]] bool IsColorTexture(const TextureDesc& desc);
     [[nodiscard]] uint64_t GetCopySize(const TextureDesc& desc, uint32_t rowPitchBytes);
+
+    [[nodiscard]] inline bool IsBufferRange(uint64_t capacity, uint64_t offset, uint64_t size)
+    {
+        return size != 0 && offset <= capacity && size <= capacity - offset;
+    }
 
     struct TextureBackend
     {
@@ -22,6 +28,8 @@ namespace origo::rhi::detail
     struct BufferBackend
     {
         virtual ~BufferBackend() = default;
+        virtual std::optional<RhiError> Write(uint64_t offset,
+                                              std::span<const std::byte> bytes) = 0;
         virtual std::variant<std::span<const std::byte>, RhiError> Map(uint64_t offset,
                                                                        size_t size) = 0;
         virtual void Unmap() = 0;
@@ -48,6 +56,10 @@ namespace origo::rhi::detail
         virtual void BeginClear(TextureBackend& texture, const TextureDesc& desc,
                                 const std::array<float, 4>& color) = 0;
         virtual void EndClear() = 0;
+        virtual void Copy(BufferBackend& source, BufferBackend& destination,
+                          BufferCopyRegion region) = 0;
+        virtual void Copy(BufferBackend& buffer, TextureBackend& texture, const TextureDesc& desc,
+                          BufferImageLayout layout) = 0;
         virtual void Copy(TextureBackend& texture, const TextureDesc& desc, BufferBackend& buffer,
                           BufferImageLayout layout) = 0;
     };
@@ -107,9 +119,19 @@ namespace origo::rhi::detail
     using RecordReturnCommands = void (*)(CommandStorage& commands, TextureBackend& texture,
                                           const TextureDesc& desc);
 
+    struct SwapchainImageLifetime
+    {
+        virtual void RetireImages(uint64_t generation) = 0;
+        virtual void ReleaseImages(uint64_t generation) = 0;
+
+    protected:
+        ~SwapchainImageLifetime() = default;
+    };
+
     struct SwapchainBackend
     {
         virtual ~SwapchainBackend() = default;
+        void SetImageLifetime(SwapchainImageLifetime& lifetime) { m_ImageLifetime = &lifetime; }
         virtual SwapchainInfo GetInfo() const = 0;
         virtual std::unique_ptr<TextureBackend> BorrowImage(uint32_t index) = 0;
         virtual std::variant<AcquiredIndex, AcquireStatus, RhiError>
@@ -124,6 +146,25 @@ namespace origo::rhi::detail
         virtual std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,
                                                               QueueProgress& progress) = 0;
         virtual std::optional<RhiError> DrainPresentation(QueueProgress& progress) = 0;
+
+    protected:
+        void RetireImageBorrows(uint64_t generation)
+        {
+            if (m_ImageLifetime)
+            {
+                m_ImageLifetime->RetireImages(generation);
+            }
+        }
+        void ReleaseImageBorrows(uint64_t generation)
+        {
+            if (m_ImageLifetime)
+            {
+                m_ImageLifetime->ReleaseImages(generation);
+            }
+        }
+
+    private:
+        SwapchainImageLifetime* m_ImageLifetime = nullptr;
     };
 
     struct DeviceBackend
@@ -138,7 +179,7 @@ namespace origo::rhi::detail
         virtual std::variant<std::unique_ptr<TextureBackend>, RhiError>
         CreateTexture(const TextureDesc& desc) = 0;
         virtual std::variant<std::unique_ptr<BufferBackend>, RhiError>
-        CreateReadbackBuffer(uint64_t size) = 0;
+        CreateBuffer(const BufferDesc& desc) = 0;
         virtual std::variant<std::unique_ptr<SwapchainBackend>, RhiError>
         CreateSwapchain(SurfaceBackend& surface, const SwapchainDesc& desc) = 0;
         virtual void RetainNativeUntilExit() = 0;
@@ -150,10 +191,6 @@ namespace origo::rhi::detail
         AdapterInfo info;
     };
 
-    [[nodiscard]] std::variant<CopyFootprint, RhiError>
-    DescribeCopyFootprint(const DeviceBackend& backend, const TextureDesc& desc,
-                          uint32_t rowPitchAlignment);
-
     struct InstanceBackend
     {
         virtual ~InstanceBackend() = default;
@@ -161,11 +198,9 @@ namespace origo::rhi::detail
         // A successful enumeration replaces the native candidate table. The shared instance
         // assigns ids whose indices refer to that table.
         virtual std::variant<std::vector<AdapterCandidate>, RhiError>
-        Enumerate(const SurfaceBackend* surface,
-                  const std::optional<TextureDesc>& colorReadback) = 0;
+        Enumerate(const SurfaceBackend* surface) = 0;
         virtual std::variant<CreatedDevice, AdapterRejection, RhiError>
-        CreateDevice(uint32_t index, const SurfaceBackend* surface,
-                     const std::optional<TextureDesc>& colorReadback) = 0;
+        CreateDevice(uint32_t index, const SurfaceBackend* surface) = 0;
         virtual std::variant<std::unique_ptr<SurfaceBackend>, RhiError>
         CreateSurface(Win32WindowHandle window) = 0;
         virtual void RetainNativeUntilExit() = 0;

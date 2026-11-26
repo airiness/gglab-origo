@@ -4,7 +4,6 @@
 
 #include <origo/rhi/AdapterInfo.h>
 #include <origo/rhi/RhiError.h>
-#include <origo/rhi/Texture.h>
 
 #include <dxgi1_6.h>
 
@@ -34,14 +33,12 @@ namespace origo::rhi::d3d12
 
     // Creates a temporary device on a hardware adapter and records the capabilities it lacks and
     // the adapter facts that need a device. A native query failure is an error.
-    [[nodiscard]] std::optional<RhiError>
-    ProbeAdapter(ID3D12DeviceFactory& devices, Adapter& adapter,
-                 const std::optional<TextureDesc>& colorReadback, bool presentation,
-                 std::vector<std::string>& reasons, bool debugLayer);
+    [[nodiscard]] std::optional<RhiError> ProbeAdapter(ID3D12DeviceFactory& devices,
+                                                       Adapter& adapter, bool presentation,
+                                                       std::vector<std::string>& reasons,
+                                                       bool debugLayer);
 
-    [[nodiscard]] inline D3D12_FORMAT_SUPPORT1 RequiredColorSupport(bool presentation)
-    {
-        const auto color = D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_RENDER_TARGET;
-        return presentation ? color | D3D12_FORMAT_SUPPORT1_DISPLAY : color;
-    }
+    constexpr D3D12_FORMAT_SUPPORT1 kPresentationColorSupport =
+        D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_RENDER_TARGET |
+        D3D12_FORMAT_SUPPORT1_DISPLAY;
 }

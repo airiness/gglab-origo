@@ -2,10 +2,29 @@
 
 #include "D3D12Results.h"
 
+#include <origo/core/DevAssert.h>
+
+#include <D3D12MemAlloc.h>
+
 #include <cstdio>
 
 namespace origo::rhi::d3d12
 {
+    Device::Device(Instance& instance) : instance(instance)
+    {
+    }
+
+    std::optional<RhiError> Device::InitializeAllocator(IDXGIAdapter& adapter)
+    {
+        const D3D12MA::ALLOCATOR_DESC desc{.pDevice = device.Get(), .pAdapter = &adapter};
+        const auto result = D3D12MA::CreateAllocator(&desc, &allocator);
+        if (FAILED(result))
+        {
+            return Error("D3D12MA::CreateAllocator", "logical device", result);
+        }
+        return {};
+    }
+
     RhiError Device::Error(const char* operation, const char* context, HRESULT result,
                            bool executionMayHaveStarted) const
     {
@@ -17,9 +36,21 @@ namespace origo::rhi::d3d12
     {
         if (retainNative)
         {
+            static_cast<void>(allocator.Detach());
             static_cast<void>(device.Detach());
             std::fputs("Retained D3D12 device until process exit\n", stderr);
+            return;
         }
+#if ORIGO_DEVELOPMENT_BUILD
+        if (allocator)
+        {
+            D3D12MA::TotalStatistics statistics{};
+            allocator->CalculateStatistics(&statistics);
+            ORIGO_DEV_ASSERT(statistics.Total.Stats.AllocationCount == 0);
+        }
+#endif
+        // Include allocator teardown in the device's InfoQueue report.
+        allocator.Reset();
     }
 
     Extent2D Device::MaxColorExtent() const

@@ -114,6 +114,7 @@ namespace origo::rhi
         friend class Queue;
         friend class AcquiredImage;
         friend class PresentableImage;
+        friend class CommandList;
 
         struct Impl;
         explicit Swapchain(std::unique_ptr<Impl> impl);
@@ -134,9 +135,7 @@ namespace origo::rhi
         AcquiredImage& operator=(AcquiredImage&&) = delete;
         ~AcquiredImage();
 
-        // Borrows the texture for recording on the present queue until the image is submitted
-        // or returned.
-        [[nodiscard]] const Texture& GetTexture() const { return *m_Texture; }
+        // Pass this token to CommandList to record against the current acquisition.
         [[nodiscard]] uint64_t GetAcquisitionId() const { return m_AcquisitionId; }
         [[nodiscard]] uint64_t GetGeneration() const { return m_Generation; }
         [[nodiscard]] uint32_t GetImageIndex() const { return m_ImageIndex; }
@@ -146,16 +145,17 @@ namespace origo::rhi
     private:
         friend class Swapchain;
         friend class Queue;
+        friend class CommandList;
 
-        AcquiredImage(Swapchain::Impl& owner, const Texture& texture, uint64_t acquisitionId,
+        AcquiredImage(Swapchain::Impl& owner, TextureHandle texture, uint64_t acquisitionId,
                       uint64_t generation, uint32_t imageIndex, bool suboptimal)
-            : m_Owner(&owner), m_Texture(&texture), m_AcquisitionId(acquisitionId),
+            : m_Owner(&owner), m_Texture(texture), m_AcquisitionId(acquisitionId),
               m_Generation(generation), m_ImageIndex(imageIndex), m_Suboptimal(suboptimal)
         {
         }
 
         Swapchain::Impl* m_Owner;
-        const Texture* m_Texture;
+        TextureHandle m_Texture;
         uint64_t m_AcquisitionId;
         uint64_t m_Generation;
         uint32_t m_ImageIndex;

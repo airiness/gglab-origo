@@ -48,12 +48,31 @@ namespace origo::rhi::d3d12
                 return D3D12_BARRIER_LAYOUT_RENDER_TARGET;
             case ImageLayout::CopySource:
                 return D3D12_BARRIER_LAYOUT_COPY_SOURCE;
+            case ImageLayout::CopyDestination:
+                return D3D12_BARRIER_LAYOUT_COPY_DEST;
             case ImageLayout::Present:
                 return D3D12_BARRIER_LAYOUT_PRESENT;
             case ImageLayout::Undefined:
                 return D3D12_BARRIER_LAYOUT_UNDEFINED;
             }
             return D3D12_BARRIER_LAYOUT_UNDEFINED;
+        }
+
+        D3D12_TEXTURE_COPY_LOCATION TextureLocation(const Texture& texture)
+        {
+            return {.pResource = texture.resource,
+                    .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    .SubresourceIndex = 0};
+        }
+
+        D3D12_TEXTURE_COPY_LOCATION BufferLocation(const Buffer& buffer, const Texture& texture,
+                                                   BufferImageLayout layout)
+        {
+            auto footprint = texture.footprint;
+            footprint.RowPitch = layout.rowPitchBytes;
+            return {.pResource = buffer.resource.Get(),
+                    .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                    .PlacedFootprint = {.Offset = layout.offsetBytes, .Footprint = footprint}};
         }
     }
 
@@ -132,9 +151,9 @@ namespace origo::rhi::d3d12
                                    const TextureTransition& transition)
     {
         const bool discard = transition.before == ImageLayout::Undefined;
+        // Discarded contents and empty access scopes can still need execution ordering.
         const D3D12_TEXTURE_BARRIER barrier{
-            .SyncBefore = transition.source.access == Access::None ? D3D12_BARRIER_SYNC_NONE
-                                                                   : Sync(transition.source.stage),
+            .SyncBefore = Sync(transition.source.stage),
             .SyncAfter = Sync(transition.destination.stage),
             .AccessBefore =
                 discard ? D3D12_BARRIER_ACCESS_NO_ACCESS : AccessBits(transition.source.access),
@@ -153,21 +172,35 @@ namespace origo::rhi::d3d12
     void GraphicsCommands::Barrier(detail::BufferBackend& buffer, AccessScope source,
                                    AccessScope destination)
     {
-        // CPU visibility comes from the producing fence and Map. The only GPU dependency
-        // expressible on a readback buffer is a copy write followed by another copy write.
-        if (source.access == Access::CopyWrite && destination.access == Access::CopyWrite)
+        // CPU visibility comes from the producing fence and Map.
+        if (source.stage != PipelineStage::Copy || destination.stage != PipelineStage::Copy)
         {
-            const D3D12_BUFFER_BARRIER barrier{.SyncBefore = D3D12_BARRIER_SYNC_COPY,
-                                               .SyncAfter = D3D12_BARRIER_SYNC_COPY,
-                                               .AccessBefore = D3D12_BARRIER_ACCESS_COPY_DEST,
-                                               .AccessAfter = D3D12_BARRIER_ACCESS_COPY_DEST,
-                                               .pResource =
-                                                   static_cast<Buffer&>(buffer).resource.Get(),
-                                               .Size = UINT64_MAX};
-            const D3D12_BARRIER_GROUP group{
-                .Type = D3D12_BARRIER_TYPE_BUFFER, .NumBarriers = 1, .pBufferBarriers = &barrier};
-            list->Barrier(1, &group);
+            return;
         }
+        const auto& native = static_cast<Buffer&>(buffer);
+        const auto syncBefore = Sync(source.stage);
+        const auto syncAfter = Sync(destination.stage);
+        const auto accessBefore = AccessBits(source.access);
+        const auto accessAfter = AccessBits(destination.access);
+        if (native.memoryUsage != MemoryUsage::GpuOnly)
+        {
+            // CPU-visible heaps can have fixed legacy states. A global copy barrier orders
+            // these accesses without referencing a resource with a legacy state.
+            const D3D12_GLOBAL_BARRIER barrier{syncBefore, syncAfter, accessBefore, accessAfter};
+            const D3D12_BARRIER_GROUP group{
+                .Type = D3D12_BARRIER_TYPE_GLOBAL, .NumBarriers = 1, .pGlobalBarriers = &barrier};
+            list->Barrier(1, &group);
+            return;
+        }
+        const D3D12_BUFFER_BARRIER barrier{.SyncBefore = syncBefore,
+                                           .SyncAfter = syncAfter,
+                                           .AccessBefore = accessBefore,
+                                           .AccessAfter = accessAfter,
+                                           .pResource = native.resource.Get(),
+                                           .Size = UINT64_MAX};
+        const D3D12_BARRIER_GROUP group{
+            .Type = D3D12_BARRIER_TYPE_BUFFER, .NumBarriers = 1, .pBufferBarriers = &barrier};
+        list->Barrier(1, &group);
     }
 
     void GraphicsCommands::BeginClear(detail::TextureBackend& texture, const TextureDesc&,
@@ -177,19 +210,30 @@ namespace origo::rhi::d3d12
         list->ClearRenderTargetView(target.rtv, color.data(), 0, nullptr);
     }
 
+    void GraphicsCommands::Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
+                                BufferCopyRegion region)
+    {
+        list->CopyBufferRegion(static_cast<Buffer&>(destination).resource.Get(),
+                               region.destinationOffsetBytes,
+                               static_cast<Buffer&>(source).resource.Get(),
+                               region.sourceOffsetBytes, region.sizeBytes);
+    }
+
+    void GraphicsCommands::Copy(detail::BufferBackend& buffer, detail::TextureBackend& texture,
+                                const TextureDesc&, BufferImageLayout layout)
+    {
+        const auto& target = static_cast<Texture&>(texture);
+        const auto from = BufferLocation(static_cast<Buffer&>(buffer), target, layout);
+        const auto to = TextureLocation(target);
+        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    }
+
     void GraphicsCommands::Copy(detail::TextureBackend& texture, const TextureDesc&,
                                 detail::BufferBackend& buffer, BufferImageLayout layout)
     {
         const auto& source = static_cast<Texture&>(texture);
-        auto footprint = source.footprint;
-        footprint.RowPitch = layout.rowPitchBytes;
-        const D3D12_TEXTURE_COPY_LOCATION from{.pResource = source.resource,
-                                               .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                                               .SubresourceIndex = 0};
-        const D3D12_TEXTURE_COPY_LOCATION to{
-            .pResource = static_cast<Buffer&>(buffer).resource.Get(),
-            .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            .PlacedFootprint = {.Offset = layout.offsetBytes, .Footprint = footprint}};
+        const auto from = TextureLocation(source);
+        const auto to = BufferLocation(static_cast<Buffer&>(buffer), source, layout);
         list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     }
 }

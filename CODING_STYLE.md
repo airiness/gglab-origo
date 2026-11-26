@@ -17,6 +17,7 @@ Choose verbs that communicate the observable state. A successful `Submit` means 
 
 ## Layout and file contents
 
+- Use `typename` in every template type parameter declaration, including parameter packs. For example, `template <typename T, typename... Args>`.
 - Use four spaces, Allman braces and one statement per line. Give every control body braces, even for a single statement. Short inline accessors may stay on one line. Attach pointers and references to the type (`Device*`, `const TextureDesc&`).
 - Aim for 100 columns. Keep short uniform table records together when that helps readers compare fields. For an intentionally aligned table, a narrow pair of `// clang-format off` and `// clang-format on` markers can preserve its rows.
 - Use UTF-8 without BOM and LF for authored source. End each nonempty source file with a newline. Git attributes define checkout exceptions, including CRLF for Windows batch files. Preserve literal bytes in raw strings and fixtures. Put byte-exact fixtures under `fixtures/byte-exact/` or mark their paths explicitly in [.gitattributes](.gitattributes).

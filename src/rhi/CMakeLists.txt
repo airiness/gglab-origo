@@ -5,6 +5,7 @@ add_library(origo_rhi STATIC
     Device.cpp
     Instance.cpp
     Queue.cpp
+    ResourceRegistry.h
     Resources.cpp
     RhiImpl.h
     Swapchain.cpp
@@ -16,7 +17,7 @@ target_compile_definitions(origo_rhi PUBLIC
     ORIGO_RHI_HAS_VULKAN=$<BOOL:${ORIGO_ENABLE_VULKAN}>
     ORIGO_RHI_HAS_D3D12=$<BOOL:${ORIGO_ENABLE_D3D12}>
 )
-target_link_libraries(origo_rhi PRIVATE origo::core)
+target_link_libraries(origo_rhi PUBLIC origo::core)
 target_sources(origo_rhi PUBLIC
     FILE_SET HEADERS
     BASE_DIRS include
@@ -28,6 +29,7 @@ target_sources(origo_rhi PUBLIC
         include/origo/rhi/Device.h
         include/origo/rhi/Instance.h
         include/origo/rhi/Queue.h
+        include/origo/rhi/ResourceHandle.h
         include/origo/rhi/RhiError.h
         include/origo/rhi/Swapchain.h
         include/origo/rhi/Texture.h
@@ -41,6 +43,8 @@ if(WIN32)
 endif()
 origo_source_tree(origo_rhi .)
 
+include("${PROJECT_SOURCE_DIR}/cmake/AllocatorDependencies.cmake")
+
 set(origo_vulkan_sources
     vulkan/VulkanAdapters.cpp
     vulkan/VulkanAdapters.h
@@ -50,6 +54,7 @@ set(origo_vulkan_sources
     vulkan/VulkanDevice.h
     vulkan/VulkanInstance.cpp
     vulkan/VulkanInstance.h
+    vulkan/VulkanMemoryAllocator.cpp
     vulkan/VulkanQueue.cpp
     vulkan/VulkanQueue.h
     vulkan/VulkanResources.cpp
@@ -72,6 +77,7 @@ if(ORIGO_ENABLE_VULKAN)
     origo_set_msvc_options(origo_rhi_vulkan)
     target_compile_features(origo_rhi_vulkan PRIVATE cxx_std_20)
     target_include_directories(origo_rhi_vulkan PRIVATE . include)
+    target_include_directories(origo_rhi_vulkan SYSTEM PRIVATE "${origo_vma_SOURCE_DIR}/include")
     target_link_libraries(origo_rhi_vulkan PRIVATE origo::core origo_vulkan_loader)
     target_link_libraries(origo_rhi PRIVATE origo_rhi_vulkan)
     origo_source_tree(origo_rhi_vulkan .)
@@ -102,11 +108,23 @@ set(origo_d3d12_sources
     d3d12/D3D12Swapchain.cpp
 )
 if(ORIGO_ENABLE_D3D12)
+    add_library(origo_d3d12ma OBJECT "${origo_d3d12ma_SOURCE_DIR}/src/D3D12MemAlloc.cpp")
+    target_compile_features(origo_d3d12ma PRIVATE cxx_std_20)
+    target_include_directories(origo_d3d12ma SYSTEM PRIVATE
+        "${ORIGO_AGILITY_NATIVE}/include"
+        "${origo_d3d12ma_SOURCE_DIR}/include"
+    )
+    target_sources(origo_rhi PRIVATE $<TARGET_OBJECTS:origo_d3d12ma>)
+    if(PROJECT_IS_TOP_LEVEL)
+        set_property(TARGET origo_d3d12ma PROPERTY FOLDER "Libs")
+    endif()
+
     add_library(origo_rhi_d3d12 OBJECT ${origo_d3d12_sources})
     origo_set_msvc_options(origo_rhi_d3d12)
     target_compile_features(origo_rhi_d3d12 PRIVATE cxx_std_20)
     target_include_directories(origo_rhi_d3d12 PRIVATE . include)
     target_include_directories(origo_rhi_d3d12 SYSTEM BEFORE PRIVATE "${ORIGO_AGILITY_NATIVE}/include")
+    target_include_directories(origo_rhi_d3d12 SYSTEM PRIVATE "${origo_d3d12ma_SOURCE_DIR}/include")
     target_compile_definitions(origo_rhi_d3d12 PRIVATE ORIGO_AGILITY_PACKAGE_VERSION="${ORIGO_AGILITY_PACKAGE_VERSION}")
     target_link_libraries(origo_rhi_d3d12 PRIVATE origo::core d3d12 dxcore dxgi dxguid user32 version)
     target_link_libraries(origo_rhi PRIVATE origo_rhi_d3d12)
@@ -115,8 +133,7 @@ else()
     origo_exclude_sources(${origo_d3d12_sources})
 endif()
 
-# Compiles each public RHI header in its own translation unit without backend SDK include paths, so
-# a header that needs a backend type or another header it does not include fails the build.
+# Compile each public RHI header in its own translation unit with an RHI consumer's dependencies.
 if(PROJECT_IS_TOP_LEVEL)
     get_target_property(origo_rhi_public_headers origo_rhi HEADER_SET)
     set(origo_rhi_header_checks)
@@ -133,9 +150,7 @@ if(PROJECT_IS_TOP_LEVEL)
     endforeach()
     add_library(origo_rhi_public_headers OBJECT ${origo_rhi_header_checks})
     origo_set_msvc_options(origo_rhi_public_headers)
-    target_compile_features(origo_rhi_public_headers PRIVATE cxx_std_20)
-    target_include_directories(origo_rhi_public_headers PRIVATE include)
-    target_link_libraries(origo_rhi_public_headers PRIVATE origo::core)
+    target_link_libraries(origo_rhi_public_headers PRIVATE origo::rhi)
     set_property(TARGET origo_rhi_public_headers PROPERTY FOLDER "Checks")
 endif()
 

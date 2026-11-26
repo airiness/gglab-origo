@@ -10,7 +10,7 @@ namespace origo::rhi::d3d12
 {
     namespace
     {
-        template <class Message, class Severity, class ReadMessage>
+        template <typename Message, typename Severity, typename ReadMessage>
         void ReportMessages(const char* scope, UINT64 count, UINT64 dropped, Severity warning,
                             ReadMessage read, std::optional<unsigned> allowedWarning = {})
         {
