@@ -697,7 +697,7 @@ namespace origo::rhi::fake
             const std::vector<BackendDetail>& GetBackendDetails() const override { return details; }
 
             std::variant<std::vector<AdapterCandidate>, RhiError>
-            Enumerate(const detail::SurfaceBackend*, const std::optional<TextureDesc>&) override
+            Enumerate(const detail::SurfaceBackend*) override
             {
                 AdapterCandidate candidate;
                 candidate.adapter = DescribeAdapter();
@@ -705,8 +705,7 @@ namespace origo::rhi::fake
             }
 
             std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
-            CreateDevice(uint32_t, const detail::SurfaceBackend*,
-                         const std::optional<TextureDesc>&) override
+            CreateDevice(uint32_t, const detail::SurfaceBackend*) override
             {
                 if (auto planned = gpu.Record(Operation::CreateDevice))
                 {

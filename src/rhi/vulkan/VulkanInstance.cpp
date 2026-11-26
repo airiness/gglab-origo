@@ -60,37 +60,6 @@ namespace origo::rhi
                 vulkan::kColorTargetUsage, 0, &properties);
         }
 
-        [[nodiscard]] std::optional<RhiError> CheckColorReadback(const vulkan::PhysicalAdapter& gpu,
-                                                                 const TextureDesc& desc,
-                                                                 std::vector<std::string>& reasons)
-        {
-            VkImageFormatProperties image{};
-            const VkResult result = QueryColorTarget(gpu.handle, image);
-            if (result != VK_SUCCESS && result != VK_ERROR_FORMAT_NOT_SUPPORTED)
-            {
-                return RhiError{"vkGetPhysicalDeviceImageFormatProperties", gpu.info.name,
-                                vulkan::Code(result)};
-            }
-            if (result == VK_ERROR_FORMAT_NOT_SUPPORTED ||
-                !(image.sampleCounts & VK_SAMPLE_COUNT_1_BIT) ||
-                image.maxExtent.width < desc.width || image.maxExtent.height < desc.height)
-            {
-                reasons.emplace_back(
-                    std::to_string(desc.width) + "x" + std::to_string(desc.height) +
-                    " single-sample RGBA8_UNORM color attachment / transfer source unavailable");
-            }
-            VkPhysicalDeviceMemoryProperties memory{};
-            vkGetPhysicalDeviceMemoryProperties(gpu.handle, &memory);
-            if (!std::ranges::any_of(
-                    std::span(memory.memoryTypes, memory.memoryTypeCount),
-                    [](const VkMemoryType& type)
-                    { return (type.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0; }))
-            {
-                reasons.emplace_back("no host-visible memory type");
-            }
-            return {};
-        }
-
         // Replaces the queue family and retirement details from enumeration with what the
         // device actually uses.
         void SetPresentationDetails(AdapterInfo& adapter, uint32_t queueFamilyIndex,
@@ -221,8 +190,7 @@ namespace origo::rhi
     }
 
     std::variant<std::vector<AdapterCandidate>, RhiError>
-    vulkan::Instance::Enumerate(const detail::SurfaceBackend* target,
-                                const std::optional<TextureDesc>& colorReadback)
+    vulkan::Instance::Enumerate(const detail::SurfaceBackend* target)
     {
         const auto surface =
             target ? static_cast<const vulkan::Surface*>(target)->surface : VK_NULL_HANDLE;
@@ -240,13 +208,6 @@ namespace origo::rhi
             auto& gpu = fresh[index];
             std::vector<std::string> reasons;
             CheckGraphicsCapabilities(gpu, reasons);
-            if (reasons.empty() && colorReadback)
-            {
-                if (auto error = CheckColorReadback(gpu, *colorReadback, reasons))
-                {
-                    return std::move(*error);
-                }
-            }
             std::optional<uint32_t> presentFamily;
             const char* presentFenceExtension = nullptr;
             if (reasons.empty() && surface)
@@ -276,8 +237,7 @@ namespace origo::rhi
     }
 
     std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
-    vulkan::Instance::CreateDevice(uint32_t index, const detail::SurfaceBackend* surface,
-                                   const std::optional<TextureDesc>& colorReadback)
+    vulkan::Instance::CreateDevice(uint32_t index, const detail::SurfaceBackend* surface)
     {
         const auto& gpu = adapters[index];
         std::optional<vulkan::PresentationSetup> presentation;
@@ -351,30 +311,6 @@ namespace origo::rhi
         if (colorResult == VK_SUCCESS && (image.sampleCounts & VK_SAMPLE_COUNT_1_BIT))
         {
             state->maxColorExtent = {image.maxExtent.width, image.maxExtent.height};
-        }
-        if (colorReadback)
-        {
-            auto footprint = detail::DescribeCopyFootprint(*state, *colorReadback, 1);
-            if (auto* error = std::get_if<RhiError>(&footprint))
-            {
-                return AdapterRejection{{error->message}};
-            }
-            const auto size = std::get<CopyFootprint>(footprint).sizeBytes;
-            if (size > state->maxBufferSize)
-            {
-                return AdapterRejection{{"requested readback exceeds the maximum buffer size"}};
-            }
-            auto probe =
-                state->CreateBuffer({size, MemoryUsage::Readback, BufferUsage::CopyDestination});
-            if (auto* error = std::get_if<RhiError>(&probe))
-            {
-                if (error->backendCode && error->backendCode->value == VK_ERROR_FEATURE_NOT_PRESENT)
-                {
-                    return AdapterRejection{
-                        {"transfer destination buffer has no compatible host-visible memory type"}};
-                }
-                return std::move(*error);
-            }
         }
 
         const auto native = state->device;

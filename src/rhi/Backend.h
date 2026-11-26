@@ -191,10 +191,6 @@ namespace origo::rhi::detail
         AdapterInfo info;
     };
 
-    [[nodiscard]] std::variant<CopyFootprint, RhiError>
-    DescribeCopyFootprint(const DeviceBackend& backend, const TextureDesc& desc,
-                          uint32_t rowPitchAlignment);
-
     struct InstanceBackend
     {
         virtual ~InstanceBackend() = default;
@@ -202,11 +198,9 @@ namespace origo::rhi::detail
         // A successful enumeration replaces the native candidate table. The shared instance
         // assigns ids whose indices refer to that table.
         virtual std::variant<std::vector<AdapterCandidate>, RhiError>
-        Enumerate(const SurfaceBackend* surface,
-                  const std::optional<TextureDesc>& colorReadback) = 0;
+        Enumerate(const SurfaceBackend* surface) = 0;
         virtual std::variant<CreatedDevice, AdapterRejection, RhiError>
-        CreateDevice(uint32_t index, const SurfaceBackend* surface,
-                     const std::optional<TextureDesc>& colorReadback) = 0;
+        CreateDevice(uint32_t index, const SurfaceBackend* surface) = 0;
         virtual std::variant<std::unique_ptr<SurfaceBackend>, RhiError>
         CreateSurface(Win32WindowHandle window) = 0;
         virtual void RetainNativeUntilExit() = 0;

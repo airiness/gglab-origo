@@ -11,8 +11,6 @@ namespace origo::sandbox
     using ClearColor = std::array<float, 4>;
     using ClearPair = std::array<ClearColor, 2>;
 
-    constexpr rhi::TextureDesc kCaptureTarget{7, 5};
-
     // Clears the whole target and leaves it in `after`. The window and offscreen paths both
     // record their frames with it.
     std::optional<rhi::RhiError> RecordClear(rhi::CommandList& list,

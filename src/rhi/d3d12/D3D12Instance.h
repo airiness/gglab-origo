@@ -18,11 +18,9 @@ namespace origo::rhi::d3d12
 
         const std::vector<BackendDetail>& GetBackendDetails() const override { return details; }
         std::variant<std::vector<AdapterCandidate>, RhiError>
-        Enumerate(const detail::SurfaceBackend* surface,
-                  const std::optional<TextureDesc>& colorReadback) override;
+        Enumerate(const detail::SurfaceBackend* surface) override;
         std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
-        CreateDevice(uint32_t index, const detail::SurfaceBackend* surface,
-                     const std::optional<TextureDesc>& colorReadback) override;
+        CreateDevice(uint32_t index, const detail::SurfaceBackend* surface) override;
         std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
         CreateSurface(Win32WindowHandle window) override;
         void RetainNativeUntilExit() override { retainUntilExit = true; }

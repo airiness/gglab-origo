@@ -14,8 +14,6 @@ namespace origo::rhi
 
     struct DeviceDesc
     {
-        // Probe a readback allocation after logical device creation for this target.
-        std::optional<TextureDesc> colorReadback;
         // Use a graphics queue that also presents to this surface, and enable swapchains. The
         // surface must come from the instance that creates the device.
         const Surface* presentation = nullptr;

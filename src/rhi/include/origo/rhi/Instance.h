@@ -33,8 +33,6 @@ namespace origo::rhi
         // Graphics and presentation to this surface on one queue. The surface must come from the
         // instance that runs the query.
         const Surface* surface = nullptr;
-        // An RGBA8 color target that can be copied into host-visible memory.
-        std::optional<TextureDesc> colorReadback;
     };
 
     class Instance

@@ -518,22 +518,12 @@ int main(int argc, char** argv)
             }
         }
         auto instance = Take(rhi::Instance::Create(desc));
-        auto colorReadback = std::optional{kTarget};
-        if (scenario == Scenario::Linear)
-        {
-            colorReadback.reset();
-        }
-        else if (scenario == Scenario::TextureTransfer)
-        {
-            colorReadback = kTransferTarget;
-        }
-        auto selection = rhi::SelectAdapters(
-            Take(instance.EnumerateAdapters({.colorReadback = colorReadback})), adapter);
+        auto selection = rhi::SelectAdapters(Take(instance.EnumerateAdapters()), adapter);
         size_t tested = 0;
         for (const auto index : selection.attempts)
         {
             const auto& candidate = selection.candidates[index];
-            auto created = instance.CreateDevice(candidate.id, {.colorReadback = colorReadback});
+            auto created = instance.CreateDevice(candidate.id);
             if (std::holds_alternative<rhi::AdapterRejection>(created))
             {
                 continue;

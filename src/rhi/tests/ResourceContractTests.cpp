@@ -214,6 +214,12 @@ namespace origo::rhi::tests
                 RequireUsage(device.CreateTexture(badExtent), "an empty texture was accepted");
                 badExtent.width = std::numeric_limits<uint32_t>::max();
                 RequireUsage(device.CreateTexture(badExtent), "an oversized texture was accepted");
+                RequireUsage(device.GetCopyFootprint(badExtent),
+                             "an oversized readback texture had a valid footprint");
+                RequireUsage(device.GetCopyFootprint(kTarget, 3),
+                             "a non-power-of-two row alignment was accepted");
+                RequireUsage(device.CreateReadbackBuffer(std::numeric_limits<uint64_t>::max()),
+                             "an oversized readback buffer was accepted");
                 Require(!gpu.CountCalls(Operation::CreateBuffer) &&
                             !gpu.CountCalls(Operation::CreateTexture),
                         "invalid descriptions reached the backend");

@@ -14,6 +14,7 @@ namespace origo::sandbox
     {
         using Json = nlohmann::json;
 
+        constexpr rhi::TextureDesc kCaptureTarget{7, 5};
         constexpr rhi::AccessScope kNoAccess{rhi::PipelineStage::None, rhi::Access::None};
         // Discarded contents need no access, but the first write still follows the swapchain
         // acquire wait at color attachment output.
@@ -247,6 +248,11 @@ namespace origo::sandbox
         {
             return fail(*error);
         }
+        std::cout << "Readback buffer: "
+                  << (instance.GetBackendKind() == rhi::BackendKind::D3D12
+                          ? "D3D12 READBACK heap"
+                          : "compatible host-visible memory")
+                  << '\n';
         const auto texture = std::get<rhi::OwnedTexture>(target).GetHandle();
         const auto buffer = std::get<rhi::OwnedBuffer>(readback).GetHandle();
         auto before = rhi::ImageLayout::Undefined;
