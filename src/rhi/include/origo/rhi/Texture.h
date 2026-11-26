@@ -29,15 +29,7 @@ namespace origo::rhi
         CopySource = 1u << 1,
         CopyDestination = 1u << 2
     };
-}
 
-namespace origo::core
-{
-    template <> inline constexpr bool kEnableEnumFlags<rhi::TextureUsage> = true;
-}
-
-namespace origo::rhi
-{
     ORIGO_DEFINE_ENUM_FLAG_OPERATORS(TextureUsage);
 
     struct TextureDesc

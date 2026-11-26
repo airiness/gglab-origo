@@ -25,15 +25,7 @@ namespace origo::rhi
         CopySource = 1u << 0,
         CopyDestination = 1u << 1
     };
-}
 
-namespace origo::core
-{
-    template <> inline constexpr bool kEnableEnumFlags<rhi::BufferUsage> = true;
-}
-
-namespace origo::rhi
-{
     ORIGO_DEFINE_ENUM_FLAG_OPERATORS(BufferUsage);
 
     struct BufferDesc
