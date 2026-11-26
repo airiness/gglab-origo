@@ -11,6 +11,8 @@ command.
 
 - **Shared contracts, no GPU.** `origo-rhi-contract-*` drive the shared queue,
   retirement and swapchain fault contracts through a fake backend.
+  `ctest -R 'origo-rhi-contract-.*bindless'` selects the descriptor and
+  bindless batch contracts.
   `origo-rhi-vulkan-classification` and `origo-rhi-d3d12-classification` check
   how each backend classifies native results, and `origo-rhi-adapter-selection`
   checks the shared adapter selection.

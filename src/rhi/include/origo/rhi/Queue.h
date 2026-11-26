@@ -72,6 +72,7 @@ namespace origo::rhi
         friend class CommandList;
         friend class Swapchain;
         friend struct DeviceAccess;
+        friend struct detail::BindingAccess;
 
         struct Impl;
         explicit Queue(std::unique_ptr<Impl> impl);

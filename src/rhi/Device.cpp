@@ -49,6 +49,10 @@ namespace origo::rhi
           presentation(presentation), resources(*this, id),
           graphics(std::make_unique<Queue::Impl>(*this))
     {
+        if (created.bindless)
+        {
+            descriptors.emplace(*this, id, std::move(created.bindless));
+        }
     }
 
     RhiError Device::Impl::RememberFault(RhiError error)
@@ -64,7 +68,10 @@ namespace origo::rhi
             else
             {
                 resources.lost = true;
-                resources.Collect();
+                if (!drained || !descriptors)
+                {
+                    resources.Collect();
+                }
             }
         }
         return error;
@@ -108,7 +115,15 @@ namespace origo::rhi
     {
         // A child may already have abandoned its native handles. Keep its parents alive
         // even if a later wait succeeds or confirms device loss.
+        if (resources.retained)
+        {
+            return;
+        }
         resources.retained = true;
+        if (descriptors)
+        {
+            descriptors->RetainNativeUntilExit();
+        }
         backend->RetainNativeUntilExit();
         instance->backend->RetainNativeUntilExit();
     }
@@ -125,6 +140,13 @@ namespace origo::rhi
                 std::fprintf(stderr, "device teardown: completion unconfirmed (%s: %s)\n",
                              error->operation.c_str(), error->message.c_str());
             }
+        }
+        if (descriptors)
+        {
+            graphics.m_Impl->ReleaseStorageForShutdown();
+            descriptors->Close();
+            resources.Collect();
+            descriptors.reset();
         }
     }
 

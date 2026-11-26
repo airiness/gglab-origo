@@ -14,6 +14,7 @@ namespace origo::rhi
 
     namespace detail
     {
+        struct BindingAccess;
         struct TextureSlot;
     }
 
@@ -22,7 +23,10 @@ namespace origo::rhi
         None,
         ColorAttachmentOutput,
         Copy,
-        Host
+        Host,
+        VertexShader,
+        FragmentShader,
+        ComputeShader
     };
 
     enum class Access
@@ -31,7 +35,10 @@ namespace origo::rhi
         ColorAttachmentWrite,
         CopyRead,
         CopyWrite,
-        HostRead
+        HostRead,
+        ShaderRead,
+        ShaderReadWrite,
+        ConstantRead
     };
 
     struct AccessScope
@@ -50,7 +57,8 @@ namespace origo::rhi
         // Acquired swapchain images only.
         Present,
         // Offscreen textures only.
-        CopyDestination
+        CopyDestination,
+        ShaderReadOnly
     };
 
     struct TextureTransition
@@ -96,6 +104,7 @@ namespace origo::rhi
 
     private:
         friend class Queue;
+        friend struct detail::BindingAccess;
         explicit CommandList(Queue& queue) : m_Queue(&queue) {}
         [[nodiscard]] std::optional<RhiError> CheckRecording(const char* operation,
                                                              bool insideRendering) const;

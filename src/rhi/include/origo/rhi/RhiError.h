@@ -11,7 +11,8 @@ namespace origo::rhi
         Backend,
         InvalidUsage,
         DeviceLost,
-        ExecutionUnknown
+        ExecutionUnknown,
+        OutOfDescriptors
     };
 
     // A native result code, named and formatted by the backend that reported it. Shared code only

@@ -23,6 +23,7 @@ namespace origo::rhi::detail
         uint64_t generation = 1;
         uint64_t lastSubmittedUse = 0;
         uint32_t next = 0;
+        size_t descriptorPins = 0;
         ResourceState state = ResourceState::Vacant;
         bool pending = false;
         bool mapped = false;
@@ -122,12 +123,19 @@ namespace origo::rhi::detail
 
         void Retire(Handle handle, std::optional<uint64_t> completed = {})
         {
+            Retire(handle, completed, [](Slot&) {});
+        }
+
+        template <typename Release>
+        void Retire(Handle handle, std::optional<uint64_t> completed, Release release)
+        {
             auto& slot = BorrowedSlot(handle);
             if (slot.state == ResourceState::Live)
             {
                 slot.state = ResourceState::Retiring;
                 if (completed && CanReclaim(slot, *completed))
                 {
+                    release(slot);
                     Reclaim(handle.m_Index);
                     return;
                 }
@@ -137,6 +145,11 @@ namespace origo::rhi::detail
         }
 
         void Collect(uint64_t completed)
+        {
+            Collect(completed, [](Slot&) {});
+        }
+
+        template <typename Release> void Collect(uint64_t completed, Release release)
         {
             auto* link = &m_Retiring;
             while (*link)
@@ -149,7 +162,24 @@ namespace origo::rhi::detail
                     continue;
                 }
                 *link = slot.next;
+                release(slot);
                 Reclaim(index);
+            }
+        }
+
+        template <typename Visit> void VisitSlots(Visit visit)
+        {
+            for (auto& slot : m_Slots)
+            {
+                visit(slot);
+            }
+        }
+
+        template <typename Visit> void VisitSlots(Visit visit) const
+        {
+            for (const auto& slot : m_Slots)
+            {
+                visit(slot);
             }
         }
 
@@ -159,7 +189,7 @@ namespace origo::rhi::detail
         [[nodiscard]] static bool CanReclaim(const Slot& slot, uint64_t completed)
         {
             return !slot.pending && !slot.mapped && !slot.presentationPending &&
-                   slot.lastSubmittedUse <= completed;
+                   !slot.descriptorPins && slot.lastSubmittedUse <= completed;
         }
 
         [[nodiscard]] Slot& At(uint32_t index) { return m_Slots[index - 1]; }
@@ -226,6 +256,9 @@ namespace origo::rhi::detail
         bool retained = false;
 
     private:
+        friend class DeviceDescriptors;
+
         [[nodiscard]] std::optional<uint64_t> ReclaimThrough() const;
+        void CollectResources(uint64_t value);
     };
 }

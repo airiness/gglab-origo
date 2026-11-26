@@ -15,16 +15,34 @@ namespace origo::rhi
         }
     }
 
+    void Queue::Impl::BatchResourceUses::ReserveUses(size_t additional)
+    {
+        if (m_Uses.capacity() - m_Uses.size() < additional)
+        {
+            m_Uses.reserve(m_Uses.size() * 2 + additional);
+        }
+    }
+
+    void
+    Queue::Impl::BatchResourceUses::UseBindings(std::span<detail::ResourceUse* const> resources)
+    {
+        // The list can contain the same target through multiple views. Use() deduplicates it.
+        const auto additional = std::ranges::count_if(resources, [](const auto* resource)
+                                                      { return !resource->pending; });
+        ReserveUses(static_cast<size_t>(additional));
+        for (auto* resource : resources)
+        {
+            Use(*resource);
+        }
+    }
+
     void Queue::Impl::BatchResourceUses::UseCopy(detail::ResourceUse& source,
                                                  detail::ResourceUse& destination,
                                                  detail::BufferSlot* readback)
     {
         // Allocate before registering either reference or replacing a readback record.
         const size_t additionalUses = static_cast<size_t>(!source.pending) + !destination.pending;
-        if (m_Uses.capacity() - m_Uses.size() < additionalUses)
-        {
-            m_Uses.reserve(m_Uses.size() * 2 + additionalUses);
-        }
+        ReserveUses(additionalUses);
         if (readback && std::ranges::find(m_Readbacks, readback) == m_Readbacks.end())
         {
             m_Readbacks.push_back(readback);
@@ -132,7 +150,16 @@ namespace origo::rhi
     {
         m_Completed = std::max(m_Completed, value);
         owner.resources.completed = m_Completed;
-        owner.resources.Collect();
+        if (!owner.drained || !owner.descriptors)
+        {
+            owner.resources.Collect();
+        }
+    }
+
+    void Queue::Impl::ReleaseStorageForShutdown()
+    {
+        ORIGO_DEV_ASSERT(!m_Batch);
+        m_Storages.clear();
     }
 
     void Queue::Impl::ReleaseCompletedStorage()
@@ -227,6 +254,13 @@ namespace origo::rhi
     void Queue::Impl::UseResource(detail::ResourceUse& resource)
     {
         m_Batch->resourceUses.Use(resource);
+    }
+
+    void Queue::Impl::RecordComputeBindings(std::span<detail::ResourceUse* const> uses,
+                                            const detail::PreparedBindings& bindings)
+    {
+        m_Batch->resourceUses.UseBindings(uses);
+        owner.descriptors->RecordCompute(Commands(), bindings);
     }
 
     std::optional<RhiError> Queue::Impl::UseSwapchainImage(detail::TextureSlot& image,

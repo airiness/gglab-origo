@@ -27,7 +27,8 @@ namespace origo::rhi
         None = 0,
         ColorAttachment = 1u << 0,
         CopySource = 1u << 1,
-        CopyDestination = 1u << 2
+        CopyDestination = 1u << 2,
+        Sampled = 1u << 3
     };
 
     ORIGO_DEFINE_ENUM_FLAG_OPERATORS(TextureUsage);

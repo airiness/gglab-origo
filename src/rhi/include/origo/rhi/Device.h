@@ -1,11 +1,14 @@
 #pragma once
 
 #include <origo/rhi/AdapterInfo.h>
+#include <origo/rhi/Bindless.h>
 #include <origo/rhi/Queue.h>
 
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string_view>
+#include <utility>
 #include <variant>
 
 namespace origo::rhi
@@ -17,6 +20,7 @@ namespace origo::rhi
         // Use a graphics queue that also presents to this surface, and enable swapchains. The
         // surface must come from the instance that creates the device.
         const Surface* presentation = nullptr;
+        std::optional<BindlessDesc> bindless;
     };
 
     struct CopyFootprint
@@ -38,6 +42,34 @@ namespace origo::rhi
 
         [[nodiscard]] const AdapterInfo& GetAdapterInfo() const;
         [[nodiscard]] Queue& GetGraphicsQueue();
+        [[nodiscard]] std::optional<BindlessInfo> GetBindlessInfo() const;
+        [[nodiscard]] std::variant<OwnedDescriptor<DescriptorKind::SampledTexture>, RhiError>
+        CreateSampledTextureView(TextureHandle texture, std::string_view debugName = {});
+        [[nodiscard]] std::variant<OwnedDescriptor<DescriptorKind::RawBufferSrv>, RhiError>
+        CreateRawBufferSrv(BufferHandle buffer, BufferViewRange range,
+                           std::string_view debugName = {});
+        [[nodiscard]] std::variant<OwnedDescriptor<DescriptorKind::StructuredBufferSrv>, RhiError>
+        CreateStructuredBufferSrv(BufferHandle buffer, BufferViewRange range, uint32_t strideBytes,
+                                  std::string_view debugName = {});
+        [[nodiscard]] std::variant<OwnedDescriptor<DescriptorKind::StructuredBufferUav>, RhiError>
+        CreateStructuredBufferUav(BufferHandle buffer, BufferViewRange range, uint32_t strideBytes,
+                                  std::string_view debugName = {});
+        [[nodiscard]] std::variant<SamplerLease, RhiError> AcquireSampler(const SamplerDesc& desc);
+        [[nodiscard]] std::variant<SamplerHandle, RhiError>
+        GetBuiltinSampler(BuiltinSampler sampler) const;
+
+        // A borrowed shader value. The consuming command also needs the live CPU handle.
+        template <DescriptorKind Kind>
+        [[nodiscard]] std::variant<BindlessIndex<Kind>, RhiError>
+        GetBindlessIndex(DescriptorHandle<Kind> handle) const
+        {
+            auto index = ResolveBindlessIndex(Kind, handle.m_Identity);
+            if (const auto* value = std::get_if<uint32_t>(&index))
+            {
+                return BindlessIndex<Kind>(*value);
+            }
+            return std::get<RhiError>(std::move(index));
+        }
         [[nodiscard]] std::variant<OwnedTexture, RhiError> CreateTexture(const TextureDesc& desc);
         [[nodiscard]] std::variant<OwnedBuffer, RhiError> CreateBuffer(const BufferDesc& desc);
         [[nodiscard]] std::variant<OwnedBuffer, RhiError> CreateReadbackBuffer(uint64_t sizeBytes);
@@ -60,6 +92,16 @@ namespace origo::rhi
         friend class Swapchain;
         friend struct DeviceAccess;
         friend struct detail::DeviceResources;
+        friend class detail::DeviceDescriptors;
+        friend struct detail::BindingAccess;
+
+        [[nodiscard]] std::optional<RhiError> CheckBindless(const char* operation) const;
+        [[nodiscard]] std::variant<uint32_t, RhiError>
+        ResolveBindlessIndex(DescriptorKind kind, detail::DescriptorIdentity identity) const;
+        template <DescriptorKind Kind>
+        [[nodiscard]] std::variant<OwnedDescriptor<Kind>, RhiError>
+        CreateBufferView(BufferHandle buffer, BufferViewRange range, uint32_t strideBytes,
+                         std::string_view debugName);
 
         struct Impl;
         explicit Device(std::unique_ptr<Impl> impl);

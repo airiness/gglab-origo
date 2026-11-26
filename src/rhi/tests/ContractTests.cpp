@@ -275,7 +275,8 @@ int main(int argc, char** argv)
                 return 0;
             }
         }
-        if (origo::rhi::tests::RunResourceContract(name))
+        if (origo::rhi::tests::RunResourceContract(name) ||
+            origo::rhi::tests::RunBindlessContract(name))
         {
             return 0;
         }

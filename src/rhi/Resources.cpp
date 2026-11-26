@@ -7,18 +7,28 @@ namespace origo::rhi
 {
     namespace
     {
-        bool IsBufferUsageSupported(const BufferDesc& desc)
+        bool IsBufferUsageSupported(const BufferDesc& desc, bool bindless)
         {
+            constexpr auto shaderReads = BufferUsage::ShaderRead | BufferUsage::ConstantBuffer;
             switch (desc.memoryUsage)
             {
             case MemoryUsage::GpuOnly:
             {
-                constexpr auto allowed = BufferUsage::CopySource | BufferUsage::CopyDestination;
+                auto allowed = BufferUsage::CopySource | BufferUsage::CopyDestination;
+                if (bindless)
+                {
+                    allowed = allowed | shaderReads | BufferUsage::ShaderReadWrite;
+                }
                 return desc.usage != BufferUsage::None && (desc.usage & allowed) == desc.usage;
             }
             case MemoryUsage::Upload:
-            case MemoryUsage::Dynamic:
                 return desc.usage == BufferUsage::CopySource;
+            case MemoryUsage::Dynamic:
+            {
+                const auto allowed =
+                    bindless ? BufferUsage::CopySource | shaderReads : BufferUsage::CopySource;
+                return desc.usage != BufferUsage::None && (desc.usage & allowed) == desc.usage;
+            }
             case MemoryUsage::Readback:
                 return desc.usage == BufferUsage::CopyDestination;
             }
@@ -59,9 +69,18 @@ namespace origo::rhi
     {
         if (const auto value = ReclaimThrough())
         {
-            textures.Collect(*value);
-            buffers.Collect(*value);
+            if (owner.descriptors)
+            {
+                owner.descriptors->Collect(*value);
+            }
+            CollectResources(*value);
         }
+    }
+
+    void detail::DeviceResources::CollectResources(uint64_t value)
+    {
+        textures.Collect(value);
+        buffers.Collect(value);
     }
 
     std::optional<uint64_t> detail::DeviceResources::ReclaimThrough() const
@@ -124,8 +143,12 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "unsupported texture description");
         }
-        constexpr auto allowed = TextureUsage::ColorAttachment | TextureUsage::CopySource |
-                                 TextureUsage::CopyDestination;
+        auto allowed = TextureUsage::ColorAttachment | TextureUsage::CopySource |
+                       TextureUsage::CopyDestination;
+        if (owner.descriptors)
+        {
+            allowed = allowed | TextureUsage::Sampled;
+        }
         if (desc.usage == TextureUsage::None || (desc.usage & allowed) != desc.usage)
         {
             return detail::UsageError(operation, "unsupported texture usage");
@@ -214,7 +237,7 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "unsupported buffer size");
         }
-        if (!IsBufferUsageSupported(desc))
+        if (!IsBufferUsageSupported(desc, owner.descriptors.has_value()))
         {
             return detail::UsageError(operation, "unsupported buffer memory and usage combination");
         }

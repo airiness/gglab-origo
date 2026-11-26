@@ -64,6 +64,49 @@ namespace origo::rhi::detail
                           BufferImageLayout layout) = 0;
     };
 
+    struct DescriptorBackend
+    {
+        virtual ~DescriptorBackend() = default;
+    };
+
+    struct BoundDescriptor
+    {
+        DescriptorKind kind;
+        uint32_t index;
+    };
+
+    struct BoundConstants
+    {
+        BufferBackend* buffer;
+        BufferViewRange range;
+    };
+
+    constexpr size_t kPushDataSize = 64;
+
+    struct PreparedBindings
+    {
+        std::optional<BoundConstants> constants;
+        std::array<std::byte, kPushDataSize> push{};
+        std::span<const BoundDescriptor> descriptors;
+    };
+
+    struct BindlessBackend
+    {
+        using WriteResult = std::variant<std::unique_ptr<DescriptorBackend>, RhiError>;
+
+        virtual ~BindlessBackend() = default;
+        virtual BindlessInfo GetInfo() const = 0;
+        // A successful slot write can carry a native view or sampler that must outlive its use.
+        virtual WriteResult WriteTexture(uint32_t index, TextureBackend& texture) = 0;
+        virtual WriteResult WriteBuffer(uint32_t index, DescriptorKind kind, BufferBackend& buffer,
+                                        BufferViewRange range, uint32_t strideBytes) = 0;
+        virtual WriteResult WriteSampler(uint32_t index, const SamplerDesc& desc) = 0;
+        // Consume arguments during recording. No span is retained by the native command storage.
+        virtual void RecordCompute(CommandStorage& storage, const PreparedBindings& bindings) = 0;
+        // Keep the storage and any issued native payloads alive when their C++ wrappers are destroyed.
+        virtual void RetainNativeUntilExit() = 0;
+    };
+
     // A documented native failure with no queue side effects.
     struct NativeNotEnqueued
     {
@@ -189,6 +232,7 @@ namespace origo::rhi::detail
     {
         std::unique_ptr<DeviceBackend> backend;
         AdapterInfo info;
+        std::unique_ptr<BindlessBackend> bindless;
     };
 
     struct InstanceBackend
@@ -201,6 +245,11 @@ namespace origo::rhi::detail
         Enumerate(const SurfaceBackend* surface) = 0;
         virtual std::variant<CreatedDevice, AdapterRejection, RhiError>
         CreateDevice(uint32_t index, const SurfaceBackend* surface) = 0;
+        virtual std::variant<std::vector<AdapterCandidate>, RhiError>
+        EnumerateBindless(const SurfaceBackend* surface, const BindlessDesc& request);
+        virtual std::variant<CreatedDevice, AdapterRejection, RhiError>
+        CreateBindlessDevice(uint32_t index, const SurfaceBackend* surface,
+                             const BindlessDesc& request);
         virtual std::variant<std::unique_ptr<SurfaceBackend>, RhiError>
         CreateSurface(Win32WindowHandle window) = 0;
         virtual void RetainNativeUntilExit() = 0;

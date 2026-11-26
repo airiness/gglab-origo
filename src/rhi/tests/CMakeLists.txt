@@ -14,6 +14,7 @@ target_link_libraries(origo-rhi-adapter-selection-tests PRIVATE origo::rhi)
 set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY FOLDER "Tests")
 origo_source_tree(origo-rhi-adapter-selection-tests .)
 add_executable(origo-rhi-contract-tests EXCLUDE_FROM_ALL
+    BindlessContractTests.cpp
     ContractTestSupport.h
     ContractTests.cpp
     FakeBackend.cpp
@@ -76,7 +77,11 @@ if(BUILD_TESTING)
                               device-lost execution-unknown shutdown-timeout resource-identity
                               resource-retirement resource-registry-growth resource-readback
                               resource-descriptions linear-readback linear-readback-fault
-                              texture-transfer)
+                              texture-transfer bindless-requests bindless-views bindless-sampler-leases
+                              bindless-arguments bindless-submit-retry bindless-cancel-rejected
+                              bindless-close-failure bindless-growth-submit bindless-growth-cancel
+                              bindless-device-lost bindless-execution-unknown bindless-shutdown
+                              bindless-shutdown-timeout)
         add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})
     endforeach()
     if(WIN32)
@@ -85,7 +90,7 @@ if(BUILD_TESTING)
                 present-not-enqueued cleanup-present-not-enqueued present-error-returned
                 present-execution-unknown wait-timeout wait-exhausted
                 shutdown-timeout shutdown-unconfirmed device-lost execution-unknown
-                rebuild-collect-error rebuild-device-lost expired-acquisition)
+                rebuild-collect-error rebuild-device-lost expired-acquisition bindless-return)
             add_test(NAME origo-rhi-contract-window-${scenario}
                      COMMAND origo-rhi-contract-tests window-${scenario})
         endforeach()
