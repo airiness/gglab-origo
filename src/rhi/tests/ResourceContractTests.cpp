@@ -2,6 +2,7 @@
 #include "ResourceRegistry.h"
 
 #include <limits>
+#include <vector>
 
 namespace origo::rhi::detail
 {
@@ -170,6 +171,110 @@ namespace origo::rhi::tests
                             gpu.calls[beforeCancel].operation == Operation::Reset &&
                             gpu.calls[beforeCancel + 1].operation == Operation::DestroyResource,
                         "cancel did not discard native commands before retiring their texture");
+                Check(std::move(device).Shutdown());
+            }
+            RequireClean(gpu);
+        }
+
+        enum class BatchSettlement
+        {
+            Submit,
+            Cancel
+        };
+
+        void CheckRegistryGrowth(BatchSettlement settlement)
+        {
+            fake::Gpu gpu;
+            {
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateDevice(instance);
+                auto& queue = device.GetGraphicsQueue();
+                auto desc = kTarget;
+                desc.debugName = "Texture recorded before registry growth";
+                auto texture = Take(device.CreateTexture(desc));
+                const auto footprint = Take(device.GetCopyFootprint(desc, 32));
+                const BufferImageLayout layout{footprint.offsetAlignment, footprint.rowPitchBytes};
+                const auto size = layout.offsetBytes + footprint.sizeBytes;
+                auto readback = Take(device.CreateReadbackBuffer(size));
+                const auto target = texture.GetHandle();
+                const auto result = readback.GetHandle();
+
+                auto initialize = Take(queue.Begin());
+                Check(initialize.Barrier(target, kToColor));
+                Check(initialize.BeginRendering(target, {1.0f, 0.0f, 0.0f, 1.0f}));
+                Check(initialize.EndRendering());
+                const auto initialized = Take(queue.Submit(std::move(initialize)));
+                gpu.Complete(initialized.GetValue());
+                Require(Take(queue.Query(initialized)) == CompletionStatus::Completed,
+                        "texture initialization did not complete");
+
+                constexpr TextureTransition kToCopySource{ImageLayout::ColorAttachment,
+                                                          ImageLayout::CopySource,
+                                                          kToColor.destination, kCopyRead};
+                auto pending = Take(queue.Begin());
+                Check(pending.Barrier(target, kToCopySource));
+                const auto record = Take(pending.CopyTextureToBuffer(target, result, layout));
+                Check(pending.Barrier(result, kCopyWrite, kHostRead));
+
+                // Keep the new resources alive so both registries grow instead of reusing slots.
+                constexpr size_t kGrowthCount = 512;
+                std::vector<OwnedTexture> grownTextures;
+                std::vector<OwnedBuffer> grownBuffers;
+                grownTextures.reserve(kGrowthCount);
+                grownBuffers.reserve(kGrowthCount);
+                for (size_t i = 0; i < kGrowthCount; ++i)
+                {
+                    grownTextures.push_back(Take(device.CreateTexture(kTarget)));
+                    grownBuffers.push_back(Take(device.CreateReadbackBuffer(size)));
+                }
+                RequireUsage(pending.Barrier(target, kToCopySource),
+                             "registry growth lost the pending layout");
+
+                if (settlement == BatchSettlement::Submit)
+                {
+                    texture.Reset();
+                    RequireUsage(device.GetTextureDesc(target), "retired texture remained live");
+                    Require(gpu.live.textures == kGrowthCount + 1,
+                            "the pending batch did not protect the retired texture");
+                    const auto point = Take(queue.Submit(std::move(pending)));
+                    Require(Take(queue.Query(point)) == CompletionStatus::Pending &&
+                                gpu.live.textures == kGrowthCount + 1,
+                            "submit retired the texture before GPU completion");
+                    RequireUsage(device.MapReadback(result, record),
+                                 "in-flight readback was mapped after registry growth");
+                    gpu.Complete(point.GetValue());
+                    Require(Take(queue.Query(point)) == CompletionStatus::Completed &&
+                                gpu.live.textures == kGrowthCount,
+                            "GPU completion did not reclaim the retired texture");
+                    const auto mapping = Take(device.MapReadback(result, record));
+                    const auto copy = mapping.GetTextureCopy();
+                    Require(mapping.GetOffsetBytes() == layout.offsetBytes &&
+                                mapping.GetBytes().size() == footprint.sizeBytes && copy &&
+                                copy->layout.rowPitchBytes == layout.rowPitchBytes &&
+                                copy->texture.debugName == desc.debugName,
+                            "registry growth corrupted readback metadata");
+                }
+                else
+                {
+                    Require(!Take(queue.Cancel(std::move(pending))),
+                            "cancelled batch published a sync point");
+                    RequireError(Take<RhiError>(device.MapReadback(result, record)),
+                                 {"map readback",
+                                  "record is not this buffer's current copy",
+                                  {},
+                                  RhiErrorKind::InvalidUsage});
+                    auto next = Take(queue.Begin());
+                    // The cancelled transition must not replace the submitted color layout.
+                    Check(next.Barrier(target, kToCopySource));
+                    Take(queue.Cancel(std::move(next)));
+                }
+
+                texture.Reset();
+                readback.Reset();
+                Require(gpu.live.textures == kGrowthCount && gpu.live.buffers == kGrowthCount,
+                        "settlement did not release the old slots after registry growth");
+                grownTextures.clear();
+                grownBuffers.clear();
                 Check(std::move(device).Shutdown());
             }
             RequireClean(gpu);
@@ -661,6 +766,11 @@ namespace origo::rhi::tests
         else if (name == "resource-retirement")
         {
             CheckRetirement();
+        }
+        else if (name == "resource-registry-growth")
+        {
+            CheckRegistryGrowth(BatchSettlement::Submit);
+            CheckRegistryGrowth(BatchSettlement::Cancel);
         }
         else if (name == "resource-readback")
         {
