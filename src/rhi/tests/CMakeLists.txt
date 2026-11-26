@@ -235,6 +235,8 @@ if(WIN32)
     endif()
 endif()
 
+add_subdirectory(bindless)
+
 # Preserve the project build directory as the working directory for test runners.
 if(BUILD_TESTING)
     get_property(origo_tests DIRECTORY PROPERTY TESTS)

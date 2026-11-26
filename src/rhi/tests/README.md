@@ -39,6 +39,28 @@ native diagnostic queues.
 
 ## Validation evidence
 
+### Native bindless ABI probe
+
+Enable the probe in a Windows x64 build with `-DORIGO_BUILD_BINDLESS_ABI_PROBE=ON`.
+Enable `-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON` for D3D12 validation and install the
+Khronos Vulkan validation layer for the Vulkan run. From the repository root,
+build the enabled probe targets and run their CTest entries from that build:
+
+```powershell
+cmake --build $build --config Develop --target origo-rhi-bindless-vulkan-probe origo-rhi-bindless-d3d12-probe
+ctest --test-dir $build -C Develop -V -R '^origo-rhi-bindless-'
+```
+
+The targets use one Slang source and the locked tools to generate bytecode in
+`src/rhi/tests/bindless` under the build directory. CTest runs each enabled
+backend with small and default descriptor capacities. To select an adapter, run
+the executable directly with its bytecode path, `--adapter` and a case-sensitive
+adapter-name substring. Add `--default-capacity` for the default allocation.
+For a direct D3D12 run, set `ORIGO_D3D12_DEBUG_LAYER=1` after deploying the layer.
+Exit 77 indicates that no matching hardware adapter meets the probe requirements.
+
+### Swapchain checks
+
 `run_swapchain_checks.py` runs the swapchain scenarios on one adapter under
 synchronization validation, and repeats them with the API dump layer when asked:
 
