@@ -406,6 +406,44 @@ namespace
                   << ", row pitch " << footprint.rowPitchBytes << " bytes)\n";
     }
 
+    void CheckTextureDiscardOrder(rhi::Device& device)
+    {
+        auto desc = kTransferTarget;
+        desc.usage = desc.usage | rhi::TextureUsage::ColorAttachment;
+        auto texture = Take(device.CreateTexture(desc));
+        const auto target = texture.GetHandle();
+        const auto footprint = Take(device.GetCopyFootprint(desc, kRowAlignment));
+        const rhi::BufferImageLayout layout{footprint.offsetAlignment, footprint.rowPitchBytes};
+        const auto size = layout.offsetBytes + footprint.sizeBytes;
+        auto upload = Take(
+            device.CreateBuffer({size, rhi::MemoryUsage::Upload, rhi::BufferUsage::CopySource}));
+        auto readback = Take(device.CreateReadbackBuffer(size));
+        const auto payload = MakeTexturePayload(footprint, 73);
+        Check(device.WriteBuffer(upload.GetHandle(), layout.offsetBytes, payload));
+
+        auto& queue = device.GetGraphicsQueue();
+        auto list = Take(queue.Begin());
+        Check(list.Barrier(target, {ImageLayout::Undefined, ImageLayout::ColorAttachment, kNoAccess,
+                                    kColorWrite}));
+        Check(list.BeginRendering(target, {1.0f, 0.0f, 0.0f, 1.0f}));
+        Check(list.EndRendering());
+
+        constexpr AccessScope kColorOrder{PipelineStage::ColorAttachmentOutput, Access::None};
+        constexpr rhi::TextureTransition kColorDependency{
+            ImageLayout::ColorAttachment, ImageLayout::ColorAttachment, kColorWrite, kColorWrite};
+        // A discard can still conflict with earlier writes in Vulkan. Make the clear's writes
+        // available separately from the discard barrier's execution-only source scope.
+        Check(list.Barrier(target, kColorDependency));
+        Check(list.Barrier(target, {ImageLayout::Undefined, ImageLayout::CopyDestination,
+                                    kColorOrder, kCopyWrite}));
+        Check(list.CopyBufferToTexture(upload.GetHandle(), target, layout));
+        Check(list.Barrier(target, {ImageLayout::CopyDestination, ImageLayout::CopySource,
+                                    kCopyWrite, kCopyRead}));
+        const auto record = Copy(list, target, readback.GetHandle(), layout);
+        Wait(queue, Take(queue.Submit(std::move(list))));
+        CheckTexturePayload(device, readback.GetHandle(), record, layout, payload);
+    }
+
     void CheckDevice(rhi::Device& device)
     {
         {
@@ -539,6 +577,7 @@ int main(int argc, char** argv)
             else if (scenario == Scenario::TextureTransfer)
             {
                 CheckTextureTransfer(device);
+                CheckTextureDiscardOrder(device);
                 Check(std::move(device).Shutdown());
             }
             else

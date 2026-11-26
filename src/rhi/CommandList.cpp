@@ -55,12 +55,13 @@ namespace origo::rhi
             return {};
         }
 
-        bool IsTextureAccess(TextureUsage usage, ImageLayout layout, Access access)
+        bool IsTextureScope(TextureUsage usage, ImageLayout layout, AccessScope scope)
         {
-            switch (access)
+            switch (scope.access)
             {
             case Access::None:
-                return true;
+                // D3D12 texture barriers need an undefined layout on a NO_ACCESS side with sync.
+                return scope.stage == PipelineStage::None || layout == ImageLayout::Undefined;
             case Access::ColorAttachmentWrite:
                 return (layout == ImageLayout::ColorAttachment ||
                         layout == ImageLayout::Undefined) &&
@@ -213,9 +214,8 @@ namespace origo::rhi
         }
         if (transition.after == ImageLayout::Undefined || !IsAccessScope(transition.source) ||
             !IsAccessScope(transition.destination) ||
-            !IsTextureAccess(texture->desc.usage, transition.before, transition.source.access) ||
-            !IsTextureAccess(texture->desc.usage, transition.after,
-                             transition.destination.access) ||
+            !IsTextureScope(texture->desc.usage, transition.before, transition.source) ||
+            !IsTextureScope(texture->desc.usage, transition.after, transition.destination) ||
             !IsTextureLayout(*texture, transition.before) ||
             !IsTextureLayout(*texture, transition.after))
         {

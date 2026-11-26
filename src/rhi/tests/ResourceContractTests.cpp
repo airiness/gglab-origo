@@ -488,7 +488,8 @@ namespace origo::rhi::tests
                 auto device = CreateDevice(instance);
                 auto& queue = device.GetGraphicsQueue();
                 auto desc = kTarget;
-                desc.usage = TextureUsage::CopySource | TextureUsage::CopyDestination;
+                desc.usage = TextureUsage::ColorAttachment | TextureUsage::CopySource |
+                             TextureUsage::CopyDestination;
                 auto texture = Take(device.CreateTexture(desc));
                 desc.usage = TextureUsage::CopyDestination;
                 auto destinationOnly = Take(device.CreateTexture(desc));
@@ -509,6 +510,25 @@ namespace origo::rhi::tests
                     ImageLayout::Undefined, ImageLayout::CopyDestination, {}, kCopyWrite};
                 constexpr TextureTransition toSource{
                     ImageLayout::CopyDestination, ImageLayout::CopySource, kCopyWrite, kCopyRead};
+                constexpr AccessScope kCopyOrder{PipelineStage::Copy, Access::None};
+                auto unsupported = toDestination;
+                unsupported.source = kCopyOrder;
+                RequireUsage(list.Barrier(target, unsupported),
+                             "a texture barrier accepted Copy/None as its source");
+                unsupported = toDestination;
+                unsupported.destination = kCopyOrder;
+                RequireUsage(list.Barrier(target, unsupported),
+                             "a texture barrier accepted Copy/None as its destination");
+                constexpr AccessScope kColorOrder{PipelineStage::ColorAttachmentOutput,
+                                                  Access::None};
+                unsupported = {ImageLayout::ColorAttachment, ImageLayout::ColorAttachment,
+                               kColorOrder, kToColor.destination};
+                RequireUsage(list.Barrier(target, unsupported),
+                             "known layout accepted an execution-only source");
+                unsupported.source = kToColor.destination;
+                unsupported.destination = kColorOrder;
+                RequireUsage(list.Barrier(target, unsupported),
+                             "known layout accepted an execution-only destination");
                 RequireUsage(
                     list.Barrier(target,
                                  {ImageLayout::Undefined, ImageLayout::CopySource, {}, kCopyWrite}),

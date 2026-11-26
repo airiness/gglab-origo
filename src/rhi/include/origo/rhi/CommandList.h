@@ -36,6 +36,7 @@ namespace origo::rhi
 
     struct AccessScope
     {
+        // A stage can order execution even when no memory access is specified.
         PipelineStage stage;
         Access access;
     };
@@ -56,6 +57,7 @@ namespace origo::rhi
     {
         ImageLayout before;
         ImageLayout after;
+        // An execution-only scope (nonempty stage, Access::None) requires Undefined layout.
         AccessScope source;
         AccessScope destination;
     };

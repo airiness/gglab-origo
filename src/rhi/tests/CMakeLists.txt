@@ -64,6 +64,10 @@ if(BUILD_TESTING)
             PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
         set_tests_properties(origo-rhi-linear-readback-d3d12 origo-rhi-texture-transfer-d3d12 PROPERTIES
             FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
+        if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+            set_tests_properties(origo-rhi-texture-transfer-d3d12 PROPERTIES
+                ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1")
+        endif()
     endif()
     set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY EXCLUDE_FROM_ALL OFF)
     add_test(NAME origo-rhi-adapter-selection COMMAND origo-rhi-adapter-selection-tests)

@@ -151,9 +151,9 @@ namespace origo::rhi::d3d12
                                    const TextureTransition& transition)
     {
         const bool discard = transition.before == ImageLayout::Undefined;
+        // Discarded contents and empty access scopes can still need execution ordering.
         const D3D12_TEXTURE_BARRIER barrier{
-            .SyncBefore = transition.source.access == Access::None ? D3D12_BARRIER_SYNC_NONE
-                                                                   : Sync(transition.source.stage),
+            .SyncBefore = Sync(transition.source.stage),
             .SyncAfter = Sync(transition.destination.stage),
             .AccessBefore =
                 discard ? D3D12_BARRIER_ACCESS_NO_ACCESS : AccessBits(transition.source.access),
