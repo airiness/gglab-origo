@@ -143,7 +143,7 @@ namespace origo::rhi
         [[nodiscard]] bool CanSubmitPending() const;
         [[nodiscard]] SubmitOutcome SubmitPending(const detail::SubmissionSync* present,
                                                   const char* context, RhiError& error);
-        void DiscardPending() { Settle(false); }
+        void DiscardPending();
 
         [[nodiscard]] std::optional<RhiError> CheckRecording(const char* operation,
                                                              bool insideRendering) const;
@@ -179,24 +179,35 @@ namespace origo::rhi
             Invalid
         };
 
-        struct Batch
+        class BatchResourceUses
         {
-            uint64_t value;
-            size_t storage;
-            Recording recording = Recording::Open;
-            bool rendering = false;
-            std::vector<detail::ResourceUse*> uses;
-            // Each readback slot is protected by a pending use until settlement.
-            std::vector<detail::BufferSlot*> readbacks;
-            std::vector<detail::TextureSlot*> transitionedTextures;
-            // The acquired swapchain image the batch references, if any.
-            detail::ResourceUse* swapchainTarget = nullptr;
-
+        public:
             void Use(detail::ResourceUse& resource);
             void UseCopy(detail::ResourceUse& source, detail::ResourceUse& destination,
                          detail::BufferSlot* readback = nullptr);
             void SetImageLayout(detail::TextureSlot& texture, ImageLayout layout);
-            void SettleUses(bool enqueued);
+            void MarkHostReadBarrier(detail::BufferSlot& buffer);
+            void Commit(uint64_t submittedValue);
+            void Discard();
+
+        private:
+            void ClearPending();
+
+            std::vector<detail::ResourceUse*> m_Uses;
+            // Each readback slot is protected by a pending use until settlement.
+            std::vector<detail::BufferSlot*> m_Readbacks;
+            std::vector<detail::TextureSlot*> m_TransitionedTextures;
+        };
+
+        struct Batch
+        {
+            uint64_t reservedValue;
+            size_t storage;
+            Recording recording = Recording::Open;
+            bool rendering = false;
+            BatchResourceUses resourceUses;
+            // The acquired swapchain image the batch references, if any.
+            detail::ResourceUse* swapchainTarget = nullptr;
         };
 
         struct Storage
@@ -207,10 +218,10 @@ namespace origo::rhi
 
         [[nodiscard]] std::variant<size_t, RhiError> AcquireStorage();
         [[nodiscard]] detail::CommandStorage& Commands() const;
-        [[nodiscard]] std::optional<RhiError> RestartBatch();
+        [[nodiscard]] std::optional<RhiError> RestartPendingRecording();
         void CompleteThrough(uint64_t value);
-        void Settle(bool enqueued);
-        void FinishBatch(bool enqueued);
+        void CommitSubmittedBatch();
+        void ReleaseSettledBatch();
 
         detail::QueueBackend& m_Backend;
         uint64_t m_Id = detail::TakeObjectId();
