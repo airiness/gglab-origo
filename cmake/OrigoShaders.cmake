@@ -4,6 +4,10 @@ function(origo_enable_shaderc)
     if(TARGET origo-shaderc)
         return()
     endif()
+    if(NOT TARGET origo_rhi_vulkan AND NOT TARGET origo_rhi_d3d12)
+        message(FATAL_ERROR "Building origo-shaderc requires at least one shader profile. "
+                            "Enable ORIGO_ENABLE_VULKAN or ORIGO_ENABLE_D3D12.")
+    endif()
     if(NOT WIN32 OR CMAKE_CROSSCOMPILING OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8
        OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64)$"
        OR CMAKE_GENERATOR_PLATFORM MATCHES "^[Aa][Rr][Mm]")
@@ -129,6 +133,10 @@ function(origo_add_shaders target)
     if(TARGET origo_rhi_d3d12)
         list(APPEND profiles sm_6_6)
         list(APPEND compilerArguments --dxil)
+    endif()
+    if(NOT profiles)
+        message(FATAL_ERROR "origo_add_shaders(${target}): no shader profile is enabled for '${manifest}'. "
+                            "Enable ORIGO_ENABLE_VULKAN or ORIGO_ENABLE_D3D12.")
     endif()
     if(ORIGO_SHADERC_EXECUTABLE)
         set(shaderc "${ORIGO_SHADERC_EXECUTABLE}")
