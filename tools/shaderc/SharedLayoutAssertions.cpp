@@ -1,5 +1,6 @@
 #include "SharedLayout.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -96,6 +97,12 @@ namespace origo::shaderc
                 AssertStruct(header, node);
             }
         }
+    }
+
+    bool SharedLayout::UsesUserTypes() const
+    {
+        return std::ranges::any_of(m_Uses, [](const auto& entry)
+                                   { return entry.second.layout.kind == LayoutKind::Struct; });
     }
 
     void SharedLayout::AppendAssertions(std::string& header) const

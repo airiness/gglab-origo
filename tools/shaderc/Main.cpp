@@ -20,7 +20,7 @@ namespace
     namespace shader = origo::shader;
     using namespace origo::shaderc;
 
-    constexpr std::uint32_t kToolProtocolVersion = 2;
+    constexpr std::uint32_t kToolProtocolVersion = 3;
 
     struct CompileCommand
     {

@@ -7,7 +7,7 @@ int main(int argc, char** argv)
     const auto name = std::filesystem::path(argv[0]).stem();
     if (argc == 2 && std::string_view(argv[1]) == "--version")
     {
-        const int protocol = name == "bad-protocol" ? 7 : 2;
+        const int protocol = name == "bad-protocol" ? 7 : 3;
         const int container = name == "bad-container" ? 9 : 1;
         std::cout << "origo-shaderc protocol=" << protocol << " container=" << container << '\n';
         return 0;

@@ -90,7 +90,7 @@ namespace origo::shaderc
                                    std::span<const CompiledEntry> entries)
         {
             std::string header = "#pragma once\n\n#include <cstdint>\n";
-            if (!layout.Empty())
+            if (layout.UsesUserTypes())
             {
                 header += "#include <origo/shader/SharedTypes.h>\n#include <cstddef>\n#include "
                           "<type_traits>\n";
@@ -182,7 +182,7 @@ namespace origo::shaderc
         {
             entries.push_back(entry.View());
         }
-        if (!compiled.sharedLayout.Empty() && declaration.sharedHeaders.empty())
+        if (compiled.sharedLayout.UsesUserTypes() && declaration.sharedHeaders.empty())
         {
             throw std::runtime_error("A program using OrigoShared types requires sharedHeaders");
         }

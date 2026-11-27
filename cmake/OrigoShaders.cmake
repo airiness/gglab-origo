@@ -27,7 +27,7 @@ endfunction()
 
 function(origo_check_shaderc executable)
     # The protocol version covers CLI, manifests, generated headers, IDs and layout signatures.
-    set(expectedProtocol 2)
+    set(expectedProtocol 3)
     set(expectedContainer 1)
     string(JOIN ", " requestedProfiles ${ARGN})
     set(context "ORIGO_SHADERC_EXECUTABLE '${executable}' (requested profiles: ${requestedProfiles})")

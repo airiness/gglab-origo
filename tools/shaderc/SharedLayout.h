@@ -57,7 +57,7 @@ namespace origo::shaderc
     public:
         void Add(slang::ProgramLayout& layout, std::string_view variant, std::string_view profile,
                  const std::vector<std::string>& bindlessStructuredTypes = {});
-        [[nodiscard]] bool Empty() const { return m_Uses.empty(); }
+        [[nodiscard]] bool UsesUserTypes() const;
         [[nodiscard]] std::uint64_t GetSignature() const;
         void AppendAssertions(std::string& header) const;
 

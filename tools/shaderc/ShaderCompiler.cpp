@@ -1,6 +1,7 @@
 #include "ShaderCompiler.h"
 
 #include "BindlessLayout.h"
+#include "BindlessResources.h"
 #include "CompilerLibraries.h"
 #include "Manifest.h"
 #include "PathEncoding.h"
@@ -102,6 +103,10 @@ namespace origo::shaderc
         slang::TargetDesc DescribeTarget(slang::IGlobalSession& global, const Target& target,
                                          bool bindless = false)
         {
+            static constexpr slang::CompilerOptionEntry inspection{
+                slang::CompilerOptionName::DumpIRBefore,
+                {.kind = slang::CompilerOptionValueKind::String,
+                 .stringValue0 = kBindlessResourcePass}};
             static constexpr slang::CompilerOptionEntry spirvOptions[]{
                 {slang::CompilerOptionName::EmitSpirvDirectly,
                  {slang::CompilerOptionValueKind::Int, 1}},
@@ -109,6 +114,7 @@ namespace origo::shaderc
                  {slang::CompilerOptionValueKind::Int, 1}},
                 {slang::CompilerOptionName::BindlessSpaceIndex,
                  {slang::CompilerOptionValueKind::Int, 0}},
+                inspection,
             };
             slang::TargetDesc desc{};
             desc.format = target.format;
@@ -120,7 +126,12 @@ namespace origo::shaderc
             if (target.format == SLANG_SPIRV)
             {
                 desc.compilerOptionEntries = spirvOptions;
-                desc.compilerOptionEntryCount = std::size(spirvOptions) - !bindless;
+                desc.compilerOptionEntryCount = bindless ? std::size(spirvOptions) : 2;
+            }
+            else if (bindless)
+            {
+                desc.compilerOptionEntries = &inspection;
+                desc.compilerOptionEntryCount = 1;
             }
             return desc;
         }
@@ -224,6 +235,9 @@ namespace origo::shaderc
                 {
                     continue;
                 }
+                const auto records =
+                    bindless ? GetBindlessRecordTypes(*layout, bindless->bindlessStructuredTypes)
+                             : BindlessRecordTypes{};
                 std::set<shader::ShaderStage> stages;
                 for (std::size_t index = 0; index < entryPoints.size(); ++index)
                 {
@@ -244,11 +258,9 @@ namespace origo::shaderc
                     {
                         throw std::runtime_error("Invalid exported shader entry point");
                     }
-                    CompiledEntry entry{
-                        {target.containerProfile,
-                         bindless ? target.bindlessStrategy : shader::BindingStrategy::Default,
-                         variant.id, stage},
-                        name};
+                    CompiledEntry entry{{target.containerProfile, shader::BindingStrategy::Default,
+                                         variant.id, stage},
+                                        name};
                     if (bindless)
                     {
                         entry.passSizeBytes =
@@ -273,12 +285,61 @@ namespace origo::shaderc
                     result =
                         program->getEntryPointCode(static_cast<SlangInt>(index), targetIndex,
                                                    entry.code.writeRef(), diagnostics.writeRef());
-                    PrintDiagnostics(diagnostics);
+                    BindlessCodegenDiagnostics inspection;
+                    if (bindless && diagnostics)
+                    {
+                        inspection = SplitBindlessDiagnostics(
+                            static_cast<const char*>(diagnostics->getBufferPointer()));
+                        std::cerr << inspection.before << inspection.after;
+                    }
+                    else
+                    {
+                        PrintDiagnostics(diagnostics);
+                    }
                     if (SLANG_FAILED(result))
                     {
                         throw std::runtime_error(std::string("Cannot compile profile ") +
                                                  target.profile + ", variant " + variant.name +
                                                  ", entry " + name);
+                    }
+                    if (bindless)
+                    {
+                        try
+                        {
+                            ComPtr<slang::IMetadata> metadata;
+                            Check(program->getEntryPointMetadata(static_cast<SlangInt>(index),
+                                                                 targetIndex, metadata.writeRef()),
+                                  "Cannot retrieve Slang entry-point resource metadata");
+                            auto* resourceMetadata =
+                                metadata ? static_cast<slang::IBindlessResourceMetadata*>(
+                                               metadata->castAs(
+                                                   slang::IBindlessResourceMetadata::getTypeGuid()))
+                                         : nullptr;
+                            // The pinned pipeline can skip the inspection pass for an entry
+                            // without heap resources. Its post-emit metadata confirms that case.
+                            const bool inspected =
+                                !inspection.ir.empty() &&
+                                ValidateBindlessResources(inspection.ir, entry.key, records);
+                            if (inspection.ir.empty() && !resourceMetadata)
+                            {
+                                throw std::runtime_error(
+                                    "Slang did not report bindless resource usage");
+                            }
+                            if (resourceMetadata && resourceMetadata->usesBindlessResourceHeap() &&
+                                !inspected)
+                            {
+                                throw std::runtime_error(
+                                    "Slang emitted an unrecognized bindless heap access");
+                            }
+                        }
+                        catch (const std::runtime_error& error)
+                        {
+                            throw std::runtime_error(std::string(error.what()) + " [" +
+                                                     target.profile + ", variant " + variant.name +
+                                                     ", entry " + name + "]");
+                        }
+                        diagnostics.setNull();
+                        entry.key.binding = target.bindlessStrategy;
                     }
                     compiled.entries.push_back(std::move(entry));
                 }

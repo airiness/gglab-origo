@@ -128,6 +128,99 @@ def check_rejections(options, scratch):
         print(f"Rejected {name}")
 
 
+def check_resource_uses(options, scratch):
+    profiles = []
+    if options.spirv:
+        profiles.append("--spirv")
+    if options.dxc_tools:
+        profiles.append("--dxil")
+    command = [options.shaderc, "--program", "BindlessProbe::ResourceUses",
+               "--configuration", "Develop", "--include-directory", options.include]
+    helper = '#include "origo/shader/Bindless.slangh"\nusing namespace OrigoBindless;\n'
+    cases = [
+        ("storage image", """
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    let image = *DescriptorHandle<RWTexture2D<float4>>(uint2(1, 0));
+    image[id.xy] = float4(1, 0, 0, 1);
+}
+""", [], "Resource type is outside the bindless v1 ABI"),
+        ("vertex UAV write", """
+[shader("vertex")]
+float4 main(uint vertex : SV_VertexID) : SV_Position
+{
+    let output = ResolveStructuredUavUniform<uint>(1);
+    output[vertex] = vertex + 1;
+    return float4(float(vertex), 0, 0, 1);
+}
+""", ["uint"], "Bindless structured UAV access requires a compute entry"),
+        ("unlisted structured record", """
+struct Payload { uint3 words; };
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    let input = ResolveStructuredBufferUniform<Payload>(1);
+    let output = ResolveStructuredUavUniform<uint>(2);
+    output[id.x] = input[id.x + 1].words.x;
+}
+""", ["uint"], "Bindless structured record 'Payload' is missing from bindlessStructuredTypes"),
+        ("uint-only without a shared header", """
+[shader("vertex")]
+float4 draw(uint vertex : SV_VertexID) : SV_Position
+{
+    let input = ResolveStructuredBufferUniform<uint>(1);
+    return float4(float(input[vertex]), 0, 0, 1);
+}
+
+[shader("fragment")]
+float4 color() : SV_Target
+{
+    return float4(1, 0, 0, 1);
+}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    let input = ResolveStructuredBufferUniform<uint>(1);
+    let output = ResolveStructuredUavUniform<uint>(2);
+    output[id.x] = input[id.x + 1];
+}
+""", ["uint"], None),
+    ]
+    for index, (name, source, types, diagnosis) in enumerate(cases):
+        directory = scratch / f"resource-uses-{index}"
+        directory.mkdir()
+        manifest_path = directory / "programs.json"
+        manifest_path.write_text(json.dumps({
+            "namespace": "BindlessProbe",
+            "programs": [{"name": "ResourceUses", "source": "ResourceUses.slang",
+                          "binding": "bindless", "bindlessStructuredTypes": types}],
+        }), encoding="utf-8")
+        (directory / "ResourceUses.slang").write_text(helper + source, encoding="utf-8")
+        compile_args = [*command, "--manifest", manifest_path, "--output-directory", directory,
+                        "--stamp", directory / "ResourceUses.stamp"]
+        container = directory / "ResourceUses.orsc"
+        if diagnosis:
+            for profile in profiles:
+                run(*compile_args, profile, expected_error=diagnosis)
+                require(not container.exists(), f"Signed rejected program {name}")
+                print(f"Rejected {name} ({profile})")
+        else:
+            run(*compile_args, *profiles)
+            dump = run(options.shaderc, "--dump", container)
+            for stage in ("vertex", "fragment", "compute"):
+                require(dump.count(f" stage={stage} ") == len(profiles),
+                        f"Missing uint-only {stage} code")
+            header = (directory / "ResourceUses.h").read_text(encoding="utf-8")
+            require("sizeof(std::uint32_t) == 4" in header, "Missing uint stride assertion")
+            print(f"Accepted {name}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shaderc", required=True)
@@ -156,6 +249,7 @@ def main():
             check_dxil(scratch / ("1.dxil" if options.spirv else "0.dxil"), *options.dxc_tools)
         require(entries == expected, f"Unexpected container keys: {entries}")
         check_rejections(options, scratch)
+        check_resource_uses(options, scratch)
 
 
 if __name__ == "__main__":
