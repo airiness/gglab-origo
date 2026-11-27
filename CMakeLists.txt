@@ -60,7 +60,6 @@ if(ORIGO_ENABLE_D3D12)
 endif()
 
 add_subdirectory(src/core)
-add_subdirectory(src/rhi)
 add_subdirectory(src/shader)
 set_target_properties(origo_shader PROPERTIES
     ORIGO_SHADERC_BUILD_ROOT "${CMAKE_CURRENT_BINARY_DIR}"
@@ -70,6 +69,7 @@ set_target_properties(origo_shader PROPERTIES
 option(ORIGO_BUILD_SHADERC "Build the native offline shader compiler" OFF)
 set(ORIGO_SHADERC_EXECUTABLE "" CACHE FILEPATH "Path to a compatible host origo-shaderc executable")
 set(ORIGO_SHADER_PACKAGE_CACHE "" CACHE PATH "Directory containing locked shader tool archives")
+add_subdirectory(src/rhi)
 if(ORIGO_BUILD_SHADERC)
     origo_enable_shaderc()
 endif()

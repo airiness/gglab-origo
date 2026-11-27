@@ -54,19 +54,27 @@ cmake --build $build --config Develop --target origo-rhi-bindless-vulkan-device 
 ctest --test-dir $build -C Develop -V -R '^origo-rhi-bindless-'
 ```
 
-The targets use one Slang source and the locked tools to generate bytecode in
-`src/rhi/tests/bindless` under the build directory. CTest runs each enabled
-backend with small and default descriptor capacities. To select an adapter, run
-the executable directly with its bytecode path, `--adapter` and a case-sensitive
-adapter-name substring. Add `--default-capacity` for the default allocation.
+The standalone `-probe` targets share one Slang source and use the locked tools
+to generate native bytecode. The `-device` targets share another Slang source
+and consume the same `ReadBindings.orsc` produced by shaderc for the enabled
+backends. Find both artifacts under `src/rhi/tests/bindless` in the build
+directory. CTest runs each enabled backend with small and default descriptor
+capacities. To select an adapter, run the executable directly with its artifact
+path, `--adapter` and a case-sensitive adapter-name substring. Add
+`--default-capacity` for the default allocation.
 For a direct D3D12 run, set `ORIGO_D3D12_DEBUG_LAYER=1` after deploying the layer.
 Exit 77 indicates that no matching hardware adapter meets the probe requirements.
 
-The `-device` targets create views and record through the RHI. They dispatch
-again after reusing slots across view types, then compare a gated readback
-after the device enters quarantine. The test itself supplies the compute
-pipeline and the queue gate. For a direct Vulkan `-device` run, enable the
-Khronos synchronization validation layer in the environment.
+The `-device` targets create views and record through the RHI. Readbacks cover
+cross-type slot reuse, red/cyan material replacement after submitting or
+cancelling the old list, and gated execution after the device enters quarantine.
+The tests supply the native compute pipeline and queue gate. For a direct Vulkan
+`-device` run, enable the Khronos synchronization validation layer.
+
+`origo-rhi-bindless-artifact` checks the container keys and compiler rejections.
+It uses the locked DXC validator and disassembler for DXIL. Make `spirv-val`
+and `spirv-dis` available through `VULKAN_SDK` or `PATH` to check the native
+SPIR-V ABI in the same test.
 
 ### Swapchain checks
 

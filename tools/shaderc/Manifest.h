@@ -32,6 +32,8 @@ namespace origo::shaderc
         std::uint64_t id;
         std::vector<ShaderVariant> variants;
         std::vector<SharedHeader> sharedHeaders;
+        std::vector<std::string> bindlessStructuredTypes;
+        bool bindless = false;
     };
 
     class ShaderIdRegistry

@@ -41,15 +41,16 @@ namespace origo::rhi::test
             return fixture;
         }
 
-        std::vector<uint32_t> LoadShader(const std::filesystem::path& path)
+        template <typename Element>
+        std::vector<Element> LoadShader(const std::filesystem::path& path)
         {
             std::ifstream file(path, std::ios::binary | std::ios::ate);
             const auto size = static_cast<std::streamoff>(file.tellg());
-            if (size <= 0 || size % sizeof(uint32_t) != 0)
+            if (size <= 0 || size % sizeof(Element) != 0)
             {
                 throw std::runtime_error("Invalid shader bytecode size: " + path.string());
             }
-            std::vector<uint32_t> words(static_cast<size_t>(size) / sizeof(uint32_t));
+            std::vector<Element> words(static_cast<size_t>(size) / sizeof(Element));
             if (!file.seekg(0).read(reinterpret_cast<char*>(words.data()), size))
             {
                 throw std::runtime_error("Cannot read shader bytecode: " + path.string());
@@ -105,11 +106,12 @@ namespace origo::rhi::test
 int main(int argc, char** argv)
 {
     using namespace origo::rhi::test;
+    std::cout << std::unitbuf;
     try
     {
         if (argc < 2)
         {
-            throw std::runtime_error("Usage: probe BYTECODE [--adapter NAME] [--default-capacity]");
+            throw std::runtime_error("Usage: probe SHADER [--adapter NAME] [--default-capacity]");
         }
         auto capacity = kSmallCapacity;
         std::string_view adapterFilter;
@@ -129,9 +131,14 @@ int main(int argc, char** argv)
                 throw std::runtime_error("Unknown argument: " + std::string(argument));
             }
         }
-        const auto shader = LoadShader(argv[1]);
         const auto fixture = MakeFixture();
+#ifdef ORIGO_BINDLESS_DEVICE_PROBE
+        const auto shader = LoadShader<std::byte>(argv[1]);
+        CheckReadback(RunBindlessContainerProbe(shader, fixture, capacity, adapterFilter));
+#else
+        const auto shader = LoadShader<uint32_t>(argv[1]);
         CheckReadback(RunBindlessProbe(shader, fixture, capacity, adapterFilter));
+#endif
         return 0;
     }
     catch (const AdapterUnavailable& error)

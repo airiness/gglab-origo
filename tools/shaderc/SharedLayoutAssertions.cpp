@@ -102,6 +102,14 @@ namespace origo::shaderc
     {
         for (const auto& [key, use] : m_Uses)
         {
+            if (use.layout.kind == LayoutKind::Scalar)
+            {
+                Assert(header,
+                       "sizeof(" + ScalarName(use.layout.scalar) +
+                           ") == " + std::to_string(use.recordStride),
+                       key.first + " structured record stride");
+                continue;
+            }
             AssertStruct(header, use.layout);
             if (key.second == LayoutUse::StructuredBuffer)
             {

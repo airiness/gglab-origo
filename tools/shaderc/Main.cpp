@@ -20,7 +20,7 @@ namespace
     namespace shader = origo::shader;
     using namespace origo::shaderc;
 
-    constexpr std::uint32_t kToolProtocolVersion = 1;
+    constexpr std::uint32_t kToolProtocolVersion = 2;
 
     struct CompileCommand
     {
@@ -76,6 +76,10 @@ namespace
             {
                 options.compiler.configuration = value;
             }
+            else if (name == L"--include-directory")
+            {
+                options.compiler.includeDirectories.push_back(fs::absolute(value));
+            }
             else
             {
                 throw std::runtime_error("Unknown option " + ToUtf8(name));
@@ -89,7 +93,7 @@ namespace
                 "Usage: origo-shaderc --manifest file.json [--manifest file.json ...] "
                 "--program Namespace::Name --output-directory dir --stamp file "
                 "--configuration name "
-                "[--spirv] [--dxil [dxc-directory]]");
+                "[--spirv] [--dxil [dxc-directory]] [--include-directory dir ...]");
         }
         return options;
     }

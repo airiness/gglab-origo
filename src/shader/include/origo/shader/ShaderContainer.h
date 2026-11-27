@@ -19,7 +19,9 @@ namespace origo::shader
 
     enum class BindingStrategy : std::uint32_t
     {
-        Default = 0
+        Default = 0,
+        VulkanMutableV1 = 1,
+        D3d12DirectV1 = 2
     };
 
     enum class ShaderStage : std::uint32_t

@@ -1,0 +1,17 @@
+{
+  "namespace": "BindlessProbe",
+  "programs": [
+    {
+      "name": "ReadBindings",
+      "source": "ReadBindings.slang",
+      "binding": "bindless",
+      "sharedHeaders": ["BindlessProbeShared.h"],
+      "bindlessStructuredTypes": [
+        "uint",
+        "BindlessProbeAbi::Material",
+        "BindlessProbeAbi::Values",
+        "BindlessProbeAbi::Record"
+      ]
+    }
+  ]
+}

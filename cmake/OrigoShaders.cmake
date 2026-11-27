@@ -27,7 +27,7 @@ endfunction()
 
 function(origo_check_shaderc executable)
     # The protocol version covers CLI, manifests, generated headers, IDs and layout signatures.
-    set(expectedProtocol 1)
+    set(expectedProtocol 2)
     set(expectedContainer 1)
     string(JOIN ", " requestedProfiles ${ARGN})
     set(context "ORIGO_SHADERC_EXECUTABLE '${executable}' (requested profiles: ${requestedProfiles})")
@@ -179,6 +179,7 @@ function(origo_add_shaders target)
             OUTPUT "${stamp}"
             BYPRODUCTS "${outputDirectory}/${program}.h" "${container}"
             COMMAND "${shaderc}" ${compilerArguments} --manifest "${manifest}"
+                --include-directory "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/shader/include"
                 --program "${qualifiedName}" --output-directory "${outputDirectory}"
                 --stamp "${stamp}" --configuration "$<CONFIG>"
             COMMAND "${CMAKE_COMMAND}" -E touch "${stamp}"

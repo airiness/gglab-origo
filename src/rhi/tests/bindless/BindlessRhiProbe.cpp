@@ -3,6 +3,9 @@
 #include "BindingArguments.h"
 #include "ContractTestSupport.h"
 
+#include <origo/shader/ShaderContainer.h>
+
+#include <cstring>
 #include <iostream>
 #include <limits>
 
@@ -21,6 +24,43 @@ namespace origo::rhi::test
         constexpr AccessScope kShaderWrite{PipelineStage::ComputeShader, Access::ShaderReadWrite};
         constexpr AccessScope kConstantRead{PipelineStage::ComputeShader, Access::ConstantRead};
         constexpr AccessScope kHostRead{PipelineStage::Host, Access::HostRead};
+
+        std::unique_ptr<ComputeDispatch> OpenCompute(Device& device,
+                                                     const shader::ShaderContainer& container)
+        {
+            const auto strategy = device.GetBindlessInfo()->strategy;
+            const bool vulkan = strategy == BindlessStrategy::VulkanMutableV1;
+            const shader::ShaderKey key{
+                vulkan ? shader::TargetProfile::VulkanSpirv16 : shader::TargetProfile::D3d12Sm66,
+                vulkan ? shader::BindingStrategy::VulkanMutableV1
+                       : shader::BindingStrategy::D3d12DirectV1,
+                probeShader::kDefaultVariantId, shader::ShaderStage::Compute};
+            const shader::ShaderIdentity expected{probeShader::kProgramId,
+                                                  probeShader::kLayoutSignature};
+            auto defaultKey = key;
+            defaultKey.binding = shader::BindingStrategy::Default;
+            const auto defaultResult = container.FindEntry(expected, defaultKey);
+            const auto* defaultError = std::get_if<shader::ContainerError>(&defaultResult);
+            Require(defaultError && *defaultError == shader::ContainerError::EntryNotFound,
+                    "bindless container accepted a default binding key");
+            const auto wrongLayout =
+                container.FindEntry({expected.programId, expected.layoutSignature ^ 1}, key);
+            const auto* layoutError = std::get_if<shader::ContainerError>(&wrongLayout);
+            Require(layoutError && *layoutError == shader::ContainerError::LayoutMismatch,
+                    "bindless container accepted a different shared layout");
+            const auto result = container.FindEntry(expected, key);
+            if (const auto* error = std::get_if<shader::ContainerError>(&result))
+            {
+                throw std::runtime_error(std::string(shader::DescribeContainerError(*error)));
+            }
+            const auto& entry = std::get<shader::ShaderEntry>(result);
+            Require(entry.threadGroupSize == std::array<uint32_t, 3>{kLaneCount, 1, 1} &&
+                        entry.bytecode.size() % sizeof(uint32_t) == 0,
+                    "unexpected compute artifact metadata");
+            std::vector<uint32_t> words(entry.bytecode.size() / sizeof(uint32_t));
+            std::memcpy(words.data(), entry.bytecode.data(), entry.bytecode.size());
+            return CreateCompute(device, words, entry.entryPoint);
+        }
 
         Device CreateDevice(Instance& instance, BindlessDesc request, std::string_view filter,
                             bool checkCapacity)
@@ -223,14 +263,15 @@ namespace origo::rhi::test
                     uav.GetHandle(),
                     samplerA,
                     samplerB};
-                const auto push = std::as_bytes(std::span(fixture.push)).first(16);
+                const auto push = std::as_bytes(std::span(fixture.push))
+                                      .first(probeShader::kDefaultComputePushSizeBytes);
                 const detail::BindingArguments arguments{
                     detail::PassConstants{input.GetHandle(), kPassOffset, kPassSize}, push,
                     descriptors};
-                Check(detail::BindingAccess::RecordCompute(list, arguments, {16, 16}));
+                Check(detail::BindingAccess::RecordCompute(list, arguments, kProbeLayout));
                 compute.Dispatch(queue);
                 Check(list.Barrier(output.GetHandle(), kShaderWrite, kShaderWrite));
-                Check(detail::BindingAccess::RecordCompute(list, arguments, {16, 16}));
+                Check(detail::BindingAccess::RecordCompute(list, arguments, kProbeLayout));
                 compute.Dispatch(queue);
                 Check(list.Barrier(output.GetHandle(), kShaderWrite, kCopyRead));
                 auto copied = Take(list.CopyBufferToReadback(
@@ -267,10 +308,16 @@ namespace origo::rhi::test
         }
     }
 
-    std::vector<std::byte> RunBindlessProbe(std::span<const uint32_t> shader,
-                                            const Fixture& fixture, Capacity capacity,
-                                            std::string_view adapterFilter)
+    std::vector<std::byte> RunBindlessContainerProbe(std::span<const std::byte> bytes,
+                                                     const Fixture& fixture, Capacity capacity,
+                                                     std::string_view adapterFilter)
     {
+        const auto opened = shader::ShaderContainer::Open(bytes);
+        if (const auto* error = std::get_if<shader::ContainerError>(&opened))
+        {
+            throw std::runtime_error(std::string(shader::DescribeContainerError(*error)));
+        }
+        const auto& container = std::get<shader::ShaderContainer>(opened);
         auto instance = Take(Instance::Create({GetProbeBackend()}));
         for (const auto& detail : instance.GetBackendDetails())
         {
@@ -280,7 +327,7 @@ namespace origo::rhi::test
         std::vector<std::byte> expected;
         {
             auto device = CreateDevice(instance, request, adapterFilter, true);
-            auto compute = CreateCompute(device, shader);
+            auto compute = OpenCompute(device, container);
             {
                 Scene scene(device, fixture);
                 expected = Readback(device, scene, *compute, fixture);
@@ -291,9 +338,21 @@ namespace origo::rhi::test
             compute.reset();
             Check(std::move(device).Shutdown());
         }
+        for (const bool submitOld : {true, false})
+        {
+            auto device = CreateDevice(instance, {11, 3}, adapterFilter, false);
+            auto compute = OpenCompute(device, container);
+            if (submitOld)
+            {
+                CheckIndependentBindings(device, *compute, fixture);
+            }
+            CheckVersionReplacement(device, *compute, fixture, submitOld);
+            compute.reset();
+            Check(std::move(device).Shutdown());
+        }
 
         auto device = CreateDevice(instance, request, adapterFilter, false);
-        auto compute = CreateCompute(device, shader);
+        auto compute = OpenCompute(device, container);
         auto scene = std::make_unique<Scene>(device, fixture);
         auto gate = compute->Block(device, scene->readback.GetHandle());
         auto& queue = device.GetGraphicsQueue();

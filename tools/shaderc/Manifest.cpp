@@ -117,7 +117,8 @@ namespace origo::shaderc
         ShaderProgram ParseProgram(const Json& object, const std::string& nameSpace,
                                    const fs::path& origin, ShaderIdRegistry& ids)
         {
-            CheckFields(object, {"name", "source", "variants", "sharedHeaders"});
+            CheckFields(object, {"name", "source", "variants", "sharedHeaders", "binding",
+                                 "bindlessStructuredTypes"});
             auto name = object.at("name").get<std::string>();
             if (!IsPascalIdentifier(name))
             {
@@ -140,6 +141,48 @@ namespace origo::shaderc
                                   id,
                                   {},
                                   {}};
+            if (const auto binding = object.find("binding"); binding != object.end())
+            {
+                if (*binding != "bindless")
+                {
+                    throw std::runtime_error("Expected binding to be 'bindless'");
+                }
+                program.bindless = true;
+            }
+            if (const auto types = object.find("bindlessStructuredTypes"); types != object.end())
+            {
+                if (!program.bindless || !types->is_array())
+                {
+                    throw std::runtime_error(
+                        "bindlessStructuredTypes requires bindless and an array of types");
+                }
+                for (const auto& value : *types)
+                {
+                    auto type = value.get<std::string>();
+                    std::string_view rest = type;
+                    for (;;)
+                    {
+                        const auto separator = rest.find("::");
+                        if (!IsIdentifier(rest.substr(0, separator)))
+                        {
+                            throw std::runtime_error("Invalid bindless structured type '" + type +
+                                                     "'");
+                        }
+                        if (separator == std::string_view::npos)
+                        {
+                            break;
+                        }
+                        rest.remove_prefix(separator + 2);
+                    }
+                    auto& names = program.bindlessStructuredTypes;
+                    if (std::ranges::find(names, type) != names.end())
+                    {
+                        throw std::runtime_error("Duplicate bindless structured type '" + type +
+                                                 "'");
+                    }
+                    names.push_back(std::move(type));
+                }
+            }
             if (const auto headers = object.find("sharedHeaders"); headers != object.end())
             {
                 if (!headers->is_array())

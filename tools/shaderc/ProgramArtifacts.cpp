@@ -6,6 +6,7 @@
 #include "ShaderCompiler.h"
 #include "ShaderContainerWriter.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
@@ -85,7 +86,8 @@ namespace origo::shaderc
         }
 
         std::string GenerateHeader(const ShaderProgram& declaration, const SharedLayout& layout,
-                                   shader::ShaderIdentity identity)
+                                   shader::ShaderIdentity identity,
+                                   std::span<const CompiledEntry> entries)
         {
             std::string header = "#pragma once\n\n#include <cstdint>\n";
             if (!layout.Empty())
@@ -107,6 +109,34 @@ namespace origo::shaderc
                 const auto identifier = variant.name == "default" ? "Default" : variant.name;
                 header += "    inline constexpr std::uint64_t k" + identifier +
                           "VariantId = " + std::to_string(variant.id) + "ull;\n";
+                if (declaration.bindless)
+                {
+                    constexpr std::pair<shader::ShaderStage, std::string_view> stages[]{
+                        {shader::ShaderStage::Vertex, "Vertex"},
+                        {shader::ShaderStage::Fragment, "Fragment"},
+                        {shader::ShaderStage::Compute, "Compute"},
+                    };
+                    for (const auto& [stage, name] : stages)
+                    {
+                        const auto entry = std::ranges::find_if(
+                            entries,
+                            [&](const CompiledEntry& item)
+                            {
+                                return item.key.variantId == variant.id && item.key.stage == stage;
+                            });
+                        if (entry != entries.end())
+                        {
+                            const auto prefix = "    inline constexpr std::uint32_t k" +
+                                                identifier + std::string(name);
+                            header += prefix +
+                                      "PassSizeBytes = " + std::to_string(entry->passSizeBytes) +
+                                      "u;\n";
+                            header += prefix +
+                                      "PushSizeBytes = " + std::to_string(entry->pushSizeBytes) +
+                                      "u;\n";
+                        }
+                    }
+                }
             }
             header += "}\n";
             layout.AppendAssertions(header);
@@ -165,7 +195,8 @@ namespace origo::shaderc
             throw std::runtime_error(std::string(shader::DescribeContainerError(*error)));
         }
         const auto& bytes = std::get<std::vector<std::byte>>(encoded);
-        const auto header = GenerateHeader(declaration, compiled.sharedLayout, identity);
+        const auto header =
+            GenerateHeader(declaration, compiled.sharedLayout, identity, compiled.entries);
 
         fs::create_directories(outputDirectory);
         WriteHeader(outputDirectory / (declaration.name + ".h"), header);

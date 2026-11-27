@@ -114,9 +114,11 @@ namespace origo::rhi::test
                 }
             }
 
+            void Release() override { CheckVk(Open(), "release queue gate"); }
+
             std::vector<std::byte> Finish(uint64_t value) override
             {
-                CheckVk(Open(), "release gate after quarantine");
+                Release();
                 const VkSemaphoreWaitInfo wait{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
                                                .semaphoreCount = 1,
                                                .pSemaphores = &m_Timeline,
@@ -207,7 +209,8 @@ namespace origo::rhi::test
         return BackendKind::Vulkan;
     }
 
-    std::unique_ptr<ComputeDispatch> CreateCompute(Device& device, std::span<const uint32_t> shader)
+    std::unique_ptr<ComputeDispatch> CreateCompute(Device& device, std::span<const uint32_t> shader,
+                                                   std::string_view entryPoint)
     {
         CheckLayoutLimits();
         const auto& backend = static_cast<vulkan::Device&>(DeviceAccess::Backend(device));
@@ -221,12 +224,13 @@ namespace origo::rhi::test
         VkShaderModule module = VK_NULL_HANDLE;
         CheckVk(vkCreateShaderModule(native, &shaderInfo, nullptr, &module),
                 "create shader module");
+        const std::string name(entryPoint);
         const VkComputePipelineCreateInfo info{
             .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
             .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                       .stage = VK_SHADER_STAGE_COMPUTE_BIT,
                       .module = module,
-                      .pName = "main"},
+                      .pName = name.c_str()},
             .layout = bindless.GetLayout()};
         const auto result =
             vkCreateComputePipelines(native, VK_NULL_HANDLE, 1, &info, nullptr, &compute->pipeline);

@@ -19,6 +19,8 @@ origo_source_tree(origo_shader_manifest .)
 set_property(TARGET origo_shader_manifest PROPERTY FOLDER "Tools")
 
 add_executable(origo-shaderc
+    BindlessLayout.cpp
+    BindlessLayout.h
     ContainerFiles.cpp
     ContainerFiles.h
     Main.cpp

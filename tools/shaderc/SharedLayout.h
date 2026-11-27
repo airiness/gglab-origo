@@ -55,7 +55,8 @@ namespace origo::shaderc
     class SharedLayout
     {
     public:
-        void Add(slang::ProgramLayout& layout, std::string_view variant, std::string_view profile);
+        void Add(slang::ProgramLayout& layout, std::string_view variant, std::string_view profile,
+                 const std::vector<std::string>& bindlessStructuredTypes = {});
         [[nodiscard]] bool Empty() const { return m_Uses.empty(); }
         [[nodiscard]] std::uint64_t GetSignature() const;
         void AppendAssertions(std::string& header) const;
@@ -76,8 +77,9 @@ namespace origo::shaderc
             std::string profile;
         };
 
-        [[nodiscard]] static std::map<Key, Use> CollectUses(slang::ProgramLayout& program,
-                                                            const std::string& location);
+        [[nodiscard]] static std::map<Key, Use>
+        CollectUses(slang::ProgramLayout& program, const std::string& location,
+                    const std::vector<std::string>& bindlessStructuredTypes);
 
         std::map<Key, Use> m_Uses;
         std::map<std::string, Variant, std::less<>> m_Variants;

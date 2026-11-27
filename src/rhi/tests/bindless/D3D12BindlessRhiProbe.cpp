@@ -42,10 +42,15 @@ namespace origo::rhi::test
                 }
             }
 
+            void Release() override
+            {
+                CheckHr(m_Gate->Signal(1), "release queue gate");
+                m_Opened = true;
+            }
+
             std::vector<std::byte> Finish(uint64_t value) override
             {
-                CheckHr(m_Gate->Signal(1), "release gate after quarantine");
-                m_Opened = true;
+                Release();
                 CheckHr(m_Timeline->SetEventOnCompletion(value, nullptr),
                         "wait on retained queue timeline");
                 CheckHr(m_Native->GetDeviceRemovedReason(), "retained device state");
@@ -104,7 +109,8 @@ namespace origo::rhi::test
         return BackendKind::D3D12;
     }
 
-    std::unique_ptr<ComputeDispatch> CreateCompute(Device& device, std::span<const uint32_t> shader)
+    std::unique_ptr<ComputeDispatch> CreateCompute(Device& device, std::span<const uint32_t> shader,
+                                                   std::string_view)
     {
         const auto& native = static_cast<d3d12::Device&>(DeviceAccess::Backend(device));
         const auto& bindless = static_cast<const d3d12::Bindless&>(DeviceAccess::Bindless(device));

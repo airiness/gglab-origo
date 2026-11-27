@@ -1,5 +1,6 @@
 #include "ShaderCompiler.h"
 
+#include "BindlessLayout.h"
 #include "CompilerLibraries.h"
 #include "Manifest.h"
 #include "PathEncoding.h"
@@ -25,10 +26,17 @@ namespace origo::shaderc
             SlangCompileTarget format;
             const char* profile;
             shader::TargetProfile containerProfile;
+            shader::BindingStrategy bindlessStrategy;
+            std::string_view bindingOptions;
+            bool emit = true;
         };
 
-        constexpr Target kSpirv{SLANG_SPIRV, "spirv_1_6", shader::TargetProfile::VulkanSpirv16};
-        constexpr Target kDxil{SLANG_DXIL, "sm_6_6", shader::TargetProfile::D3d12Sm66};
+        constexpr Target kSpirv{SLANG_SPIRV, "spirv_1_6", shader::TargetProfile::VulkanSpirv16,
+                                shader::BindingStrategy::VulkanMutableV1,
+                                "vulkan-mutable-v1:set0-s0-r2/set1-ubo0/push64:vfc"};
+        constexpr Target kDxil{SLANG_DXIL, "sm_6_6", shader::TargetProfile::D3d12Sm66,
+                               shader::BindingStrategy::D3d12DirectV1,
+                               "d3d12-direct-v1:b0-b1-space1/root-constants16:vfc"};
 
         fs::path FromUtf8(std::string_view utf8)
         {
@@ -91,13 +99,16 @@ namespace origo::shaderc
                                  "glslang_compile_1_3");
         }
 
-        slang::TargetDesc DescribeTarget(slang::IGlobalSession& global, const Target& target)
+        slang::TargetDesc DescribeTarget(slang::IGlobalSession& global, const Target& target,
+                                         bool bindless = false)
         {
             static constexpr slang::CompilerOptionEntry spirvOptions[]{
                 {slang::CompilerOptionName::EmitSpirvDirectly,
                  {slang::CompilerOptionValueKind::Int, 1}},
                 {slang::CompilerOptionName::VulkanUseEntryPointName,
                  {slang::CompilerOptionValueKind::Int, 1}},
+                {slang::CompilerOptionName::BindlessSpaceIndex,
+                 {slang::CompilerOptionValueKind::Int, 0}},
             };
             slang::TargetDesc desc{};
             desc.format = target.format;
@@ -109,7 +120,7 @@ namespace origo::shaderc
             if (target.format == SLANG_SPIRV)
             {
                 desc.compilerOptionEntries = spirvOptions;
-                desc.compilerOptionEntryCount = std::size(spirvOptions);
+                desc.compilerOptionEntryCount = std::size(spirvOptions) - !bindless;
             }
             return desc;
         }
@@ -132,6 +143,7 @@ namespace origo::shaderc
         void CompileVariant(slang::IGlobalSession& global, slang::SessionDesc desc,
                             const fs::path& sourcePath, const ShaderVariant& variant,
                             std::span<const Target> targets, CompiledProgram& compiled,
+                            const ShaderProgram* bindless = nullptr,
                             const char* inMemorySource = nullptr)
         {
             std::vector<slang::PreprocessorMacroDesc> macros;
@@ -176,6 +188,7 @@ namespace origo::shaderc
             PrintDiagnostics(diagnostics);
             Check(result, "Cannot link the shader program");
 
+            std::vector<BindlessBlocks> firstLayout;
             for (SlangInt targetIndex = 0; targetIndex < desc.targetCount; ++targetIndex)
             {
                 const auto& target = targets[static_cast<std::size_t>(targetIndex)];
@@ -186,7 +199,31 @@ namespace origo::shaderc
                     throw std::runtime_error("Cannot reflect the declared shader entry points");
                 }
                 // Read the linked declaration layout before target code generation strips unused data.
-                compiled.sharedLayout.Add(*layout, variant.name, target.profile);
+                std::vector<BindlessBlocks> blocks;
+                if (bindless)
+                {
+                    blocks = ValidateBindlessLayout(*layout, target.containerProfile);
+                    if (targetIndex == 0)
+                    {
+                        firstLayout = blocks;
+                    }
+                    else if (firstLayout != blocks)
+                    {
+                        throw std::runtime_error(
+                            "Bindless pass/push slots disagree across targets in variant '" +
+                            variant.name + "'");
+                    }
+                    compiled.sharedLayout.Add(*layout, variant.name, target.profile,
+                                              bindless->bindlessStructuredTypes);
+                }
+                else
+                {
+                    compiled.sharedLayout.Add(*layout, variant.name, target.profile);
+                }
+                if (!target.emit)
+                {
+                    continue;
+                }
                 std::set<shader::ShaderStage> stages;
                 for (std::size_t index = 0; index < entryPoints.size(); ++index)
                 {
@@ -207,9 +244,18 @@ namespace origo::shaderc
                     {
                         throw std::runtime_error("Invalid exported shader entry point");
                     }
-                    CompiledEntry entry{{target.containerProfile, shader::BindingStrategy::Default,
-                                         variant.id, stage},
-                                        name};
+                    CompiledEntry entry{
+                        {target.containerProfile,
+                         bindless ? target.bindlessStrategy : shader::BindingStrategy::Default,
+                         variant.id, stage},
+                        name};
+                    if (bindless)
+                    {
+                        entry.passSizeBytes =
+                            blocks[index].pass ? blocks[index].pass->sizeBytes : 0;
+                        entry.pushSizeBytes =
+                            blocks[index].push ? blocks[index].push->sizeBytes : 0;
+                    }
                     if (stage == shader::ShaderStage::Compute)
                     {
                         std::array<SlangUInt, 3> sizes{};
@@ -275,14 +321,24 @@ namespace origo::shaderc
         if (options.spirv)
         {
             CheckSpirvOptimizer();
-            targets.push_back(kSpirv);
         }
         if (options.dxil)
         {
-            targets.push_back(kDxil);
             dxcVersion =
                 ConfigureDxc(*global.get(), options.dxcDirectory.empty() ? GetHostToolDirectory()
                                                                          : options.dxcDirectory);
+        }
+        // A single-backend build still compares declaration layouts. Only emitted targets
+        // run their native code generator and use their downstream compiler libraries.
+        if (options.spirv || declaration.bindless)
+        {
+            targets.push_back(kSpirv);
+            targets.back().emit = options.spirv;
+        }
+        if (options.dxil || declaration.bindless)
+        {
+            targets.push_back(kDxil);
+            targets.back().emit = options.dxil;
         }
 
         const bool debug = options.configuration == L"Debug";
@@ -300,16 +356,25 @@ namespace origo::shaderc
         std::vector<slang::TargetDesc> targetDescriptions;
         for (const Target& target : targets)
         {
-            targetDescriptions.push_back(DescribeTarget(*global.get(), target));
+            targetDescriptions.push_back(
+                DescribeTarget(*global.get(), target, declaration.bindless));
         }
 
-        const std::string searchPath = ToUtf8(declaration.source.parent_path());
-        const char* searchPaths[] = {searchPath.c_str()};
+        std::vector<std::string> includeNames{ToUtf8(declaration.source.parent_path())};
+        for (const auto& directory : options.includeDirectories)
+        {
+            includeNames.push_back(ToUtf8(directory));
+        }
+        std::vector<const char*> searchPaths;
+        for (const auto& path : includeNames)
+        {
+            searchPaths.push_back(path.c_str());
+        }
         slang::SessionDesc desc{};
         desc.targets = targetDescriptions.data();
         desc.targetCount = static_cast<SlangInt>(targetDescriptions.size());
-        desc.searchPaths = searchPaths;
-        desc.searchPathCount = std::size(searchPaths);
+        desc.searchPaths = searchPaths.data();
+        desc.searchPathCount = static_cast<SlangInt>(searchPaths.size());
         desc.defaultMatrixLayoutMode = SLANG_MATRIX_LAYOUT_COLUMN_MAJOR;
         desc.compilerOptionEntries = compilerOptions;
         desc.compilerOptionEntryCount = std::size(compilerOptions);
@@ -322,7 +387,8 @@ namespace origo::shaderc
         }
         for (const auto& variant : declaration.variants)
         {
-            CompileVariant(*global.get(), desc, declaration.source, variant, targets, compiled);
+            CompileVariant(*global.get(), desc, declaration.source, variant, targets, compiled,
+                           declaration.bindless ? &declaration : nullptr);
         }
 
         compiled.slangVersion = slangVersion;
@@ -336,7 +402,14 @@ namespace origo::shaderc
         }
         for (const auto& target : targets)
         {
-            compiled.compilerOptionFields.push_back(target.profile);
+            if (target.emit)
+            {
+                compiled.compilerOptionFields.push_back(target.profile);
+                if (declaration.bindless)
+                {
+                    compiled.compilerOptionFields.push_back(target.bindingOptions);
+                }
+            }
         }
         return compiled;
     }
@@ -369,7 +442,7 @@ namespace origo::shaderc
         desc.compilerOptionEntryCount = 1;
         CompiledProgram compiled(global);
         CompileVariant(*global.get(), desc, "origo_profile.slang", ShaderVariant{"default", 0, {}},
-                       targets, compiled,
+                       targets, compiled, nullptr,
                        "[shader(\"compute\")]\n[numthreads(1,1,1)]\nvoid checkProfile() {}");
     }
 }

@@ -45,9 +45,13 @@ namespace origo::shader
 
         bool IsKnown(const ShaderKey& key)
         {
-            return (key.profile == TargetProfile::VulkanSpirv16 ||
-                    key.profile == TargetProfile::D3d12Sm66) &&
-                   key.binding == BindingStrategy::Default &&
+            const bool compatible = (key.profile == TargetProfile::VulkanSpirv16 &&
+                                     (key.binding == BindingStrategy::Default ||
+                                      key.binding == BindingStrategy::VulkanMutableV1)) ||
+                                    (key.profile == TargetProfile::D3d12Sm66 &&
+                                     (key.binding == BindingStrategy::Default ||
+                                      key.binding == BindingStrategy::D3d12DirectV1));
+            return compatible &&
                    (key.stage == ShaderStage::Vertex || key.stage == ShaderStage::Fragment ||
                     key.stage == ShaderStage::Compute);
         }

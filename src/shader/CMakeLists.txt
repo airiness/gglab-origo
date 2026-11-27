@@ -9,6 +9,7 @@ target_sources(origo_shader PUBLIC
     FILE_SET HEADERS
     BASE_DIRS include
     FILES
+        include/origo/shader/Bindless.slangh
         include/origo/shader/ShaderContainer.h
         include/origo/shader/SharedTypes.h
 )
