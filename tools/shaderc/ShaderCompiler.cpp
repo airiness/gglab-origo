@@ -7,6 +7,7 @@
 #include "Manifest.h"
 #include "PathEncoding.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <format>
@@ -167,11 +168,59 @@ namespace origo::shaderc
             }
         }
 
+        std::vector<ComPtr<slang::IEntryPoint>>
+        DiscoverEntryPoints(slang::IModule& module, const ShaderProgram* declaration,
+                            const ShaderVariant& variant)
+        {
+            const auto requested = declaration
+                                       ? std::span<const std::string>(declaration->entryPoints)
+                                       : std::span<const std::string>{};
+            std::set<std::string_view> found;
+            std::vector<ComPtr<slang::IEntryPoint>> entries;
+            for (SlangInt32 index = 0; index < module.getDefinedEntryPointCount(); ++index)
+            {
+                ComPtr<slang::IEntryPoint> entry;
+                Check(module.getDefinedEntryPoint(index, entry.writeRef()),
+                      "Cannot discover shader entry point");
+                if (!requested.empty())
+                {
+                    auto* function = entry->getFunctionReflection();
+                    const auto* name = function ? function->getName() : nullptr;
+                    if (!name || !std::binary_search(requested.begin(), requested.end(),
+                                                     std::string_view(name)))
+                    {
+                        continue;
+                    }
+                    if (!found.insert(name).second)
+                    {
+                        throw std::runtime_error("Ambiguous shader entry point '" +
+                                                 std::string(name) + "' in program '" +
+                                                 declaration->qualifiedName + "' variant '" +
+                                                 variant.name + "'");
+                    }
+                }
+                entries.push_back(std::move(entry));
+            }
+            for (const auto& name : requested)
+            {
+                if (!found.contains(name))
+                {
+                    throw std::runtime_error("Missing shader entry point '" + name +
+                                             "' in program '" + declaration->qualifiedName +
+                                             "' variant '" + variant.name + "'");
+                }
+            }
+            if (entries.empty())
+            {
+                throw std::runtime_error("No declared shader entry points");
+            }
+            return entries;
+        }
+
         void CompileVariant(slang::IGlobalSession& global, slang::SessionDesc desc,
                             const fs::path& sourcePath, const ShaderVariant& variant,
                             std::span<const Target> targets, CompiledProgram& compiled,
-                            const ShaderProgram* bindless = nullptr,
-                            const char* inMemorySource = nullptr)
+                            const ShaderProgram* declaration, const char* inMemorySource = nullptr)
         {
             std::vector<slang::PreprocessorMacroDesc> macros;
             for (const auto& [name, value] : variant.macros)
@@ -191,17 +240,14 @@ namespace origo::shaderc
                                                           inMemorySource, diagnostics.writeRef())
                     : session->loadModule(source.c_str(), diagnostics.writeRef());
             PrintDiagnostics(diagnostics);
-            if (!module || module->getDefinedEntryPointCount() == 0)
+            if (!module)
             {
                 throw std::runtime_error("No declared shader entry points");
             }
-            std::vector<ComPtr<slang::IEntryPoint>> entryPoints;
+            const auto entryPoints = DiscoverEntryPoints(*module, declaration, variant);
             std::vector<slang::IComponentType*> components{module};
-            for (SlangInt32 i = 0; i < module->getDefinedEntryPointCount(); ++i)
+            for (const auto& entry : entryPoints)
             {
-                auto& entry = entryPoints.emplace_back();
-                Check(module->getDefinedEntryPoint(i, entry.writeRef()),
-                      "Cannot discover shader entry point");
                 components.push_back(entry.get());
             }
             ComPtr<slang::IComponentType> composite;
@@ -215,6 +261,7 @@ namespace origo::shaderc
             PrintDiagnostics(diagnostics);
             Check(result, "Cannot link the shader program");
 
+            const auto* bindless = declaration && declaration->bindless ? declaration : nullptr;
             std::vector<BindlessBlocks> firstLayout;
             for (SlangInt targetIndex = 0; targetIndex < desc.targetCount; ++targetIndex)
             {
@@ -465,7 +512,7 @@ namespace origo::shaderc
         for (const auto& variant : declaration.variants)
         {
             CompileVariant(*global.get(), desc, declaration.source, variant, targets, compiled,
-                           declaration.bindless ? &declaration : nullptr);
+                           &declaration);
         }
 
         compiled.slangVersion = slangVersion;

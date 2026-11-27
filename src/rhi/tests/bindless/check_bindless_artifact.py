@@ -91,14 +91,29 @@ def check_dxil(binary, dxc, dxv):
 def check_rejections(options, scratch):
     source_dir = Path(__file__).resolve().parent
     manifest = json.loads((source_dir / "programs.json").read_text())
-    source = (source_dir / "ReadBindings.slang").read_text()
+    source = (source_dir / "ReadBindings.slang").read_text() + """
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void otherEntry() {}
+"""
     header = (source_dir / "BindlessProbeShared.h").read_text()
+    program = manifest["programs"][0]
+    program["entryPoints"] = ["main"]
     manifest_path = scratch / "programs.json"
     command = [options.shaderc, "--manifest", manifest_path, "--program",
                "BindlessProbe::ReadBindings", "--output-directory", scratch,
                "--stamp", scratch / "probe.stamp", "--configuration", "Develop",
                "--include-directory", options.include]
     command.append("--spirv" if options.spirv else "--dxil")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (scratch / "ReadBindings.slang").write_text(source, encoding="utf-8")
+    (scratch / "BindlessProbeShared.h").write_text(header, encoding="utf-8")
+    run(*command)
+    dump = run(options.shaderc, "--dump", scratch / "ReadBindings.orsc")
+    entries = [line for line in dump.splitlines() if line.startswith("[")]
+    require(len(entries) == 1 and 'stage=compute entry="main"' in entries[0],
+            "Bindless explicit selection should emit only the requested entry")
+
     cases = [
         ("wrong Vulkan slot", source.replace("vk::binding(0, 1)", "vk::binding(2, 1)"),
          header, [], "occupies a binding outside the ABI"),
@@ -117,7 +132,6 @@ def check_rejections(options, scratch):
                                                                "uint3 data;"),
          [], "structured record stride"),
     ]
-    program = manifest["programs"][0]
     full_types = program["bindlessStructuredTypes"]
     for name, shader_source, shared_header, extra_types, diagnosis in cases:
         program["bindlessStructuredTypes"] = full_types + extra_types

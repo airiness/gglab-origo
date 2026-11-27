@@ -30,6 +30,7 @@ namespace origo::shaderc
         std::string qualifiedName;
         std::filesystem::path source;
         std::uint64_t id;
+        std::vector<std::string> entryPoints;
         std::vector<ShaderVariant> variants;
         std::vector<SharedHeader> sharedHeaders;
         std::vector<std::string> bindlessStructuredTypes;

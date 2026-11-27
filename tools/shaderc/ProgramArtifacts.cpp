@@ -46,14 +46,23 @@ namespace origo::shaderc
         }
 
         std::uint64_t HashCompilerOptions(std::span<const std::string_view> fields,
-                                          std::span<const ShaderVariant> variants)
+                                          const ShaderProgram& declaration)
         {
             std::uint64_t hash = kFnv1aOffsetBasis;
             for (const auto field : fields)
             {
                 HashField(hash, field);
             }
-            for (const auto& variant : variants)
+            if (!declaration.entryPoints.empty())
+            {
+                HashField(hash, "entry-points");
+                HashField(hash, std::to_string(declaration.entryPoints.size()));
+                for (const auto& name : declaration.entryPoints)
+                {
+                    HashField(hash, name);
+                }
+            }
+            for (const auto& variant : declaration.variants)
             {
                 HashField(hash, variant.name);
                 HashField(hash, std::to_string(variant.macros.size()));
@@ -174,8 +183,7 @@ namespace origo::shaderc
         }
         depfile += '\n';
 
-        const auto optionsHash =
-            HashCompilerOptions(compiled.compilerOptionFields, declaration.variants);
+        const auto optionsHash = HashCompilerOptions(compiled.compilerOptionFields, declaration);
         std::vector<shader::ShaderEntry> entries;
         for (const auto& entry : compiled.entries)
         {

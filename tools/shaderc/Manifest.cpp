@@ -119,8 +119,8 @@ namespace origo::shaderc
         ShaderProgram ParseProgram(const Json& object, const std::string& nameSpace,
                                    const fs::path& origin, ShaderIdRegistry& ids)
         {
-            CheckFields(object, {"name", "source", "variants", "sharedHeaders", "binding",
-                                 "bindlessStructuredTypes"});
+            CheckFields(object, {"name", "source", "entryPoints", "variants", "sharedHeaders",
+                                 "binding", "bindlessStructuredTypes"});
             auto name = object.at("name").get<std::string>();
             if (!IsPascalIdentifier(name))
             {
@@ -142,7 +142,32 @@ namespace origo::shaderc
                                   fs::absolute(origin.parent_path() / relative).lexically_normal(),
                                   id,
                                   {},
+                                  {},
                                   {}};
+            if (const auto entries = object.find("entryPoints"); entries != object.end())
+            {
+                if (!entries->is_array() || entries->empty())
+                {
+                    throw std::runtime_error("entryPoints must be a nonempty array in program '" +
+                                             qualified + "'");
+                }
+                for (const auto& value : *entries)
+                {
+                    if (!value.is_string() || !IsIdentifier(value.get_ref<const std::string&>()))
+                    {
+                        throw std::runtime_error("Invalid entry point name in program '" +
+                                                 qualified + "'");
+                    }
+                    program.entryPoints.push_back(value.get<std::string>());
+                }
+                std::ranges::sort(program.entryPoints);
+                const auto duplicate = std::ranges::adjacent_find(program.entryPoints);
+                if (duplicate != program.entryPoints.end())
+                {
+                    throw std::runtime_error("Duplicate entry point '" + *duplicate +
+                                             "' in program '" + qualified + "'");
+                }
+            }
             if (const auto binding = object.find("binding"); binding != object.end())
             {
                 if (*binding != "bindless")

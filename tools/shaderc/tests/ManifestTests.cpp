@@ -99,6 +99,15 @@ int main()
 {
     CheckIds();
     CheckInvalidManifest(
+        R"({"namespace":"Tests","programs":[{"name":"One","source":"One.slang","entryPoints":[]}]})",
+        "entryPoints must be a nonempty array");
+    CheckInvalidManifest(
+        R"({"namespace":"Tests","programs":[{"name":"One","source":"One.slang","entryPoints":[7]}]})",
+        "Invalid entry point name");
+    CheckInvalidManifest(
+        R"({"namespace":"Tests","programs":[{"name":"One","source":"One.slang","entryPoints":["first","last","first"]}]})",
+        "Duplicate entry point 'first'");
+    CheckInvalidManifest(
         R"({"namespace":"Tests","programs":[{"name":"One","source":"One.slang"},{"name":"One","source":"Two.slang"}]})",
         "Duplicate shader name");
     CheckInvalidManifest(
