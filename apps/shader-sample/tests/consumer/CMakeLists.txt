@@ -17,9 +17,10 @@ add_subdirectory("${origoRoot}" origo)
 if(consumer STREQUAL "shaders")
     add_executable(consumer "${sample}/Main.cpp")
     target_link_libraries(consumer PRIVATE origo::shader)
+    get_property(shaderProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
     target_compile_definitions(consumer PRIVATE
-        ORIGO_SHADER_SAMPLE_SPIRV=$<BOOL:$<TARGET_EXISTS:origo_rhi_vulkan>>
-        ORIGO_SHADER_SAMPLE_DXIL=$<BOOL:$<TARGET_EXISTS:origo_rhi_d3d12>>
+        "ORIGO_SHADER_SAMPLE_SPIRV=$<IN_LIST:spirv_1_6,${shaderProfiles}>"
+        "ORIGO_SHADER_SAMPLE_DXIL=$<IN_LIST:sm_6_6,${shaderProfiles}>"
     )
     set_target_properties(consumer PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/custom runtime/$<CONFIG>"

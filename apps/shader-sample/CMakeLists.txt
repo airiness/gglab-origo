@@ -8,9 +8,10 @@ add_executable(origo-shader-sample
     shaders/sample_constants.slangh
 )
 target_compile_features(origo-shader-sample PRIVATE cxx_std_20)
+get_property(shaderProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
 target_compile_definitions(origo-shader-sample PRIVATE
-    ORIGO_SHADER_SAMPLE_SPIRV=$<BOOL:${ORIGO_ENABLE_VULKAN}>
-    ORIGO_SHADER_SAMPLE_DXIL=$<BOOL:${ORIGO_ENABLE_D3D12}>
+    "ORIGO_SHADER_SAMPLE_SPIRV=$<IN_LIST:spirv_1_6,${shaderProfiles}>"
+    "ORIGO_SHADER_SAMPLE_DXIL=$<IN_LIST:sm_6_6,${shaderProfiles}>"
 )
 target_link_libraries(origo-shader-sample PRIVATE origo::shader)
 origo_set_msvc_options(origo-shader-sample)
@@ -39,10 +40,10 @@ if(BUILD_TESTING)
     get_property(shaderDirectory TARGET origo-shader-sample PROPERTY ORIGO_SHADER_GENERATED_DIRECTORY)
     get_property(deployDirectory TARGET origo-shader-sample PROPERTY ORIGO_SHADER_DEPLOY_DIRECTORY)
     set(layoutProfiles)
-    if(ORIGO_ENABLE_VULKAN)
+    if("spirv_1_6" IN_LIST shaderProfiles)
         list(APPEND layoutProfiles --spirv)
     endif()
-    if(ORIGO_ENABLE_D3D12)
+    if("sm_6_6" IN_LIST shaderProfiles)
         list(APPEND layoutProfiles --dxil)
     endif()
     add_test(NAME origo-shader-shared-layout

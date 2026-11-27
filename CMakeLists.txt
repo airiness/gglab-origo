@@ -66,6 +66,8 @@ set_target_properties(origo_shader PROPERTIES
 option(ORIGO_BUILD_SHADERC "Build the native offline shader compiler" OFF)
 set(ORIGO_SHADERC_EXECUTABLE "" CACHE FILEPATH "Path to a compatible host origo-shaderc executable")
 set(ORIGO_SHADER_PACKAGE_CACHE "" CACHE PATH "Directory containing locked shader tool archives")
+set(ORIGO_SHADER_PROFILES "" CACHE STRING "Shader profiles (spirv_1_6 and sm_6_6); empty follows enabled RHI backends")
+origo_configure_shader_profiles()
 if(ORIGO_ENABLE_VULKAN OR ORIGO_ENABLE_D3D12)
     add_subdirectory(src/rhi)
 endif()

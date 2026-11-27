@@ -37,10 +37,14 @@ skip the Agility SDK.
 
 ## Shader toolchain
 
-`origo-shaderc` compiles Slang to SPIR-V or DXIL for the enabled backends,
-packages each program in a `.orsc` container, and generates C++ IDs and
-shared-layout checks. `origo::shader` reads the containers without compiler
-dependencies.
+`origo-shaderc` compiles Slang to SPIR-V or DXIL, packages each program in
+an `.orsc` container, and generates C++ IDs and shared-layout checks.
+`origo::shader` reads the containers without compiler dependencies.
+
+`ORIGO_SHADER_PROFILES` defaults to the profiles of the enabled RHI backends.
+Set it to `spirv_1_6`, `sm_6_6`, or a semicolon-separated list of both to
+select profiles explicitly. With `ORIGO_BUILD_SHADERC=ON` and both RHI backends
+disabled, an explicit profile list builds the compiler without the RHI SDKs.
 
 Build and run the offline sample from PowerShell with the VS 2026 preset:
 
