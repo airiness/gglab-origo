@@ -1,10 +1,9 @@
 #pragma once
 
-#include "../shader/BindlessAbi.h"
-
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/Surface.h>
 #include <origo/rhi/Swapchain.h>
+#include <origo/shader/BindlessAbi.h>
 
 namespace origo::rhi::detail
 {

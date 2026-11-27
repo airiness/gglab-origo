@@ -1,6 +1,6 @@
 #include "BindlessLayout.h"
 
-#include "BindlessAbi.h"
+#include <origo/shader/BindlessAbi.h>
 
 #include <stdexcept>
 

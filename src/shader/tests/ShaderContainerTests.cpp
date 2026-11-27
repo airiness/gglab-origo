@@ -1,7 +1,7 @@
 #include <origo/shader/ShaderContainer.h>
 
 #include "ShaderContainerFormat.h"
-#include "ShaderContainerWriter.h"
+#include <origo/shader/ShaderContainerWriter.h>
 
 #include <algorithm>
 #include <cstdlib>

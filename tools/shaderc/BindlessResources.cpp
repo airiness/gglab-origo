@@ -1,6 +1,6 @@
 #include "BindlessResources.h"
 
-#include "BindlessAbi.h"
+#include <origo/shader/BindlessAbi.h>
 
 #include <slang-com-ptr.h>
 

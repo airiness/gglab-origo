@@ -37,6 +37,16 @@ Choose a file's folder by its role. Visual Studio filters mirror the folders und
 
 Each target registers its root with `origo_source_tree()` in `CMakeLists.txt`. On Windows, configure fails when a C++ file under a registered root belongs to no target.
 
+## Module boundaries
+
+Share cross-module headers through `include/origo/<module>/` and list them in the owning
+target's public `FILE_SET HEADERS`. Use the exported include directory when a target only
+needs definitions from a header. Keep module-private include directories local to their
+own module.
+
+Run `python tools/check_module_boundaries.py` from the repository root. CI uses the same
+check for literal includes between RHI, shader and shaderc, including tests in those modules.
+
 ## Platform code
 
 Put platform-only code in its own files and select them in `CMakeLists.txt`. When a shared file must branch, test `#if ORIGO_PLATFORM(WINDOWS)` from `<origo/core/Platform.h>` instead of compiler-defined macros such as `_WIN32`. Give each supported platform its own branch. An `#else` means unsupported, never a particular other platform. Platform, compiler and graphics backend are separate choices; don't infer one from another. Include `<windows.h>` only in the source files that call Win32, with `WIN32_LEAN_AND_MEAN` and `NOMINMAX` defined just before it.

@@ -1,4 +1,4 @@
-#include "ShaderContainerWriter.h"
+#include <origo/shader/ShaderContainerWriter.h>
 
 #include "ShaderContainerFormat.h"
 #include "ShaderVersions.h"

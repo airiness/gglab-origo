@@ -1,9 +1,7 @@
 add_library(origo_shader STATIC
-    BindlessAbi.h
     ShaderContainer.cpp
     ShaderContainerFormat.h
     ShaderContainerWriter.cpp
-    ShaderContainerWriter.h
 )
 add_library(origo::shader ALIAS origo_shader)
 target_sources(origo_shader PUBLIC
@@ -11,7 +9,9 @@ target_sources(origo_shader PUBLIC
     BASE_DIRS include
     FILES
         include/origo/shader/Bindless.slangh
+        include/origo/shader/BindlessAbi.h
         include/origo/shader/ShaderContainer.h
+        include/origo/shader/ShaderContainerWriter.h
         include/origo/shader/SharedTypes.h
 )
 target_compile_features(origo_shader PUBLIC cxx_std_20)

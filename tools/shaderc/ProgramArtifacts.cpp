@@ -6,7 +6,7 @@
 #include "Manifest.h"
 #include "PathEncoding.h"
 #include "ShaderCompiler.h"
-#include "ShaderContainerWriter.h"
+#include <origo/shader/ShaderContainerWriter.h>
 
 #include <algorithm>
 #include <cstddef>

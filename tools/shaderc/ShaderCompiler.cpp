@@ -1,6 +1,6 @@
 #include "ShaderCompiler.h"
 
-#include "BindlessAbi.h"
+#include <origo/shader/BindlessAbi.h>
 #include "BindlessLayout.h"
 #include "BindlessResources.h"
 #include "CompilerLibraries.h"
