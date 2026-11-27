@@ -5,12 +5,15 @@
 #include "D3D12Device.h"
 #include "D3D12Resources.h"
 #include "D3D12Results.h"
+#include "RhiTestAccess.h"
 
 #include <cstring>
 #include <string>
 
 namespace origo::rhi::test
 {
+    using detail::RhiTestAccess;
+
     namespace
     {
         void CheckHr(HRESULT result, const char* operation)
@@ -88,7 +91,7 @@ namespace origo::rhi::test
             void Dispatch(Queue& queue) override
             {
                 const auto& commands =
-                    static_cast<d3d12::GraphicsCommands&>(DeviceAccess::Commands(queue));
+                    static_cast<const d3d12::GraphicsCommands&>(RhiTestAccess::GetCommands(queue));
                 commands.list->SetPipelineState(pipeline.Get());
                 commands.list->Dispatch(1, 1, 1);
             }
@@ -96,8 +99,9 @@ namespace origo::rhi::test
             std::unique_ptr<GatedReadback> Block(Device& device, BufferHandle readback) override
             {
                 return std::make_unique<D3D12Gate>(
-                    static_cast<d3d12::Device&>(DeviceAccess::Backend(device)),
-                    static_cast<d3d12::Buffer&>(DeviceAccess::Buffer(device, readback)));
+                    static_cast<const d3d12::Device&>(RhiTestAccess::GetDeviceBackend(device)),
+                    static_cast<const d3d12::Buffer&>(
+                        RhiTestAccess::GetBufferBackend(device, readback)));
             }
 
             d3d12::ComPtr<ID3D12PipelineState> pipeline;
@@ -112,8 +116,10 @@ namespace origo::rhi::test
     std::unique_ptr<ComputeDispatch> CreateCompute(Device& device, std::span<const uint32_t> shader,
                                                    std::string_view)
     {
-        const auto& native = static_cast<d3d12::Device&>(DeviceAccess::Backend(device));
-        const auto& bindless = static_cast<const d3d12::Bindless&>(DeviceAccess::Bindless(device));
+        const auto& native =
+            static_cast<const d3d12::Device&>(RhiTestAccess::GetDeviceBackend(device));
+        const auto& bindless =
+            static_cast<const d3d12::Bindless&>(RhiTestAccess::GetBindlessBackend(device));
         auto compute = std::make_unique<D3D12Compute>();
         const D3D12_COMPUTE_PIPELINE_STATE_DESC info{.pRootSignature = bindless.GetRootSignature(),
                                                      .CS = {shader.data(), shader.size_bytes()}};

@@ -2,33 +2,8 @@
 
 #include "BindlessAbiProbe.h"
 #include "BindingArguments.h"
-#include "RhiImpl.h"
 
 #include <BindlessProbe/ReadBindings.h>
-
-namespace origo::rhi
-{
-    struct DeviceAccess
-    {
-        static detail::DeviceBackend& Backend(Device& device) { return *device.m_Impl->backend; }
-        static detail::BindlessBackend& Bindless(Device& device)
-        {
-            return *device.m_Impl->descriptors->m_Backend;
-        }
-        static detail::CommandStorage& Commands(Queue& queue) { return queue.m_Impl->Commands(); }
-        static detail::BufferBackend& Buffer(Device& device, BufferHandle buffer)
-        {
-            return *device.m_Impl->resources.buffers.Find(buffer)->backend;
-        }
-        static RhiError LoseCompletion(Device& device)
-        {
-            return device.m_Impl->RememberFault({"bindless probe fault",
-                                                 "completion unconfirmed",
-                                                 {},
-                                                 RhiErrorKind::ExecutionUnknown});
-        }
-    };
-}
 
 namespace origo::rhi::test
 {

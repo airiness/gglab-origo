@@ -2,6 +2,7 @@
 
 #include "BindingArguments.h"
 #include "ContractTestSupport.h"
+#include "RhiTestAccess.h"
 
 #include <origo/shader/ShaderContainer.h>
 
@@ -361,7 +362,7 @@ namespace origo::rhi::test
         const auto point = Take(queue.Submit(std::move(list)));
         Require(Take(queue.Query(point)) == CompletionStatus::Pending,
                 "queue gate did not keep the dispatch in flight");
-        const auto fault = DeviceAccess::LoseCompletion(device);
+        const auto fault = detail::RhiTestAccess::MarkCompletionUnknown(device);
         scene.reset();
         tests::RequireShutdownError(device, fault, point.GetValue(), 0);
         Require(gate->Finish(point.GetValue()) == expected,

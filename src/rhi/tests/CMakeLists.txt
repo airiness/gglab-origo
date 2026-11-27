@@ -100,12 +100,14 @@ if(BUILD_TESTING)
     endif()
 endif()
 set(origo_dynamic_buffer_tests DynamicBufferTests.cpp DynamicBufferTests.h)
+set(origo_rhi_test_access "${CMAKE_CURRENT_SOURCE_DIR}/RhiTestAccess.h")
 set(origo_vulkan_queue_test VulkanQueueTests.cpp)
 if(ORIGO_ENABLE_VULKAN)
     add_executable(origo-rhi-vulkan-queue-tests EXCLUDE_FROM_ALL)
     target_sources(origo-rhi-vulkan-queue-tests PRIVATE
         ${origo_vulkan_queue_test}
         ${origo_dynamic_buffer_tests}
+        "${origo_rhi_test_access}"
     )
     origo_set_msvc_options(origo-rhi-vulkan-queue-tests)
     origo_include_rhi_internals(origo-rhi-vulkan-queue-tests)
@@ -128,6 +130,7 @@ if(ORIGO_ENABLE_D3D12)
     add_executable(origo-rhi-d3d12-queue-tests EXCLUDE_FROM_ALL
         ${origo_d3d12_queue_test}
         ${origo_dynamic_buffer_tests}
+        "${origo_rhi_test_access}"
     )
     origo_set_msvc_options(origo-rhi-d3d12-queue-tests)
     origo_include_rhi_internals(origo-rhi-d3d12-queue-tests)

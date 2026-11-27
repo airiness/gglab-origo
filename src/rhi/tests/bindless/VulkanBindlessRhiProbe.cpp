@@ -4,6 +4,7 @@
 #include "VulkanCommandList.h"
 #include "VulkanDevice.h"
 #include "VulkanResources.h"
+#include "RhiTestAccess.h"
 
 #include <vk_mem_alloc.h>
 
@@ -12,6 +13,8 @@
 
 namespace origo::rhi::test
 {
+    using detail::RhiTestAccess;
+
     namespace
     {
         void CheckVk(VkResult result, const char* operation)
@@ -184,7 +187,8 @@ namespace origo::rhi::test
             void Dispatch(Queue& queue) override
             {
                 const auto commands =
-                    static_cast<vulkan::GraphicsCommands&>(DeviceAccess::Commands(queue)).commands;
+                    static_cast<const vulkan::GraphicsCommands&>(RhiTestAccess::GetCommands(queue))
+                        .commands;
                 vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
                 vkCmdDispatch(commands, 1, 1, 1);
             }
@@ -192,8 +196,9 @@ namespace origo::rhi::test
             std::unique_ptr<GatedReadback> Block(Device& device, BufferHandle readback) override
             {
                 return std::make_unique<VulkanGate>(
-                    static_cast<vulkan::Device&>(DeviceAccess::Backend(device)),
-                    static_cast<vulkan::Buffer&>(DeviceAccess::Buffer(device, readback)));
+                    static_cast<const vulkan::Device&>(RhiTestAccess::GetDeviceBackend(device)),
+                    static_cast<const vulkan::Buffer&>(
+                        RhiTestAccess::GetBufferBackend(device, readback)));
             }
 
             VkPipeline pipeline = VK_NULL_HANDLE;
@@ -213,9 +218,11 @@ namespace origo::rhi::test
                                                    std::string_view entryPoint)
     {
         CheckLayoutLimits();
-        const auto& backend = static_cast<vulkan::Device&>(DeviceAccess::Backend(device));
+        const auto& backend =
+            static_cast<const vulkan::Device&>(RhiTestAccess::GetDeviceBackend(device));
         const auto native = backend.device;
-        const auto& bindless = static_cast<const vulkan::Bindless&>(DeviceAccess::Bindless(device));
+        const auto& bindless =
+            static_cast<const vulkan::Bindless&>(RhiTestAccess::GetBindlessBackend(device));
         auto compute = std::make_unique<VulkanCompute>(backend);
         const VkShaderModuleCreateInfo shaderInfo{.sType =
                                                       VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,

@@ -90,7 +90,7 @@ namespace origo::rhi
         friend class Instance;
         friend class Queue;
         friend class Swapchain;
-        friend struct DeviceAccess;
+        friend struct detail::RhiTestAccess;
         friend struct detail::DeviceResources;
         friend class detail::DeviceDescriptors;
         friend struct detail::BindingAccess;
