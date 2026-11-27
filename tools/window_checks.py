@@ -26,9 +26,6 @@ SWAPCHAIN = (r"Swapchain generation (?P<generation>\d+): (?P<width>\d+)x(?P<heig
 RELEASED = (r"Released swapchain generation (?P<generation>\d+): "
             r"(?P<reason>present fences|reacquire proof|no queued present|DXGI queue tail|shutdown)")
 
-# The sandbox records with two frame slots, so at most one more batch is being recorded.
-MAX_COMMAND_POOLS = 3
-
 
 def require(condition, message):
     if not condition:
@@ -184,7 +181,7 @@ def api_calls(text, name):
     return [ApiCall(match.start(), match[1], match[2]) for match in re.finditer(pattern, text, re.MULTILINE)]
 
 
-def check_api_dump(text, frames, *, max_command_pools=MAX_COMMAND_POOLS):
+def check_api_dump(text, frames, *, max_command_pools):
     acquire_calls = api_calls(text, "vkAcquireNextImageKHR")
     accepted = ("VkResult VK_SUCCESS (0)", "VkResult VK_SUBOPTIMAL_KHR (1000001003)")
     out_of_date = "VkResult VK_ERROR_OUT_OF_DATE_KHR (-1000001004)"

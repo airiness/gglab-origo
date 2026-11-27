@@ -28,6 +28,9 @@ DEFAULT_SANDBOX = ROOT / "build/windows-vs2026-x64/Develop/origo-sandbox.exe"
 
 LIFECYCLE_CASES = ("resize-minimize-restore", "close-minimized")
 
+# Two frame slots can be in flight while one more batch is being recorded.
+MAX_COMMAND_POOLS = 3
+
 # Hold longer than the sandbox's red-to-cyan timer so inactivity is not just an idle frame loop.
 MINIMIZED_HOLD_SECONDS = 1.25
 POLL_SECONDS = 0.02
@@ -282,7 +285,7 @@ def run_case(args, report, run):
     evidence = check_lifecycle(text, run["windowEvents"], close_minimized, retirement)
     run.update(evidence)
     if run["mode"] == "api-dump":
-        calls = check_api_dump(text, evidence["frames"])
+        calls = check_api_dump(text, evidence["frames"], max_command_pools=MAX_COMMAND_POOLS)
         calls.update(check_lifecycle_api_dump(text, close_minimized))
         run["realVulkanCalls"] = calls
 
