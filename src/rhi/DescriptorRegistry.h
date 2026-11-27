@@ -106,6 +106,12 @@ namespace origo::rhi::detail
 #endif
         };
 
+        static constexpr size_t kLinearFilterBit = 1 << 0;
+        static constexpr size_t kRepeatUBit = 1 << 1;
+        static constexpr size_t kRepeatVBit = 1 << 2;
+        static constexpr size_t kSamplerCacheSize =
+            (kLinearFilterBit | kRepeatUBit | kRepeatVBit) + 1;
+
         [[nodiscard]] static std::optional<size_t> GetSamplerKey(const SamplerDesc& desc);
         [[nodiscard]] Pool& GetPool(DescriptorKind kind);
         [[nodiscard]] std::variant<DescriptorIdentity, RhiError>
@@ -120,7 +126,6 @@ namespace origo::rhi::detail
         ResourceRegistry<DescriptorIdentity, DescriptorSlot> m_Registry;
         Pool m_Resources;
         Pool m_Samplers;
-        // Point/linear and two independent clamp/repeat address modes have eight combinations.
-        std::array<DescriptorIdentity, 8> m_SamplerCache{};
+        std::array<DescriptorIdentity, kSamplerCacheSize> m_SamplerCache{};
     };
 }

@@ -1,7 +1,10 @@
 #include "BindlessResources.h"
 
+#include "BindlessAbi.h"
+
 #include <slang-com-ptr.h>
 
+#include <format>
 #include <map>
 #include <ranges>
 #include <stdexcept>
@@ -15,7 +18,11 @@ namespace origo::shaderc
         constexpr std::string_view kLoadSampler = "LoadSamplerDescriptorFromHeap(";
         constexpr std::string_view kExport = "[export(\"";
         constexpr std::string_view kNameHint = "[nameHint(\"";
+        constexpr std::string_view kAnnotationEnd = "\")]";
         constexpr std::string_view kStruct = "struct ";
+        constexpr std::string_view kOperationSeparator = "\t= ";
+        constexpr std::string_view kTypeSeparator = "\t: ";
+        constexpr std::string_view kIrDumpEnd = "\n###\n";
 
         std::string_view Trim(std::string_view text)
         {
@@ -44,14 +51,18 @@ namespace origo::shaderc
                 return {type, op.starts_with(kLoadSampler)};
             }
             constexpr std::string_view array = "UnsizedArray(";
+            static const auto samplerHeap =
+                std::format("{}{} : UInt)", kResourceHeap, shader::bindless::kVulkanSamplerBinding);
+            static const auto resourceHeap = std::format("{}{} : UInt)", kResourceHeap,
+                                                         shader::bindless::kVulkanResourceBinding);
             if (spirv && type.starts_with(array) && type.ends_with(')'))
             {
                 const auto element = type.substr(array.size(), type.size() - array.size() - 1);
-                if (op == "GetDynamicResourceHeap(0 : UInt)")
+                if (op == samplerHeap)
                 {
                     return {element, true};
                 }
-                if (op == "GetDynamicResourceHeap(2 : UInt)")
+                if (op == resourceHeap)
                 {
                     return {element, false};
                 }
@@ -67,12 +78,14 @@ namespace origo::shaderc
             {
                 return;
             }
-            // The pinned Slang IR carries shape and image qualifiers before the two witnesses.
-            constexpr std::string_view sampledTexture =
+            // In the pinned Slang IR, float4 and the 2D shape are followed by the array,
+            // multisample, sample count, access, shadow, combined sampler and format operands.
+            // The zero values select a plain, read-only Texture2D with an unspecified format.
+            constexpr std::string_view sampledTexture2dPrefix =
                 "TextureType(Vec(Float, 4 : Int), TextureShape2DType, "
                 "0 : Int, 0 : Int, 0 : Int, 0 : Int, 0 : Int, 0 : Int, 0 : Int, ";
             if (!use.sampler &&
-                (use.type == "ByteAddressBuffer" || use.type.starts_with(sampledTexture)))
+                (use.type == "ByteAddressBuffer" || use.type.starts_with(sampledTexture2dPrefix)))
             {
                 return;
             }
@@ -154,13 +167,13 @@ namespace origo::shaderc
         const auto begin = diagnostics.find(start);
         const auto end = begin == diagnostics.npos
                              ? diagnostics.npos
-                             : diagnostics.find("\n###\n", begin + start.size());
+                             : diagnostics.find(kIrDumpEnd, begin + start.size());
         if (end == diagnostics.npos)
         {
             return {{}, diagnostics, {}};
         }
         return {diagnostics.substr(begin + start.size(), end - begin - start.size()),
-                diagnostics.substr(0, begin), diagnostics.substr(end + 5)};
+                diagnostics.substr(0, begin), diagnostics.substr(end + kIrDumpEnd.size())};
     }
 
     bool ValidateBindlessResources(std::string_view ir, const shader::ShaderKey& key,
@@ -173,13 +186,15 @@ namespace origo::shaderc
         for (const auto& raw : ir | std::views::split('\n'))
         {
             const auto line = Trim(std::string_view(raw.begin(), raw.end()));
-            if (line.starts_with(kExport) && line.ends_with("\")]"))
+            if (line.starts_with(kExport) && line.ends_with(kAnnotationEnd))
             {
-                identity.linkage = line.substr(kExport.size(), line.size() - kExport.size() - 3);
+                identity.linkage = line.substr(kExport.size(), line.size() - kExport.size() -
+                                                                   kAnnotationEnd.size());
             }
-            else if (line.starts_with(kNameHint) && line.ends_with("\")]"))
+            else if (line.starts_with(kNameHint) && line.ends_with(kAnnotationEnd))
             {
-                identity.name = line.substr(kNameHint.size(), line.size() - kNameHint.size() - 3);
+                identity.name = line.substr(kNameHint.size(),
+                                            line.size() - kNameHint.size() - kAnnotationEnd.size());
             }
             else if (line.starts_with(kStruct))
             {
@@ -192,21 +207,23 @@ namespace origo::shaderc
                 identity = {};
             }
 
-            const auto operation = line.find("\t= ");
+            const auto operation = line.find(kOperationSeparator);
             if (!line.starts_with("let ") || operation == line.npos)
             {
                 continue;
             }
-            const auto op = line.substr(operation + 3);
+            const auto op = line.substr(operation + kOperationSeparator.size());
             if (op.starts_with(kResourceHeap) || op.starts_with(kLoadResource) ||
                 op.starts_with(kLoadSampler))
             {
-                const auto type = line.find("\t: ");
+                const auto type = line.find(kTypeSeparator);
                 if (type == line.npos || type >= operation)
                 {
                     throw std::runtime_error("Cannot read Slang's bindless resource type");
                 }
-                uses.push_back(GetHeapUse(line.substr(type + 3, operation - type - 3), op, spirv));
+                const auto typeStart = type + kTypeSeparator.size();
+                uses.push_back(
+                    GetHeapUse(line.substr(typeStart, operation - typeStart), op, spirv));
             }
         }
         for (const auto& use : uses)

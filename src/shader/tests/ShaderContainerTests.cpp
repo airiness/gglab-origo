@@ -116,8 +116,10 @@ namespace
             ContainerError::InvalidDirectory);
         bad(wire::kSlangVersionSizeOffset, std::uint32_t{0}, ContainerError::InvalidProvenance);
         bad(entry + wire::kStageOffset, std::uint32_t{0}, ContainerError::UnknownKey);
-        bad(entry + wire::kBindingOffset, std::uint32_t{2}, ContainerError::UnknownKey);
-        bad(entry + wire::kBindingOffset, std::uint32_t{3}, ContainerError::UnknownKey);
+        bad(entry + wire::kBindingOffset,
+            static_cast<std::uint32_t>(BindingStrategy::D3d12DirectV1), ContainerError::UnknownKey);
+        constexpr std::uint32_t kUnknownBindingEncoding = 3;
+        bad(entry + wire::kBindingOffset, kUnknownBindingEncoding, ContainerError::UnknownKey);
         bad(entry + wire::kEntrySize + wire::kProfileOffset, std::uint32_t{1},
             ContainerError::DuplicateKey);
         auto unsorted = bytes;

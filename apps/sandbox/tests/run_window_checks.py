@@ -42,13 +42,13 @@ def settled_generation(text, extent, color, previous=0):
     if not generations:
         return None
     latest = generations[-1]
-    generation = int(latest[1])
-    if generation <= previous or (int(latest[2]), int(latest[3])) != extent:
+    generation = int(latest["generation"])
+    if generation <= previous or (int(latest["width"]), int(latest["height"])) != extent:
         return None
     tail = text[latest.end():]
-    if not any(match[1] == color and int(match[4]) == generation for match in lines(tail, PRESENTED)):
+    if not any(match["batch"] == color and int(match["generation"]) == generation for match in lines(tail, PRESENTED)):
         return None
-    released = {int(match[1]) for match in lines(text, RELEASED) if match[2] != "shutdown"}
+    released = {int(match["generation"]) for match in lines(text, RELEASED) if match["reason"] != "shutdown"}
     return generation if released.issuperset(range(1, generation)) else None
 
 
@@ -77,25 +77,26 @@ def check_lifecycle(text, events, close_minimized, retirement):
             "Sandbox dispatched window work while paused")
 
     frames = read_completed_frames(text)
-    require(frames and all(event[0] < close[0].start() and event[3] != "cleanup" for event in frames),
+    require(frames and all(event.position < close[0].start() and event.batch != "cleanup" for event in frames),
             "Frame work continued after WM_CLOSE or did not settle before a window event")
-    before_pause = [event for event in frames if event[0] < pause[0].start()]
-    require(before_pause and all(event[3] == "red" for event in before_pause),
+    before_pause = [event for event in frames if event.position < pause[0].start()]
+    require(before_pause and all(event.batch == "red" for event in before_pause),
             "Window was not minimized before the scheduled cyan frame")
     if resume:
-        restored_frames = [event for event in frames if event[0] > resume[0].start()]
-        require(restored_frames and all(event[3] == "cyan" for event in restored_frames),
+        restored_frames = [event for event in frames if event.position > resume[0].start()]
+        require(restored_frames and all(event.batch == "cyan" for event in restored_frames),
                 "Restored window did not resume with the scheduled cyan frame")
 
     records = lines(text, SWAPCHAIN)
     if retirement == "DXGI queue tail":
-        require(all(record.groups()[3:] == ("RGBA8_UNORM", "2", "FIFO") for record in records),
+        require(all((record["format"], record["image_count"], record["mode"]) == ("RGBA8_UNORM", "2", "FIFO")
+                    for record in records),
                 "DXGI did not use two RGBA8_UNORM FIFO buffers")
         require(not lines(text, OUT_OF_DATE) and not lines(text, r"Acquire out of date: .+"),
                 "DXGI reported an out-of-date swapchain")
-    require([int(record[1]) for record in records] == list(range(1, len(records) + 1)),
+    require([int(record["generation"]) for record in records] == list(range(1, len(records) + 1)),
             "Swapchain generations did not advance consecutively")
-    generations = {int(record[1]): (int(record[2]), int(record[3])) for record in records}
+    generations = {int(record["generation"]): (int(record["width"]), int(record["height"])) for record in records}
     red_generation = settled_generation(text[:pause[0].start()], tuple(events[1]["clientExtent"]), "red")
     require(red_generation == events[1]["generation"] and red_generation > events[0]["generation"],
             "Resized swapchain was not drawn and retired before minimize")
@@ -103,9 +104,9 @@ def check_lifecycle(text, events, close_minimized, retirement):
         restored = events[3]
         require(restored.get("iconic") is False and restored["clientExtent"] == events[1]["clientExtent"] and
                 restored["generation"] > red_generation and
-                any(int(record[1]) == restored["generation"] and record.start() > resume[0].start()
+                any(int(record["generation"]) == restored["generation"] and record.start() > resume[0].start()
                     for record in records), "Restore did not replace the swapchain at its previous client extent")
-    drawn_generations = {event[1][1] for event in frames}
+    drawn_generations = {event.image.generation for event in frames}
     observed_generations = []
     for event in events:
         if "generation" in event:
@@ -122,7 +123,7 @@ def check_lifecycle(text, events, close_minimized, retirement):
     require(settled_generation(text, tuple(last["clientExtent"]), "cyan" if resume else "red") == last["generation"],
             "An old swapchain generation remained pending at close")
     return {"frames": [frame_record(image, value, batch) for _, image, value, batch in frames],
-            "swapchainGenerations": [{"generation": int(record[1]), "extent": [int(record[2]), int(record[3])]}
+            "swapchainGenerations": [{"generation": int(record["generation"]), "extent": [int(record["width"]), int(record["height"])]}
                                      for record in records],
             "generationReleases": check_releases(text, retirement, old_in_run=True, before=close[0].start()),
             "closeAcknowledged": True}
@@ -145,7 +146,7 @@ def check_lifecycle_api_dump(text, close_minimized):
     for call, record in zip(creates, records):
         require(call.result == "VkResult VK_SUCCESS (0)" and call.field("device") == device and
                 call.field("surface") == surface, "Swapchain replacements did not reuse the same device and surface")
-        require((call.field("width"), call.field("height")) == (record[2], record[3]) and
+        require((call.field("width"), call.field("height")) == (record["width"], record["height"]) and
                 call.position < record.start(), "Native swapchain extent differs from the generation record")
     for previous, replacement in zip(creates, creates[1:]):
         require(replacement.field("oldSwapchain") == previous.field("pSwapchain"),
@@ -230,7 +231,7 @@ def drive_window_lifecycle(command, env, log, log_path, run, timeout, desktop_pi
             window.minimize()
             wait("minimize acknowledgement", lambda: window.is_minimized() and PAUSED in read_log(log_path))
             minimized["iconic"] = True
-            require(not any(match[1] == "cyan" for match in lines(read_log(log_path), PRESENTED)),
+            require(not any(match["batch"] == "cyan" for match in lines(read_log(log_path), PRESENTED)),
                     "The cyan frame ran before minimize")
             pause_start = time.monotonic()
 

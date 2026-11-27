@@ -9,6 +9,7 @@ namespace origo::rhi
 {
     namespace
     {
+        constexpr std::array<size_t, 4> kUuidGroupStarts{4, 6, 8, 10};
         constexpr std::string_view kLuidPrefix = "luid:";
 
         bool Matches(const AdapterInfo& adapter, const AdapterRequest& request)
@@ -20,10 +21,10 @@ namespace origo::rhi
             return adapter.deviceLuid == std::get<AdapterLuid>(request);
         }
 
-        // Reads two hexadecimal digits per byte, skipping a dash at each listed offset.
+        // A dash precedes each byte that starts a new group.
         template <size_t Size, size_t Dashes>
         std::optional<std::array<uint8_t, Size>>
-        ParseBytes(std::string_view text, const std::array<size_t, Dashes>& dashes)
+        ParseBytes(std::string_view text, const std::array<size_t, Dashes>& groupStarts)
         {
             if (text.size() != 2 * Size + Dashes)
             {
@@ -31,14 +32,15 @@ namespace origo::rhi
             }
             std::array<uint8_t, Size> bytes{};
             size_t offset = 0;
-            for (auto& byte : bytes)
+            for (size_t index = 0; index < bytes.size(); ++index)
             {
-                if (std::ranges::find(dashes, offset) != dashes.end() && text[offset++] != '-')
+                if (std::ranges::find(groupStarts, index) != groupStarts.end() &&
+                    text[offset++] != '-')
                 {
                     return {};
                 }
                 const char* start = text.data() + offset;
-                const auto [end, error] = std::from_chars(start, start + 2, byte, 16);
+                const auto [end, error] = std::from_chars(start, start + 2, bytes[index], 16);
                 if (error != std::errc{} || end != start + 2)
                 {
                     return {};
@@ -54,7 +56,7 @@ namespace origo::rhi
         std::string text;
         for (size_t i = 0; i < uuid.size(); ++i)
         {
-            if (i == 4 || i == 6 || i == 8 || i == 10)
+            if (std::ranges::find(kUuidGroupStarts, i) != kUuidGroupStarts.end())
             {
                 text += '-';
             }
@@ -83,7 +85,7 @@ namespace origo::rhi
             }
             return {};
         }
-        if (auto uuid = ParseBytes<16>(text, std::array<size_t, 4>{8, 13, 18, 23}))
+        if (auto uuid = ParseBytes<16>(text, kUuidGroupStarts))
         {
             return *uuid;
         }

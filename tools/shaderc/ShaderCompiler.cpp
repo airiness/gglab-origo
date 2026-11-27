@@ -1,5 +1,6 @@
 #include "ShaderCompiler.h"
 
+#include "BindlessAbi.h"
 #include "BindlessLayout.h"
 #include "BindlessResources.h"
 #include "CompilerLibraries.h"
@@ -8,6 +9,7 @@
 
 #include <array>
 #include <cstddef>
+#include <format>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -22,6 +24,8 @@ namespace origo::shaderc
 
     namespace
     {
+        namespace abi = shader::bindless;
+
         struct Target
         {
             SlangCompileTarget format;
@@ -32,12 +36,17 @@ namespace origo::shaderc
             bool emit = true;
         };
 
-        constexpr Target kSpirv{SLANG_SPIRV, "spirv_1_6", shader::TargetProfile::VulkanSpirv16,
-                                shader::BindingStrategy::VulkanMutableV1,
-                                "vulkan-mutable-v1:set0-s0-r2/set1-ubo0/push64:vfc"};
-        constexpr Target kDxil{SLANG_DXIL, "sm_6_6", shader::TargetProfile::D3d12Sm66,
-                               shader::BindingStrategy::D3d12DirectV1,
-                               "d3d12-direct-v1:b0-b1-space1/root-constants16:vfc"};
+        const std::string kSpirvBindingOptions = std::format(
+            "vulkan-mutable-v1:set{}-s{}-r{}/set{}-ubo{}/push{}:vfc", abi::kVulkanGlobalSet,
+            abi::kVulkanSamplerBinding, abi::kVulkanResourceBinding, abi::kVulkanPassSet,
+            abi::kVulkanPassBinding, abi::kPushDataSizeBytes);
+        const Target kSpirv{SLANG_SPIRV, "spirv_1_6", shader::TargetProfile::VulkanSpirv16,
+                            shader::BindingStrategy::VulkanMutableV1, kSpirvBindingOptions};
+        const std::string kDxilBindingOptions = std::format(
+            "d3d12-direct-v1:b{}-b{}-space{}/root-constants{}:vfc", abi::kD3d12PassRegister,
+            abi::kD3d12PushRegister, abi::kD3d12ConstantRegisterSpace, abi::kPushWordCount);
+        const Target kDxil{SLANG_DXIL, "sm_6_6", shader::TargetProfile::D3d12Sm66,
+                           shader::BindingStrategy::D3d12DirectV1, kDxilBindingOptions};
 
         fs::path FromUtf8(std::string_view utf8)
         {
@@ -103,19 +112,24 @@ namespace origo::shaderc
         slang::TargetDesc DescribeTarget(slang::IGlobalSession& global, const Target& target,
                                          bool bindless = false)
         {
-            static constexpr slang::CompilerOptionEntry inspection{
+            static constexpr slang::CompilerOptionEntry emitSpirv{
+                slang::CompilerOptionName::EmitSpirvDirectly,
+                {slang::CompilerOptionValueKind::Int, 1}};
+            static constexpr slang::CompilerOptionEntry useEntryPointName{
+                slang::CompilerOptionName::VulkanUseEntryPointName,
+                {slang::CompilerOptionValueKind::Int, 1}};
+            static constexpr slang::CompilerOptionEntry bindlessSpace{
+                slang::CompilerOptionName::BindlessSpaceIndex,
+                {slang::CompilerOptionValueKind::Int, abi::kVulkanGlobalSet}};
+            static constexpr slang::CompilerOptionEntry inspectResources{
                 slang::CompilerOptionName::DumpIRBefore,
                 {.kind = slang::CompilerOptionValueKind::String,
                  .stringValue0 = kBindlessResourcePass}};
-            static constexpr slang::CompilerOptionEntry spirvOptions[]{
-                {slang::CompilerOptionName::EmitSpirvDirectly,
-                 {slang::CompilerOptionValueKind::Int, 1}},
-                {slang::CompilerOptionName::VulkanUseEntryPointName,
-                 {slang::CompilerOptionValueKind::Int, 1}},
-                {slang::CompilerOptionName::BindlessSpaceIndex,
-                 {slang::CompilerOptionValueKind::Int, 0}},
-                inspection,
-            };
+            static constexpr std::array spirvOptions{emitSpirv, useEntryPointName};
+            static constexpr std::array spirvBindlessOptions{emitSpirv, useEntryPointName,
+                                                             bindlessSpace, inspectResources};
+            static constexpr std::array dxilBindlessOptions{inspectResources};
+            std::span<const slang::CompilerOptionEntry> options;
             slang::TargetDesc desc{};
             desc.format = target.format;
             desc.profile = global.findProfile(target.profile);
@@ -125,14 +139,16 @@ namespace origo::shaderc
             }
             if (target.format == SLANG_SPIRV)
             {
-                desc.compilerOptionEntries = spirvOptions;
-                desc.compilerOptionEntryCount = bindless ? std::size(spirvOptions) : 2;
+                options = bindless
+                              ? std::span<const slang::CompilerOptionEntry>(spirvBindlessOptions)
+                              : std::span<const slang::CompilerOptionEntry>(spirvOptions);
             }
             else if (bindless)
             {
-                desc.compilerOptionEntries = &inspection;
-                desc.compilerOptionEntryCount = 1;
+                options = dxilBindlessOptions;
             }
+            desc.compilerOptionEntries = options.data();
+            desc.compilerOptionEntryCount = static_cast<std::uint32_t>(options.size());
             return desc;
         }
 

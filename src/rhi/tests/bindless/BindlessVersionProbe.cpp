@@ -22,6 +22,8 @@ namespace origo::rhi::test
         constexpr AccessScope kShaderRead{PipelineStage::ComputeShader, Access::ShaderRead};
         constexpr AccessScope kShaderWrite{PipelineStage::ComputeShader, Access::ShaderReadWrite};
         constexpr AccessScope kHostRead{PipelineStage::Host, Access::HostRead};
+        constexpr uint32_t kRedPassMarker = 171;
+        constexpr uint32_t kCyanPassMarker = 272;
         constexpr std::array<uint8_t, 4> kRed{255, 0, 0, 255};
         constexpr std::array<uint8_t, 4> kCyan{0, 255, 255, 255};
 
@@ -33,12 +35,14 @@ namespace origo::rhi::test
                                                 BufferUsage::CopySource | BufferUsage::ShaderRead,
                                                 "version shared inputs"}))),
                   work(Take(device.CreateStructuredBufferSrv(
-                      buffer.GetHandle(), {kBufferViews[0].offset, kBufferViews[0].size},
+                      buffer.GetHandle(), {kWorkListView.offset, kWorkListView.size},
                       sizeof(uint32_t)))),
                   raw(Take(device.CreateRawBufferSrv(
-                      buffer.GetHandle(), {kBufferViews[2].offset, kBufferViews[2].size}))),
+                      buffer.GetHandle(),
+                      {kRawInputViews.front().offset, kRawInputViews.front().size}))),
                   structured(Take(device.CreateStructuredBufferSrv(
-                      buffer.GetHandle(), {kBufferViews[4].offset, kBufferViews[4].size},
+                      buffer.GetHandle(),
+                      {kStructuredInputViews.front().offset, kStructuredInputViews.front().size},
                       sizeof(BindlessProbeAbi::Values)))),
                   sampler(Take(device.GetBuiltinSampler(BuiltinSampler::PointClamp)))
             {
@@ -212,8 +216,9 @@ namespace origo::rhi::test
     void CheckIndependentBindings(Device& device, ComputeDispatch& compute, const Fixture& fixture)
     {
         const SharedInputs inputs(device, fixture);
-        const MaterialVersion red(device, inputs, 171, kTextureOffset);
-        const MaterialVersion cyan(device, inputs, 272, kTextureOffset + kViewAlignment);
+        const MaterialVersion red(device, inputs, kRedPassMarker, kTextureOffset);
+        const MaterialVersion cyan(device, inputs, kCyanPassMarker,
+                                   kTextureOffset + kViewAlignment);
         Result a(device, 311);
         Result b(device, 322);
         auto& queue = device.GetGraphicsQueue();
@@ -225,15 +230,16 @@ namespace origo::rhi::test
         const auto point = Take(queue.Submit(std::move(list)));
         Require(Take(queue.Wait(point, kWaitNs)) == CompletionStatus::Completed,
                 "independent bindings did not complete");
-        a.CheckReadback(device, readA, kRed, 171, "Same list A red");
-        b.CheckReadback(device, readB, kCyan, 272, "Same list B cyan");
+        a.CheckReadback(device, readA, kRed, kRedPassMarker, "Same list A red");
+        b.CheckReadback(device, readB, kCyan, kCyanPassMarker, "Same list B cyan");
     }
 
     void CheckVersionReplacement(Device& device, ComputeDispatch& compute, const Fixture& fixture,
                                  bool submitOld)
     {
         const SharedInputs inputs(device, fixture);
-        auto red = std::make_unique<MaterialVersion>(device, inputs, 171, kTextureOffset);
+        auto red =
+            std::make_unique<MaterialVersion>(device, inputs, kRedPassMarker, kTextureOffset);
         Result g(device, 311);
         Result a(device, 321);
         Result b(device, 322);
@@ -252,7 +258,8 @@ namespace origo::rhi::test
                                               std::as_bytes(std::span(kCyan)));
         Require(write && write->kind == RhiErrorKind::InvalidUsage,
                 "an in-flight material table accepted a host write");
-        const MaterialVersion cyan(device, inputs, 272, kTextureOffset + kViewAlignment);
+        const MaterialVersion cyan(device, inputs, kCyanPassMarker,
+                                   kTextureOffset + kViewAlignment);
         Require(cyan.sampledIndex != red->sampledIndex, "cyan reused the live red descriptor");
 
         auto finalRedPoint = pointG;
@@ -299,10 +306,10 @@ namespace origo::rhi::test
                 "red texture slot was not reclaimed after its final GPU use");
         Require(Take(queue.Wait(pointB, kWaitNs)) == CompletionStatus::Completed,
                 "cyan work did not complete");
-        g.CheckReadback(device, readG, kRed, 171, "G red");
+        g.CheckReadback(device, readG, kRed, kRedPassMarker, "G red");
         if (submitOld)
         {
-            a.CheckReadback(device, readA, kRed, 171, "A submitted red");
+            a.CheckReadback(device, readA, kRed, kRedPassMarker, "A submitted red");
         }
         else
         {
@@ -311,7 +318,7 @@ namespace origo::rhi::test
                 "cancelled red readback became visible after later work");
             std::cout << "A cancelled without readback\n";
         }
-        b.CheckReadback(device, readB, kCyan, 272, "B cyan");
+        b.CheckReadback(device, readB, kCyan, kCyanPassMarker, "B cyan");
         std::cout << "Reclaimed red texture slot " << redSlot << " after final red use\n";
     }
 }

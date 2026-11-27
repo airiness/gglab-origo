@@ -167,7 +167,8 @@ target_include_directories(check_layout PRIVATE
 def check_container_mismatch(args, scratch):
     container = bytearray((args.deployment / "WriteBuffer.orsc").read_bytes())
     # Version 1 stores the little-endian layout signature at byte offset 24.
-    container[24] ^= 1
+    layout_signature_offset_v1 = 24
+    container[layout_signature_offset_v1] ^= 1
     bad = scratch / "WriteBuffer.orsc"
     bad.write_bytes(container)
     run([str(args.sample), str(bad)], "shared data layout signature does not match")

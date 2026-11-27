@@ -3,6 +3,7 @@ add_library(origo_rhi STATIC
     Backend.h
     BindingArguments.h
     Bindless.cpp
+    BindlessLimits.h
     CommandList.cpp
     DescriptorRegistry.cpp
     DescriptorRegistry.h

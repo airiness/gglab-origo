@@ -221,22 +221,25 @@ namespace origo::rhi::test
             const D3D12_RANGE written{0, fixture.upload.size()};
             upload->Unmap(0, &written);
 
-            for (const auto& view : kBufferViews)
+            for (const auto views : kBufferViewGroups)
             {
-                D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
-                desc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-                desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-                const auto stride = view.stride ? view.stride : 4;
-                desc.Buffer.FirstElement = view.offset / stride;
-                desc.Buffer.NumElements = view.size / stride;
-                desc.Buffer.StructureByteStride = view.stride;
-                if (view.stride == 0)
+                for (const auto& view : views)
                 {
-                    desc.Format = DXGI_FORMAT_R32_TYPELESS;
-                    desc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+                    D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
+                    desc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+                    desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                    const auto stride = view.stride ? view.stride : 4;
+                    desc.Buffer.FirstElement = view.offset / stride;
+                    desc.Buffer.NumElements = view.size / stride;
+                    desc.Buffer.StructureByteStride = view.stride;
+                    if (view.stride == 0)
+                    {
+                        desc.Format = DXGI_FORMAT_R32_TYPELESS;
+                        desc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+                    }
+                    device.CreateShaderResourceView(upload.Get(), &desc,
+                                                    At(device, *resources.Get(), view.slot));
                 }
-                device.CreateShaderResourceView(upload.Get(), &desc,
-                                                At(device, *resources.Get(), view.slot));
             }
             D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
             uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
@@ -258,8 +261,9 @@ namespace origo::rhi::test
             {
                 textures[index] = MakeResource(device, D3D12_HEAP_TYPE_DEFAULT, textureDesc,
                                                D3D12_RESOURCE_STATE_COPY_DEST);
-                device.CreateShaderResourceView(textures[index].Get(), nullptr,
-                                                At(device, *resources.Get(), 3 + index));
+                device.CreateShaderResourceView(
+                    textures[index].Get(), nullptr,
+                    At(device, *resources.Get(), kFirstTextureSlot + index));
                 const D3D12_SAMPLER_DESC sampler{.Filter = index == 0
                                                                ? D3D12_FILTER_MIN_MAG_MIP_POINT
                                                                : D3D12_FILTER_MIN_MAG_MIP_LINEAR,

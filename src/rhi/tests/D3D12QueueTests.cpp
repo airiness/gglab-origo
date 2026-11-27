@@ -1,3 +1,5 @@
+#include "TestExitCode.h"
+
 #include "../RhiImpl.h"
 #include "../d3d12/D3D12Device.h"
 #include "../d3d12/D3D12Fence.h"
@@ -392,7 +394,7 @@ int main(int argc, char** argv)
             std::cout << mode << ": passed\n";
             ++tested;
         }
-        return tested ? 0 : 77;
+        return tested ? 0 : static_cast<int>(origo::rhi::tests::ExitCode::NoAdapter);
     }
     catch (const std::exception& error)
     {

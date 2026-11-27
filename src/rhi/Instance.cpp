@@ -1,8 +1,11 @@
 #include "RhiImpl.h"
 
+#include "BindlessLimits.h"
+
 #include <origo/core/Platform.h>
 
 #include <bit>
+#include <format>
 
 namespace origo::rhi
 {
@@ -10,7 +13,17 @@ namespace origo::rhi
     {
         bool IsBindlessRequestValid(const BindlessDesc& request)
         {
-            return request.resourceCapacity >= 2 && request.samplerCapacity >= 3;
+            return request.resourceCapacity >= detail::kMinResourceCapacity &&
+                   request.samplerCapacity >= detail::kMinSamplerCapacity;
+        }
+
+        RhiError InvalidBindlessCapacity(const char* operation)
+        {
+            return {operation,
+                    std::format("bindless needs at least {} resource and {} sampler slots",
+                                detail::kMinResourceCapacity, detail::kMinSamplerCapacity),
+                    {},
+                    RhiErrorKind::InvalidUsage};
         }
 
         bool MatchesBindlessRequest(const BindlessInfo& info, const BindlessDesc& request)
@@ -21,7 +34,8 @@ namespace origo::rhi
                     info.strategy == BindlessStrategy::D3d12DirectV1) &&
                    std::has_single_bit(info.storageOffsetAlignmentBytes) &&
                    std::has_single_bit(info.constantOffsetAlignmentBytes) &&
-                   info.maxStorageRangeBytes >= 4 && info.maxConstantRangeBytes >= 256;
+                   info.maxStorageRangeBytes >= sizeof(uint32_t) &&
+                   info.maxConstantRangeBytes >= detail::kPassConstantRangeGranularityBytes;
         }
 
         std::variant<std::unique_ptr<detail::InstanceBackend>, RhiError>
@@ -123,8 +137,7 @@ namespace origo::rhi
         owner.CheckThread();
         if (query.bindless && !IsBindlessRequestValid(*query.bindless))
         {
-            return detail::UsageError("enumerate adapters",
-                                      "bindless needs at least 2 resource and 3 sampler slots");
+            return InvalidBindlessCapacity("enumerate adapters");
         }
         const detail::SurfaceBackend* surface = nullptr;
         if (query.surface)
@@ -158,8 +171,7 @@ namespace origo::rhi
         owner.CheckThread();
         if (desc.bindless && !IsBindlessRequestValid(*desc.bindless))
         {
-            return detail::UsageError("create device",
-                                      "bindless needs at least 2 resource and 3 sampler slots");
+            return InvalidBindlessCapacity("create device");
         }
         if (adapter.m_Enumeration != owner.enumeration || adapter.m_Index >= owner.adapterCount)
         {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "TestExitCode.h"
+
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/Swapchain.h>
 
@@ -10,14 +12,6 @@
 
 namespace origo::rhi::tests
 {
-    enum class ExitCode
-    {
-        Success = 0,
-        Failure = 1,
-        InvalidArguments = 2,
-        NoAdapter = 77
-    };
-
     using ClearColor = std::array<float, 4>;
     inline constexpr ClearColor kRed{1.0f, 0.0f, 0.0f, 1.0f};
     inline constexpr Extent2D kClientExtent{640, 360};

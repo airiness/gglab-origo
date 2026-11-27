@@ -96,7 +96,7 @@ namespace origo::rhi::fake
     struct RecordedBindings
     {
         std::optional<RecordedConstants> constants;
-        std::array<std::byte, detail::kPushDataSize> push;
+        std::array<std::byte, shader::bindless::kPushDataSizeBytes> push;
         std::vector<detail::BoundDescriptor> descriptors;
     };
 

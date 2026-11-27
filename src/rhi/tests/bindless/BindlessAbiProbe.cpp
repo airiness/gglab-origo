@@ -1,3 +1,5 @@
+#include "../TestExitCode.h"
+
 #include "BindlessAbiProbe.h"
 
 #include <cstring>
@@ -23,14 +25,20 @@ namespace origo::rhi::test
         Fixture MakeFixture()
         {
             Fixture fixture;
-            Store(fixture, kPassOffset, std::array{1u, 2u, kPassValue, 0u});
+            Store(fixture, kPassOffset,
+                  std::array{kWorkListView.slot, kMaterialTableView.slot, kPassValue, 0u});
             fixture.push = {1, kOutputSlot, kPushValue, 0};
-            Store(fixture, kBufferViews[0].offset, std::array{99u, 0u, 1u, 1u, 0u});
-            Store(fixture, kBufferViews[1].offset, std::array{3u, 1u, 5u, 7u, 4u, 2u, 6u, 8u});
-            Store(fixture, kBufferViews[2].offset, std::array{40u, 401u});
-            Store(fixture, kBufferViews[3].offset, std::array{50u, 502u});
-            Store(fixture, kBufferViews[4].offset, std::array{60u, 0u, 0u, 0u, 603u, 0u, 0u, 0u});
-            Store(fixture, kBufferViews[5].offset, std::array{70u, 0u, 0u, 0u, 704u, 0u, 0u, 0u});
+            Store(fixture, kWorkListView.offset, std::array{99u, 0u, 1u, 1u, 0u});
+            Store(fixture, kMaterialTableView.offset,
+                  std::array{kFirstTextureSlot, 1u, kRawInputViews[0].slot,
+                             kStructuredInputViews[0].slot, kFirstTextureSlot + 1, 2u,
+                             kRawInputViews[1].slot, kStructuredInputViews[1].slot});
+            Store(fixture, kRawInputViews[0].offset, std::array{40u, 401u});
+            Store(fixture, kRawInputViews[1].offset, std::array{50u, 502u});
+            Store(fixture, kStructuredInputViews[0].offset,
+                  std::array{60u, 0u, 0u, 0u, 603u, 0u, 0u, 0u});
+            Store(fixture, kStructuredInputViews[1].offset,
+                  std::array{70u, 0u, 0u, 0u, 704u, 0u, 0u, 0u});
             Store(fixture, kTextureOffset,
                   std::array<uint8_t, 8>{16, 32, 64, 255, 80, 96, 128, 255});
             Store(fixture, kTextureOffset + kViewAlignment,
@@ -144,7 +152,7 @@ int main(int argc, char** argv)
     catch (const AdapterUnavailable& error)
     {
         std::cerr << "Skipped: " << error.what() << '\n';
-        return 77;
+        return static_cast<int>(origo::rhi::tests::ExitCode::NoAdapter);
     }
     catch (const std::exception& error)
     {

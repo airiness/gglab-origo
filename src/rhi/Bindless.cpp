@@ -1,4 +1,5 @@
 #include "BindingArguments.h"
+#include "BindlessLimits.h"
 #include "RhiImpl.h"
 
 #include <algorithm>
@@ -147,8 +148,10 @@ namespace origo::rhi
         {
             return UsageError(operation, "bindless is not enabled");
         }
-        if (arguments.push.size() > kPushDataSize || arguments.push.size() % 4 ||
-            arguments.push.size() < requirements.pushSizeBytes || requirements.pushSizeBytes % 4)
+        if (arguments.push.size() > shader::bindless::kPushDataSizeBytes ||
+            arguments.push.size() < requirements.pushSizeBytes ||
+            arguments.push.size() % sizeof(uint32_t) ||
+            requirements.pushSizeBytes % sizeof(uint32_t))
         {
             return UsageError(operation, "invalid push data size");
         }
@@ -172,7 +175,8 @@ namespace origo::rhi
                 !IsBufferRange(buffer->desc.sizeBytes, constants.offsetBytes,
                                constants.sizeBytes) ||
                 constants.offsetBytes % info.constantOffsetAlignmentBytes ||
-                constants.sizeBytes % 256 || constants.sizeBytes > info.maxConstantRangeBytes ||
+                constants.sizeBytes % kPassConstantRangeGranularityBytes ||
+                constants.sizeBytes > info.maxConstantRangeBytes ||
                 constants.sizeBytes < requirements.passSizeBytes)
             {
                 return UsageError(operation, "invalid pass constants buffer or range");

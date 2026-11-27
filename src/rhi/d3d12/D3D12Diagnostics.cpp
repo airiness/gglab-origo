@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdio>
+#include <iterator>
 #include <vector>
 
 namespace origo::rhi::d3d12
@@ -78,7 +79,8 @@ namespace origo::rhi::d3d12
     std::optional<RhiError> DxgiDiagnostics::Start(ID3D12DeviceFactory& devices)
     {
         wchar_t setting[2]{};
-        if (GetEnvironmentVariableW(L"ORIGO_D3D12_DEBUG_LAYER", setting, 2) != 1 ||
+        if (GetEnvironmentVariableW(L"ORIGO_D3D12_DEBUG_LAYER", setting,
+                                    static_cast<DWORD>(std::size(setting))) != 1 ||
             setting[0] != L'1')
         {
             return {};

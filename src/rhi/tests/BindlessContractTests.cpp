@@ -336,7 +336,7 @@ namespace origo::rhi::tests
                 auto& queue = device.GetGraphicsQueue();
                 auto list = Take(queue.Begin());
 
-                std::array<std::byte, detail::kPushDataSize> pushA;
+                std::array<std::byte, shader::bindless::kPushDataSizeBytes> pushA;
                 pushA.fill(std::byte{0xAA});
                 std::array<DescriptorReference, 2> first{viewA.GetHandle(), viewA.GetHandle()};
                 constexpr detail::BindingRequirements requirements{8, 4};

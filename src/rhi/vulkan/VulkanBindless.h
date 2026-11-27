@@ -49,7 +49,7 @@ namespace origo::rhi::vulkan
     private:
         Device& m_Owner;
         BindlessInfo m_Info;
-        std::array<VkDescriptorSetLayout, 2> m_SetLayouts{};
+        std::array<VkDescriptorSetLayout, shader::bindless::kVulkanSetCount> m_SetLayouts{};
         VkPipelineLayout m_Layout = VK_NULL_HANDLE;
         VkDescriptorPool m_Pool = VK_NULL_HANDLE;
         VkDescriptorSet m_Set = VK_NULL_HANDLE;

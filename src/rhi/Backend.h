@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../shader/BindlessAbi.h"
+
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/Surface.h>
 #include <origo/rhi/Swapchain.h>
@@ -81,12 +83,10 @@ namespace origo::rhi::detail
         BufferViewRange range;
     };
 
-    constexpr size_t kPushDataSize = 64;
-
     struct PreparedBindings
     {
         std::optional<BoundConstants> constants;
-        std::array<std::byte, kPushDataSize> push{};
+        std::array<std::byte, shader::bindless::kPushDataSizeBytes> push{};
         std::span<const BoundDescriptor> descriptors;
     };
 

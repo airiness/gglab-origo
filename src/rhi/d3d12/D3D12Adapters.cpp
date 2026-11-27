@@ -38,7 +38,12 @@ namespace origo::rhi
 
         std::string FormatFeatureLevel(D3D_FEATURE_LEVEL level)
         {
-            return std::format("{}_{}", (level >> 12) & 0xF, (level >> 8) & 0xF);
+            // D3D_FEATURE_LEVEL stores major and minor in adjacent four-bit fields.
+            constexpr unsigned kMajorShift = 12;
+            constexpr unsigned kMinorShift = 8;
+            constexpr unsigned kVersionFieldMask = 0xF;
+            return std::format("{}_{}", (level >> kMajorShift) & kVersionFieldMask,
+                               (level >> kMinorShift) & kVersionFieldMask);
         }
 
         // DXCore reports whether a hardware D3D12 graphics adapter is integrated. DXGI has no such

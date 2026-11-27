@@ -1,3 +1,5 @@
+include("${CMAKE_CURRENT_LIST_DIR}/ShaderVersions.cmake")
+
 function(origo_enable_shaderc)
     if(TARGET origo-shaderc)
         return()
@@ -26,9 +28,7 @@ function(origo_enable_shaderc)
 endfunction()
 
 function(origo_check_shaderc executable)
-    # The protocol version covers CLI, manifests, generated headers, IDs and layout signatures.
-    set(expectedProtocol 3)
-    set(expectedContainer 1)
+    origo_get_shader_versions(expectedProtocol expectedContainer)
     string(JOIN ", " requestedProfiles ${ARGN})
     set(context "ORIGO_SHADERC_EXECUTABLE '${executable}' (requested profiles: ${requestedProfiles})")
     if(NOT EXISTS "${executable}" OR IS_DIRECTORY "${executable}")

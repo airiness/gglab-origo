@@ -45,7 +45,7 @@ function(add_bindless_probe target source bytecode)
     if(BUILD_TESTING)
         add_test(NAME ${target} COMMAND ${target} "${shaderArgument}")
         add_test(NAME ${target}-default-capacity COMMAND ${target} "${shaderArgument}" --default-capacity)
-        set_tests_properties(${target} ${target}-default-capacity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45
+        set_tests_properties(${target} ${target}-default-capacity PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45
             WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     endif()
 endfunction()

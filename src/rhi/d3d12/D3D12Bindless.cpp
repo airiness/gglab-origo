@@ -1,9 +1,13 @@
 #include "D3D12Bindless.h"
 
+#include "BindlessLimits.h"
+
 #include "D3D12CommandList.h"
 #include "D3D12Device.h"
 #include "D3D12Resources.h"
 #include "D3D12Results.h"
+
+#include <iterator>
 
 namespace origo::rhi::d3d12
 {
@@ -11,7 +15,15 @@ namespace origo::rhi::d3d12
     {
         constexpr UINT kPassRootParameter = 0;
         constexpr UINT kPushRootParameter = 1;
-        constexpr UINT kPushWordCount = detail::kPushDataSize / sizeof(uint32_t);
+        namespace abi = shader::bindless;
+        constexpr UINT kConstantRegisterSizeBytes = sizeof(float) * 4;
+        static_assert(detail::kPassConstantOffsetAlignmentBytes ==
+                      D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+        static_assert(abi::kMaxPassConstantBytes ==
+                      D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * kConstantRegisterSizeBytes);
+        static_assert(detail::kRawViewOffsetAlignmentBytes == D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT);
+        static_assert(detail::kMaxStructuredViewStrideBytes ==
+                      D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES);
 
         D3D12_CPU_DESCRIPTOR_HANDLE Slot(ID3D12DescriptorHeap& heap, uint32_t index,
                                          uint32_t increment)
@@ -101,13 +113,11 @@ namespace origo::rhi::d3d12
     }
 
     Bindless::Bindless(Device& owner, const BindlessDesc& request)
-        : m_Owner(owner), m_Info{BindlessStrategy::D3d12DirectV1,
-                                 request.resourceCapacity,
-                                 request.samplerCapacity,
-                                 1,
-                                 owner.MaxBufferSize(),
-                                 D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT,
-                                 D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16u}
+        : m_Owner(owner),
+          m_Info{BindlessStrategy::D3d12DirectV1, request.resourceCapacity,
+                 request.samplerCapacity,         1,
+                 owner.MaxBufferSize(),           D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT,
+                 abi::kMaxPassConstantBytes}
     {
     }
 
@@ -146,11 +156,16 @@ namespace origo::rhi::d3d12
 
         std::array<D3D12_ROOT_PARAMETER1, 2> parameters{};
         parameters[kPassRootParameter].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-        parameters[kPassRootParameter].Descriptor = {0, 1,
-                                                     D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
+        parameters[kPassRootParameter].Descriptor = {
+            .ShaderRegister = abi::kD3d12PassRegister,
+            .RegisterSpace = abi::kD3d12ConstantRegisterSpace,
+            .Flags = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
         parameters[kPassRootParameter].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         parameters[kPushRootParameter].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        parameters[kPushRootParameter].Constants = {1, 1, kPushWordCount};
+        parameters[kPushRootParameter].Constants = {.ShaderRegister = abi::kD3d12PushRegister,
+                                                    .RegisterSpace =
+                                                        abi::kD3d12ConstantRegisterSpace,
+                                                    .Num32BitValues = abi::kPushWordCount};
         parameters[kPushRootParameter].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc{};
         desc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
@@ -247,7 +262,7 @@ namespace origo::rhi::d3d12
         if (!commands.computeBindingsSet)
         {
             ID3D12DescriptorHeap* heaps[]{m_Resources.Get(), m_Samplers.Get()};
-            list.SetDescriptorHeaps(2, heaps);
+            list.SetDescriptorHeaps(static_cast<UINT>(std::size(heaps)), heaps);
             list.SetComputeRootSignature(m_Root.Get());
             commands.computeBindingsSet = true;
         }
@@ -259,8 +274,8 @@ namespace origo::rhi::d3d12
                                                   buffer.resource->GetGPUVirtualAddress() +
                                                       constants.range.offsetBytes);
         }
-        list.SetComputeRoot32BitConstants(kPushRootParameter, kPushWordCount, bindings.push.data(),
-                                          0);
+        list.SetComputeRoot32BitConstants(kPushRootParameter, abi::kPushWordCount,
+                                          bindings.push.data(), 0);
     }
 
     void Bindless::RetainNativeUntilExit()

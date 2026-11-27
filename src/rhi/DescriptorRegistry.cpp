@@ -1,5 +1,7 @@
 #include "RhiImpl.h"
 
+#include "BindlessLimits.h"
+
 #include <algorithm>
 #include <format>
 #include <utility>
@@ -9,9 +11,9 @@ namespace origo::rhi::detail
     DeviceDescriptors::Pool::Pool(uint32_t capacity, uint32_t reserved)
         : capacity(capacity), reserved(reserved)
     {
-        // The first allocation is slot 1. Built-in samplers take slots 1 and 2 in order.
-        free.reserve(capacity - 1);
-        for (uint32_t index = capacity - 1; index != 0; --index)
+        // Built-in samplers take the first available slots during initialization.
+        free.reserve(capacity - kReservedResourceSlots);
+        for (uint32_t index = capacity - 1; index != kNullDescriptorSlot; --index)
         {
             free.push_back(index);
         }
@@ -40,33 +42,33 @@ namespace origo::rhi::detail
 
     void DeviceDescriptors::Pool::Release(uint32_t index) noexcept
     {
-        ORIGO_DEV_ASSERT(index != 0 && free.size() < free.capacity());
+        ORIGO_DEV_ASSERT(index != kNullDescriptorSlot && free.size() < free.capacity());
         free.push_back(index);
     }
 
     DeviceDescriptors::DeviceDescriptors(Device::Impl& owner, uint64_t id,
                                          std::unique_ptr<BindlessBackend> backend)
         : m_Owner(owner), m_Backend(std::move(backend)), m_Info(m_Backend->GetInfo()),
-          m_Registry(id), m_Resources(m_Info.resourceCapacity, 1),
-          m_Samplers(m_Info.samplerCapacity, 3)
+          m_Registry(id), m_Resources(m_Info.resourceCapacity, kReservedResourceSlots),
+          m_Samplers(m_Info.samplerCapacity, kReservedSamplerSlots)
     {
         m_Info.constantOffsetAlignmentBytes =
-            std::max(m_Info.constantOffsetAlignmentBytes, uint64_t{256});
-        m_Info.maxConstantRangeBytes = std::min(m_Info.maxConstantRangeBytes, uint64_t{65'536});
+            std::max(m_Info.constantOffsetAlignmentBytes, kPassConstantOffsetAlignmentBytes);
+        m_Info.maxConstantRangeBytes = std::min(m_Info.maxConstantRangeBytes,
+                                                uint64_t{shader::bindless::kMaxPassConstantBytes});
     }
 
     std::optional<RhiError> DeviceDescriptors::Initialize()
     {
-        constexpr std::array filters{SamplerFilter::Point, SamplerFilter::Linear};
-        for (size_t key = 0; key < filters.size(); ++key)
+        for (const auto& builtin : kBuiltinSamplers)
         {
-            const SamplerDesc sampler{.filter = filters[key]};
+            const auto key = *GetSamplerKey(builtin.desc);
             DescriptorSlot slot;
             slot.kind = DescriptorKind::Sampler;
             slot.builtin = true;
             slot.samplerKey = key;
-            slot.debugName = key == 0 ? "PointClamp" : "LinearClamp";
-            auto published = Publish(std::move(slot), "create built-in sampler", &sampler);
+            slot.debugName = builtin.name;
+            auto published = Publish(std::move(slot), "create built-in sampler", &builtin.desc);
             if (auto* error = std::get_if<RhiError>(&published))
             {
                 return std::move(*error);
@@ -179,15 +181,16 @@ namespace origo::rhi::detail
             return UsageError(operation,
                               "buffer handle, memory or usage is incompatible with the view");
         }
-        if (!raw && (strideBytes < 4 || strideBytes > 2048 || strideBytes % 4))
+        if (!raw && (strideBytes < sizeof(uint32_t) ||
+                     strideBytes > kMaxStructuredViewStrideBytes || strideBytes % sizeof(uint32_t)))
         {
             return UsageError(operation, "unsupported structured buffer stride");
         }
-        const uint32_t elementBytes = raw ? 4 : strideBytes;
+        const auto elementBytes = raw ? sizeof(uint32_t) : strideBytes;
         if (!IsBufferRange(buffer->desc.sizeBytes, range.offsetBytes, range.sizeBytes) ||
             range.offsetBytes % m_Info.storageOffsetAlignmentBytes ||
-            range.offsetBytes % (raw ? 16 : elementBytes) || range.sizeBytes % elementBytes ||
-            range.sizeBytes > m_Info.maxStorageRangeBytes ||
+            range.offsetBytes % (raw ? kRawViewOffsetAlignmentBytes : elementBytes) ||
+            range.sizeBytes % elementBytes || range.sizeBytes > m_Info.maxStorageRangeBytes ||
             range.sizeBytes / elementBytes > std::numeric_limits<uint32_t>::max())
         {
             return UsageError(operation, "invalid buffer view range or alignment");
@@ -215,9 +218,9 @@ namespace origo::rhi::detail
         {
             return {};
         }
-        return static_cast<size_t>(desc.filter == SamplerFilter::Linear) +
-               2u * (desc.addressU == SamplerAddress::Repeat) +
-               4u * (desc.addressV == SamplerAddress::Repeat);
+        return (desc.filter == SamplerFilter::Linear ? kLinearFilterBit : 0) |
+               (desc.addressU == SamplerAddress::Repeat ? kRepeatUBit : 0) |
+               (desc.addressV == SamplerAddress::Repeat ? kRepeatVBit : 0);
     }
 
     std::variant<DescriptorOwner, RhiError>
@@ -253,12 +256,11 @@ namespace origo::rhi::detail
     std::variant<DescriptorIdentity, RhiError>
     DeviceDescriptors::GetBuiltinSampler(BuiltinSampler sampler) const
     {
-        switch (sampler)
+        const auto builtin =
+            std::ranges::find(kBuiltinSamplers, sampler, &BuiltinSamplerEntry::sampler);
+        if (builtin != kBuiltinSamplers.end())
         {
-        case BuiltinSampler::PointClamp:
-            return m_SamplerCache[0];
-        case BuiltinSampler::LinearClamp:
-            return m_SamplerCache[1];
+            return m_SamplerCache[*GetSamplerKey(builtin->desc)];
         }
         return UsageError("get built-in sampler", "unknown sampler");
     }

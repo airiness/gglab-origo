@@ -12,15 +12,19 @@ import uuid
 
 from tools.vulkan_layers import layer_settings
 
-ACQUIRED = (r"Acquired window image: acquisition (\d+), generation (\d+), image (\d+)")
-CLEANUP = (r"cleanup: acquisition (\d+), generation (\d+), image (\d+), graphics timeline (\d+), "
-           r"present (accepted|suboptimal|out of date)")
-PRESENTED = r"Presented (red|cyan): image (\d+), graphics timeline (\d+), generation (\d+), acquisition (\d+)"
+_IMAGE_ID = r"acquisition (?P<acquisition>\d+), generation (?P<generation>\d+), image (?P<index>\d+)"
+ACQUIRED = "Acquired window image: " + _IMAGE_ID
+CLEANUP = (r"cleanup: " + _IMAGE_ID + r", graphics timeline (?P<timeline_value>\d+), "
+           r"present (?P<status>accepted|suboptimal|out of date)")
+_PRESENTATION_FIELDS = (r"image (?P<index>\d+), graphics timeline (?P<timeline_value>\d+), "
+                        r"generation (?P<generation>\d+), acquisition (?P<acquisition>\d+)")
+PRESENTED = r"Presented (?P<batch>red|cyan): " + _PRESENTATION_FIELDS
 # The presentation engine took the image back without showing it.
-OUT_OF_DATE = (r"Present out of date \((red|cyan)\): image (\d+), graphics timeline (\d+), generation (\d+), "
-               r"acquisition (\d+)")
-SWAPCHAIN = r"Swapchain generation (\d+): (\d+)x(\d+), ([^,]+), (\d+) images, (FIFO|MAILBOX)"
-RELEASED = r"Released swapchain generation (\d+): (present fences|reacquire proof|no queued present|DXGI queue tail|shutdown)"
+OUT_OF_DATE = r"Present out of date \((?P<batch>red|cyan)\): " + _PRESENTATION_FIELDS
+SWAPCHAIN = (r"Swapchain generation (?P<generation>\d+): (?P<width>\d+)x(?P<height>\d+), "
+             r"(?P<format>[^,]+), (?P<image_count>\d+) images, (?P<mode>FIFO|MAILBOX)")
+RELEASED = (r"Released swapchain generation (?P<generation>\d+): "
+            r"(?P<reason>present fences|reacquire proof|no queued present|DXGI queue tail|shutdown)")
 
 # The sandbox records with two frame slots, so at most one more batch is being recorded.
 MAX_COMMAND_POOLS = 3
@@ -71,9 +75,27 @@ def read_identity(text, backend="vulkan"):
     return configuration, device, retirement
 
 
+class ImageRecord(NamedTuple):
+    acquisition: int
+    generation: int
+    index: int
+
+
+class Presentation(NamedTuple):
+    position: int
+    image: ImageRecord
+    timeline_value: int
+    batch: str
+
+
+def read_image(match):
+    return ImageRecord(int(match["acquisition"]), int(match["generation"]), int(match["index"]))
+
+
 def read_acquisitions(text):
-    images = [tuple(map(int, match.groups())) for match in lines(text, ACQUIRED)]
-    require(images and [image[0] for image in images] == sorted({image[0] for image in images}),
+    images = [read_image(match) for match in lines(text, ACQUIRED)]
+    acquisitions = [image.acquisition for image in images]
+    require(acquisitions and acquisitions == sorted(set(acquisitions)),
             "Acquisition identifiers are missing, duplicated or out of order")
     return images
 
@@ -81,14 +103,11 @@ def read_acquisitions(text):
 def read_presentations(text):
     events = []
     for match in lines(text, CLEANUP):
-        acquisition, generation, index, value = map(int, match.groups()[:4])
-        require(match[5] in ("accepted", "suboptimal"), "Cleanup present did not return an image")
-        events.append((match.start(), (acquisition, generation, index), value, "cleanup"))
+        require(match["status"] in ("accepted", "suboptimal"), "Cleanup present did not return an image")
+        events.append(Presentation(match.start(), read_image(match), int(match["timeline_value"]), "cleanup"))
     for match in lines(text, PRESENTED) + lines(text, OUT_OF_DATE):
-        index, value, generation, acquisition = map(int, match.groups()[1:])
-        events.append((match.start(), (acquisition, generation, index), value, match[1]))
+        events.append(Presentation(match.start(), read_image(match), int(match["timeline_value"]), match["batch"]))
     return sorted(events)
-
 
 def frame_record(image, value, color):
     acquisition, generation, index = image
@@ -99,21 +118,21 @@ def frame_record(image, value, color):
 def read_completed_frames(text):
     acquisitions = read_acquisitions(text)
     presentations = read_presentations(text)
-    require([event[1] for event in presentations] == acquisitions,
+    require([event.image for event in presentations] == acquisitions,
             "Each acquired image must have one matching cleanup or present in acquire order")
-    require([event[2] for event in presentations] == list(range(1, len(acquisitions) + 1)),
+    require([event.timeline_value for event in presentations] == list(range(1, len(acquisitions) + 1)),
             "Graphics timeline did not advance once per returned image")
     acquire_records = lines(text, ACQUIRED)
     for i, event in enumerate(presentations):
-        require(acquire_records[i].start() < event[0] and
-                (i + 1 == len(acquisitions) or event[0] < acquire_records[i + 1].start()),
+        require(acquire_records[i].start() < event.position and
+                (i + 1 == len(acquisitions) or event.position < acquire_records[i + 1].start()),
                 "Image was not returned between its acquire and the next acquire")
     return presentations
 
 
 def read_releases(text):
     released = lines(text, RELEASED)
-    numbers = [int(match[1]) for match in released]
+    numbers = [int(match["generation"]) for match in released]
     require(len(set(numbers)) == len(numbers), "A swapchain generation was released twice")
     return {number: match for number, match in zip(numbers, released)}
 
@@ -121,7 +140,7 @@ def read_releases(text):
 def check_releases(text, retirement, old_in_run=False, before=None):
     """Each generation is released once, by the device's path, and the current one at shutdown."""
     records = lines(text, SWAPCHAIN)
-    created = {int(record[1]): record.start() for record in records}
+    created = {int(record["generation"]): record.start() for record in records}
     released = read_releases(text)
     require(sorted(released) == sorted(created), "Each swapchain generation must be released exactly once")
     if retirement == "DXGI queue tail":
@@ -130,7 +149,7 @@ def check_releases(text, retirement, old_in_run=False, before=None):
         proof = "reacquire proof" if retirement.startswith("base WSI (") else "present fences"
     current = max(created, default=0)
     for generation, match in released.items():
-        reason = match[2]
+        reason = match["reason"]
         require(reason in (proof, "no queued present", "shutdown"),
                 f"Generation {generation} was released by {reason} on a {retirement} device")
         require(created[generation] < match.start(), "A generation was released before it was created")
@@ -144,7 +163,7 @@ def check_releases(text, retirement, old_in_run=False, before=None):
         if retirement == "DXGI queue tail" and generation < current:
             require(reason == proof and match.start() < created[generation + 1],
                     f"DXGI kept generation {generation} after publishing its replacement")
-    return [{"generation": generation, "release": released[generation][2]} for generation in sorted(released)]
+    return [{"generation": generation, "release": released[generation]["reason"]} for generation in sorted(released)]
 
 class ApiCall(NamedTuple):
     position: int

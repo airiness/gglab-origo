@@ -1,5 +1,7 @@
 #include "BindlessLayout.h"
 
+#include "BindlessAbi.h"
+
 #include <stdexcept>
 
 namespace origo::shaderc
@@ -9,8 +11,7 @@ namespace origo::shaderc
         using Kind = slang::TypeReflection::Kind;
         using Category = slang::ParameterCategory;
         using Type = slang::TypeLayoutReflection;
-        constexpr std::size_t kPushLimit = 64;
-        constexpr std::size_t kPassLimit = 65'536;
+        namespace abi = shader::bindless;
 
         std::size_t PushWords(Type& type)
         {
@@ -29,7 +30,7 @@ namespace origo::shaderc
                             "Bindless push block must explicitly declare its padding");
                     }
                     used += PushWords(*field->getTypeLayout());
-                    if (used > kPushLimit)
+                    if (used > abi::kPushDataSizeBytes)
                     {
                         break;
                     }
@@ -44,7 +45,7 @@ namespace origo::shaderc
             {
                 const auto count = type.getElementCount();
                 const auto element = PushWords(*type.getElementTypeLayout());
-                if (count && count <= kPushLimit / element &&
+                if (count && count <= abi::kPushDataSizeBytes / element &&
                     type.getElementStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == element &&
                     type.getSize() == count * element)
                 {
@@ -119,7 +120,8 @@ namespace origo::shaderc
             {
                 // Slang reflects the explicit HLSL register on this declaration as an
                 // additional slot even when the SPIR-V variable uses PushConstant storage.
-                if (parameter.getOffset(Category::PushConstantBuffer) != 0)
+                if (parameter.getOffset(Category::PushConstantBuffer) !=
+                    abi::kVulkanPushOffsetBytes)
                 {
                     throw std::runtime_error("Bindless push block must start at byte zero");
                 }
@@ -131,13 +133,16 @@ namespace origo::shaderc
                     spirv ? Category::DescriptorTableSlot : Category::ConstantBuffer;
                 const auto space = parameter.getBindingSpace(expected);
                 const auto slot = parameter.getOffset(expected);
-                if (category != expected || space != 1 || slot > (spirv ? 0u : 1u))
+                const auto passSpace =
+                    spirv ? abi::kVulkanPassSet : abi::kD3d12ConstantRegisterSpace;
+                const auto passSlot = spirv ? abi::kVulkanPassBinding : abi::kD3d12PassRegister;
+                push = !spirv && slot == abi::kD3d12PushRegister;
+                if (category != expected || space != passSpace || (!push && slot != passSlot))
                 {
                     throw std::runtime_error("Bindless parameter '" +
                                              std::string(parameter.getName()) +
                                              "' occupies a binding outside the ABI");
                 }
-                push = !spirv && slot == 1;
             }
             auto& block = push ? blocks.push : blocks.pass;
             if (block)
@@ -157,7 +162,7 @@ namespace origo::shaderc
                 throw std::runtime_error("Bindless constant struct is missing OrigoShared");
             }
             const auto size = push ? PushWords(*element) : element->getSize();
-            if (size == 0 || size > (push ? kPushLimit : kPassLimit))
+            if (size == 0 || size > (push ? abi::kPushDataSizeBytes : abi::kMaxPassConstantBytes))
             {
                 throw std::runtime_error("Bindless constant block exceeds the ABI size limit");
             }

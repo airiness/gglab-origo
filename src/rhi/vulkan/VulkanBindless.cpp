@@ -1,5 +1,7 @@
 #include "VulkanBindless.h"
 
+#include "BindlessLimits.h"
+
 #include "VulkanCommandList.h"
 #include "VulkanDevice.h"
 #include "VulkanResources.h"
@@ -7,36 +9,37 @@
 
 #include <algorithm>
 #include <format>
+#include <iterator>
 
 namespace origo::rhi::vulkan
 {
     namespace
     {
-        constexpr uint32_t kSamplerBinding = 0;
-        constexpr uint32_t kResourceBinding = 2;
-        constexpr uint32_t kPassBinding = 0;
-        constexpr uint32_t kGlobalSet = 0;
-        constexpr uint32_t kPassSet = 1;
+        namespace abi = shader::bindless;
         constexpr VkShaderStageFlags kBindlessStages =
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-        constexpr VkPushConstantRange kPushRange{kBindlessStages, 0, detail::kPushDataSize};
+        constexpr VkPushConstantRange kPushRange{.stageFlags = kBindlessStages,
+                                                 .offset = abi::kVulkanPushOffsetBytes,
+                                                 .size = abi::kPushDataSizeBytes};
         constexpr std::array kMutableTypes{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
         constexpr VkFormat kSampledFormat = VK_FORMAT_R8G8B8A8_UNORM;
 
         struct LayoutShape
         {
-            std::array<VkDescriptorSetLayoutBinding, 2> global;
+            VkDescriptorSetLayoutBinding sampler;
+            VkDescriptorSetLayoutBinding resource;
             VkDescriptorSetLayoutBinding pass;
         };
 
         LayoutShape DescribeLayouts(const BindlessDesc& desc)
         {
-            return {{{{kSamplerBinding, VK_DESCRIPTOR_TYPE_SAMPLER, desc.samplerCapacity,
-                       kBindlessStages},
-                      {kResourceBinding, VK_DESCRIPTOR_TYPE_MUTABLE_EXT, desc.resourceCapacity,
-                       kBindlessStages}}},
-                    {kPassBinding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, kBindlessStages}};
+            return {
+                {abi::kVulkanSamplerBinding, VK_DESCRIPTOR_TYPE_SAMPLER, desc.samplerCapacity,
+                 kBindlessStages},
+                {abi::kVulkanResourceBinding, VK_DESCRIPTOR_TYPE_MUTABLE_EXT, desc.resourceCapacity,
+                 kBindlessStages},
+                {abi::kVulkanPassBinding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, kBindlessStages}};
         }
 
         template <typename Features> struct RequiredFeature
@@ -149,8 +152,8 @@ namespace origo::rhi::vulkan
                                    uint32_t maxPushDescriptors, std::vector<std::string>& reasons)
     {
         const auto layout = DescribeLayouts(request);
-        const auto samplers = layout.global[0].descriptorCount;
-        const auto resources = layout.global[1].descriptorCount;
+        const auto samplers = layout.sampler.descriptorCount;
+        const auto resources = layout.resource.descriptorCount;
         const auto constants = layout.pass.descriptorCount;
         // Every binding uses the same stage visibility. Only the pushed UBO is counted in
         // the ordinary limits. Mutable entries count in both supported type limits, but once
@@ -180,11 +183,14 @@ namespace origo::rhi::vulkan
                    "maxPerStageUpdateAfterBindResources", reasons);
         CheckLimit(uint64_t{resources} + samplers, indexing.maxUpdateAfterBindDescriptorsInAllPools,
                    "maxUpdateAfterBindDescriptorsInAllPools", reasons);
-        CheckLimit(2, limits.maxBoundDescriptorSets, "maxBoundDescriptorSets", reasons);
+        CheckLimit(abi::kVulkanSetCount, limits.maxBoundDescriptorSets, "maxBoundDescriptorSets",
+                   reasons);
         CheckLimit(constants, maxPushDescriptors, "maxPushDescriptors", reasons);
         CheckLimit(kPushRange.size, limits.maxPushConstantsSize, "maxPushConstantsSize", reasons);
-        CheckLimit(256, limits.maxUniformBufferRange, "maxUniformBufferRange", reasons);
-        CheckLimit(4, limits.maxStorageBufferRange, "maxStorageBufferRange", reasons);
+        CheckLimit(detail::kPassConstantRangeGranularityBytes, limits.maxUniformBufferRange,
+                   "maxUniformBufferRange", reasons);
+        CheckLimit(sizeof(uint32_t), limits.maxStorageBufferRange, "maxStorageBufferRange",
+                   reasons);
     }
 
     std::variant<BindlessInfo, RhiError> QueryBindless(VkPhysicalDevice gpu,
@@ -283,33 +289,36 @@ namespace origo::rhi::vulkan
                             "vkCmdPushDescriptorSet unavailable on the enabled device"};
         }
         const auto layout = DescribeLayouts({m_Info.resourceCapacity, m_Info.samplerCapacity});
+        const std::array globalBindings{layout.sampler, layout.resource};
         const VkMutableDescriptorTypeListEXT types[]{
             {}, {static_cast<uint32_t>(kMutableTypes.size()), kMutableTypes.data()}};
         const VkMutableDescriptorTypeCreateInfoEXT mutableInfo{
             .sType = VK_STRUCTURE_TYPE_MUTABLE_DESCRIPTOR_TYPE_CREATE_INFO_EXT,
-            .mutableDescriptorTypeListCount = 2,
+            .mutableDescriptorTypeListCount = static_cast<uint32_t>(std::size(types)),
             .pMutableDescriptorTypeLists = types};
         constexpr VkDescriptorBindingFlags flags =
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
             VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
             VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
-        constexpr VkDescriptorBindingFlags bindingFlags[]{flags, flags};
+        std::array<VkDescriptorBindingFlags, globalBindings.size()> bindingFlags;
+        bindingFlags.fill(flags);
         const VkDescriptorSetLayoutBindingFlagsCreateInfo bindings{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
             .pNext = &mutableInfo,
-            .bindingCount = 2,
-            .pBindingFlags = bindingFlags};
-        const std::array<VkDescriptorSetLayoutCreateInfo, 2> descriptions{{
-            {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-             .pNext = &bindings,
-             .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
-             .bindingCount = static_cast<uint32_t>(layout.global.size()),
-             .pBindings = layout.global.data()},
-            {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-             .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT,
-             .bindingCount = 1,
-             .pBindings = &layout.pass},
-        }};
+            .bindingCount = static_cast<uint32_t>(bindingFlags.size()),
+            .pBindingFlags = bindingFlags.data()};
+        std::array<VkDescriptorSetLayoutCreateInfo, abi::kVulkanSetCount> descriptions{};
+        descriptions[abi::kVulkanGlobalSet] = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            .pNext = &bindings,
+            .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
+            .bindingCount = static_cast<uint32_t>(globalBindings.size()),
+            .pBindings = globalBindings.data()};
+        descriptions[abi::kVulkanPassSet] = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT,
+            .bindingCount = 1,
+            .pBindings = &layout.pass};
         for (size_t index = 0; index < descriptions.size(); ++index)
         {
             VkDescriptorSetLayoutSupport support{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT};
@@ -344,14 +353,14 @@ namespace origo::rhi::vulkan
         m_Layout = nativeLayout;
 
         const VkDescriptorPoolSize sizes[]{
-            {VK_DESCRIPTOR_TYPE_SAMPLER, layout.global[0].descriptorCount},
-            {VK_DESCRIPTOR_TYPE_MUTABLE_EXT, layout.global[1].descriptorCount}};
+            {VK_DESCRIPTOR_TYPE_SAMPLER, layout.sampler.descriptorCount},
+            {VK_DESCRIPTOR_TYPE_MUTABLE_EXT, layout.resource.descriptorCount}};
         const VkDescriptorPoolCreateInfo pool{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
             .pNext = &mutableInfo,
             .flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT,
             .maxSets = 1,
-            .poolSizeCount = 2,
+            .poolSizeCount = static_cast<uint32_t>(std::size(sizes)),
             .pPoolSizes = sizes};
         VkDescriptorPool nativePool = VK_NULL_HANDLE;
         result = vkCreateDescriptorPool(device, &pool, nullptr, &nativePool);
@@ -364,7 +373,7 @@ namespace origo::rhi::vulkan
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .descriptorPool = m_Pool,
             .descriptorSetCount = 1,
-            .pSetLayouts = &m_SetLayouts[kGlobalSet]};
+            .pSetLayouts = &m_SetLayouts[abi::kVulkanGlobalSet]};
         result = vkAllocateDescriptorSets(device, &allocation, &m_Set);
         if (result != VK_SUCCESS)
         {
@@ -394,7 +403,7 @@ namespace origo::rhi::vulkan
                                           .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         const VkWriteDescriptorSet write{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                                          .dstSet = m_Set,
-                                         .dstBinding = kResourceBinding,
+                                         .dstBinding = abi::kVulkanResourceBinding,
                                          .dstArrayElement = index,
                                          .descriptorCount = 1,
                                          .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
@@ -411,7 +420,7 @@ namespace origo::rhi::vulkan
                                                 range.offsetBytes, range.sizeBytes};
         const VkWriteDescriptorSet write{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                                          .dstSet = m_Set,
-                                         .dstBinding = kResourceBinding,
+                                         .dstBinding = abi::kVulkanResourceBinding,
                                          .dstArrayElement = index,
                                          .descriptorCount = 1,
                                          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -442,7 +451,7 @@ namespace origo::rhi::vulkan
         const VkDescriptorImageInfo samplerInfo{.sampler = native};
         const VkWriteDescriptorSet write{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                                          .dstSet = m_Set,
-                                         .dstBinding = kSamplerBinding,
+                                         .dstBinding = abi::kVulkanSamplerBinding,
                                          .dstArrayElement = index,
                                          .descriptorCount = 1,
                                          .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
@@ -456,7 +465,8 @@ namespace origo::rhi::vulkan
     {
         const auto commands = static_cast<GraphicsCommands&>(storage).commands;
         constexpr auto point = VK_PIPELINE_BIND_POINT_COMPUTE;
-        vkCmdBindDescriptorSets(commands, point, m_Layout, kGlobalSet, 1, &m_Set, 0, nullptr);
+        vkCmdBindDescriptorSets(commands, point, m_Layout, abi::kVulkanGlobalSet, 1, &m_Set, 0,
+                                nullptr);
         if (bindings.constants)
         {
             const auto& constants = *bindings.constants;
@@ -464,11 +474,11 @@ namespace origo::rhi::vulkan
                 static_cast<const Buffer&>(*constants.buffer).buffer, constants.range.offsetBytes,
                 constants.range.sizeBytes};
             const VkWriteDescriptorSet write{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                                             .dstBinding = kPassBinding,
+                                             .dstBinding = abi::kVulkanPassBinding,
                                              .descriptorCount = 1,
                                              .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                                              .pBufferInfo = &buffer};
-            m_PushDescriptors(commands, point, m_Layout, kPassSet, 1, &write);
+            m_PushDescriptors(commands, point, m_Layout, abi::kVulkanPassSet, 1, &write);
         }
         vkCmdPushConstants(commands, m_Layout, kPushRange.stageFlags, kPushRange.offset,
                            kPushRange.size, bindings.push.data());

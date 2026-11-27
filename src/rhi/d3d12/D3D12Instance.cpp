@@ -38,7 +38,8 @@ namespace origo::rhi
                 {"sdkVersion", "Loaded D3D12SDKVersion",
                  loaded ? std::to_string(*std::bit_cast<const UINT*>(loaded)) : "none"});
 
-            std::wstring path(32768, L'\0');
+            constexpr DWORD kMaxModulePathChars = 32'768;
+            std::wstring path(kMaxModulePathChars, L'\0');
             const DWORD length =
                 GetModuleFileNameW(core, path.data(), static_cast<DWORD>(path.size()));
             if (length == 0 || length == path.size())

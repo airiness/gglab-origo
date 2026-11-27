@@ -564,9 +564,12 @@ namespace origo::rhi::test
                 vkUnmapMemory(device, upload.memory);
                 Check(flushed, "vkFlushMappedMemoryRanges");
 
-                for (const auto& view : kBufferViews)
+                for (const auto views : kBufferViewGroups)
                 {
-                    WriteBuffer(view.slot, upload.handle, view.offset, view.size);
+                    for (const auto& view : views)
+                    {
+                        WriteBuffer(view.slot, upload.handle, view.offset, view.size);
+                    }
                 }
                 WriteBuffer(kOutputSlot, output.handle, kOutputOffset, kLaneCount * sizeof(Record));
                 for (uint32_t index = 0; index < textures.size(); ++index)
@@ -581,7 +584,7 @@ namespace origo::rhi::test
                         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                          .dstSet = globalSet,
                          .dstBinding = 2,
-                         .dstArrayElement = 3 + index,
+                         .dstArrayElement = kFirstTextureSlot + index,
                          .descriptorCount = 1,
                          .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                          .pImageInfo = &image},

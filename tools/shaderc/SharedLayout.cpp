@@ -1,5 +1,7 @@
 #include "SharedLayout.h"
 
+#include "Fnv1a.h"
+
 #include "Manifest.h"
 
 #include <limits>
@@ -290,17 +292,17 @@ namespace origo::shaderc
             return std::nullopt;
         }
 
+        constexpr std::uint64_t kLayoutSignatureEncodingVersion = 1;
+
         struct LayoutHash
         {
-            std::uint64_t value = 14695981039346656037ull;
-
-            void Byte(unsigned char byte) { value = (value ^ byte) * 1099511628211ull; }
+            std::uint64_t value = kFnv1aOffsetBasis;
 
             void Number(std::uint64_t number)
             {
                 for (unsigned i = 0; i < 64; i += 8)
                 {
-                    Byte(static_cast<unsigned char>(number >> i));
+                    AppendFnv1aByte(value, static_cast<unsigned char>(number >> i));
                 }
             }
 
@@ -309,7 +311,7 @@ namespace origo::shaderc
                 Number(text.size());
                 for (char byte : text)
                 {
-                    Byte(static_cast<unsigned char>(byte));
+                    AppendFnv1aByte(value, static_cast<unsigned char>(byte));
                 }
             }
 
@@ -509,7 +511,7 @@ namespace origo::shaderc
     {
         LayoutHash hash;
         hash.Text("OrigoSharedLayout");
-        hash.Number(1);
+        hash.Number(kLayoutSignatureEncodingVersion);
         hash.Number(m_Uses.size());
         for (const auto& [key, use] : m_Uses)
         {

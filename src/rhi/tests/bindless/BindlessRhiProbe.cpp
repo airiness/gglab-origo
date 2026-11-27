@@ -145,9 +145,9 @@ namespace origo::rhi::test
                 Require(Take(device.GetBindlessIndex(samplerA)).GetValue() == 1 &&
                             Take(device.GetBindlessIndex(samplerB)).GetValue() == 2,
                         "incorrect built-in sampler slots");
-                for (size_t index = 0; index < 2; ++index)
+                for (size_t index = 0; index < kTableViews.size(); ++index)
                 {
-                    const auto& view = kBufferViews[index];
+                    const auto& view = kTableViews[index];
                     tables[index] = Take(device.CreateStructuredBufferSrv(
                         input.GetHandle(), {view.offset, view.size}, view.stride));
                     Require(Take(device.GetBindlessIndex(tables[index].GetHandle())).GetValue() ==
@@ -162,21 +162,21 @@ namespace origo::rhi::test
                     sampled[index] =
                         Take(device.CreateSampledTextureView(textures[index].GetHandle()));
                     Require(Take(device.GetBindlessIndex(sampled[index].GetHandle())).GetValue() ==
-                                3 + index,
+                                kFirstTextureSlot + index,
                             "incorrect sampled texture slot");
                 }
-                for (size_t index = 0; index < 2; ++index)
+                for (size_t index = 0; index < kRawInputViews.size(); ++index)
                 {
-                    const auto& view = kBufferViews[2 + index];
+                    const auto& view = kRawInputViews[index];
                     raw[index] = Take(
                         device.CreateRawBufferSrv(input.GetHandle(), {view.offset, view.size}));
                     Require(Take(device.GetBindlessIndex(raw[index].GetHandle())).GetValue() ==
                                 view.slot,
                             "incorrect raw buffer slot");
                 }
-                for (size_t index = 0; index < 2; ++index)
+                for (size_t index = 0; index < kStructuredInputViews.size(); ++index)
                 {
-                    const auto& view = kBufferViews[4 + index];
+                    const auto& view = kStructuredInputViews[index];
                     structured[index] = Take(device.CreateStructuredBufferSrv(
                         input.GetHandle(), {view.offset, view.size}, view.stride));
                     Require(
@@ -196,7 +196,7 @@ namespace origo::rhi::test
                 const auto retiredTexture = sampled[0].GetHandle();
                 const auto textureIndex = Take(device.GetBindlessIndex(retiredTexture)).GetValue();
                 const auto rawIndex = Take(device.GetBindlessIndex(raw[0].GetHandle())).GetValue();
-                const auto inputView = kBufferViews[2];
+                const auto inputView = kRawInputViews.front();
                 sampled[0].Reset();
                 auto replacement = Take(device.CreateRawBufferSrv(
                     input.GetHandle(), {inputView.offset, inputView.size}));
@@ -218,8 +218,8 @@ namespace origo::rhi::test
                 }
                 const std::array material{rawIndex,
                                           Take(device.GetBindlessIndex(samplerA)).GetValue(),
-                                          textureIndex, kBufferViews[4].slot};
-                Check(device.WriteBuffer(input.GetHandle(), kBufferViews[1].offset,
+                                          textureIndex, kStructuredInputViews.front().slot};
+                Check(device.WriteBuffer(input.GetHandle(), kMaterialTableView.offset,
                                          std::as_bytes(std::span(material))));
                 std::cout << "Reused sampled texture slot " << textureIndex
                           << " as a raw buffer view\n";

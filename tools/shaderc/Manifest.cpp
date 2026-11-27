@@ -1,5 +1,7 @@
 #include "Manifest.h"
 
+#include "Fnv1a.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -83,10 +85,10 @@ namespace origo::shaderc
 
         std::uint64_t StableId(std::string_view name)
         {
-            std::uint64_t id = 14695981039346656037ull;
+            std::uint64_t id = kFnv1aOffsetBasis;
             for (const auto ch : name)
             {
-                id = (id ^ static_cast<unsigned char>(ch)) * 1099511628211ull;
+                AppendFnv1aByte(id, static_cast<unsigned char>(ch));
             }
             return id;
         }

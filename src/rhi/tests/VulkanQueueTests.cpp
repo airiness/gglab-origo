@@ -1,3 +1,5 @@
+#include "TestExitCode.h"
+
 #include "ContractTestSupport.h"
 #include "DynamicBufferTests.h"
 #include "RhiImpl.h"
@@ -179,7 +181,7 @@ int main(int argc, char** argv)
         {
             std::cout << rhi::DescribeSelectionFailure(selection, "Vulkan queue test").message
                       << '\n';
-            return 77;
+            return static_cast<int>(origo::rhi::tests::ExitCode::NoAdapter);
         }
         return 0;
     }
