@@ -64,8 +64,9 @@ endif()
 if(WIN32 AND BUILD_TESTING AND
    ((ORIGO_ENABLE_VULKAN AND "spirv_1_6" IN_LIST shaderProfiles) OR
     (ORIGO_ENABLE_D3D12 AND "sm_6_6" IN_LIST shaderProfiles)))
+    origo_enable_math()
     add_executable(origo-write-buffer-readback tests/WriteBufferReadback.cpp)
-    target_link_libraries(origo-write-buffer-readback PRIVATE origo::rhi origo::shader)
+    target_link_libraries(origo-write-buffer-readback PRIVATE origo::math origo::rhi origo::shader)
     target_include_directories(origo-write-buffer-readback PRIVATE "${shaderDirectory}" shaders)
     add_dependencies(origo-write-buffer-readback origo-shader-sample-deploy)
     origo_set_msvc_options(origo-write-buffer-readback)

@@ -35,6 +35,16 @@ For D3D12-only, configure with `-DORIGO_ENABLE_VULKAN=OFF` to skip Vulkan build
 and runtime dependencies. For Vulkan-only, use `-DORIGO_ENABLE_D3D12=OFF` to
 skip the Agility SDK.
 
+## Math module
+
+Targets that need Origo's projection conventions link `origo::math` and include
+`<origo/math/Math.h>`. They use GLM types directly with the default configuration.
+Set `ORIGO_BUILD_MATH=ON` to enable the module without a built-in consumer.
+The Windows GPU readback test requests it automatically; clear-only and
+shader reader builds do not. To configure without downloading GLM, set
+`ORIGO_MATH_PACKAGE_CACHE` to a directory containing `glm-1.0.3.tar.gz`.
+CMake checks the same locked SHA-256 for local and remote archives.
+
 ## Shader toolchain
 
 `origo-shaderc` compiles Slang to SPIR-V or DXIL, packages each program in

@@ -13,6 +13,14 @@ if(PROJECT_IS_TOP_LEVEL)
     set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 endif()
 
+# Built-in targets can request math without making it a dependency of core or RHI.
+function(origo_enable_math)
+    if(NOT TARGET origo_math)
+        add_subdirectory("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/src/math"
+                         "${PROJECT_BINARY_DIR}/src/math")
+    endif()
+endfunction()
+
 function(origo_set_msvc_options target)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
         target_compile_options(${target} PRIVATE /W4 /utf-8 /Zc:__cplusplus)
@@ -57,6 +65,10 @@ if(ORIGO_ENABLE_D3D12)
 endif()
 
 add_subdirectory(src/core)
+option(ORIGO_BUILD_MATH "Build the math module even without a built-in consumer" OFF)
+if(ORIGO_BUILD_MATH)
+    origo_enable_math()
+endif()
 add_subdirectory(src/shader)
 set_target_properties(origo_shader PROPERTIES
     ORIGO_SHADERC_BUILD_ROOT "${CMAKE_CURRENT_BINARY_DIR}"
@@ -100,7 +112,7 @@ if(PROJECT_IS_TOP_LEVEL)
     if(TARGET origo-sandbox)
         set_property(TARGET origo-sandbox PROPERTY FOLDER "Apps")
     endif()
-    foreach(library IN ITEMS origo_core origo_rhi origo_rhi_vulkan origo_rhi_d3d12 origo_shader)
+    foreach(library IN ITEMS origo_core origo_math origo_rhi origo_rhi_vulkan origo_rhi_d3d12 origo_shader)
         if(TARGET ${library})
             set_property(TARGET ${library} PROPERTY FOLDER "Libs")
         endif()

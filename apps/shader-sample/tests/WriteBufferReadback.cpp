@@ -1,4 +1,5 @@
 #include <ToolchainSample/WriteBuffer.h>
+#include <origo/math/Math.h>
 #include <origo/rhi/Instance.h>
 #include <origo/shader/ShaderContainer.h>
 
@@ -126,7 +127,11 @@ namespace
         constexpr rhi::AccessScope host{Stage::Host, rhi::Access::HostRead};
         static_assert(sizeof(ToolchainAbi::Transform) == 80 && sizeof(ToolchainAbi::Nested) == 320);
         ToolchainAbi::Transform pass{};
-        pass.matrix = {{{{2, 0, 0, 0}}, {{0, 3, 0, 0}}, {{0, 0, 5, 0}}, {{7, 11, 13, 1}}}};
+        const glm::mat4 transform{glm::vec4{2, 0, 0, 0}, glm::vec4{0, 3, 0, 0},
+                                  glm::vec4{0, 0, 5, 0}, glm::vec4{7, 11, 13, 1}};
+        // Only the packed scalar values cross the shader ABI, not the GLM object.
+        pass.matrix =
+            std::bit_cast<shader::ColumnMajorFloat4x4>(math::ToColumnMajorArray(transform));
         std::array<ToolchainAbi::Transform, 2> records{};
         records[0].translation = {{101, 102, 103}};
         records[0].weight = 104;
