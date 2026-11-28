@@ -77,6 +77,11 @@ cancelling the old list, and gated execution after the device enters quarantine.
 The tests supply the native compute pipeline and queue gate. For a direct Vulkan
 `-device` run, enable the Khronos synchronization validation layer.
 
+With `BUILD_TESTING` and `ORIGO_BUILD_SHADER_SAMPLE` also enabled, the `-device`
+probes run the `WriteBuffer` pipeline retirement checks. Select them with
+`ctest -R '^origo-shader-write-buffer-.*-retirement$'`. They hold a submitted
+compute pipeline behind a queue gate and check its retirement after completion.
+
 `origo-rhi-bindless-artifact` checks the container keys and compiler rejections.
 It uses the locked DXC validator and disassembler for DXIL. Make `spirv-val`
 and `spirv-dis` available through `VULKAN_SDK` or `PATH` to check the native

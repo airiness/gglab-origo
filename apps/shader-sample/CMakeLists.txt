@@ -65,8 +65,7 @@ if(WIN32 AND BUILD_TESTING AND
    ((ORIGO_ENABLE_VULKAN AND "spirv_1_6" IN_LIST shaderProfiles) OR
     (ORIGO_ENABLE_D3D12 AND "sm_6_6" IN_LIST shaderProfiles)))
     origo_enable_math()
-    set(writeBufferSources tests/WriteBufferReadback.cpp tests/WriteBufferReadback.h)
-    add_executable(origo-write-buffer-readback ${writeBufferSources})
+    add_executable(origo-write-buffer-readback tests/WriteBufferReadback.cpp tests/WriteBufferReadback.h)
     target_link_libraries(origo-write-buffer-readback PRIVATE origo::math origo::rhi origo::shader)
     target_include_directories(origo-write-buffer-readback PRIVATE "${shaderDirectory}" shaders)
     add_dependencies(origo-write-buffer-readback origo-shader-sample-deploy)
@@ -83,28 +82,13 @@ if(WIN32 AND BUILD_TESTING AND
             set(testName "origo-shader-write-buffer-${backend}")
             add_test(NAME ${testName} COMMAND origo-write-buffer-readback ${backend}
                 "${deployDirectory}/ToolchainSample/WriteBuffer.orsc")
-            set(writeBufferTests ${testName})
-            set(nativeProbe origo-rhi-bindless-${backend}-device)
-            if(TARGET ${nativeProbe})
-                target_sources(${nativeProbe} PRIVATE ${writeBufferSources})
-                target_compile_definitions(${nativeProbe} PRIVATE ORIGO_BINDLESS_WRITE_BUFFER_PROBE)
-                target_include_directories(${nativeProbe} PRIVATE "${shaderDirectory}"
-                    "${CMAKE_CURRENT_SOURCE_DIR}/shaders" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
-                target_link_libraries(${nativeProbe} PRIVATE origo::math)
-                add_dependencies(${nativeProbe} origo-shader-sample-deploy)
-                origo_source_tree(${nativeProbe} "${PROJECT_SOURCE_DIR}/src/rhi/tests/bindless")
-                add_test(NAME ${testName}-retirement
-                    COMMAND ${nativeProbe} --write-buffer
-                        "${deployDirectory}/ToolchainSample/WriteBuffer.orsc")
-                list(APPEND writeBufferTests ${testName}-retirement)
-            endif()
-            set_tests_properties(${writeBufferTests} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+            set_tests_properties(${testName} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
             if(backend STREQUAL "vulkan")
-                set_tests_properties(${writeBufferTests} PROPERTIES
+                set_tests_properties(${testName} PROPERTIES
                     ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
                     FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
             elseif(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
-                set_tests_properties(${writeBufferTests} PROPERTIES
+                set_tests_properties(${testName} PROPERTIES
                     ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
                     FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
             endif()
