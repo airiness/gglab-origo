@@ -17,11 +17,13 @@ namespace origo::rhi
         Fragment,
         Compute
     };
+
     enum class ShaderProfile
     {
         VulkanSpirv16,
         D3d12Sm66
     };
+
     enum class CullMode
     {
         None,

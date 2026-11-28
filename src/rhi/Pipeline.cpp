@@ -110,7 +110,7 @@ namespace origo::rhi
         auto& descriptors = *m_Impl->descriptors;
         auto& backend = descriptors.GetBackend();
         if (!IsShader(desc.compute, ShaderStage::Compute, descriptors.GetInfo()) ||
-            !FitsGroup(desc.threadGroupSize, backend.GetComputeLimits()))
+            !FitsGroup(desc.threadGroupSize, m_Impl->backend->GetComputeLimits()))
         {
             return detail::UsageError(operation,
                                       "incompatible compute shader, bindings or thread group size");

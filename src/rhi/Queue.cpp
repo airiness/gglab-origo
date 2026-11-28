@@ -1,4 +1,5 @@
 #include "RhiImpl.h"
+#include "BindingArguments.h"
 
 #include <algorithm>
 #include <format>
@@ -23,16 +24,22 @@ namespace origo::rhi
         }
     }
 
-    void
-    Queue::Impl::BatchResourceUses::UseBindings(std::span<detail::ResourceUse* const> resources)
+    void Queue::Impl::BatchResourceUses::UseBindings(const detail::BindingBatch& batch)
     {
-        // The list can contain the same target through multiple views. Use() deduplicates it.
-        const auto additional = std::ranges::count_if(resources, [](const auto* resource)
-                                                      { return !resource->pending; });
-        ReserveUses(static_cast<size_t>(additional));
-        for (auto* resource : resources)
+        // Multiple views can name the same resource. Reserve before mutating either list.
+        const auto additionalUses = std::ranges::count_if(batch.uses, [](const auto* resource)
+                                                          { return !resource->pending; });
+        const auto additionalLayouts = std::ranges::count_if(
+            batch.sampledTextures, [](const auto* texture) { return !texture->pendingLayout; });
+        ReserveUses(static_cast<size_t>(additionalUses));
+        ReserveImageLayouts(static_cast<size_t>(additionalLayouts));
+        for (auto* resource : batch.uses)
         {
             Use(*resource);
+        }
+        for (auto* texture : batch.sampledTextures)
+        {
+            SetImageLayout(*texture, ImageLayout::ShaderReadOnly);
         }
     }
 
@@ -49,6 +56,14 @@ namespace origo::rhi
         }
         Use(source);
         Use(destination);
+    }
+
+    void Queue::Impl::BatchResourceUses::ReserveImageLayouts(size_t additional)
+    {
+        if (m_TransitionedTextures.capacity() - m_TransitionedTextures.size() < additional)
+        {
+            m_TransitionedTextures.reserve(m_TransitionedTextures.size() * 2 + additional);
+        }
     }
 
     void Queue::Impl::BatchResourceUses::SetImageLayout(detail::TextureSlot& texture,
@@ -256,11 +271,22 @@ namespace origo::rhi
         m_Batch->resourceUses.Use(resource);
     }
 
-    void Queue::Impl::RecordComputeBindings(std::span<detail::ResourceUse* const> uses,
-                                            const detail::PreparedBindings& bindings)
+    void Queue::Impl::RecordComputeBindings(const detail::BindingBatch& batch)
     {
-        m_Batch->resourceUses.UseBindings(uses);
-        owner.descriptors->RecordCompute(Commands(), bindings);
+        m_Batch->resourceUses.UseBindings(batch);
+        auto prepared = batch.prepared;
+        prepared.descriptors = batch.native;
+        owner.descriptors->RecordCompute(Commands(), prepared);
+    }
+
+    void Queue::Impl::RecordDispatch(detail::PipelineSlot& pipeline,
+                                     const detail::BindingBatch& batch,
+                                     std::array<uint32_t, 3> groupCount)
+    {
+        RecordComputeBindings(batch);
+        auto& commands = Commands();
+        pipeline.backend->Bind(commands);
+        commands.Dispatch(groupCount);
     }
 
     std::optional<RhiError> Queue::Impl::UseSwapchainImage(detail::TextureSlot& image,
@@ -305,11 +331,27 @@ namespace origo::rhi
         }
     }
 
-    void Queue::Impl::RecordBeginRendering(detail::TextureBackend& texture, const TextureDesc& desc,
-                                           const std::array<float, 4>& color)
+    std::optional<RhiError> Queue::Impl::RecordBeginRendering(detail::TextureSlot& texture,
+                                                              const std::array<float, 4>& color,
+                                                              const char* operation)
     {
-        Commands().BeginClear(texture, desc, color);
+        auto& uses = m_Batch->resourceUses;
+        uses.ReserveImageLayouts(!texture.pendingLayout);
+        if (texture.swapchainImage)
+        {
+            if (auto error = UseSwapchainImage(texture, operation))
+            {
+                return error;
+            }
+        }
+        else
+        {
+            uses.Use(texture);
+        }
+        uses.SetImageLayout(texture, ImageLayout::ColorAttachment);
+        Commands().BeginClear(*texture.backend, texture.desc, color);
         m_Batch->rendering = true;
+        return {};
     }
 
     void Queue::Impl::RecordEndRendering()
@@ -336,7 +378,10 @@ namespace origo::rhi
                                           detail::TextureSlot& destination,
                                           BufferImageLayout layout)
     {
-        m_Batch->resourceUses.UseCopy(source, destination);
+        auto& uses = m_Batch->resourceUses;
+        uses.ReserveImageLayouts(!destination.pendingLayout);
+        uses.UseCopy(source, destination);
+        uses.SetImageLayout(destination, ImageLayout::CopyDestination);
         Commands().Copy(*source.backend, *destination.backend, destination.desc, layout);
     }
 
@@ -345,7 +390,10 @@ namespace origo::rhi
                                              BufferImageLayout layout, size_t sizeBytes)
     {
         TextureReadbackInfo textureCopy{source.desc, layout};
-        m_Batch->resourceUses.UseCopy(source, destination, &destination);
+        auto& uses = m_Batch->resourceUses;
+        uses.ReserveImageLayouts(!source.pendingLayout);
+        uses.UseCopy(source, destination, &destination);
+        uses.SetImageLayout(source, ImageLayout::CopySource);
         Commands().Copy(*source.backend, source.desc, *destination.backend, layout);
         return destination.SetReadback(layout.offsetBytes, sizeBytes, std::move(textureCopy));
     }

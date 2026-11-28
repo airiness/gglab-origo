@@ -22,6 +22,7 @@ namespace origo::rhi::vulkan
         void BeginClear(detail::TextureBackend& texture, const TextureDesc& desc,
                         const std::array<float, 4>& color) override;
         void EndClear() override;
+        void Dispatch(std::array<uint32_t, 3> groupCount) override;
         void Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
                   BufferCopyRegion region) override;
         void Copy(detail::BufferBackend& buffer, detail::TextureBackend& texture,

@@ -1,4 +1,5 @@
 #include "RhiImpl.h"
+#include "BindingArguments.h"
 
 #include <origo/core/EnumFlags.h>
 
@@ -218,6 +219,42 @@ namespace origo::rhi
         return texture;
     }
 
+    std::optional<RhiError> CommandList::Dispatch(ComputePipelineHandle handle,
+                                                  const BindingArguments& bindings,
+                                                  std::array<uint32_t, 3> groupCount)
+    {
+        constexpr auto operation = "dispatch";
+        if (auto error = CheckRecording(operation, false))
+        {
+            return error;
+        }
+        auto& queue = *m_Queue->m_Impl;
+        auto& owner = queue.owner;
+        auto* pipeline = owner.resources.computePipelines.Find(handle);
+        if (!pipeline)
+        {
+            return detail::UsageError(operation, "compute pipeline is not live on this device");
+        }
+        auto& registry = *owner.descriptors;
+        const auto limits = owner.backend->GetComputeLimits().groupCount;
+        for (size_t axis = 0; axis < groupCount.size(); ++axis)
+        {
+            if (!groupCount[axis] || groupCount[axis] > limits[axis])
+            {
+                return detail::UsageError(operation, "workgroup count is out of range");
+            }
+        }
+        detail::BindingBatch batch;
+        if (auto error = detail::BindingAccess::Prepare(owner.resources, registry, bindings,
+                                                        pipeline->bindings, operation, batch))
+        {
+            return error;
+        }
+        batch.uses.push_back(pipeline);
+        queue.RecordDispatch(*pipeline, batch, groupCount);
+        return {};
+    }
+
     std::optional<RhiError> CommandList::Barrier(TextureHandle texture,
                                                  const TextureTransition& transition)
     {
@@ -335,12 +372,7 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "target must be in the ColorAttachment layout");
         }
-        if (auto error = UseTexture(queue, *target, operation))
-        {
-            return error;
-        }
-        queue.RecordBeginRendering(*target->backend, target->desc, color);
-        return {};
+        return queue.RecordBeginRendering(*target, color, operation);
     }
 
     std::optional<RhiError> CommandList::EndRendering()

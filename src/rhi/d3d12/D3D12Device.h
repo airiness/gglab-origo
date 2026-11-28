@@ -20,6 +20,7 @@ namespace origo::rhi::d3d12
         [[nodiscard]] std::optional<RhiError> InitializeAllocator(IDXGIAdapter& adapter);
 
         detail::QueueBackend& Graphics() override { return graphics; }
+        detail::ComputeLimits GetComputeLimits() const override;
         Extent2D MaxColorExtent() const override;
         uint64_t MaxBufferSize() const override;
         uint32_t CopyRowAlignment() const override { return D3D12_TEXTURE_DATA_PITCH_ALIGNMENT; }

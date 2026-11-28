@@ -138,7 +138,7 @@ namespace origo::rhi::test
         Require(Take(device.GetBindlessIndex(uav.GetHandle())).GetValue() == 1,
                 "expected the first writable slot");
         auto readback = Take(device.CreateReadbackBuffer(kOutputSize));
-        const std::array<detail::DescriptorReference, 1> reachable{uav.GetHandle()};
+        const std::array<DescriptorReference, 1> reachable{uav.GetHandle()};
         for (size_t offset : {0u, 1u})
         {
             auto pipelines = LoadPipelines(device, artifact, offset);
@@ -151,9 +151,7 @@ namespace origo::rhi::test
             {
                 Check(list.Barrier(output.GetHandle(), copy, write));
             }
-            Check(detail::BindingAccess::RecordCompute(list, {.descriptors = reachable}));
-            Require(RhiTestAccess::BindPipeline(queue, compute), "compute handle did not resolve");
-            RecordTestDispatch(queue);
+            Check(list.Dispatch(compute, {.descriptors = reachable}, {1, 1, 1}));
             Check(list.Barrier(output.GetHandle(), write, copy));
             const auto number = Take(
                 list.CopyBufferToReadback(output.GetHandle(), readback.GetHandle(), {0, 0, 4}));
@@ -178,8 +176,9 @@ namespace origo::rhi::test
             pipelines.graphics.Reset();
             pipelines.compute.Reset();
             auto next = Take(queue.Begin());
-            Require(!RhiTestAccess::BindPipeline(queue, graphics) &&
-                        !RhiTestAccess::BindPipeline(queue, compute),
+            const auto rejected = next.Dispatch(compute, {.descriptors = reachable}, {1, 1, 1});
+            Require(!RhiTestAccess::BindPipeline(queue, graphics) && rejected &&
+                        rejected->kind == RhiErrorKind::InvalidUsage,
                     "retired handle accepted new work");
             Take(queue.Cancel(std::move(next)));
             Require(RhiTestAccess::PipelineCount<GraphicsPipelineHandle>(queue) == 1 &&

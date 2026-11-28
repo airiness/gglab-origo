@@ -35,12 +35,7 @@ namespace origo::rhi::d3d12
             return DXGI_FORMAT_UNKNOWN;
         }
     }
-    detail::ComputeLimits Bindless::GetComputeLimits() const
-    {
-        return {
-            {D3D12_CS_THREAD_GROUP_MAX_X, D3D12_CS_THREAD_GROUP_MAX_Y, D3D12_CS_THREAD_GROUP_MAX_Z},
-            D3D12_CS_THREAD_GROUP_MAX_THREADS_PER_GROUP};
-    }
+
     detail::PipelineResult Bindless::CreatePipeline(const ComputePipelineDesc& desc)
     {
         const auto code = desc.compute.bytecode;

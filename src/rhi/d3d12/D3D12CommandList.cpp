@@ -6,6 +6,11 @@
 
 namespace origo::rhi::d3d12
 {
+    void GraphicsCommands::Dispatch(std::array<uint32_t, 3> groupCount)
+    {
+        list->Dispatch(groupCount[0], groupCount[1], groupCount[2]);
+    }
+
     namespace
     {
         D3D12_BARRIER_SYNC Sync(PipelineStage stage)

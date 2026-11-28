@@ -1,7 +1,6 @@
 #include "BindingArguments.h"
 #include "ContractTestSupport.h"
 #include "DescriptorRegistry.h"
-#include "RhiTestAccess.h"
 
 #include <limits>
 
@@ -10,8 +9,6 @@ namespace origo::rhi::tests
     namespace
     {
         using detail::BindingAccess;
-        using detail::DescriptorReference;
-        using detail::PassConstants;
 
         constexpr rhi::BindlessDesc kSmall{2, 4};
         constexpr rhi::SamplerDesc kRepeat{.addressU = rhi::SamplerAddress::Repeat};
@@ -174,7 +171,6 @@ namespace origo::rhi::tests
 
         void CheckPipelineRetirement(bool retry)
         {
-            using detail::RhiTestAccess;
             fake::Gpu gpu;
             const RhiError rejection{"fake submit", "not enqueued"};
             gpu.Plan(Operation::Submit, 1, detail::NativeNotEnqueued{rejection});
@@ -189,16 +185,23 @@ namespace origo::rhi::tests
                 auto handle = pipeline.GetHandle();
                 auto& other = foreign.GetGraphicsQueue();
                 auto otherList = Take(other.Begin());
-                Require(!RhiTestAccess::BindPipeline(other, handle),
-                        "foreign pipeline handle resolved");
+                RequireKind(otherList.Dispatch(handle, {}, {1, 1, 1}), RhiErrorKind::InvalidUsage);
                 Take(other.Cancel(std::move(otherList)));
                 Check(std::move(foreign).Shutdown());
                 auto& queue = device.GetGraphicsQueue();
                 auto list = Take(queue.Begin());
-                Require(RhiTestAccess::BindPipeline(queue, handle), "new pipeline did not resolve");
+                auto buffer = MakeDynamic(device);
+                auto view = Take(device.CreateRawBufferSrv(buffer.GetHandle(), kView));
+                const auto oldView = view.GetHandle();
+                const std::array<DescriptorReference, 1> reachable{oldView};
+                Check(list.Dispatch(handle, {.descriptors = reachable}, {1, 1, 1}));
+                buffer.Reset();
+                view.Reset();
                 pipeline.Reset();
-                Require(!RhiTestAccess::BindPipeline(queue, handle) && gpu.live.pipelines == 1,
-                        "retired recording lost its pipeline or admitted a new use");
+                RequireKind(list.Dispatch(handle, {}, {1, 1, 1}), RhiErrorKind::InvalidUsage);
+                Require(gpu.live.pipelines == 1 && gpu.live.buffers == 1 &&
+                            gpu.live.descriptors == 3,
+                        "recording lost a retired reference");
                 auto rejected = Take<NotEnqueued>(queue.Submit(std::move(list)));
                 RequireError(rejected.error, rejection);
                 Require(gpu.live.pipelines == 1,
@@ -207,8 +210,9 @@ namespace origo::rhi::tests
                 {
                     const auto point = Take(queue.Submit(std::move(rejected.list)));
                     Require(Take(queue.Query(point)) == CompletionStatus::Pending &&
-                                gpu.live.pipelines == 1,
-                            "submission retry released a pending pipeline");
+                                gpu.live.pipelines == 1 && gpu.live.buffers == 1 &&
+                                gpu.live.descriptors == 3 && gpu.dispatches.size() == 1,
+                            "submission retry lost a pending reference or recorded twice");
                     const auto before = gpu.calls.size();
                     Check(std::move(device).Shutdown());
                     Require(
@@ -221,17 +225,194 @@ namespace origo::rhi::tests
                 else
                 {
                     Take(queue.Cancel(std::move(rejected.list)));
-                    Require(gpu.live.pipelines == 0, "cancellation kept a retired pipeline");
+                    Require(gpu.live.pipelines == 0 && gpu.live.buffers == 0 &&
+                                gpu.live.descriptors == 2,
+                            "cancellation kept retired dispatch references");
                     auto fresh = Take(device.CreateComputePipeline(desc));
                     Require(fresh.GetHandle() != handle, "recycled pipeline reused a generation");
                     auto next = Take(queue.Begin());
-                    Require(!RhiTestAccess::BindPipeline(queue, handle) &&
-                                RhiTestAccess::BindPipeline(queue, fresh.GetHandle()),
-                            "stale handle resolved after reuse");
+                    RequireKind(next.Dispatch(handle, {}, {1, 1, 1}), RhiErrorKind::InvalidUsage);
+                    RequireKind(
+                        next.Dispatch(fresh.GetHandle(), {.descriptors = reachable}, {1, 1, 1}),
+                        RhiErrorKind::InvalidUsage);
+                    Check(next.Dispatch(fresh.GetHandle(), {}, {1, 1, 1}));
                     Take(queue.Cancel(std::move(next)));
                     fresh.Reset();
                     Check(std::move(device).Shutdown());
                 }
+            }
+            RequireClean(gpu);
+        }
+
+        void CheckDispatchArguments()
+        {
+            fake::Gpu gpu;
+            gpu.computeLimits.groupCount = {17, 11, 3};
+            {
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateBindlessDevice(instance, {5, 3});
+                auto shader = FakeShader(ShaderStage::Compute);
+                shader.passSizeBytes = 16;
+                shader.pushSizeBytes = 4;
+                auto pipeline = Take(device.CreateComputePipeline({shader, {1, 1, 1}}));
+                auto constants = MakeDynamic(device);
+                auto data = Take(
+                    device.CreateBuffer({256, MemoryUsage::GpuOnly,
+                                         BufferUsage::ShaderRead | BufferUsage::ShaderReadWrite}));
+                auto srv = Take(device.CreateStructuredBufferSrv(data.GetHandle(), {0, 256}, 4));
+                auto uav = Take(device.CreateStructuredBufferUav(data.GetHandle(), {0, 256}, 4));
+                const std::array<DescriptorReference, 1> output{uav.GetHandle()};
+                const std::array<DescriptorReference, 2> alias{uav.GetHandle(), srv.GetHandle()};
+                const BindingArguments good{PassConstants{constants.GetHandle(), 0, 256}, kBytes,
+                                            output};
+                auto target = Take(device.CreateTexture({4, 4}));
+                auto& queue = device.GetGraphicsQueue();
+                auto list = Take(queue.Begin());
+                const auto handle = pipeline.GetHandle();
+                const auto reject =
+                    [&](const BindingArguments& bindings, std::array<uint32_t, 3> size)
+                {
+                    const auto before = gpu.calls.size();
+                    RequireKind(list.Dispatch(handle, bindings, size), RhiErrorKind::InvalidUsage);
+                    Require(gpu.calls.size() == before && gpu.dispatches.empty(),
+                            "rejected dispatch reached native recording");
+                };
+                constexpr std::array<uint32_t, 3> boundary{17, 11, 3};
+                for (size_t axis = 0; axis < boundary.size(); ++axis)
+                {
+                    auto invalid = boundary;
+                    invalid[axis] = 0;
+                    reject(good, invalid);
+                    invalid[axis] = boundary[axis] + 1;
+                    reject(good, invalid);
+                }
+                auto bad = good;
+                bad.constants.reset();
+                reject(bad, boundary);
+                bad = good;
+                bad.constants->sizeBytes = 128;
+                reject(bad, boundary);
+                bad = good;
+                bad.push = {};
+                reject(bad, boundary);
+                bad = good;
+                bad.descriptors = alias;
+                reject(bad, boundary);
+                Check(list.BeginRendering(target.GetHandle(), {}));
+                reject(good, boundary);
+                Check(list.EndRendering());
+                srv.Reset();
+                Require(gpu.live.descriptors == 3, "failed dispatch retained its unused view");
+                Check(list.Dispatch(handle, good, boundary));
+                Require(gpu.dispatches == std::vector{boundary} && gpu.bindings.size() == 1 &&
+                            CallIndex(gpu, Operation::RecordBindings) <
+                                CallIndex(gpu, Operation::Dispatch),
+                        "dispatch changed group counts or did not bind parameters first");
+                pipeline.Reset();
+                const auto point = Take(queue.Submit(std::move(list)));
+                Require(Take(queue.Query(point)) == CompletionStatus::Pending &&
+                            gpu.live.pipelines == 1,
+                        "in-flight dispatch lost its pipeline");
+                gpu.Complete(point.GetValue());
+                Require(Take(queue.Query(point)) == CompletionStatus::Completed &&
+                            gpu.live.pipelines == 0,
+                        "completion did not collect the retired pipeline");
+            }
+            RequireClean(gpu);
+        }
+
+        void CheckDispatchLayouts()
+        {
+            fake::Gpu gpu;
+            {
+                constexpr auto color = ImageLayout::ColorAttachment;
+                constexpr auto sampled = ImageLayout::ShaderReadOnly;
+                constexpr AccessScope colorWrite{PipelineStage::ColorAttachmentOutput,
+                                                 Access::ColorAttachmentWrite};
+                constexpr AccessScope shaderRead{PipelineStage::ComputeShader, Access::ShaderRead};
+                constexpr AccessScope copyWrite{PipelineStage::Copy, Access::CopyWrite};
+                constexpr AccessScope copyRead{PipelineStage::Copy, Access::CopyRead};
+                constexpr TextureDesc desc{4, 4, TextureFormat::Rgba8Unorm,
+                                           TextureUsage::ColorAttachment | TextureUsage::Sampled |
+                                               TextureUsage::CopySource |
+                                               TextureUsage::CopyDestination};
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateBindlessDevice(instance);
+                auto pipeline = Take(
+                    device.CreateComputePipeline({FakeShader(ShaderStage::Compute), {1, 1, 1}}));
+                auto texture = Take(device.CreateTexture(desc));
+                auto view = Take(device.CreateSampledTextureView(texture.GetHandle()));
+                const auto footprint = Take(device.GetCopyFootprint(desc));
+                auto upload = Take(device.CreateBuffer(
+                    {footprint.sizeBytes, MemoryUsage::Upload, BufferUsage::CopySource}));
+                auto readback = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
+                const BufferImageLayout layout{0, footprint.rowPitchBytes};
+                const std::array<DescriptorReference, 1> reachable{view.GetHandle()};
+                const BindingArguments arguments{.descriptors = reachable};
+                const std::array<DescriptorReference, 2> invalid{view.GetHandle(), RawHandle{}};
+                const auto target = texture.GetHandle();
+                const auto handle = pipeline.GetHandle();
+                auto& queue = device.GetGraphicsQueue();
+                auto first = Take(queue.Begin());
+                Check(first.Barrier(target, {ImageLayout::Undefined, color, {}, colorWrite}));
+                const auto submitted = Take(queue.Submit(std::move(first)));
+                gpu.Complete(submitted.GetValue());
+                Take(queue.Query(submitted));
+
+                const auto reject = [&](CommandList& list, const BindingArguments& bindings)
+                {
+                    const auto before = gpu.calls.size();
+                    RequireKind(list.Dispatch(handle, bindings, {1, 1, 1}),
+                                RhiErrorKind::InvalidUsage);
+                    Require(gpu.calls.size() == before,
+                            "rejected dispatch reached native recording");
+                };
+                auto render = Take(queue.Begin());
+                // The rejected call must not leave a sampled-layout fact behind.
+                reject(render, {.descriptors = invalid});
+                Check(render.BeginRendering(target, {}));
+                Check(render.EndRendering());
+                reject(render, arguments);
+                Check(render.Barrier(target, {color, sampled, colorWrite, shaderRead}));
+                Check(render.Dispatch(handle, arguments, {1, 1, 1}));
+                Take(queue.Cancel(std::move(render)));
+
+                auto afterCancel = Take(queue.Begin());
+                Check(afterCancel.BeginRendering(target, {}));
+                Check(afterCancel.EndRendering());
+                Take(queue.Cancel(std::move(afterCancel)));
+
+                for (const bool toTexture : {true, false})
+                {
+                    auto copy = Take(queue.Begin());
+                    const auto copyLayout =
+                        toTexture ? ImageLayout::CopyDestination : ImageLayout::CopySource;
+                    if (toTexture)
+                    {
+                        Check(copy.CopyBufferToTexture(upload.GetHandle(), target, layout));
+                    }
+                    else
+                    {
+                        Take(copy.CopyTextureToBuffer(target, readback.GetHandle(), layout));
+                    }
+                    reject(copy, arguments);
+                    Check(copy.Barrier(target, {copyLayout, sampled,
+                                                toTexture ? copyWrite : copyRead, shaderRead}));
+                    Check(copy.Dispatch(handle, arguments, {1, 1, 1}));
+                    Take(queue.Cancel(std::move(copy)));
+                }
+
+                auto sampleFirst = Take(queue.Begin());
+                Check(sampleFirst.Dispatch(handle, arguments, {1, 1, 1}));
+                const auto before = gpu.calls.size();
+                RequireKind(sampleFirst.BeginRendering(target, {}), RhiErrorKind::InvalidUsage);
+                RequireKind(sampleFirst.CopyBufferToTexture(upload.GetHandle(), target, layout),
+                            RhiErrorKind::InvalidUsage);
+                RequireKind(sampleFirst.CopyTextureToBuffer(target, readback.GetHandle(), layout),
+                            RhiErrorKind::InvalidUsage);
+                Require(gpu.calls.size() == before,
+                        "copy or clear ignored the sampled-layout fact");
+                Take(queue.Cancel(std::move(sampleFirst)));
             }
             RequireClean(gpu);
         }
@@ -866,7 +1047,12 @@ namespace origo::rhi::tests
                 auto view = Take(device.CreateRawBufferSrv(data.GetHandle(), kView));
                 auto sampler = Take(device.AcquireSampler(kRepeat));
                 auto list = Take(queue.Begin());
-                Record(list, {view.GetHandle(), sampler.GetHandle()});
+                auto pipeline = Take(
+                    device.CreateComputePipeline({FakeShader(ShaderStage::Compute), {1, 1, 1}}));
+                const std::array<DescriptorReference, 2> reachable{view.GetHandle(),
+                                                                   sampler.GetHandle()};
+                Check(list.Dispatch(pipeline.GetHandle(), {.descriptors = reachable}, {1, 1, 1}));
+                pipeline.Reset();
                 data.Reset();
                 view.Reset();
                 sampler.Reset();
@@ -874,12 +1060,16 @@ namespace origo::rhi::tests
                 RequireError(Take<rhi::RhiError>(queue.Submit(std::move(list))), fault);
                 if (kind == RhiErrorKind::DeviceLost)
                 {
-                    Require(
-                        CallIndex(gpu, Operation::DestroyStorage, before) <
-                                CallIndex(gpu, Operation::DestroyDescriptor, before) &&
-                            CallIndex(gpu, Operation::DestroyDescriptor, before) <
-                                CallIndex(gpu, Operation::DestroyResource, before),
-                        "device loss did not unwind commands, descriptors and resources in order");
+                    const auto storage = CallIndex(gpu, Operation::DestroyStorage, before);
+                    const auto destroyedPipeline =
+                        CallIndex(gpu, Operation::DestroyResource, before);
+                    const auto descriptor = CallIndex(gpu, Operation::DestroyDescriptor, before);
+                    const auto buffer =
+                        CallIndex(gpu, Operation::DestroyResource, destroyedPipeline + 1);
+                    Require(storage < destroyedPipeline && destroyedPipeline < descriptor &&
+                                descriptor < buffer,
+                            "device loss did not unwind commands, pipeline, views and buffers in "
+                            "order");
                 }
                 RequireShutdownError(device, fault, 0, 0);
             }
@@ -887,7 +1077,8 @@ namespace origo::rhi::tests
             {
                 Require(gpu.retainDevice && gpu.live.bindless == 1 && gpu.live.descriptors == 4 &&
                             gpu.live.buffers == 1 && gpu.live.storages == 1 &&
-                            gpu.live.devices == 1 && gpu.live.instances == 1 &&
+                            gpu.live.pipelines == 1 && gpu.live.devices == 1 &&
+                            gpu.live.instances == 1 &&
                             gpu.CountCalls(Operation::RetainBindless) == 1 &&
                             gpu.CountCalls(Operation::DestroyDescriptor) == 0 &&
                             gpu.CountCalls(Operation::DestroyResource) == 0,
@@ -965,6 +1156,8 @@ namespace origo::rhi::tests
         };
         constexpr Case cases[]{
             {"pipeline-descriptions", CheckPipelineDescriptions},
+            {"dispatch-arguments", CheckDispatchArguments},
+            {"dispatch-layouts", CheckDispatchLayouts},
             {"pipeline-submit-retry", [] { CheckPipelineRetirement(true); }},
             {"pipeline-cancel", [] { CheckPipelineRetirement(false); }},
             {"bindless-requests", CheckRequests},

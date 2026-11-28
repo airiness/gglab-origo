@@ -39,6 +39,7 @@ target_sources(origo_rhi PUBLIC
     FILES
         include/origo/rhi/AdapterInfo.h
         include/origo/rhi/AdapterSelection.h
+        include/origo/rhi/BindingArguments.h
         include/origo/rhi/Bindless.h
         include/origo/rhi/Buffer.h
         include/origo/rhi/CommandList.h

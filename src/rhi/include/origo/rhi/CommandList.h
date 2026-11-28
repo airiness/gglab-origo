@@ -1,6 +1,7 @@
 #pragma once
 
 #include <origo/core/EnumFlags.h>
+#include <origo/rhi/BindingArguments.h>
 #include <origo/rhi/Buffer.h>
 #include <origo/rhi/RhiError.h>
 
@@ -94,6 +95,10 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> BeginRendering(const AcquiredImage& image,
                                                              const std::array<float, 4>& color);
         [[nodiscard]] std::optional<RhiError> EndRendering();
+        // Records compute work outside a rendering interval. Dependencies are explicit barriers.
+        [[nodiscard]] std::optional<RhiError> Dispatch(ComputePipelineHandle pipeline,
+                                                       const BindingArguments& bindings,
+                                                       std::array<uint32_t, 3> groupCount);
         [[nodiscard]] std::optional<RhiError>
         CopyBuffer(BufferHandle source, BufferHandle destination, BufferCopyRegion region);
         [[nodiscard]] std::variant<ReadbackRecord, RhiError>

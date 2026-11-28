@@ -244,6 +244,13 @@ namespace origo::rhi::fake
 
             void EndClear() override { Expect(State::Recording, "recorded outside recording"); }
 
+            void Dispatch(std::array<uint32_t, 3> groupCount) override
+            {
+                Expect(State::Recording, "dispatched outside recording");
+                gpu.dispatches.push_back(groupCount);
+                static_cast<void>(gpu.Record(Operation::Dispatch));
+            }
+
             void Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
                       BufferCopyRegion) override
             {
@@ -398,10 +405,6 @@ namespace origo::rhi::fake
             }
 
             BindlessInfo GetInfo() const override { return info; }
-            detail::ComputeLimits GetComputeLimits() const override
-            {
-                return {{1024, 1024, 64}, 1024};
-            }
             detail::PipelineResult CreatePipeline(const GraphicsPipelineDesc&) override
             {
                 return AllocatePipeline();
@@ -843,6 +846,7 @@ namespace origo::rhi::fake
             }
 
             detail::QueueBackend& Graphics() override { return graphics; }
+            detail::ComputeLimits GetComputeLimits() const override { return gpu.computeLimits; }
             Extent2D MaxColorExtent() const override { return kMaxColorExtent; }
             uint64_t MaxBufferSize() const override { return kMaxBufferSize; }
             uint32_t CopyRowAlignment() const override { return detail::kRgba8BytesPerTexel; }

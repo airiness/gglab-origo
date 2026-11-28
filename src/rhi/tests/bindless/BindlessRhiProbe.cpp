@@ -259,23 +259,21 @@ namespace origo::rhi::test
                 Check(list.Barrier(input.GetHandle(), kCopyRead, kShaderRead));
                 Check(list.Barrier(input.GetHandle(), kShaderRead, kConstantRead));
                 Check(list.Barrier(output.GetHandle(), kCopyWrite, kShaderWrite));
-                const std::array<detail::DescriptorReference, 11> descriptors{
-                    tables[0].GetHandle(),
-                    tables[1].GetHandle(),
-                    sampled[0].GetHandle(),
-                    sampled[1].GetHandle(),
-                    raw[0].GetHandle(),
-                    raw[1].GetHandle(),
-                    structured[0].GetHandle(),
-                    structured[1].GetHandle(),
-                    uav.GetHandle(),
-                    samplerA,
-                    samplerB};
+                const std::array<DescriptorReference, 11> descriptors{tables[0].GetHandle(),
+                                                                      tables[1].GetHandle(),
+                                                                      sampled[0].GetHandle(),
+                                                                      sampled[1].GetHandle(),
+                                                                      raw[0].GetHandle(),
+                                                                      raw[1].GetHandle(),
+                                                                      structured[0].GetHandle(),
+                                                                      structured[1].GetHandle(),
+                                                                      uav.GetHandle(),
+                                                                      samplerA,
+                                                                      samplerB};
                 const auto push = std::as_bytes(std::span(fixture.push))
                                       .first(probeShader::kDefaultComputePushSizeBytes);
-                const detail::BindingArguments arguments{
-                    detail::PassConstants{input.GetHandle(), kPassOffset, kPassSize}, push,
-                    descriptors};
+                const BindingArguments arguments{
+                    PassConstants{input.GetHandle(), kPassOffset, kPassSize}, push, descriptors};
                 Check(detail::BindingAccess::RecordCompute(list, arguments, kProbeLayout));
                 compute.Dispatch(queue);
                 Check(list.Barrier(output.GetHandle(), kShaderWrite, kShaderWrite));

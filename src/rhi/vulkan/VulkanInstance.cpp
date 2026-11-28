@@ -402,10 +402,12 @@ namespace origo::rhi
         const auto& limits = properties.properties.limits;
         state->maxPerStageResources = limits.maxPerStageResources;
         state->maxPerStageUpdateAfterBindResources = vulkan12.maxPerStageUpdateAfterBindResources;
-        state->computeLimits = {{limits.maxComputeWorkGroupSize[0],
-                                 limits.maxComputeWorkGroupSize[1],
-                                 limits.maxComputeWorkGroupSize[2]},
-                                limits.maxComputeWorkGroupInvocations};
+        state->computeLimits = {
+            {limits.maxComputeWorkGroupSize[0], limits.maxComputeWorkGroupSize[1],
+             limits.maxComputeWorkGroupSize[2]},
+            limits.maxComputeWorkGroupInvocations,
+            {limits.maxComputeWorkGroupCount[0], limits.maxComputeWorkGroupCount[1],
+             limits.maxComputeWorkGroupCount[2]}};
         state->maxBufferSize = vulkan13.maxBufferSize;
         VkImageFormatProperties image{};
         const auto colorResult = QueryColorTarget(gpu.handle, image);

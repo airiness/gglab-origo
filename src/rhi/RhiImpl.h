@@ -10,6 +10,8 @@
 
 namespace origo::rhi::detail
 {
+    struct BindingBatch;
+
     // Development builds count the objects that borrow an owner's implementation, so that
     // destroying the owner first is reported.
     struct BorrowCount
@@ -150,16 +152,18 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> CheckRecording(const char* operation,
                                                              bool insideRendering) const;
         void UseResource(detail::ResourceUse& resource);
-        void RecordComputeBindings(std::span<detail::ResourceUse* const> uses,
-                                   const detail::PreparedBindings& bindings);
+        void RecordComputeBindings(const detail::BindingBatch& batch);
+        void RecordDispatch(detail::PipelineSlot& pipeline, const detail::BindingBatch& batch,
+                            std::array<uint32_t, 3> groupCount);
         [[nodiscard]] std::optional<RhiError> UseSwapchainImage(detail::TextureSlot& image,
                                                                 const char* operation);
         void RecordTextureBarrier(detail::TextureSlot& texture,
                                   const TextureTransition& transition);
         void RecordBufferBarrier(detail::BufferSlot& buffer, AccessScope source,
                                  AccessScope destination);
-        void RecordBeginRendering(detail::TextureBackend& texture, const TextureDesc& desc,
-                                  const std::array<float, 4>& color);
+        [[nodiscard]] std::optional<RhiError>
+        RecordBeginRendering(detail::TextureSlot& texture, const std::array<float, 4>& color,
+                             const char* operation);
         void RecordEndRendering();
         [[nodiscard]] uint64_t RecordBufferCopy(detail::BufferSlot& source,
                                                 detail::BufferSlot& destination,
@@ -189,9 +193,10 @@ namespace origo::rhi
         {
         public:
             void Use(detail::ResourceUse& resource);
-            void UseBindings(std::span<detail::ResourceUse* const> resources);
+            void UseBindings(const detail::BindingBatch& batch);
             void UseCopy(detail::ResourceUse& source, detail::ResourceUse& destination,
                          detail::BufferSlot* readback = nullptr);
+            void ReserveImageLayouts(size_t additional);
             void SetImageLayout(detail::TextureSlot& texture, ImageLayout layout);
             void MarkHostReadBarrier(detail::BufferSlot& buffer);
             void Commit(uint64_t submittedValue);

@@ -591,7 +591,7 @@ namespace origo::rhi::tests
                     {128, rhi::MemoryUsage::Dynamic, rhi::BufferUsage::ShaderRead}));
                 auto view = Take(window.device.CreateRawBufferSrv(buffer.GetHandle(), {0, 64}));
                 auto frame = RecordFrame(window, kCyan);
-                const std::array<detail::DescriptorReference, 1> references{view.GetHandle()};
+                const std::array<DescriptorReference, 1> references{view.GetHandle()};
                 Check(
                     detail::BindingAccess::RecordCompute(frame.list, {.descriptors = references}));
                 buffer.Reset();

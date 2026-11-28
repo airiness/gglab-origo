@@ -89,11 +89,6 @@ namespace origo::rhi::vulkan
         }
     }
 
-    detail::ComputeLimits Bindless::GetComputeLimits() const
-    {
-        return m_Owner.computeLimits;
-    }
-
     detail::PipelineResult Bindless::CreatePipeline(const ComputePipelineDesc& desc)
     {
         Module module(m_Owner.device);

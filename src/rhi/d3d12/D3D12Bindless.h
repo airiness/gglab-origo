@@ -28,7 +28,6 @@ namespace origo::rhi::d3d12
 
         [[nodiscard]] std::optional<RhiError> Initialize();
         BindlessInfo GetInfo() const override { return m_Info; }
-        detail::ComputeLimits GetComputeLimits() const override;
         detail::PipelineResult CreatePipeline(const ComputePipelineDesc& desc) override;
         detail::PipelineResult CreatePipeline(const GraphicsPipelineDesc& desc) override;
         [[nodiscard]] ID3D12RootSignature* GetRootSignature() const { return m_Root.Get(); }

@@ -57,6 +57,7 @@ namespace origo::rhi::detail
         virtual void BeginClear(TextureBackend& texture, const TextureDesc& desc,
                                 const std::array<float, 4>& color) = 0;
         virtual void EndClear() = 0;
+        virtual void Dispatch(std::array<uint32_t, 3> groupCount) = 0;
         virtual void Copy(BufferBackend& source, BufferBackend& destination,
                           BufferCopyRegion region) = 0;
         virtual void Copy(BufferBackend& buffer, TextureBackend& texture, const TextureDesc& desc,
@@ -107,6 +108,7 @@ namespace origo::rhi::detail
     {
         std::array<uint32_t, 3> localSize;
         uint32_t invocations;
+        std::array<uint32_t, 3> groupCount;
     };
 
     struct BindlessBackend
@@ -115,7 +117,6 @@ namespace origo::rhi::detail
 
         virtual ~BindlessBackend() = default;
         virtual BindlessInfo GetInfo() const = 0;
-        virtual ComputeLimits GetComputeLimits() const = 0;
         virtual PipelineResult CreatePipeline(const ComputePipelineDesc& desc) = 0;
         virtual PipelineResult CreatePipeline(const GraphicsPipelineDesc& desc) = 0;
         // A successful slot write can carry a native view or sampler that must outlive its use.
@@ -236,6 +237,7 @@ namespace origo::rhi::detail
     {
         virtual ~DeviceBackend() = default;
         virtual QueueBackend& Graphics() = 0;
+        virtual ComputeLimits GetComputeLimits() const = 0;
         virtual Extent2D MaxColorExtent() const = 0;
         virtual uint64_t MaxBufferSize() const = 0;
         virtual uint32_t CopyRowAlignment() const = 0;

@@ -250,6 +250,11 @@ namespace origo::rhi::vulkan
         vkCmdBeginRendering(commands, &rendering);
     }
 
+    void GraphicsCommands::Dispatch(std::array<uint32_t, 3> groupCount)
+    {
+        vkCmdDispatch(commands, groupCount[0], groupCount[1], groupCount[2]);
+    }
+
     void GraphicsCommands::EndClear()
     {
         vkCmdEndRendering(commands);

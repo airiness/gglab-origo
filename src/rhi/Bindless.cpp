@@ -148,6 +148,20 @@ namespace origo::rhi
         {
             return UsageError(operation, "bindless is not enabled");
         }
+        BindingBatch batch;
+        if (auto error = Prepare(owner.resources, *owner.descriptors, arguments, requirements,
+                                 operation, batch))
+        {
+            return error;
+        }
+        queue.RecordComputeBindings(batch);
+        return {};
+    }
+
+    std::optional<RhiError> detail::BindingAccess::Prepare(
+        DeviceResources& resources, DeviceDescriptors& registry, const BindingArguments& arguments,
+        BindingRequirements requirements, const char* operation, BindingBatch& batch)
+    {
         if (arguments.push.size() > shader::bindless::kPushDataSizeBytes ||
             arguments.push.size() < requirements.pushSizeBytes ||
             arguments.push.size() % sizeof(uint32_t) ||
@@ -160,17 +174,13 @@ namespace origo::rhi
             return UsageError(operation, "pass constants do not match the declared block");
         }
 
-        auto& registry = *owner.descriptors;
-        PreparedBindings prepared;
-        std::vector<ResourceUse*> uses;
-        std::vector<BoundDescriptor> native;
         std::unordered_set<const DescriptorSlot*> uniqueDescriptors;
         std::unordered_map<const BufferSlot*, bool> usedBuffers;
         if (arguments.constants)
         {
             const auto& constants = *arguments.constants;
             const auto info = registry.GetInfo();
-            auto* buffer = owner.resources.buffers.Find(constants.buffer);
+            auto* buffer = resources.buffers.Find(constants.buffer);
             if (!buffer || !core::HasAnyFlags(buffer->desc.usage, BufferUsage::ConstantBuffer) ||
                 !IsBufferRange(buffer->desc.sizeBytes, constants.offsetBytes,
                                constants.sizeBytes) ||
@@ -182,8 +192,8 @@ namespace origo::rhi
                 return UsageError(operation, "invalid pass constants buffer or range");
             }
             usedBuffers.emplace(buffer, false);
-            uses.push_back(buffer);
-            prepared.constants =
+            batch.uses.push_back(buffer);
+            batch.prepared.constants =
                 BoundConstants{buffer->backend.get(), {constants.offsetBytes, constants.sizeBytes}};
         }
         for (const auto& handle : arguments.descriptors)
@@ -215,17 +225,19 @@ namespace origo::rhi
                                       "a UAV buffer cannot also be used by another binding");
                 }
             }
-            uses.push_back(slot);
+            batch.uses.push_back(slot);
             if (auto* target = slot->Target())
             {
-                uses.push_back(target);
+                batch.uses.push_back(target);
             }
-            native.push_back({slot->kind, slot->physicalIndex});
+            if (slot->texture)
+            {
+                batch.sampledTextures.push_back(slot->texture);
+            }
+            batch.native.push_back({slot->kind, slot->physicalIndex});
         }
 
-        std::ranges::copy(arguments.push, prepared.push.begin());
-        prepared.descriptors = native;
-        queue.RecordComputeBindings(uses, prepared);
+        std::ranges::copy(arguments.push, batch.prepared.push.begin());
         return {};
     }
 
