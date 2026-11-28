@@ -23,6 +23,12 @@ command.
   cover retries after fence wait timeouts and resetting command storage
   while it is still recording. Debug and Develop builds also remove one of two
   devices on the same adapter.
+- **Shader barriers.** `ctest -R shader-barriers` runs the shared rejection cases and
+  the enabled native backends. To inspect the native arguments, run
+  `origo-rhi-readback-tests --shader-barriers` with the Vulkan API dump layer, or add
+  `--d3d12` and inspect the texture group at `ID3D12GraphicsCommandList7::Barrier`.
+  Follow one texture from copy destination to shader read, through a same-layout
+  barrier and back to copy destination. Each call carries one texture barrier.
 - **Swapchains.** These tests create a hidden Win32 window, so run them from a
   Windows desktop session. `origo-rhi-swapchain-*` select a Vulkan
   presentation adapter and cover cancellation, rebuild, object ownership and

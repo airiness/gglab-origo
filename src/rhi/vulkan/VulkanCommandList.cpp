@@ -36,6 +36,12 @@ namespace origo::rhi::vulkan
 
         std::optional<NativeScope> ToNative(AccessScope scope, bool sampled = false)
         {
+            if (scope.stage == (PipelineStage::VertexShader | PipelineStage::FragmentShader))
+            {
+                return ShaderScope(VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                                       VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                                   scope.access, sampled);
+            }
             switch (scope.stage)
             {
             case PipelineStage::None:

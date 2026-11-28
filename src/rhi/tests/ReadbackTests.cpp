@@ -19,12 +19,12 @@ namespace
     using rhi::ImageLayout;
     using rhi::PipelineStage;
 
-    constexpr rhi::TextureDesc kTarget{2, 2};
-    constexpr rhi::TextureDesc kBusyTarget{2048, 2048};
-    constexpr rhi::TextureDesc kTransferTarget{65, 3, rhi::TextureFormat::Rgba8Unorm,
-                                               rhi::TextureUsage::CopySource |
-                                                   rhi::TextureUsage::CopyDestination};
-    constexpr size_t kTransferRowBytes = static_cast<size_t>(kTransferTarget.width) * 4;
+    const rhi::TextureDesc kTarget{2, 2};
+    const rhi::TextureDesc kBusyTarget{2048, 2048};
+    const rhi::TextureDesc kTransferTarget{65, 3, rhi::TextureFormat::Rgba8Unorm,
+                                           rhi::TextureUsage::CopySource |
+                                               rhi::TextureUsage::CopyDestination};
+    const size_t kTransferRowBytes = static_cast<size_t>(kTransferTarget.width) * 4;
     constexpr uint32_t kRowAlignment = 256;
     constexpr uint64_t kWaitNs = 5'000'000'000;
     constexpr int kCancelAttempts = 16;
@@ -408,6 +408,49 @@ namespace
                   << ", row pitch " << footprint.rowPitchBytes << " bytes)\n";
     }
 
+    void CheckShaderBarriers(rhi::Device& device)
+    {
+        constexpr auto stages = PipelineStage::VertexShader | PipelineStage::FragmentShader;
+        constexpr AccessScope sampled{stages, Access::ShaderRead};
+        constexpr AccessScope constant{stages, Access::ConstantRead};
+        auto desc = kTransferTarget;
+        desc.usage = desc.usage | rhi::TextureUsage::Sampled;
+        auto texture = Take(device.CreateTexture(desc));
+        const auto footprint = Take(device.GetCopyFootprint(desc, kRowAlignment));
+        const rhi::BufferImageLayout layout{0, footprint.rowPitchBytes};
+        auto upload = Take(device.CreateBuffer(
+            {footprint.sizeBytes, rhi::MemoryUsage::Upload, rhi::BufferUsage::CopySource}));
+        auto readback = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
+        const auto payload = MakeTexturePayload(footprint, 37);
+        Check(device.WriteBuffer(upload.GetHandle(), 0, payload));
+        auto buffer = Take(
+            device.CreateBuffer({256, rhi::MemoryUsage::GpuOnly,
+                                 rhi::BufferUsage::CopyDestination | rhi::BufferUsage::ShaderRead |
+                                     rhi::BufferUsage::ConstantBuffer}));
+        const auto image = texture.GetHandle();
+        const auto data = buffer.GetHandle();
+        auto& queue = device.GetGraphicsQueue();
+        auto list = Take(queue.Begin());
+        Check(list.Barrier(
+            image, {ImageLayout::Undefined, ImageLayout::CopyDestination, kNoAccess, kCopyWrite}));
+        Check(list.CopyBufferToTexture(upload.GetHandle(), image, layout));
+        Check(list.Barrier(image, {ImageLayout::CopyDestination, ImageLayout::ShaderReadOnly,
+                                   kCopyWrite, sampled}));
+        Check(list.Barrier(
+            image, {ImageLayout::ShaderReadOnly, ImageLayout::ShaderReadOnly, sampled, sampled}));
+        Check(list.Barrier(image, {ImageLayout::ShaderReadOnly, ImageLayout::CopyDestination,
+                                   sampled, kCopyWrite}));
+        Check(list.Barrier(
+            image, {ImageLayout::CopyDestination, ImageLayout::CopySource, kCopyWrite, kCopyRead}));
+        const auto record = Copy(list, image, readback.GetHandle(), layout);
+        Check(list.CopyBuffer(upload.GetHandle(), data, {0, 0, 256}));
+        Check(list.Barrier(data, kCopyWrite, sampled));
+        Check(list.Barrier(data, sampled, constant));
+        Check(list.Barrier(data, constant, kCopyWrite));
+        Wait(queue, Take(queue.Submit(std::move(list))));
+        CheckTexturePayload(device, readback.GetHandle(), record, layout, payload);
+    }
+
     void CheckTextureDiscardOrder(rhi::Device& device)
     {
         auto desc = kTransferTarget;
@@ -527,7 +570,8 @@ int main(int argc, char** argv)
         {
             Readback,
             Linear,
-            TextureTransfer
+            TextureTransfer,
+            ShaderBarriers
         };
         auto scenario = Scenario::Readback;
         std::optional<rhi::AdapterRequest> adapter;
@@ -546,6 +590,10 @@ int main(int argc, char** argv)
             {
                 scenario = Scenario::TextureTransfer;
             }
+            else if (arg == "--shader-barriers")
+            {
+                scenario = Scenario::ShaderBarriers;
+            }
             else if (arg == "--adapter" && index + 1 < argc)
             {
                 adapter = rhi::ParseAdapterRequest(argv[++index]);
@@ -553,17 +601,24 @@ int main(int argc, char** argv)
             }
             else
             {
-                throw std::runtime_error("Usage: origo-rhi-readback-tests [--d3d12] "
-                                         "[--linear|--texture-transfer] [--adapter ID]");
+                throw std::runtime_error(
+                    "Usage: origo-rhi-readback-tests [--d3d12] "
+                    "[--linear|--texture-transfer|--shader-barriers] [--adapter ID]");
             }
         }
         auto instance = Take(rhi::Instance::Create(desc));
-        auto selection = rhi::SelectAdapters(Take(instance.EnumerateAdapters()), adapter);
+        std::optional<rhi::BindlessDesc> bindless;
+        if (scenario == Scenario::ShaderBarriers)
+        {
+            bindless = rhi::BindlessDesc{2, 4};
+        }
+        auto selection =
+            rhi::SelectAdapters(Take(instance.EnumerateAdapters({.bindless = bindless})), adapter);
         size_t tested = 0;
         for (const auto index : selection.attempts)
         {
             const auto& candidate = selection.candidates[index];
-            auto created = instance.CreateDevice(candidate.id);
+            auto created = instance.CreateDevice(candidate.id, {.bindless = bindless});
             if (std::holds_alternative<rhi::AdapterRejection>(created))
             {
                 continue;
@@ -581,6 +636,12 @@ int main(int argc, char** argv)
                 CheckTextureTransfer(device);
                 CheckTextureDiscardOrder(device);
                 Check(std::move(device).Shutdown());
+            }
+            else if (scenario == Scenario::ShaderBarriers)
+            {
+                CheckShaderBarriers(device);
+                Check(std::move(device).Shutdown());
+                std::cout << "Vertex and fragment shader barriers: completed\n";
             }
             else
             {

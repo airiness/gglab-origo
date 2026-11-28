@@ -159,6 +159,90 @@ namespace origo::rhi::tests
             RequireClean(gpu);
         }
 
+        void CheckShaderBarriers()
+        {
+            constexpr auto stages = PipelineStage::VertexShader | PipelineStage::FragmentShader;
+            constexpr AccessScope sampled{stages, Access::ShaderRead};
+            constexpr AccessScope constant{stages, Access::ConstantRead};
+            constexpr AccessScope copy{PipelineStage::Copy, Access::CopyWrite};
+            constexpr auto writable = ImageLayout::CopyDestination;
+            constexpr auto readable = ImageLayout::ShaderReadOnly;
+            fake::Gpu gpu;
+            {
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateBindlessDevice(instance);
+                auto texture = Take(
+                    device.CreateTexture({2, 2, TextureFormat::Rgba8Unorm,
+                                          TextureUsage::Sampled | TextureUsage::CopyDestination}));
+                auto buffer = Take(device.CreateBuffer(
+                    {256, MemoryUsage::GpuOnly,
+                     kShaderData | BufferUsage::ShaderReadWrite | BufferUsage::CopyDestination}));
+                auto copyTexture = Take(device.CreateTexture(
+                    {2, 2, TextureFormat::Rgba8Unorm, TextureUsage::CopyDestination}));
+                auto copyBuffer = Take(
+                    device.CreateBuffer({256, MemoryUsage::GpuOnly, BufferUsage::CopyDestination}));
+                auto& queue = device.GetGraphicsQueue();
+                const auto image = texture.GetHandle();
+                const auto data = buffer.GetHandle();
+                auto valid = Take(queue.Begin());
+                Check(valid.Barrier(image, {ImageLayout::Undefined, writable, {}, copy}));
+                Check(valid.Barrier(image, {writable, readable, copy, sampled}));
+                RequireKind(
+                    valid.Barrier(image, {readable, writable, {stages, Access::None}, copy}),
+                    RhiErrorKind::InvalidUsage);
+                Check(valid.Barrier(image, {readable, readable, sampled, sampled}));
+                Check(valid.Barrier(image, {readable, writable, sampled, copy}));
+                Check(valid.Barrier(data, copy, sampled));
+                Check(valid.Barrier(data, sampled, constant));
+                Check(valid.Barrier(data, constant, copy));
+                const auto recorded = gpu.CountCalls(Operation::RecordResource);
+                Require(recorded == 7, "expected one native command per barrier");
+                Take(queue.Cancel(std::move(valid)));
+
+                auto list = Take(queue.Begin());
+                constexpr AccessScope invalid[] = {
+                    {static_cast<PipelineStage>(1u << 31) | stages, Access::ShaderRead},
+                    {PipelineStage::Copy | PipelineStage::FragmentShader, Access::ShaderRead},
+                    {stages, Access::ShaderReadWrite},
+                    {stages, Access::None},
+                };
+                for (const auto scope : invalid)
+                {
+                    RequireKind(list.Barrier(data, copy, scope), RhiErrorKind::InvalidUsage);
+                    RequireKind(list.Barrier(data, scope, copy), RhiErrorKind::InvalidUsage);
+                    RequireKind(list.Barrier(image, {writable, readable, copy, scope}),
+                                RhiErrorKind::InvalidUsage);
+                    RequireKind(
+                        list.Barrier(image, {ImageLayout::Undefined, writable, scope, copy}),
+                        RhiErrorKind::InvalidUsage);
+                }
+                RequireKind(list.Barrier(image, {writable, readable, copy, constant}),
+                            RhiErrorKind::InvalidUsage);
+                RequireKind(list.Barrier(image, {writable, writable, copy, sampled}),
+                            RhiErrorKind::InvalidUsage);
+                RequireKind(
+                    list.Barrier(copyTexture.GetHandle(), {writable, readable, copy, sampled}),
+                    RhiErrorKind::InvalidUsage);
+                for (const auto scope : {sampled, constant})
+                {
+                    RequireKind(list.Barrier(copyBuffer.GetHandle(), copy, scope),
+                                RhiErrorKind::InvalidUsage);
+                }
+                Require(gpu.CountCalls(Operation::RecordResource) == recorded,
+                        "a rejected barrier reached native recording");
+
+                // Releasing the owners during recording exposes any leaked batch references.
+                copyTexture.Reset();
+                copyBuffer.Reset();
+                texture.Reset();
+                buffer.Reset();
+                Require(gpu.live.textures == 0 && gpu.live.buffers == 0,
+                        "a rejected barrier retained a resource");
+                Take(queue.Cancel(std::move(list)));
+            }
+            RequireClean(gpu);
+        }
+
         void CheckViews()
         {
             Require(RawIndex{}.GetValue() == 0, "the invalid shader index is not zero");
@@ -717,6 +801,7 @@ namespace origo::rhi::tests
         };
         constexpr Case cases[]{
             {"bindless-requests", CheckRequests},
+            {"shader-barriers", CheckShaderBarriers},
             {"bindless-views", CheckViews},
             {"bindless-sampler-leases", CheckSamplerLeases},
             {"bindless-arguments", CheckBindingArguments},

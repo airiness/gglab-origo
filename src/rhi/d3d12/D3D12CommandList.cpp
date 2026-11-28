@@ -10,6 +10,10 @@ namespace origo::rhi::d3d12
     {
         D3D12_BARRIER_SYNC Sync(PipelineStage stage)
         {
+            if (stage == (PipelineStage::VertexShader | PipelineStage::FragmentShader))
+            {
+                return D3D12_BARRIER_SYNC_VERTEX_SHADING | D3D12_BARRIER_SYNC_PIXEL_SHADING;
+            }
             switch (stage)
             {
             case PipelineStage::ColorAttachmentOutput:

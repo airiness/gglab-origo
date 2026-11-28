@@ -9,14 +9,20 @@ namespace origo::rhi
 {
     namespace
     {
-        bool IsShaderStage(PipelineStage stage)
+        constexpr auto kVertexAndFragment =
+            PipelineStage::VertexShader | PipelineStage::FragmentShader;
+
+        bool HasShaderStage(PipelineStage stage)
         {
-            return stage == PipelineStage::VertexShader || stage == PipelineStage::FragmentShader ||
-                   stage == PipelineStage::ComputeShader;
+            return core::HasAnyFlags(stage, kVertexAndFragment | PipelineStage::ComputeShader);
         }
 
         bool IsAccessScope(AccessScope scope)
         {
+            if (scope.stage == kVertexAndFragment)
+            {
+                return scope.access == Access::ShaderRead || scope.access == Access::ConstantRead;
+            }
             switch (scope.stage)
             {
             case PipelineStage::None:
@@ -241,8 +247,8 @@ namespace origo::rhi
         }
         if (transition.after == ImageLayout::Undefined || !IsAccessScope(transition.source) ||
             !IsAccessScope(transition.destination) ||
-            (!queue.owner.descriptors && (IsShaderStage(transition.source.stage) ||
-                                          IsShaderStage(transition.destination.stage))) ||
+            (!queue.owner.descriptors && (HasShaderStage(transition.source.stage) ||
+                                          HasShaderStage(transition.destination.stage))) ||
             !IsTextureScope(texture->desc.usage, transition.before, transition.source) ||
             !IsTextureScope(texture->desc.usage, transition.after, transition.destination) ||
             !IsTextureLayout(*texture, transition.before) ||
@@ -283,7 +289,7 @@ namespace origo::rhi
         }
         if (!IsAccessScope(source) || !IsAccessScope(destination) ||
             (!queue.owner.descriptors &&
-             (IsShaderStage(source.stage) || IsShaderStage(destination.stage))) ||
+             (HasShaderStage(source.stage) || HasShaderStage(destination.stage))) ||
             !IsBufferAccess(buffer->desc, source.access) ||
             !IsBufferAccess(buffer->desc, destination.access))
         {

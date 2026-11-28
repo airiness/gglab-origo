@@ -1,9 +1,11 @@
 #pragma once
 
+#include <origo/core/EnumFlags.h>
 #include <origo/rhi/Buffer.h>
 #include <origo/rhi/RhiError.h>
 
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <variant>
 
@@ -18,16 +20,18 @@ namespace origo::rhi
         struct TextureSlot;
     }
 
-    enum class PipelineStage
+    enum class PipelineStage : uint32_t
     {
-        None,
-        ColorAttachmentOutput,
-        Copy,
-        Host,
-        VertexShader,
-        FragmentShader,
-        ComputeShader
+        None = 0,
+        ColorAttachmentOutput = 1u << 0,
+        Copy = 1u << 1,
+        Host = 1u << 2,
+        VertexShader = 1u << 3,
+        FragmentShader = 1u << 4,
+        ComputeShader = 1u << 5
     };
+
+    ORIGO_DEFINE_ENUM_FLAG_OPERATORS(PipelineStage);
 
     enum class Access
     {
@@ -43,7 +47,8 @@ namespace origo::rhi
 
     struct AccessScope
     {
-        // A stage can order execution even when no memory access is specified.
+        // VertexShader | FragmentShader supports ShaderRead and ConstantRead.
+        // A single stage can order execution even when no memory access is specified.
         PipelineStage stage;
         Access access;
     };
