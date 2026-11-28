@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -48,6 +49,8 @@ namespace origo::rhi
         PipelineShader fragment;
         TextureFormat colorFormat = TextureFormat::Rgba8Unorm;
         CullMode cullMode = CullMode::None;
+        // D32Float enables depth writes and a strict Greater comparison.
+        std::optional<TextureFormat> depthFormat;
     };
 
     struct ComputePipelineDesc

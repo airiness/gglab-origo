@@ -11,11 +11,14 @@
 
 namespace origo::rhi::vulkan
 {
-    ColorImage::~ColorImage()
+    Image::~Image()
     {
         if (!owner.retainNative && allocation)
         {
-            vkDestroyImageView(owner.device, view, nullptr);
+            if (view)
+            {
+                vkDestroyImageView(owner.device, view, nullptr);
+            }
             vmaDestroyImage(owner.allocator, image, allocation);
         }
     }
@@ -31,17 +34,24 @@ namespace origo::rhi::vulkan
     std::variant<std::unique_ptr<detail::TextureBackend>, RhiError>
     Device::CreateTexture(const TextureDesc& desc)
     {
-        auto state = std::make_unique<ColorImage>(*this);
+        auto state = std::make_unique<Image>(*this);
+        const bool depth = desc.format == TextureFormat::D32Float;
         const bool colorAttachment = core::HasAnyFlags(desc.usage, TextureUsage::ColorAttachment);
-        const char* name = desc.debugName.empty() ? "color texture" : desc.debugName.c_str();
+        const char* name = desc.debugName.empty() ? (depth ? "depth texture" : "color texture")
+                                                  : desc.debugName.c_str();
         VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         image.imageType = VK_IMAGE_TYPE_2D;
-        image.format = VK_FORMAT_R8G8B8A8_UNORM;
+        image.format = depth ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
         image.extent = {desc.width, desc.height, 1};
         image.mipLevels = 1;
         image.arrayLayers = 1;
         image.samples = VK_SAMPLE_COUNT_1_BIT;
         image.tiling = VK_IMAGE_TILING_OPTIMAL;
+        if (depth)
+        {
+            image.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+            state->aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
+        }
         if (colorAttachment)
         {
             image.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -54,18 +64,21 @@ namespace origo::rhi::vulkan
         {
             image.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         }
-        if (core::HasAnyFlags(desc.usage, TextureUsage::Sampled))
+        const bool sampled = core::HasAnyFlags(desc.usage, TextureUsage::Sampled);
+        if (sampled)
         {
             image.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+        }
+        if (depth || sampled)
+        {
             VkImageFormatProperties properties{};
             const auto checked = vkGetPhysicalDeviceImageFormatProperties(
                 gpu, image.format, image.imageType, image.tiling, image.usage, image.flags,
                 &properties);
             if (checked == VK_ERROR_FORMAT_NOT_SUPPORTED)
             {
-                return detail::UsageError(
-                    "create texture",
-                    "RGBA8 does not support the requested sampled texture usages");
+                return detail::UsageError("create texture",
+                                          "texture format does not support the requested usage");
             }
             if (checked != VK_SUCCESS)
             {
@@ -75,8 +88,8 @@ namespace origo::rhi::vulkan
                 desc.height > properties.maxExtent.height ||
                 !(properties.sampleCounts & VK_SAMPLE_COUNT_1_BIT))
             {
-                return detail::UsageError(
-                    "create texture", "sampled texture exceeds the limits of the requested usages");
+                return detail::UsageError("create texture",
+                                          "texture exceeds the limits for the requested usage");
             }
         }
         VmaAllocationCreateInfo allocation{};
@@ -87,7 +100,7 @@ namespace origo::rhi::vulkan
         {
             return Error("vmaCreateImage", name, result);
         }
-        if (!colorAttachment)
+        if (!colorAttachment && !depth)
         {
             return state;
         }
@@ -95,7 +108,7 @@ namespace origo::rhi::vulkan
         view.image = state->image;
         view.viewType = VK_IMAGE_VIEW_TYPE_2D;
         view.format = image.format;
-        view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        view.subresourceRange = {state->aspect, 0, 1, 0, 1};
         result = vkCreateImageView(device, &view, nullptr, &state->view);
         if (result != VK_SUCCESS)
         {

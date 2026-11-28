@@ -29,7 +29,8 @@ namespace origo::rhi
         Host = 1u << 2,
         VertexShader = 1u << 3,
         FragmentShader = 1u << 4,
-        ComputeShader = 1u << 5
+        ComputeShader = 1u << 5,
+        DepthTests = 1u << 6
     };
 
     ORIGO_DEFINE_ENUM_FLAG_OPERATORS(PipelineStage);
@@ -43,7 +44,8 @@ namespace origo::rhi
         HostRead,
         ShaderRead,
         ShaderReadWrite,
-        ConstantRead
+        ConstantRead,
+        DepthAttachmentReadWrite
     };
 
     struct AccessScope
@@ -64,7 +66,8 @@ namespace origo::rhi
         Present,
         // Offscreen textures only.
         CopyDestination,
-        ShaderReadOnly
+        ShaderReadOnly,
+        DepthAttachment
     };
 
     struct TextureTransition
@@ -117,10 +120,13 @@ namespace origo::rhi
                                                       const TextureTransition& transition);
         [[nodiscard]] std::optional<RhiError> Barrier(BufferHandle buffer, AccessScope source,
                                                       AccessScope destination);
-        [[nodiscard]] std::optional<RhiError> BeginRendering(TextureHandle target,
-                                                             const std::array<float, 4>& color);
-        [[nodiscard]] std::optional<RhiError> BeginRendering(const AcquiredImage& image,
-                                                             const std::array<float, 4>& color);
+        // An optional D32 attachment matches the color extent and is cleared to zero.
+        [[nodiscard]] std::optional<RhiError>
+        BeginRendering(TextureHandle target, const std::array<float, 4>& color,
+                       std::optional<TextureHandle> depth = {});
+        [[nodiscard]] std::optional<RhiError>
+        BeginRendering(const AcquiredImage& image, const std::array<float, 4>& color,
+                       std::optional<TextureHandle> depth = {});
         [[nodiscard]] std::optional<RhiError> EndRendering();
         // Records a non-indexed triangle list within a rendering interval.
         [[nodiscard]] std::optional<RhiError> Draw(GraphicsPipelineHandle pipeline,
@@ -156,7 +162,8 @@ namespace origo::rhi
                                                             const TextureTransition& transition);
         [[nodiscard]] std::optional<RhiError> RecordClear(TextureHandle texture,
                                                           const AcquiredImage* image,
-                                                          const std::array<float, 4>& color);
+                                                          const std::array<float, 4>& color,
+                                                          std::optional<TextureHandle> depth);
         [[nodiscard]] std::variant<uint64_t, RhiError>
         RecordBufferCopy(BufferHandle source, BufferHandle destination, BufferCopyRegion region,
                          MemoryUsage destinationMemory, const char* operation);

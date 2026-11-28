@@ -84,6 +84,8 @@ namespace origo::rhi::vulkan
                 return VK_FORMAT_R8G8B8A8_SRGB;
             case TextureFormat::Bgra8Srgb:
                 return VK_FORMAT_B8G8R8A8_SRGB;
+            case TextureFormat::D32Float:
+                break;
             }
             return VK_FORMAT_UNDEFINED;
         }
@@ -132,6 +134,15 @@ namespace origo::rhi::vulkan
         {
             return detail::UsageError(operation, "unsupported color attachment format");
         }
+        if (desc.depthFormat)
+        {
+            vkGetPhysicalDeviceFormatProperties(m_Owner.gpu, VK_FORMAT_D32_SFLOAT, &properties);
+            if (!(properties.optimalTilingFeatures &
+                  VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
+            {
+                return detail::UsageError(operation, "D32 depth attachments are unsupported");
+            }
+        }
         Module vertex(m_Owner.device);
         if (auto error = vertex.Create(desc.vertex))
         {
@@ -147,7 +158,8 @@ namespace origo::rhi::vulkan
         const VkPipelineRenderingCreateInfo rendering{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
             .colorAttachmentCount = 1,
-            .pColorAttachmentFormats = &format};
+            .pColorAttachmentFormats = &format,
+            .depthAttachmentFormat = desc.depthFormat ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_UNDEFINED};
         const VkPipelineVertexInputStateCreateInfo input{
             VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         const VkPipelineInputAssemblyStateCreateInfo assembly{
@@ -167,6 +179,11 @@ namespace origo::rhi::vulkan
         const VkPipelineMultisampleStateCreateInfo samples{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
             .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+        const VkPipelineDepthStencilStateCreateInfo depth{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+            .depthTestEnable = VK_TRUE,
+            .depthWriteEnable = VK_TRUE,
+            .depthCompareOp = VK_COMPARE_OP_GREATER};
         const VkPipelineColorBlendAttachmentState attachment{
             .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                               VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT};
@@ -179,19 +196,20 @@ namespace origo::rhi::vulkan
             .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
             .dynamicStateCount = 2,
             .pDynamicStates = states};
-        const VkGraphicsPipelineCreateInfo info{.sType =
-                                                    VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-                                                .pNext = &rendering,
-                                                .stageCount = 2,
-                                                .pStages = stages,
-                                                .pVertexInputState = &input,
-                                                .pInputAssemblyState = &assembly,
-                                                .pViewportState = &viewport,
-                                                .pRasterizationState = &raster,
-                                                .pMultisampleState = &samples,
-                                                .pColorBlendState = &blend,
-                                                .pDynamicState = &dynamic,
-                                                .layout = m_Layout};
+        const VkGraphicsPipelineCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+            .pNext = &rendering,
+            .stageCount = 2,
+            .pStages = stages,
+            .pVertexInputState = &input,
+            .pInputAssemblyState = &assembly,
+            .pViewportState = &viewport,
+            .pRasterizationState = &raster,
+            .pMultisampleState = &samples,
+            .pDepthStencilState = desc.depthFormat ? &depth : nullptr,
+            .pColorBlendState = &blend,
+            .pDynamicState = &dynamic,
+            .layout = m_Layout};
         auto pipeline = std::make_unique<Pipeline>(m_Owner, VK_PIPELINE_BIND_POINT_GRAPHICS);
         const auto result = vkCreateGraphicsPipelines(m_Owner.device, VK_NULL_HANDLE, 1, &info,
                                                       nullptr, &pipeline->pipeline);

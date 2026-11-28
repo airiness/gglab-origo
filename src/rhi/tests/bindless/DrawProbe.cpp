@@ -53,6 +53,8 @@ namespace origo::rhi::test
         constexpr std::array<uint8_t, 4> kTriangle{0, 255, 0, 255};
         constexpr AccessScope kColorWrite{PipelineStage::ColorAttachmentOutput,
                                           Access::ColorAttachmentWrite};
+        constexpr AccessScope kDepthReadWrite{PipelineStage::DepthTests,
+                                              Access::DepthAttachmentReadWrite};
         constexpr AccessScope kCopyRead{PipelineStage::Copy, Access::CopyRead};
         constexpr AccessScope kCopyWrite{PipelineStage::Copy, Access::CopyWrite};
         constexpr AccessScope kHostRead{PipelineStage::Host, Access::HostRead};
@@ -64,8 +66,8 @@ namespace origo::rhi::test
                     .scissor = {0, 0, kExtent, kExtent}};
         }
 
-        OwnedGraphicsPipeline LoadPipeline(Device& device, std::span<const std::byte> bytes,
-                                           const DrawProgram& program)
+        GraphicsPipelineDesc LoadPipelineDesc(Device& device, std::span<const std::byte> bytes,
+                                              const DrawProgram& program)
         {
             const auto opened = shader::ShaderContainer::Open(bytes);
             if (const auto* error = std::get_if<shader::ContainerError>(&opened))
@@ -103,9 +105,14 @@ namespace origo::rhi::test
             };
             const auto vs = entry(shader::ShaderStage::Vertex);
             const auto fs = entry(shader::ShaderStage::Fragment);
-            return Take(device.CreateGraphicsPipeline(
-                {stage(vs, ShaderStage::Vertex, program.vertex),
-                 stage(fs, ShaderStage::Fragment, program.fragment)}));
+            return {stage(vs, ShaderStage::Vertex, program.vertex),
+                    stage(fs, ShaderStage::Fragment, program.fragment)};
+        }
+
+        OwnedGraphicsPipeline LoadPipeline(Device& device, std::span<const std::byte> bytes,
+                                           const DrawProgram& program)
+        {
+            return Take(device.CreateGraphicsPipeline(LoadPipelineDesc(device, bytes, program)));
         }
 
         bool InsideTriangle(uint32_t x, uint32_t y)
@@ -402,5 +409,101 @@ namespace origo::rhi::test
         const auto pipeline = LoadPipeline(device, bytes, kSystemValueProgram);
         CheckSystemValueReadback(device, pipeline.GetHandle(), target, offset);
         CheckSystemValueReadback(device, pipeline.GetHandle(), target, control);
+    }
+
+    void CheckDepthDraw(Device& device, std::span<const std::byte> bytes)
+    {
+        auto pipelineDesc = LoadPipelineDesc(device, bytes, kVertexCountProgram);
+        const auto colorOnly = Take(device.CreateGraphicsPipeline(pipelineDesc));
+        pipelineDesc.depthFormat = TextureFormat::Rgba8Unorm;
+        Require(Take<RhiError>(device.CreateGraphicsPipeline(pipelineDesc)).kind ==
+                    RhiErrorKind::InvalidUsage,
+                "accepted a color format in the pipeline depth slot");
+        pipelineDesc.depthFormat = TextureFormat::D32Float;
+        const auto depthPipeline = Take(device.CreateGraphicsPipeline(pipelineDesc));
+        pipelineDesc.colorFormat = TextureFormat::Bgra8Unorm;
+        const auto otherColor = Take(device.CreateGraphicsPipeline(pipelineDesc));
+
+        const TextureDesc depthDesc{kExtent, kExtent, TextureFormat::D32Float,
+                                    TextureUsage::DepthAttachment};
+        const auto target = Take(device.CreateTexture(kTarget));
+        const auto depth = Take(device.CreateTexture(depthDesc));
+        auto largerDepth = depthDesc;
+        ++largerDepth.width;
+        const auto wrongExtent = Take(device.CreateTexture(largerDepth));
+        const auto image = target.GetHandle();
+        const auto z = depth.GetHandle();
+        Require(Take<RhiError>(device.CreateSampledTextureView(z)).kind ==
+                    RhiErrorKind::InvalidUsage,
+                "created a sampled view of D32");
+
+        const auto footprint = Take(device.GetCopyFootprint(kTarget));
+        const auto readback = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
+        const BufferImageLayout layout{0, footprint.rowPitchBytes};
+        const auto buffer = readback.GetHandle();
+        const auto upload = Take(device.CreateBuffer(
+            {footprint.sizeBytes, MemoryUsage::Upload, BufferUsage::CopySource}));
+        auto& queue = device.GetGraphicsQueue();
+        auto list = Take(queue.Begin());
+        const auto rejected = [&](auto attempt, std::string_view message)
+        {
+            const auto before = RhiTestAccess::GetRecordingState(queue);
+            const auto error = attempt();
+            Require(error && error->kind == RhiErrorKind::InvalidUsage && error->message == message,
+                    std::string(message));
+            Require(RhiTestAccess::GetRecordingState(queue) == before,
+                    "rejected depth operation changed the recording state");
+        };
+        rejected([&] { return list.BeginRendering(z, {}); },
+                 "target must have color attachment usage");
+        rejected([&] { return list.BeginRendering(image, {}, image); },
+                 "depth target must be a live D32 attachment");
+        rejected([&] { return list.BeginRendering(image, {}, wrongExtent.GetHandle()); },
+                 "color and depth attachment extents differ");
+        rejected([&] { return list.CopyBufferToTexture(upload.GetHandle(), z, layout); },
+                 "unsupported buffer to texture copy usages");
+        const auto before = RhiTestAccess::GetRecordingState(queue);
+        Require(Take<RhiError>(list.CopyTextureToBuffer(z, buffer, layout)).kind ==
+                        RhiErrorKind::InvalidUsage &&
+                    RhiTestAccess::GetRecordingState(queue) == before,
+                "D32 readback copy was accepted or changed the recording state");
+
+        Check(list.Barrier(
+            image, {ImageLayout::Undefined, ImageLayout::ColorAttachment, {}, kColorWrite}));
+        Check(list.BeginRendering(image, {0, 0, 0, 1}));
+        const auto draw = TriangleDraw(kVerticesPerTriangle);
+        rejected([&] { return list.Draw(depthPipeline.GetHandle(), {}, draw); },
+                 "pipeline depth format differs from the active attachment");
+        Check(list.EndRendering());
+
+        Check(list.Barrier(image, {ImageLayout::ColorAttachment, ImageLayout::ColorAttachment,
+                                   kColorWrite, kColorWrite}));
+        Check(list.Barrier(
+            z, {ImageLayout::Undefined, ImageLayout::DepthAttachment, {}, kDepthReadWrite}));
+        Check(list.BeginRendering(image, {0, 0, 0, 1}, z));
+        const auto active = RhiTestAccess::GetRecordingState(queue);
+        const auto& depthSlot = RhiTestAccess::GetTextureSlot(device, z);
+        Require(active.depthAttachment == &depthSlot && depthSlot.pending &&
+                    depthSlot.pendingLayout == ImageLayout::DepthAttachment,
+                "D32 was not tracked as an active batch reference");
+        rejected([&] { return list.Draw(colorOnly.GetHandle(), {}, draw); },
+                 "pipeline depth format differs from the active attachment");
+        rejected([&] { return list.Draw(otherColor.GetHandle(), {}, draw); },
+                 "pipeline format differs from the active attachment");
+        Check(list.Draw(depthPipeline.GetHandle(), {}, draw));
+        Check(list.EndRendering());
+        Require(!RhiTestAccess::GetRecordingState(queue).depthAttachment && depthSlot.pending &&
+                    depthSlot.pendingLayout == ImageLayout::DepthAttachment,
+                "EndRendering lost the batch depth reference or left an active attachment");
+        Check(list.Barrier(image, {ImageLayout::ColorAttachment, ImageLayout::CopySource,
+                                   kColorWrite, kCopyRead}));
+        const auto record = Take(list.CopyTextureToBuffer(image, buffer, layout));
+        Check(list.Barrier(buffer, kCopyWrite, kHostRead));
+        const auto point = Take(queue.Submit(std::move(list)));
+        Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
+                    CompletionStatus::Completed,
+                "D32 draw timed out");
+        CheckPixels(Take(device.MapReadback(buffer, record)), kVerticesPerTriangle);
+        std::cout << "D32 draw and attachment mismatch checks passed\n";
     }
 }

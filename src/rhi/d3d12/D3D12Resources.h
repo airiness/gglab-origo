@@ -18,6 +18,7 @@ namespace origo::rhi::d3d12
     {
         ID3D12Resource* resource = nullptr;
         D3D12_CPU_DESCRIPTOR_HANDLE rtv{};
+        D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
         D3D12_SUBRESOURCE_FOOTPRINT footprint{};
     };
 

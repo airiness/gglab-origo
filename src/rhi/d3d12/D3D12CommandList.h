@@ -19,7 +19,7 @@ namespace origo::rhi::d3d12
         void Barrier(detail::BufferBackend& buffer, AccessScope source,
                      AccessScope destination) override;
         void BeginClear(detail::TextureBackend& texture, const TextureDesc& desc,
-                        const std::array<float, 4>& color) override;
+                        const std::array<float, 4>& color, detail::TextureBackend* depth) override;
         void EndClear() override {}
         void Dispatch(std::array<uint32_t, 3> groupCount) override;
         void Draw(const DrawArguments& arguments) override;

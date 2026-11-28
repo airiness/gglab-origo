@@ -8,6 +8,7 @@
 namespace origo::rhi::detail
 {
     constexpr uint32_t kRgba8BytesPerTexel = 4;
+    constexpr float kDepthClearValue = 0.0f;
     constexpr uint64_t kGraphicsWaitTimeoutNs = 5'000'000'000;
 
     [[nodiscard]] uint64_t TakeObjectId();
@@ -61,7 +62,8 @@ namespace origo::rhi::detail
         virtual void Barrier(BufferBackend& buffer, AccessScope source,
                              AccessScope destination) = 0;
         virtual void BeginClear(TextureBackend& texture, const TextureDesc& desc,
-                                const std::array<float, 4>& color) = 0;
+                                const std::array<float, 4>& color,
+                                TextureBackend* depth = nullptr) = 0;
         virtual void EndClear() = 0;
         virtual void Dispatch(std::array<uint32_t, 3> groupCount) = 0;
         virtual void Draw(const DrawArguments& arguments) = 0;

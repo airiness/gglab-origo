@@ -48,6 +48,7 @@ namespace origo::rhi::detail
     struct GraphicsPipelineSlot : PipelineSlot
     {
         TextureFormat colorFormat{};
+        std::optional<TextureFormat> depthFormat;
     };
 
     struct BufferSlot : ResourceUse

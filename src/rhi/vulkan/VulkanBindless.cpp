@@ -388,7 +388,7 @@ namespace origo::rhi::vulkan
             std::make_unique<DescriptorPayload<VkImageView, vkDestroyImageView>>(m_Owner);
         const VkImageViewCreateInfo view{
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-            .image = static_cast<const ColorImage&>(texture).image,
+            .image = static_cast<const Image&>(texture).image,
             .viewType = VK_IMAGE_VIEW_TYPE_2D,
             .format = kSampledFormat,
             .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};

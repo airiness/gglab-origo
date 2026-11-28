@@ -38,6 +38,8 @@ namespace origo::rhi::d3d12
             {
             case PipelineStage::ColorAttachmentOutput:
                 return D3D12_BARRIER_SYNC_RENDER_TARGET;
+            case PipelineStage::DepthTests:
+                return D3D12_BARRIER_SYNC_DEPTH_STENCIL;
             case PipelineStage::Copy:
                 return D3D12_BARRIER_SYNC_COPY;
             case PipelineStage::VertexShader:
@@ -59,6 +61,8 @@ namespace origo::rhi::d3d12
             {
             case Access::ColorAttachmentWrite:
                 return D3D12_BARRIER_ACCESS_RENDER_TARGET;
+            case Access::DepthAttachmentReadWrite:
+                return D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE;
             case Access::CopyRead:
                 return D3D12_BARRIER_ACCESS_COPY_SOURCE;
             case Access::CopyWrite:
@@ -82,6 +86,8 @@ namespace origo::rhi::d3d12
             {
             case ImageLayout::ColorAttachment:
                 return D3D12_BARRIER_LAYOUT_RENDER_TARGET;
+            case ImageLayout::DepthAttachment:
+                return D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE;
             case ImageLayout::CopySource:
                 return D3D12_BARRIER_LAYOUT_COPY_SOURCE;
             case ImageLayout::CopyDestination:
@@ -246,11 +252,18 @@ namespace origo::rhi::d3d12
     }
 
     void GraphicsCommands::BeginClear(detail::TextureBackend& texture, const TextureDesc&,
-                                      const std::array<float, 4>& color)
+                                      const std::array<float, 4>& color,
+                                      detail::TextureBackend* depth)
     {
         const auto& target = static_cast<Texture&>(texture);
-        list->OMSetRenderTargets(1, &target.rtv, FALSE, nullptr);
+        const auto* dsv = depth ? &static_cast<const Texture&>(*depth).dsv : nullptr;
+        list->OMSetRenderTargets(1, &target.rtv, FALSE, dsv);
         list->ClearRenderTargetView(target.rtv, color.data(), 0, nullptr);
+        if (dsv)
+        {
+            list->ClearDepthStencilView(*dsv, D3D12_CLEAR_FLAG_DEPTH, detail::kDepthClearValue, 0,
+                                        0, nullptr);
+        }
     }
 
     void GraphicsCommands::Copy(detail::BufferBackend& source, detail::BufferBackend& destination,

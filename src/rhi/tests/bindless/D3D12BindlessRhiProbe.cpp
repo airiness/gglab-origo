@@ -8,6 +8,8 @@
 #include "D3D12Results.h"
 #include "RhiTestAccess.h"
 
+#include <D3D12MemAlloc.h>
+
 #include <atomic>
 #include <cstring>
 #include <d3dcommon.h>
@@ -194,6 +196,21 @@ namespace origo::rhi::test
     unsigned NativeColorAttachmentDestructions()
     {
         return attachmentDestructions.load();
+    }
+
+    void ArmDepthViewFailure()
+    {
+        // The debugger supplies the failure at ID3D12Device::CreateDescriptorHeap.
+    }
+
+    AllocationTotals NativeAllocationTotals(Device& device)
+    {
+        const auto& native =
+            static_cast<const d3d12::Device&>(RhiTestAccess::GetDeviceBackend(device));
+        D3D12MA::TotalStatistics statistics{};
+        native.allocator->CalculateStatistics(&statistics);
+        const auto& total = statistics.Total.Stats;
+        return {total.AllocationCount, total.AllocationBytes};
     }
 
     void RecordTestDispatch(Queue& queue)

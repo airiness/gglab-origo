@@ -7,6 +7,7 @@
 #include <D3D12MemAlloc.h>
 
 #include <cstring>
+#include <utility>
 
 namespace origo::rhi::d3d12
 {
@@ -80,11 +81,44 @@ namespace origo::rhi::d3d12
         resource->Unmap(0, &noWrites);
     }
 
+    std::optional<RhiError> Device::CheckDepthAttachmentSupport() const
+    {
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support{DXGI_FORMAT_D32_FLOAT};
+        const auto result =
+            device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support));
+        if (FAILED(result))
+        {
+            return Error("ID3D12Device::CheckFeatureSupport", "D32 depth attachment", result);
+        }
+        constexpr auto required =
+            D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL;
+        if ((support.Support1 & required) != required)
+        {
+            return detail::UsageError("query depth attachment support",
+                                      "D32 depth attachments are unsupported");
+        }
+        return {};
+    }
+
     std::variant<std::unique_ptr<detail::TextureBackend>, RhiError>
     Device::CreateTexture(const TextureDesc& desc)
     {
         auto target = std::make_unique<OwnedTexture>(*this);
+        const bool depth = desc.format == TextureFormat::D32Float;
         const bool colorAttachment = core::HasAnyFlags(desc.usage, TextureUsage::ColorAttachment);
+        if (depth)
+        {
+            const auto extent = MaxColorExtent();
+            if (desc.width > extent.width || desc.height > extent.height)
+            {
+                return detail::UsageError("create texture",
+                                          "depth texture exceeds the device extent");
+            }
+            if (auto error = CheckDepthAttachmentSupport())
+            {
+                return std::move(*error);
+            }
+        }
         if (core::HasAnyFlags(desc.usage, TextureUsage::Sampled))
         {
             D3D12_FEATURE_DATA_FORMAT_SUPPORT format{DXGI_FORMAT_R8G8B8A8_UNORM};
@@ -107,19 +141,27 @@ namespace origo::rhi::d3d12
             }
         }
         const D3D12MA::ALLOCATION_DESC allocation{.HeapType = D3D12_HEAP_TYPE_DEFAULT};
+        auto flags =
+            colorAttachment ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET : D3D12_RESOURCE_FLAG_NONE;
+        if (depth)
+        {
+            flags =
+                D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+        }
         const D3D12_RESOURCE_DESC1 native{.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                                           .Width = desc.width,
                                           .Height = desc.height,
                                           .DepthOrArraySize = 1,
                                           .MipLevels = 1,
-                                          .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+                                          .Format = depth ? DXGI_FORMAT_D32_FLOAT
+                                                          : DXGI_FORMAT_R8G8B8A8_UNORM,
                                           .SampleDesc = {1, 0},
-                                          .Flags = colorAttachment
-                                                       ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
-                                                       : D3D12_RESOURCE_FLAG_NONE};
+                                          .Flags = flags};
+        const D3D12_CLEAR_VALUE depthClear{.Format = DXGI_FORMAT_D32_FLOAT,
+                                           .DepthStencil = {detail::kDepthClearValue, 0}};
         auto result = allocator->CreateResource3(
-            &allocation, &native, D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr, 0, nullptr,
-            &target->allocation, IID_PPV_ARGS(&target->ownedResource));
+            &allocation, &native, D3D12_BARRIER_LAYOUT_UNDEFINED, depth ? &depthClear : nullptr, 0,
+            nullptr, &target->allocation, IID_PPV_ARGS(&target->ownedResource));
         if (FAILED(result))
         {
             const char* name =
@@ -127,18 +169,30 @@ namespace origo::rhi::d3d12
             return Error("D3D12MA::Allocator::CreateResource3", name, result);
         }
         target->resource = target->ownedResource.Get();
-        if (colorAttachment)
+        if (colorAttachment || depth)
         {
-            const D3D12_DESCRIPTOR_HEAP_DESC rtv{.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-                                                 .NumDescriptors = 1};
-            result = device->CreateDescriptorHeap(&rtv, IID_PPV_ARGS(&target->heap));
+            const D3D12_DESCRIPTOR_HEAP_DESC viewHeap{
+                .Type = depth ? D3D12_DESCRIPTOR_HEAP_TYPE_DSV : D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                .NumDescriptors = 1};
+            result = device->CreateDescriptorHeap(&viewHeap, IID_PPV_ARGS(&target->heap));
             if (FAILED(result))
             {
-                const char* name =
-                    desc.debugName.empty() ? "offscreen RTV" : desc.debugName.c_str();
+                const char* name = desc.debugName.empty()
+                                       ? (depth ? "offscreen DSV" : "offscreen RTV")
+                                       : desc.debugName.c_str();
                 return Error("ID3D12Device::CreateDescriptorHeap", name, result);
             }
-            target->rtv = target->heap->GetCPUDescriptorHandleForHeapStart();
+            const auto view = target->heap->GetCPUDescriptorHandleForHeapStart();
+            if (depth)
+            {
+                const D3D12_DEPTH_STENCIL_VIEW_DESC dsv{.Format = DXGI_FORMAT_D32_FLOAT,
+                                                        .ViewDimension =
+                                                            D3D12_DSV_DIMENSION_TEXTURE2D};
+                target->dsv = view;
+                device->CreateDepthStencilView(target->resource, &dsv, view);
+                return target;
+            }
+            target->rtv = view;
             device->CreateRenderTargetView(target->resource, nullptr, target->rtv);
         }
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};

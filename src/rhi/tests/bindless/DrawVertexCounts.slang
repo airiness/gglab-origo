@@ -10,7 +10,7 @@ float4 makeVertex(uint vertex : SV_VertexID) : SV_Position
         float2(0.75, -0.75),
         float2(0.875, 0.5)
     };
-    return float4(positions[vertex], 0, 1);
+    return float4(positions[vertex], 0.5, 1);
 }
 
 [shader("fragment")]

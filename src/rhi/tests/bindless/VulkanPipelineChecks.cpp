@@ -4,6 +4,8 @@
 #include "VulkanDevice.h"
 #include "VulkanResources.h"
 
+#include <vk_mem_alloc.h>
+
 namespace
 {
     enum class Failure
@@ -25,6 +27,7 @@ namespace
     thread_local std::array<unsigned, 2> destructions{};
     thread_local VkImageView observedAttachment = VK_NULL_HANDLE;
     thread_local unsigned attachmentDestructions = 0;
+    thread_local bool failDepthView = false;
 
     template <typename Function> Function Command(VkDevice device, const char* name)
     {
@@ -112,12 +115,41 @@ extern "C" VKAPI_ATTR void VKAPI_CALL vkDestroyImageView(VkDevice device, VkImag
     }
 }
 
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(VkDevice device,
+                                                            const VkImageViewCreateInfo* info,
+                                                            const VkAllocationCallbacks* allocator,
+                                                            VkImageView* view)
+{
+    if (failDepthView && info->format == VK_FORMAT_D32_SFLOAT)
+    {
+        failDepthView = false;
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    return Command<PFN_vkCreateImageView>(device, "vkCreateImageView")(device, info, allocator,
+                                                                       view);
+}
+
 namespace origo::rhi::test
 {
+    void ArmDepthViewFailure()
+    {
+        failDepthView = true;
+    }
+
+    AllocationTotals NativeAllocationTotals(Device& device)
+    {
+        const auto& native =
+            static_cast<const vulkan::Device&>(detail::RhiTestAccess::GetDeviceBackend(device));
+        VmaTotalStatistics statistics{};
+        vmaCalculateStatistics(native.allocator, &statistics);
+        const auto& total = statistics.total.statistics;
+        return {total.allocationCount, total.allocationBytes};
+    }
+
     void ObserveColorAttachmentDestruction(Device& device, TextureHandle target)
     {
         const auto& slot = detail::RhiTestAccess::GetTextureSlot(device, target);
-        observedAttachment = static_cast<const vulkan::ColorImage&>(*slot.backend).view;
+        observedAttachment = static_cast<const vulkan::Image&>(*slot.backend).view;
         attachmentDestructions = 0;
     }
 

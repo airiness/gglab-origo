@@ -151,7 +151,9 @@ int main(int argc, char** argv)
 #ifdef ORIGO_BINDLESS_DEVICE_PROBE
             else if ((argument == "--pipeline-bindings" || argument == "--draw-vertex-counts" ||
                       argument == "--color-attachment-lifetime" ||
-                      argument == "--draw-system-values" || argument == "--generated-vertices") &&
+                      argument == "--draw-system-values" || argument == "--generated-vertices" ||
+                      argument == "--depth-attachments" ||
+                      argument == "--depth-attachment-rollback") &&
                      deviceProbe.empty())
             {
                 deviceProbe = argument;
@@ -189,6 +191,14 @@ int main(int argc, char** argv)
             const auto producer = LoadShader<std::byte>(
                 std::filesystem::path(argv[1]).parent_path() / "GenerateVertices.orsc");
             RunGeneratedVerticesProbe(producer, shader, adapterFilter);
+            return 0;
+        }
+        if (deviceProbe == "--depth-attachments" || deviceProbe == "--depth-attachment-rollback")
+        {
+            RunDrawProbe(shader, adapterFilter,
+                         deviceProbe == "--depth-attachments"
+                             ? DrawProbeCase::DepthAttachments
+                             : DrawProbeCase::DepthAttachmentRollback);
             return 0;
         }
         CheckReadback(RunBindlessContainerProbe(shader, MakeFixture(), capacity, adapterFilter,

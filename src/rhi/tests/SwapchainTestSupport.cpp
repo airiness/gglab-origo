@@ -27,6 +27,8 @@ namespace origo::rhi::tests
                 return "BGRA8_UNORM";
             case TextureFormat::Bgra8Srgb:
                 return "BGRA8_SRGB";
+            case TextureFormat::D32Float:
+                return "D32_FLOAT";
             }
             return "unknown format";
         }

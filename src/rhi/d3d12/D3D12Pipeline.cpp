@@ -2,6 +2,8 @@
 #include "D3D12CommandList.h"
 #include "D3D12Device.h"
 
+#include <utility>
+
 namespace origo::rhi::d3d12
 {
     Pipeline::~Pipeline()
@@ -31,6 +33,8 @@ namespace origo::rhi::d3d12
                 return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
             case TextureFormat::Bgra8Srgb:
                 return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+            case TextureFormat::D32Float:
+                break;
             }
             return DXGI_FORMAT_UNKNOWN;
         }
@@ -67,6 +71,13 @@ namespace origo::rhi::d3d12
             return detail::UsageError("create graphics pipeline",
                                       "unsupported color attachment format");
         }
+        if (desc.depthFormat)
+        {
+            if (auto error = m_Owner.CheckDepthAttachmentSupport())
+            {
+                return std::move(*error);
+            }
+        }
         D3D12_GRAPHICS_PIPELINE_STATE_DESC info{};
         info.pRootSignature = m_Root.Get();
         info.VS = {desc.vertex.bytecode.data(), desc.vertex.bytecode.size()};
@@ -82,6 +93,13 @@ namespace origo::rhi::d3d12
         info.NumRenderTargets = 1;
         info.RTVFormats[0] = format;
         info.SampleDesc.Count = 1;
+        if (desc.depthFormat)
+        {
+            info.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+            info.DepthStencilState.DepthEnable = TRUE;
+            info.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+            info.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
+        }
         auto pipeline = std::make_unique<Pipeline>(m_Owner);
         const auto result =
             m_Owner.device->CreateGraphicsPipelineState(&info, IID_PPV_ARGS(&pipeline->state));

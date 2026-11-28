@@ -126,6 +126,8 @@ namespace origo::sandbox
                 return "BGRA8_UNORM";
             case rhi::TextureFormat::Bgra8Srgb:
                 return "BGRA8_SRGB";
+            case rhi::TextureFormat::D32Float:
+                return "D32_FLOAT";
             }
             return "unknown format";
         }

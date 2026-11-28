@@ -232,10 +232,15 @@ namespace origo::rhi::fake
             }
 
             void BeginClear(detail::TextureBackend& texture, const TextureDesc&,
-                            const std::array<float, 4>& color) override
+                            const std::array<float, 4>& color,
+                            detail::TextureBackend* depth) override
             {
                 const auto& target = static_cast<Texture&>(texture);
                 Use(target.id);
+                if (depth)
+                {
+                    Use(static_cast<const Texture&>(*depth).id);
+                }
                 if (!target.owned)
                 {
                     windowClear = WindowClear{target.id, color};

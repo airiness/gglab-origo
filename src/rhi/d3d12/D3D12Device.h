@@ -18,6 +18,7 @@ namespace origo::rhi::d3d12
         explicit Device(Instance& instance);
         ~Device() override;
         [[nodiscard]] std::optional<RhiError> InitializeAllocator(IDXGIAdapter& adapter);
+        [[nodiscard]] std::optional<RhiError> CheckDepthAttachmentSupport() const;
 
         detail::QueueBackend& Graphics() override { return graphics; }
         detail::ComputeLimits GetComputeLimits() const override;

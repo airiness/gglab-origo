@@ -10,6 +10,7 @@ namespace origo::rhi::detail
         {
             const CommandStorage* commands;
             const TextureSlot* colorAttachment;
+            const TextureSlot* depthAttachment;
             const ResourceUse* swapchainTarget;
             uint64_t reservation;
             Queue::Impl::Recording recording;
@@ -24,8 +25,9 @@ namespace origo::rhi::detail
         {
             const auto& impl = *queue.m_Impl;
             const auto& batch = *impl.m_Batch;
-            RecordingState state{&impl.Commands(), batch.colorAttachment, batch.swapchainTarget,
-                                 batch.reservedValue, batch.recording};
+            RecordingState state{&impl.Commands(),      batch.colorAttachment,
+                                 batch.depthAttachment, batch.swapchainTarget,
+                                 batch.reservedValue,   batch.recording};
             for (const auto* resource : batch.resourceUses.m_Uses)
             {
                 state.references.emplace_back(resource, resource->pending);
@@ -45,6 +47,27 @@ namespace origo::rhi::detail
                                                                TextureHandle texture)
         {
             return *device.m_Impl->resources.textures.Find(texture);
+        }
+
+        struct TextureRegistryState
+        {
+            size_t slots = 0;
+            size_t occupied = 0;
+            size_t liveChildren = 0;
+            bool operator==(const TextureRegistryState&) const = default;
+        };
+
+        [[nodiscard]] static TextureRegistryState GetTextureRegistryState(const Device& device)
+        {
+            TextureRegistryState state{.liveChildren = device.m_Impl->liveChildren};
+            device.m_Impl->resources.textures.VisitSlots(
+                [&](const auto& slot)
+                {
+                    ++state.slots;
+                    state.occupied += slot.state != ResourceState::Vacant &&
+                                      slot.state != ResourceState::Exhausted;
+                });
+            return state;
         }
 
         template <typename Handle> static auto& PipelineRegistry(Queue& queue)

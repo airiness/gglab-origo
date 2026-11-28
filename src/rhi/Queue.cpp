@@ -284,6 +284,11 @@ namespace origo::rhi
         return *m_Batch->colorAttachment;
     }
 
+    const detail::TextureSlot* Queue::Impl::GetDepthAttachment() const
+    {
+        return m_Batch->depthAttachment;
+    }
+
     void Queue::Impl::RecordDraw(detail::GraphicsPipelineSlot& pipeline,
                                  const detail::BindingBatch& batch, const DrawArguments& arguments)
     {
@@ -347,10 +352,12 @@ namespace origo::rhi
 
     std::optional<RhiError> Queue::Impl::RecordBeginRendering(detail::TextureSlot& texture,
                                                               const std::array<float, 4>& color,
+                                                              detail::TextureSlot* depth,
                                                               const char* operation)
     {
         auto& uses = m_Batch->resourceUses;
-        uses.ReserveImageLayouts(!texture.pendingLayout);
+        uses.ReserveImageLayouts(size_t{!texture.pendingLayout} + (depth && !depth->pendingLayout));
+        uses.ReserveUses(size_t{!texture.pending} + (depth && !depth->pending));
         if (texture.swapchainImage)
         {
             if (auto error = UseSwapchainImage(texture, operation))
@@ -363,8 +370,15 @@ namespace origo::rhi
             uses.Use(texture);
         }
         uses.SetImageLayout(texture, ImageLayout::ColorAttachment);
-        Commands().BeginClear(*texture.backend, texture.desc, color);
+        if (depth)
+        {
+            uses.Use(*depth);
+            uses.SetImageLayout(*depth, ImageLayout::DepthAttachment);
+        }
+        Commands().BeginClear(*texture.backend, texture.desc, color,
+                              depth ? depth->backend.get() : nullptr);
         m_Batch->colorAttachment = &texture;
+        m_Batch->depthAttachment = depth;
         return {};
     }
 
@@ -372,6 +386,7 @@ namespace origo::rhi
     {
         Commands().EndClear();
         m_Batch->colorAttachment = nullptr;
+        m_Batch->depthAttachment = nullptr;
     }
 
     uint64_t Queue::Impl::RecordBufferCopy(detail::BufferSlot& source,
@@ -448,6 +463,7 @@ namespace origo::rhi
         owner.resources.Collect();
         batch.swapchainTarget = nullptr;
         batch.colorAttachment = nullptr;
+        batch.depthAttachment = nullptr;
         batch.recording = Recording::Invalid;
         if (auto error = storage->Begin())
         {

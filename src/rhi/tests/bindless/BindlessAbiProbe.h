@@ -94,7 +94,9 @@ namespace origo::rhi::test
     {
         VertexCounts,
         ColorAttachmentLifetime,
-        SystemValues
+        SystemValues,
+        DepthAttachments,
+        DepthAttachmentRollback
     };
     void RunDrawProbe(std::span<const std::byte> bytes, std::string_view adapterFilter,
                       DrawProbeCase probe);

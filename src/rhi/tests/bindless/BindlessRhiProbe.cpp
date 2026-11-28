@@ -75,7 +75,7 @@ namespace origo::rhi::test
         }
 
         Device CreateDevice(Instance& instance, BindlessDesc request, std::string_view filter,
-                            bool checkCapacity)
+                            bool checkCapacity, AdapterId* selected = nullptr)
         {
             auto candidates = Take(instance.EnumerateAdapters({.bindless = request}));
             for (const auto& candidate : candidates)
@@ -101,6 +101,10 @@ namespace origo::rhi::test
                             "device creation failed to recheck bindless limits");
                 }
                 auto device = Take(instance.CreateDevice(candidate.id, {.bindless = request}));
+                if (selected)
+                {
+                    *selected = candidate.id;
+                }
                 const auto info = device.GetBindlessInfo();
                 const auto strategy = instance.GetBackendKind() == BackendKind::Vulkan
                                           ? BindlessStrategy::VulkanMutableV1
@@ -382,7 +386,8 @@ namespace origo::rhi::test
     {
         constexpr BindlessDesc bindings{2, 3};
         auto instance = Take(Instance::Create({GetProbeBackend()}));
-        auto device = CreateDevice(instance, bindings, adapterFilter, false);
+        AdapterId selected;
+        auto device = CreateDevice(instance, bindings, adapterFilter, false, &selected);
         switch (probe)
         {
         case DrawProbeCase::VertexCounts:
@@ -393,6 +398,17 @@ namespace origo::rhi::test
             break;
         case DrawProbeCase::SystemValues:
             CheckDrawSystemValues(device, bytes);
+            break;
+        case DrawProbeCase::DepthAttachments:
+        {
+            CheckDepthDraw(device, bytes);
+            auto plain = Take(instance.CreateDevice(selected, {}));
+            CheckDepthClear(plain);
+            Check(std::move(plain).Shutdown());
+            break;
+        }
+        case DrawProbeCase::DepthAttachmentRollback:
+            CheckDepthAttachmentRollback(device);
             break;
         }
         Check(std::move(device).Shutdown());

@@ -74,6 +74,16 @@ namespace origo::rhi::vulkan
                                        VK_ACCESS_2_TRANSFER_WRITE_BIT};
                 }
                 break;
+            case PipelineStage::DepthTests:
+            {
+                constexpr auto tests = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                                       VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+                const auto access = scope.access == Access::None
+                                        ? VK_ACCESS_2_NONE
+                                        : VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                              VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                return NativeScope{tests, access};
+            }
             case PipelineStage::Host:
                 if (scope.access == Access::HostRead)
                 {
@@ -98,6 +108,8 @@ namespace origo::rhi::vulkan
                 return VK_IMAGE_LAYOUT_UNDEFINED;
             case ImageLayout::ColorAttachment:
                 return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            case ImageLayout::DepthAttachment:
+                return VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             case ImageLayout::CopySource:
                 return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
             case ImageLayout::CopyDestination:
@@ -189,7 +201,7 @@ namespace origo::rhi::vulkan
     {
         auto source = ToNative(transition.source, true);
         const auto destination = ToNative(transition.destination, true);
-        const auto& image = static_cast<const ColorImage&>(texture);
+        const auto& image = static_cast<const Image&>(texture);
         if (image.borrowed && transition.before == ImageLayout::Undefined &&
             transition.after == ImageLayout::ColorAttachment)
         {
@@ -206,7 +218,7 @@ namespace origo::rhi::vulkan
         barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.image = image.image;
-        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        barrier.subresourceRange = {image.aspect, 0, 1, 0, 1};
         VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         dependency.imageMemoryBarrierCount = 1;
         dependency.pImageMemoryBarriers = &barrier;
@@ -234,10 +246,11 @@ namespace origo::rhi::vulkan
     }
 
     void GraphicsCommands::BeginClear(detail::TextureBackend& texture, const TextureDesc& desc,
-                                      const std::array<float, 4>& color)
+                                      const std::array<float, 4>& color,
+                                      detail::TextureBackend* depth)
     {
         VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-        attachment.imageView = static_cast<ColorImage&>(texture).view;
+        attachment.imageView = static_cast<Image&>(texture).view;
         attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -247,6 +260,16 @@ namespace origo::rhi::vulkan
         rendering.layerCount = 1;
         rendering.colorAttachmentCount = 1;
         rendering.pColorAttachments = &attachment;
+        VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        if (depth)
+        {
+            depthAttachment.imageView = static_cast<const Image&>(*depth).view;
+            depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            depthAttachment.clearValue.depthStencil = {detail::kDepthClearValue, 0};
+            rendering.pDepthAttachment = &depthAttachment;
+        }
         vkCmdBeginRendering(commands, &rendering);
     }
 
@@ -287,7 +310,7 @@ namespace origo::rhi::vulkan
     {
         const auto copy = MakeTextureCopyRegion(desc, layout);
         vkCmdCopyBufferToImage(commands, static_cast<Buffer&>(buffer).buffer,
-                               static_cast<ColorImage&>(texture).image,
+                               static_cast<Image&>(texture).image,
                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     }
 
@@ -295,7 +318,7 @@ namespace origo::rhi::vulkan
                                 detail::BufferBackend& buffer, BufferImageLayout layout)
     {
         const auto copy = MakeTextureCopyRegion(desc, layout);
-        vkCmdCopyImageToBuffer(commands, static_cast<ColorImage&>(texture).image,
+        vkCmdCopyImageToBuffer(commands, static_cast<Image&>(texture).image,
                                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                static_cast<Buffer&>(buffer).buffer, 1, &copy);
     }
