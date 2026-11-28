@@ -167,11 +167,15 @@ namespace origo::rhi::test
                     "observe pipeline destruction");
         };
         destructions[0] = 0;
+        destructions[1] = 0;
         if (graphics != GraphicsPipelineHandle{})
         {
             observe(graphics, destructions[0]);
         }
-        observe(compute, destructions[1]);
+        if (compute != ComputePipelineHandle{})
+        {
+            observe(compute, destructions[1]);
+        }
     }
 
     std::array<unsigned, 2> NativePipelineDestructions()

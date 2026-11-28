@@ -111,7 +111,29 @@ namespace origo::rhi::detail
         [[nodiscard]] static const BufferBackend& GetBufferBackend(const Device& device,
                                                                    BufferHandle buffer)
         {
-            return *device.m_Impl->resources.buffers.Find(buffer)->backend;
+            return *GetBufferSlot(device, buffer).backend;
+        }
+
+        [[nodiscard]] static const BufferSlot& GetBufferSlot(const Device& device,
+                                                             BufferHandle buffer)
+        {
+            return *device.m_Impl->resources.buffers.Find(buffer);
+        }
+
+        [[nodiscard]] static const DescriptorSlot* FindResourceDescriptor(const Device& device,
+                                                                          uint32_t index)
+        {
+            const DescriptorSlot* result = nullptr;
+            device.m_Impl->descriptors->m_Registry.VisitSlots(
+                [&](const DescriptorSlot& slot)
+                {
+                    if (slot.state == ResourceState::Live && slot.kind != DescriptorKind::Sampler &&
+                        slot.physicalIndex == index)
+                    {
+                        result = &slot;
+                    }
+                });
+            return result;
         }
 
         [[nodiscard]] static const BindlessBackend& GetBindlessBackend(const Device& device)

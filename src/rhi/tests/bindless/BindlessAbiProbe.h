@@ -103,4 +103,6 @@ namespace origo::rhi::test
     };
     void RunDrawProbe(std::span<const std::byte> bytes, std::string_view adapterFilter,
                       DrawProbeCase probe);
+    void RunDrawBindingReplacementProbe(std::span<const std::byte> bytes,
+                                        std::string_view adapterFilter);
 }

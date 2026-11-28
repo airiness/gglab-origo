@@ -31,7 +31,8 @@
       "source": "PipelineBindings.slang",
       "binding": "bindless",
       "sharedHeaders": ["BindlessProbeShared.h"],
-      "bindlessStructuredTypes": ["uint"]
+      "bindlessStructuredTypes": ["uint"],
+      "variants": {"Swizzled": {"ORIGO_SWIZZLE_MARKERS": "1"}}
     },
     {
       "name": "DrawVertexCounts",

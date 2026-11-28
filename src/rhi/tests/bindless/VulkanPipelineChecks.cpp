@@ -158,12 +158,17 @@ namespace origo::rhi::test
         return attachmentDestructions;
     }
 
-    void ObservePipelineDestruction(Queue&, GraphicsPipelineHandle graphics, ComputePipelineHandle)
+    void ObservePipelineDestruction(Queue&, GraphicsPipelineHandle graphics,
+                                    ComputePipelineHandle compute)
     {
         observedPipelines = latestPipelines;
         if (graphics == GraphicsPipelineHandle{})
         {
             observedPipelines[0] = VK_NULL_HANDLE;
+        }
+        if (compute == ComputePipelineHandle{})
+        {
+            observedPipelines[1] = VK_NULL_HANDLE;
         }
         destructions = {};
     }

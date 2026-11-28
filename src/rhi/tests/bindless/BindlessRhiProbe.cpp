@@ -8,7 +8,13 @@
 #include "ContractTestSupport.h"
 #include "RhiTestAccess.h"
 
+#include <origo/rhi/Surface.h>
+#include <origo/rhi/Swapchain.h>
 #include <origo/shader/ShaderContainer.h>
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
 
 #include <cstring>
 #include <iostream>
@@ -75,9 +81,11 @@ namespace origo::rhi::test
         }
 
         Device CreateDevice(Instance& instance, BindlessDesc request, std::string_view filter,
-                            bool checkCapacity, AdapterId* selected = nullptr)
+                            bool checkCapacity, AdapterId* selected = nullptr,
+                            const Surface* surface = nullptr)
         {
-            auto candidates = Take(instance.EnumerateAdapters({.bindless = request}));
+            auto candidates =
+                Take(instance.EnumerateAdapters({.surface = surface, .bindless = request}));
             for (const auto& candidate : candidates)
             {
                 if (std::string_view(candidate.adapter.name).find(filter) == std::string_view::npos)
@@ -100,7 +108,8 @@ namespace origo::rhi::test
                     Require(!rejected.reasons.empty(),
                             "device creation failed to recheck bindless limits");
                 }
-                auto device = Take(instance.CreateDevice(candidate.id, {.bindless = request}));
+                auto device = Take(instance.CreateDevice(
+                    candidate.id, {.presentation = surface, .bindless = request}));
                 if (selected)
                 {
                     *selected = candidate.id;
@@ -378,6 +387,28 @@ namespace origo::rhi::test
         auto instance = Take(Instance::Create({GetProbeBackend()}));
         auto device = CreateDevice(instance, bindings, adapterFilter, false);
         CheckPipelineBindings(device, bytes);
+        Check(std::move(device).Shutdown());
+    }
+
+    void RunDrawBindingReplacementProbe(std::span<const std::byte> bytes,
+                                        std::string_view adapterFilter)
+    {
+        constexpr Extent2D extent{320, 180};
+        const auto module = GetModuleHandleW(nullptr);
+        const auto window =
+            CreateWindowExW(0, L"STATIC", L"Origo Draw binding replacement", WS_POPUP, 0, 0,
+                            extent.width, extent.height, nullptr, nullptr, module, nullptr);
+        Require(window, std::format("CreateWindowExW failed: {}", GetLastError()));
+        const std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)> owner(
+            window, DestroyWindow);
+        auto instance =
+            Take(Instance::Create({.backend = GetProbeBackend(), .presentation = true}));
+        auto surface = Take(Surface::Create(instance, {window, module}));
+        auto device = CreateDevice(instance, {4, 3}, adapterFilter, false, nullptr, &surface);
+        auto swapchain =
+            Take(Swapchain::Create(device, device.GetGraphicsQueue(), surface, {.extent = extent}));
+        CheckDrawBindingReplacement(device, swapchain, bytes);
+        Check(std::move(swapchain).Shutdown());
         Check(std::move(device).Shutdown());
     }
 

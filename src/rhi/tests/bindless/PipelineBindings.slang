@@ -23,7 +23,12 @@ float4 fullScreenTriangle(uint vertex : SV_VertexID) : SV_Position
 [shader("fragment")]
 float4 drawMarkers() : SV_Target0
 {
-    return float4(float3(ReadMarkers()) / 255.0, 1);
+    let values = ReadMarkers();
+#ifdef ORIGO_SWIZZLE_MARKERS
+    return float4(float3(values.zxy) / 255.0, 1);
+#else
+    return float4(float3(values) / 255.0, 1);
+#endif
 }
 
 [shader("compute")]
