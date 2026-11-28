@@ -91,7 +91,7 @@ int wmain(int argc, wchar_t** argv)
         {Triangle::kDefaultVariantId, ShaderStage::Fragment, "shadeTriangle"},
     };
     if (!CheckProgram(compute, {Buffer::kProgramId, Buffer::kLayoutSignature}, computeEntries,
-                      BindingStrategy::Default, BindingStrategy::Default) ||
+                      BindingStrategy::VulkanMutableV1, BindingStrategy::D3d12DirectV1) ||
         !CheckProgram(compute.parent_path() / "DrawTriangle.orsc",
                       {Triangle::kProgramId, Triangle::kLayoutSignature}, graphicsEntries,
                       BindingStrategy::VulkanMutableV1, BindingStrategy::D3d12DirectV1))

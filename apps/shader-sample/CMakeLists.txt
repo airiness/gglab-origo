@@ -60,3 +60,39 @@ if(BUILD_TESTING)
             ${layoutProfiles}
     )
 endif()
+
+if(WIN32 AND BUILD_TESTING AND
+   ((ORIGO_ENABLE_VULKAN AND "spirv_1_6" IN_LIST shaderProfiles) OR
+    (ORIGO_ENABLE_D3D12 AND "sm_6_6" IN_LIST shaderProfiles)))
+    add_executable(origo-write-buffer-readback tests/WriteBufferReadback.cpp)
+    target_link_libraries(origo-write-buffer-readback PRIVATE origo::rhi origo::shader)
+    target_include_directories(origo-write-buffer-readback PRIVATE "${shaderDirectory}" shaders)
+    add_dependencies(origo-write-buffer-readback origo-shader-sample-deploy)
+    origo_set_msvc_options(origo-write-buffer-readback)
+    set_property(TARGET origo-write-buffer-readback PROPERTY FOLDER "Tests")
+    if(ORIGO_ENABLE_D3D12 AND "sm_6_6" IN_LIST shaderProfiles)
+        origo_deploy_agility_sdk(origo-write-buffer-readback)
+    endif()
+    origo_source_tree(origo-write-buffer-readback .)
+
+    foreach(backend IN ITEMS vulkan d3d12)
+        if((backend STREQUAL "vulkan" AND ORIGO_ENABLE_VULKAN AND "spirv_1_6" IN_LIST shaderProfiles) OR
+           (backend STREQUAL "d3d12" AND ORIGO_ENABLE_D3D12 AND "sm_6_6" IN_LIST shaderProfiles))
+            set(testName "origo-shader-write-buffer-${backend}")
+            add_test(NAME ${testName} COMMAND origo-write-buffer-readback ${backend}
+                "${deployDirectory}/ToolchainSample/WriteBuffer.orsc")
+            set_tests_properties(${testName} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+            if(backend STREQUAL "vulkan")
+                set_tests_properties(${testName} PROPERTIES
+                    ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
+                    FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
+            elseif(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+                set_tests_properties(${testName} PROPERTIES
+                    ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
+                    FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
+            endif()
+        endif()
+    endforeach()
+else()
+    origo_exclude_sources(tests/WriteBufferReadback.cpp)
+endif()

@@ -36,7 +36,7 @@ def change(text, old, new):
 def compile_shader(args, source, output, program, expected=None):
     command = [str(args.shaderc), "--manifest", str(source / "programs.json"), "--program", program,
                "--output-directory", str(output), "--stamp", str(output / "check.stamp"),
-               "--configuration", args.configuration]
+               "--configuration", args.configuration, "--include-directory", str(args.shader_include)]
     if args.spirv:
         command.append("--spirv")
     if args.dxil:
@@ -108,6 +108,32 @@ void compact() {}
             program["entryPoints"] = selected
         write(manifest_path, json.dumps(manifest))
         compile_shader(args, source, scratch / case, "Visibility::Cull", diagnostic)
+
+
+def check_constant_tail(args, scratch):
+    source = scratch / "constant-tail"
+    source.mkdir()
+    shutil.copy2(args.source / "SharedLayout.h", source)
+    write(source / "Tail.slang", '''\
+#include "SharedLayout.h"
+ConstantBuffer<ToolchainAbi::Tail> input;
+RWStructuredBuffer<float> output;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void copyTail()
+{
+    output[0] = input.color.x + input.bias;
+}
+''')
+    manifest = {"namespace": "LayoutTests", "programs": [
+        {"name": "Tail", "source": "Tail.slang", "sharedHeaders": ["SharedLayout.h"]}]}
+    write(source / "programs.json", json.dumps(manifest))
+    output = scratch / "constant-tail-out"
+    compile_shader(args, source, output, "LayoutTests::Tail")
+    dump = run([str(args.shaderc), "--dump", str(output / "Tail.orsc")])
+    if "Layout signature: 0x316b59c70e30ecd7" not in dump.splitlines() or "binding=default" not in dump:
+        raise RuntimeError(f"Unexpected constant-tail ABI\n{dump}")
 
 
 def check_offset_mismatch(args, scratch):
@@ -250,7 +276,7 @@ def main():
     args = parser.parse_args()
 
     # Golden signatures are computed from the declared fixture's offsets, shapes and strides.
-    expected = {"WriteBuffer": "0xca30f8bb3d0a806a", "DrawTriangle": "0xcf5f8884324e9078"}
+    expected = {"WriteBuffer": "0x13127acba7cfbcd4", "DrawTriangle": "0xcf5f8884324e9078"}
     for program, signature in expected.items():
         output = run([str(args.shaderc), "--dump", str(args.deployment / (program + ".orsc"))])
         if "Layout signature: " + signature not in output.splitlines():
@@ -258,6 +284,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="abi-", dir=args.scratch) as directory:
         scratch = Path(directory)
         check_entry_selection(args, scratch)
+        check_constant_tail(args, scratch)
         check_duplicate_use_mismatch(args, scratch)
         if args.spirv and args.dxil:
             check_offset_mismatch(args, scratch)
