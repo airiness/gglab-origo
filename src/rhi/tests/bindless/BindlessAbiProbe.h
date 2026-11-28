@@ -90,7 +90,8 @@ namespace origo::rhi::test
     enum class DrawProbeCase
     {
         VertexCounts,
-        ColorAttachmentLifetime
+        ColorAttachmentLifetime,
+        SystemValues
     };
     void RunDrawProbe(std::span<const std::byte> bytes, std::string_view adapterFilter,
                       DrawProbeCase probe);

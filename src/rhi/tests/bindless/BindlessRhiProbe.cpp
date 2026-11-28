@@ -383,13 +383,17 @@ namespace origo::rhi::test
         constexpr BindlessDesc bindings{2, 3};
         auto instance = Take(Instance::Create({GetProbeBackend()}));
         auto device = CreateDevice(instance, bindings, adapterFilter, false);
-        if (probe == DrawProbeCase::VertexCounts)
+        switch (probe)
         {
+        case DrawProbeCase::VertexCounts:
             CheckDrawVertexCounts(device, bytes);
-        }
-        else
-        {
+            break;
+        case DrawProbeCase::ColorAttachmentLifetime:
             CheckColorAttachmentLifetime(device, bytes);
+            break;
+        case DrawProbeCase::SystemValues:
+            CheckDrawSystemValues(device, bytes);
+            break;
         }
         Check(std::move(device).Shutdown());
     }

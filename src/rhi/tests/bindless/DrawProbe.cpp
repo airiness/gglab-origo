@@ -2,6 +2,7 @@
 #include "ContractTestSupport.h"
 #include "RhiTestAccess.h"
 
+#include <BindlessProbe/DrawSystemValues.h>
 #include <BindlessProbe/DrawVertexCounts.h>
 #include <origo/shader/ShaderContainer.h>
 
@@ -15,7 +16,34 @@ namespace origo::rhi::test
         using tests::Check;
         using tests::Require;
         using tests::Take;
-        namespace ids = shader::ids::BindlessProbe::DrawVertexCounts;
+        namespace counts = shader::ids::BindlessProbe::DrawVertexCounts;
+        namespace systemValues = shader::ids::BindlessProbe::DrawSystemValues;
+
+        struct StageBindings
+        {
+            uint32_t passSize;
+            uint32_t pushSize;
+        };
+
+        struct DrawProgram
+        {
+            shader::ShaderIdentity identity;
+            uint64_t variantId;
+            StageBindings vertex;
+            StageBindings fragment;
+        };
+
+        constexpr DrawProgram kVertexCountProgram{
+            {counts::kProgramId, counts::kLayoutSignature},
+            counts::kDefaultVariantId,
+            {counts::kDefaultVertexPassSizeBytes, counts::kDefaultVertexPushSizeBytes},
+            {counts::kDefaultFragmentPassSizeBytes, counts::kDefaultFragmentPushSizeBytes}};
+        constexpr DrawProgram kSystemValueProgram{
+            {systemValues::kProgramId, systemValues::kLayoutSignature},
+            systemValues::kDefaultVariantId,
+            {systemValues::kDefaultVertexPassSizeBytes, systemValues::kDefaultVertexPushSizeBytes},
+            {systemValues::kDefaultFragmentPassSizeBytes,
+             systemValues::kDefaultFragmentPushSizeBytes}};
 
         constexpr uint32_t kExtent = 16;
         constexpr uint32_t kVertexCounts = 5;
@@ -36,7 +64,8 @@ namespace origo::rhi::test
                     .scissor = {0, 0, kExtent, kExtent}};
         }
 
-        OwnedGraphicsPipeline LoadPipeline(Device& device, std::span<const std::byte> bytes)
+        OwnedGraphicsPipeline LoadPipeline(Device& device, std::span<const std::byte> bytes,
+                                           const DrawProgram& program)
         {
             const auto opened = shader::ShaderContainer::Open(bytes);
             if (const auto* error = std::get_if<shader::ContainerError>(&opened))
@@ -48,21 +77,20 @@ namespace origo::rhi::test
             const bool vulkan = strategy == BindlessStrategy::VulkanMutableV1;
             const auto entry = [&](shader::ShaderStage stage)
             {
-                const auto found =
-                    container.FindEntry({ids::kProgramId, ids::kLayoutSignature},
-                                        {vulkan ? shader::TargetProfile::VulkanSpirv16
-                                                : shader::TargetProfile::D3d12Sm66,
-                                         vulkan ? shader::BindingStrategy::VulkanMutableV1
-                                                : shader::BindingStrategy::D3d12DirectV1,
-                                         ids::kDefaultVariantId, stage});
+                const auto found = container.FindEntry(
+                    program.identity, {vulkan ? shader::TargetProfile::VulkanSpirv16
+                                              : shader::TargetProfile::D3d12Sm66,
+                                       vulkan ? shader::BindingStrategy::VulkanMutableV1
+                                              : shader::BindingStrategy::D3d12DirectV1,
+                                       program.variantId, stage});
                 if (const auto* error = std::get_if<shader::ContainerError>(&found))
                 {
                     throw std::runtime_error(std::string(shader::DescribeContainerError(*error)));
                 }
                 return std::get<shader::ShaderEntry>(found);
             };
-            const auto stage = [&](const shader::ShaderEntry& input, ShaderStage kind,
-                                   uint32_t pass, uint32_t push)
+            const auto stage =
+                [&](const shader::ShaderEntry& input, ShaderStage kind, StageBindings bindings)
             {
                 return PipelineShader{kind,
                                       vulkan ? ShaderProfile::VulkanSpirv16
@@ -70,16 +98,14 @@ namespace origo::rhi::test
                                       strategy,
                                       input.entryPoint,
                                       input.bytecode,
-                                      pass,
-                                      push};
+                                      bindings.passSize,
+                                      bindings.pushSize};
             };
             const auto vs = entry(shader::ShaderStage::Vertex);
             const auto fs = entry(shader::ShaderStage::Fragment);
             return Take(device.CreateGraphicsPipeline(
-                {stage(vs, ShaderStage::Vertex, ids::kDefaultVertexPassSizeBytes,
-                       ids::kDefaultVertexPushSizeBytes),
-                 stage(fs, ShaderStage::Fragment, ids::kDefaultFragmentPassSizeBytes,
-                       ids::kDefaultFragmentPushSizeBytes)}));
+                {stage(vs, ShaderStage::Vertex, program.vertex),
+                 stage(fs, ShaderStage::Fragment, program.fragment)}));
         }
 
         bool InsideTriangle(uint32_t x, uint32_t y)
@@ -252,11 +278,62 @@ namespace origo::rhi::test
             CompleteColorAttachmentUse(queue, *gate, point, slot);
             CheckPixels(Take(device.MapReadback(readback, record)), kVerticesPerTriangle);
         }
+
+        void CheckSystemValueReadback(Device& device, GraphicsPipelineHandle pipeline,
+                                      const TextureDesc& target, const DrawArguments& draw)
+        {
+            const auto texture = Take(device.CreateTexture(target));
+            const auto footprint = Take(device.GetCopyFootprint(target));
+            const auto readback = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
+            const auto image = texture.GetHandle();
+            const auto buffer = readback.GetHandle();
+            auto& queue = device.GetGraphicsQueue();
+            auto list = Take(queue.Begin());
+            Check(list.Barrier(
+                image, {ImageLayout::Undefined, ImageLayout::ColorAttachment, {}, kColorWrite}));
+            Check(list.BeginRendering(image, {0, 0, 0, 1}));
+            Check(list.Draw(pipeline, {}, draw));
+            Check(list.EndRendering());
+            Check(list.Barrier(image, {ImageLayout::ColorAttachment, ImageLayout::CopySource,
+                                       kColorWrite, kCopyRead}));
+            const auto record =
+                Take(list.CopyTextureToBuffer(image, buffer, {0, footprint.rowPitchBytes}));
+            Check(list.Barrier(buffer, kCopyWrite, kHostRead));
+            const auto submitted = Take(queue.Submit(std::move(list)));
+            Require(Take(queue.Wait(submitted, detail::kGraphicsWaitTimeoutNs)) ==
+                        CompletionStatus::Completed,
+                    "draw system values probe timed out");
+
+            struct Sample
+            {
+                uint32_t x, y;
+                std::array<uint8_t, 4> color;
+            };
+            constexpr Sample samples[] = {{3, 3, {255, 0, 0, 255}},    {10, 3, {0, 255, 0, 255}},
+                                          {3, 10, {0, 0, 255, 255}},   {19, 3, {0, 255, 255, 255}},
+                                          {26, 3, {255, 0, 255, 255}}, {19, 10, {255, 255, 0, 255}},
+                                          {14, 14, kBackground},       {30, 14, kBackground}};
+            const auto mapping = Take(device.MapReadback(buffer, record));
+            for (const auto& sample : samples)
+            {
+                const auto pixel = mapping.GetBytes().subspan(
+                    sample.y * mapping.GetLayout().rowPitchBytes + sample.x * sample.color.size(),
+                    sample.color.size());
+                const auto result = std::format(
+                    "firstVertex={} firstInstance={} pixel ({},{}) = #{:02x}{:02x}{:02x}{:02x}",
+                    draw.firstVertex, draw.firstInstance, sample.x, sample.y,
+                    std::to_integer<unsigned>(pixel[0]), std::to_integer<unsigned>(pixel[1]),
+                    std::to_integer<unsigned>(pixel[2]), std::to_integer<unsigned>(pixel[3]));
+                Require(std::ranges::equal(pixel, std::as_bytes(std::span{sample.color})),
+                        result + " did not match the expected color");
+                std::cout << result << '\n';
+            }
+        }
     }
 
     void CheckDrawVertexCounts(Device& device, std::span<const std::byte> bytes)
     {
-        const auto pipeline = LoadPipeline(device, bytes);
+        const auto pipeline = LoadPipeline(device, bytes, kVertexCountProgram);
         const auto target = Take(device.CreateTexture(kTarget));
         const auto footprint = Take(device.GetCopyFootprint(kTarget));
         const auto image = target.GetHandle();
@@ -301,12 +378,29 @@ namespace origo::rhi::test
 
     void CheckColorAttachmentLifetime(Device& device, std::span<const std::byte> bytes)
     {
-        const auto pipeline = LoadPipeline(device, bytes);
+        const auto pipeline = LoadPipeline(device, bytes, kVertexCountProgram);
         const auto footprint = Take(device.GetCopyFootprint(kTarget));
         const auto readback = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
         const BufferImageLayout layout{0, footprint.rowPitchBytes};
         SubmitAfterColorReset(device, pipeline.GetHandle(), readback.GetHandle(), layout);
         CancelAfterColorReset(device, pipeline.GetHandle(), readback.GetHandle(), layout, true);
         CancelAfterColorReset(device, pipeline.GetHandle(), readback.GetHandle(), layout, false);
+    }
+
+    void CheckDrawSystemValues(Device& device, std::span<const std::byte> bytes)
+    {
+        constexpr uint32_t kWidth = 32;
+        constexpr uint32_t kHeight = 16;
+        constexpr TextureDesc target{kWidth, kHeight};
+        constexpr DrawArguments control{.vertexCount = kVerticesPerTriangle,
+                                        .instanceCount = 2,
+                                        .viewport = {0, 0, kWidth, kHeight},
+                                        .scissor = {0, 0, kWidth, kHeight}};
+        auto offset = control;
+        offset.firstVertex = 3;
+        offset.firstInstance = 5;
+        const auto pipeline = LoadPipeline(device, bytes, kSystemValueProgram);
+        CheckSystemValueReadback(device, pipeline.GetHandle(), target, offset);
+        CheckSystemValueReadback(device, pipeline.GetHandle(), target, control);
     }
 }

@@ -37,6 +37,7 @@ namespace origo::rhi::test
     void CheckPipelineBindings(Device& device, std::span<const std::byte> bytes);
     void CheckDrawVertexCounts(Device& device, std::span<const std::byte> bytes);
     void CheckColorAttachmentLifetime(Device& device, std::span<const std::byte> bytes);
+    void CheckDrawSystemValues(Device& device, std::span<const std::byte> bytes);
     void RunGatedWriteBuffer(const std::filesystem::path& artifact);
     void CheckPipelineRollback(Device& device, const GraphicsPipelineDesc& graphics,
                                const ComputePipelineDesc& compute);

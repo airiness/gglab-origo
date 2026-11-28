@@ -37,6 +37,11 @@
       "name": "DrawVertexCounts",
       "source": "DrawVertexCounts.slang",
       "binding": "bindless"
+    },
+    {
+      "name": "DrawSystemValues",
+      "source": "DrawSystemValues.slang",
+      "binding": "bindless"
     }
   ]
 }
