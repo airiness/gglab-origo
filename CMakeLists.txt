@@ -92,10 +92,6 @@ if(PROJECT_IS_TOP_LEVEL)
     if(ORIGO_BUILD_SHADER_SAMPLE)
         add_subdirectory(apps/shader-sample)
     endif()
-    # Register the retirement tests after both the native probes and the shader fixture exist.
-    if(ORIGO_BUILD_BINDLESS_ABI_PROBE AND TARGET origo-write-buffer-readback)
-        add_subdirectory(src/rhi/tests/write-buffer)
-    endif()
 endif()
 
 set(origoSandboxDefault OFF)

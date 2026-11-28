@@ -56,7 +56,6 @@ namespace origo::rhi::test
     AllocationTotals NativeAllocationTotals(Device& device);
     void CheckGeneratedVertices(Device& device, std::span<const std::byte> producer,
                                 std::span<const std::byte> consumer);
-    void RunGatedWriteBuffer(const std::filesystem::path& artifact);
     void CheckPipelineRollback(Device& device, const GraphicsPipelineDesc& graphics,
                                const ComputePipelineDesc& compute);
     void RecordTestDispatch(Queue& queue);
