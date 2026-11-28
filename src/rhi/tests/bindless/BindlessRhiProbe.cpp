@@ -377,6 +377,15 @@ namespace origo::rhi::test
         Check(std::move(device).Shutdown());
     }
 
+    void RunDrawVertexCountProbe(std::span<const std::byte> bytes, std::string_view adapterFilter)
+    {
+        constexpr BindlessDesc bindings{2, 3};
+        auto instance = Take(Instance::Create({GetProbeBackend()}));
+        auto device = CreateDevice(instance, bindings, adapterFilter, false);
+        CheckDrawVertexCounts(device, bytes);
+        Check(std::move(device).Shutdown());
+    }
+
     std::vector<std::byte> RunBindlessContainerProbe(std::span<const std::byte> bytes,
                                                      const Fixture& fixture, Capacity capacity,
                                                      std::string_view adapterFilter,

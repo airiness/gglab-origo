@@ -135,7 +135,7 @@ int main(int argc, char** argv)
         auto capacity = kSmallCapacity;
         std::string_view adapterFilter;
 #ifdef ORIGO_BINDLESS_DEVICE_PROBE
-        bool pipelineBindings = false;
+        std::string_view deviceProbe;
 #endif
         for (int index = 2; index < argc; ++index)
         {
@@ -149,9 +149,10 @@ int main(int argc, char** argv)
                 capacity = kDefaultCapacity;
             }
 #ifdef ORIGO_BINDLESS_DEVICE_PROBE
-            else if (argument == "--pipeline-bindings" && !pipelineBindings)
+            else if ((argument == "--pipeline-bindings" || argument == "--draw-vertex-counts") &&
+                     deviceProbe.empty())
             {
-                pipelineBindings = true;
+                deviceProbe = argument;
             }
 #endif
             else
@@ -161,9 +162,14 @@ int main(int argc, char** argv)
         }
 #ifdef ORIGO_BINDLESS_DEVICE_PROBE
         const auto shader = LoadShader<std::byte>(argv[1]);
-        if (pipelineBindings)
+        if (deviceProbe == "--pipeline-bindings")
         {
             RunPipelineBindingsProbe(shader, adapterFilter);
+            return 0;
+        }
+        if (deviceProbe == "--draw-vertex-counts")
+        {
+            RunDrawVertexCountProbe(shader, adapterFilter);
             return 0;
         }
         CheckReadback(RunBindlessContainerProbe(shader, MakeFixture(), capacity, adapterFilter,

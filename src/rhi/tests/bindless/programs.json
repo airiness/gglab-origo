@@ -32,6 +32,11 @@
       "binding": "bindless",
       "sharedHeaders": ["BindlessProbeShared.h"],
       "bindlessStructuredTypes": ["uint"]
+    },
+    {
+      "name": "DrawVertexCounts",
+      "source": "DrawVertexCounts.slang",
+      "binding": "bindless"
     }
   ]
 }
