@@ -65,6 +65,12 @@
       "binding": "bindless",
       "sharedHeaders": ["ReverseZShared.h"],
       "bindlessStructuredTypes": ["BindlessProbeAbi::ReverseZVertex"]
+    },
+    {
+      "name": "DualStageSampling",
+      "source": "DualStageSampling.slang",
+      "binding": "bindless",
+      "sharedHeaders": ["BindlessProbeShared.h"]
     }
   ]
 }

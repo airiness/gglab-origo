@@ -9,6 +9,7 @@ set(rhiSources BindlessRhiProbe.cpp BindlessRhiProbe.h BindlessVersionProbe.cpp 
                DrawSystemValues.slang DrawProbe.cpp DepthAttachmentChecks.cpp
                GeneratedVertices.slang GeneratedVerticesProbe.cpp
                DrawProbeSupport.h ReverseZ.slang ReverseZShared.h ReverseZProbe.cpp
+               DualStageSampling.slang DualStageSamplingProbe.cpp
                programs.json check_bindless_artifact.py)
 set(vulkanRhiSource VulkanBindlessRhiProbe.cpp VulkanPipelineChecks.cpp)
 set(d3d12RhiSource D3D12BindlessRhiProbe.cpp)
@@ -48,6 +49,7 @@ set(drawVertexCounts "${shaderDeploy}/BindlessProbe/DrawVertexCounts.orsc")
 set(drawSystemValues "${shaderDeploy}/BindlessProbe/DrawSystemValues.orsc")
 set(drawGeneratedVertices "${shaderDeploy}/BindlessProbe/DrawGeneratedVertices.orsc")
 set(reverseZ "${shaderDeploy}/BindlessProbe/ReverseZ.orsc")
+set(dualStageSampling "${shaderDeploy}/BindlessProbe/DualStageSampling.orsc")
 set(rhiProbes)
 
 function(add_bindless_probe target source bytecode)
@@ -80,12 +82,14 @@ function(add_bindless_probe target source bytecode)
             add_test(NAME ${target}-vertex-pulling COMMAND ${target}
                 "${drawGeneratedVertices}" --vertex-pulling)
             add_test(NAME ${target}-reverse-z COMMAND ${target} "${reverseZ}" --reverse-z)
+            add_test(NAME ${target}-dual-stage-sampling COMMAND ${target}
+                "${dualStageSampling}" --dual-stage-sampling)
             add_test(NAME ${target}-depth-attachments COMMAND ${target}
                 "${drawVertexCounts}" --depth-attachments)
             list(APPEND probeTests ${target}-pipeline-bindings ${target}-draw-vertex-counts
                 ${target}-color-attachment-lifetime ${target}-draw-system-values
                 ${target}-generated-vertices ${target}-vertex-pulling ${target}-reverse-z
-                ${target}-depth-attachments)
+                ${target}-dual-stage-sampling ${target}-depth-attachments)
         endif()
         set_tests_properties(${probeTests} PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45
             WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
@@ -117,7 +121,7 @@ if(ORIGO_ENABLE_VULKAN)
         set_tests_properties(${rhiProbe} ${rhiProbe}-default-capacity ${rhiProbe}-pipeline-bindings
             ${rhiProbe}-draw-vertex-counts ${rhiProbe}-color-attachment-lifetime
             ${rhiProbe}-draw-system-values ${rhiProbe}-generated-vertices ${rhiProbe}-vertex-pulling
-            ${rhiProbe}-reverse-z ${rhiProbe}-depth-attachments
+            ${rhiProbe}-reverse-z ${rhiProbe}-dual-stage-sampling ${rhiProbe}-depth-attachments
             ${rhiProbe}-depth-attachment-rollback PROPERTIES
             ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_LOADER_DEBUG=layer;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
             FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
@@ -150,7 +154,7 @@ if(ORIGO_ENABLE_D3D12)
         set_tests_properties(${rhiProbe} ${rhiProbe}-default-capacity ${rhiProbe}-pipeline-bindings
             ${rhiProbe}-draw-vertex-counts ${rhiProbe}-color-attachment-lifetime
             ${rhiProbe}-draw-system-values ${rhiProbe}-generated-vertices ${rhiProbe}-vertex-pulling
-            ${rhiProbe}-reverse-z ${rhiProbe}-depth-attachments PROPERTIES
+            ${rhiProbe}-reverse-z ${rhiProbe}-dual-stage-sampling ${rhiProbe}-depth-attachments PROPERTIES
             FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
     endif()
     if(BUILD_TESTING AND ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
@@ -159,7 +163,7 @@ if(ORIGO_ENABLE_D3D12)
             ${rhiProbe}-pipeline-bindings ${rhiProbe}-draw-vertex-counts
             ${rhiProbe}-color-attachment-lifetime ${rhiProbe}-draw-system-values
             ${rhiProbe}-generated-vertices ${rhiProbe}-vertex-pulling ${rhiProbe}-reverse-z
-            ${rhiProbe}-depth-attachments PROPERTIES
+            ${rhiProbe}-dual-stage-sampling ${rhiProbe}-depth-attachments PROPERTIES
             ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1")
     endif()
 else()

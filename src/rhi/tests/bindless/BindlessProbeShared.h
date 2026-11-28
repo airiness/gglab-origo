@@ -68,6 +68,14 @@ namespace BindlessProbeAbi
         ORIGO_PROBE_UINT padding0;
         ORIGO_PROBE_UINT padding1;
     };
+
+    ORIGO_PROBE_SHARED(SampledTextureIndices, "BindlessProbeAbi::SampledTextureIndices")
+    {
+        ORIGO_PROBE_UINT textureIndex;
+        ORIGO_PROBE_UINT samplerIndex;
+        ORIGO_PROBE_UINT padding0;
+        ORIGO_PROBE_UINT padding1;
+    };
 }
 
 #undef ORIGO_PROBE_FLOAT4

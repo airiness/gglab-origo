@@ -97,6 +97,7 @@ namespace origo::rhi::test
         SystemValues,
         VertexPulling,
         ReverseZ,
+        DualStageSampling,
         DepthAttachments,
         DepthAttachmentRollback
     };

@@ -405,6 +405,9 @@ namespace origo::rhi::test
         case DrawProbeCase::ReverseZ:
             CheckReverseZ(device, bytes);
             break;
+        case DrawProbeCase::DualStageSampling:
+            CheckDualStageSampling(device, bytes);
+            break;
         case DrawProbeCase::DepthAttachments:
         {
             CheckDepthDraw(device, bytes);
