@@ -11,6 +11,21 @@ namespace origo::rhi::d3d12
         list->Dispatch(groupCount[0], groupCount[1], groupCount[2]);
     }
 
+    void GraphicsCommands::Draw(const DrawArguments& arguments)
+    {
+        const auto& view = arguments.viewport;
+        const D3D12_VIEWPORT viewport{view.x, view.y, view.width, view.height, 0, 1};
+        const auto& clip = arguments.scissor;
+        const D3D12_RECT scissor{static_cast<LONG>(clip.x), static_cast<LONG>(clip.y),
+                                 static_cast<LONG>(clip.x + clip.width),
+                                 static_cast<LONG>(clip.y + clip.height)};
+        list->RSSetViewports(1, &viewport);
+        list->RSSetScissorRects(1, &scissor);
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        list->DrawInstanced(arguments.vertexCount, arguments.instanceCount, arguments.firstVertex,
+                            arguments.firstInstance);
+    }
+
     namespace
     {
         D3D12_BARRIER_SYNC Sync(PipelineStage stage)
@@ -156,7 +171,9 @@ namespace origo::rhi::d3d12
             return owner.Error("ID3D12GraphicsCommandList::Reset", "graphics commands", result);
         }
         open = true;
+        descriptorHeapsSet = false;
         computeBindingsSet = false;
+        graphicsBindingsSet = false;
         return {};
     }
 
@@ -232,6 +249,7 @@ namespace origo::rhi::d3d12
                                       const std::array<float, 4>& color)
     {
         const auto& target = static_cast<Texture&>(texture);
+        list->OMSetRenderTargets(1, &target.rtv, FALSE, nullptr);
         list->ClearRenderTargetView(target.rtv, color.data(), 0, nullptr);
     }
 

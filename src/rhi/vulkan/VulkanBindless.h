@@ -44,8 +44,9 @@ namespace origo::rhi::vulkan
         WriteResult WriteBuffer(uint32_t index, DescriptorKind kind, detail::BufferBackend& buffer,
                                 BufferViewRange range, uint32_t strideBytes) override;
         WriteResult WriteSampler(uint32_t index, const SamplerDesc& desc) override;
-        void RecordCompute(detail::CommandStorage& storage,
-                           const detail::PreparedBindings& bindings) override;
+        void RecordBindings(detail::CommandStorage& storage,
+                            const detail::PreparedBindings& bindings,
+                            detail::BindPoint point) override;
         void RetainNativeUntilExit() override;
 
     private:

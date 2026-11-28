@@ -255,6 +255,19 @@ namespace origo::rhi::vulkan
         vkCmdDispatch(commands, groupCount[0], groupCount[1], groupCount[2]);
     }
 
+    void GraphicsCommands::Draw(const DrawArguments& arguments)
+    {
+        const auto& view = arguments.viewport;
+        const VkViewport viewport{view.x, view.y + view.height, view.width, -view.height, 0, 1};
+        const auto& clip = arguments.scissor;
+        const VkRect2D scissor{{static_cast<int32_t>(clip.x), static_cast<int32_t>(clip.y)},
+                               {clip.width, clip.height}};
+        vkCmdSetViewport(commands, 0, 1, &viewport);
+        vkCmdSetScissor(commands, 0, 1, &scissor);
+        vkCmdDraw(commands, arguments.vertexCount, arguments.instanceCount, arguments.firstVertex,
+                  arguments.firstInstance);
+    }
+
     void GraphicsCommands::EndClear()
     {
         vkCmdEndRendering(commands);

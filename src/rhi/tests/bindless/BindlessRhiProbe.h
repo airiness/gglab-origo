@@ -20,10 +20,8 @@ namespace origo::rhi::test
 
     struct ComputeDispatch
     {
-        virtual ~ComputeDispatch() = default;
         explicit ComputeDispatch(OwnedComputePipeline pipeline) : m_Pipeline(std::move(pipeline)) {}
         void Dispatch(Queue& queue);
-        virtual std::unique_ptr<GatedReadback> Block(Device& device, BufferHandle readback) = 0;
 
     private:
         OwnedComputePipeline m_Pipeline;
@@ -32,13 +30,13 @@ namespace origo::rhi::test
     [[nodiscard]] BackendKind GetProbeBackend();
     [[nodiscard]] std::unique_ptr<ComputeDispatch>
     CreateComputeDispatch(OwnedComputePipeline pipeline);
+    [[nodiscard]] std::unique_ptr<GatedReadback> BlockQueue(Device& device, BufferHandle readback);
 
     void CheckIndependentBindings(Device& device, ComputeDispatch& compute, const Fixture& fixture);
-    void CheckPipelineCreation(Device& device, ComputeDispatch& gateProvider,
-                               const std::filesystem::path& artifact);
+    void CheckPipelineCreation(Device& device, const std::filesystem::path& artifact);
+    void RunGatedWriteBuffer(const std::filesystem::path& artifact);
     void CheckPipelineRollback(Device& device, const GraphicsPipelineDesc& graphics,
                                const ComputePipelineDesc& compute);
-    void RecordTestDraw(Device& device, TextureHandle target);
     void RecordTestDispatch(Queue& queue);
     void ObservePipelineDestruction(Queue& queue, GraphicsPipelineHandle graphics,
                                     ComputePipelineHandle compute);

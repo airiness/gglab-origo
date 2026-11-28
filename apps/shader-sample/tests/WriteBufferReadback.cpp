@@ -1,3 +1,5 @@
+#include "WriteBufferReadback.h"
+
 #include <ToolchainSample/WriteBuffer.h>
 #include <origo/math/Math.h>
 #include <origo/rhi/Instance.h>
@@ -116,7 +118,12 @@ namespace
         std::cout << variant << ": 3*i+" << base << "; matrix product (13,23,38,1)\n";
     }
 
-    void CheckWriteBuffer(rhi::Device& device, const std::filesystem::path& artifact)
+}
+
+namespace origo::shader::tests
+{
+    void CheckWriteBuffer(rhi::Device& device, const std::filesystem::path& artifact,
+                          SubmitWriteBuffer submit)
     {
         using enum rhi::BufferUsage;
         using Stage = rhi::PipelineStage;
@@ -188,37 +195,42 @@ namespace
                               {sizeof(records), 0, sizeof(nested)}));
         Check(list.Barrier(inputA.GetHandle(), copied, read));
         Check(list.Barrier(inputB.GetHandle(), copied, read));
-        const auto dispatch = [&](size_t i)
+        const auto descriptors = [&](size_t i)
         {
-            const ToolchainAbi::WriteBufferIndices indices{
+            return std::array<rhi::DescriptorReference, 3>{uavs[i].GetHandle(), srvA.GetHandle(),
+                                                           srvB.GetHandle()};
+        };
+        const auto indices = [&](size_t i)
+        {
+            return ToolchainAbi::WriteBufferIndices{
                 Take(device.GetBindlessIndex(uavs[i].GetHandle())).GetValue(),
                 Take(device.GetBindlessIndex(srvA.GetHandle())).GetValue(),
                 Take(device.GetBindlessIndex(srvB.GetHandle())).GetValue(), 0};
-            const std::array<rhi::DescriptorReference, 3> descriptors{
-                uavs[i].GetHandle(), srvA.GetHandle(), srvB.GetHandle()};
-            Check(list.Dispatch(pipelines[i].GetHandle(),
-                                {rhi::PassConstants{constants.GetHandle(), 0, kPassRangeBytes},
-                                 Bytes(indices), descriptors},
-                                {1, 1, 1}));
+        };
+        const rhi::PassConstants passRange{constants.GetHandle(), 0, kPassRangeBytes};
+        const auto dispatch = [&](size_t i, const rhi::BindingArguments& bindings)
+        {
+            Check(list.Dispatch(pipelines[i].GetHandle(), bindings, {1, 1, 1}));
             Check(list.Barrier(outputs[i].GetHandle(), written, copy));
             const auto copyRecord = Take(list.CopyBufferToReadback(
                 outputs[i].GetHandle(), readbacks[i].GetHandle(), {0, 0, kOutputBytes}));
             Check(list.Barrier(readbacks[i].GetHandle(), copied, host));
             return copyRecord;
         };
-        const std::array copyRecords{dispatch(0), dispatch(1)};
-        const auto submitted = Take(queue.Submit(std::move(list)));
-        if (Take(queue.Wait(submitted, kTimeoutNs)) != rhi::CompletionStatus::Completed)
-        {
-            throw std::runtime_error("WriteBuffer timed out");
-        }
-        VerifyOutput(Take(device.MapReadback(readbacks[0].GetHandle(), copyRecords[0])).GetBytes(),
-                     54, "default");
-        VerifyOutput(Take(device.MapReadback(readbacks[1].GetHandle(), copyRecords[1])).GetBytes(),
-                     65, "Boosted");
+        const auto defaultCopy = dispatch(0, {passRange, Bytes(indices(0)), descriptors(0)});
+        const auto boostedIndices = indices(1);
+        const auto boostedDescriptors = descriptors(1);
+        const rhi::BindingArguments boosted{passRange, Bytes(boostedIndices), boostedDescriptors};
+        const auto boostedCopy = dispatch(1, boosted);
+        submit(device, std::move(list), readbacks[1].GetHandle(), pipelines[1], boosted);
+        VerifyOutput(Take(device.MapReadback(readbacks[0].GetHandle(), defaultCopy)).GetBytes(), 54,
+                     "default");
+        VerifyOutput(Take(device.MapReadback(readbacks[1].GetHandle(), boostedCopy)).GetBytes(), 65,
+                     "Boosted");
     }
 }
 
+#ifndef ORIGO_BINDLESS_DEVICE_PROBE
 int wmain(int argc, wchar_t** argv)
 try
 {
@@ -246,7 +258,18 @@ try
     {
         std::cout << detail.key << '=' << detail.value << '\n';
     }
-    CheckWriteBuffer(device, argv[2]);
+    shader::tests::CheckWriteBuffer(device, argv[2],
+                                    [](rhi::Device& owner, rhi::CommandList list, rhi::BufferHandle,
+                                       rhi::OwnedComputePipeline&, const rhi::BindingArguments&)
+                                    {
+                                        auto& queue = owner.GetGraphicsQueue();
+                                        const auto submitted = Take(queue.Submit(std::move(list)));
+                                        if (Take(queue.Wait(submitted, kTimeoutNs)) !=
+                                            rhi::CompletionStatus::Completed)
+                                        {
+                                            throw std::runtime_error("WriteBuffer timed out");
+                                        }
+                                    });
     Check(std::move(device).Shutdown());
     return 0;
 }
@@ -255,3 +278,4 @@ catch (const std::exception& error)
     std::cerr << error.what() << '\n';
     return 1;
 }
+#endif

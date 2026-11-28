@@ -243,7 +243,7 @@ namespace origo::rhi::test
         Result g(device, 311);
         Result a(device, 321);
         Result b(device, 322);
-        auto gate = compute.Block(device, g.readback.GetHandle());
+        auto gate = BlockQueue(device, g.readback.GetHandle());
         auto& queue = device.GetGraphicsQueue();
         auto listG = Take(queue.Begin());
         red->Upload(listG, inputs.buffer.GetHandle());

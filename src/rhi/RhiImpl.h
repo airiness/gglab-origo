@@ -152,7 +152,10 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> CheckRecording(const char* operation,
                                                              bool insideRendering) const;
         void UseResource(detail::ResourceUse& resource);
-        void RecordComputeBindings(const detail::BindingBatch& batch);
+        void RecordBindings(const detail::BindingBatch& batch, detail::BindPoint point);
+        [[nodiscard]] const detail::TextureSlot& GetColorAttachment() const;
+        void RecordDraw(detail::GraphicsPipelineSlot& pipeline, const detail::BindingBatch& batch,
+                        const DrawArguments& arguments);
         void RecordDispatch(detail::PipelineSlot& pipeline, const detail::BindingBatch& batch,
                             std::array<uint32_t, 3> groupCount);
         [[nodiscard]] std::optional<RhiError> UseSwapchainImage(detail::TextureSlot& image,
@@ -217,7 +220,7 @@ namespace origo::rhi
             uint64_t reservedValue;
             size_t storage;
             Recording recording = Recording::Open;
-            bool rendering = false;
+            detail::TextureSlot* colorAttachment = nullptr;
             BatchResourceUses resourceUses;
             // The acquired swapchain image the batch references, if any.
             detail::ResourceUse* swapchainTarget = nullptr;

@@ -117,8 +117,7 @@ namespace origo::rhi::test
         }
     }
 
-    void CheckPipelineCreation(Device& device, ComputeDispatch& gateProvider,
-                               const std::filesystem::path& artifact)
+    void CheckPipelineCreation(Device& device, const std::filesystem::path& artifact)
     {
         constexpr AccessScope write{PipelineStage::ComputeShader, Access::ShaderReadWrite};
         constexpr AccessScope copy{PipelineStage::Copy, Access::CopyRead};
@@ -128,7 +127,13 @@ namespace origo::rhi::test
                                     Access::ColorAttachmentWrite};
         auto& queue = device.GetGraphicsQueue();
         const auto existingCompute = RhiTestAccess::PipelineCount<ComputePipelineHandle>(queue);
-        const TextureDesc desc{4, 4};
+        constexpr uint32_t kExtent = 4;
+        const TextureDesc desc{kExtent, kExtent};
+        constexpr DrawArguments draw{.firstVertex = 3,
+                                     .vertexCount = 3,
+                                     .firstInstance = 5,
+                                     .viewport = {0, 0, kExtent, kExtent},
+                                     .scissor = {0, 0, kExtent, kExtent}};
         auto texture = Take(device.CreateTexture(desc));
         auto footprint = Take(device.GetCopyFootprint(desc));
         auto imageReadback = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
@@ -145,7 +150,7 @@ namespace origo::rhi::test
             const auto graphics = pipelines.graphics.GetHandle();
             const auto compute = pipelines.compute.GetHandle();
             ObservePipelineDestruction(queue, graphics, compute);
-            auto gate = gateProvider.Block(device, readback.GetHandle());
+            auto gate = BlockQueue(device, readback.GetHandle());
             auto list = Take(queue.Begin());
             if (offset)
             {
@@ -161,9 +166,7 @@ namespace origo::rhi::test
                              {offset ? ImageLayout::CopySource : ImageLayout::Undefined,
                               ImageLayout::ColorAttachment, offset ? copy : AccessScope{}, color}));
             Check(list.BeginRendering(texture.GetHandle(), {0, 0, 0, 1}));
-            Require(RhiTestAccess::BindPipeline(queue, graphics),
-                    "graphics handle did not resolve");
-            RecordTestDraw(device, texture.GetHandle());
+            Check(list.Draw(graphics, {}, draw));
             Check(list.EndRendering());
             Check(list.Barrier(texture.GetHandle(), {ImageLayout::ColorAttachment,
                                                      ImageLayout::CopySource, color, copy}));
@@ -177,9 +180,15 @@ namespace origo::rhi::test
             pipelines.compute.Reset();
             auto next = Take(queue.Begin());
             const auto rejected = next.Dispatch(compute, {.descriptors = reachable}, {1, 1, 1});
-            Require(!RhiTestAccess::BindPipeline(queue, graphics) && rejected &&
-                        rejected->kind == RhiErrorKind::InvalidUsage,
-                    "retired handle accepted new work");
+            Require(rejected && rejected->kind == RhiErrorKind::InvalidUsage,
+                    "retired compute handle accepted new work");
+            Check(next.Barrier(texture.GetHandle(), {ImageLayout::CopySource,
+                                                     ImageLayout::ColorAttachment, copy, color}));
+            Check(next.BeginRendering(texture.GetHandle(), {0, 0, 0, 1}));
+            const auto rejectedDraw = next.Draw(graphics, {}, draw);
+            Require(rejectedDraw && rejectedDraw->kind == RhiErrorKind::InvalidUsage,
+                    "retired graphics handle accepted new work");
+            Check(next.EndRendering());
             Take(queue.Cancel(std::move(next)));
             Require(RhiTestAccess::PipelineCount<GraphicsPipelineHandle>(queue) == 1 &&
                         RhiTestAccess::PipelineCount<ComputePipelineHandle>(queue) ==
@@ -206,7 +215,8 @@ namespace origo::rhi::test
                                        green),
                     "unexpected pipeline draw pixel");
             std::cout << "Pipeline container offset " << offset
-                      << ": green pixel, compute 0x12345678, both retired after completion\n";
+                      << ": public Draw green pixel with nonzero first, compute 0x12345678, both "
+                         "retired after completion\n";
         }
     }
 }

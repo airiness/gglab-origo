@@ -1,5 +1,9 @@
 #include "BindlessRhiProbe.h"
 
+#ifdef ORIGO_BINDLESS_WRITE_BUFFER_PROBE
+#include "WriteBufferReadback.h"
+#endif
+
 #include "BindingArguments.h"
 #include "ContractTestSupport.h"
 #include "RhiTestAccess.h"
@@ -321,6 +325,49 @@ namespace origo::rhi::test
         RecordTestDispatch(queue);
     }
 
+#ifdef ORIGO_BINDLESS_WRITE_BUFFER_PROBE
+    void RunGatedWriteBuffer(const std::filesystem::path& artifact)
+    {
+        auto instance = Take(Instance::Create({GetProbeBackend()}));
+        auto device = CreateDevice(instance, {8, 3}, {}, false);
+        shader::tests::CheckWriteBuffer(
+            device, artifact,
+            [](Device& owner, CommandList list, BufferHandle readback,
+               OwnedComputePipeline& pipeline, const BindingArguments& bindings)
+            {
+                auto& queue = owner.GetGraphicsQueue();
+                const auto existing =
+                    detail::RhiTestAccess::PipelineCount<ComputePipelineHandle>(queue);
+                const auto handle = pipeline.GetHandle();
+                ObservePipelineDestruction(queue, {}, handle);
+                auto gate = BlockQueue(owner, readback);
+                const auto submitted = Take(queue.Submit(std::move(list)));
+                Require(Take(queue.Query(submitted)) == CompletionStatus::Pending,
+                        "WriteBuffer submission bypassed the queue gate");
+                pipeline.Reset();
+                auto next = Take(queue.Begin());
+                const auto rejected = next.Dispatch(handle, bindings, {1, 1, 1});
+                Require(rejected && rejected->kind == RhiErrorKind::InvalidUsage,
+                        "retired WriteBuffer pipeline accepted new work");
+                Take(queue.Cancel(std::move(next)));
+                Require(detail::RhiTestAccess::PipelineCount<ComputePipelineHandle>(queue) ==
+                                existing &&
+                            NativePipelineDestructions() == std::array{0u, 0u},
+                        "destroyed a pending WriteBuffer pipeline");
+                gate->Release();
+                Require(Take(queue.Wait(submitted, kWaitNs)) == CompletionStatus::Completed,
+                        "gated WriteBuffer submission timed out");
+                Require(detail::RhiTestAccess::PipelineCount<ComputePipelineHandle>(queue) ==
+                                existing - 1 &&
+                            NativePipelineDestructions() == std::array{0u, 1u},
+                        "expected one completed WriteBuffer pipeline destruction");
+                std::cout << "WriteBuffer Boosted: pending after Reset, native destructions 0 -> 1 "
+                             "after completion\n";
+            });
+        Check(std::move(device).Shutdown());
+    }
+#endif
+
     std::vector<std::byte> RunBindlessContainerProbe(std::span<const std::byte> bytes,
                                                      const Fixture& fixture, Capacity capacity,
                                                      std::string_view adapterFilter,
@@ -342,7 +389,7 @@ namespace origo::rhi::test
         {
             auto device = CreateDevice(instance, request, adapterFilter, true);
             auto compute = OpenCompute(device, container);
-            CheckPipelineCreation(device, *compute, pipelineArtifact);
+            CheckPipelineCreation(device, pipelineArtifact);
             {
                 Scene scene(device, fixture);
                 expected = Readback(device, scene, *compute, fixture);
@@ -369,7 +416,7 @@ namespace origo::rhi::test
         auto device = CreateDevice(instance, request, adapterFilter, false);
         auto compute = OpenCompute(device, container);
         auto scene = std::make_unique<Scene>(device, fixture);
-        auto gate = compute->Block(device, scene->readback.GetHandle());
+        auto gate = BlockQueue(device, scene->readback.GetHandle());
         auto& queue = device.GetGraphicsQueue();
         auto list = Take(queue.Begin());
         static_cast<void>(scene->RecordDispatch(queue, list, *compute, fixture));

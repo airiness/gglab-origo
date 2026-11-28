@@ -39,11 +39,6 @@ namespace origo::rhi::detail
             return count;
         }
 
-        [[nodiscard]] static TextureBackend& GetTextureBackend(Device& device,
-                                                               TextureHandle texture)
-        {
-            return *device.m_Impl->resources.textures.Find(texture)->backend;
-        }
         [[nodiscard]] static DeviceBackend& GetDeviceBackend(Device& device)
         {
             return *device.m_Impl->backend;

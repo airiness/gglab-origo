@@ -154,13 +154,15 @@ namespace origo::rhi
         {
             return error;
         }
-        queue.RecordComputeBindings(batch);
+        queue.RecordBindings(batch, BindPoint::Compute);
         return {};
     }
 
-    std::optional<RhiError> detail::BindingAccess::Prepare(
-        DeviceResources& resources, DeviceDescriptors& registry, const BindingArguments& arguments,
-        BindingRequirements requirements, const char* operation, BindingBatch& batch)
+    std::optional<RhiError>
+    detail::BindingAccess::Prepare(DeviceResources& resources, DeviceDescriptors& registry,
+                                   const BindingArguments& arguments,
+                                   BindingRequirements requirements, const char* operation,
+                                   BindingBatch& batch, const TextureSlot* colorTarget)
     {
         if (arguments.push.size() > shader::bindless::kPushDataSizeBytes ||
             arguments.push.size() < requirements.pushSizeBytes ||
@@ -208,6 +210,12 @@ namespace origo::rhi
             if (!uniqueDescriptors.insert(slot).second)
             {
                 continue;
+            }
+            if (colorTarget &&
+                (slot->texture == colorTarget || slot->kind == DescriptorKind::StructuredBufferUav))
+            {
+                return UsageError(operation,
+                                  "graphics bindings cannot use the active attachment or a UAV");
             }
             if (slot->texture && slot->texture->pendingLayout &&
                 *slot->texture->pendingLayout != ImageLayout::ShaderReadOnly)

@@ -76,6 +76,33 @@ namespace origo::rhi
         AccessScope destination;
     };
 
+    // Rectangles use pixel coordinates measured from the top left of the color attachment.
+    struct Viewport
+    {
+        float x;
+        float y;
+        float width;
+        float height;
+    };
+
+    struct Scissor
+    {
+        uint32_t x;
+        uint32_t y;
+        uint32_t width;
+        uint32_t height;
+    };
+
+    struct DrawArguments
+    {
+        uint32_t firstVertex = 0;
+        uint32_t vertexCount = 0;
+        uint32_t firstInstance = 0;
+        uint32_t instanceCount = 1;
+        Viewport viewport{};
+        Scissor scissor{};
+    };
+
     class CommandList
     {
     public:
@@ -95,6 +122,10 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> BeginRendering(const AcquiredImage& image,
                                                              const std::array<float, 4>& color);
         [[nodiscard]] std::optional<RhiError> EndRendering();
+        // Records a non-indexed triangle list within a rendering interval.
+        [[nodiscard]] std::optional<RhiError> Draw(GraphicsPipelineHandle pipeline,
+                                                   const BindingArguments& bindings,
+                                                   const DrawArguments& arguments);
         // Records compute work outside a rendering interval. Dependencies are explicit barriers.
         [[nodiscard]] std::optional<RhiError> Dispatch(ComputePipelineHandle pipeline,
                                                        const BindingArguments& bindings,

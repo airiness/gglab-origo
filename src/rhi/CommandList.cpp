@@ -3,6 +3,8 @@
 
 #include <origo/core/EnumFlags.h>
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 #include <utility>
 
@@ -10,6 +12,22 @@ namespace origo::rhi
 {
     namespace
     {
+        bool IsDrawRange(uint32_t first, uint32_t count)
+        {
+            return count != 0 && uint64_t{first} + count <= (uint64_t{1} << 32);
+        }
+
+        bool FitsViewportAxis(double origin, double length, uint32_t extent)
+        {
+            return std::isfinite(origin) && std::isfinite(length) && origin >= 0 && length > 0 &&
+                   std::min(origin, length) <= extent - std::max(origin, length);
+        }
+
+        bool FitsScissorAxis(uint32_t origin, uint32_t length, uint32_t extent)
+        {
+            return length != 0 && uint64_t{origin} + length <= extent;
+        }
+
         constexpr auto kVertexAndFragment =
             PipelineStage::VertexShader | PipelineStage::FragmentShader;
 
@@ -217,6 +235,57 @@ namespace origo::rhi
             }
         }
         return texture;
+    }
+
+    std::optional<RhiError> CommandList::Draw(GraphicsPipelineHandle handle,
+                                              const BindingArguments& bindings,
+                                              const DrawArguments& arguments)
+    {
+        constexpr auto operation = "draw";
+        if (auto error = CheckRecording(operation, true))
+        {
+            return error;
+        }
+        auto& queue = *m_Queue->m_Impl;
+        auto& owner = queue.owner;
+        auto* pipeline = owner.resources.graphicsPipelines.Find(handle);
+        if (!pipeline)
+        {
+            return detail::UsageError(operation, "graphics pipeline is not live on this device");
+        }
+        const auto& target = queue.GetColorAttachment();
+        if (pipeline->colorFormat != target.desc.format)
+        {
+            return detail::UsageError(operation,
+                                      "pipeline format differs from the active attachment");
+        }
+        if (!IsDrawRange(arguments.firstVertex, arguments.vertexCount) ||
+            !IsDrawRange(arguments.firstInstance, arguments.instanceCount))
+        {
+            return detail::UsageError(operation, "vertex or instance range is invalid");
+        }
+        const auto& viewport = arguments.viewport;
+        if (!FitsViewportAxis(viewport.x, viewport.width, target.desc.width) ||
+            !FitsViewportAxis(viewport.y, viewport.height, target.desc.height))
+        {
+            return detail::UsageError(operation, "viewport is outside the active attachment");
+        }
+        const auto& scissor = arguments.scissor;
+        if (!FitsScissorAxis(scissor.x, scissor.width, target.desc.width) ||
+            !FitsScissorAxis(scissor.y, scissor.height, target.desc.height))
+        {
+            return detail::UsageError(operation, "scissor is outside the active attachment");
+        }
+        detail::BindingBatch batch;
+        if (auto error =
+                detail::BindingAccess::Prepare(owner.resources, *owner.descriptors, bindings,
+                                               pipeline->bindings, operation, batch, &target))
+        {
+            return error;
+        }
+        batch.uses.push_back(pipeline);
+        queue.RecordDraw(*pipeline, batch, arguments);
+        return {};
     }
 
     std::optional<RhiError> CommandList::Dispatch(ComputePipelineHandle handle,

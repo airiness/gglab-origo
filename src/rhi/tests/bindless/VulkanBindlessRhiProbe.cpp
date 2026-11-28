@@ -164,19 +164,13 @@ namespace origo::rhi::test
             bool m_Finished = false;
         };
 
-        class VulkanCompute final : public ComputeDispatch
-        {
-        public:
-            using ComputeDispatch::ComputeDispatch;
+    }
 
-            std::unique_ptr<GatedReadback> Block(Device& device, BufferHandle readback) override
-            {
-                return std::make_unique<VulkanGate>(
-                    static_cast<const vulkan::Device&>(RhiTestAccess::GetDeviceBackend(device)),
-                    static_cast<const vulkan::Buffer&>(
-                        RhiTestAccess::GetBufferBackend(device, readback)));
-            }
-        };
+    std::unique_ptr<GatedReadback> BlockQueue(Device& device, BufferHandle readback)
+    {
+        return std::make_unique<VulkanGate>(
+            static_cast<const vulkan::Device&>(RhiTestAccess::GetDeviceBackend(device)),
+            static_cast<const vulkan::Buffer&>(RhiTestAccess::GetBufferBackend(device, readback)));
     }
 
     void RecordTestDispatch(Queue& queue)
@@ -187,18 +181,6 @@ namespace origo::rhi::test
             1, 1, 1);
     }
 
-    void RecordTestDraw(Device& device, TextureHandle)
-    {
-        const auto commands = static_cast<const vulkan::GraphicsCommands&>(
-                                  RhiTestAccess::GetCommands(device.GetGraphicsQueue()))
-                                  .commands;
-        const VkViewport viewport{0, 4, 4, -4, 0, 1};
-        const VkRect2D rect{{0, 0}, {4, 4}};
-        vkCmdSetViewport(commands, 0, 1, &viewport);
-        vkCmdSetScissor(commands, 0, 1, &rect);
-        vkCmdDraw(commands, 3, 1, 0, 0);
-    }
-
     BackendKind GetProbeBackend()
     {
         return BackendKind::Vulkan;
@@ -207,6 +189,6 @@ namespace origo::rhi::test
     std::unique_ptr<ComputeDispatch> CreateComputeDispatch(OwnedComputePipeline pipeline)
     {
         CheckLayoutLimits();
-        return std::make_unique<VulkanCompute>(std::move(pipeline));
+        return std::make_unique<ComputeDispatch>(std::move(pipeline));
     }
 }

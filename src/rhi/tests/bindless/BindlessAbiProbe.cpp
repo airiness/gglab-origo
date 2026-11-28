@@ -2,6 +2,10 @@
 
 #include "BindlessAbiProbe.h"
 
+#ifdef ORIGO_BINDLESS_WRITE_BUFFER_PROBE
+#include "BindlessRhiProbe.h"
+#endif
+
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -117,6 +121,13 @@ int main(int argc, char** argv)
     std::cout << std::unitbuf;
     try
     {
+#ifdef ORIGO_BINDLESS_WRITE_BUFFER_PROBE
+        if (argc == 3 && std::string_view(argv[1]) == "--write-buffer")
+        {
+            RunGatedWriteBuffer(argv[2]);
+            return 0;
+        }
+#endif
         if (argc < 2)
         {
             throw std::runtime_error("Usage: probe SHADER [--adapter NAME] [--default-capacity]");

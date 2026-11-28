@@ -21,7 +21,8 @@ namespace origo::rhi::detail
         [[nodiscard]] static std::optional<RhiError>
         Prepare(DeviceResources& resources, DeviceDescriptors& registry,
                 const BindingArguments& arguments, BindingRequirements requirements,
-                const char* operation, BindingBatch& batch);
+                const char* operation, BindingBatch& batch,
+                const TextureSlot* colorTarget = nullptr);
 
         // Lets ABI probes record bindings independently of production pipeline and dispatch code.
         [[nodiscard]] static std::optional<RhiError>

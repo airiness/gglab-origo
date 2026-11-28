@@ -321,6 +321,108 @@ namespace origo::rhi::tests
             RequireClean(gpu);
         }
 
+        void CheckDrawArguments()
+        {
+            fake::Gpu gpu;
+            {
+                constexpr uint32_t kSize = 4;
+                constexpr auto invalid = RhiErrorKind::InvalidUsage;
+                constexpr DrawArguments draw{.firstVertex = UINT32_MAX,
+                                             .vertexCount = 1,
+                                             .firstInstance = UINT32_MAX,
+                                             .viewport = {0, 0, kSize, kSize},
+                                             .scissor = {0, 0, kSize, kSize}};
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateBindlessDevice(instance, {4, 4});
+                auto pipeline = Take(device.CreateGraphicsPipeline(
+                    {FakeShader(ShaderStage::Vertex), FakeShader(ShaderStage::Fragment)}));
+                auto mismatched = Take(device.CreateGraphicsPipeline(
+                    {FakeShader(ShaderStage::Vertex), FakeShader(ShaderStage::Fragment),
+                     TextureFormat::Bgra8Unorm}));
+                auto compute = Take(
+                    device.CreateComputePipeline({FakeShader(ShaderStage::Compute), {1, 1, 1}}));
+                auto target = Take(
+                    device.CreateTexture({kSize, kSize, TextureFormat::Rgba8Unorm,
+                                          TextureUsage::ColorAttachment | TextureUsage::Sampled}));
+                auto output = Take(
+                    device.CreateBuffer({4, MemoryUsage::GpuOnly, BufferUsage::ShaderReadWrite}));
+                auto sampled = Take(device.CreateSampledTextureView(target.GetHandle()));
+                auto uav = Take(device.CreateStructuredBufferUav(output.GetHandle(), {0, 4}, 4));
+                const std::array<DescriptorReference, 1> sampleBindings{sampled.GetHandle()};
+                const std::array<DescriptorReference, 1> uavBindings{uav.GetHandle()};
+                const auto color = target.GetHandle();
+                auto& queue = device.GetGraphicsQueue();
+                auto list = Take(queue.Begin());
+                const auto handle = pipeline.GetHandle();
+                const auto reject = [&](GraphicsPipelineHandle requested,
+                                        const BindingArguments& bindings,
+                                        const DrawArguments& arguments)
+                {
+                    const auto before = gpu.calls.size();
+                    RequireKind(list.Draw(requested, bindings, arguments), invalid);
+                    Require(gpu.calls.size() == before && gpu.draws.empty(),
+                            "rejected Draw reached native recording");
+                };
+                reject(handle, {}, draw);
+                Check(list.BeginRendering(color, {}));
+                reject({}, {}, draw);
+                reject(mismatched.GetHandle(), {}, draw);
+                reject(handle, {.descriptors = sampleBindings}, draw);
+                reject(handle, {.descriptors = uavBindings}, draw);
+                const auto rejectArguments = [&](auto change)
+                {
+                    auto arguments = draw;
+                    change(arguments);
+                    reject(handle, {}, arguments);
+                };
+                rejectArguments([](auto& args) { args.vertexCount = 0; });
+                rejectArguments([](auto& args) { args.vertexCount = 2; });
+                rejectArguments([](auto& args) { args.instanceCount = 0; });
+                rejectArguments([](auto& args) { args.instanceCount = 2; });
+                rejectArguments([](auto& args) { args.viewport.height = 0; });
+                rejectArguments([](auto& args) { args.viewport.x = -1; });
+                rejectArguments([](auto& args)
+                                { args.viewport.width = std::numeric_limits<float>::infinity(); });
+                rejectArguments([](auto& args)
+                                { args.viewport.y = std::numeric_limits<float>::quiet_NaN(); });
+                rejectArguments(
+                    [](auto& args)
+                    {
+                        args.viewport.x = kSize;
+                        args.viewport.width = std::numeric_limits<float>::epsilon();
+                    });
+                rejectArguments([](auto& args) { args.scissor = {1, 0, UINT32_MAX, kSize}; });
+                rejectArguments([](auto& args) { args.scissor.width = 0; });
+                RequireKind(list.Dispatch(compute.GetHandle(), {}, {1, 1, 1}), invalid);
+
+                target.Reset();
+                sampled.Reset();
+                Check(list.Draw(handle, {}, draw));
+                const auto& recorded = gpu.draws.back();
+                Require(recorded.firstVertex == UINT32_MAX && recorded.vertexCount == 1 &&
+                            recorded.firstInstance == UINT32_MAX && recorded.instanceCount == 1,
+                        "the native draw did not receive the original range");
+                Check(list.EndRendering());
+                RequireKind(list.BeginRendering(color, {}), invalid);
+                RequireKind(
+                    list.Barrier(color, {ImageLayout::ColorAttachment,
+                                         ImageLayout::ShaderReadOnly,
+                                         {PipelineStage::ColorAttachmentOutput,
+                                          Access::ColorAttachmentWrite},
+                                         {PipelineStage::FragmentShader, Access::ShaderRead}}),
+                    invalid);
+                pipeline.Reset();
+                const auto point = Take(queue.Submit(std::move(list)));
+                Require(gpu.live.textures == 1 && gpu.live.pipelines == 3,
+                        "active color attachment or pipeline was released before completion");
+                gpu.Complete(point.GetValue());
+                Take(queue.Query(point));
+                Require(gpu.live.textures == 0 && gpu.live.pipelines == 2,
+                        "retired color attachment or pipeline survived completion");
+            }
+            RequireClean(gpu);
+        }
+
         void CheckDispatchLayouts()
         {
             fake::Gpu gpu;
@@ -1158,6 +1260,7 @@ namespace origo::rhi::tests
             {"pipeline-descriptions", CheckPipelineDescriptions},
             {"dispatch-arguments", CheckDispatchArguments},
             {"dispatch-layouts", CheckDispatchLayouts},
+            {"draw-arguments", CheckDrawArguments},
             {"pipeline-submit-retry", [] { CheckPipelineRetirement(true); }},
             {"pipeline-cancel", [] { CheckPipelineRetirement(false); }},
             {"bindless-requests", CheckRequests},

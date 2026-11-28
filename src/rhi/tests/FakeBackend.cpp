@@ -251,6 +251,12 @@ namespace origo::rhi::fake
                 static_cast<void>(gpu.Record(Operation::Dispatch));
             }
 
+            void Draw(const DrawArguments& arguments) override
+            {
+                Expect(State::Recording, "drew outside recording");
+                gpu.draws.push_back(arguments);
+            }
+
             void Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
                       BufferCopyRegion) override
             {
@@ -440,8 +446,9 @@ namespace origo::rhi::fake
                 return Write(index, DescriptorKind::Sampler, 0);
             }
 
-            void RecordCompute(detail::CommandStorage& storage,
-                               const detail::PreparedBindings& bindings) override
+            void RecordBindings(detail::CommandStorage& storage,
+                                const detail::PreparedBindings& bindings,
+                                detail::BindPoint) override
             {
                 auto& commands = static_cast<Commands&>(storage);
                 commands.Expect(Commands::State::Recording, "recorded bindings outside recording");

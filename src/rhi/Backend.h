@@ -43,6 +43,12 @@ namespace origo::rhi::detail
         ~SubmissionSync() = default;
     };
 
+    enum class BindPoint
+    {
+        Compute,
+        Graphics
+    };
+
     struct CommandStorage
     {
         virtual ~CommandStorage() = default;
@@ -58,6 +64,7 @@ namespace origo::rhi::detail
                                 const std::array<float, 4>& color) = 0;
         virtual void EndClear() = 0;
         virtual void Dispatch(std::array<uint32_t, 3> groupCount) = 0;
+        virtual void Draw(const DrawArguments& arguments) = 0;
         virtual void Copy(BufferBackend& source, BufferBackend& destination,
                           BufferCopyRegion region) = 0;
         virtual void Copy(BufferBackend& buffer, TextureBackend& texture, const TextureDesc& desc,
@@ -125,7 +132,8 @@ namespace origo::rhi::detail
                                         BufferViewRange range, uint32_t strideBytes) = 0;
         virtual WriteResult WriteSampler(uint32_t index, const SamplerDesc& desc) = 0;
         // Consume arguments during recording. No span is retained by the native command storage.
-        virtual void RecordCompute(CommandStorage& storage, const PreparedBindings& bindings) = 0;
+        virtual void RecordBindings(CommandStorage& storage, const PreparedBindings& bindings,
+                                    BindPoint point) = 0;
         // Keep the storage and any issued native payloads alive when their C++ wrappers are destroyed.
         virtual void RetainNativeUntilExit() = 0;
     };

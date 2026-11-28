@@ -71,7 +71,8 @@ namespace origo::rhi::detail
         void Collect(uint64_t completed);
         void RetainNativeUntilExit();
         void Close();
-        void RecordCompute(CommandStorage& storage, const PreparedBindings& bindings);
+        void RecordBindings(CommandStorage& storage, const PreparedBindings& bindings,
+                            BindPoint point);
 
 #if ORIGO_DEVELOPMENT_BUILD
         [[nodiscard]] DescriptorPoolStats GetStats(bool samplers) const;

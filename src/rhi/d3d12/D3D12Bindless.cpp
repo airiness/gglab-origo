@@ -254,28 +254,56 @@ namespace origo::rhi::d3d12
         return {};
     }
 
-    void Bindless::RecordCompute(detail::CommandStorage& storage,
-                                 const detail::PreparedBindings& bindings)
+    void Bindless::RecordBindings(detail::CommandStorage& storage,
+                                  const detail::PreparedBindings& bindings, detail::BindPoint point)
     {
         auto& commands = static_cast<GraphicsCommands&>(storage);
         auto& list = *commands.list.Get();
-        if (!commands.computeBindingsSet)
+        if (!commands.descriptorHeapsSet)
         {
             ID3D12DescriptorHeap* heaps[]{m_Resources.Get(), m_Samplers.Get()};
             list.SetDescriptorHeaps(static_cast<UINT>(std::size(heaps)), heaps);
-            list.SetComputeRootSignature(m_Root.Get());
-            commands.computeBindingsSet = true;
+            commands.descriptorHeapsSet = true;
+        }
+        const bool compute = point == detail::BindPoint::Compute;
+        auto& rootSet = compute ? commands.computeBindingsSet : commands.graphicsBindingsSet;
+        if (!rootSet)
+        {
+            if (compute)
+            {
+                list.SetComputeRootSignature(m_Root.Get());
+            }
+            else
+            {
+                list.SetGraphicsRootSignature(m_Root.Get());
+            }
+            rootSet = true;
         }
         if (bindings.constants)
         {
             const auto& constants = *bindings.constants;
             const auto& buffer = static_cast<const Buffer&>(*constants.buffer);
-            list.SetComputeRootConstantBufferView(kPassRootParameter,
-                                                  buffer.resource->GetGPUVirtualAddress() +
-                                                      constants.range.offsetBytes);
+            const auto address =
+                buffer.resource->GetGPUVirtualAddress() + constants.range.offsetBytes;
+            if (compute)
+            {
+                list.SetComputeRootConstantBufferView(kPassRootParameter, address);
+            }
+            else
+            {
+                list.SetGraphicsRootConstantBufferView(kPassRootParameter, address);
+            }
         }
-        list.SetComputeRoot32BitConstants(kPushRootParameter, abi::kPushWordCount,
-                                          bindings.push.data(), 0);
+        if (compute)
+        {
+            list.SetComputeRoot32BitConstants(kPushRootParameter, abi::kPushWordCount,
+                                              bindings.push.data(), 0);
+        }
+        else
+        {
+            list.SetGraphicsRoot32BitConstants(kPushRootParameter, abi::kPushWordCount,
+                                               bindings.push.data(), 0);
+        }
     }
 
     void Bindless::RetainNativeUntilExit()

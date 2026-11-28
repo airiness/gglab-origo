@@ -247,7 +247,7 @@ namespace origo::rhi
             return false;
         }
         const auto& batch = *m_Batch;
-        return !batch.rendering && batch.recording != Recording::Invalid;
+        return !batch.colorAttachment && batch.recording != Recording::Invalid;
     }
 
     std::optional<RhiError> Queue::Impl::CheckRecording(const char* operation,
@@ -259,7 +259,7 @@ namespace origo::rhi
             return *owner.fault;
         }
         if (!m_Batch || m_Batch->recording != Recording::Open ||
-            m_Batch->rendering != insideRendering)
+            (m_Batch->colorAttachment != nullptr) != insideRendering)
         {
             return detail::UsageError(operation, "command list is in the wrong recording state");
         }
@@ -271,19 +271,33 @@ namespace origo::rhi
         m_Batch->resourceUses.Use(resource);
     }
 
-    void Queue::Impl::RecordComputeBindings(const detail::BindingBatch& batch)
+    void Queue::Impl::RecordBindings(const detail::BindingBatch& batch, detail::BindPoint point)
     {
         m_Batch->resourceUses.UseBindings(batch);
         auto prepared = batch.prepared;
         prepared.descriptors = batch.native;
-        owner.descriptors->RecordCompute(Commands(), prepared);
+        owner.descriptors->RecordBindings(Commands(), prepared, point);
+    }
+
+    const detail::TextureSlot& Queue::Impl::GetColorAttachment() const
+    {
+        return *m_Batch->colorAttachment;
+    }
+
+    void Queue::Impl::RecordDraw(detail::GraphicsPipelineSlot& pipeline,
+                                 const detail::BindingBatch& batch, const DrawArguments& arguments)
+    {
+        RecordBindings(batch, detail::BindPoint::Graphics);
+        auto& commands = Commands();
+        pipeline.backend->Bind(commands);
+        commands.Draw(arguments);
     }
 
     void Queue::Impl::RecordDispatch(detail::PipelineSlot& pipeline,
                                      const detail::BindingBatch& batch,
                                      std::array<uint32_t, 3> groupCount)
     {
-        RecordComputeBindings(batch);
+        RecordBindings(batch, detail::BindPoint::Compute);
         auto& commands = Commands();
         pipeline.backend->Bind(commands);
         commands.Dispatch(groupCount);
@@ -350,14 +364,14 @@ namespace origo::rhi
         }
         uses.SetImageLayout(texture, ImageLayout::ColorAttachment);
         Commands().BeginClear(*texture.backend, texture.desc, color);
-        m_Batch->rendering = true;
+        m_Batch->colorAttachment = &texture;
         return {};
     }
 
     void Queue::Impl::RecordEndRendering()
     {
         Commands().EndClear();
-        m_Batch->rendering = false;
+        m_Batch->colorAttachment = nullptr;
     }
 
     uint64_t Queue::Impl::RecordBufferCopy(detail::BufferSlot& source,
@@ -433,7 +447,7 @@ namespace origo::rhi
         batch.resourceUses.Discard();
         owner.resources.Collect();
         batch.swapchainTarget = nullptr;
-        batch.rendering = false;
+        batch.colorAttachment = nullptr;
         batch.recording = Recording::Invalid;
         if (auto error = storage->Begin())
         {

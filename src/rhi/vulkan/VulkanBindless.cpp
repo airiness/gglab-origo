@@ -460,11 +460,14 @@ namespace origo::rhi::vulkan
         return payload;
     }
 
-    void Bindless::RecordCompute(detail::CommandStorage& storage,
-                                 const detail::PreparedBindings& bindings)
+    void Bindless::RecordBindings(detail::CommandStorage& storage,
+                                  const detail::PreparedBindings& bindings,
+                                  detail::BindPoint bindPoint)
     {
         const auto commands = static_cast<GraphicsCommands&>(storage).commands;
-        constexpr auto point = VK_PIPELINE_BIND_POINT_COMPUTE;
+        const auto point = bindPoint == detail::BindPoint::Compute
+                               ? VK_PIPELINE_BIND_POINT_COMPUTE
+                               : VK_PIPELINE_BIND_POINT_GRAPHICS;
         vkCmdBindDescriptorSets(commands, point, m_Layout, abi::kVulkanGlobalSet, 1, &m_Set, 0,
                                 nullptr);
         if (bindings.constants)

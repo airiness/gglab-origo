@@ -95,19 +95,13 @@ namespace origo::rhi::test
             bool m_Opened = false;
         };
 
-        class D3D12Compute final : public ComputeDispatch
-        {
-        public:
-            using ComputeDispatch::ComputeDispatch;
+    }
 
-            std::unique_ptr<GatedReadback> Block(Device& device, BufferHandle readback) override
-            {
-                return std::make_unique<D3D12Gate>(
-                    static_cast<const d3d12::Device&>(RhiTestAccess::GetDeviceBackend(device)),
-                    static_cast<const d3d12::Buffer&>(
-                        RhiTestAccess::GetBufferBackend(device, readback)));
-            }
-        };
+    std::unique_ptr<GatedReadback> BlockQueue(Device& device, BufferHandle readback)
+    {
+        return std::make_unique<D3D12Gate>(
+            static_cast<const d3d12::Device&>(RhiTestAccess::GetDeviceBackend(device)),
+            static_cast<const d3d12::Buffer&>(RhiTestAccess::GetBufferBackend(device, readback)));
     }
 
     void CheckPipelineRollback(Device& device, const GraphicsPipelineDesc& graphics,
@@ -169,7 +163,11 @@ namespace origo::rhi::test
             CheckHr(notifier->RegisterDestructionCallback(CountDestruction, &count, &cookie),
                     "observe pipeline destruction");
         };
-        observe(graphics, destructions[0]);
+        destructions[0] = 0;
+        if (graphics != GraphicsPipelineHandle{})
+        {
+            observe(graphics, destructions[0]);
+        }
         observe(compute, destructions[1]);
     }
 
@@ -184,25 +182,6 @@ namespace origo::rhi::test
             .list->Dispatch(1, 1, 1);
     }
 
-    void RecordTestDraw(Device& device, TextureHandle target)
-    {
-        const auto& list = static_cast<const d3d12::GraphicsCommands&>(
-                               RhiTestAccess::GetCommands(device.GetGraphicsQueue()))
-                               .list;
-        const auto& bindless =
-            static_cast<const d3d12::Bindless&>(RhiTestAccess::GetBindlessBackend(device));
-        const auto& texture =
-            static_cast<d3d12::Texture&>(RhiTestAccess::GetTextureBackend(device, target));
-        const D3D12_VIEWPORT viewport{0, 0, 4, 4, 0, 1};
-        const D3D12_RECT rect{0, 0, 4, 4};
-        list->OMSetRenderTargets(1, &texture.rtv, FALSE, nullptr);
-        list->SetGraphicsRootSignature(bindless.GetRootSignature());
-        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        list->RSSetViewports(1, &viewport);
-        list->RSSetScissorRects(1, &rect);
-        list->DrawInstanced(3, 1, 0, 0);
-    }
-
     BackendKind GetProbeBackend()
     {
         return BackendKind::D3D12;
@@ -210,6 +189,6 @@ namespace origo::rhi::test
 
     std::unique_ptr<ComputeDispatch> CreateComputeDispatch(OwnedComputePipeline pipeline)
     {
-        return std::make_unique<D3D12Compute>(std::move(pipeline));
+        return std::make_unique<ComputeDispatch>(std::move(pipeline));
     }
 }

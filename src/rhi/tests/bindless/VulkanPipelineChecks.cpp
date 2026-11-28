@@ -92,7 +92,7 @@ extern "C" VKAPI_ATTR void VKAPI_CALL vkDestroyPipeline(VkDevice device, VkPipel
     Command<PFN_vkDestroyPipeline>(device, "vkDestroyPipeline")(device, pipeline, allocator);
     for (size_t index = 0; index < observedPipelines.size(); ++index)
     {
-        if (pipeline == observedPipelines[index])
+        if (observedPipelines[index] && pipeline == observedPipelines[index])
         {
             ++destructions[index];
         }
@@ -101,9 +101,13 @@ extern "C" VKAPI_ATTR void VKAPI_CALL vkDestroyPipeline(VkDevice device, VkPipel
 
 namespace origo::rhi::test
 {
-    void ObservePipelineDestruction(Queue&, GraphicsPipelineHandle, ComputePipelineHandle)
+    void ObservePipelineDestruction(Queue&, GraphicsPipelineHandle graphics, ComputePipelineHandle)
     {
         observedPipelines = latestPipelines;
+        if (graphics == GraphicsPipelineHandle{})
+        {
+            observedPipelines[0] = VK_NULL_HANDLE;
+        }
         destructions = {};
     }
 
