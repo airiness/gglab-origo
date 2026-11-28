@@ -33,6 +33,35 @@ namespace origo::sandbox
             WindowTriangle,
             CaptureTriangle
         };
+
+        std::string_view GetTriangleBackendError(rhi::BackendKind backend)
+        {
+            if (backend == rhi::BackendKind::Vulkan)
+            {
+                if (!ORIGO_RHI_HAS_VULKAN)
+                {
+                    return "This build has no Vulkan backend for DrawTriangle.";
+                }
+                if (!ORIGO_SANDBOX_HAS_TRIANGLE_SPIRV)
+                {
+                    return "DrawTriangle on Vulkan requires the spirv_1_6 shader profile. "
+                           "Include it in ORIGO_SHADER_PROFILES and rebuild.";
+                }
+            }
+            else
+            {
+                if (!ORIGO_RHI_HAS_D3D12)
+                {
+                    return "This build has no D3D12 backend for DrawTriangle.";
+                }
+                if (!ORIGO_SANDBOX_HAS_TRIANGLE_DXIL)
+                {
+                    return "DrawTriangle on D3D12 requires the sm_6_6 shader profile. "
+                           "Include it in ORIGO_SHADER_PROFILES and rebuild.";
+                }
+            }
+            return {};
+        }
     }
 
     std::string_view FormatBackend(rhi::BackendKind backend)
@@ -58,7 +87,7 @@ namespace origo::sandbox
                "  --readback-row-alignment   Request power-of-two row alignment for captures.\n"
                "  --backend <backend>        Select a graphics backend.\n"
                "  --adapter <id>             Select a Vulkan UUID or a luid:<16 hex digits>.\n";
-        if (kHasDrawTriangle)
+        if (kHasDrawTriangleShaders)
         {
             output << "  --draw-triangle            Draw the shader sample in a window.\n"
                       "  --capture-triangle         Draw the shader sample and read back the "
@@ -66,6 +95,20 @@ namespace origo::sandbox
         }
         output << "\nBackends in this build: " << availableBackends
                << " (default: " << defaultBackend << ")\n";
+        if (kHasDrawTriangleShaders)
+        {
+            output << "DrawTriangle backends in this build:";
+            bool listed = false;
+            for (const auto backend : kBackends)
+            {
+                if (GetTriangleBackendError(backend).empty())
+                {
+                    output << (listed ? ", " : " ") << FormatBackend(backend);
+                    listed = true;
+                }
+            }
+            output << (listed ? "\n" : " none\n");
+        }
     }
 
     CommandLineResult ParseCommandLine(int argc, const char* const* argv)
@@ -105,11 +148,11 @@ namespace origo::sandbox
             {
                 action = Action::Window;
             }
-            else if (kHasDrawTriangle && arg == "--draw-triangle" && !action)
+            else if (kHasDrawTriangleShaders && arg == "--draw-triangle" && !action)
             {
                 action = Action::WindowTriangle;
             }
-            else if (kHasDrawTriangle && arg == "--capture-triangle" && !action)
+            else if (kHasDrawTriangleShaders && arg == "--capture-triangle" && !action)
             {
                 action = Action::CaptureTriangle;
             }
@@ -160,6 +203,13 @@ namespace origo::sandbox
             else
             {
                 return CommandLineError{kUsage};
+            }
+        }
+        if (action == Action::WindowTriangle || action == Action::CaptureTriangle)
+        {
+            if (const auto error = GetTriangleBackendError(backend); !error.empty())
+            {
+                return CommandLineError{error};
             }
         }
         if (action == Action::Capture || action == Action::CaptureTriangle)

@@ -21,11 +21,15 @@ without the debugger.
 | `--draw-triangle` | Present the shader sample in a window. |
 | `--capture-triangle` | Draw the shader sample to the 7×5 RGBA8 target and print the readback. |
 
-The two triangle commands are available when both `ORIGO_BUILD_SANDBOX` and
-`ORIGO_BUILD_SHADER_SAMPLE` are enabled. On Windows and Linux, the sandbox
-loads its selected configuration's `shaders/ToolchainSample/DrawTriangle.orsc`
-relative to the executable's directory, even when launched from `PATH` with a
-different working directory.
+The triangle commands require `ORIGO_BUILD_SHADER_SAMPLE` and a shader profile
+for the selected backend: `spirv_1_6` for Vulkan or `sm_6_6` for D3D12. See
+`--help` for the backends that can draw the triangle. If the default backend
+has no matching shader, select a supported one with `--backend`. Clear commands
+do not need either profile.
+
+On Windows and Linux, the sandbox loads its selected configuration's
+`shaders/ToolchainSample/DrawTriangle.orsc` relative to the executable's directory,
+even when launched from `PATH` with a different working directory.
 
 The sandbox defaults to Vulkan when it is enabled and to D3D12 in a D3D12-only
 build. Use `--backend vulkan` or `--backend d3d12` to select a backend explicitly.
@@ -36,7 +40,8 @@ then integrated GPUs, then other devices. It sorts each group by Vulkan UUID
 or D3D12 LUID.
 
 The exit code is 0 on success, 1 on a backend error, a failed check or an
-unknown or ineligible adapter, and 2 on invalid arguments.
+unknown or ineligible adapter, and 2 on invalid arguments (including selecting
+a backend that cannot run a triangle command in this build).
 
 ## Window
 

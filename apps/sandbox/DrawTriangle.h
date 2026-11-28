@@ -4,7 +4,7 @@
 
 namespace origo::sandbox
 {
-    inline constexpr bool kHasDrawTriangle = ORIGO_SANDBOX_HAS_TRIANGLE != 0;
+    inline constexpr bool kHasDrawTriangleShaders = ORIGO_SANDBOX_HAS_TRIANGLE != 0;
     inline constexpr rhi::BindlessDesc kDrawTriangleBindings{2, 3};
 
     std::variant<rhi::OwnedGraphicsPipeline, rhi::RhiError>

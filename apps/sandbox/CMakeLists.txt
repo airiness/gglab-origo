@@ -19,7 +19,9 @@ add_executable(origo-sandbox
 target_compile_definitions(origo-sandbox PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
 origo_set_msvc_options(origo-sandbox)
 target_link_libraries(origo-sandbox PRIVATE origo::core origo::rhi nlohmann_json::nlohmann_json)
+set(triangleProfiles "")
 if(TARGET origo-shader-sample)
+    get_property(triangleProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
     get_target_property(sampleHeaders origo-shader-sample ORIGO_SHADER_GENERATED_DIRECTORY)
     get_target_property(sampleShaders origo-shader-sample ORIGO_SHADER_DEPLOY_DIRECTORY)
     add_custom_target(origo-sandbox-triangle-deploy
@@ -37,6 +39,10 @@ if(TARGET origo-shader-sample)
 else()
     target_compile_definitions(origo-sandbox PRIVATE ORIGO_SANDBOX_HAS_TRIANGLE=0)
 endif()
+target_compile_definitions(origo-sandbox PRIVATE
+    "ORIGO_SANDBOX_HAS_TRIANGLE_SPIRV=$<IN_LIST:spirv_1_6,${triangleProfiles}>"
+    "ORIGO_SANDBOX_HAS_TRIANGLE_DXIL=$<IN_LIST:sm_6_6,${triangleProfiles}>"
+)
 if(WIN32)
     target_sources(origo-sandbox PRIVATE Win32ExecutableDirectory.cpp WindowHost.cpp)
     target_link_libraries(origo-sandbox PRIVATE user32)
