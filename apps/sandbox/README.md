@@ -5,10 +5,9 @@ Build it as described in the
 [repository README](../../README.md). The run results are recorded in the
 branch notes of the [Origo design documents](https://github.com/airiness/gglab-origo-docs).
 
-In Visual Studio, **origo-sandbox** is the default startup project with
-`--list-adapters` as its debugger argument. Clear the argument in the project's
-debugging properties to open the window on F5. Press Ctrl+F5 to
-keep the console open without the debugger.
+In Visual Studio, **origo-sandbox** is the default startup project. F5 launches
+it without arguments and opens the clear-color window. Press Ctrl+F5 to run
+without the debugger.
 
 ## Command line
 
