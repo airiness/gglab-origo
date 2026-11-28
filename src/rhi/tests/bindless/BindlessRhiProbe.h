@@ -38,6 +38,7 @@ namespace origo::rhi::test
     void CheckDrawVertexCounts(Device& device, std::span<const std::byte> bytes);
     void CheckColorAttachmentLifetime(Device& device, std::span<const std::byte> bytes);
     void CheckDrawSystemValues(Device& device, std::span<const std::byte> bytes);
+    void CheckVertexPulling(Device& device, std::span<const std::byte> bytes);
     void CheckDepthDraw(Device& device, std::span<const std::byte> bytes);
     void CheckDepthClear(Device& device);
     void CheckDepthAttachmentRollback(Device& device);

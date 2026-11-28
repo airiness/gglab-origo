@@ -152,7 +152,7 @@ int main(int argc, char** argv)
             else if ((argument == "--pipeline-bindings" || argument == "--draw-vertex-counts" ||
                       argument == "--color-attachment-lifetime" ||
                       argument == "--draw-system-values" || argument == "--generated-vertices" ||
-                      argument == "--depth-attachments" ||
+                      argument == "--vertex-pulling" || argument == "--depth-attachments" ||
                       argument == "--depth-attachment-rollback") &&
                      deviceProbe.empty())
             {
@@ -191,6 +191,11 @@ int main(int argc, char** argv)
             const auto producer = LoadShader<std::byte>(
                 std::filesystem::path(argv[1]).parent_path() / "GenerateVertices.orsc");
             RunGeneratedVerticesProbe(producer, shader, adapterFilter);
+            return 0;
+        }
+        if (deviceProbe == "--vertex-pulling")
+        {
+            RunDrawProbe(shader, adapterFilter, DrawProbeCase::VertexPulling);
             return 0;
         }
         if (deviceProbe == "--depth-attachments" || deviceProbe == "--depth-attachment-rollback")

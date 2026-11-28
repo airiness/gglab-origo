@@ -74,11 +74,13 @@ function(add_bindless_probe target source bytecode)
                 "${drawSystemValues}" --draw-system-values)
             add_test(NAME ${target}-generated-vertices COMMAND ${target}
                 "${drawGeneratedVertices}" --generated-vertices)
+            add_test(NAME ${target}-vertex-pulling COMMAND ${target}
+                "${drawGeneratedVertices}" --vertex-pulling)
             add_test(NAME ${target}-depth-attachments COMMAND ${target}
                 "${drawVertexCounts}" --depth-attachments)
             list(APPEND probeTests ${target}-pipeline-bindings ${target}-draw-vertex-counts
                 ${target}-color-attachment-lifetime ${target}-draw-system-values
-                ${target}-generated-vertices ${target}-depth-attachments)
+                ${target}-generated-vertices ${target}-vertex-pulling ${target}-depth-attachments)
         endif()
         set_tests_properties(${probeTests} PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45
             WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
@@ -109,7 +111,7 @@ if(ORIGO_ENABLE_VULKAN)
             WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
         set_tests_properties(${rhiProbe} ${rhiProbe}-default-capacity ${rhiProbe}-pipeline-bindings
             ${rhiProbe}-draw-vertex-counts ${rhiProbe}-color-attachment-lifetime
-            ${rhiProbe}-draw-system-values ${rhiProbe}-generated-vertices
+            ${rhiProbe}-draw-system-values ${rhiProbe}-generated-vertices ${rhiProbe}-vertex-pulling
             ${rhiProbe}-depth-attachments ${rhiProbe}-depth-attachment-rollback PROPERTIES
             ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_LOADER_DEBUG=layer;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
             FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
@@ -141,7 +143,7 @@ if(ORIGO_ENABLE_D3D12)
     if(BUILD_TESTING)
         set_tests_properties(${rhiProbe} ${rhiProbe}-default-capacity ${rhiProbe}-pipeline-bindings
             ${rhiProbe}-draw-vertex-counts ${rhiProbe}-color-attachment-lifetime
-            ${rhiProbe}-draw-system-values ${rhiProbe}-generated-vertices
+            ${rhiProbe}-draw-system-values ${rhiProbe}-generated-vertices ${rhiProbe}-vertex-pulling
             ${rhiProbe}-depth-attachments PROPERTIES
             FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
     endif()
@@ -150,7 +152,7 @@ if(ORIGO_ENABLE_D3D12)
             origo-rhi-bindless-d3d12-probe-default-capacity ${rhiProbe} ${rhiProbe}-default-capacity
             ${rhiProbe}-pipeline-bindings ${rhiProbe}-draw-vertex-counts
             ${rhiProbe}-color-attachment-lifetime ${rhiProbe}-draw-system-values
-            ${rhiProbe}-generated-vertices ${rhiProbe}-depth-attachments PROPERTIES
+            ${rhiProbe}-generated-vertices ${rhiProbe}-vertex-pulling ${rhiProbe}-depth-attachments PROPERTIES
             ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1")
     endif()
 else()

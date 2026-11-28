@@ -399,6 +399,9 @@ namespace origo::rhi::test
         case DrawProbeCase::SystemValues:
             CheckDrawSystemValues(device, bytes);
             break;
+        case DrawProbeCase::VertexPulling:
+            CheckVertexPulling(device, bytes);
+            break;
         case DrawProbeCase::DepthAttachments:
         {
             CheckDepthDraw(device, bytes);

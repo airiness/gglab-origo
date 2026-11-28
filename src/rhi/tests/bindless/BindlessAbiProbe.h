@@ -95,6 +95,7 @@ namespace origo::rhi::test
         VertexCounts,
         ColorAttachmentLifetime,
         SystemValues,
+        VertexPulling,
         DepthAttachments,
         DepthAttachmentRollback
     };
