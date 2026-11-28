@@ -1,6 +1,8 @@
 #include "DrawTriangle.h"
 
 #if ORIGO_SANDBOX_HAS_TRIANGLE
+#include "ExecutableDirectory.h"
+
 #include <ToolchainSample/DrawTriangle.h>
 #include <origo/shader/ShaderContainer.h>
 
@@ -12,8 +14,7 @@ namespace origo::sandbox
 {
 #if ORIGO_SANDBOX_HAS_TRIANGLE
     std::variant<rhi::OwnedGraphicsPipeline, rhi::RhiError>
-    CreateDrawTrianglePipeline(rhi::Device& device, rhi::TextureFormat colorFormat,
-                               const std::filesystem::path& executable)
+    CreateDrawTrianglePipeline(rhi::Device& device, rhi::TextureFormat colorFormat)
     {
         namespace ids = shader::ids::ToolchainSample::DrawTriangle;
         constexpr auto operation = "create DrawTriangle pipeline";
@@ -26,13 +27,12 @@ namespace origo::sandbox
                                  rhi::RhiErrorKind::InvalidUsage};
         }
         std::error_code pathError;
-        const auto absolute = std::filesystem::absolute(executable, pathError);
+        const auto directory = GetExecutableDirectory(pathError);
         if (pathError)
         {
-            return rhi::RhiError{operation, pathError.message(), {}};
+            return rhi::RhiError{"locate sandbox executable", pathError.message(), {}};
         }
-        const auto artifact =
-            absolute.parent_path() / "shaders" / "ToolchainSample" / "DrawTriangle.orsc";
+        const auto artifact = directory / "shaders" / "ToolchainSample" / "DrawTriangle.orsc";
         std::ifstream stream(artifact, std::ios::binary);
         if (!stream)
         {
@@ -88,7 +88,7 @@ namespace origo::sandbox
     }
 #else
     std::variant<rhi::OwnedGraphicsPipeline, rhi::RhiError>
-    CreateDrawTrianglePipeline(rhi::Device&, rhi::TextureFormat, const std::filesystem::path&)
+    CreateDrawTrianglePipeline(rhi::Device&, rhi::TextureFormat)
     {
         return rhi::RhiError{"create DrawTriangle pipeline",
                              "this build has no DrawTriangle shader",

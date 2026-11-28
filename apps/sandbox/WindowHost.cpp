@@ -320,7 +320,7 @@ namespace origo::sandbox
         // Renders continuously. The frame slots and the FIFO acquire pace the loop.
         ExitCode RunWindowLoop(HWND window, WindowEvents& events, rhi::Device& device,
                                rhi::Swapchain& swapchain, rhi::Extent2D lastClientExtent,
-                               bool drawTriangle, const std::filesystem::path& executable)
+                               bool drawTriangle)
         {
             auto& queue = device.GetGraphicsQueue();
             rhi::OwnedGraphicsPipeline pipeline;
@@ -399,8 +399,7 @@ namespace origo::sandbox
                     {
                         if (pipelineFormat != info.format)
                         {
-                            auto created =
-                                CreateDrawTrianglePipeline(device, info.format, executable);
+                            auto created = CreateDrawTrianglePipeline(device, info.format);
                             if (const auto* error = std::get_if<rhi::RhiError>(&created))
                             {
                                 return PrintWindowError(*error);
@@ -450,7 +449,7 @@ namespace origo::sandbox
         // The swapchain lives inside this scope, so it is gone before the device shuts down.
         ExitCode RunSwapchain(HWND window, WindowEvents& events, const WindowOptions& options,
                               rhi::Device& device, rhi::Surface& surface,
-                              rhi::Extent2D clientExtent, const std::filesystem::path& executable)
+                              rhi::Extent2D clientExtent)
         {
             auto& queue = device.GetGraphicsQueue();
             auto created = rhi::Swapchain::Create(device, queue, surface, {clientExtent});
@@ -475,7 +474,7 @@ namespace origo::sandbox
             }
 
             auto status = RunWindowLoop(window, events, device, swapchain, clientExtent,
-                                        options.drawTriangle, executable);
+                                        options.drawTriangle);
             if (auto error = std::move(swapchain).Shutdown())
             {
                 status = PrintWindowError(*error);
@@ -484,7 +483,7 @@ namespace origo::sandbox
         }
     }
 
-    ExitCode RunWindow(const WindowOptions& options, const std::filesystem::path& executable)
+    ExitCode RunWindow(const WindowOptions& options)
     {
         const auto& requestedAdapter = options.requestedAdapter;
         const bool showWithoutActivation = options.background;
@@ -588,8 +587,7 @@ namespace origo::sandbox
             }
         }
         std::cout << std::endl;
-        auto status =
-            RunSwapchain(window.handle, events, options, device, surface, clientExtent, executable);
+        auto status = RunSwapchain(window.handle, events, options, device, surface, clientExtent);
         if (auto error = std::move(device).Shutdown())
         {
             status = PrintWindowError(*error);

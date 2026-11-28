@@ -12,6 +12,7 @@ add_executable(origo-sandbox
     CommandLine.h
     DrawTriangle.cpp
     DrawTriangle.h
+    ExecutableDirectory.h
     ExitCode.h
     WindowHost.h
 )
@@ -37,10 +38,13 @@ else()
     target_compile_definitions(origo-sandbox PRIVATE ORIGO_SANDBOX_HAS_TRIANGLE=0)
 endif()
 if(WIN32)
-    target_sources(origo-sandbox PRIVATE
-        WindowHost.cpp
-    )
+    target_sources(origo-sandbox PRIVATE Win32ExecutableDirectory.cpp WindowHost.cpp)
     target_link_libraries(origo-sandbox PRIVATE user32)
+    origo_exclude_sources(LinuxExecutableDirectory.cpp UnsupportedExecutableDirectory.cpp)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(origo-sandbox PRIVATE LinuxExecutableDirectory.cpp)
+else()
+    target_sources(origo-sandbox PRIVATE UnsupportedExecutableDirectory.cpp)
 endif()
 if(ORIGO_ENABLE_D3D12)
     origo_deploy_agility_sdk(origo-sandbox)

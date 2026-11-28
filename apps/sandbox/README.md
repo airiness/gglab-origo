@@ -22,8 +22,10 @@ without the debugger.
 | `--capture-triangle` | Draw the shader sample to the 7×5 RGBA8 target and print the readback. |
 
 The two triangle commands are available when both `ORIGO_BUILD_SANDBOX` and
-`ORIGO_BUILD_SHADER_SAMPLE` are enabled. The sandbox loads its selected
-configuration's `shaders/ToolchainSample/DrawTriangle.orsc` beside the executable.
+`ORIGO_BUILD_SHADER_SAMPLE` are enabled. On Windows and Linux, the sandbox
+loads its selected configuration's `shaders/ToolchainSample/DrawTriangle.orsc`
+relative to the executable's directory, even when launched from `PATH` with a
+different working directory.
 
 The sandbox defaults to Vulkan when it is enabled and to D3D12 in a D3D12-only
 build. Use `--backend vulkan` or `--backend d3d12` to select a backend explicitly.

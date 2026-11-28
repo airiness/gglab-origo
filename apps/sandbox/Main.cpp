@@ -82,8 +82,7 @@ namespace
         return ExitCode::Success;
     }
 
-    ExitCode RunCapture(const origo::sandbox::CaptureOptions& options,
-                        const std::filesystem::path& executable)
+    ExitCode RunCapture(const origo::sandbox::CaptureOptions& options)
     {
         const auto& requested = options.requestedAdapter;
         const auto fail = [](const rhi::RhiError& error)
@@ -160,7 +159,7 @@ namespace
                 return CaptureFrames(instance, device, options.colors,
                                      options.readbackRowAlignment);
             }
-            auto pipeline = CreateDrawTrianglePipeline(device, kCaptureFormat, executable);
+            auto pipeline = CreateDrawTrianglePipeline(device, kCaptureFormat);
             if (const auto* error = std::get_if<rhi::RhiError>(&pipeline))
             {
                 return fail(*error);
@@ -196,14 +195,14 @@ namespace
         if (const auto* window = std::get_if<origo::sandbox::WindowOptions>(&parsed))
         {
 #if ORIGO_PLATFORM(WINDOWS)
-            return origo::sandbox::RunWindow(*window, argv[0]);
+            return origo::sandbox::RunWindow(*window);
 #else
             static_cast<void>(window);
             std::cerr << "Window mode is only available on Windows.\n";
             return ExitCode::Failure;
 #endif
         }
-        return RunCapture(std::get<origo::sandbox::CaptureOptions>(parsed), argv[0]);
+        return RunCapture(std::get<origo::sandbox::CaptureOptions>(parsed));
     }
 }
 
