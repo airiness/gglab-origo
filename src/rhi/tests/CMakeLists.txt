@@ -16,11 +16,14 @@ target_link_libraries(origo-rhi-adapter-selection-tests PRIVATE origo::rhi)
 set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY FOLDER "Tests")
 origo_source_tree(origo-rhi-adapter-selection-tests .)
 add_executable(origo-rhi-contract-tests EXCLUDE_FROM_ALL
+    BindlessContractSupport.h
     BindlessContractTests.cpp
+    CommandRecordingContractTests.cpp
     ContractTestSupport.h
     ContractTests.cpp
     FakeBackend.cpp
     FakeBackend.h
+    PipelineContractTests.cpp
     ResourceContractTests.cpp
     RhiTestAccess.h
 )

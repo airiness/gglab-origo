@@ -23,10 +23,12 @@ namespace origo::rhi::tests
 
     constexpr uint64_t kWaitTimeoutNs = 1'000'000;
 
-    // Returns true when the name identifies a window contract.
+    // Each runner returns true if it ran the named contract.
     bool RunWindowContract(std::string_view name);
     bool RunResourceContract(std::string_view name);
     bool RunBindlessContract(std::string_view name);
+    bool RunPipelineContract(std::string_view name);
+    bool RunCommandRecordingContract(std::string_view name);
 
     inline void Require(bool condition, const std::string& message)
     {
