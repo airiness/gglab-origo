@@ -2,6 +2,7 @@
 
 #include "ClearCapture.h"
 #include "CommandLine.h"
+#include "DrawTriangle.h"
 
 #include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Instance.h>
@@ -184,8 +185,37 @@ namespace origo::sandbox
                       << image.generation << ", acquisition " << image.acquisition << std::endl;
         }
 
+        void ReturnAcquiredFrame(rhi::Swapchain& swapchain, rhi::AcquiredImage&& image,
+                                 rhi::CommandList* list = nullptr)
+        {
+            auto returned = list ? swapchain.CancelAcquired(std::move(image), std::move(*list))
+                                 : swapchain.CancelAcquired(std::move(image));
+            if (const auto* error = std::get_if<rhi::RhiError>(&returned))
+            {
+                PrintWindowError(*error);
+            }
+            else if (const auto* failed = std::get_if<rhi::CancelNotEnqueued>(&returned))
+            {
+                PrintWindowError(failed->error);
+            }
+            else if (auto* frame = std::get_if<rhi::ReturnedImage>(&returned))
+            {
+                auto presented = swapchain.Present(std::move(frame->image));
+                if (const auto* presentError = std::get_if<rhi::RhiError>(&presented))
+                {
+                    PrintWindowError(*presentError);
+                }
+                else if (const auto* presentRejected =
+                             std::get_if<rhi::PresentNotEnqueued>(&presented))
+                {
+                    PrintWindowError(presentRejected->error);
+                }
+            }
+        }
+
         std::variant<rhi::CommandList, rhi::RhiError>
-        RecordFrame(rhi::Queue& queue, rhi::AcquiredImage& image, const ClearColor& color)
+        RecordFrame(rhi::Queue& queue, rhi::AcquiredImage& image, const ClearColor& color,
+                    const std::optional<ColorDraw>& draw)
         {
             auto begun = queue.Begin();
             if (auto* error = std::get_if<rhi::RhiError>(&begun))
@@ -193,16 +223,17 @@ namespace origo::sandbox
                 return std::move(*error);
             }
             auto& list = std::get<rhi::CommandList>(begun);
-            if (auto error = RecordClear(list, image, rhi::ImageLayout::Undefined,
-                                         rhi::ImageLayout::Present, color))
+            if (auto error = RecordWindowFrame(list, image, color, draw))
             {
                 return std::move(*error);
             }
             return std::move(list);
         }
 
-        std::variant<FrameOutcome, rhi::RhiError>
-        RunFrame(rhi::Queue& queue, rhi::Swapchain& swapchain, FrameSlots& slots, bool cyan)
+        std::variant<FrameOutcome, rhi::RhiError> RunFrame(rhi::Queue& queue,
+                                                           rhi::Swapchain& swapchain,
+                                                           FrameSlots& slots, bool cyan,
+                                                           const std::optional<ColorDraw>& draw)
         {
             auto& slot = slots.lastUse[slots.serial % slots.lastUse.size()];
             if (slot)
@@ -237,15 +268,17 @@ namespace origo::sandbox
             auto& image = std::get<rhi::AcquiredImage>(acquired);
             PrintAcquired(image);
             const bool suboptimal = image.IsSuboptimal();
-            auto recorded = RecordFrame(queue, image, cyan ? kCyan : kRed);
+            auto recorded = RecordFrame(queue, image, draw ? kBlack : (cyan ? kCyan : kRed), draw);
             if (auto* error = std::get_if<rhi::RhiError>(&recorded))
             {
+                ReturnAcquiredFrame(swapchain, std::move(image));
                 return std::move(*error);
             }
             auto submitted =
                 queue.Submit(std::get<rhi::CommandList>(std::move(recorded)), std::move(image));
             if (auto* failed = std::get_if<rhi::ImageNotEnqueued>(&submitted))
             {
+                ReturnAcquiredFrame(swapchain, std::move(failed->image), &failed->list);
                 return std::move(failed->error);
             }
             if (auto* error = std::get_if<rhi::RhiError>(&submitted))
@@ -267,7 +300,7 @@ namespace origo::sandbox
                 return std::move(*error);
             }
             const auto status = std::get<rhi::PresentStatus>(presented);
-            const char* color = cyan ? "cyan" : "red";
+            const char* color = draw ? "triangle" : (cyan ? "cyan" : "red");
             if (status == rhi::PresentStatus::OutOfDate)
             {
                 // The presentation engine took the image back without showing it.
@@ -283,9 +316,16 @@ namespace origo::sandbox
         }
 
         // Renders continuously. The frame slots and the FIFO acquire pace the loop.
-        ExitCode RunWindowLoop(HWND window, WindowEvents& events, rhi::Queue& queue,
-                               rhi::Swapchain& swapchain, rhi::Extent2D lastClientExtent)
+        ExitCode RunWindowLoop(HWND window, WindowEvents& events, rhi::Device& device,
+                               rhi::Swapchain& swapchain, rhi::Extent2D lastClientExtent,
+                               bool drawTriangle, const std::filesystem::path& executable)
         {
+            auto& queue = device.GetGraphicsQueue();
+            rhi::OwnedGraphicsPipeline pipeline;
+            std::optional<rhi::TextureFormat> pipelineFormat;
+            uint64_t pipelineCreations = 0;
+            uint64_t drawGeneration = 0;
+            std::optional<ColorDraw> draw;
             FrameSlots slots;
             bool paused = false;
             bool rebuild = false;
@@ -350,7 +390,32 @@ namespace origo::sandbox
                 {
                     cyan = true;
                 }
-                const auto frame = RunFrame(queue, swapchain, slots, cyan);
+                if (drawTriangle)
+                {
+                    const auto info = swapchain.GetInfo();
+                    if (drawGeneration != info.generation)
+                    {
+                        if (pipelineFormat != info.format)
+                        {
+                            auto created =
+                                CreateDrawTrianglePipeline(device, info.format, executable);
+                            if (const auto* error = std::get_if<rhi::RhiError>(&created))
+                            {
+                                return PrintWindowError(*error);
+                            }
+                            pipeline = std::get<rhi::OwnedGraphicsPipeline>(std::move(created));
+                            pipelineFormat = info.format;
+                            ++pipelineCreations;
+                        }
+                        drawGeneration = info.generation;
+                        draw = ColorDraw{pipeline.GetHandle(), info.extent};
+                        std::cout << "DrawTriangle pipeline " << pipelineCreations
+                                  << " for generation " << drawGeneration << ", "
+                                  << GetFormatName(info.format) << ", " << info.extent.width << 'x'
+                                  << info.extent.height << std::endl;
+                    }
+                }
+                const auto frame = RunFrame(queue, swapchain, slots, cyan, draw);
                 if (const auto* error = std::get_if<rhi::RhiError>(&frame))
                 {
                     return PrintWindowError(*error);
@@ -365,7 +430,7 @@ namespace origo::sandbox
                 {
                     continue;
                 }
-                if (!cyanAt)
+                if (!drawTriangle && !cyanAt)
                 {
                     cyanAt = GetTickCount64() + kRedHoldMs;
                 }
@@ -381,9 +446,9 @@ namespace origo::sandbox
         }
 
         // The swapchain lives inside this scope, so it is gone before the device shuts down.
-        ExitCode RunSwapchain(HWND window, WindowEvents& events, bool showWithoutActivation,
+        ExitCode RunSwapchain(HWND window, WindowEvents& events, const WindowOptions& options,
                               rhi::Device& device, rhi::Surface& surface,
-                              rhi::Extent2D clientExtent)
+                              rhi::Extent2D clientExtent, const std::filesystem::path& executable)
         {
             auto& queue = device.GetGraphicsQueue();
             auto created = rhi::Swapchain::Create(device, queue, surface, {clientExtent});
@@ -393,7 +458,7 @@ namespace origo::sandbox
             }
             auto& swapchain = std::get<rhi::Swapchain>(created);
             PrintSwapchain(swapchain.GetInfo());
-            if (showWithoutActivation)
+            if (options.background)
             {
                 // Keep the window drawable for Win32 WSI without activating it.
                 if (!SetWindowPos(window, HWND_BOTTOM, 0, 0, 0, 0,
@@ -407,7 +472,8 @@ namespace origo::sandbox
                 ShowWindow(window, SW_SHOWNORMAL);
             }
 
-            auto status = RunWindowLoop(window, events, queue, swapchain, clientExtent);
+            auto status = RunWindowLoop(window, events, device, swapchain, clientExtent,
+                                        options.drawTriangle, executable);
             if (auto error = std::move(swapchain).Shutdown())
             {
                 status = PrintWindowError(*error);
@@ -416,7 +482,7 @@ namespace origo::sandbox
         }
     }
 
-    ExitCode RunWindow(const WindowOptions& options)
+    ExitCode RunWindow(const WindowOptions& options, const std::filesystem::path& executable)
     {
         const auto& requestedAdapter = options.requestedAdapter;
         const bool showWithoutActivation = options.background;
@@ -469,7 +535,10 @@ namespace origo::sandbox
             return PrintWindowError(*error);
         }
         auto& surface = std::get<rhi::Surface>(createdSurface);
-        auto enumerated = rhiInstance.EnumerateAdapters({.surface = &surface});
+        const auto bindless =
+            options.drawTriangle ? std::optional{kDrawTriangleBindings} : std::nullopt;
+        auto enumerated =
+            rhiInstance.EnumerateAdapters({.surface = &surface, .bindless = bindless});
         if (const auto* error = std::get_if<rhi::RhiError>(&enumerated))
         {
             return PrintWindowError(*error);
@@ -477,8 +546,12 @@ namespace origo::sandbox
         auto selection = rhi::SelectAdapters(
             std::get<std::vector<rhi::AdapterCandidate>>(std::move(enumerated)), requestedAdapter);
         auto result = rhi::CreateOnSelectedAdapter<rhi::Device>(
-            selection, "window device", [&](const rhi::AdapterId& adapter)
-            { return rhiInstance.CreateDevice(adapter, {.presentation = &surface}); });
+            selection, "window device",
+            [&](const rhi::AdapterId& adapter)
+            {
+                return rhiInstance.CreateDevice(adapter,
+                                                {.presentation = &surface, .bindless = bindless});
+            });
         for (const auto& candidate : selection.candidates)
         {
             std::cout << "Candidate: " << FormatAdapterIdentity(candidate.adapter) << " ("
@@ -513,8 +586,8 @@ namespace origo::sandbox
             }
         }
         std::cout << std::endl;
-        auto status = RunSwapchain(window.handle, events, showWithoutActivation, device, surface,
-                                   clientExtent);
+        auto status =
+            RunSwapchain(window.handle, events, options, device, surface, clientExtent, executable);
         if (auto error = std::move(device).Shutdown())
         {
             status = PrintWindowError(*error);

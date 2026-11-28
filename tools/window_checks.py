@@ -18,9 +18,9 @@ CLEANUP = (r"cleanup: " + _IMAGE_ID + r", graphics timeline (?P<timeline_value>\
            r"present (?P<status>accepted|suboptimal|out of date)")
 _PRESENTATION_FIELDS = (r"image (?P<index>\d+), graphics timeline (?P<timeline_value>\d+), "
                         r"generation (?P<generation>\d+), acquisition (?P<acquisition>\d+)")
-PRESENTED = r"Presented (?P<batch>red|cyan): " + _PRESENTATION_FIELDS
+PRESENTED = r"Presented (?P<batch>red|cyan|triangle): " + _PRESENTATION_FIELDS
 # The presentation engine took the image back without showing it.
-OUT_OF_DATE = r"Present out of date \((?P<batch>red|cyan)\): " + _PRESENTATION_FIELDS
+OUT_OF_DATE = r"Present out of date \((?P<batch>red|cyan|triangle)\): " + _PRESENTATION_FIELDS
 SWAPCHAIN = (r"Swapchain generation (?P<generation>\d+): (?P<width>\d+)x(?P<height>\d+), "
              r"(?P<format>[^,]+), (?P<image_count>\d+) images, (?P<mode>FIFO|MAILBOX)")
 RELEASED = (r"Released swapchain generation (?P<generation>\d+): "
@@ -201,7 +201,8 @@ def check_api_dump(text, frames, *, max_command_pools):
     require(len(pools) <= max_command_pools,
             f"Created {len(pools)} command pools; this test permits {max_command_pools}")
 
-    colors = {"red": [1, 0, 0, 1], "cyan": [0, 1, 1, 1], "cleanup": [0, 0, 0, 1]}
+    colors = {"red": [1, 0, 0, 1], "cyan": [0, 1, 1, 1], "triangle": [0, 0, 0, 1],
+              "cleanup": [0, 0, 0, 1]}
     timeline = None
     for i, (image, submit, present, frame) in enumerate(zip(acquired, submits, presents, frames)):
         value = str(frame["graphicsTimelineValue"])

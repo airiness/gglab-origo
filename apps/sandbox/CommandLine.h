@@ -26,6 +26,7 @@ namespace origo::sandbox
         rhi::BackendKind backend = rhi::BackendKind::Vulkan;
         std::optional<rhi::AdapterRequest> requestedAdapter;
         bool background = false;
+        bool drawTriangle = false;
     };
 
     struct CaptureOptions
@@ -34,6 +35,7 @@ namespace origo::sandbox
         std::optional<rhi::AdapterRequest> requestedAdapter;
         ClearPair colors{};
         uint32_t readbackRowAlignment = 1;
+        bool drawTriangle = false;
     };
 
     struct CommandLineError

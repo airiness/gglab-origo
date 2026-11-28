@@ -3,6 +3,7 @@
 #include "ExitCode.h"
 
 #include <origo/rhi/Instance.h>
+#include <origo/rhi/Swapchain.h>
 
 #include <array>
 
@@ -10,17 +11,25 @@ namespace origo::sandbox
 {
     using ClearColor = std::array<float, 4>;
     using ClearPair = std::array<ClearColor, 2>;
+    inline constexpr ClearColor kBlack{0, 0, 0, 1};
+    inline constexpr rhi::TextureFormat kCaptureFormat = rhi::TextureFormat::Rgba8Unorm;
 
-    // Clears the whole target and leaves it in `after`. The window and offscreen paths both
-    // record their frames with it.
-    std::optional<rhi::RhiError> RecordClear(rhi::CommandList& list,
-                                             const rhi::AcquiredImage& image,
-                                             rhi::ImageLayout before, rhi::ImageLayout after,
-                                             const ClearColor& color);
+    struct ColorDraw
+    {
+        rhi::GraphicsPipelineHandle pipeline;
+        rhi::Extent2D extent;
+    };
+
+    // Clears the acquired image, optionally draws into it, and prepares it for presentation.
+    std::optional<rhi::RhiError> RecordWindowFrame(rhi::CommandList& list,
+                                                   const rhi::AcquiredImage& image,
+                                                   const ClearColor& color,
+                                                   const std::optional<ColorDraw>& draw);
 
     // The UUID, or "luid:" and the LUID for an adapter without one.
     std::string FormatAdapterIdentity(const rhi::AdapterInfo& adapter);
     void ReportCaptureError(const rhi::RhiError& error, std::optional<size_t> frameIndex = {});
     ExitCode CaptureFrames(const rhi::Instance& instance, rhi::Device& device,
-                           const ClearPair& colors, uint32_t rowAlignment);
+                           std::span<const ClearColor> colors, uint32_t rowAlignment,
+                           std::optional<rhi::GraphicsPipelineHandle> pipeline = {});
 }

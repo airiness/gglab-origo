@@ -14,7 +14,7 @@ namespace origo::sandbox
     {
         using Json = nlohmann::json;
 
-        constexpr rhi::TextureDesc kCaptureTarget{7, 5};
+        constexpr rhi::TextureDesc kCaptureTarget{7, 5, kCaptureFormat};
         constexpr rhi::AccessScope kNoAccess{rhi::PipelineStage::None, rhi::Access::None};
         // Discarded contents need no access, but the first write still follows the swapchain
         // acquire wait at color attachment output.
@@ -44,8 +44,9 @@ namespace origo::sandbox
 
         template <typename Target>
         std::optional<rhi::RhiError>
-        RecordColorClear(rhi::CommandList& list, const Target& target, rhi::ImageLayout before,
-                         rhi::ImageLayout after, const ClearColor& color)
+        RecordColorFrame(rhi::CommandList& list, const Target& target, rhi::ImageLayout before,
+                         rhi::ImageLayout after, const ClearColor& color,
+                         const std::optional<ColorDraw>& draw)
         {
             using rhi::ImageLayout;
             if (auto error = list.Barrier(target, {before, ImageLayout::ColorAttachment,
@@ -56,6 +57,18 @@ namespace origo::sandbox
             if (auto error = list.BeginRendering(target, color))
             {
                 return error;
+            }
+            if (draw)
+            {
+                const auto [width, height] = draw->extent;
+                const rhi::DrawArguments arguments{
+                    .vertexCount = 3,
+                    .viewport = {0, 0, static_cast<float>(width), static_cast<float>(height)},
+                    .scissor = {0, 0, width, height}};
+                if (auto error = list.Draw(draw->pipeline, {}, arguments))
+                {
+                    return error;
+                }
             }
             if (auto error = list.EndRendering())
             {
@@ -73,7 +86,8 @@ namespace origo::sandbox
 
         std::variant<CaptureFrame, rhi::RhiError>
         ReadFrame(rhi::Device& device, rhi::TextureHandle texture, rhi::BufferHandle buffer,
-                  rhi::BufferImageLayout layout, rhi::ImageLayout before, const ClearColor& color)
+                  rhi::BufferImageLayout layout, rhi::ImageLayout before, const ClearColor& color,
+                  const std::optional<ColorDraw>& draw)
         {
             auto& queue = device.GetGraphicsQueue();
             auto begun = queue.Begin();
@@ -82,8 +96,8 @@ namespace origo::sandbox
                 return std::move(*error);
             }
             auto& list = std::get<rhi::CommandList>(begun);
-            if (auto error =
-                    RecordColorClear(list, texture, before, rhi::ImageLayout::CopySource, color))
+            if (auto error = RecordColorFrame(list, texture, before, rhi::ImageLayout::CopySource,
+                                              color, draw))
             {
                 return std::move(*error);
             }
@@ -188,12 +202,13 @@ namespace origo::sandbox
         }
     }
 
-    std::optional<rhi::RhiError> RecordClear(rhi::CommandList& list,
-                                             const rhi::AcquiredImage& image,
-                                             rhi::ImageLayout before, rhi::ImageLayout after,
-                                             const ClearColor& color)
+    std::optional<rhi::RhiError> RecordWindowFrame(rhi::CommandList& list,
+                                                   const rhi::AcquiredImage& image,
+                                                   const ClearColor& color,
+                                                   const std::optional<ColorDraw>& draw)
     {
-        return RecordColorClear(list, image, before, after, color);
+        return RecordColorFrame(list, image, rhi::ImageLayout::Undefined, rhi::ImageLayout::Present,
+                                color, draw);
     }
 
     std::string FormatAdapterIdentity(const rhi::AdapterInfo& adapter)
@@ -221,7 +236,8 @@ namespace origo::sandbox
     }
 
     ExitCode CaptureFrames(const rhi::Instance& instance, rhi::Device& device,
-                           const ClearPair& colors, uint32_t rowAlignment)
+                           std::span<const ClearColor> colors, uint32_t rowAlignment,
+                           std::optional<rhi::GraphicsPipelineHandle> pipeline)
     {
         ReportDevice(instance, device.GetAdapterInfo());
         const auto fail = [](const rhi::RhiError& error)
@@ -255,11 +271,15 @@ namespace origo::sandbox
                   << '\n';
         const auto texture = std::get<rhi::OwnedTexture>(target).GetHandle();
         const auto buffer = std::get<rhi::OwnedBuffer>(readback).GetHandle();
+        const auto draw =
+            pipeline
+                ? std::optional{ColorDraw{*pipeline, {kCaptureTarget.width, kCaptureTarget.height}}}
+                : std::nullopt;
         auto before = rhi::ImageLayout::Undefined;
         for (size_t i = 0; i < colors.size(); ++i)
         {
-            const auto result =
-                ReadFrame(device, texture, buffer, {offset, copy.rowPitchBytes}, before, colors[i]);
+            const auto result = ReadFrame(device, texture, buffer, {offset, copy.rowPitchBytes},
+                                          before, colors[i], draw);
             if (const auto* error = std::get_if<rhi::RhiError>(&result))
             {
                 ReportCaptureError(*error, i);

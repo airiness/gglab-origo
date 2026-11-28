@@ -1,6 +1,6 @@
 # Origo sandbox
 
-`origo-sandbox` clears a Vulkan or D3D12 target in a window or offscreen.
+`origo-sandbox` renders to a Vulkan or D3D12 target in a window or offscreen.
 Build it as described in the
 [repository README](../../README.md). The run results are recorded in the
 branch notes of the [Origo design documents](https://github.com/airiness/gglab-origo-docs).
@@ -19,6 +19,12 @@ keep the console open without the debugger.
 | none or `--window` | On Windows, render red for about one second, then cyan until the window is closed. |
 | `--background` | Open the window without activating it. |
 | `--capture-clears R G B A R G B A` | Clear the 7×5 RGBA8 target to two colors in turn and print both readbacks for the recipe runner. Channels are in [0, 1]. |
+| `--draw-triangle` | Present the shader sample in a window. |
+| `--capture-triangle` | Draw the shader sample to the 7×5 RGBA8 target and print the readback. |
+
+The two triangle commands are available when both `ORIGO_BUILD_SANDBOX` and
+`ORIGO_BUILD_SHADER_SAMPLE` are enabled. The sandbox loads its selected
+configuration's `shaders/ToolchainSample/DrawTriangle.orsc` beside the executable.
 
 The sandbox defaults to Vulkan when it is enabled and to D3D12 in a D3D12-only
 build. Use `--backend vulkan` or `--backend d3d12` to select a backend explicitly.
@@ -68,6 +74,12 @@ and checks both native diagnostic queues. `--desktop-pixels` raises the
 sandbox window without giving it keyboard focus and samples five visible
 client points per observed generation.
 
+Add `--draw-triangle` to exercise the triangle scene through the same window
+lifecycle. The runner checks pipeline reuse across size changes and, with
+`--desktop-pixels`, also samples near the resized client's bottom-right edge.
+A Vulkan `--api-dump` run verifies pipeline creation, viewport, scissor and
+draw arguments against the swapchain generation.
+
 ## Offscreen red/cyan recipe
 
 From the repository root:
@@ -98,6 +110,10 @@ verification. Without `--strict-validation`, the capture records
 To confirm that verification catches stale data, copy a result directory,
 replace its `cyan.npy` with its `red.npy` and run `--verify` on the copy. It
 must fail at cyan pixel (0, 0).
+
+For the shader sample, pass `--recipe apps/sandbox/recipes/draw-triangle.json`
+to the capture and verify commands. The recipe checks all 35 RGBA8 pixels
+against `(0,128,255,255)` with one quantization level of tolerance in green.
 
 ## Tests
 

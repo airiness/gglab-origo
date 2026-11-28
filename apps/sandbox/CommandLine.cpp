@@ -1,4 +1,5 @@
 #include "CommandLine.h"
+#include "DrawTriangle.h"
 
 #include <algorithm>
 #include <array>
@@ -28,7 +29,9 @@ namespace origo::sandbox
         {
             Window,
             ListAdapters,
-            Capture
+            Capture,
+            WindowTriangle,
+            CaptureTriangle
         };
     }
 
@@ -54,9 +57,15 @@ namespace origo::sandbox
                "  --capture-clears           Read back two clears with RGBA channels in [0, 1].\n"
                "  --readback-row-alignment   Request power-of-two row alignment for captures.\n"
                "  --backend <backend>        Select a graphics backend.\n"
-               "  --adapter <id>             Select a Vulkan UUID or a luid:<16 hex digits>.\n\n"
-               "Backends in this build: "
-            << availableBackends << " (default: " << defaultBackend << ")\n";
+               "  --adapter <id>             Select a Vulkan UUID or a luid:<16 hex digits>.\n";
+        if (kHasDrawTriangle)
+        {
+            output << "  --draw-triangle            Draw the shader sample in a window.\n"
+                      "  --capture-triangle         Draw the shader sample and read back the "
+                      "target.\n";
+        }
+        output << "\nBackends in this build: " << availableBackends
+               << " (default: " << defaultBackend << ")\n";
     }
 
     CommandLineResult ParseCommandLine(int argc, const char* const* argv)
@@ -95,6 +104,14 @@ namespace origo::sandbox
             else if (arg == "--window" && !action)
             {
                 action = Action::Window;
+            }
+            else if (kHasDrawTriangle && arg == "--draw-triangle" && !action)
+            {
+                action = Action::WindowTriangle;
+            }
+            else if (kHasDrawTriangle && arg == "--capture-triangle" && !action)
+            {
+                action = Action::CaptureTriangle;
             }
             else if (arg == "--capture-clears" && !action && argc - i > kCaptureChannelCount)
             {
@@ -145,13 +162,14 @@ namespace origo::sandbox
                 return CommandLineError{kUsage};
             }
         }
-        if (action == Action::Capture)
+        if (action == Action::Capture || action == Action::CaptureTriangle)
         {
             if (background)
             {
                 return CommandLineError{kUsage};
             }
-            return CaptureOptions{backend, requestedAdapter, colors, readbackRowAlignment};
+            return CaptureOptions{backend, requestedAdapter, colors, readbackRowAlignment,
+                                  action == Action::CaptureTriangle};
         }
         if (rowAlignmentSet)
         {
@@ -165,6 +183,7 @@ namespace origo::sandbox
             }
             return ListAdaptersCommand{backend};
         }
-        return WindowOptions{backend, requestedAdapter, background};
+        return WindowOptions{backend, requestedAdapter, background,
+                             action == Action::WindowTriangle};
     }
 }
