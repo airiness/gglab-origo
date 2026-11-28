@@ -1,12 +1,9 @@
 #include "BindlessRhiProbe.h"
 #include "BindlessProbeShared.h"
-#include "ContractTestSupport.h"
+#include "DrawProbeSupport.h"
 
 #include <BindlessProbe/DrawGeneratedVertices.h>
 #include <BindlessProbe/GenerateVertices.h>
-#include <origo/shader/ShaderContainer.h>
-
-#include <iostream>
 #include <vector>
 
 namespace origo::rhi::test
@@ -15,6 +12,12 @@ namespace origo::rhi::test
     {
         using BindlessProbeAbi::GeneratedVertex;
         using BindlessProbeAbi::GeneratedVerticesPush;
+        using drawprobe::CheckPixel;
+        using drawprobe::DescribeStage;
+        using drawprobe::FindStage;
+        using drawprobe::OffscreenResult;
+        using drawprobe::Pixel;
+        using drawprobe::TakeShader;
         using tests::Check;
         using tests::Require;
         using tests::Take;
@@ -32,51 +35,13 @@ namespace origo::rhi::test
         constexpr DrawArguments kDraw{.vertexCount = kVertexCount,
                                       .viewport = {0, 0, kWidth, kHeight},
                                       .scissor = {0, 0, kWidth, kHeight}};
-        constexpr AccessScope kCopyRead{PipelineStage::Copy, Access::CopyRead};
         constexpr AccessScope kCopyWrite{PipelineStage::Copy, Access::CopyWrite};
         constexpr AccessScope kComputeWrite{PipelineStage::ComputeShader, Access::ShaderReadWrite};
         constexpr AccessScope kVertexRead{PipelineStage::VertexShader, Access::ShaderRead};
         constexpr AccessScope kColorWrite{PipelineStage::ColorAttachmentOutput,
                                           Access::ColorAttachmentWrite};
-        constexpr AccessScope kHostRead{PipelineStage::Host, Access::HostRead};
-        using Pixel = std::array<uint8_t, 4>;
         constexpr Pixel kRed{255, 0, 0, 255};
         constexpr Pixel kBlack{0, 0, 0, 255};
-
-        template <typename T> T TakeShader(std::variant<T, shader::ContainerError> result)
-        {
-            if (const auto* error = std::get_if<shader::ContainerError>(&result))
-            {
-                throw std::runtime_error(std::string(shader::DescribeContainerError(*error)));
-            }
-            return std::get<T>(std::move(result));
-        }
-
-        shader::ShaderEntry FindStage(const shader::ShaderContainer& container,
-                                      shader::ShaderIdentity identity, uint64_t variant,
-                                      shader::ShaderStage stage, BindlessStrategy strategy)
-        {
-            const bool vulkan = strategy == BindlessStrategy::VulkanMutableV1;
-            return TakeShader(container.FindEntry(
-                identity,
-                {vulkan ? shader::TargetProfile::VulkanSpirv16 : shader::TargetProfile::D3d12Sm66,
-                 vulkan ? shader::BindingStrategy::VulkanMutableV1
-                        : shader::BindingStrategy::D3d12DirectV1,
-                 variant, stage}));
-        }
-
-        PipelineShader DescribeStage(const shader::ShaderEntry& entry, ShaderStage stage,
-                                     BindlessStrategy strategy, uint32_t pushBytes)
-        {
-            return {stage,
-                    strategy == BindlessStrategy::VulkanMutableV1 ? ShaderProfile::VulkanSpirv16
-                                                                  : ShaderProfile::D3d12Sm66,
-                    strategy,
-                    entry.entryPoint,
-                    entry.bytecode,
-                    0,
-                    pushBytes};
-        }
 
         OwnedGraphicsPipeline CreatePullingPipeline(Device& device,
                                                     std::span<const std::byte> bytes, CullMode cull)
@@ -89,63 +54,13 @@ namespace origo::rhi::test
             const auto fs = FindStage(container, identity, draw::kDefaultVariantId,
                                       shader::ShaderStage::Fragment, strategy);
             return Take(device.CreateGraphicsPipeline(
-                {.vertex = DescribeStage(vs, ShaderStage::Vertex, strategy,
+                {.vertex = DescribeStage(vs, ShaderStage::Vertex, strategy, 0,
                                          draw::kDefaultVertexPushSizeBytes),
-                 .fragment = DescribeStage(fs, ShaderStage::Fragment, strategy,
+                 .fragment = DescribeStage(fs, ShaderStage::Fragment, strategy, 0,
                                            draw::kDefaultFragmentPushSizeBytes),
                  .cullMode = cull}));
         }
 
-        void CheckPixel(const ReadbackBufferMapping& pixels, std::string_view label, uint32_t x,
-                        uint32_t y, const Pixel& color)
-        {
-            const auto expected = std::as_bytes(std::span{color});
-            const auto actual = pixels.GetBytes().subspan(
-                y * pixels.GetLayout().rowPitchBytes + x * expected.size(), expected.size());
-            const auto result = std::format(
-                "{} pixel ({},{}) = #{:02x}{:02x}{:02x}{:02x}", label, x, y,
-                std::to_integer<unsigned>(actual[0]), std::to_integer<unsigned>(actual[1]),
-                std::to_integer<unsigned>(actual[2]), std::to_integer<unsigned>(actual[3]));
-            Require(std::ranges::equal(actual, expected),
-                    result + " did not match the expected color");
-            std::cout << result << '\n';
-        }
-
-        struct OffscreenResult
-        {
-            OffscreenResult(Device& device, const CopyFootprint& footprint,
-                            const TextureDesc& target = kTarget)
-                : texture(Take(device.CreateTexture(target))),
-                  readback(Take(device.CreateReadbackBuffer(footprint.sizeBytes)))
-            {
-            }
-
-            ReadbackRecord Copy(CommandList& list, BufferImageLayout layout) const
-            {
-                const auto image = texture.GetHandle();
-                Check(list.Barrier(image, {ImageLayout::ColorAttachment, ImageLayout::CopySource,
-                                           kColorWrite, kCopyRead}));
-                const auto buffer = readback.GetHandle();
-                const auto record = Take(list.CopyTextureToBuffer(image, buffer, layout));
-                Check(list.Barrier(buffer, kCopyWrite, kHostRead));
-                return record;
-            }
-
-            void Verify(Device& device, ReadbackRecord record, std::string_view label,
-                        const std::array<Pixel, 2>& colors) const
-            {
-                const auto pixels = Take(device.MapReadback(readback.GetHandle(), record));
-                constexpr std::array<uint32_t, 2> kSampleX{5, 21};
-                constexpr uint32_t kSampleY = 5;
-                for (size_t index = 0; index < kSampleX.size(); ++index)
-                {
-                    CheckPixel(pixels, label, kSampleX[index], kSampleY, colors[index]);
-                }
-            }
-
-            OwnedTexture texture;
-            OwnedBuffer readback;
-        };
     }
 
     void CheckGeneratedVertices(Device& device, std::span<const std::byte> producer,
@@ -157,7 +72,7 @@ namespace origo::rhi::test
             FindStage(computeContainer, {generate::kProgramId, generate::kLayoutSignature},
                       generate::kDefaultVariantId, shader::ShaderStage::Compute, strategy);
         const auto compute = Take(
-            device.CreateComputePipeline({DescribeStage(cs, ShaderStage::Compute, strategy,
+            device.CreateComputePipeline({DescribeStage(cs, ShaderStage::Compute, strategy, 0,
                                                         generate::kDefaultComputePushSizeBytes),
                                           cs.threadGroupSize}));
         const auto graphics = CreatePullingPipeline(device, consumer, CullMode::None);
@@ -186,8 +101,8 @@ namespace origo::rhi::test
 
         const auto footprint = Take(device.GetCopyFootprint(kTarget));
         const BufferImageLayout layout{0, footprint.rowPitchBytes};
-        const std::array targets{OffscreenResult(device, footprint),
-                                 OffscreenResult(device, footprint)};
+        const std::array targets{OffscreenResult(device, kTarget, footprint),
+                                 OffscreenResult(device, kTarget, footprint)};
         auto& queue = device.GetGraphicsQueue();
         auto list = Take(queue.Begin());
         Check(list.CopyBuffer(upload.GetHandle(), buffer, {0, 0, kBytes}));
@@ -220,8 +135,15 @@ namespace origo::rhi::test
         std::cout << "Dispatch A -> Draw A -> Dispatch B -> Draw B completed at graphics timeline "
                   << point.GetValue() << '\n';
         constexpr Pixel cyan{0, 255, 255, 255};
-        targets[0].Verify(device, records[0], "Draw A", {kRed, kBlack});
-        targets[1].Verify(device, records[1], "Draw B", {kBlack, cyan});
+        {
+            const auto first =
+                Take(device.MapReadback(targets[0].readback.GetHandle(), records[0]));
+            CheckPixel(first, "Draw A", 5, 5, kRed);
+            CheckPixel(first, "Draw A", 21, 5, kBlack);
+        }
+        const auto second = Take(device.MapReadback(targets[1].readback.GetHandle(), records[1]));
+        CheckPixel(second, "Draw B", 5, 5, kBlack);
+        CheckPixel(second, "Draw B", 21, 5, cyan);
     }
 
     void CheckVertexPulling(Device& device, std::span<const std::byte> bytes)
@@ -279,10 +201,10 @@ namespace origo::rhi::test
 
         const auto footprint = Take(device.GetCopyFootprint(kColorTarget));
         const BufferImageLayout layout{0, footprint.rowPitchBytes};
-        const std::array targets{OffscreenResult(device, footprint, kColorTarget),
-                                 OffscreenResult(device, footprint, kColorTarget),
-                                 OffscreenResult(device, footprint, kColorTarget),
-                                 OffscreenResult(device, footprint, kColorTarget)};
+        const std::array targets{OffscreenResult(device, kColorTarget, footprint),
+                                 OffscreenResult(device, kColorTarget, footprint),
+                                 OffscreenResult(device, kColorTarget, footprint),
+                                 OffscreenResult(device, kColorTarget, footprint)};
         auto& queue = device.GetGraphicsQueue();
         auto list = Take(queue.Begin());
         std::vector<ReadbackRecord> records;

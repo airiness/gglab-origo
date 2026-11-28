@@ -402,6 +402,9 @@ namespace origo::rhi::test
         case DrawProbeCase::VertexPulling:
             CheckVertexPulling(device, bytes);
             break;
+        case DrawProbeCase::ReverseZ:
+            CheckReverseZ(device, bytes);
+            break;
         case DrawProbeCase::DepthAttachments:
         {
             CheckDepthDraw(device, bytes);

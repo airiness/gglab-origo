@@ -58,6 +58,13 @@
       "entryPoints": ["pullVertex", "shadeTriangle"],
       "sharedHeaders": ["BindlessProbeShared.h"],
       "bindlessStructuredTypes": ["BindlessProbeAbi::GeneratedVertex"]
+    },
+    {
+      "name": "ReverseZ",
+      "source": "ReverseZ.slang",
+      "binding": "bindless",
+      "sharedHeaders": ["ReverseZShared.h"],
+      "bindlessStructuredTypes": ["BindlessProbeAbi::ReverseZVertex"]
     }
   ]
 }

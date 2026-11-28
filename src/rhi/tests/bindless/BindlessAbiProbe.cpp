@@ -152,7 +152,8 @@ int main(int argc, char** argv)
             else if ((argument == "--pipeline-bindings" || argument == "--draw-vertex-counts" ||
                       argument == "--color-attachment-lifetime" ||
                       argument == "--draw-system-values" || argument == "--generated-vertices" ||
-                      argument == "--vertex-pulling" || argument == "--depth-attachments" ||
+                      argument == "--vertex-pulling" || argument == "--reverse-z" ||
+                      argument == "--depth-attachments" ||
                       argument == "--depth-attachment-rollback") &&
                      deviceProbe.empty())
             {
@@ -196,6 +197,11 @@ int main(int argc, char** argv)
         if (deviceProbe == "--vertex-pulling")
         {
             RunDrawProbe(shader, adapterFilter, DrawProbeCase::VertexPulling);
+            return 0;
+        }
+        if (deviceProbe == "--reverse-z")
+        {
+            RunDrawProbe(shader, adapterFilter, DrawProbeCase::ReverseZ);
             return 0;
         }
         if (deviceProbe == "--depth-attachments" || deviceProbe == "--depth-attachment-rollback")
