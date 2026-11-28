@@ -1,4 +1,5 @@
 #include "BindlessRhiProbe.h"
+#include "ContractTestSupport.h"
 
 #include "D3D12Bindless.h"
 #include "D3D12CommandList.h"
@@ -7,7 +8,9 @@
 #include "D3D12Results.h"
 #include "RhiTestAccess.h"
 
+#include <atomic>
 #include <cstring>
+#include <d3dcommon.h>
 #include <string>
 
 namespace origo::rhi::test
@@ -16,6 +19,13 @@ namespace origo::rhi::test
 
     namespace
     {
+        std::array<std::atomic_uint, 2> destructions{};
+
+        void __stdcall CountDestruction(void* count)
+        {
+            ++*static_cast<std::atomic_uint*>(count);
+        }
+
         void CheckHr(HRESULT result, const char* operation)
         {
             if (FAILED(result))
@@ -88,13 +98,7 @@ namespace origo::rhi::test
         class D3D12Compute final : public ComputeDispatch
         {
         public:
-            void Dispatch(Queue& queue) override
-            {
-                const auto& commands =
-                    static_cast<const d3d12::GraphicsCommands&>(RhiTestAccess::GetCommands(queue));
-                commands.list->SetPipelineState(pipeline.Get());
-                commands.list->Dispatch(1, 1, 1);
-            }
+            using ComputeDispatch::ComputeDispatch;
 
             std::unique_ptr<GatedReadback> Block(Device& device, BufferHandle readback) override
             {
@@ -103,9 +107,100 @@ namespace origo::rhi::test
                     static_cast<const d3d12::Buffer&>(
                         RhiTestAccess::GetBufferBackend(device, readback)));
             }
-
-            d3d12::ComPtr<ID3D12PipelineState> pipeline;
         };
+    }
+
+    void CheckPipelineRollback(Device& device, const GraphicsPipelineDesc& graphics,
+                               const ComputePipelineDesc& compute)
+    {
+        auto& native = static_cast<d3d12::Device&>(RhiTestAccess::GetDeviceBackend(device));
+        const auto& messages = native.diagnostics.messages;
+        if (messages)
+        {
+            tests::Require(messages->GetNumStoredMessages() == 0,
+                           "unexpected diagnostics before PSO failure");
+        }
+        // Valid DXIL from the wrong stage reaches the driver's synchronous PSO validation.
+        auto wrongGraphics = graphics;
+        wrongGraphics.fragment.bytecode = compute.compute.bytecode;
+        auto wrongCompute = compute;
+        wrongCompute.compute.bytecode = graphics.vertex.bytecode;
+        const auto graphicsError =
+            tests::Take<RhiError>(device.CreateGraphicsPipeline(wrongGraphics));
+        const auto computeError = tests::Take<RhiError>(device.CreateComputePipeline(wrongCompute));
+        tests::Require(graphicsError.backendCode &&
+                           graphicsError.operation == "ID3D12Device::CreateGraphicsPipelineState" &&
+                           computeError.backendCode &&
+                           computeError.operation == "ID3D12Device::CreateComputePipelineState",
+                       "wrong native PSO failure");
+        if (messages)
+        {
+            const auto count = messages->GetNumStoredMessages();
+            tests::Require(count >= 2, "expected native PSO diagnostics");
+            for (UINT64 i = 0; i < count; ++i)
+            {
+                SIZE_T size = 0;
+                CheckHr(messages->GetMessage(i, nullptr, &size), "size PSO failure");
+                std::vector<std::byte> bytes(size);
+                auto* message = reinterpret_cast<D3D12_MESSAGE*>(bytes.data());
+                CheckHr(messages->GetMessage(i, message, &size), "read PSO failure");
+                tests::Require(
+                    message->ID == D3D12_MESSAGE_ID_CREATEPIXELSHADER_INVALIDSHADERTYPE ||
+                        message->ID == D3D12_MESSAGE_ID_CREATECOMPUTEPIPELINESTATE_INVALID_SHADER ||
+                        message->ID == D3D12_MESSAGE_ID_CREATECOMPUTESHADER_INVALIDSHADERBYTECODE,
+                    std::string("unexpected PSO diagnostic: ") + message->pDescription);
+            }
+            messages->ClearStoredMessages();
+        }
+    }
+
+    void ObservePipelineDestruction(Queue& queue, GraphicsPipelineHandle graphics,
+                                    ComputePipelineHandle compute)
+    {
+        const auto observe = [&](auto handle, std::atomic_uint& count)
+        {
+            count = 0;
+            const auto* slot =
+                RhiTestAccess::PipelineRegistry<decltype(handle)>(queue).Find(handle);
+            const auto& pipeline = static_cast<const d3d12::Pipeline&>(*slot->backend);
+            d3d12::ComPtr<ID3DDestructionNotifier> notifier;
+            CheckHr(pipeline.state.As(&notifier), "query pipeline destruction notifier");
+            UINT cookie{};
+            CheckHr(notifier->RegisterDestructionCallback(CountDestruction, &count, &cookie),
+                    "observe pipeline destruction");
+        };
+        observe(graphics, destructions[0]);
+        observe(compute, destructions[1]);
+    }
+
+    std::array<unsigned, 2> NativePipelineDestructions()
+    {
+        return {destructions[0].load(), destructions[1].load()};
+    }
+
+    void RecordTestDispatch(Queue& queue)
+    {
+        static_cast<const d3d12::GraphicsCommands&>(RhiTestAccess::GetCommands(queue))
+            .list->Dispatch(1, 1, 1);
+    }
+
+    void RecordTestDraw(Device& device, TextureHandle target)
+    {
+        const auto& list = static_cast<const d3d12::GraphicsCommands&>(
+                               RhiTestAccess::GetCommands(device.GetGraphicsQueue()))
+                               .list;
+        const auto& bindless =
+            static_cast<const d3d12::Bindless&>(RhiTestAccess::GetBindlessBackend(device));
+        const auto& texture =
+            static_cast<d3d12::Texture&>(RhiTestAccess::GetTextureBackend(device, target));
+        const D3D12_VIEWPORT viewport{0, 0, 4, 4, 0, 1};
+        const D3D12_RECT rect{0, 0, 4, 4};
+        list->OMSetRenderTargets(1, &texture.rtv, FALSE, nullptr);
+        list->SetGraphicsRootSignature(bindless.GetRootSignature());
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        list->RSSetViewports(1, &viewport);
+        list->RSSetScissorRects(1, &rect);
+        list->DrawInstanced(3, 1, 0, 0);
     }
 
     BackendKind GetProbeBackend()
@@ -113,18 +208,8 @@ namespace origo::rhi::test
         return BackendKind::D3D12;
     }
 
-    std::unique_ptr<ComputeDispatch> CreateCompute(Device& device, std::span<const uint32_t> shader,
-                                                   std::string_view)
+    std::unique_ptr<ComputeDispatch> CreateComputeDispatch(OwnedComputePipeline pipeline)
     {
-        const auto& native =
-            static_cast<const d3d12::Device&>(RhiTestAccess::GetDeviceBackend(device));
-        const auto& bindless =
-            static_cast<const d3d12::Bindless&>(RhiTestAccess::GetBindlessBackend(device));
-        auto compute = std::make_unique<D3D12Compute>();
-        const D3D12_COMPUTE_PIPELINE_STATE_DESC info{.pRootSignature = bindless.GetRootSignature(),
-                                                     .CS = {shader.data(), shader.size_bytes()}};
-        CheckHr(native.device->CreateComputePipelineState(&info, IID_PPV_ARGS(&compute->pipeline)),
-                "create compute pipeline using the production root signature");
-        return compute;
+        return std::make_unique<D3D12Compute>(std::move(pipeline));
     }
 }

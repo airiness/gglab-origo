@@ -1,0 +1,182 @@
+#include "BindlessRhiProbe.h"
+#include "ContractTestSupport.h"
+#include "RhiTestAccess.h"
+#include "VulkanDevice.h"
+
+namespace
+{
+    enum class Failure
+    {
+        None,
+        FragmentModule,
+        Graphics,
+        Compute
+    };
+    struct ModuleCounts
+    {
+        unsigned created = 0;
+        unsigned destroyed = 0;
+    };
+    thread_local Failure failure;
+    thread_local ModuleCounts modules;
+    thread_local std::array<VkPipeline, 2> latestPipelines{};
+    thread_local std::array<VkPipeline, 2> observedPipelines{};
+    thread_local std::array<unsigned, 2> destructions{};
+
+    template <typename Function> Function Command(VkDevice device, const char* name)
+    {
+        return reinterpret_cast<Function>(vkGetDeviceProcAddr(device, name));
+    }
+}
+
+// Forward ordinary calls to device dispatch. The selected failure occurs after earlier modules exist.
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL
+vkCreateShaderModule(VkDevice device, const VkShaderModuleCreateInfo* info,
+                     const VkAllocationCallbacks* allocator, VkShaderModule* module)
+{
+    if (failure == Failure::FragmentModule && modules.created == 1)
+    {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    const auto result = Command<PFN_vkCreateShaderModule>(device, "vkCreateShaderModule")(
+        device, info, allocator, module);
+    if (result == VK_SUCCESS)
+    {
+        ++modules.created;
+    }
+    return result;
+}
+extern "C" VKAPI_ATTR void VKAPI_CALL vkDestroyShaderModule(VkDevice device, VkShaderModule module,
+                                                            const VkAllocationCallbacks* allocator)
+{
+    Command<PFN_vkDestroyShaderModule>(device, "vkDestroyShaderModule")(device, module, allocator);
+    ++modules.destroyed;
+}
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL
+vkCreateGraphicsPipelines(VkDevice device, VkPipelineCache cache, uint32_t count,
+                          const VkGraphicsPipelineCreateInfo* info,
+                          const VkAllocationCallbacks* allocator, VkPipeline* pipelines)
+{
+    if (failure == Failure::Graphics)
+    {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    const auto result = Command<PFN_vkCreateGraphicsPipelines>(device, "vkCreateGraphicsPipelines")(
+        device, cache, count, info, allocator, pipelines);
+    if (result == VK_SUCCESS && count == 1)
+    {
+        latestPipelines[0] = pipelines[0];
+    }
+    return result;
+}
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(
+    VkDevice device, VkPipelineCache cache, uint32_t count, const VkComputePipelineCreateInfo* info,
+    const VkAllocationCallbacks* allocator, VkPipeline* pipelines)
+{
+    if (failure == Failure::Compute)
+    {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    const auto result = Command<PFN_vkCreateComputePipelines>(device, "vkCreateComputePipelines")(
+        device, cache, count, info, allocator, pipelines);
+    if (result == VK_SUCCESS && count == 1)
+    {
+        latestPipelines[1] = pipelines[0];
+    }
+    return result;
+}
+
+extern "C" VKAPI_ATTR void VKAPI_CALL vkDestroyPipeline(VkDevice device, VkPipeline pipeline,
+                                                        const VkAllocationCallbacks* allocator)
+{
+    Command<PFN_vkDestroyPipeline>(device, "vkDestroyPipeline")(device, pipeline, allocator);
+    for (size_t index = 0; index < observedPipelines.size(); ++index)
+    {
+        if (pipeline == observedPipelines[index])
+        {
+            ++destructions[index];
+        }
+    }
+}
+
+namespace origo::rhi::test
+{
+    void ObservePipelineDestruction(Queue&, GraphicsPipelineHandle, ComputePipelineHandle)
+    {
+        observedPipelines = latestPipelines;
+        destructions = {};
+    }
+
+    std::array<unsigned, 2> NativePipelineDestructions()
+    {
+        return destructions;
+    }
+
+    void CheckPipelineRollback(Device& device, const GraphicsPipelineDesc& graphics,
+                               const ComputePipelineDesc& compute)
+    {
+        using tests::Require;
+        using tests::Take;
+        auto& native =
+            static_cast<vulkan::Device&>(detail::RhiTestAccess::GetDeviceBackend(device));
+        Require(native.shaderDrawParameters, "logical device lacks shaderDrawParameters");
+        const auto capacity = device.GetBindlessInfo()->resourceCapacity;
+        const auto originalPerStage = native.maxPerStageResources;
+        const auto originalUpdate = native.maxPerStageUpdateAfterBindResources;
+        native.maxPerStageResources = 2;
+        native.maxPerStageUpdateAfterBindResources = capacity + 2;
+        Take(device.CreateGraphicsPipeline(graphics));
+        modules = {};
+        native.shaderDrawParameters = false;
+        auto rejected = Take<RhiError>(device.CreateGraphicsPipeline(graphics));
+        Require(rejected.kind == RhiErrorKind::InvalidUsage &&
+                    rejected.message.find("shaderDrawParameters") != std::string::npos,
+                "missing graphics feature was accepted");
+        Take(device.CreateComputePipeline(compute));
+        auto target = Take(device.CreateTexture({1, 1}));
+        auto& queue = device.GetGraphicsQueue();
+        auto list = Take(queue.Begin());
+        tests::Check(list.Barrier(target.GetHandle(), {ImageLayout::Undefined,
+                                                       ImageLayout::ColorAttachment,
+                                                       {},
+                                                       {PipelineStage::ColorAttachmentOutput,
+                                                        Access::ColorAttachmentWrite}}));
+        tests::Check(list.BeginRendering(target.GetHandle(), {}));
+        tests::Check(list.EndRendering());
+        const auto cleared = Take(queue.Submit(std::move(list)));
+        Require(Take(queue.Wait(cleared, 5'000'000'000)) == CompletionStatus::Completed,
+                "clear requires shader draw parameters");
+        native.shaderDrawParameters = true;
+        for (bool ordinary : {true, false})
+        {
+            native.maxPerStageResources = ordinary ? 1 : 2;
+            native.maxPerStageUpdateAfterBindResources = capacity + (ordinary ? 2 : 1);
+            Require(Take<RhiError>(device.CreateGraphicsPipeline(graphics)).kind ==
+                        RhiErrorKind::InvalidUsage,
+                    "fragment resource limit was exceeded");
+            Take(device.CreateComputePipeline(compute));
+        }
+        Require(modules.created == 3 && modules.destroyed == 3,
+                "a rejected graphics configuration reached shader module creation");
+        native.maxPerStageResources = originalPerStage;
+        native.maxPerStageUpdateAfterBindResources = originalUpdate;
+        for (const auto fault : {Failure::FragmentModule, Failure::Graphics, Failure::Compute})
+        {
+            modules = {};
+            failure = fault;
+            auto error = fault == Failure::Compute
+                             ? Take<RhiError>(device.CreateComputePipeline(compute))
+                             : Take<RhiError>(device.CreateGraphicsPipeline(graphics));
+            failure = Failure::None;
+            const auto expected = fault == Failure::Graphics ? 2u : 1u;
+            Require(error.backendCode && error.kind == RhiErrorKind::Backend &&
+                        error.operation ==
+                            (fault == Failure::FragmentModule ? "vkCreateShaderModule"
+                             : fault == Failure::Graphics     ? "vkCreateGraphicsPipelines"
+                                                              : "vkCreateComputePipelines"),
+                    "wrong native failure");
+            Require(modules.created == expected && modules.destroyed == expected,
+                    "native failure leaked a temporary shader module");
+        }
+    }
+}

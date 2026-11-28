@@ -7,6 +7,15 @@ namespace origo::rhi::d3d12
 {
     struct Device;
 
+    struct Pipeline final : detail::PipelineBackend
+    {
+        explicit Pipeline(Device& owner) : owner(owner) {}
+        ~Pipeline() override;
+        void Bind(detail::CommandStorage& storage) override;
+        Device& owner;
+        ComPtr<ID3D12PipelineState> state;
+    };
+
     [[nodiscard]] std::optional<RhiError> CheckBindless(ID3D12Device& device,
                                                         const BindlessDesc& request,
                                                         std::vector<std::string>& reasons);
@@ -19,6 +28,9 @@ namespace origo::rhi::d3d12
 
         [[nodiscard]] std::optional<RhiError> Initialize();
         BindlessInfo GetInfo() const override { return m_Info; }
+        detail::ComputeLimits GetComputeLimits() const override;
+        detail::PipelineResult CreatePipeline(const ComputePipelineDesc& desc) override;
+        detail::PipelineResult CreatePipeline(const GraphicsPipelineDesc& desc) override;
         [[nodiscard]] ID3D12RootSignature* GetRootSignature() const { return m_Root.Get(); }
         WriteResult WriteTexture(uint32_t index, detail::TextureBackend& texture) override;
         WriteResult WriteBuffer(uint32_t index, DescriptorKind kind, detail::BufferBackend& buffer,

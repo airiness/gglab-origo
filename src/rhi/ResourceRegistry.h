@@ -39,6 +39,17 @@ namespace origo::rhi::detail
         bool swapchainImage = false;
     };
 
+    struct PipelineSlot : ResourceUse
+    {
+        std::unique_ptr<PipelineBackend> backend;
+        BindingRequirements bindings;
+    };
+
+    struct GraphicsPipelineSlot : PipelineSlot
+    {
+        TextureFormat colorFormat{};
+    };
+
     struct BufferSlot : ResourceUse
     {
         struct Copy
@@ -238,19 +249,25 @@ namespace origo::rhi::detail
 
     struct DeviceResources
     {
-        DeviceResources(Device::Impl& owner, uint64_t id) : owner(owner), textures(id), buffers(id)
+        DeviceResources(Device::Impl& owner, uint64_t id)
+            : owner(owner), textures(id), buffers(id), graphicsPipelines(id), computePipelines(id)
         {
         }
 
         void AddBorrow();
         void Release(TextureHandle handle) noexcept;
         void Release(BufferHandle handle) noexcept;
+        void Release(GraphicsPipelineHandle handle) noexcept;
+        void Release(ComputePipelineHandle handle) noexcept;
+        void CollectPipelines();
         void Unmap(BufferHandle handle) noexcept;
         void Collect();
 
         Device::Impl& owner;
         ResourceRegistry<TextureHandle, TextureSlot> textures;
         ResourceRegistry<BufferHandle, BufferSlot> buffers;
+        ResourceRegistry<GraphicsPipelineHandle, GraphicsPipelineSlot> graphicsPipelines;
+        ResourceRegistry<ComputePipelineHandle, PipelineSlot> computePipelines;
         uint64_t completed = 0;
         bool lost = false;
         bool retained = false;

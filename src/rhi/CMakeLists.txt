@@ -17,6 +17,7 @@ add_library(origo_rhi STATIC
     DescriptorRegistry.h
     Device.cpp
     Instance.cpp
+    Pipeline.cpp
     Queue.cpp
     ResourceRegistry.h
     Resources.cpp
@@ -43,6 +44,7 @@ target_sources(origo_rhi PUBLIC
         include/origo/rhi/CommandList.h
         include/origo/rhi/Device.h
         include/origo/rhi/Instance.h
+        include/origo/rhi/Pipeline.h
         include/origo/rhi/Queue.h
         include/origo/rhi/ResourceHandle.h
         include/origo/rhi/RhiError.h
@@ -72,6 +74,7 @@ set(origo_vulkan_sources
     vulkan/VulkanInstance.cpp
     vulkan/VulkanInstance.h
     vulkan/VulkanMemoryAllocator.cpp
+    vulkan/VulkanPipeline.cpp
     vulkan/VulkanQueue.cpp
     vulkan/VulkanQueue.h
     vulkan/VulkanResources.cpp
@@ -119,6 +122,7 @@ set(origo_d3d12_sources
     d3d12/D3D12Instance.cpp
     d3d12/D3D12Instance.h
     d3d12/D3D12Native.h
+    d3d12/D3D12Pipeline.cpp
     d3d12/D3D12Queue.cpp
     d3d12/D3D12Queue.h
     d3d12/D3D12Resources.cpp

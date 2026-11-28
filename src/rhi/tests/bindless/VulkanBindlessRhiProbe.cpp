@@ -167,31 +167,7 @@ namespace origo::rhi::test
         class VulkanCompute final : public ComputeDispatch
         {
         public:
-            explicit VulkanCompute(const vulkan::Device& device)
-                : m_Device(device.device), m_Queue(device.graphics.queue)
-            {
-            }
-            ~VulkanCompute() override
-            {
-                if (pipeline)
-                {
-                    // An error before readback may have left the test pipeline in use.
-                    const auto idle = vkQueueWaitIdle(m_Queue);
-                    if (idle == VK_SUCCESS || idle == VK_ERROR_DEVICE_LOST)
-                    {
-                        vkDestroyPipeline(m_Device, pipeline, nullptr);
-                    }
-                }
-            }
-
-            void Dispatch(Queue& queue) override
-            {
-                const auto commands =
-                    static_cast<const vulkan::GraphicsCommands&>(RhiTestAccess::GetCommands(queue))
-                        .commands;
-                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-                vkCmdDispatch(commands, 1, 1, 1);
-            }
+            using ComputeDispatch::ComputeDispatch;
 
             std::unique_ptr<GatedReadback> Block(Device& device, BufferHandle readback) override
             {
@@ -200,13 +176,27 @@ namespace origo::rhi::test
                     static_cast<const vulkan::Buffer&>(
                         RhiTestAccess::GetBufferBackend(device, readback)));
             }
-
-            VkPipeline pipeline = VK_NULL_HANDLE;
-
-        private:
-            VkDevice m_Device;
-            VkQueue m_Queue;
         };
+    }
+
+    void RecordTestDispatch(Queue& queue)
+    {
+        vkCmdDispatch(
+            static_cast<const vulkan::GraphicsCommands&>(RhiTestAccess::GetCommands(queue))
+                .commands,
+            1, 1, 1);
+    }
+
+    void RecordTestDraw(Device& device, TextureHandle)
+    {
+        const auto commands = static_cast<const vulkan::GraphicsCommands&>(
+                                  RhiTestAccess::GetCommands(device.GetGraphicsQueue()))
+                                  .commands;
+        const VkViewport viewport{0, 4, 4, -4, 0, 1};
+        const VkRect2D rect{{0, 0}, {4, 4}};
+        vkCmdSetViewport(commands, 0, 1, &viewport);
+        vkCmdSetScissor(commands, 0, 1, &rect);
+        vkCmdDraw(commands, 3, 1, 0, 0);
     }
 
     BackendKind GetProbeBackend()
@@ -214,35 +204,9 @@ namespace origo::rhi::test
         return BackendKind::Vulkan;
     }
 
-    std::unique_ptr<ComputeDispatch> CreateCompute(Device& device, std::span<const uint32_t> shader,
-                                                   std::string_view entryPoint)
+    std::unique_ptr<ComputeDispatch> CreateComputeDispatch(OwnedComputePipeline pipeline)
     {
         CheckLayoutLimits();
-        const auto& backend =
-            static_cast<const vulkan::Device&>(RhiTestAccess::GetDeviceBackend(device));
-        const auto native = backend.device;
-        const auto& bindless =
-            static_cast<const vulkan::Bindless&>(RhiTestAccess::GetBindlessBackend(device));
-        auto compute = std::make_unique<VulkanCompute>(backend);
-        const VkShaderModuleCreateInfo shaderInfo{.sType =
-                                                      VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-                                                  .codeSize = shader.size_bytes(),
-                                                  .pCode = shader.data()};
-        VkShaderModule module = VK_NULL_HANDLE;
-        CheckVk(vkCreateShaderModule(native, &shaderInfo, nullptr, &module),
-                "create shader module");
-        const std::string name(entryPoint);
-        const VkComputePipelineCreateInfo info{
-            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-            .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                      .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-                      .module = module,
-                      .pName = name.c_str()},
-            .layout = bindless.GetLayout()};
-        const auto result =
-            vkCreateComputePipelines(native, VK_NULL_HANDLE, 1, &info, nullptr, &compute->pipeline);
-        vkDestroyShaderModule(native, module, nullptr);
-        CheckVk(result, "create compute pipeline using the production layout");
-        return compute;
+        return std::make_unique<VulkanCompute>(std::move(pipeline));
     }
 }

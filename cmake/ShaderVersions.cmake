@@ -1,6 +1,6 @@
 function(origo_get_shader_versions protocol container)
     # The tool protocol covers CLI, manifests, generated headers, IDs and layout signatures.
-    set(${protocol} 4 PARENT_SCOPE)
+    set(${protocol} 5 PARENT_SCOPE)
     set(${container} 1 PARENT_SCOPE)
 endfunction()
 

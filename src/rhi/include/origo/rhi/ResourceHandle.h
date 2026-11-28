@@ -8,6 +8,8 @@ namespace origo::rhi
     {
         struct BufferTag;
         struct TextureTag;
+        struct GraphicsPipelineTag;
+        struct ComputePipelineTag;
         template <typename Handle, typename Slot> class ResourceRegistry;
     }
 
@@ -32,4 +34,6 @@ namespace origo::rhi
 
     using BufferHandle = ResourceHandle<detail::BufferTag>;
     using TextureHandle = ResourceHandle<detail::TextureTag>;
+    using GraphicsPipelineHandle = ResourceHandle<detail::GraphicsPipelineTag>;
+    using ComputePipelineHandle = ResourceHandle<detail::ComputePipelineTag>;
 }

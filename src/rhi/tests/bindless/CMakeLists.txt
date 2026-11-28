@@ -4,8 +4,8 @@ set(commonSources BindlessAbiProbe.cpp BindlessAbiProbe.h BindlessAbiProbe.slang
 set(vulkanSource VulkanBindlessAbiProbe.cpp)
 set(d3d12Source D3D12BindlessAbiProbe.cpp)
 set(rhiSources BindlessRhiProbe.cpp BindlessRhiProbe.h BindlessVersionProbe.cpp BindlessProbeShared.h
-               ReadBindings.slang programs.json check_bindless_artifact.py)
-set(vulkanRhiSource VulkanBindlessRhiProbe.cpp)
+               ReadBindings.slang PipelineStages.slang PipelineCreationProbe.cpp programs.json check_bindless_artifact.py)
+set(vulkanRhiSource VulkanBindlessRhiProbe.cpp VulkanPipelineChecks.cpp)
 set(d3d12RhiSource D3D12BindlessRhiProbe.cpp)
 if(NOT ORIGO_BUILD_BINDLESS_ABI_PROBE)
     origo_exclude_sources(${commonSources} ${vulkanSource} ${d3d12Source}
@@ -71,7 +71,7 @@ if(ORIGO_ENABLE_VULKAN)
     target_link_libraries(origo-rhi-bindless-vulkan-probe PRIVATE origo_vulkan_loader)
     origo_source_tree(origo-rhi-bindless-vulkan-probe .)
     set(rhiProbe origo-rhi-bindless-vulkan-device)
-    add_bindless_probe(${rhiProbe} ${vulkanRhiSource} "${container}" ${rhiSources}
+    add_bindless_probe(${rhiProbe} "${vulkanRhiSource}" "${container}" ${rhiSources}
         "${origo_rhi_test_access}")
     list(APPEND rhiProbes ${rhiProbe})
     target_include_directories(${rhiProbe} PRIVATE .. ../.. ../../vulkan)

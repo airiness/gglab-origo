@@ -89,12 +89,35 @@ namespace origo::rhi::detail
         std::span<const BoundDescriptor> descriptors;
     };
 
+    struct BindingRequirements
+    {
+        uint64_t passSizeBytes = 0;
+        size_t pushSizeBytes = 0;
+    };
+
+    struct PipelineBackend
+    {
+        virtual ~PipelineBackend() = default;
+        virtual void Bind(CommandStorage& commands) = 0;
+    };
+
+    using PipelineResult = std::variant<std::unique_ptr<PipelineBackend>, RhiError>;
+
+    struct ComputeLimits
+    {
+        std::array<uint32_t, 3> localSize;
+        uint32_t invocations;
+    };
+
     struct BindlessBackend
     {
         using WriteResult = std::variant<std::unique_ptr<DescriptorBackend>, RhiError>;
 
         virtual ~BindlessBackend() = default;
         virtual BindlessInfo GetInfo() const = 0;
+        virtual ComputeLimits GetComputeLimits() const = 0;
+        virtual PipelineResult CreatePipeline(const ComputePipelineDesc& desc) = 0;
+        virtual PipelineResult CreatePipeline(const GraphicsPipelineDesc& desc) = 0;
         // A successful slot write can carry a native view or sampler that must outlive its use.
         virtual WriteResult WriteTexture(uint32_t index, TextureBackend& texture) = 0;
         virtual WriteResult WriteBuffer(uint32_t index, DescriptorKind kind, BufferBackend& buffer,

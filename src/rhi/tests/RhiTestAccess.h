@@ -6,6 +6,44 @@ namespace origo::rhi::detail
 {
     struct RhiTestAccess
     {
+        template <typename Handle> static auto& PipelineRegistry(Queue& queue)
+        {
+            auto& resources = queue.m_Impl->owner.resources;
+            if constexpr (std::is_same_v<Handle, GraphicsPipelineHandle>)
+            {
+                return resources.graphicsPipelines;
+            }
+            else
+            {
+                return resources.computePipelines;
+            }
+        }
+
+        template <typename Handle> static bool BindPipeline(Queue& queue, Handle handle)
+        {
+            auto* slot = PipelineRegistry<Handle>(queue).Find(handle);
+            if (!slot)
+            {
+                return false;
+            }
+            queue.m_Impl->UseResource(*slot);
+            slot->backend->Bind(queue.m_Impl->Commands());
+            return true;
+        }
+
+        template <typename Handle> static size_t PipelineCount(Queue& queue)
+        {
+            size_t count = 0;
+            PipelineRegistry<Handle>(queue).VisitSlots([&](const auto& slot)
+                                                       { count += slot.backend != nullptr; });
+            return count;
+        }
+
+        [[nodiscard]] static TextureBackend& GetTextureBackend(Device& device,
+                                                               TextureHandle texture)
+        {
+            return *device.m_Impl->resources.textures.Find(texture)->backend;
+        }
         [[nodiscard]] static DeviceBackend& GetDeviceBackend(Device& device)
         {
             return *device.m_Impl->backend;

@@ -58,9 +58,16 @@ namespace origo::rhi::test
             Require(entry.threadGroupSize == std::array<uint32_t, 3>{kLaneCount, 1, 1} &&
                         entry.bytecode.size() % sizeof(uint32_t) == 0,
                     "unexpected compute artifact metadata");
-            std::vector<uint32_t> words(entry.bytecode.size() / sizeof(uint32_t));
-            std::memcpy(words.data(), entry.bytecode.data(), entry.bytecode.size());
-            return CreateCompute(device, words, entry.entryPoint);
+            const PipelineShader shader{ShaderStage::Compute,
+                                        vulkan ? ShaderProfile::VulkanSpirv16
+                                               : ShaderProfile::D3d12Sm66,
+                                        strategy,
+                                        entry.entryPoint,
+                                        entry.bytecode,
+                                        probeShader::kDefaultComputePassSizeBytes,
+                                        probeShader::kDefaultComputePushSizeBytes};
+            return CreateComputeDispatch(
+                Take(device.CreateComputePipeline({shader, entry.threadGroupSize})));
         }
 
         Device CreateDevice(Instance& instance, BindlessDesc request, std::string_view filter,
@@ -309,9 +316,17 @@ namespace origo::rhi::test
         }
     }
 
+    void ComputeDispatch::Dispatch(Queue& queue)
+    {
+        tests::Require(detail::RhiTestAccess::BindPipeline(queue, m_Pipeline.GetHandle()),
+                       "compute pipeline failed to resolve");
+        RecordTestDispatch(queue);
+    }
+
     std::vector<std::byte> RunBindlessContainerProbe(std::span<const std::byte> bytes,
                                                      const Fixture& fixture, Capacity capacity,
-                                                     std::string_view adapterFilter)
+                                                     std::string_view adapterFilter,
+                                                     const std::filesystem::path& pipelineArtifact)
     {
         const auto opened = shader::ShaderContainer::Open(bytes);
         if (const auto* error = std::get_if<shader::ContainerError>(&opened))
@@ -329,6 +344,7 @@ namespace origo::rhi::test
         {
             auto device = CreateDevice(instance, request, adapterFilter, true);
             auto compute = OpenCompute(device, container);
+            CheckPipelineCreation(device, *compute, pipelineArtifact);
             {
                 Scene scene(device, fixture);
                 expected = Readback(device, scene, *compute, fixture);
@@ -364,6 +380,7 @@ namespace origo::rhi::test
                 "queue gate did not keep the dispatch in flight");
         const auto fault = detail::RhiTestAccess::MarkCompletionUnknown(device);
         scene.reset();
+        compute.reset();
         tests::RequireShutdownError(device, fault, point.GetValue(), 0);
         Require(gate->Finish(point.GetValue()) == expected,
                 "retained native work returned different bytes after shutdown");

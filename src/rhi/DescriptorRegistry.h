@@ -57,6 +57,7 @@ namespace origo::rhi::detail
                           std::unique_ptr<BindlessBackend> backend);
         [[nodiscard]] std::optional<RhiError> Initialize();
         [[nodiscard]] BindlessInfo GetInfo() const { return m_Info; }
+        [[nodiscard]] BindlessBackend& GetBackend() { return *m_Backend; }
         [[nodiscard]] std::variant<DescriptorOwner, RhiError>
         CreateView(TextureHandle texture, std::string_view debugName);
         [[nodiscard]] std::variant<DescriptorOwner, RhiError>

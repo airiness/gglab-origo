@@ -25,12 +25,6 @@ namespace origo::rhi::detail
         std::span<const DescriptorReference> descriptors;
     };
 
-    struct BindingRequirements
-    {
-        uint64_t passSizeBytes = 0;
-        size_t pushSizeBytes = 0;
-    };
-
     struct BindingAccess
     {
         [[nodiscard]] static std::optional<RhiError>

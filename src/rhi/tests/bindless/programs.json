@@ -12,6 +12,19 @@
         "BindlessProbeAbi::Values",
         "BindlessProbeAbi::Record"
       ]
+    },
+    {
+      "name": "PipelineStages",
+      "source": "PipelineStages.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": ["uint"]
+    },
+    {
+      "name": "OtherTriangle",
+      "source": "PipelineStages.slang",
+      "binding": "bindless",
+      "entryPoints": ["makeVertex", "color"],
+      "bindlessStructuredTypes": ["uint"]
     }
   ]
 }

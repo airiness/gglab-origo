@@ -29,6 +29,7 @@ namespace origo::rhi::fake
         RecordBindings,
         CreateTexture,
         CreateBuffer,
+        CreatePipeline,
         DestroyResource,
         CreateStorage,
         DestroyStorage,
@@ -82,6 +83,7 @@ namespace origo::rhi::fake
         size_t storages = 0;
         size_t textures = 0;
         size_t buffers = 0;
+        size_t pipelines = 0;
         size_t surfaces = 0;
         size_t swapchains = 0;
         size_t swapchainImages = 0;

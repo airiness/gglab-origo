@@ -1,0 +1,209 @@
+#include "VulkanBindless.h"
+#include "VulkanCommandList.h"
+#include "VulkanDevice.h"
+#include "VulkanResults.h"
+
+#include <cstring>
+
+namespace origo::rhi::vulkan
+{
+    namespace
+    {
+        struct Module
+        {
+            explicit Module(VkDevice device) : device(device) {}
+            Module(const Module&) = delete;
+            ~Module()
+            {
+                if (module)
+                {
+                    vkDestroyShaderModule(device, module, nullptr);
+                }
+            }
+
+            std::optional<RhiError> Create(const PipelineShader& input)
+            {
+                name = input.entryPoint;
+                std::vector<uint32_t> words(input.bytecode.size() / sizeof(uint32_t));
+                std::memcpy(words.data(), input.bytecode.data(), input.bytecode.size());
+                const VkShaderModuleCreateInfo info{.sType =
+                                                        VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                                                    .codeSize = input.bytecode.size(),
+                                                    .pCode = words.data()};
+                VkShaderModule created{};
+                const auto result = vkCreateShaderModule(device, &info, nullptr, &created);
+                if (result != VK_SUCCESS)
+                {
+                    return Error("vkCreateShaderModule", name.c_str(), result);
+                }
+                module = created;
+                return {};
+            }
+
+            VkPipelineShaderStageCreateInfo Stage(VkShaderStageFlagBits stage) const
+            {
+                return {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                        .stage = stage,
+                        .module = module,
+                        .pName = name.c_str()};
+            }
+            VkDevice device;
+            VkShaderModule module{};
+            std::string name;
+        };
+
+        struct Pipeline final : detail::PipelineBackend
+        {
+            Pipeline(Device& owner, VkPipelineBindPoint point) : owner(owner), point(point) {}
+            ~Pipeline() override
+            {
+                if (pipeline && !owner.retainNative)
+                {
+                    vkDestroyPipeline(owner.device, pipeline, nullptr);
+                }
+            }
+            void Bind(detail::CommandStorage& storage) override
+            {
+                vkCmdBindPipeline(static_cast<GraphicsCommands&>(storage).commands, point,
+                                  pipeline);
+            }
+            Device& owner;
+            VkPipelineBindPoint point;
+            VkPipeline pipeline{};
+        };
+
+        VkFormat ColorFormat(TextureFormat format)
+        {
+            switch (format)
+            {
+            case TextureFormat::Rgba8Unorm:
+                return VK_FORMAT_R8G8B8A8_UNORM;
+            case TextureFormat::Bgra8Unorm:
+                return VK_FORMAT_B8G8R8A8_UNORM;
+            case TextureFormat::Rgba8Srgb:
+                return VK_FORMAT_R8G8B8A8_SRGB;
+            case TextureFormat::Bgra8Srgb:
+                return VK_FORMAT_B8G8R8A8_SRGB;
+            }
+            return VK_FORMAT_UNDEFINED;
+        }
+    }
+
+    detail::ComputeLimits Bindless::GetComputeLimits() const
+    {
+        return m_Owner.computeLimits;
+    }
+
+    detail::PipelineResult Bindless::CreatePipeline(const ComputePipelineDesc& desc)
+    {
+        Module module(m_Owner.device);
+        if (auto error = module.Create(desc.compute))
+        {
+            return std::move(*error);
+        }
+        const VkComputePipelineCreateInfo info{.sType =
+                                                   VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                               .stage = module.Stage(VK_SHADER_STAGE_COMPUTE_BIT),
+                                               .layout = m_Layout};
+        auto pipeline = std::make_unique<Pipeline>(m_Owner, VK_PIPELINE_BIND_POINT_COMPUTE);
+        const auto result = vkCreateComputePipelines(m_Owner.device, VK_NULL_HANDLE, 1, &info,
+                                                     nullptr, &pipeline->pipeline);
+        if (result != VK_SUCCESS)
+        {
+            return Error("vkCreateComputePipelines", module.name.c_str(), result);
+        }
+        return pipeline;
+    }
+
+    detail::PipelineResult Bindless::CreatePipeline(const GraphicsPipelineDesc& desc)
+    {
+        constexpr auto operation = "create graphics pipeline";
+        if (!m_Owner.shaderDrawParameters)
+        {
+            return detail::UsageError(operation, "shaderDrawParameters is not enabled");
+        }
+        // The pushed UBO and the color output both count in the fragment stage.
+        constexpr uint64_t fixedResources = 2;
+        if (fixedResources > m_Owner.maxPerStageResources ||
+            m_Info.resourceCapacity + fixedResources > m_Owner.maxPerStageUpdateAfterBindResources)
+        {
+            return detail::UsageError(
+                operation, "fragment resources and color attachment exceed per-stage limits");
+        }
+        const auto format = ColorFormat(desc.colorFormat);
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(m_Owner.gpu, format, &properties);
+        if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))
+        {
+            return detail::UsageError(operation, "unsupported color attachment format");
+        }
+        Module vertex(m_Owner.device);
+        if (auto error = vertex.Create(desc.vertex))
+        {
+            return std::move(*error);
+        }
+        Module fragment(m_Owner.device);
+        if (auto error = fragment.Create(desc.fragment))
+        {
+            return std::move(*error);
+        }
+        const VkPipelineShaderStageCreateInfo stages[]{
+            vertex.Stage(VK_SHADER_STAGE_VERTEX_BIT), fragment.Stage(VK_SHADER_STAGE_FRAGMENT_BIT)};
+        const VkPipelineRenderingCreateInfo rendering{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+            .colorAttachmentCount = 1,
+            .pColorAttachmentFormats = &format};
+        const VkPipelineVertexInputStateCreateInfo input{
+            VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        const VkPipelineInputAssemblyStateCreateInfo assembly{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+            .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+        const VkPipelineViewportStateCreateInfo viewport{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+            .viewportCount = 1,
+            .scissorCount = 1};
+        const VkPipelineRasterizationStateCreateInfo raster{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+            .polygonMode = VK_POLYGON_MODE_FILL,
+            .cullMode = static_cast<VkCullModeFlags>(
+                desc.cullMode == CullMode::Back ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE),
+            .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+            .lineWidth = 1.0f};
+        const VkPipelineMultisampleStateCreateInfo samples{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+            .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+        const VkPipelineColorBlendAttachmentState attachment{
+            .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                              VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT};
+        const VkPipelineColorBlendStateCreateInfo blend{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+            .attachmentCount = 1,
+            .pAttachments = &attachment};
+        const VkDynamicState states[]{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        const VkPipelineDynamicStateCreateInfo dynamic{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+            .dynamicStateCount = 2,
+            .pDynamicStates = states};
+        const VkGraphicsPipelineCreateInfo info{.sType =
+                                                    VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+                                                .pNext = &rendering,
+                                                .stageCount = 2,
+                                                .pStages = stages,
+                                                .pVertexInputState = &input,
+                                                .pInputAssemblyState = &assembly,
+                                                .pViewportState = &viewport,
+                                                .pRasterizationState = &raster,
+                                                .pMultisampleState = &samples,
+                                                .pColorBlendState = &blend,
+                                                .pDynamicState = &dynamic,
+                                                .layout = m_Layout};
+        auto pipeline = std::make_unique<Pipeline>(m_Owner, VK_PIPELINE_BIND_POINT_GRAPHICS);
+        const auto result = vkCreateGraphicsPipelines(m_Owner.device, VK_NULL_HANDLE, 1, &info,
+                                                      nullptr, &pipeline->pipeline);
+        if (result != VK_SUCCESS)
+        {
+            return Error("vkCreateGraphicsPipelines", vertex.name.c_str(), result);
+        }
+        return pipeline;
+    }
+}

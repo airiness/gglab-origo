@@ -37,6 +37,10 @@ namespace origo::rhi::vulkan
         std::string adapterName;
         Extent2D maxColorExtent{};
         uint64_t maxBufferSize = 0;
+        bool shaderDrawParameters = false;
+        uint32_t maxPerStageResources = 0;
+        uint32_t maxPerStageUpdateAfterBindResources = 0;
+        detail::ComputeLimits computeLimits{};
         bool retainNative = false;
         const char* presentFenceExtension = nullptr;
         GraphicsQueue graphics{*this};

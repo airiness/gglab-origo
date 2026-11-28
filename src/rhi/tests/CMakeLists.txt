@@ -22,6 +22,7 @@ add_executable(origo-rhi-contract-tests EXCLUDE_FROM_ALL
     FakeBackend.cpp
     FakeBackend.h
     ResourceContractTests.cpp
+    RhiTestAccess.h
 )
 if(WIN32)
     target_sources(origo-rhi-contract-tests PRIVATE WindowContractTests.cpp)
@@ -87,7 +88,8 @@ if(BUILD_TESTING)
                               bindless-arguments bindless-submit-retry bindless-cancel-rejected
                               bindless-close-failure bindless-growth-submit bindless-growth-cancel
                               bindless-device-lost bindless-execution-unknown bindless-shutdown
-                              bindless-shutdown-timeout)
+                              bindless-shutdown-timeout pipeline-descriptions pipeline-submit-retry
+                              pipeline-cancel)
         add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})
     endforeach()
     if(WIN32)

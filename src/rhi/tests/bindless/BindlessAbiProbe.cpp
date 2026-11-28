@@ -142,7 +142,9 @@ int main(int argc, char** argv)
         const auto fixture = MakeFixture();
 #ifdef ORIGO_BINDLESS_DEVICE_PROBE
         const auto shader = LoadShader<std::byte>(argv[1]);
-        CheckReadback(RunBindlessContainerProbe(shader, fixture, capacity, adapterFilter));
+        CheckReadback(RunBindlessContainerProbe(shader, fixture, capacity, adapterFilter,
+                                                std::filesystem::path(argv[1]).parent_path() /
+                                                    "PipelineStages.orsc"));
 #else
         const auto shader = LoadShader<uint32_t>(argv[1]);
         CheckReadback(RunBindlessProbe(shader, fixture, capacity, adapterFilter));

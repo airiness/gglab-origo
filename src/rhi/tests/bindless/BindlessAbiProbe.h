@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -81,8 +82,8 @@ namespace origo::rhi::test
     [[nodiscard]] std::vector<std::byte> RunBindlessProbe(std::span<const uint32_t> shader,
                                                           const Fixture& fixture, Capacity capacity,
                                                           std::string_view adapterFilter);
-    [[nodiscard]] std::vector<std::byte> RunBindlessContainerProbe(std::span<const std::byte> bytes,
-                                                                   const Fixture& fixture,
-                                                                   Capacity capacity,
-                                                                   std::string_view adapterFilter);
+    [[nodiscard]] std::vector<std::byte>
+    RunBindlessContainerProbe(std::span<const std::byte> bytes, const Fixture& fixture,
+                              Capacity capacity, std::string_view adapterFilter,
+                              const std::filesystem::path& pipelineArtifact);
 }

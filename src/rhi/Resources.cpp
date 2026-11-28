@@ -67,6 +67,10 @@ namespace origo::rhi
 
     void detail::DeviceResources::Collect()
     {
+        if (!owner.drained)
+        {
+            CollectPipelines();
+        }
         if (const auto value = ReclaimThrough())
         {
             if (owner.descriptors)

@@ -359,6 +359,16 @@ namespace origo::rhi::fake
             Gpu::DescriptorKey key;
         };
 
+        struct Pipeline final : detail::PipelineBackend
+        {
+            explicit Pipeline(Gpu& gpu) : resource(gpu, &LiveObjects::pipelines, "pipeline") {}
+            void Bind(detail::CommandStorage& storage) override
+            {
+                static_cast<Commands&>(storage).Use(resource.GetId());
+            }
+            Resource resource;
+        };
+
         struct Bindless final : detail::BindlessBackend
         {
             Bindless(Gpu& gpu, const BindlessDesc& request)
@@ -388,6 +398,26 @@ namespace origo::rhi::fake
             }
 
             BindlessInfo GetInfo() const override { return info; }
+            detail::ComputeLimits GetComputeLimits() const override
+            {
+                return {{1024, 1024, 64}, 1024};
+            }
+            detail::PipelineResult CreatePipeline(const GraphicsPipelineDesc&) override
+            {
+                return AllocatePipeline();
+            }
+            detail::PipelineResult CreatePipeline(const ComputePipelineDesc&) override
+            {
+                return AllocatePipeline();
+            }
+            detail::PipelineResult AllocatePipeline()
+            {
+                if (auto planned = gpu.Record(Operation::CreatePipeline))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                return std::make_unique<Pipeline>(gpu);
+            }
 
             WriteResult WriteTexture(uint32_t index, detail::TextureBackend& texture) override
             {

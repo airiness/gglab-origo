@@ -1,4 +1,5 @@
 #include "BindlessLayout.h"
+#include "SharedLayout.h"
 
 #include <origo/shader/BindlessAbi.h>
 
@@ -161,12 +162,14 @@ namespace origo::shaderc
             {
                 throw std::runtime_error("Bindless constant struct is missing OrigoShared");
             }
-            const auto size = push ? PushWords(*element) : element->getSize();
+            const std::string sharedType(name, length);
+            const auto size =
+                push ? PushWords(*element) : GetSharedConstantSize(*element, sharedType);
             if (size == 0 || size > (push ? abi::kPushDataSizeBytes : abi::kMaxPassConstantBytes))
             {
                 throw std::runtime_error("Bindless constant block exceeds the ABI size limit");
             }
-            block = BindlessBlock{std::string(name, length), static_cast<std::uint32_t>(size)};
+            block = BindlessBlock{sharedType, static_cast<std::uint32_t>(size)};
         }
 
         void MatchSlot(std::optional<BindlessBlock>& expected,

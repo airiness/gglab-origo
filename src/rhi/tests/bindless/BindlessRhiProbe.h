@@ -21,15 +21,28 @@ namespace origo::rhi::test
     struct ComputeDispatch
     {
         virtual ~ComputeDispatch() = default;
-        virtual void Dispatch(Queue& queue) = 0;
+        explicit ComputeDispatch(OwnedComputePipeline pipeline) : m_Pipeline(std::move(pipeline)) {}
+        void Dispatch(Queue& queue);
         virtual std::unique_ptr<GatedReadback> Block(Device& device, BufferHandle readback) = 0;
+
+    private:
+        OwnedComputePipeline m_Pipeline;
     };
 
     [[nodiscard]] BackendKind GetProbeBackend();
     [[nodiscard]] std::unique_ptr<ComputeDispatch>
-    CreateCompute(Device& device, std::span<const uint32_t> shader, std::string_view entryPoint);
+    CreateComputeDispatch(OwnedComputePipeline pipeline);
 
     void CheckIndependentBindings(Device& device, ComputeDispatch& compute, const Fixture& fixture);
+    void CheckPipelineCreation(Device& device, ComputeDispatch& gateProvider,
+                               const std::filesystem::path& artifact);
+    void CheckPipelineRollback(Device& device, const GraphicsPipelineDesc& graphics,
+                               const ComputePipelineDesc& compute);
+    void RecordTestDraw(Device& device, TextureHandle target);
+    void RecordTestDispatch(Queue& queue);
+    void ObservePipelineDestruction(Queue& queue, GraphicsPipelineHandle graphics,
+                                    ComputePipelineHandle compute);
+    std::array<unsigned, 2> NativePipelineDestructions();
     void CheckVersionReplacement(Device& device, ComputeDispatch& compute, const Fixture& fixture,
                                  bool submitOld);
 }
