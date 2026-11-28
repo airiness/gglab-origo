@@ -149,7 +149,8 @@ int main(int argc, char** argv)
                 capacity = kDefaultCapacity;
             }
 #ifdef ORIGO_BINDLESS_DEVICE_PROBE
-            else if ((argument == "--pipeline-bindings" || argument == "--draw-vertex-counts") &&
+            else if ((argument == "--pipeline-bindings" || argument == "--draw-vertex-counts" ||
+                      argument == "--color-attachment-lifetime") &&
                      deviceProbe.empty())
             {
                 deviceProbe = argument;
@@ -167,9 +168,12 @@ int main(int argc, char** argv)
             RunPipelineBindingsProbe(shader, adapterFilter);
             return 0;
         }
-        if (deviceProbe == "--draw-vertex-counts")
+        if (deviceProbe == "--draw-vertex-counts" || deviceProbe == "--color-attachment-lifetime")
         {
-            RunDrawVertexCountProbe(shader, adapterFilter);
+            const auto probe = deviceProbe == "--draw-vertex-counts"
+                                   ? DrawProbeCase::VertexCounts
+                                   : DrawProbeCase::ColorAttachmentLifetime;
+            RunDrawProbe(shader, adapterFilter, probe);
             return 0;
         }
         CheckReadback(RunBindlessContainerProbe(shader, MakeFixture(), capacity, adapterFilter,

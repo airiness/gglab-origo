@@ -36,6 +36,7 @@ namespace origo::rhi::test
     void CheckPipelineCreation(Device& device, const std::filesystem::path& artifact);
     void CheckPipelineBindings(Device& device, std::span<const std::byte> bytes);
     void CheckDrawVertexCounts(Device& device, std::span<const std::byte> bytes);
+    void CheckColorAttachmentLifetime(Device& device, std::span<const std::byte> bytes);
     void RunGatedWriteBuffer(const std::filesystem::path& artifact);
     void CheckPipelineRollback(Device& device, const GraphicsPipelineDesc& graphics,
                                const ComputePipelineDesc& compute);
@@ -43,6 +44,8 @@ namespace origo::rhi::test
     void ObservePipelineDestruction(Queue& queue, GraphicsPipelineHandle graphics,
                                     ComputePipelineHandle compute);
     std::array<unsigned, 2> NativePipelineDestructions();
+    void ObserveColorAttachmentDestruction(Device& device, TextureHandle target);
+    unsigned NativeColorAttachmentDestructions();
     void CheckVersionReplacement(Device& device, ComputeDispatch& compute, const Fixture& fixture,
                                  bool submitOld);
 }

@@ -20,6 +20,7 @@ namespace origo::rhi::test
     namespace
     {
         std::array<std::atomic_uint, 2> destructions{};
+        std::atomic_uint attachmentDestructions{};
 
         void __stdcall CountDestruction(void* count)
         {
@@ -174,6 +175,25 @@ namespace origo::rhi::test
     std::array<unsigned, 2> NativePipelineDestructions()
     {
         return {destructions[0].load(), destructions[1].load()};
+    }
+
+    void ObserveColorAttachmentDestruction(Device& device, TextureHandle target)
+    {
+        const auto& slot = RhiTestAccess::GetTextureSlot(device, target);
+        const auto& texture = static_cast<const d3d12::Texture&>(*slot.backend);
+        attachmentDestructions = 0;
+        d3d12::ComPtr<ID3DDestructionNotifier> notifier;
+        CheckHr(texture.resource->QueryInterface(IID_PPV_ARGS(&notifier)),
+                "query color attachment destruction notifier");
+        UINT cookie{};
+        CheckHr(notifier->RegisterDestructionCallback(CountDestruction, &attachmentDestructions,
+                                                      &cookie),
+                "observe color attachment destruction");
+    }
+
+    unsigned NativeColorAttachmentDestructions()
+    {
+        return attachmentDestructions.load();
     }
 
     void RecordTestDispatch(Queue& queue)

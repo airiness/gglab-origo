@@ -2,6 +2,7 @@
 #include "ContractTestSupport.h"
 #include "RhiTestAccess.h"
 #include "VulkanDevice.h"
+#include "VulkanResources.h"
 
 namespace
 {
@@ -22,6 +23,8 @@ namespace
     thread_local std::array<VkPipeline, 2> latestPipelines{};
     thread_local std::array<VkPipeline, 2> observedPipelines{};
     thread_local std::array<unsigned, 2> destructions{};
+    thread_local VkImageView observedAttachment = VK_NULL_HANDLE;
+    thread_local unsigned attachmentDestructions = 0;
 
     template <typename Function> Function Command(VkDevice device, const char* name)
     {
@@ -99,8 +102,30 @@ extern "C" VKAPI_ATTR void VKAPI_CALL vkDestroyPipeline(VkDevice device, VkPipel
     }
 }
 
+extern "C" VKAPI_ATTR void VKAPI_CALL vkDestroyImageView(VkDevice device, VkImageView view,
+                                                         const VkAllocationCallbacks* allocator)
+{
+    Command<PFN_vkDestroyImageView>(device, "vkDestroyImageView")(device, view, allocator);
+    if (observedAttachment && view == observedAttachment)
+    {
+        ++attachmentDestructions;
+    }
+}
+
 namespace origo::rhi::test
 {
+    void ObserveColorAttachmentDestruction(Device& device, TextureHandle target)
+    {
+        const auto& slot = detail::RhiTestAccess::GetTextureSlot(device, target);
+        observedAttachment = static_cast<const vulkan::ColorImage&>(*slot.backend).view;
+        attachmentDestructions = 0;
+    }
+
+    unsigned NativeColorAttachmentDestructions()
+    {
+        return attachmentDestructions;
+    }
+
     void ObservePipelineDestruction(Queue&, GraphicsPipelineHandle graphics, ComputePipelineHandle)
     {
         observedPipelines = latestPipelines;

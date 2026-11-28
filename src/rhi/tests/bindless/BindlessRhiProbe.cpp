@@ -377,12 +377,20 @@ namespace origo::rhi::test
         Check(std::move(device).Shutdown());
     }
 
-    void RunDrawVertexCountProbe(std::span<const std::byte> bytes, std::string_view adapterFilter)
+    void RunDrawProbe(std::span<const std::byte> bytes, std::string_view adapterFilter,
+                      DrawProbeCase probe)
     {
         constexpr BindlessDesc bindings{2, 3};
         auto instance = Take(Instance::Create({GetProbeBackend()}));
         auto device = CreateDevice(instance, bindings, adapterFilter, false);
-        CheckDrawVertexCounts(device, bytes);
+        if (probe == DrawProbeCase::VertexCounts)
+        {
+            CheckDrawVertexCounts(device, bytes);
+        }
+        else
+        {
+            CheckColorAttachmentLifetime(device, bytes);
+        }
         Check(std::move(device).Shutdown());
     }
 
