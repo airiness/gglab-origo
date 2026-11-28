@@ -1,0 +1,9 @@
+#pragma once
+
+#include <cstdint>
+
+namespace origo::shader
+{
+    inline constexpr std::uint32_t kToolProtocolVersion = @toolProtocolVersion@;
+    inline constexpr std::uint32_t kContainerFormatVersion = @containerFormatVersion@;
+}

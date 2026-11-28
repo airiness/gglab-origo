@@ -13,6 +13,23 @@ namespace origo::shaderc
 {
     namespace fs = std::filesystem;
 
+    namespace
+    {
+        std::string_view BindingName(shader::BindingStrategy binding)
+        {
+            switch (binding)
+            {
+            case shader::BindingStrategy::Default:
+                return "default";
+            case shader::BindingStrategy::VulkanMutableV1:
+                return "vulkan-mutable-v1";
+            case shader::BindingStrategy::D3d12DirectV1:
+                return "d3d12-direct-v1";
+            }
+            throw std::logic_error("Unknown binding strategy in validated container");
+        }
+    }
+
     std::vector<std::byte> ReadFile(const fs::path& path)
     {
         std::ifstream stream(path, std::ios::binary | std::ios::ate);
@@ -75,8 +92,8 @@ namespace origo::shaderc
                                : entry.key.stage == ShaderStage::Vertex ? "vertex"
                                                                         : "fragment";
             std::cout << '[' << index << "] " << (spirv ? "spirv_1_6" : "sm_6_6")
-                      << " binding=default variant=0x" << std::hex << entry.key.variantId
-                      << std::dec << " stage=" << stage
+                      << " binding=" << BindingName(entry.key.binding) << " variant=0x" << std::hex
+                      << entry.key.variantId << std::dec << " stage=" << stage
                       << " entry=" << std::quoted(entry.entryPoint)
                       << " offset=" << (entry.bytecode.data() - bytes.data())
                       << " bytes=" << entry.bytecode.size();

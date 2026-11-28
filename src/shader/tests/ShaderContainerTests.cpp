@@ -1,7 +1,7 @@
 #include <origo/shader/ShaderContainer.h>
 
 #include "ShaderContainerFormat.h"
-#include "ShaderContainerWriter.h"
+#include <origo/shader/ShaderContainerWriter.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -116,6 +116,10 @@ namespace
             ContainerError::InvalidDirectory);
         bad(wire::kSlangVersionSizeOffset, std::uint32_t{0}, ContainerError::InvalidProvenance);
         bad(entry + wire::kStageOffset, std::uint32_t{0}, ContainerError::UnknownKey);
+        bad(entry + wire::kBindingOffset,
+            static_cast<std::uint32_t>(BindingStrategy::D3d12DirectV1), ContainerError::UnknownKey);
+        constexpr std::uint32_t kUnknownBindingEncoding = 3;
+        bad(entry + wire::kBindingOffset, kUnknownBindingEncoding, ContainerError::UnknownKey);
         bad(entry + wire::kEntrySize + wire::kProfileOffset, std::uint32_t{1},
             ContainerError::DuplicateKey);
         auto unsorted = bytes;
@@ -136,6 +140,31 @@ namespace
         bad(entry + wire::kBytecodeSizeOffset, std::uint64_t{0}, ContainerError::InvalidBytecode);
         bad(entry + wire::kBytecodeOffset, code + 4, ContainerError::InvalidDirectory);
     }
+
+    void CheckBindlessKeys()
+    {
+        auto spirv = kEntries[1];
+        auto dxil = kEntries[0];
+        spirv.key.binding = BindingStrategy::VulkanMutableV1;
+        dxil.key.binding = BindingStrategy::D3d12DirectV1;
+        const ShaderEntry entries[]{spirv, dxil};
+        const auto encoded = EncodeShaderContainer(kIdentity, kProvenance, entries);
+        Require(std::holds_alternative<std::vector<std::byte>>(encoded), "Bindless keys rejected");
+        const auto parsed = ShaderContainer::Open(std::get<std::vector<std::byte>>(encoded));
+        Require(std::holds_alternative<ShaderContainer>(parsed), "Bindless directory rejected");
+        const auto& container = std::get<ShaderContainer>(parsed);
+        for (const auto& entry : entries)
+        {
+            Require(std::holds_alternative<ShaderEntry>(container.FindEntry(kIdentity, entry.key)),
+                    "Bindless key lookup failed");
+        }
+        ExpectError(container.FindEntry(kIdentity, kSpirv), ContainerError::EntryNotFound,
+                    "Bindless is not the default strategy");
+        std::swap(dxil.key.binding, spirv.key.binding);
+        const ShaderEntry wrongProfile[]{spirv, dxil};
+        ExpectError(EncodeShaderContainer(kIdentity, kProvenance, wrongProfile),
+                    ContainerError::UnknownKey, "Crossed bindless strategies");
+    }
 }
 
 int main()
@@ -148,6 +177,7 @@ int main()
     unaligned.insert(unaligned.end(), bytes.begin(), bytes.end());
     CheckViews(Bytes(unaligned).subspan(1));
     CheckMalformed(bytes);
+    CheckBindlessKeys();
     const ShaderEntry duplicates[]{kEntries[1], kEntries[1]};
     ExpectError(EncodeShaderContainer(kIdentity, {"2026.22.1", {}, 0, 0}, duplicates),
                 ContainerError::DuplicateKey, "Writer duplicate detection");

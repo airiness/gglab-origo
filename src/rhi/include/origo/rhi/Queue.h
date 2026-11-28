@@ -9,6 +9,11 @@
 
 namespace origo::rhi
 {
+    namespace detail
+    {
+        struct RhiTestAccess;
+    }
+
     // Swapchain.h defines these.
     class AcquiredImage;
     struct SubmittedImage;
@@ -71,7 +76,8 @@ namespace origo::rhi
         friend class Device;
         friend class CommandList;
         friend class Swapchain;
-        friend struct DeviceAccess;
+        friend struct detail::BindingAccess;
+        friend struct detail::RhiTestAccess;
 
         struct Impl;
         explicit Queue(std::unique_ptr<Impl> impl);

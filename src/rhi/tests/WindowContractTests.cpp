@@ -1,4 +1,5 @@
 #include "ContractTestSupport.h"
+#include "BindingArguments.h"
 
 namespace origo::rhi::tests
 {
@@ -17,10 +18,11 @@ namespace origo::rhi::tests
 
         struct Window
         {
-            explicit Window(fake::Gpu& gpu)
+            explicit Window(fake::Gpu& gpu, std::optional<rhi::BindlessDesc> bindless = {})
                 : instance(fake::CreateInstance(gpu)),
                   surface(Take(rhi::Surface::Create(instance, {}))),
-                  device(CreateDevice(instance, &surface)), queue(device.GetGraphicsQueue()),
+                  device(CreateDevice(instance, &surface, bindless)),
+                  queue(device.GetGraphicsQueue()),
                   swapchain(Take(rhi::Swapchain::Create(device, queue, surface, {kExtent})))
             {
             }
@@ -580,6 +582,42 @@ namespace origo::rhi::tests
             RequireClean(gpu);
         }
 
+        void CheckBindlessReturn()
+        {
+            fake::Gpu gpu;
+            {
+                Window window(gpu, rhi::BindlessDesc{2, 3});
+                auto buffer = Take(window.device.CreateBuffer(
+                    {128, rhi::MemoryUsage::Dynamic, rhi::BufferUsage::ShaderRead}));
+                auto view = Take(window.device.CreateRawBufferSrv(buffer.GetHandle(), {0, 64}));
+                auto frame = RecordFrame(window, kCyan);
+                const std::array<detail::DescriptorReference, 1> references{view.GetHandle()};
+                Check(
+                    detail::BindingAccess::RecordCompute(frame.list, {.descriptors = references}));
+                buffer.Reset();
+                view.Reset();
+                auto returned = Take<rhi::ReturnedImage>(
+                    window.swapchain.CancelAcquired(std::move(frame.image), std::move(frame.list)));
+                Require(returned.point.GetValue() == 1 && gpu.live.descriptors == 2 &&
+                            gpu.live.buffers == 0 && gpu.bindings.size() == 1,
+                        "return commands retained the discarded bindless work");
+
+                const auto firstCall = [&](Operation operation)
+                { return std::ranges::find(gpu.calls, operation, &fake::Call::operation); };
+                Require(firstCall(Operation::Reset) < firstCall(Operation::DestroyDescriptor) &&
+                            firstCall(Operation::DestroyDescriptor) <
+                                firstCall(Operation::DestroyResource) &&
+                            firstCall(Operation::DestroyResource) < firstCall(Operation::Submit),
+                        "image return did not discard bindless references before reusing the "
+                        "reservation");
+                Present(window, std::move(returned.image));
+                Confirm(window.queue, returned.point);
+                RequireFrames(gpu, {{1, 0, 1, kReturnColor}});
+                Close(window);
+            }
+            RequireClean(gpu);
+        }
+
         struct ContractCase
         {
             std::string_view name;
@@ -609,6 +647,7 @@ namespace origo::rhi::tests
             {"window-rebuild-device-lost",
              [] { CheckWindowRebuildFault(RhiErrorKind::DeviceLost); }},
             {"window-expired-acquisition", CheckExpiredAcquisition},
+            {"window-bindless-return", CheckBindlessReturn},
         };
     }
 

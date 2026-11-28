@@ -3,15 +3,16 @@ include("${origoRoot}/cmake/Json.cmake")
 include("${origoRoot}/cmake/Slang.cmake")
 get_property(slangLibrary TARGET origo_slang_compiler PROPERTY IMPORTED_LOCATION)
 set(compilerComponents "${slangLibrary}")
-if(TARGET origo_rhi_vulkan)
+get_property(shaderProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
+if("spirv_1_6" IN_LIST shaderProfiles)
     list(APPEND compilerComponents "${ORIGO_SLANG_SPIRV_OPTIMIZER}")
 endif()
-if(TARGET origo_rhi_d3d12)
+if("sm_6_6" IN_LIST shaderProfiles)
     include("${origoRoot}/cmake/Dxc.cmake")
     list(APPEND compilerComponents "${ORIGO_DXC_BIN}/dxcompiler.dll" "${ORIGO_DXC_BIN}/dxil.dll")
 endif()
 
-add_library(origo_shader_manifest STATIC Manifest.cpp Manifest.h)
+add_library(origo_shader_manifest STATIC Fnv1a.h Manifest.cpp Manifest.h)
 origo_set_msvc_options(origo_shader_manifest)
 target_compile_features(origo_shader_manifest PUBLIC cxx_std_23)
 target_link_libraries(origo_shader_manifest PRIVATE nlohmann_json::nlohmann_json)
@@ -19,6 +20,10 @@ origo_source_tree(origo_shader_manifest .)
 set_property(TARGET origo_shader_manifest PROPERTY FOLDER "Tools")
 
 add_executable(origo-shaderc
+    BindlessLayout.cpp
+    BindlessLayout.h
+    BindlessResources.cpp
+    BindlessResources.h
     ContainerFiles.cpp
     ContainerFiles.h
     Main.cpp
@@ -36,9 +41,9 @@ if(WIN32)
     target_link_libraries(origo-shaderc PRIVATE version)
 endif()
 origo_set_msvc_options(origo-shaderc)
+origo_configure_shader_versions(origo-shaderc)
 target_compile_features(origo-shaderc PRIVATE cxx_std_23)
 target_compile_definitions(origo-shaderc PRIVATE ORIGO_SLANG_VERSION="${ORIGO_SLANG_VERSION}")
-target_include_directories(origo-shaderc PRIVATE "${origoRoot}/src/shader")
 target_link_libraries(origo-shaderc PRIVATE origo_slang_compiler origo::shader origo_shader_manifest)
 set_property(TARGET origo-shaderc PROPERTY FOLDER "Tools")
 origo_source_tree(origo-shaderc .)

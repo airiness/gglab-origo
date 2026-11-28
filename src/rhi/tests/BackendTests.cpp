@@ -67,7 +67,8 @@ namespace
 
     std::filesystem::path GetExecutableDirectory()
     {
-        std::wstring path(32768, L'\0');
+        constexpr DWORD kMaxModulePathChars = 32'768;
+        std::wstring path(kMaxModulePathChars, L'\0');
         const DWORD length =
             GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
         Require(length != 0 && length < path.size(), "executable path unavailable");

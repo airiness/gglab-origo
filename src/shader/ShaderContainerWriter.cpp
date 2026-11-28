@@ -1,6 +1,7 @@
-#include "ShaderContainerWriter.h"
+#include <origo/shader/ShaderContainerWriter.h>
 
 #include "ShaderContainerFormat.h"
+#include "ShaderVersions.h"
 
 #include <algorithm>
 #include <limits>
@@ -39,7 +40,7 @@ namespace origo::shader
 
         bytes.resize(wire::kHeaderSize + ordered.size() * wire::kEntrySize);
         wire::Store(bytes, wire::kMagicOffset, wire::kMagic);
-        wire::Store(bytes, wire::kVersionOffset, wire::kVersion);
+        wire::Store(bytes, wire::kVersionOffset, kContainerFormatVersion);
         wire::Store(bytes, wire::kProgramIdOffset, identity.programId);
         wire::Store(bytes, wire::kLayoutSignatureOffset, identity.layoutSignature);
         wire::Store(bytes, wire::kCompilerOptionsHashOffset, provenance.compilerOptionsHash);
@@ -80,7 +81,8 @@ namespace origo::shader
             wire::Store(record, wire::kStageOffset, static_cast<std::uint32_t>(entry.key.stage));
             for (std::size_t axis = 0; axis < entry.threadGroupSize.size(); ++axis)
             {
-                wire::Store(record, wire::kGroupSizeOffset + 4 * axis, entry.threadGroupSize[axis]);
+                wire::Store(record, wire::kGroupSizeOffset + sizeof(std::uint32_t) * axis,
+                            entry.threadGroupSize[axis]);
             }
             wire::Store(record, wire::kNameSizeOffset,
                         static_cast<std::uint32_t>(entry.entryPoint.size()));

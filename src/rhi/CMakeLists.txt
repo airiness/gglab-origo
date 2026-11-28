@@ -1,7 +1,20 @@
+# RHI internals use the exported ABI definitions at compile time.
+function(origo_include_rhi_internals target)
+    target_include_directories(${target} PRIVATE
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}"
+        "$<TARGET_PROPERTY:origo_shader,HEADER_DIRS>"
+    )
+endfunction()
+
 add_library(origo_rhi STATIC
     AdapterSelection.cpp
     Backend.h
+    BindingArguments.h
+    Bindless.cpp
+    BindlessLimits.h
     CommandList.cpp
+    DescriptorRegistry.cpp
+    DescriptorRegistry.h
     Device.cpp
     Instance.cpp
     Queue.cpp
@@ -12,6 +25,7 @@ add_library(origo_rhi STATIC
 )
 add_library(origo::rhi ALIAS origo_rhi)
 origo_set_msvc_options(origo_rhi)
+origo_include_rhi_internals(origo_rhi)
 target_compile_features(origo_rhi PUBLIC cxx_std_20)
 target_compile_definitions(origo_rhi PUBLIC
     ORIGO_RHI_HAS_VULKAN=$<BOOL:${ORIGO_ENABLE_VULKAN}>
@@ -24,6 +38,7 @@ target_sources(origo_rhi PUBLIC
     FILES
         include/origo/rhi/AdapterInfo.h
         include/origo/rhi/AdapterSelection.h
+        include/origo/rhi/Bindless.h
         include/origo/rhi/Buffer.h
         include/origo/rhi/CommandList.h
         include/origo/rhi/Device.h
@@ -48,6 +63,8 @@ include("${PROJECT_SOURCE_DIR}/cmake/AllocatorDependencies.cmake")
 set(origo_vulkan_sources
     vulkan/VulkanAdapters.cpp
     vulkan/VulkanAdapters.h
+    vulkan/VulkanBindless.cpp
+    vulkan/VulkanBindless.h
     vulkan/VulkanCommandList.cpp
     vulkan/VulkanCommandList.h
     vulkan/VulkanDevice.cpp
@@ -76,7 +93,8 @@ if(ORIGO_ENABLE_VULKAN)
     add_library(origo_rhi_vulkan OBJECT ${origo_vulkan_sources})
     origo_set_msvc_options(origo_rhi_vulkan)
     target_compile_features(origo_rhi_vulkan PRIVATE cxx_std_20)
-    target_include_directories(origo_rhi_vulkan PRIVATE . include)
+    origo_include_rhi_internals(origo_rhi_vulkan)
+    target_include_directories(origo_rhi_vulkan PRIVATE include)
     target_include_directories(origo_rhi_vulkan SYSTEM PRIVATE "${origo_vma_SOURCE_DIR}/include")
     target_link_libraries(origo_rhi_vulkan PRIVATE origo::core origo_vulkan_loader)
     target_link_libraries(origo_rhi PRIVATE origo_rhi_vulkan)
@@ -88,6 +106,8 @@ endif()
 set(origo_d3d12_sources
     d3d12/D3D12Adapters.cpp
     d3d12/D3D12Adapters.h
+    d3d12/D3D12Bindless.cpp
+    d3d12/D3D12Bindless.h
     d3d12/D3D12CommandList.cpp
     d3d12/D3D12CommandList.h
     d3d12/D3D12Device.cpp
@@ -122,7 +142,8 @@ if(ORIGO_ENABLE_D3D12)
     add_library(origo_rhi_d3d12 OBJECT ${origo_d3d12_sources})
     origo_set_msvc_options(origo_rhi_d3d12)
     target_compile_features(origo_rhi_d3d12 PRIVATE cxx_std_20)
-    target_include_directories(origo_rhi_d3d12 PRIVATE . include)
+    origo_include_rhi_internals(origo_rhi_d3d12)
+    target_include_directories(origo_rhi_d3d12 PRIVATE include)
     target_include_directories(origo_rhi_d3d12 SYSTEM BEFORE PRIVATE "${ORIGO_AGILITY_NATIVE}/include")
     target_include_directories(origo_rhi_d3d12 SYSTEM PRIVATE "${origo_d3d12ma_SOURCE_DIR}/include")
     target_compile_definitions(origo_rhi_d3d12 PRIVATE ORIGO_AGILITY_PACKAGE_VERSION="${ORIGO_AGILITY_PACKAGE_VERSION}")

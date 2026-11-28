@@ -19,8 +19,14 @@ namespace origo::rhi::d3d12
         const std::vector<BackendDetail>& GetBackendDetails() const override { return details; }
         std::variant<std::vector<AdapterCandidate>, RhiError>
         Enumerate(const detail::SurfaceBackend* surface) override;
+        std::variant<std::vector<AdapterCandidate>, RhiError>
+        EnumerateBindless(const detail::SurfaceBackend* surface,
+                          const BindlessDesc& request) override;
         std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
         CreateDevice(uint32_t index, const detail::SurfaceBackend* surface) override;
+        std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
+        CreateBindlessDevice(uint32_t index, const detail::SurfaceBackend* surface,
+                             const BindlessDesc& request) override;
         std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
         CreateSurface(Win32WindowHandle window) override;
         void RetainNativeUntilExit() override { retainUntilExit = true; }
@@ -35,5 +41,12 @@ namespace origo::rhi::d3d12
         std::vector<Adapter> adapters;
         bool presentation = false;
         bool retainUntilExit = false;
+
+    private:
+        std::variant<std::vector<AdapterCandidate>, RhiError>
+        EnumerateAdapters(const detail::SurfaceBackend* surface, const BindlessDesc* request);
+        std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
+        CreateDevice(uint32_t index, const detail::SurfaceBackend* surface,
+                     const BindlessDesc* request);
     };
 }

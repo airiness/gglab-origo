@@ -26,6 +26,7 @@ namespace origo::rhi::tests
     // Returns true when the name identifies a window contract.
     bool RunWindowContract(std::string_view name);
     bool RunResourceContract(std::string_view name);
+    bool RunBindlessContract(std::string_view name);
 
     inline void Require(bool condition, const std::string& message)
     {
@@ -63,12 +64,15 @@ namespace origo::rhi::tests
         throw std::runtime_error("unexpected RHI result");
     }
 
-    inline rhi::Device CreateDevice(rhi::Instance& instance, const rhi::Surface* surface = nullptr)
+    inline rhi::Device CreateDevice(rhi::Instance& instance, const rhi::Surface* surface = nullptr,
+                                    std::optional<rhi::BindlessDesc> bindless = {})
     {
-        const auto candidates = Take(instance.EnumerateAdapters({.surface = surface}));
+        const auto candidates =
+            Take(instance.EnumerateAdapters({.surface = surface, .bindless = bindless}));
         Require(candidates.size() == 1 && candidates.front().rejectionReasons.empty(),
                 "the fake adapter is not usable");
-        return Take(instance.CreateDevice(candidates.front().id, {.presentation = surface}));
+        return Take(instance.CreateDevice(candidates.front().id,
+                                          {.presentation = surface, .bindless = bindless}));
     }
 
     inline void RequireNoViolations(const fake::Gpu& gpu)
@@ -84,7 +88,8 @@ namespace origo::rhi::tests
         RequireNoViolations(gpu);
         const auto& live = gpu.live;
         Require(!live.instances && !live.devices && !live.storages && !live.textures &&
-                    !live.buffers && !live.surfaces && !live.swapchains && !live.swapchainImages,
+                    !live.buffers && !live.surfaces && !live.swapchains && !live.swapchainImages &&
+                    !live.bindless && !live.descriptors,
                 "native objects remained after teardown");
     }
 

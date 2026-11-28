@@ -4,7 +4,7 @@ import unittest
 
 from apps.sandbox.tests import run_window_checks as runner
 from tools.vulkan_layers import VALIDATION_LAYER
-from tools.window_checks import MAX_COMMAND_POOLS, check_releases
+from tools.window_checks import check_releases
 
 
 BASE_WSI = "base WSI (reacquire proof; device idle at shutdown)"
@@ -86,10 +86,11 @@ class WindowChecksTests(unittest.TestCase):
     def test_command_pools_stay_within_the_frame_slot_bound(self):
         pool = ("vkCreateCommandPool(device, pCreateInfo, pAllocator, pCommandPool) returns VkResult VK_SUCCESS (0):\n"
                 "    device: VkDevice = D\n")
-        self.assertEqual(runner.check_api_dump(pool * MAX_COMMAND_POOLS, [])["commandPools"],
-                         MAX_COMMAND_POOLS)
+        budget = runner.MAX_COMMAND_POOLS
+        calls = runner.check_api_dump(pool * budget, [], max_command_pools=budget)
+        self.assertEqual(calls["commandPools"], budget)
         with self.assertRaisesRegex(ValueError, "command pools"):
-            runner.check_api_dump(pool * (MAX_COMMAND_POOLS + 1), [])
+            runner.check_api_dump(pool * (budget + 1), [], max_command_pools=budget)
 
     def test_sync_requires_layer_and_feature_evidence(self):
         layer = '[Vulkan Loader] INFO | LAYER: Inserted device layer "VK_LAYER_KHRONOS_validation"\n'

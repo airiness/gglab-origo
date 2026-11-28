@@ -1,9 +1,11 @@
-#include "../RhiImpl.h"
+#include "TestExitCode.h"
+
 #include "../d3d12/D3D12Device.h"
 #include "../d3d12/D3D12Fence.h"
 #include "../d3d12/D3D12Resources.h"
 #include "../d3d12/D3D12Results.h"
 #include "DynamicBufferTests.h"
+#include "RhiTestAccess.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -11,42 +13,21 @@
 #include <utility>
 #include <vector>
 
-namespace origo::rhi
-{
-    struct DeviceAccess
-    {
-        static d3d12::Device& Native(Device& device)
-        {
-            return static_cast<d3d12::Device&>(*device.m_Impl->backend);
-        }
-
-        static d3d12::Buffer& GetNativeBuffer(Device& device, BufferHandle handle)
-        {
-            auto& slot = *device.m_Impl->resources.buffers.Find(handle);
-            return static_cast<d3d12::Buffer&>(*slot.backend);
-        }
-
-        static void RecordUncheckedTextureBarrier(Device& device, TextureHandle handle,
-                                                  const TextureTransition& transition)
-        {
-            auto& owner = *device.m_Impl;
-            auto& queue = *owner.graphics.m_Impl;
-            auto& texture = *owner.resources.textures.Find(handle);
-            queue.UseResource(texture);
-            queue.RecordTextureBarrier(texture, transition);
-        }
-    };
-}
-
 namespace
 {
     namespace rhi = origo::rhi;
     namespace d3d12 = rhi::d3d12;
     using rhi::CompletionStatus;
     using rhi::RhiErrorKind;
+    using rhi::detail::RhiTestAccess;
 
     constexpr uint64_t kShortWaitNs = 2'000'000;
     constexpr uint64_t kWaitNs = 5'000'000'000;
+
+    d3d12::Device& GetNativeDevice(rhi::Device& device)
+    {
+        return static_cast<d3d12::Device&>(RhiTestAccess::GetDeviceBackend(device));
+    }
 
     void Require(bool condition, const char* message)
     {
@@ -93,7 +74,7 @@ namespace
 
     struct QueueGate
     {
-        explicit QueueGate(rhi::Device& device) : native(rhi::DeviceAccess::Native(device))
+        explicit QueueGate(rhi::Device& device) : native(GetNativeDevice(device))
         {
             Check(native.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)),
                   "create test gate");
@@ -128,7 +109,8 @@ namespace
             device, {[&] { gate.Block(); }, [&] { gate.Release(); },
                      [&](size_t slot, rhi::BufferHandle handle)
                      {
-                         const auto& buffer = rhi::DeviceAccess::GetNativeBuffer(device, handle);
+                         const auto& buffer = static_cast<const d3d12::Buffer&>(
+                             RhiTestAccess::GetBufferBackend(device, handle));
                          D3D12_HEAP_PROPERTIES properties{};
                          Check(buffer.resource->GetHeapProperties(&properties, nullptr),
                                "get Dynamic buffer heap properties");
@@ -163,7 +145,7 @@ namespace
     // Cancellation resets a pending batch's storage before releasing its recorded resources.
     void CheckStorageReset(rhi::Device& device)
     {
-        auto& native = rhi::DeviceAccess::Native(device);
+        auto& native = GetNativeDevice(device);
         auto storage = Take(native.graphics.CreateStorage());
         constexpr rhi::TextureDesc target{2, 2};
         constexpr rhi::AccessScope color{rhi::PipelineStage::ColorAttachmentOutput,
@@ -191,7 +173,7 @@ namespace
 
     void CheckCancelAfterCloseFailure(rhi::Device& device)
     {
-        const auto& messages = rhi::DeviceAccess::Native(device).diagnostics.messages;
+        const auto& messages = GetNativeDevice(device).diagnostics.messages;
         Require(messages.Get() != nullptr, "the close failure test requires the Debug Layer");
         auto texture = Take(device.CreateTexture({2, 2}));
         auto& queue = device.GetGraphicsQueue();
@@ -209,7 +191,7 @@ namespace
                     "the public RHI accepted an incompatible barrier");
             Require(messages->GetNumStoredMessagesAllowedByRetrievalFilter() == messageIndex,
                     "the rejected public barrier reached native recording");
-            rhi::DeviceAccess::RecordUncheckedTextureBarrier(device, texture.GetHandle(), invalid);
+            RhiTestAccess::RecordUncheckedTextureBarrier(device, texture.GetHandle(), invalid);
             if (submitBeforeCancel)
             {
                 const auto submit = queue.Submit(std::move(list));
@@ -302,7 +284,7 @@ namespace
             Require(std::get<rhi::RhiError>(otherQueue.Wait(pending, 0)).kind ==
                         RhiErrorKind::InvalidUsage,
                     "another device accepted the gated queue's point");
-            rhi::DeviceAccess::Native(device).device->RemoveDevice();
+            GetNativeDevice(device).device->RemoveDevice();
             const auto removed = std::get<rhi::RhiError>(queue.Wait(pending, kWaitNs));
             Require(removed.kind == RhiErrorKind::DeviceLost &&
                         removed.operation == "ID3D12Fence::GetCompletedValue",
@@ -392,7 +374,7 @@ int main(int argc, char** argv)
             std::cout << mode << ": passed\n";
             ++tested;
         }
-        return tested ? 0 : 77;
+        return tested ? 0 : static_cast<int>(origo::rhi::tests::ExitCode::NoAdapter);
     }
     catch (const std::exception& error)
     {

@@ -9,6 +9,12 @@ namespace origo::rhi
 {
     namespace
     {
+        bool IsShaderStage(PipelineStage stage)
+        {
+            return stage == PipelineStage::VertexShader || stage == PipelineStage::FragmentShader ||
+                   stage == PipelineStage::ComputeShader;
+        }
+
         bool IsAccessScope(AccessScope scope)
         {
             switch (scope.stage)
@@ -21,6 +27,13 @@ namespace origo::rhi
                 return scope.access == Access::CopyRead || scope.access == Access::CopyWrite;
             case PipelineStage::Host:
                 return scope.access == Access::HostRead;
+            case PipelineStage::VertexShader:
+            case PipelineStage::FragmentShader:
+            case PipelineStage::ComputeShader:
+                return scope.access == Access::None || scope.access == Access::ShaderRead ||
+                       scope.access == Access::ConstantRead ||
+                       (scope.stage == PipelineStage::ComputeShader &&
+                        scope.access == Access::ShaderReadWrite);
             }
             return false;
         }
@@ -39,6 +52,8 @@ namespace origo::rhi
                 return core::HasAnyFlags(texture.desc.usage, TextureUsage::CopyDestination);
             case ImageLayout::Present:
                 return texture.swapchainImage;
+            case ImageLayout::ShaderReadOnly:
+                return core::HasAnyFlags(texture.desc.usage, TextureUsage::Sampled);
             }
             return false;
         }
@@ -73,7 +88,13 @@ namespace origo::rhi
                 return (layout == ImageLayout::CopyDestination ||
                         layout == ImageLayout::Undefined) &&
                        core::HasAnyFlags(usage, TextureUsage::CopyDestination);
+            case Access::ShaderRead:
+                return (layout == ImageLayout::ShaderReadOnly ||
+                        layout == ImageLayout::Undefined) &&
+                       core::HasAnyFlags(usage, TextureUsage::Sampled);
             case Access::HostRead:
+            case Access::ShaderReadWrite:
+            case Access::ConstantRead:
                 return false;
             }
             return false;
@@ -91,6 +112,12 @@ namespace origo::rhi
                 return core::HasAnyFlags(desc.usage, BufferUsage::CopyDestination);
             case Access::HostRead:
                 return desc.memoryUsage == MemoryUsage::Readback;
+            case Access::ShaderRead:
+                return core::HasAnyFlags(desc.usage, BufferUsage::ShaderRead);
+            case Access::ShaderReadWrite:
+                return core::HasAnyFlags(desc.usage, BufferUsage::ShaderReadWrite);
+            case Access::ConstantRead:
+                return core::HasAnyFlags(desc.usage, BufferUsage::ConstantBuffer);
             case Access::ColorAttachmentWrite:
                 return false;
             }
@@ -214,6 +241,8 @@ namespace origo::rhi
         }
         if (transition.after == ImageLayout::Undefined || !IsAccessScope(transition.source) ||
             !IsAccessScope(transition.destination) ||
+            (!queue.owner.descriptors && (IsShaderStage(transition.source.stage) ||
+                                          IsShaderStage(transition.destination.stage))) ||
             !IsTextureScope(texture->desc.usage, transition.before, transition.source) ||
             !IsTextureScope(texture->desc.usage, transition.after, transition.destination) ||
             !IsTextureLayout(*texture, transition.before) ||
@@ -253,6 +282,8 @@ namespace origo::rhi
             return detail::UsageError(operation, "buffer is mapped");
         }
         if (!IsAccessScope(source) || !IsAccessScope(destination) ||
+            (!queue.owner.descriptors &&
+             (IsShaderStage(source.stage) || IsShaderStage(destination.stage))) ||
             !IsBufferAccess(buffer->desc, source.access) ||
             !IsBufferAccess(buffer->desc, destination.access))
         {

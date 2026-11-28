@@ -1,3 +1,5 @@
+#include "TestExitCode.h"
+
 #include <origo/rhi/Instance.h>
 
 #include <algorithm>
@@ -593,7 +595,7 @@ int main(int argc, char** argv)
         {
             const auto error = rhi::DescribeSelectionFailure(selection, "readback device");
             std::cout << error.message << '\n';
-            return 77;
+            return static_cast<int>(origo::rhi::tests::ExitCode::NoAdapter);
         }
         return 0;
     }

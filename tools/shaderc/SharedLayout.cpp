@@ -1,5 +1,7 @@
 #include "SharedLayout.h"
 
+#include "Fnv1a.h"
+
 #include "Manifest.h"
 
 #include <limits>
@@ -290,17 +292,17 @@ namespace origo::shaderc
             return std::nullopt;
         }
 
+        constexpr std::uint64_t kLayoutSignatureEncodingVersion = 1;
+
         struct LayoutHash
         {
-            std::uint64_t value = 14695981039346656037ull;
-
-            void Byte(unsigned char byte) { value = (value ^ byte) * 1099511628211ull; }
+            std::uint64_t value = kFnv1aOffsetBasis;
 
             void Number(std::uint64_t number)
             {
                 for (unsigned i = 0; i < 64; i += 8)
                 {
-                    Byte(static_cast<unsigned char>(number >> i));
+                    AppendFnv1aByte(value, static_cast<unsigned char>(number >> i));
                 }
             }
 
@@ -309,7 +311,7 @@ namespace origo::shaderc
                 Number(text.size());
                 for (char byte : text)
                 {
-                    Byte(static_cast<unsigned char>(byte));
+                    AppendFnv1aByte(value, static_cast<unsigned char>(byte));
                 }
             }
 
@@ -336,9 +338,43 @@ namespace origo::shaderc
     }
 
     std::map<SharedLayout::Key, SharedLayout::Use>
-    SharedLayout::CollectUses(slang::ProgramLayout& program, const std::string& location)
+    SharedLayout::CollectUses(slang::ProgramLayout& program, const std::string& location,
+                              const std::vector<std::string>& bindlessStructuredTypes)
     {
         std::map<Key, Use> reflected;
+        const auto add = [&](Type& type, const Key& key, bool checkStride = false)
+        {
+            const auto& [name, usage] = key;
+            const auto description = name + " (" + std::string(UseName(usage)) + ")";
+            try
+            {
+                auto node = Reflect(type, name).node;
+                const auto stride =
+                    usage == LayoutUse::StructuredBuffer ? FixedSize(type.getStride(), name) : 0;
+                if (checkStride && stride != node.size)
+                {
+                    throw std::runtime_error(name + " has structured record stride " +
+                                             std::to_string(stride) + " vs shared size " +
+                                             std::to_string(node.size));
+                }
+                const auto [previous, inserted] = reflected.try_emplace(key);
+                if (inserted)
+                {
+                    previous->second = {std::move(node), stride, location};
+                }
+                else if (auto difference =
+                             UseDifference(previous->second.layout, previous->second.recordStride,
+                                           node, stride, name))
+                {
+                    throw std::runtime_error(*difference);
+                }
+            }
+            catch (const std::exception& error)
+            {
+                throw std::runtime_error("Shared layout " + description + " [" + location +
+                                         "]: " + error.what());
+            }
+        };
         const auto addParameter = [&](const auto& visit, Type* resource) -> void
         {
             if (!resource)
@@ -379,31 +415,7 @@ namespace origo::shaderc
             {
                 return;
             }
-            const Key key{name, usage};
-            const auto description = name + " (" + std::string(UseName(usage)) + ")";
-            try
-            {
-                auto node = Reflect(*element, name).node;
-                const auto stride = usage == LayoutUse::StructuredBuffer
-                                        ? FixedSize(element->getStride(), name)
-                                        : 0;
-                const auto [previous, inserted] = reflected.try_emplace(key);
-                if (inserted)
-                {
-                    previous->second = {std::move(node), stride, location};
-                }
-                else if (auto difference =
-                             UseDifference(previous->second.layout, previous->second.recordStride,
-                                           node, stride, name))
-                {
-                    throw std::runtime_error(*difference);
-                }
-            }
-            catch (const std::exception& error)
-            {
-                throw std::runtime_error("Shared layout " + description + " [" + location +
-                                         "]: " + error.what());
-            }
+            add(*element, {name, usage});
         };
         for (unsigned i = 0; i < program.getParameterCount(); ++i)
         {
@@ -418,14 +430,40 @@ namespace origo::shaderc
             }
         }
 
+        for (const auto& name : bindlessStructuredTypes)
+        {
+            auto* type = program.findTypeByName(name.c_str());
+            auto* layout =
+                type ? program.getTypeLayout(type, slang::LayoutRules::DefaultStructuredBuffer)
+                     : nullptr;
+            if (!layout)
+            {
+                throw std::runtime_error("Unknown bindless structured type '" + name + "' [" +
+                                         location + "]");
+            }
+            if (name == "uint" && layout->getKind() == Kind::Scalar &&
+                layout->getScalarType() == slang::TypeReflection::ScalarType::UInt32)
+            {
+                add(*layout, {name, LayoutUse::StructuredBuffer}, true);
+                continue;
+            }
+            const auto sharedName = Name(*layout);
+            if (layout->getKind() != Kind::Struct || sharedName.empty())
+            {
+                throw std::runtime_error("Bindless structured type '" + name +
+                                         "' is missing OrigoShared [" + location + "]");
+            }
+            add(*layout, {sharedName, LayoutUse::StructuredBuffer}, true);
+        }
         return reflected;
     }
 
     void SharedLayout::Add(slang::ProgramLayout& program, std::string_view variant,
-                           std::string_view profile)
+                           std::string_view profile,
+                           const std::vector<std::string>& bindlessStructuredTypes)
     {
         const auto location = std::string(profile) + ", variant '" + std::string(variant) + "'";
-        auto reflected = CollectUses(program, location);
+        auto reflected = CollectUses(program, location, bindlessStructuredTypes);
         std::set<Key> keys;
         for (const auto& entry : reflected)
         {
@@ -473,7 +511,7 @@ namespace origo::shaderc
     {
         LayoutHash hash;
         hash.Text("OrigoSharedLayout");
-        hash.Number(1);
+        hash.Number(kLayoutSignatureEncodingVersion);
         hash.Number(m_Uses.size());
         for (const auto& [key, use] : m_Uses)
         {

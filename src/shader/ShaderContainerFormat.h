@@ -5,7 +5,6 @@
 namespace origo::shader::wire
 {
     inline constexpr std::uint32_t kMagic = 0x4353524f; // ORSC
-    inline constexpr std::uint32_t kVersion = 1;
 
     // Header fields and directory fields are serialized individually in little-endian byte order.
     inline constexpr std::size_t kMagicOffset = 0;

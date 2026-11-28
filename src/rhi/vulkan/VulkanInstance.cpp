@@ -1,5 +1,6 @@
 #include "VulkanInstance.h"
 
+#include "VulkanBindless.h"
 #include "VulkanDevice.h"
 #include "VulkanResources.h"
 #include "VulkanResults.h"
@@ -62,8 +63,8 @@ namespace origo::rhi
 
         // Replaces the queue family and retirement details from enumeration with what the
         // device actually uses.
-        void SetPresentationDetails(AdapterInfo& adapter, uint32_t queueFamilyIndex,
-                                    const char* presentFenceExtension)
+        void SetQueueDetails(AdapterInfo& adapter, uint32_t queueFamilyIndex, bool presents,
+                             const char* presentFenceExtension)
         {
             std::erase_if(adapter.backendDetails,
                           [](const BackendDetail& detail)
@@ -72,14 +73,18 @@ namespace origo::rhi
                                      detail.key == "graphicsPresentQueueFamily" ||
                                      detail.key == "swapchainRetirement";
                           });
-            vulkan::AddQueueFamilyDetail(adapter, queueFamilyIndex, true);
-            vulkan::AddSwapchainRetirementDetail(adapter, presentFenceExtension);
+            vulkan::AddQueueFamilyDetail(adapter, queueFamilyIndex, presents);
+            if (presents)
+            {
+                vulkan::AddSwapchainRetirementDetail(adapter, presentFenceExtension);
+            }
         }
 
         // Enables the features that CheckGraphicsCapabilities requires.
         std::variant<VkDevice, RhiError>
         CreateGraphicsDevice(const vulkan::PhysicalAdapter& gpu, uint32_t queueFamilyIndex,
-                             std::span<const char* const> extensions, void* additionalFeatures)
+                             std::span<const char* const> extensions, void* additionalFeatures,
+                             bool bindless)
         {
             const float priority = 1.0f;
             VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -96,12 +101,19 @@ namespace origo::rhi
                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
             enabled12.timelineSemaphore = VK_TRUE;
             enabled12.pNext = &enabled13;
+            VkPhysicalDeviceFeatures core{};
+            vulkan::BindlessFeatures shader;
+            if (bindless)
+            {
+                shader.Enable(core, enabled12, enabled13);
+            }
             VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
             info.pNext = &enabled12;
             info.queueCreateInfoCount = 1;
             info.pQueueCreateInfos = &queue;
             info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
             info.ppEnabledExtensionNames = extensions.data();
+            info.pEnabledFeatures = bindless ? &core : nullptr;
             VkDevice device = VK_NULL_HANDLE;
             const VkResult result = vkCreateDevice(gpu.handle, &info, nullptr, &device);
             if (result != VK_SUCCESS)
@@ -192,6 +204,20 @@ namespace origo::rhi
     std::variant<std::vector<AdapterCandidate>, RhiError>
     vulkan::Instance::Enumerate(const detail::SurfaceBackend* target)
     {
+        return EnumerateAdapters(target, nullptr);
+    }
+
+    std::variant<std::vector<AdapterCandidate>, RhiError>
+    vulkan::Instance::EnumerateBindless(const detail::SurfaceBackend* target,
+                                        const BindlessDesc& request)
+    {
+        return EnumerateAdapters(target, &request);
+    }
+
+    std::variant<std::vector<AdapterCandidate>, RhiError>
+    vulkan::Instance::EnumerateAdapters(const detail::SurfaceBackend* target,
+                                        const BindlessDesc* request)
+    {
         const auto surface =
             target ? static_cast<const vulkan::Surface*>(target)->surface : VK_NULL_HANDLE;
         auto enumerated = vulkan::EnumeratePhysicalAdapters(instance.get());
@@ -208,11 +234,26 @@ namespace origo::rhi
             auto& gpu = fresh[index];
             std::vector<std::string> reasons;
             CheckGraphicsCapabilities(gpu, reasons);
+            auto graphicsFamily = gpu.graphicsQueueFamilyIndex;
+            if (request && gpu.apiVersion >= VK_API_VERSION_1_4)
+            {
+                auto support = QueryBindless(gpu.handle, *request, reasons);
+                if (auto* error = std::get_if<RhiError>(&support))
+                {
+                    return std::move(*error);
+                }
+                graphicsFamily = FindGraphicsComputeQueue(gpu.handle);
+                if (!graphicsFamily)
+                {
+                    reasons.emplace_back("no graphics and compute queue family");
+                }
+            }
             std::optional<uint32_t> presentFamily;
             const char* presentFenceExtension = nullptr;
             if (reasons.empty() && surface)
             {
-                const auto probed = vulkan::ProbePresentation(gpu, surface, extensions, reasons);
+                const auto probed = vulkan::ProbePresentation(gpu, surface, extensions, reasons,
+                                                              request != nullptr);
                 if (const auto* error = std::get_if<RhiError>(&probed))
                 {
                     return *error;
@@ -223,9 +264,8 @@ namespace origo::rhi
                     presentFenceExtension = setup->presentFenceExtension;
                 }
             }
-            vulkan::AddQueueFamilyDetail(
-                gpu.info, presentFamily ? presentFamily : gpu.graphicsQueueFamilyIndex,
-                presentFamily.has_value());
+            vulkan::AddQueueFamilyDetail(gpu.info, presentFamily ? presentFamily : graphicsFamily,
+                                         presentFamily.has_value());
             if (presentFamily)
             {
                 vulkan::AddSwapchainRetirementDetail(gpu.info, presentFenceExtension);
@@ -239,7 +279,46 @@ namespace origo::rhi
     std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
     vulkan::Instance::CreateDevice(uint32_t index, const detail::SurfaceBackend* surface)
     {
+        return CreateDevice(index, surface, nullptr);
+    }
+
+    std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
+    vulkan::Instance::CreateBindlessDevice(uint32_t index, const detail::SurfaceBackend* surface,
+                                           const BindlessDesc& request)
+    {
+        return CreateDevice(index, surface, &request);
+    }
+
+    std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
+    vulkan::Instance::CreateDevice(uint32_t index, const detail::SurfaceBackend* surface,
+                                   const BindlessDesc* request)
+    {
         const auto& gpu = adapters[index];
+        std::optional<BindlessInfo> bindlessInfo;
+        auto graphicsFamily = gpu.graphicsQueueFamilyIndex;
+        if (request)
+        {
+            AdapterRejection rejection;
+            CheckGraphicsCapabilities(gpu, rejection.reasons);
+            if (gpu.apiVersion >= VK_API_VERSION_1_4)
+            {
+                auto support = QueryBindless(gpu.handle, *request, rejection.reasons);
+                if (auto* error = std::get_if<RhiError>(&support))
+                {
+                    return std::move(*error);
+                }
+                bindlessInfo = std::get<BindlessInfo>(support);
+                graphicsFamily = FindGraphicsComputeQueue(gpu.handle);
+                if (!graphicsFamily)
+                {
+                    rejection.reasons.emplace_back("no graphics and compute queue family");
+                }
+            }
+            if (!rejection.reasons.empty())
+            {
+                return rejection;
+            }
+        }
         std::optional<vulkan::PresentationSetup> presentation;
         if (surface)
         {
@@ -247,8 +326,8 @@ namespace origo::rhi
             // Enumeration keeps no presentation setup. Probe again for the queue family,
             // swapchain support and present fences, which may have changed with the window.
             AdapterRejection rejection;
-            auto probed =
-                vulkan::ProbePresentation(gpu, target.surface, this->extensions, rejection.reasons);
+            auto probed = vulkan::ProbePresentation(gpu, target.surface, this->extensions,
+                                                    rejection.reasons, request != nullptr);
             if (auto* error = std::get_if<RhiError>(&probed))
             {
                 return std::move(*error);
@@ -259,25 +338,35 @@ namespace origo::rhi
             }
             presentation = std::get<vulkan::PresentationSetup>(probed);
         }
-        else if (!gpu.graphicsQueueFamilyIndex)
+        else if (!graphicsFamily)
         {
             return RhiError{"create device", gpu.info.name + ": no graphics queue family", {}};
         }
 
         auto state = std::make_unique<vulkan::Device>();
         auto& queue = state->graphics;
-        queue.familyIndex =
-            presentation ? presentation->queueFamilyIndex : *gpu.graphicsQueueFamilyIndex;
+        queue.familyIndex = presentation ? presentation->queueFamilyIndex : *graphicsFamily;
         const char* presentFenceExtension =
             presentation ? presentation->presentFenceExtension : nullptr;
-        const char* deviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, presentFenceExtension};
-        const size_t extensionCount = presentation ? (presentFenceExtension ? 2 : 1) : 0;
+        std::vector<const char*> deviceExtensions;
+        if (presentation)
+        {
+            deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+        }
+        if (presentFenceExtension)
+        {
+            deviceExtensions.push_back(presentFenceExtension);
+        }
+        if (bindlessInfo)
+        {
+            deviceExtensions.push_back(VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME);
+        }
         VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
         maintenance.swapchainMaintenance1 = VK_TRUE;
-        auto created = CreateGraphicsDevice(gpu, queue.familyIndex,
-                                            std::span(deviceExtensions, extensionCount),
-                                            presentFenceExtension ? &maintenance : nullptr);
+        auto created = CreateGraphicsDevice(gpu, queue.familyIndex, deviceExtensions,
+                                            presentFenceExtension ? &maintenance : nullptr,
+                                            bindlessInfo.has_value());
         if (auto* error = std::get_if<RhiError>(&created))
         {
             return std::move(*error);
@@ -287,10 +376,8 @@ namespace origo::rhi
         auto adapter = gpu.info;
         state->adapterName = adapter.name;
         state->presentFenceExtension = presentFenceExtension;
-        if (presentation)
-        {
-            SetPresentationDetails(adapter, queue.familyIndex, presentFenceExtension);
-        }
+        SetQueueDetails(adapter, queue.familyIndex, presentation.has_value(),
+                        presentFenceExtension);
         if (auto error = state->InitializeAllocator(instance.get()))
         {
             return std::move(*error);
@@ -329,6 +416,15 @@ namespace origo::rhi
             queue.timeline = VK_NULL_HANDLE;
             return vulkan::Error("vkCreateSemaphore", "graphics timeline", result);
         }
-        return detail::CreatedDevice{std::move(state), std::move(adapter)};
+        std::unique_ptr<Bindless> bindless;
+        if (bindlessInfo)
+        {
+            bindless = std::make_unique<Bindless>(*state, *bindlessInfo);
+            if (auto error = bindless->Initialize())
+            {
+                return std::move(*error);
+            }
+        }
+        return detail::CreatedDevice{std::move(state), std::move(adapter), std::move(bindless)};
     }
 }

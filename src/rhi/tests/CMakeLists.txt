@@ -1,4 +1,6 @@
-add_executable(origo-rhi-readback-tests EXCLUDE_FROM_ALL ReadbackTests.cpp)
+set(origoNoAdapterExitCode 77)
+
+add_executable(origo-rhi-readback-tests EXCLUDE_FROM_ALL ReadbackTests.cpp TestExitCode.h)
 origo_set_msvc_options(origo-rhi-readback-tests)
 target_link_libraries(origo-rhi-readback-tests PRIVATE origo::rhi)
 if(ORIGO_ENABLE_D3D12)
@@ -14,6 +16,7 @@ target_link_libraries(origo-rhi-adapter-selection-tests PRIVATE origo::rhi)
 set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY FOLDER "Tests")
 origo_source_tree(origo-rhi-adapter-selection-tests .)
 add_executable(origo-rhi-contract-tests EXCLUDE_FROM_ALL
+    BindlessContractTests.cpp
     ContractTestSupport.h
     ContractTests.cpp
     FakeBackend.cpp
@@ -24,7 +27,7 @@ if(WIN32)
     target_sources(origo-rhi-contract-tests PRIVATE WindowContractTests.cpp)
 endif()
 origo_set_msvc_options(origo-rhi-contract-tests)
-target_include_directories(origo-rhi-contract-tests PRIVATE ..)
+origo_include_rhi_internals(origo-rhi-contract-tests)
 target_link_libraries(origo-rhi-contract-tests PRIVATE origo::core origo::rhi)
 set_property(TARGET origo-rhi-contract-tests PROPERTY FOLDER "Tests")
 origo_source_tree(origo-rhi-contract-tests .)
@@ -32,7 +35,8 @@ set(origo_vulkan_result_test VulkanResultTests.cpp)
 if(ORIGO_ENABLE_VULKAN)
     add_executable(origo-rhi-vulkan-result-tests EXCLUDE_FROM_ALL ${origo_vulkan_result_test})
     origo_set_msvc_options(origo-rhi-vulkan-result-tests)
-    target_include_directories(origo-rhi-vulkan-result-tests PRIVATE .. ../vulkan)
+    origo_include_rhi_internals(origo-rhi-vulkan-result-tests)
+    target_include_directories(origo-rhi-vulkan-result-tests PRIVATE ../vulkan)
     target_link_libraries(origo-rhi-vulkan-result-tests PRIVATE origo::rhi origo_vulkan_headers)
     set_property(TARGET origo-rhi-vulkan-result-tests PROPERTY FOLDER "Tests")
     origo_source_tree(origo-rhi-vulkan-result-tests .)
@@ -47,7 +51,7 @@ if(BUILD_TESTING)
         add_test(NAME origo-rhi-texture-transfer COMMAND origo-rhi-readback-tests --texture-transfer)
         set_tests_properties(origo-rhi-readback origo-rhi-linear-readback
             origo-rhi-texture-transfer
-            PROPERTIES SKIP_RETURN_CODE 77)
+            PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode})
         set_tests_properties(origo-rhi-linear-readback origo-rhi-texture-transfer PROPERTIES
             FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
         set_property(TARGET origo-rhi-vulkan-result-tests PROPERTY EXCLUDE_FROM_ALL OFF)
@@ -61,7 +65,7 @@ if(BUILD_TESTING)
                  COMMAND origo-rhi-readback-tests --d3d12 --texture-transfer)
         set_tests_properties(origo-rhi-readback-d3d12 origo-rhi-linear-readback-d3d12
             origo-rhi-texture-transfer-d3d12
-            PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+            PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45)
         set_tests_properties(origo-rhi-linear-readback-d3d12 origo-rhi-texture-transfer-d3d12 PROPERTIES
             FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
         if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
@@ -76,7 +80,11 @@ if(BUILD_TESTING)
                               device-lost execution-unknown shutdown-timeout resource-identity
                               resource-retirement resource-registry-growth resource-readback
                               resource-descriptions linear-readback linear-readback-fault
-                              texture-transfer)
+                              texture-transfer bindless-requests bindless-views bindless-sampler-leases
+                              bindless-arguments bindless-submit-retry bindless-cancel-rejected
+                              bindless-close-failure bindless-growth-submit bindless-growth-cancel
+                              bindless-device-lost bindless-execution-unknown bindless-shutdown
+                              bindless-shutdown-timeout)
         add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})
     endforeach()
     if(WIN32)
@@ -85,22 +93,24 @@ if(BUILD_TESTING)
                 present-not-enqueued cleanup-present-not-enqueued present-error-returned
                 present-execution-unknown wait-timeout wait-exhausted
                 shutdown-timeout shutdown-unconfirmed device-lost execution-unknown
-                rebuild-collect-error rebuild-device-lost expired-acquisition)
+                rebuild-collect-error rebuild-device-lost expired-acquisition bindless-return)
             add_test(NAME origo-rhi-contract-window-${scenario}
                      COMMAND origo-rhi-contract-tests window-${scenario})
         endforeach()
     endif()
 endif()
 set(origo_dynamic_buffer_tests DynamicBufferTests.cpp DynamicBufferTests.h)
+set(origo_rhi_test_access "${CMAKE_CURRENT_SOURCE_DIR}/RhiTestAccess.h")
 set(origo_vulkan_queue_test VulkanQueueTests.cpp)
 if(ORIGO_ENABLE_VULKAN)
     add_executable(origo-rhi-vulkan-queue-tests EXCLUDE_FROM_ALL)
     target_sources(origo-rhi-vulkan-queue-tests PRIVATE
         ${origo_vulkan_queue_test}
         ${origo_dynamic_buffer_tests}
+        "${origo_rhi_test_access}"
     )
     origo_set_msvc_options(origo-rhi-vulkan-queue-tests)
-    target_include_directories(origo-rhi-vulkan-queue-tests PRIVATE ..)
+    origo_include_rhi_internals(origo-rhi-vulkan-queue-tests)
     target_include_directories(origo-rhi-vulkan-queue-tests SYSTEM PRIVATE "${origo_vma_SOURCE_DIR}/include")
     target_link_libraries(origo-rhi-vulkan-queue-tests PRIVATE origo::rhi origo_vulkan_loader)
     set_property(TARGET origo-rhi-vulkan-queue-tests PROPERTY FOLDER "Tests")
@@ -108,7 +118,7 @@ if(ORIGO_ENABLE_VULKAN)
     if(BUILD_TESTING)
         set_property(TARGET origo-rhi-vulkan-queue-tests PROPERTY EXCLUDE_FROM_ALL OFF)
         add_test(NAME origo-rhi-vulkan-dynamic COMMAND origo-rhi-vulkan-queue-tests)
-        set_tests_properties(origo-rhi-vulkan-dynamic PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45
+        set_tests_properties(origo-rhi-vulkan-dynamic PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45
             FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
     endif()
 else()
@@ -120,9 +130,10 @@ if(ORIGO_ENABLE_D3D12)
     add_executable(origo-rhi-d3d12-queue-tests EXCLUDE_FROM_ALL
         ${origo_d3d12_queue_test}
         ${origo_dynamic_buffer_tests}
+        "${origo_rhi_test_access}"
     )
     origo_set_msvc_options(origo-rhi-d3d12-queue-tests)
-    target_include_directories(origo-rhi-d3d12-queue-tests PRIVATE ..)
+    origo_include_rhi_internals(origo-rhi-d3d12-queue-tests)
     origo_deploy_agility_sdk(origo-rhi-d3d12-queue-tests)
     target_link_libraries(origo-rhi-d3d12-queue-tests PRIVATE origo::core origo::rhi)
     set_property(TARGET origo-rhi-d3d12-queue-tests PROPERTY FOLDER "Tests")
@@ -133,17 +144,17 @@ if(ORIGO_ENABLE_D3D12)
         add_test(NAME origo-rhi-d3d12-waits COMMAND origo-rhi-d3d12-queue-tests waits)
         add_test(NAME origo-rhi-d3d12-storage COMMAND origo-rhi-d3d12-queue-tests storage)
         add_test(NAME origo-rhi-d3d12-dynamic COMMAND origo-rhi-d3d12-queue-tests dynamic)
-        set_tests_properties(origo-rhi-d3d12-dynamic PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45
+        set_tests_properties(origo-rhi-d3d12-dynamic PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45
             FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
         add_test(NAME origo-rhi-d3d12-removal COMMAND origo-rhi-d3d12-queue-tests removal
                  CONFIGURATIONS Debug Develop)
         set_tests_properties(origo-rhi-d3d12-waits origo-rhi-d3d12-storage
-                             origo-rhi-d3d12-removal PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+                             origo-rhi-d3d12-removal PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45)
         if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
             add_test(NAME origo-rhi-d3d12-cancel-close-error
                      COMMAND origo-rhi-d3d12-queue-tests cancel-close-error)
             set_tests_properties(origo-rhi-d3d12-cancel-close-error PROPERTIES
-                ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1" SKIP_RETURN_CODE 77 TIMEOUT 45)
+                ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1" SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45)
         endif()
     endif()
 else()
@@ -161,7 +172,7 @@ if(ORIGO_ENABLE_VULKAN AND ORIGO_ENABLE_D3D12)
     if(BUILD_TESTING)
         set_property(TARGET origo-rhi-backend-tests PROPERTY EXCLUDE_FROM_ALL OFF)
         add_test(NAME origo-rhi-backends COMMAND origo-rhi-backend-tests)
-        set_tests_properties(origo-rhi-backends PROPERTIES SKIP_RETURN_CODE 77)
+        set_tests_properties(origo-rhi-backends PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode})
     endif()
 else()
     origo_exclude_sources(${origo_backend_test})
@@ -208,7 +219,7 @@ if(WIN32)
                     --test-program "$<TARGET_FILE:origo-rhi-swapchain-tests>" --ctest-case "${scenario}"
                 ${ARGN}
             )
-            set_tests_properties("${name}" PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+            set_tests_properties("${name}" PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45)
         endfunction()
         # Without the deployed Debug Layer the D3D12 entries check the logs only.
         set(d3d12_validation)
@@ -234,6 +245,8 @@ if(WIN32)
         endif()
     endif()
 endif()
+
+add_subdirectory(bindless)
 
 # Preserve the project build directory as the working directory for test runners.
 if(BUILD_TESTING)

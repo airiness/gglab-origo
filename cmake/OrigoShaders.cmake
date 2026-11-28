@@ -1,6 +1,35 @@
+include("${CMAKE_CURRENT_LIST_DIR}/ShaderVersions.cmake")
+
+function(origo_configure_shader_profiles)
+    set(profiles "${ORIGO_SHADER_PROFILES}")
+    if("${profiles}" STREQUAL "")
+        if(ORIGO_ENABLE_VULKAN)
+            list(APPEND profiles spirv_1_6)
+        endif()
+        if(ORIGO_ENABLE_D3D12)
+            list(APPEND profiles sm_6_6)
+        endif()
+    endif()
+
+    set(supportedProfiles spirv_1_6 sm_6_6)
+    foreach(profile IN LISTS profiles)
+        if(NOT profile IN_LIST supportedProfiles)
+            message(FATAL_ERROR "Unsupported ORIGO_SHADER_PROFILES entry '${profile}'. "
+                                "Use spirv_1_6, sm_6_6, or a list of both.")
+        endif()
+    endforeach()
+    list(REMOVE_DUPLICATES profiles)
+    set_property(TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES "${profiles}")
+endfunction()
+
 function(origo_enable_shaderc)
     if(TARGET origo-shaderc)
         return()
+    endif()
+    get_property(profiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
+    if(NOT profiles)
+        message(FATAL_ERROR "Building origo-shaderc requires at least one shader profile. "
+                            "Set ORIGO_SHADER_PROFILES or enable an RHI backend.")
     endif()
     if(NOT WIN32 OR CMAKE_CROSSCOMPILING OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8
        OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64)$"
@@ -26,9 +55,7 @@ function(origo_enable_shaderc)
 endfunction()
 
 function(origo_check_shaderc executable)
-    # The protocol version covers CLI, manifests, generated headers, IDs and layout signatures.
-    set(expectedProtocol 1)
-    set(expectedContainer 1)
+    origo_get_shader_versions(expectedProtocol expectedContainer)
     string(JOIN ", " requestedProfiles ${ARGN})
     set(context "ORIGO_SHADERC_EXECUTABLE '${executable}' (requested profiles: ${requestedProfiles})")
     if(NOT EXISTS "${executable}" OR IS_DIRECTORY "${executable}")
@@ -120,14 +147,16 @@ function(origo_add_shaders target)
         return()
     endif()
 
-    set(profiles)
+    get_property(profiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
+    if(NOT profiles)
+        message(FATAL_ERROR "origo_add_shaders(${target}): no shader profile is enabled for '${manifest}'. "
+                            "Set ORIGO_SHADER_PROFILES or enable an RHI backend.")
+    endif()
     set(compilerArguments)
-    if(TARGET origo_rhi_vulkan)
-        list(APPEND profiles spirv_1_6)
+    if("spirv_1_6" IN_LIST profiles)
         list(APPEND compilerArguments --spirv)
     endif()
-    if(TARGET origo_rhi_d3d12)
-        list(APPEND profiles sm_6_6)
+    if("sm_6_6" IN_LIST profiles)
         list(APPEND compilerArguments --dxil)
     endif()
     if(ORIGO_SHADERC_EXECUTABLE)
@@ -179,6 +208,7 @@ function(origo_add_shaders target)
             OUTPUT "${stamp}"
             BYPRODUCTS "${outputDirectory}/${program}.h" "${container}"
             COMMAND "${shaderc}" ${compilerArguments} --manifest "${manifest}"
+                --include-directory "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/shader/include"
                 --program "${qualifiedName}" --output-directory "${outputDirectory}"
                 --stamp "${stamp}" --configuration "$<CONFIG>"
             COMMAND "${CMAKE_COMMAND}" -E touch "${stamp}"

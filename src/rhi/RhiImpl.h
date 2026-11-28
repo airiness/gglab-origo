@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ResourceRegistry.h"
+#include "DescriptorRegistry.h"
 
 #include <origo/core/DevAssert.h>
 
@@ -101,6 +101,7 @@ namespace origo::rhi
         bool drained = false;
         bool presentation;
         detail::DeviceResources resources;
+        std::optional<detail::DeviceDescriptors> descriptors;
         Queue graphics;
     };
 
@@ -128,6 +129,7 @@ namespace origo::rhi
         [[nodiscard]] std::variant<CompletionStatus, RhiError> Wait(uint64_t value,
                                                                     uint64_t timeoutNs) override;
         void ReleaseCompletedStorage() override;
+        void ReleaseStorageForShutdown();
         // Always calls the native wait, even for a value already seen complete, so that
         // shutdown confirms its point through the backend.
         [[nodiscard]] std::variant<CompletionStatus, RhiError>
@@ -148,6 +150,8 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> CheckRecording(const char* operation,
                                                              bool insideRendering) const;
         void UseResource(detail::ResourceUse& resource);
+        void RecordComputeBindings(std::span<detail::ResourceUse* const> uses,
+                                   const detail::PreparedBindings& bindings);
         [[nodiscard]] std::optional<RhiError> UseSwapchainImage(detail::TextureSlot& image,
                                                                 const char* operation);
         void RecordTextureBarrier(detail::TextureSlot& texture,
@@ -172,6 +176,8 @@ namespace origo::rhi
         Device::Impl& owner;
 
     private:
+        friend struct detail::RhiTestAccess;
+
         enum class Recording
         {
             Open,
@@ -183,6 +189,7 @@ namespace origo::rhi
         {
         public:
             void Use(detail::ResourceUse& resource);
+            void UseBindings(std::span<detail::ResourceUse* const> resources);
             void UseCopy(detail::ResourceUse& source, detail::ResourceUse& destination,
                          detail::BufferSlot* readback = nullptr);
             void SetImageLayout(detail::TextureSlot& texture, ImageLayout layout);
@@ -192,6 +199,7 @@ namespace origo::rhi
 
         private:
             void ClearPending();
+            void ReserveUses(size_t additional);
 
             std::vector<detail::ResourceUse*> m_Uses;
             // Each readback slot is protected by a pending use until settlement.

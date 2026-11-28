@@ -3,7 +3,7 @@
 #include "PathEncoding.h"
 #include "ProgramArtifacts.h"
 #include "ShaderCompiler.h"
-#include "ShaderContainerFormat.h"
+#include "ShaderVersions.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -19,8 +19,6 @@ namespace
     namespace fs = std::filesystem;
     namespace shader = origo::shader;
     using namespace origo::shaderc;
-
-    constexpr std::uint32_t kToolProtocolVersion = 1;
 
     struct CompileCommand
     {
@@ -76,6 +74,10 @@ namespace
             {
                 options.compiler.configuration = value;
             }
+            else if (name == L"--include-directory")
+            {
+                options.compiler.includeDirectories.push_back(fs::absolute(value));
+            }
             else
             {
                 throw std::runtime_error("Unknown option " + ToUtf8(name));
@@ -89,7 +91,7 @@ namespace
                 "Usage: origo-shaderc --manifest file.json [--manifest file.json ...] "
                 "--program Namespace::Name --output-directory dir --stamp file "
                 "--configuration name "
-                "[--spirv] [--dxil [dxc-directory]]");
+                "[--spirv] [--dxil [dxc-directory]] [--include-directory dir ...]");
         }
         return options;
     }
@@ -119,8 +121,8 @@ int wmain(int argc, wchar_t** argv)
             {
                 throw std::runtime_error("Usage: origo-shaderc --version");
             }
-            std::cout << "origo-shaderc protocol=" << kToolProtocolVersion
-                      << " container=" << shader::wire::kVersion << '\n';
+            std::cout << "origo-shaderc protocol=" << shader::kToolProtocolVersion
+                      << " container=" << shader::kContainerFormatVersion << '\n';
         }
         else if (command == L"--check-profile")
         {

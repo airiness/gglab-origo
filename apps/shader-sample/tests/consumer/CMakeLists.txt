@@ -2,22 +2,25 @@ cmake_minimum_required(VERSION 3.24)
 project(OrigoShaderConsumer LANGUAGES CXX)
 enable_testing()
 
+cmake_path(SET origoRoot NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/../../../..")
 set(consumer "shaders" CACHE STRING "Consumer fixture: shaders, reader, rhi, or fixture-tool")
 if(consumer STREQUAL "fixture-tool")
+    include("${origoRoot}/cmake/ShaderVersions.cmake")
     add_executable(shaderc-fixture ShadercFixture.cpp)
+    origo_configure_shader_versions(shaderc-fixture)
     target_compile_features(shaderc-fixture PRIVATE cxx_std_20)
     return()
 endif()
 
-cmake_path(SET origoRoot NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/../../../..")
 set(sample "${origoRoot}/apps/shader-sample")
 add_subdirectory("${origoRoot}" origo)
 if(consumer STREQUAL "shaders")
     add_executable(consumer "${sample}/Main.cpp")
     target_link_libraries(consumer PRIVATE origo::shader)
+    get_property(shaderProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
     target_compile_definitions(consumer PRIVATE
-        ORIGO_SHADER_SAMPLE_SPIRV=$<BOOL:$<TARGET_EXISTS:origo_rhi_vulkan>>
-        ORIGO_SHADER_SAMPLE_DXIL=$<BOOL:$<TARGET_EXISTS:origo_rhi_d3d12>>
+        "ORIGO_SHADER_SAMPLE_SPIRV=$<IN_LIST:spirv_1_6,${shaderProfiles}>"
+        "ORIGO_SHADER_SAMPLE_DXIL=$<IN_LIST:sm_6_6,${shaderProfiles}>"
     )
     set_target_properties(consumer PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/custom runtime/$<CONFIG>"

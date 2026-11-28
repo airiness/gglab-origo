@@ -1,5 +1,7 @@
 #include "Manifest.h"
 
+#include "Fnv1a.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -83,10 +85,10 @@ namespace origo::shaderc
 
         std::uint64_t StableId(std::string_view name)
         {
-            std::uint64_t id = 14695981039346656037ull;
+            std::uint64_t id = kFnv1aOffsetBasis;
             for (const auto ch : name)
             {
-                id = (id ^ static_cast<unsigned char>(ch)) * 1099511628211ull;
+                AppendFnv1aByte(id, static_cast<unsigned char>(ch));
             }
             return id;
         }
@@ -117,7 +119,8 @@ namespace origo::shaderc
         ShaderProgram ParseProgram(const Json& object, const std::string& nameSpace,
                                    const fs::path& origin, ShaderIdRegistry& ids)
         {
-            CheckFields(object, {"name", "source", "variants", "sharedHeaders"});
+            CheckFields(object, {"name", "source", "entryPoints", "variants", "sharedHeaders",
+                                 "binding", "bindlessStructuredTypes"});
             auto name = object.at("name").get<std::string>();
             if (!IsPascalIdentifier(name))
             {
@@ -139,7 +142,74 @@ namespace origo::shaderc
                                   fs::absolute(origin.parent_path() / relative).lexically_normal(),
                                   id,
                                   {},
+                                  {},
                                   {}};
+            if (const auto entries = object.find("entryPoints"); entries != object.end())
+            {
+                if (!entries->is_array() || entries->empty())
+                {
+                    throw std::runtime_error("entryPoints must be a nonempty array in program '" +
+                                             qualified + "'");
+                }
+                for (const auto& value : *entries)
+                {
+                    if (!value.is_string() || !IsIdentifier(value.get_ref<const std::string&>()))
+                    {
+                        throw std::runtime_error("Invalid entry point name in program '" +
+                                                 qualified + "'");
+                    }
+                    program.entryPoints.push_back(value.get<std::string>());
+                }
+                std::ranges::sort(program.entryPoints);
+                const auto duplicate = std::ranges::adjacent_find(program.entryPoints);
+                if (duplicate != program.entryPoints.end())
+                {
+                    throw std::runtime_error("Duplicate entry point '" + *duplicate +
+                                             "' in program '" + qualified + "'");
+                }
+            }
+            if (const auto binding = object.find("binding"); binding != object.end())
+            {
+                if (*binding != "bindless")
+                {
+                    throw std::runtime_error("Expected binding to be 'bindless'");
+                }
+                program.bindless = true;
+            }
+            if (const auto types = object.find("bindlessStructuredTypes"); types != object.end())
+            {
+                if (!program.bindless || !types->is_array())
+                {
+                    throw std::runtime_error(
+                        "bindlessStructuredTypes requires bindless and an array of types");
+                }
+                for (const auto& value : *types)
+                {
+                    auto type = value.get<std::string>();
+                    std::string_view rest = type;
+                    for (;;)
+                    {
+                        const auto separator = rest.find("::");
+                        if (!IsIdentifier(rest.substr(0, separator)))
+                        {
+                            throw std::runtime_error("Invalid bindless structured type '" + type +
+                                                     "'");
+                        }
+                        if (separator == std::string_view::npos)
+                        {
+                            break;
+                        }
+                        rest.remove_prefix(separator + 2);
+                    }
+                    auto& names = program.bindlessStructuredTypes;
+                    if (std::ranges::find(names, type) != names.end())
+                    {
+                        throw std::runtime_error("Duplicate bindless structured type '" + type +
+                                                 "'");
+                    }
+                    names.push_back(std::move(type));
+                }
+            }
             if (const auto headers = object.find("sharedHeaders"); headers != object.end())
             {
                 if (!headers->is_array())

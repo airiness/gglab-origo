@@ -1,11 +1,14 @@
 #include "ProgramArtifacts.h"
 
+#include "Fnv1a.h"
+
 #include "ContainerFiles.h"
 #include "Manifest.h"
 #include "PathEncoding.h"
 #include "ShaderCompiler.h"
-#include "ShaderContainerWriter.h"
+#include <origo/shader/ShaderContainerWriter.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
@@ -23,20 +26,17 @@ namespace origo::shaderc
 
     namespace
     {
-        constexpr std::uint64_t kHashSeed = 14695981039346656037ull;
-
         // Delimit each hashed field by its little-endian byte length.
         void HashField(std::uint64_t& hash, std::span<const std::byte> bytes)
         {
-            constexpr std::uint64_t prime = 1099511628211ull;
             const auto length = static_cast<std::uint64_t>(bytes.size());
             for (unsigned i = 0; i < 64; i += 8)
             {
-                hash = (hash ^ ((length >> i) & 0xff)) * prime;
+                AppendFnv1aByte(hash, static_cast<unsigned char>(length >> i));
             }
             for (const auto value : bytes)
             {
-                hash = (hash ^ std::to_integer<unsigned char>(value)) * prime;
+                AppendFnv1aByte(hash, std::to_integer<unsigned char>(value));
             }
         }
 
@@ -46,14 +46,23 @@ namespace origo::shaderc
         }
 
         std::uint64_t HashCompilerOptions(std::span<const std::string_view> fields,
-                                          std::span<const ShaderVariant> variants)
+                                          const ShaderProgram& declaration)
         {
-            std::uint64_t hash = kHashSeed;
+            std::uint64_t hash = kFnv1aOffsetBasis;
             for (const auto field : fields)
             {
                 HashField(hash, field);
             }
-            for (const auto& variant : variants)
+            if (!declaration.entryPoints.empty())
+            {
+                HashField(hash, "entry-points");
+                HashField(hash, std::to_string(declaration.entryPoints.size()));
+                for (const auto& name : declaration.entryPoints)
+                {
+                    HashField(hash, name);
+                }
+            }
+            for (const auto& variant : declaration.variants)
             {
                 HashField(hash, variant.name);
                 HashField(hash, std::to_string(variant.macros.size()));
@@ -85,10 +94,11 @@ namespace origo::shaderc
         }
 
         std::string GenerateHeader(const ShaderProgram& declaration, const SharedLayout& layout,
-                                   shader::ShaderIdentity identity)
+                                   shader::ShaderIdentity identity,
+                                   std::span<const CompiledEntry> entries)
         {
             std::string header = "#pragma once\n\n#include <cstdint>\n";
-            if (!layout.Empty())
+            if (layout.UsesUserTypes())
             {
                 header += "#include <origo/shader/SharedTypes.h>\n#include <cstddef>\n#include "
                           "<type_traits>\n";
@@ -107,6 +117,34 @@ namespace origo::shaderc
                 const auto identifier = variant.name == "default" ? "Default" : variant.name;
                 header += "    inline constexpr std::uint64_t k" + identifier +
                           "VariantId = " + std::to_string(variant.id) + "ull;\n";
+                if (declaration.bindless)
+                {
+                    constexpr std::pair<shader::ShaderStage, std::string_view> stages[]{
+                        {shader::ShaderStage::Vertex, "Vertex"},
+                        {shader::ShaderStage::Fragment, "Fragment"},
+                        {shader::ShaderStage::Compute, "Compute"},
+                    };
+                    for (const auto& [stage, name] : stages)
+                    {
+                        const auto entry = std::ranges::find_if(
+                            entries,
+                            [&](const CompiledEntry& item)
+                            {
+                                return item.key.variantId == variant.id && item.key.stage == stage;
+                            });
+                        if (entry != entries.end())
+                        {
+                            const auto prefix = "    inline constexpr std::uint32_t k" +
+                                                identifier + std::string(name);
+                            header += prefix +
+                                      "PassSizeBytes = " + std::to_string(entry->passSizeBytes) +
+                                      "u;\n";
+                            header += prefix +
+                                      "PushSizeBytes = " + std::to_string(entry->pushSizeBytes) +
+                                      "u;\n";
+                        }
+                    }
+                }
             }
             header += "}\n";
             layout.AppendAssertions(header);
@@ -134,7 +172,7 @@ namespace origo::shaderc
                                const fs::path& outputDirectory, const fs::path& stamp)
     {
         std::string depfile = EscapeDepfilePath(stamp) + ':';
-        std::uint64_t sourceHash = kHashSeed;
+        std::uint64_t sourceHash = kFnv1aOffsetBasis;
         for (const auto& path : compiled.dependencies)
         {
             depfile += ' ';
@@ -145,14 +183,13 @@ namespace origo::shaderc
         }
         depfile += '\n';
 
-        const auto optionsHash =
-            HashCompilerOptions(compiled.compilerOptionFields, declaration.variants);
+        const auto optionsHash = HashCompilerOptions(compiled.compilerOptionFields, declaration);
         std::vector<shader::ShaderEntry> entries;
         for (const auto& entry : compiled.entries)
         {
             entries.push_back(entry.View());
         }
-        if (!compiled.sharedLayout.Empty() && declaration.sharedHeaders.empty())
+        if (compiled.sharedLayout.UsesUserTypes() && declaration.sharedHeaders.empty())
         {
             throw std::runtime_error("A program using OrigoShared types requires sharedHeaders");
         }
@@ -165,7 +202,8 @@ namespace origo::shaderc
             throw std::runtime_error(std::string(shader::DescribeContainerError(*error)));
         }
         const auto& bytes = std::get<std::vector<std::byte>>(encoded);
-        const auto header = GenerateHeader(declaration, compiled.sharedLayout, identity);
+        const auto header =
+            GenerateHeader(declaration, compiled.sharedLayout, identity, compiled.entries);
 
         fs::create_directories(outputDirectory);
         WriteHeader(outputDirectory / (declaration.name + ".h"), header);

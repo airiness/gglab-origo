@@ -66,6 +66,15 @@ namespace origo::rhi::fake
             Resource& operator=(const Resource&) = delete;
             ~Resource()
             {
+                if (m_Gpu.retainDevice)
+                {
+                    return;
+                }
+                if (std::ranges::any_of(m_Gpu.descriptorUses, [this](const auto& entry)
+                                        { return entry.second.target == m_Id; }))
+                {
+                    m_Gpu.RecordViolation("destroyed a resource while its descriptor still exists");
+                }
                 const auto use = m_Gpu.resourceUses.find(m_Id);
                 static_cast<void>(m_Gpu.Record(Operation::DestroyResource, m_Id));
                 DestroyDeviceObject(m_Gpu, m_Gpu.live.*m_Live, use->second, m_Kind);
@@ -165,6 +174,11 @@ namespace origo::rhi::fake
             explicit Commands(Gpu& gpu) : gpu(gpu) { ++gpu.live.storages; }
             ~Commands() override
             {
+                if (!gpu.retainDevice)
+                {
+                    static_cast<void>(gpu.Record(Operation::DestroyStorage, lastUse));
+                }
+                SettleDescriptors();
                 DestroyDeviceObject(gpu, gpu.live.storages, lastUse, "command storage");
             }
 
@@ -179,6 +193,7 @@ namespace origo::rhi::fake
                     gpu.RecordViolation("reset a command storage that submitted work still uses");
                 }
                 state = State::Initial;
+                SettleDescriptors();
                 resources.clear();
                 windowClear.reset();
                 return {};
@@ -265,6 +280,43 @@ namespace origo::rhi::fake
                 resources.push_back(id);
             }
 
+            void UseDescriptor(detail::BoundDescriptor bound)
+            {
+                const Gpu::DescriptorKey key{bound.kind == DescriptorKind::Sampler, bound.index};
+                const auto descriptor = gpu.descriptorUses.find(key);
+                if (descriptor == gpu.descriptorUses.end() || descriptor->second.kind != bound.kind)
+                {
+                    gpu.RecordViolation(
+                        "recorded a missing descriptor or the wrong descriptor kind");
+                    return;
+                }
+                if (descriptor->second.target)
+                {
+                    Use(descriptor->second.target);
+                }
+                if (!descriptor->second.pending)
+                {
+                    descriptors.push_back(key);
+                    descriptor->second.pending = true;
+                }
+            }
+
+            void SettleDescriptors(uint64_t submitted = 0)
+            {
+                for (const auto& key : descriptors)
+                {
+                    const auto descriptor = gpu.descriptorUses.find(key);
+                    if (descriptor == gpu.descriptorUses.end())
+                    {
+                        gpu.RecordViolation("settled a command that names a destroyed descriptor");
+                        continue;
+                    }
+                    descriptor->second.pending = false;
+                    descriptor->second.lastUse = std::max(descriptor->second.lastUse, submitted);
+                }
+                descriptors.clear();
+            }
+
             struct WindowClear
             {
                 uint64_t image;
@@ -275,8 +327,136 @@ namespace origo::rhi::fake
             State state = State::Initial;
             // The resources the recorded commands name, by id.
             std::vector<uint64_t> resources;
+            std::vector<Gpu::DescriptorKey> descriptors;
             std::optional<WindowClear> windowClear;
             uint64_t lastUse = 0;
+        };
+
+        struct Descriptor final : detail::DescriptorBackend
+        {
+            Descriptor(Gpu& gpu, Gpu::DescriptorKey key) : gpu(gpu), key(key)
+            {
+                ++gpu.live.descriptors;
+            }
+
+            ~Descriptor() override
+            {
+                if (gpu.retainDevice)
+                {
+                    return;
+                }
+                const auto use = gpu.descriptorUses.find(key);
+                if (use->second.pending)
+                {
+                    gpu.RecordViolation("destroyed a descriptor in an unsubmitted command");
+                }
+                static_cast<void>(gpu.Record(Operation::DestroyDescriptor, key.second));
+                DestroyDeviceObject(gpu, gpu.live.descriptors, use->second.lastUse, "descriptor");
+                gpu.descriptorUses.erase(use);
+            }
+
+            Gpu& gpu;
+            Gpu::DescriptorKey key;
+        };
+
+        struct Bindless final : detail::BindlessBackend
+        {
+            Bindless(Gpu& gpu, const BindlessDesc& request)
+                : gpu(gpu), info{BindlessStrategy::VulkanMutableV1,
+                                 request.resourceCapacity,
+                                 request.samplerCapacity,
+                                 64,
+                                 64 * 1024,
+                                 512,
+                                 128 * 1024}
+            {
+                ++gpu.live.bindless;
+            }
+
+            ~Bindless() override
+            {
+                if (gpu.retainDevice)
+                {
+                    return;
+                }
+                if (!gpu.descriptorUses.empty())
+                {
+                    gpu.RecordViolation("destroyed bindless storage before its descriptors");
+                }
+                static_cast<void>(gpu.Record(Operation::DestroyBindless));
+                DestroyDeviceObject(gpu, gpu.live.bindless, gpu.submitted, "bindless storage");
+            }
+
+            BindlessInfo GetInfo() const override { return info; }
+
+            WriteResult WriteTexture(uint32_t index, detail::TextureBackend& texture) override
+            {
+                return Write(index, DescriptorKind::SampledTexture,
+                             static_cast<Texture&>(texture).id);
+            }
+
+            WriteResult WriteBuffer(uint32_t index, DescriptorKind kind,
+                                    detail::BufferBackend& buffer, BufferViewRange,
+                                    uint32_t) override
+            {
+                return Write(index, kind, static_cast<Buffer&>(buffer).resource.GetId());
+            }
+
+            WriteResult WriteSampler(uint32_t index, const SamplerDesc&) override
+            {
+                return Write(index, DescriptorKind::Sampler, 0);
+            }
+
+            void RecordCompute(detail::CommandStorage& storage,
+                               const detail::PreparedBindings& bindings) override
+            {
+                auto& commands = static_cast<Commands&>(storage);
+                commands.Expect(Commands::State::Recording, "recorded bindings outside recording");
+                RecordedBindings recorded{.push = bindings.push};
+                if (bindings.constants)
+                {
+                    const auto& constants = *bindings.constants;
+                    const auto id = static_cast<Buffer&>(*constants.buffer).resource.GetId();
+                    commands.Use(id);
+                    recorded.constants = RecordedConstants{id, constants.range};
+                }
+                for (auto bound : bindings.descriptors)
+                {
+                    commands.UseDescriptor(bound);
+                    recorded.descriptors.push_back(bound);
+                }
+                gpu.bindings.push_back(std::move(recorded));
+                static_cast<void>(gpu.Record(Operation::RecordBindings));
+            }
+
+            void RetainNativeUntilExit() override
+            {
+                gpu.retainDevice = true;
+                static_cast<void>(gpu.Record(Operation::RetainBindless));
+            }
+
+            WriteResult Write(uint32_t index, DescriptorKind kind, uint64_t target)
+            {
+                const bool sampler = kind == DescriptorKind::Sampler;
+                const Gpu::DescriptorKey key{sampler, index};
+                if (index == 0 ||
+                    index >= (sampler ? info.samplerCapacity : info.resourceCapacity) ||
+                    !gpu.descriptorUses.try_emplace(key, Gpu::DescriptorUse{kind, target}).second)
+                {
+                    gpu.RecordViolation(
+                        "wrote a reserved, occupied or out-of-range descriptor slot");
+                    return RhiError{"write descriptor", "invalid slot"};
+                }
+                auto descriptor = std::make_unique<Descriptor>(gpu, key);
+                if (auto planned = gpu.Record(Operation::WriteDescriptor, index))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                return descriptor;
+            }
+
+            Gpu& gpu;
+            BindlessInfo info;
         };
 
         struct ImageSubmission
@@ -386,6 +566,7 @@ namespace origo::rhi::fake
                     }
                     use->second = std::max(use->second, value);
                 }
+                commands.SettleDescriptors(value);
                 commands.lastUse = value;
                 gpu.submitted = std::max(gpu.submitted, value);
                 if (sync)
@@ -704,6 +885,31 @@ namespace origo::rhi::fake
                 return std::vector{std::move(candidate)};
             }
 
+            std::vector<std::string> CheckBindless(const BindlessDesc& request)
+            {
+                static_cast<void>(gpu.Record(Operation::CheckBindless));
+                std::vector<std::string> reasons;
+                if (!gpu.supportsBindless)
+                {
+                    reasons.emplace_back("bindless feature is unavailable");
+                }
+                if (request.resourceCapacity > gpu.bindlessLimits.resourceCapacity)
+                {
+                    reasons.emplace_back("resource descriptor capacity exceeds the adapter limit");
+                }
+                if (request.samplerCapacity > gpu.bindlessLimits.samplerCapacity)
+                {
+                    reasons.emplace_back("sampler descriptor capacity exceeds the adapter limit");
+                }
+                return reasons;
+            }
+
+            std::variant<std::vector<AdapterCandidate>, RhiError>
+            EnumerateBindless(const detail::SurfaceBackend*, const BindlessDesc& request) override
+            {
+                return std::vector{AdapterCandidate{{}, DescribeAdapter(), CheckBindless(request)}};
+            }
+
             std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
             CreateDevice(uint32_t, const detail::SurfaceBackend*) override
             {
@@ -720,6 +926,27 @@ namespace origo::rhi::fake
                 gpu.completed = 0;
                 gpu.lost = false;
                 return detail::CreatedDevice{std::make_unique<Device>(gpu), DescribeAdapter()};
+            }
+
+            std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
+            CreateBindlessDevice(uint32_t index, const detail::SurfaceBackend* surface,
+                                 const BindlessDesc& request) override
+            {
+                auto reasons = CheckBindless(request);
+                if (!reasons.empty())
+                {
+                    return AdapterRejection{std::move(reasons)};
+                }
+                auto result = CreateDevice(index, surface);
+                if (auto* created = std::get_if<detail::CreatedDevice>(&result))
+                {
+                    if (auto planned = gpu.Record(Operation::CreateBindless))
+                    {
+                        return TakeError(std::move(*planned));
+                    }
+                    created->bindless = std::make_unique<Bindless>(gpu, request);
+                }
+                return result;
             }
 
             std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>

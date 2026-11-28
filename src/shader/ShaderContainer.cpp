@@ -1,6 +1,7 @@
 #include <origo/shader/ShaderContainer.h>
 
 #include "ShaderContainerFormat.h"
+#include "ShaderVersions.h"
 
 #include <algorithm>
 #include <limits>
@@ -38,16 +39,21 @@ namespace origo::shader
 
         std::array<std::uint32_t, 3> ThreadGroup(Bytes record)
         {
-            return {Read<std::uint32_t>(record, wire::kGroupSizeOffset),
-                    Read<std::uint32_t>(record, wire::kGroupSizeOffset + 4),
-                    Read<std::uint32_t>(record, wire::kGroupSizeOffset + 8)};
+            return {
+                Read<std::uint32_t>(record, wire::kGroupSizeOffset),
+                Read<std::uint32_t>(record, wire::kGroupSizeOffset + sizeof(std::uint32_t)),
+                Read<std::uint32_t>(record, wire::kGroupSizeOffset + 2 * sizeof(std::uint32_t))};
         }
 
         bool IsKnown(const ShaderKey& key)
         {
-            return (key.profile == TargetProfile::VulkanSpirv16 ||
-                    key.profile == TargetProfile::D3d12Sm66) &&
-                   key.binding == BindingStrategy::Default &&
+            const bool compatible = (key.profile == TargetProfile::VulkanSpirv16 &&
+                                     (key.binding == BindingStrategy::Default ||
+                                      key.binding == BindingStrategy::VulkanMutableV1)) ||
+                                    (key.profile == TargetProfile::D3d12Sm66 &&
+                                     (key.binding == BindingStrategy::Default ||
+                                      key.binding == BindingStrategy::D3d12DirectV1));
+            return compatible &&
                    (key.stage == ShaderStage::Vertex || key.stage == ShaderStage::Fragment ||
                     key.stage == ShaderStage::Compute);
         }
@@ -124,7 +130,7 @@ namespace origo::shader
             {
                 return ContainerError::InvalidMagic;
             }
-            if (Read<std::uint32_t>(bytes, wire::kVersionOffset) != wire::kVersion)
+            if (Read<std::uint32_t>(bytes, wire::kVersionOffset) != kContainerFormatVersion)
             {
                 return ContainerError::UnsupportedVersion;
             }

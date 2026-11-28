@@ -18,7 +18,7 @@ from tools.vulkan_layers import check_diagnostics, check_layers, layer_environme
 from tools.window_checks import (ACQUIRED, CLEANUP, PRESENTED, SWAPCHAIN,
                                  api_calls, check_api_dump, check_releases, frame_record,
                                  lines, read_completed_frames, read_identity,
-                                 read_log, read_presentations, read_releases, record_identity,
+                                 read_image, read_log, read_presentations, read_releases, record_identity,
                                  require, run_suite)
 
 DEFAULT_TEST_PROGRAM = ROOT / "build/windows-vs2026-x64/Develop/origo-rhi-swapchain-tests.exe"
@@ -62,12 +62,12 @@ ACQUIRE_RETURN = "Cancel test after acquire: no command list recorded"
 def check_cancellation(text, point, after, retirement):
     presentations = read_completed_frames(text)
     generations = lines(text, SWAPCHAIN)
-    require(generations and int(generations[0][1]) == 1 and int(generations[0][5]) > 0,
+    require(generations and int(generations[0]["generation"]) == 1 and int(generations[0]["image_count"]) > 0,
             "Missing initial swapchain geometry")
-    expected = 2 * int(generations[0][5]) + 2 if after == "continue" else 1
+    expected = 2 * int(generations[0]["image_count"]) + 2 if after == "continue" else 1
     passed = lines(text, CANCELLATION_PASSED)
     require(len(passed) == 1 and int(passed[0][1]) == expected, "Unexpected cancellation test result")
-    batches = [event[3] for event in presentations]
+    batches = [event.batch for event in presentations]
     require(batches.count("cleanup") == expected and batches[:expected] == ["cleanup"] * expected,
             "Cleanup did not run before the clear sequence or had an unexpected count")
 
@@ -77,7 +77,7 @@ def check_cancellation(text, point, after, retirement):
     require(len(returns) == expected and not other, "The cancellation did not take the requested return path")
     acquires = lines(text, ACQUIRED)
     for acquire, announced, event in zip(acquires, returns, presentations):
-        require(acquire.start() < announced.start() < event[0],
+        require(acquire.start() < announced.start() < event.position,
                 "An image return was not announced between its acquire and its cleanup present")
     # The first recorded return reuses the list that was rejected empty and then unfinished.
     repaired = lines(text, re.escape(INCOMPLETE_REJECTED))
@@ -86,7 +86,7 @@ def check_cancellation(text, point, after, retirement):
             "The rejected list and image were not completed before the first return")
 
     require(presentations[expected - 1][0] < passed[0].start() and
-            (len(presentations) == expected or passed[0].start() < presentations[expected][0]),
+            (len(presentations) == expected or passed[0].start() < presentations[expected].position),
             "Cancellation test did not complete before the follow-up")
     if after == "close":
         require(len(generations) == 1 and len(presentations) == expected,
@@ -96,9 +96,9 @@ def check_cancellation(text, point, after, retirement):
         require(colors and colors[0] == "red" and "cyan" in colors and "red" not in colors[colors.index("cyan"):],
                 "The red then cyan sequence did not run after cleanup")
         if after == "rebuild":
-            require(len(generations) > 1 and int(generations[1][1]) == 2 and
-                    presentations[0][0] < generations[1].start() < presentations[expected][0] and
-                    presentations[0][1][1] == 1 and presentations[expected][1][1] == 2,
+            require(len(generations) > 1 and int(generations[1]["generation"]) == 2 and
+                    presentations[0].position < generations[1].start() < presentations[expected].position and
+                    presentations[0].image.generation == 1 and presentations[expected].image.generation == 2,
                     "Replacement did not follow cleanup on the previous generation")
     return {"frames": [frame_record(image, value, batch) for _, image, value, batch in presentations],
             "cleanupCount": expected,
@@ -108,13 +108,13 @@ def check_cancellation(text, point, after, retirement):
 def read_frames_after(text, start):
     """Frames acquired after start. Each is presented before the next acquire, from timeline 1."""
     acquires = [match for match in lines(text, ACQUIRED) if match.start() > start]
-    frames = [event for event in read_presentations(text) if event[0] > start]
-    require([event[1] for event in frames] == [tuple(map(int, match.groups())) for match in acquires],
+    frames = [event for event in read_presentations(text) if event.position > start]
+    require([event.image for event in frames] == [read_image(match) for match in acquires],
             "Each follow-up acquire must have one matching present in acquire order")
-    require([event[2] for event in frames] == list(range(1, len(frames) + 1)),
+    require([event.timeline_value for event in frames] == list(range(1, len(frames) + 1)),
             "The first follow-up frame did not take timeline 1, or the timeline skipped a value")
     for acquire, event, following in zip(acquires, frames, [*acquires[1:], None]):
-        require(acquire.start() < event[0] and (following is None or event[0] < following.start()),
+        require(acquire.start() < event.position and (following is None or event.position < following.start()),
                 "Image was not presented between its acquire and the next acquire")
     return frames
 
@@ -122,13 +122,13 @@ def read_frames_after(text, start):
 def check_dxgi_cancellation(text, point, after):
     """DXGI releases a cancelled image without a submission, so Acquire returns the same buffer."""
     generations = lines(text, SWAPCHAIN)
-    require(generations and int(generations[0][1]) == 1 and int(generations[0][5]) > 0,
+    require(generations and int(generations[0]["generation"]) == 1 and int(generations[0]["image_count"]) > 0,
             "Missing initial swapchain geometry")
-    expected = 2 * int(generations[0][5]) + 2 if after == "continue" else 1
+    expected = 2 * int(generations[0]["image_count"]) + 2 if after == "continue" else 1
     passed = lines(text, CANCELLATION_PASSED)
     require(len(passed) == 1 and int(passed[0][1]) == 0, "DXGI cancellation reported cleanup submissions")
     end = passed[0].start()
-    require(not lines(text, CLEANUP) and not [event for event in read_presentations(text) if event[0] < end],
+    require(not lines(text, CLEANUP) and not [event for event in read_presentations(text) if event.position < end],
             "DXGI cancellation submitted or presented an image")
 
     cancelled = [match for match in lines(text, ACQUIRED) if match.start() < end]
@@ -137,7 +137,7 @@ def check_dxgi_cancellation(text, point, after):
     returns, other = (recorded, acquire_only) if point == "record" else (acquire_only, recorded)
     require(len(cancelled) == len(returns) == expected and not other,
             "The cancellation did not take the requested release path")
-    require({(match[2], match[3]) for match in cancelled} == {("1", cancelled[0][3])},
+    require({(match["generation"], match["index"]) for match in cancelled} == {("1", cancelled[0]["index"])},
             "DXGI advanced the back buffer or the generation after a cancellation")
     for acquire, announced, following in zip(cancelled, returns, [*cancelled[1:], None]):
         require(acquire.start() < announced.start() and (following is None or announced.start() < following.start()),
@@ -155,16 +155,16 @@ def check_dxgi_cancellation(text, point, after):
     if after == "close":
         require(len(generations) == 1 and not frames, "Close test drew or rebuilt after the release")
     else:
-        colors = [event[3] for event in frames]
+        colors = [event.batch for event in frames]
         require(colors and colors[0] == "red" and "cyan" in colors and "red" not in colors[colors.index("cyan"):],
                 "The red then cyan sequence did not run after the release")
         generation = 2 if after == "rebuild" else 1
         require(len(generations) == generation and generations[-1].start() < end and
                 (generation == 1 or reacquired[0].start() < generations[-1].start()) and
-                all(event[1][1] == generation for event in frames),
+                all(event.image.generation == generation for event in frames),
                 "The follow-up did not draw on the expected generation")
     return {"frames": [frame_record(image, value, batch) for _, image, value, batch in frames],
-            "cleanupCount": 0, "releasedAcquisitions": expected, "reacquiredImageIndex": int(cancelled[0][3]),
+            "cleanupCount": 0, "releasedAcquisitions": expected, "reacquiredImageIndex": int(cancelled[0]["index"]),
             "generationReleases": check_releases(text, DXGI_RETIREMENT, old_in_run=after == "rebuild")}
 
 
@@ -178,11 +178,11 @@ def read_native_wait_fault(text, case):
 
 def check_shutdown_fault(text):
     events = read_completed_frames(text)
-    colors = [event[3] for event in events]
+    colors = [event.batch for event in events]
     require(colors and colors[0] == "red" and colors[-1] == "cyan" and
             "red" not in colors[colors.index("cyan"):], "Shutdown fault requires the normal red then cyan frames")
     operation, code = NATIVE_WAIT_FAULTS[NATIVE_SHUTDOWN]
-    last = events[-1][2]
+    last = events[-1].timeline_value
     fault = read_native_wait_fault(text, NATIVE_SHUTDOWN)
     require(events[-1][0] < fault.start(), "Expected the fault only during the swapchain's final drain")
     error = lines(text, rf"{operation}: swapchain shutdown: device idle; last submitted timeline {last}, "
@@ -214,11 +214,11 @@ def check_rebuild_chain(text, mode, retirement):
         require(len(lines(text, re.escape(rejection))) == 1 and not records and not lines(text, ACQUIRED),
                 "Unsupported MAILBOX was not rejected at swapchain creation")
         return {"mailboxRejected": True, "frames": []}
-    require(len(records) >= 3 and [int(record[1]) for record in records] == list(range(1, len(records) + 1)) and
-            all(record[6] == mode.upper() for record in records),
+    require(len(records) >= 3 and [int(record["generation"]) for record in records] == list(range(1, len(records) + 1)) and
+            all(record["mode"] == mode.upper() for record in records),
             "The chain did not create consecutive generations with the requested present mode")
     dxgi = retirement == DXGI_RETIREMENT
-    extents = [(int(record[2]), int(record[3])) for record in records]
+    extents = [(int(record["width"]), int(record["height"])) for record in records]
     require(not dxgi or all(before != after for before, after in zip(extents, extents[1:])),
             "The DXGI chain did not resize the back buffers for each generation")
     frames = read_completed_frames(text)
@@ -227,27 +227,27 @@ def check_rebuild_chain(text, mode, retirement):
     for generation in (1, 2):
         segment = text[records[generation - 1].end():records[generation].start()]
         presented = lines(segment, PRESENTED)
-        require(len(lines(segment, ACQUIRED)) == 1 and len(presented) == 1 and int(presented[0][4]) == generation,
+        require(len(lines(segment, ACQUIRED)) == 1 and len(presented) == 1 and int(presented[0]["generation"]) == generation,
                 f"Generation {generation} was not presented exactly once before its replacement")
-    after = [event[3] for event in frames if event[0] > chain[0].start()]
+    after = [event.batch for event in frames if event.position > chain[0].start()]
     require(after and after[0] == "red" and after[-1] == "cyan", "The red then cyan frames did not follow the chain")
 
     released = read_releases(text)
-    third = [match for match in lines(text, PRESENTED) if int(match[4]) == 3]
+    third = [match for match in lines(text, PRESENTED) if int(match["generation"]) == 3]
     require(third and all(generation in released for generation in (1, 2)),
             "Generation 3 did not present or an old generation was never released")
     if base_wsi:
         # Neither old generation was acquired again, so only generation 3 can prove their presents done.
-        require(all(released[generation][2] == "reacquire proof" and
+        require(all(released[generation]["reason"] == "reacquire proof" and
                     released[generation].start() > third[0].start() for generation in (1, 2)),
                 "Base WSI did not release generations 1 and 2 by reacquire proof after generation 3 presented")
     elif dxgi:
         # The queue tail retires each generation inside its own rebuild.
-        require(all(released[generation][2] == DXGI_RETIREMENT and
+        require(all(released[generation]["reason"] == DXGI_RETIREMENT and
                     released[generation].start() < records[generation].start() for generation in (1, 2)),
                 "DXGI did not release generations 1 and 2 before publishing their replacements")
     else:
-        require(all(released[generation][2] == "present fences" for generation in (1, 2)),
+        require(all(released[generation]["reason"] == "present fences" for generation in (1, 2)),
                 "Generations 1 and 2 were not released by their present fences")
     return {"mailboxRejected": False,
             "frames": [frame_record(image, value, batch) for _, image, value, batch in frames],
@@ -260,7 +260,7 @@ def check_foreign_objects(text):
     require(len(rejected) == 1 and len(records) == 1 and rejected[0].start() < records[0].start(),
             "Foreign objects were not all rejected before the swapchain was created")
     frames = read_completed_frames(text)
-    colors = [event[3] for event in frames]
+    colors = [event.batch for event in frames]
     require(colors and colors[0] == "red" and colors[-1] == "cyan" and "red" not in colors[1:],
             "The red then cyan frames did not follow the rejections")
     return {"frames": [frame_record(image, value, batch) for _, image, value, batch in frames]}
@@ -271,19 +271,19 @@ def check_rebuild_fault(text, retirement):
     context = "retired swapchain presents"
     fault = read_native_wait_fault(text, NATIVE_REBUILD)
     records = lines(text, SWAPCHAIN)
-    require([int(record[1]) for record in records] == [1, 2], "The rebuild did not create generation 2")
+    require([int(record["generation"]) for record in records] == [1, 2], "The rebuild did not create generation 2")
     frames = read_completed_frames(text)
     error = lines(text, rf"{operation}: {context} \(VkResult {code}\)")
-    require(frames and frames[0][3] == "red" and frames[0][1][1] == 1 and len(error) == 1 and
-            frames[0][0] < fault.start() < error[0].start() < records[1].start(),
+    require(frames and frames[0].batch == "red" and frames[0].image.generation == 1 and len(error) == 1 and
+            frames[0].position < fault.start() < error[0].start() < records[1].start(),
             "The rebuild did not report the failed collection after the first frame")
-    after = [event for event in frames if event[0] > records[1].start()]
+    after = [event for event in frames if event.position > records[1].start()]
     evidence = {"frames": [frame_record(image, value, batch) for _, image, value, batch in frames],
                 "nativeWaitFault": {"operation": operation, "returnedVkResult": code}}
     recovered = lines(text, re.escape(REBUILD_RECOVERED))
-    colors = [event[3] for event in after]
+    colors = [event.batch for event in after]
     require(len(recovered) == 1 and colors and colors[0] == "red" and colors[-1] == "cyan" and
-            all(event[1][1] == 2 for event in after) and after[-1][0] < recovered[0].start(),
+            all(event.image.generation == 2 for event in after) and after[-1].position < recovered[0].start(),
             "Generation 2 did not present red then cyan after the failed collection")
     evidence["generationReleases"] = check_releases(text, retirement, old_in_run=True, before=recovered[0].start())
     return evidence

@@ -21,6 +21,7 @@ namespace origo::shaderc
     struct CompileOptions
     {
         std::filesystem::path dxcDirectory;
+        std::vector<std::filesystem::path> includeDirectories;
         std::wstring_view configuration;
         bool spirv = false;
         bool dxil = false;
@@ -32,6 +33,8 @@ namespace origo::shaderc
         std::string entryPoint;
         std::array<std::uint32_t, 3> groupSize{};
         Slang::ComPtr<slang::IBlob> code;
+        std::uint32_t passSizeBytes = 0;
+        std::uint32_t pushSizeBytes = 0;
 
         // The view borrows the name and bytecode from this entry.
         [[nodiscard]] shader::ShaderEntry View() const;

@@ -1,6 +1,8 @@
+#include "TestExitCode.h"
+
 #include "ContractTestSupport.h"
 #include "DynamicBufferTests.h"
-#include "RhiImpl.h"
+#include "RhiTestAccess.h"
 #include "vulkan/VulkanDevice.h"
 #include "vulkan/VulkanResources.h"
 #include "vulkan/VulkanResults.h"
@@ -11,26 +13,10 @@
 #include <cstdlib>
 #include <iostream>
 
-namespace origo::rhi
-{
-    struct DeviceAccess
-    {
-        static vulkan::Device& GetNativeDevice(Device& device)
-        {
-            return static_cast<vulkan::Device&>(*device.m_Impl->backend);
-        }
-
-        static vulkan::Buffer& GetNativeBuffer(Device& device, BufferHandle handle)
-        {
-            auto& slot = *device.m_Impl->resources.buffers.Find(handle);
-            return static_cast<vulkan::Buffer&>(*slot.backend);
-        }
-    };
-}
-
 namespace
 {
     namespace rhi = origo::rhi;
+    using rhi::detail::RhiTestAccess;
     using namespace rhi::tests;
 
     constexpr uint64_t kGateValue = 1;
@@ -47,7 +33,7 @@ namespace
     class QueueGate
     {
     public:
-        explicit QueueGate(rhi::vulkan::Device& native) : m_Native(native)
+        explicit QueueGate(const rhi::vulkan::Device& native) : m_Native(native)
         {
             VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
             type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
@@ -117,7 +103,7 @@ namespace
             return vkSignalSemaphore(m_Native.device, &signal);
         }
 
-        rhi::vulkan::Device& m_Native;
+        const rhi::vulkan::Device& m_Native;
         VkSemaphore m_Semaphore = VK_NULL_HANDLE;
         VkFence m_Fence = VK_NULL_HANDLE;
         bool m_Submitted = false;
@@ -126,7 +112,8 @@ namespace
 
     void CheckDynamicAllocation(rhi::Device& device, size_t index, rhi::BufferHandle handle)
     {
-        const auto& buffer = rhi::DeviceAccess::GetNativeBuffer(device, handle);
+        const auto& buffer = static_cast<const rhi::vulkan::Buffer&>(
+            RhiTestAccess::GetBufferBackend(device, handle));
         VmaAllocationInfo allocation{};
         vmaGetAllocationInfo(buffer.owner.allocator, buffer.allocation, &allocation);
         VkPhysicalDeviceMemoryProperties memory{};
@@ -167,7 +154,8 @@ int main(int argc, char** argv)
             std::cout << "Adapter: " << candidate.adapter.name << '\n';
             auto device = Take(instance.CreateDevice(candidate.id));
             {
-                QueueGate gate(rhi::DeviceAccess::GetNativeDevice(device));
+                QueueGate gate(static_cast<const rhi::vulkan::Device&>(
+                    RhiTestAccess::GetDeviceBackend(device)));
                 CheckDynamicBufferSlots(device,
                                         {[&] { gate.Block(); }, [&] { gate.Release(); },
                                          [&](size_t slot, rhi::BufferHandle handle)
@@ -179,7 +167,7 @@ int main(int argc, char** argv)
         {
             std::cout << rhi::DescribeSelectionFailure(selection, "Vulkan queue test").message
                       << '\n';
-            return 77;
+            return static_cast<int>(origo::rhi::tests::ExitCode::NoAdapter);
         }
         return 0;
     }

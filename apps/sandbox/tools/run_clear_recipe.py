@@ -26,6 +26,9 @@ DEFAULT_RECIPE = ROOT / "apps/sandbox/recipes/red-cyan.json"
 DEFAULT_SANDBOX = ROOT / "build/windows-vs2026-x64/Develop/origo-sandbox.exe"
 FRAME_IDS = ("red", "cyan")
 NPY_MAGIC = b"\x93NUMPY\x01\x00"
+NPY_HEADER_LENGTH = struct.Struct("<H")
+NPY_PREAMBLE_SIZE = len(NPY_MAGIC) + NPY_HEADER_LENGTH.size
+NPY_HEADER_ALIGNMENT = 64
 # Version 3 identifies the backend and separates its instance and adapter details.
 SCHEMA_VERSION = 3
 VERIFIABLE_SCHEMA_VERSIONS = (1, 2, 3)
@@ -70,21 +73,23 @@ def write_rgba8_npy(stream, data, width, height, offset, row_pitch):
             or offset + (height - 1) * row_pitch + row_bytes > len(data)):
         raise ValueError("RGBA8 rows exceed the readback range or overlap")
     header = repr({"descr": "|u1", "fortran_order": False, "shape": (height, width, 4)}).encode("ascii")
-    # NPY 1.0 has a ten-byte preamble and a newline-terminated, aligned header.
-    header += b" " * (-(10 + len(header) + 1) % 64) + b"\n"
-    stream.write(NPY_MAGIC + struct.pack("<H", len(header)) + header)
+    newline = b"\n"
+    padding = -(NPY_PREAMBLE_SIZE + len(header) + len(newline)) % NPY_HEADER_ALIGNMENT
+    header += b" " * padding + newline
+    stream.write(NPY_MAGIC + NPY_HEADER_LENGTH.pack(len(header)) + header)
     for y in range(height):
         start = offset + y * row_pitch
         stream.write(data[start:start + row_bytes])
 
 
 def read_rgba8_npy(stream, width, height):
-    if stream.read(8) != NPY_MAGIC:
+    if stream.read(len(NPY_MAGIC)) != NPY_MAGIC:
         raise ValueError("Expected an NPY 1.0 array")
-    size = stream.read(2)
-    if len(size) != 2:
+    length = stream.read(NPY_HEADER_LENGTH.size)
+    if len(length) != NPY_HEADER_LENGTH.size:
         raise ValueError("Truncated NPY header length")
-    header = ast.literal_eval(stream.read(int.from_bytes(size, "little")).decode("ascii").strip())
+    header_size, = NPY_HEADER_LENGTH.unpack(length)
+    header = ast.literal_eval(stream.read(header_size).decode("ascii").strip())
     if header != {"descr": "|u1", "fortran_order": False, "shape": (height, width, 4)}:
         raise ValueError(f"Unexpected NPY type, shape or order: {header!r}")
     size = width * height * 4

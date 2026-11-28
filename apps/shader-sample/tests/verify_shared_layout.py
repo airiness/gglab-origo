@@ -1,6 +1,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -32,7 +33,7 @@ def change(text, old, new):
     return text.replace(old, new)
 
 
-def compile_shader(args, source, output, program, expected):
+def compile_shader(args, source, output, program, expected=None):
     command = [str(args.shaderc), "--manifest", str(source / "programs.json"), "--program", program,
                "--output-directory", str(output), "--stamp", str(output / "check.stamp"),
                "--configuration", args.configuration]
@@ -41,9 +42,72 @@ def compile_shader(args, source, output, program, expected):
     if args.dxil:
         command.append("--dxil")
     diagnostic = run(command, expected)
-    if output.exists():
-        raise RuntimeError("Failed reflection published shader outputs")
+    if expected is not None and output.exists():
+        raise RuntimeError("Failed compilation published shader outputs")
     return diagnostic
+
+
+def check_entry_selection(args, scratch):
+    source = scratch / "entry-selection"
+    source.mkdir()
+    write(source / "Visibility.slang", """\
+[shader("compute")]
+[numthreads(4, 1, 1)]
+void cull() {}
+
+[shader("compute")]
+[numthreads(8, 1, 1)]
+void compact() {}
+""")
+    manifest = {"namespace": "Visibility", "programs": [
+        {"name": "Cull", "source": "Visibility.slang", "entryPoints": ["cull"]},
+        {"name": "Compact", "source": "Visibility.slang", "entryPoints": ["compact"]},
+    ]}
+    manifest_path = source / "programs.json"
+    write(manifest_path, json.dumps(manifest))
+    profiles = []
+    if args.spirv:
+        profiles.append("spirv_1_6")
+    if args.dxil:
+        profiles.append("sm_6_6")
+
+    def check_program(program, entry, group_size, output):
+        compile_shader(args, source, output, "Visibility::" + program)
+        dump = run([str(args.shaderc), "--dump", str(output / (program + ".orsc"))])
+        entry_lines = [line for line in dump.splitlines() if line.startswith("[")]
+        entries = re.findall(r'^\[\d+\] (\w+) binding=default .* stage=compute entry="(\w+)"'
+                             r'.* threads=\((\d+), 1, 1\)$', dump, re.MULTILINE)
+        expected = [(profile, entry, str(group_size)) for profile in profiles]
+        if "Format version: 1\n" not in dump or entries != expected or len(entry_lines) != len(expected):
+            raise RuntimeError(f"Unexpected container for {program}\n{dump}")
+        return dict(line.split(": ", 1) for line in dump.splitlines() if ": " in line)
+
+    output = scratch / "entry-programs"
+    cull = check_program("Cull", "cull", 4, output)
+    compact = check_program("Compact", "compact", 8, output)
+    if cull["Program ID"] == compact["Program ID"]:
+        raise RuntimeError("Programs selecting different entries need independent IDs")
+    manifest["programs"][0]["entryPoints"] = ["compact"]
+    write(manifest_path, json.dumps(manifest))
+    reselected = check_program("Cull", "compact", 8, scratch / "reselected-entry")
+    if (reselected["Program ID"] != cull["Program ID"] or
+            reselected["Source hash"] != cull["Source hash"] or
+            reselected["Compiler options hash"] == cull["Compiler options hash"]):
+        raise RuntimeError("Entry selection should change the compiler options hash")
+
+    program = manifest["programs"][0]
+    cases = [
+        ("duplicate-stage", ["cull", "compact"], "Duplicate shader entries for the same stage"),
+        ("automatic-duplicate-stage", None, "Duplicate shader entries for the same stage"),
+        ("missing-entry", ["absent"], "Missing shader entry point 'absent' in program 'Visibility::Cull' variant 'default'"),
+    ]
+    for case, selected, diagnostic in cases:
+        if selected is None:
+            program.pop("entryPoints")
+        else:
+            program["entryPoints"] = selected
+        write(manifest_path, json.dumps(manifest))
+        compile_shader(args, source, scratch / case, "Visibility::Cull", diagnostic)
 
 
 def check_offset_mismatch(args, scratch):
@@ -167,7 +231,8 @@ target_include_directories(check_layout PRIVATE
 def check_container_mismatch(args, scratch):
     container = bytearray((args.deployment / "WriteBuffer.orsc").read_bytes())
     # Version 1 stores the little-endian layout signature at byte offset 24.
-    container[24] ^= 1
+    layout_signature_offset_v1 = 24
+    container[layout_signature_offset_v1] ^= 1
     bad = scratch / "WriteBuffer.orsc"
     bad.write_bytes(container)
     run([str(args.sample), str(bad)], "shared data layout signature does not match")
@@ -192,6 +257,7 @@ def main():
             raise RuntimeError(f"{program} expected {signature}\n{output}")
     with tempfile.TemporaryDirectory(prefix="abi-", dir=args.scratch) as directory:
         scratch = Path(directory)
+        check_entry_selection(args, scratch)
         check_duplicate_use_mismatch(args, scratch)
         if args.spirv and args.dxil:
             check_offset_mismatch(args, scratch)

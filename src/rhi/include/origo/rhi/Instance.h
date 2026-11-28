@@ -33,6 +33,7 @@ namespace origo::rhi
         // Graphics and presentation to this surface on one queue. The surface must come from the
         // instance that runs the query.
         const Surface* surface = nullptr;
+        std::optional<BindlessDesc> bindless;
     };
 
     class Instance

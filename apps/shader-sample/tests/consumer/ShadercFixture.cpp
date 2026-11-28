@@ -1,14 +1,26 @@
+#include "ShaderVersions.h"
+
 #include <filesystem>
 #include <iostream>
 #include <string_view>
+
+namespace
+{
+    constexpr std::uint32_t kIncompatibleToolProtocolVersion = 7;
+    constexpr std::uint32_t kIncompatibleContainerFormatVersion = 9;
+    static_assert(kIncompatibleToolProtocolVersion != origo::shader::kToolProtocolVersion);
+    static_assert(kIncompatibleContainerFormatVersion != origo::shader::kContainerFormatVersion);
+}
 
 int main(int argc, char** argv)
 {
     const auto name = std::filesystem::path(argv[0]).stem();
     if (argc == 2 && std::string_view(argv[1]) == "--version")
     {
-        const int protocol = name == "bad-protocol" ? 7 : 1;
-        const int container = name == "bad-container" ? 9 : 1;
+        const auto protocol = name == "bad-protocol" ? kIncompatibleToolProtocolVersion
+                                                     : origo::shader::kToolProtocolVersion;
+        const auto container = name == "bad-container" ? kIncompatibleContainerFormatVersion
+                                                       : origo::shader::kContainerFormatVersion;
         std::cout << "origo-shaderc protocol=" << protocol << " container=" << container << '\n';
         return 0;
     }

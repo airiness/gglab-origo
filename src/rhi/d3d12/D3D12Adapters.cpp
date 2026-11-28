@@ -1,5 +1,7 @@
 #include "D3D12Adapters.h"
 
+#include "D3D12Bindless.h"
+
 #include "D3D12Diagnostics.h"
 #include "D3D12Results.h"
 
@@ -36,7 +38,12 @@ namespace origo::rhi
 
         std::string FormatFeatureLevel(D3D_FEATURE_LEVEL level)
         {
-            return std::format("{}_{}", (level >> 12) & 0xF, (level >> 8) & 0xF);
+            // D3D_FEATURE_LEVEL stores major and minor in adjacent four-bit fields.
+            constexpr unsigned kMajorShift = 12;
+            constexpr unsigned kMinorShift = 8;
+            constexpr unsigned kVersionFieldMask = 0xF;
+            return std::format("{}_{}", (level >> kMajorShift) & kVersionFieldMask,
+                               (level >> kMinorShift) & kVersionFieldMask);
         }
 
         // DXCore reports whether a hardware D3D12 graphics adapter is integrated. DXGI has no such
@@ -174,7 +181,8 @@ namespace origo::rhi
 
     std::optional<RhiError> d3d12::ProbeAdapter(ID3D12DeviceFactory& devices, Adapter& adapter,
                                                 bool presentation,
-                                                std::vector<std::string>& reasons, bool debugLayer)
+                                                std::vector<std::string>& reasons, bool debugLayer,
+                                                const BindlessDesc* request)
     {
         auto& info = adapter.info;
         ComPtr<ID3D12Device> device;
@@ -232,6 +240,13 @@ namespace origo::rhi
         if (FAILED(result) || !options.EnhancedBarriersSupported)
         {
             reasons.emplace_back("Enhanced Barriers unavailable");
+        }
+        if (request)
+        {
+            if (auto error = CheckBindless(*device.Get(), *request, reasons))
+            {
+                return error;
+            }
         }
 
         if (presentation)

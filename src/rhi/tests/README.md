@@ -11,6 +11,8 @@ command.
 
 - **Shared contracts, no GPU.** `origo-rhi-contract-*` drive the shared queue,
   retirement and swapchain fault contracts through a fake backend.
+  `ctest -R 'origo-rhi-contract-.*bindless'` selects the descriptor and
+  bindless batch contracts.
   `origo-rhi-vulkan-classification` and `origo-rhi-d3d12-classification` check
   how each backend classifies native results, and `origo-rhi-adapter-selection`
   checks the shared adapter selection.
@@ -38,6 +40,43 @@ queue test programs directly, set `ORIGO_D3D12_DEBUG_LAYER=1` to collect both
 native diagnostic queues.
 
 ## Validation evidence
+
+### Bindless GPU probes
+
+Enable the probe in a Windows x64 build with `-DORIGO_BUILD_BINDLESS_ABI_PROBE=ON`.
+Enable `-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON` for D3D12 validation and install the
+Khronos Vulkan validation layer for the Vulkan run. From the repository root,
+build the enabled probe targets and run their CTest entries from that build:
+
+```powershell
+cmake --build $build --config Develop --target origo-rhi-bindless-vulkan-probe origo-rhi-bindless-d3d12-probe
+cmake --build $build --config Develop --target origo-rhi-bindless-vulkan-device origo-rhi-bindless-d3d12-device
+ctest --test-dir $build -C Develop -V -R '^origo-rhi-bindless-'
+```
+
+The standalone `-probe` targets share one Slang source and use the locked tools
+to generate native bytecode. The `-device` targets share another Slang source
+and consume the same `ReadBindings.orsc` produced by shaderc for the enabled
+backends. Find both artifacts under `src/rhi/tests/bindless` in the build
+directory. CTest runs each enabled backend with small and default descriptor
+capacities. To select an adapter, run the executable directly with its artifact
+path, `--adapter` and a case-sensitive adapter-name substring. Add
+`--default-capacity` for the default allocation.
+For a direct D3D12 run, set `ORIGO_D3D12_DEBUG_LAYER=1` after deploying the layer.
+Exit 77 indicates that no matching hardware adapter meets the probe requirements.
+
+The `-device` targets create views and record through the RHI. Readbacks cover
+cross-type slot reuse, red/cyan material replacement after submitting or
+cancelling the old list, and gated execution after the device enters quarantine.
+The tests supply the native compute pipeline and queue gate. For a direct Vulkan
+`-device` run, enable the Khronos synchronization validation layer.
+
+`origo-rhi-bindless-artifact` checks the container keys and compiler rejections.
+It uses the locked DXC validator and disassembler for DXIL. Make `spirv-val`
+and `spirv-dis` available through `VULKAN_SDK` or `PATH` to check the native
+SPIR-V ABI in the same test.
+
+### Swapchain checks
 
 `run_swapchain_checks.py` runs the swapchain scenarios on one adapter under
 synchronization validation, and repeats them with the API dump layer when asked:

@@ -20,10 +20,18 @@ namespace origo::rhi::fake
     enum class Operation
     {
         CreateDevice,
+        CheckBindless,
+        CreateBindless,
+        DestroyBindless,
+        RetainBindless,
+        WriteDescriptor,
+        DestroyDescriptor,
+        RecordBindings,
         CreateTexture,
         CreateBuffer,
         DestroyResource,
         CreateStorage,
+        DestroyStorage,
         Reset,
         Begin,
         End,
@@ -69,12 +77,27 @@ namespace origo::rhi::fake
     {
         size_t instances = 0;
         size_t devices = 0;
+        size_t bindless = 0;
+        size_t descriptors = 0;
         size_t storages = 0;
         size_t textures = 0;
         size_t buffers = 0;
         size_t surfaces = 0;
         size_t swapchains = 0;
         size_t swapchainImages = 0;
+    };
+
+    struct RecordedConstants
+    {
+        uint64_t resource;
+        BufferViewRange range;
+    };
+
+    struct RecordedBindings
+    {
+        std::optional<RecordedConstants> constants;
+        std::array<std::byte, shader::bindless::kPushDataSizeBytes> push;
+        std::vector<detail::BoundDescriptor> descriptors;
     };
 
     // The native side of the fake adapter. It must outlive every instance created from it.
@@ -89,6 +112,7 @@ namespace origo::rhi::fake
 
         std::vector<Call> calls;
         std::vector<PresentedFrame> presented;
+        std::vector<RecordedBindings> bindings;
         LiveObjects live;
         // Native rules the shared code broke, such as destroying an object that submitted work
         // still uses.
@@ -100,6 +124,8 @@ namespace origo::rhi::fake
         bool lost = false;
         // The shared code asked to keep the device and its native children until exit.
         bool retainDevice = false;
+        bool supportsBindless = true;
+        BindlessDesc bindlessLimits;
 
         // Used by the fake objects.
         struct Planned
@@ -118,6 +144,15 @@ namespace origo::rhi::fake
         // Resources that recorded commands can name, by id, with their last submitted use.
         std::map<uint64_t, uint64_t> resourceUses;
         uint64_t nextResource = 1;
+        using DescriptorKey = std::pair<bool, uint32_t>;
+        struct DescriptorUse
+        {
+            DescriptorKind kind;
+            uint64_t target;
+            uint64_t lastUse = 0;
+            bool pending = false;
+        };
+        std::map<DescriptorKey, DescriptorUse> descriptorUses;
     };
 
     // An instance whose single adapter is the GPU. The instance reports the Vulkan backend kind,

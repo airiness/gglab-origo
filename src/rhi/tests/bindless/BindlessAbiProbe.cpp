@@ -1,0 +1,162 @@
+#include "../TestExitCode.h"
+
+#include "BindlessAbiProbe.h"
+
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+
+namespace origo::rhi::test
+{
+    namespace
+    {
+        constexpr uint32_t kPassValue = 171;
+        constexpr uint32_t kPushValue = 321;
+        constexpr uint32_t kSentinel = 0xA5A5A5A5;
+
+        template <typename Word, size_t Count>
+        void Store(Fixture& fixture, uint32_t offset, const std::array<Word, Count>& values)
+        {
+            std::memcpy(fixture.upload.data() + offset, values.data(), sizeof(Word) * Count);
+        }
+
+        Fixture MakeFixture()
+        {
+            Fixture fixture;
+            Store(fixture, kPassOffset,
+                  std::array{kWorkListView.slot, kMaterialTableView.slot, kPassValue, 0u});
+            fixture.push = {1, kOutputSlot, kPushValue, 0};
+            Store(fixture, kWorkListView.offset, std::array{99u, 0u, 1u, 1u, 0u});
+            Store(fixture, kMaterialTableView.offset,
+                  std::array{kFirstTextureSlot, 1u, kRawInputViews[0].slot,
+                             kStructuredInputViews[0].slot, kFirstTextureSlot + 1, 2u,
+                             kRawInputViews[1].slot, kStructuredInputViews[1].slot});
+            Store(fixture, kRawInputViews[0].offset, std::array{40u, 401u});
+            Store(fixture, kRawInputViews[1].offset, std::array{50u, 502u});
+            Store(fixture, kStructuredInputViews[0].offset,
+                  std::array{60u, 0u, 0u, 0u, 603u, 0u, 0u, 0u});
+            Store(fixture, kStructuredInputViews[1].offset,
+                  std::array{70u, 0u, 0u, 0u, 704u, 0u, 0u, 0u});
+            Store(fixture, kTextureOffset,
+                  std::array<uint8_t, 8>{16, 32, 64, 255, 80, 96, 128, 255});
+            Store(fixture, kTextureOffset + kViewAlignment,
+                  std::array<uint8_t, 8>{32, 80, 128, 255, 160, 144, 32, 255});
+            std::array<uint32_t, kOutputSize / sizeof(uint32_t)> sentinels;
+            sentinels.fill(kSentinel);
+            Store(fixture, kOutputInitializer, sentinels);
+            return fixture;
+        }
+
+        template <typename Element>
+        std::vector<Element> LoadShader(const std::filesystem::path& path)
+        {
+            std::ifstream file(path, std::ios::binary | std::ios::ate);
+            const auto size = static_cast<std::streamoff>(file.tellg());
+            if (size <= 0 || size % sizeof(Element) != 0)
+            {
+                throw std::runtime_error("Invalid shader bytecode size: " + path.string());
+            }
+            std::vector<Element> words(static_cast<size_t>(size) / sizeof(Element));
+            if (!file.seekg(0).read(reinterpret_cast<char*>(words.data()), size))
+            {
+                throw std::runtime_error("Cannot read shader bytecode: " + path.string());
+            }
+            return words;
+        }
+
+        void CheckReadback(std::span<const std::byte> bytes)
+        {
+            constexpr std::array<Record, 2> expected{{
+                {{16, 32, 64, 255}, 401, 603, kPassValue, kPushValue},
+                {{64, 96, 104, 255}, 502, 704, kPassValue, kPushValue},
+            }};
+            constexpr std::array material{0u, 1u, 1u, 0u};
+            constexpr std::array fields{"r", "g", "b", "a", "raw", "structured", "pass", "push"};
+            if (bytes.size() != kOutputSize)
+            {
+                throw std::runtime_error("Unexpected readback size");
+            }
+            for (size_t offset = 0; offset < bytes.size(); offset += sizeof(uint32_t))
+            {
+                uint32_t actual;
+                std::memcpy(&actual, bytes.data() + offset, sizeof(actual));
+                if (offset < kOutputOffset || offset >= kOutputOffset + kLaneCount * sizeof(Record))
+                {
+                    if (actual != kSentinel)
+                    {
+                        throw std::runtime_error("Changed sentinel at byte " +
+                                                 std::to_string(offset));
+                    }
+                    continue;
+                }
+                const size_t lane = (offset - kOutputOffset) / sizeof(Record);
+                const size_t field = (offset - kOutputOffset) % sizeof(Record) / sizeof(uint32_t);
+                const auto& record = expected[material[lane]];
+                std::array<uint32_t, fields.size()> words{
+                    record.rgba[0], record.rgba[1],    record.rgba[2], record.rgba[3],
+                    record.raw,     record.structured, record.pass,    record.push};
+                if (actual != words[field])
+                {
+                    throw std::runtime_error(
+                        "Lane " + std::to_string(lane) + " field " + fields[field] + ": expected " +
+                        std::to_string(words[field]) + ", got " + std::to_string(actual));
+                }
+                std::cout << "lane " << lane << ' ' << fields[field] << '=' << actual << '\n';
+            }
+            std::cout << "Readback passed: 32 fields and " << kOutputSize / sizeof(uint32_t) - 32
+                      << " sentinel words\n";
+        }
+    }
+}
+
+int main(int argc, char** argv)
+{
+    using namespace origo::rhi::test;
+    std::cout << std::unitbuf;
+    try
+    {
+        if (argc < 2)
+        {
+            throw std::runtime_error("Usage: probe SHADER [--adapter NAME] [--default-capacity]");
+        }
+        auto capacity = kSmallCapacity;
+        std::string_view adapterFilter;
+        for (int index = 2; index < argc; ++index)
+        {
+            const std::string_view argument = argv[index];
+            if (argument == "--adapter" && index + 1 < argc)
+            {
+                adapterFilter = argv[++index];
+            }
+            else if (argument == "--default-capacity")
+            {
+                capacity = kDefaultCapacity;
+            }
+            else
+            {
+                throw std::runtime_error("Unknown argument: " + std::string(argument));
+            }
+        }
+        const auto fixture = MakeFixture();
+#ifdef ORIGO_BINDLESS_DEVICE_PROBE
+        const auto shader = LoadShader<std::byte>(argv[1]);
+        CheckReadback(RunBindlessContainerProbe(shader, fixture, capacity, adapterFilter));
+#else
+        const auto shader = LoadShader<uint32_t>(argv[1]);
+        CheckReadback(RunBindlessProbe(shader, fixture, capacity, adapterFilter));
+#endif
+        return 0;
+    }
+    catch (const AdapterUnavailable& error)
+    {
+        std::cerr << "Skipped: " << error.what() << '\n';
+        return static_cast<int>(origo::rhi::tests::ExitCode::NoAdapter);
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << "Bindless ABI probe failed: " << error.what() << '\n';
+        return 1;
+    }
+}
