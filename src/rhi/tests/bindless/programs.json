@@ -42,6 +42,22 @@
       "name": "DrawSystemValues",
       "source": "DrawSystemValues.slang",
       "binding": "bindless"
+    },
+    {
+      "name": "GenerateVertices",
+      "source": "GeneratedVertices.slang",
+      "binding": "bindless",
+      "entryPoints": ["generateTriangle"],
+      "sharedHeaders": ["BindlessProbeShared.h"],
+      "bindlessStructuredTypes": ["BindlessProbeAbi::GeneratedVertex"]
+    },
+    {
+      "name": "DrawGeneratedVertices",
+      "source": "GeneratedVertices.slang",
+      "binding": "bindless",
+      "entryPoints": ["pullVertex", "shadeTriangle"],
+      "sharedHeaders": ["BindlessProbeShared.h"],
+      "bindlessStructuredTypes": ["BindlessProbeAbi::GeneratedVertex"]
     }
   ]
 }

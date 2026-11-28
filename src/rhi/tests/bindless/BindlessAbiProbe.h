@@ -87,6 +87,9 @@ namespace origo::rhi::test
                               Capacity capacity, std::string_view adapterFilter,
                               const std::filesystem::path& pipelineArtifact);
     void RunPipelineBindingsProbe(std::span<const std::byte> bytes, std::string_view adapterFilter);
+    void RunGeneratedVerticesProbe(std::span<const std::byte> producer,
+                                   std::span<const std::byte> consumer,
+                                   std::string_view adapterFilter);
     enum class DrawProbeCase
     {
         VertexCounts,

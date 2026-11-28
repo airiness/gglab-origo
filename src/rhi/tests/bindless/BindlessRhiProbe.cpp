@@ -398,6 +398,17 @@ namespace origo::rhi::test
         Check(std::move(device).Shutdown());
     }
 
+    void RunGeneratedVerticesProbe(std::span<const std::byte> producer,
+                                   std::span<const std::byte> consumer,
+                                   std::string_view adapterFilter)
+    {
+        constexpr BindlessDesc bindings{3, 3};
+        auto instance = Take(Instance::Create({GetProbeBackend()}));
+        auto device = CreateDevice(instance, bindings, adapterFilter, false);
+        CheckGeneratedVertices(device, producer, consumer);
+        Check(std::move(device).Shutdown());
+    }
+
     std::vector<std::byte> RunBindlessContainerProbe(std::span<const std::byte> bytes,
                                                      const Fixture& fixture, Capacity capacity,
                                                      std::string_view adapterFilter,
