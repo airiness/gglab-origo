@@ -1,8 +1,7 @@
-# The native probes reuse the sample's readback fixture and deployed shader container.
-get_target_property(sampleSource origo-shader-sample SOURCE_DIR)
-get_target_property(sampleBuild origo-shader-sample BINARY_DIR)
-get_target_property(shaderDirectory origo-shader-sample ORIGO_SHADER_GENERATED_DIRECTORY)
-get_target_property(deployDirectory origo-shader-sample ORIGO_SHADER_DEPLOY_DIRECTORY)
+# The native probes reuse the readback fixture and consume the shared shader artifacts.
+get_target_property(sampleSource origo-toolchain-sample-shaders SOURCE_DIR)
+get_target_property(sampleBuild origo-toolchain-sample-shaders BINARY_DIR)
+get_target_property(deployDirectory origo-toolchain-sample-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
 
 foreach(backend IN ITEMS vulkan d3d12)
     set(nativeProbe origo-rhi-bindless-${backend}-device)
@@ -15,9 +14,8 @@ foreach(backend IN ITEMS vulkan d3d12)
         "${sampleSource}/tests/WriteBufferReadback.h"
     )
     target_compile_definitions(${nativeProbe} PRIVATE ORIGO_BINDLESS_WRITE_BUFFER_PROBE)
-    target_include_directories(${nativeProbe} PRIVATE "${shaderDirectory}"
-        "${sampleSource}/shaders" "${sampleSource}/tests")
-    add_dependencies(${nativeProbe} origo-shader-sample-deploy)
+    target_include_directories(${nativeProbe} PRIVATE "${sampleSource}/tests")
+    target_link_libraries(${nativeProbe} PRIVATE origo-toolchain-sample-shaders)
     origo_source_tree(${nativeProbe} ../bindless)
 
     set(testName "origo-shader-write-buffer-${backend}-retirement")

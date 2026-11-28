@@ -4,14 +4,9 @@ set(commonSources BindlessAbiProbe.cpp BindlessAbiProbe.h BindlessAbiProbe.slang
 set(vulkanSource VulkanBindlessAbiProbe.cpp)
 set(d3d12Source D3D12BindlessAbiProbe.cpp)
 set(rhiSources BindlessRhiProbe.cpp BindlessRhiProbe.h BindlessVersionProbe.cpp BindlessProbeShared.h
-               ReadBindings.slang PipelineStages.slang PipelineCreationProbe.cpp
-               PipelineBindings.slang PipelineBindingsProbe.cpp DrawVertexCounts.slang
-               DrawSystemValues.slang DrawProbe.cpp DepthAttachmentChecks.cpp
-               GeneratedVertices.slang GeneratedVerticesProbe.cpp
-               DrawProbeSupport.h ReverseZ.slang ReverseZShared.h ReverseZProbe.cpp
-               DualStageSampling.slang DualStageSamplingProbe.cpp
-               DrawBindingReplacementProbe.cpp
-               programs.json check_bindless_artifact.py)
+               PipelineCreationProbe.cpp PipelineBindingsProbe.cpp DrawProbe.cpp DepthAttachmentChecks.cpp
+               GeneratedVerticesProbe.cpp DrawProbeSupport.h ReverseZShared.h ReverseZProbe.cpp
+               DualStageSamplingProbe.cpp DrawBindingReplacementProbe.cpp check_bindless_artifact.py)
 set(vulkanRhiSource VulkanBindlessRhiProbe.cpp VulkanPipelineChecks.cpp)
 set(d3d12RhiSource D3D12BindlessRhiProbe.cpp)
 if(NOT ORIGO_BUILD_BINDLESS_ABI_PROBE)
@@ -177,16 +172,17 @@ else()
 endif()
 
 if(rhiProbes)
-    list(GET rhiProbes 0 shaderOwner)
-    origo_add_shaders(${shaderOwner} MANIFEST programs.json DEPLOY_DIRECTORY "${shaderDeploy}")
-    get_target_property(generated ${shaderOwner} ORIGO_SHADER_GENERATED_DIRECTORY)
-    get_target_property(shaderc ${shaderOwner} ORIGO_SHADERC_COMMAND)
+    add_library(origo-rhi-bindless-shaders INTERFACE)
+    origo_add_shaders(origo-rhi-bindless-shaders MANIFEST programs.json DEPLOY_DIRECTORY "${shaderDeploy}")
+    origo_source_tree(origo-rhi-bindless-shaders .)
+    set_property(TARGET origo-rhi-bindless-shaders origo-rhi-bindless-shaders-shader-output-check
+        origo-rhi-bindless-shaders-bytecode origo-rhi-bindless-shaders-deploy PROPERTY FOLDER "Tests")
     foreach(probe IN LISTS rhiProbes)
-        target_include_directories(${probe} PRIVATE "${generated}" "${CMAKE_CURRENT_SOURCE_DIR}")
-        add_dependencies(${probe} ${shaderOwner}-deploy)
+        target_link_libraries(${probe} PRIVATE origo-rhi-bindless-shaders)
         origo_source_tree(${probe} .)
     endforeach()
     if(BUILD_TESTING)
+        get_target_property(shaderc origo-rhi-bindless-shaders ORIGO_SHADERC_COMMAND)
         find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
         set(validationOptions)
         if("spirv_1_6" IN_LIST shaderProfiles)

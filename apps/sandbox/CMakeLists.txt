@@ -20,10 +20,9 @@ target_compile_definitions(origo-sandbox PRIVATE ORIGO_BUILD_CONFIGURATION="$<CO
 origo_set_msvc_options(origo-sandbox)
 target_link_libraries(origo-sandbox PRIVATE origo::core origo::rhi nlohmann_json::nlohmann_json)
 set(triangleProfiles "")
-if(TARGET origo-shader-sample)
+if(TARGET origo-toolchain-sample-shaders)
     get_property(triangleProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
-    get_target_property(sampleHeaders origo-shader-sample ORIGO_SHADER_GENERATED_DIRECTORY)
-    get_target_property(sampleShaders origo-shader-sample ORIGO_SHADER_DEPLOY_DIRECTORY)
+    get_target_property(sampleShaders origo-toolchain-sample-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
     add_custom_target(origo-sandbox-triangle-deploy
         COMMAND "${CMAKE_COMMAND}"
             "-DINPUT=${sampleShaders}/ToolchainSample/DrawTriangle.orsc"
@@ -31,11 +30,10 @@ if(TARGET origo-shader-sample)
             -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake"
         VERBATIM)
     set_property(TARGET origo-sandbox-triangle-deploy PROPERTY FOLDER "Apps")
-    add_dependencies(origo-sandbox-triangle-deploy origo-shader-sample-deploy)
+    add_dependencies(origo-sandbox-triangle-deploy origo-toolchain-sample-shaders)
     add_dependencies(origo-sandbox origo-sandbox-triangle-deploy)
     target_compile_definitions(origo-sandbox PRIVATE ORIGO_SANDBOX_HAS_TRIANGLE=1)
-    target_include_directories(origo-sandbox PRIVATE "${sampleHeaders}")
-    target_link_libraries(origo-sandbox PRIVATE origo::shader)
+    target_link_libraries(origo-sandbox PRIVATE origo::shader origo-toolchain-sample-shaders)
 else()
     target_compile_definitions(origo-sandbox PRIVATE ORIGO_SANDBOX_HAS_TRIANGLE=0)
 endif()

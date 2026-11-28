@@ -64,7 +64,9 @@ cmake --build --preset vs2026-develop --target origo-shader-sample
 .\build\windows-vs2026-x64\apps\shader-sample\run\Develop\origo-shader-sample.exe
 ```
 
-The sample loads containers for the compute and graphics programs in its
-[manifest](apps/shader-sample/shaders/programs.json). To compile shaders in an
-embedding project, use `origo_add_shaders()`; see the
+The sample, Sandbox triangle and `WriteBuffer` tests use the artifacts from
+`origo-toolchain-sample-shaders`. This target builds the sample
+[manifest](apps/shader-sample/shaders/programs.json) without building any of
+those programs. To compile shaders in an embedding project, use
+`origo_add_shaders()`; see the
 [shader CMake guide](https://github.com/airiness/gglab-origo-docs/blob/main/notes/shader-toolchain.md#cmake-shader-usage).

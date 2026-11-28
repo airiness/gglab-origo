@@ -61,9 +61,9 @@ ctest --test-dir $build -C Develop -V -R '^origo-rhi-bindless-'
 ```
 
 The standalone `-probe` targets share one Slang source and use the locked tools
-to generate native bytecode. The `-device` targets share another Slang source
-and consume the same `ReadBindings.orsc` produced by shaderc for the enabled
-backends. Find both artifacts under `src/rhi/tests/bindless` in the build
+to generate native bytecode. Both `-device` targets consume the containers from
+`origo-rhi-bindless-shaders`, which compiles one manifest for the enabled
+profiles. Find both sets of artifacts under `src/rhi/tests/bindless` in the build
 directory. CTest runs each enabled backend with small and default descriptor
 capacities. To select an adapter, run the executable directly with its artifact
 path, `--adapter` and a case-sensitive adapter-name substring. Add
