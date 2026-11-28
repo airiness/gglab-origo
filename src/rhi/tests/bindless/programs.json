@@ -25,6 +25,13 @@
       "binding": "bindless",
       "entryPoints": ["makeVertex", "color"],
       "bindlessStructuredTypes": ["uint"]
+    },
+    {
+      "name": "PipelineBindings",
+      "source": "PipelineBindings.slang",
+      "binding": "bindless",
+      "sharedHeaders": ["BindlessProbeShared.h"],
+      "bindlessStructuredTypes": ["uint"]
     }
   ]
 }

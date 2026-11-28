@@ -86,4 +86,5 @@ namespace origo::rhi::test
     RunBindlessContainerProbe(std::span<const std::byte> bytes, const Fixture& fixture,
                               Capacity capacity, std::string_view adapterFilter,
                               const std::filesystem::path& pipelineArtifact);
+    void RunPipelineBindingsProbe(std::span<const std::byte> bytes, std::string_view adapterFilter);
 }

@@ -368,6 +368,15 @@ namespace origo::rhi::test
     }
 #endif
 
+    void RunPipelineBindingsProbe(std::span<const std::byte> bytes, std::string_view adapterFilter)
+    {
+        constexpr BindlessDesc bindings{12, 3};
+        auto instance = Take(Instance::Create({GetProbeBackend()}));
+        auto device = CreateDevice(instance, bindings, adapterFilter, false);
+        CheckPipelineBindings(device, bytes);
+        Check(std::move(device).Shutdown());
+    }
+
     std::vector<std::byte> RunBindlessContainerProbe(std::span<const std::byte> bytes,
                                                      const Fixture& fixture, Capacity capacity,
                                                      std::string_view adapterFilter,

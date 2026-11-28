@@ -34,6 +34,7 @@ namespace origo::rhi::test
 
     void CheckIndependentBindings(Device& device, ComputeDispatch& compute, const Fixture& fixture);
     void CheckPipelineCreation(Device& device, const std::filesystem::path& artifact);
+    void CheckPipelineBindings(Device& device, std::span<const std::byte> bytes);
     void RunGatedWriteBuffer(const std::filesystem::path& artifact);
     void CheckPipelineRollback(Device& device, const GraphicsPipelineDesc& graphics,
                                const ComputePipelineDesc& compute);

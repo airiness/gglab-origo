@@ -4,7 +4,8 @@ set(commonSources BindlessAbiProbe.cpp BindlessAbiProbe.h BindlessAbiProbe.slang
 set(vulkanSource VulkanBindlessAbiProbe.cpp)
 set(d3d12Source D3D12BindlessAbiProbe.cpp)
 set(rhiSources BindlessRhiProbe.cpp BindlessRhiProbe.h BindlessVersionProbe.cpp BindlessProbeShared.h
-               ReadBindings.slang PipelineStages.slang PipelineCreationProbe.cpp programs.json check_bindless_artifact.py)
+               ReadBindings.slang PipelineStages.slang PipelineCreationProbe.cpp
+               PipelineBindings.slang PipelineBindingsProbe.cpp programs.json check_bindless_artifact.py)
 set(vulkanRhiSource VulkanBindlessRhiProbe.cpp VulkanPipelineChecks.cpp)
 set(d3d12RhiSource D3D12BindlessRhiProbe.cpp)
 if(NOT ORIGO_BUILD_BINDLESS_ABI_PROBE)
@@ -37,6 +38,7 @@ set(slangc "${origo_slang_SOURCE_DIR}/bin/slangc.exe")
 set(shaderSource "${CMAKE_CURRENT_SOURCE_DIR}/BindlessAbiProbe.slang")
 set(shaderDeploy "${CMAKE_CURRENT_BINARY_DIR}/DeviceShaders/$<CONFIG>")
 set(container "${shaderDeploy}/BindlessProbe/ReadBindings.orsc")
+set(pipelineBindings "${shaderDeploy}/BindlessProbe/PipelineBindings.orsc")
 set(rhiProbes)
 
 function(add_bindless_probe target source bytecode)
@@ -56,7 +58,12 @@ function(add_bindless_probe target source bytecode)
     if(BUILD_TESTING)
         add_test(NAME ${target} COMMAND ${target} "${shaderArgument}")
         add_test(NAME ${target}-default-capacity COMMAND ${target} "${shaderArgument}" --default-capacity)
-        set_tests_properties(${target} ${target}-default-capacity PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45
+        set(probeTests ${target} ${target}-default-capacity)
+        if(bytecode STREQUAL container)
+            add_test(NAME ${target}-pipeline-bindings COMMAND ${target} "${pipelineBindings}" --pipeline-bindings)
+            list(APPEND probeTests ${target}-pipeline-bindings)
+        endif()
+        set_tests_properties(${probeTests} PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45
             WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     endif()
 endfunction()
@@ -78,7 +85,7 @@ if(ORIGO_ENABLE_VULKAN)
     target_include_directories(${rhiProbe} SYSTEM PRIVATE "${origo_vma_SOURCE_DIR}/include")
     target_link_libraries(${rhiProbe} PRIVATE origo::rhi origo_vulkan_loader)
     if(BUILD_TESTING)
-        set_tests_properties(${rhiProbe} ${rhiProbe}-default-capacity PROPERTIES
+        set_tests_properties(${rhiProbe} ${rhiProbe}-default-capacity ${rhiProbe}-pipeline-bindings PROPERTIES
             ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_LOADER_DEBUG=layer;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
             FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
     endif()
@@ -106,12 +113,13 @@ if(ORIGO_ENABLE_D3D12)
     target_link_libraries(${rhiProbe} PRIVATE origo::rhi)
     origo_deploy_agility_sdk(${rhiProbe})
     if(BUILD_TESTING)
-        set_tests_properties(${rhiProbe} ${rhiProbe}-default-capacity PROPERTIES
+        set_tests_properties(${rhiProbe} ${rhiProbe}-default-capacity ${rhiProbe}-pipeline-bindings PROPERTIES
             FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
     endif()
     if(BUILD_TESTING AND ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
         set_tests_properties(origo-rhi-bindless-d3d12-probe
-            origo-rhi-bindless-d3d12-probe-default-capacity ${rhiProbe} ${rhiProbe}-default-capacity PROPERTIES
+            origo-rhi-bindless-d3d12-probe-default-capacity ${rhiProbe} ${rhiProbe}-default-capacity
+            ${rhiProbe}-pipeline-bindings PROPERTIES
             ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1")
     endif()
 else()

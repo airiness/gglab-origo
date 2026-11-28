@@ -134,6 +134,9 @@ int main(int argc, char** argv)
         }
         auto capacity = kSmallCapacity;
         std::string_view adapterFilter;
+#ifdef ORIGO_BINDLESS_DEVICE_PROBE
+        bool pipelineBindings = false;
+#endif
         for (int index = 2; index < argc; ++index)
         {
             const std::string_view argument = argv[index];
@@ -145,20 +148,30 @@ int main(int argc, char** argv)
             {
                 capacity = kDefaultCapacity;
             }
+#ifdef ORIGO_BINDLESS_DEVICE_PROBE
+            else if (argument == "--pipeline-bindings" && !pipelineBindings)
+            {
+                pipelineBindings = true;
+            }
+#endif
             else
             {
                 throw std::runtime_error("Unknown argument: " + std::string(argument));
             }
         }
-        const auto fixture = MakeFixture();
 #ifdef ORIGO_BINDLESS_DEVICE_PROBE
         const auto shader = LoadShader<std::byte>(argv[1]);
-        CheckReadback(RunBindlessContainerProbe(shader, fixture, capacity, adapterFilter,
+        if (pipelineBindings)
+        {
+            RunPipelineBindingsProbe(shader, adapterFilter);
+            return 0;
+        }
+        CheckReadback(RunBindlessContainerProbe(shader, MakeFixture(), capacity, adapterFilter,
                                                 std::filesystem::path(argv[1]).parent_path() /
                                                     "PipelineStages.orsc"));
 #else
         const auto shader = LoadShader<uint32_t>(argv[1]);
-        CheckReadback(RunBindlessProbe(shader, fixture, capacity, adapterFilter));
+        CheckReadback(RunBindlessProbe(shader, MakeFixture(), capacity, adapterFilter));
 #endif
         return 0;
     }
