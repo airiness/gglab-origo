@@ -123,6 +123,19 @@ against `(0,128,255,255)` with one quantization level of tolerance in green.
 
 ## Tests
 
+With `BUILD_TESTING=ON`, CTest registers `origo-sandbox-triangle-vulkan` and/or
+`origo-sandbox-triangle-d3d12` for the enabled backends with matching shader profiles.
+From the repository root after building the VS 2026 preset:
+
+```powershell
+ctest --test-dir build/windows-vs2026-x64 -C Develop -L sandbox --output-on-failure
+```
+
+The smoke tests use the deployed executable and shader, launch by name from a
+separate working directory, and check the offscreen recipe's pixels. They do
+not require a desktop or validation layers and skip if adapter selection finds
+no eligible adapter.
+
 The log checks and failure handling of both runners run without a GPU:
 
 ```powershell

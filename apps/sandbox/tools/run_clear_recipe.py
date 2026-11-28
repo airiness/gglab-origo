@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -130,7 +131,7 @@ def require_match(frame_id, comparison):
                          f"expected {comparison['expectedRGBA8']}, got {pixel['actualRGBA8']}")
 
 
-def capture_records(args, recipe, report):
+def capture_records(args, recipe, report, *, launch_from_path=False):
     if args.backend == "d3d12":
         env = os.environ.copy()
         env[D3D12_DEBUG_ENV] = "1" if args.strict_validation else "0"
@@ -148,7 +149,8 @@ def capture_records(args, recipe, report):
         log_name = "loader.log"
     loader = {"log": log_name, "environment": {k: env[k] for k in settings if k in env}}
     report["loader"] = loader
-    command = [str(args.sandbox.resolve())]
+    sandbox = args.sandbox.resolve()
+    command = [str(sandbox)]
     if recipe["fixture"] == TRIANGLE_FIXTURE:
         command.append("--capture-triangle")
     else:
@@ -159,11 +161,20 @@ def capture_records(args, recipe, report):
         command.extend(["--readback-row-alignment", str(args.row_alignment)])
     if args.adapter:
         command.extend(["--adapter", str(args.adapter)])
-    if args.backend == "d3d12":
-        command.extend(["--backend", args.backend])
+    command.extend(["--backend", args.backend])
+    launch = {}
+    if launch_from_path:
+        env["PATH"] = os.pathsep.join(filter(None, (str(sandbox.parent), env.get("PATH"))))
+        executable = shutil.which(sandbox.name, path=env["PATH"])
+        if executable is None or Path(executable).resolve() != sandbox:
+            raise ValueError(f"PATH did not resolve to {sandbox}")
+        # Supply the resolved executable separately so Windows receives the bare name as argv[0].
+        command[0] = sandbox.name
+        launch = {"executable": executable, "cwd": args.output.resolve()}
     log_path = args.output / loader["log"]
     with log_path.open("xb") as log:
-        result = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=60)
+        result = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=60,
+                                **launch)
     report["sandboxExitCode"] = result.returncode
     return read_capture_log(log_path, loader if args.backend == "vulkan" else None)
 
@@ -290,7 +301,7 @@ def validation_stage(mode):
     return "D3D12 Debug Layer validation" if mode == D3D12_VALIDATION else "synchronization validation"
 
 
-def capture(args):
+def capture(args, *, launch_from_path=False):
     args.output.mkdir(parents=True, exist_ok=True)
     manifest = args.output / "manifest.json"
     # Claim a run before writing its artifacts, including when two runners start together.
@@ -307,7 +318,7 @@ def capture(args):
         report["stage"] = "sandbox launch"
         report["build"] = {"executable": args.sandbox.name,
                            "sha256": hashlib.sha256(args.sandbox.read_bytes()).hexdigest()}
-        records = capture_records(args, recipe, report)
+        records = capture_records(args, recipe, report, launch_from_path=launch_from_path)
         if args.strict_validation:
             report["stage"] = validation_stage(mode)
             report["validation"] = validation_evidence(args.output, mode)
