@@ -1,8 +1,10 @@
 #include "BindingArguments.h"
 #include "ContractTestSupport.h"
 #include "DescriptorRegistry.h"
+#include "RhiTestAccess.h"
 
 #include <limits>
+#include <tuple>
 
 namespace origo::rhi::tests
 {
@@ -423,7 +425,7 @@ namespace origo::rhi::tests
             RequireClean(gpu);
         }
 
-        void CheckDispatchLayouts()
+        void CheckTextureLayouts(bool graphics)
         {
             fake::Gpu gpu;
             {
@@ -431,7 +433,9 @@ namespace origo::rhi::tests
                 constexpr auto sampled = ImageLayout::ShaderReadOnly;
                 constexpr AccessScope colorWrite{PipelineStage::ColorAttachmentOutput,
                                                  Access::ColorAttachmentWrite};
-                constexpr AccessScope shaderRead{PipelineStage::ComputeShader, Access::ShaderRead};
+                const AccessScope shaderRead{graphics ? PipelineStage::FragmentShader
+                                                      : PipelineStage::ComputeShader,
+                                             Access::ShaderRead};
                 constexpr AccessScope copyWrite{PipelineStage::Copy, Access::CopyWrite};
                 constexpr AccessScope copyRead{PipelineStage::Copy, Access::CopyRead};
                 constexpr TextureDesc desc{4, 4, TextureFormat::Rgba8Unorm,
@@ -439,11 +443,17 @@ namespace origo::rhi::tests
                                                TextureUsage::CopySource |
                                                TextureUsage::CopyDestination};
                 auto instance = fake::CreateInstance(gpu);
-                auto device = CreateBindlessDevice(instance);
-                auto pipeline = Take(
+                auto device = CreateBindlessDevice(instance, {4, 4});
+                auto compute = Take(
                     device.CreateComputePipeline({FakeShader(ShaderStage::Compute), {1, 1, 1}}));
+                auto raster = Take(device.CreateGraphicsPipeline(
+                    {FakeShader(ShaderStage::Vertex), FakeShader(ShaderStage::Fragment)}));
                 auto texture = Take(device.CreateTexture(desc));
                 auto view = Take(device.CreateSampledTextureView(texture.GetHandle()));
+                auto alias = Take(device.CreateSampledTextureView(texture.GetHandle()));
+                auto other = Take(device.CreateTexture({desc.width, desc.height}));
+                auto extra = Take(device.CreateTexture(desc));
+                auto extraView = Take(device.CreateSampledTextureView(extra.GetHandle()));
                 const auto footprint = Take(device.GetCopyFootprint(desc));
                 auto upload = Take(device.CreateBuffer(
                     {footprint.sizeBytes, MemoryUsage::Upload, BufferUsage::CopySource}));
@@ -452,69 +462,194 @@ namespace origo::rhi::tests
                 const std::array<DescriptorReference, 1> reachable{view.GetHandle()};
                 const BindingArguments arguments{.descriptors = reachable};
                 const std::array<DescriptorReference, 2> invalid{view.GetHandle(), RawHandle{}};
+                const std::array<DescriptorReference, 2> missingBarrier{extraView.GetHandle(),
+                                                                        view.GetHandle()};
+                const std::array<DescriptorReference, 2> aliased{extraView.GetHandle(),
+                                                                 alias.GetHandle()};
                 const auto target = texture.GetHandle();
-                const auto handle = pipeline.GetHandle();
                 auto& queue = device.GetGraphicsQueue();
+                const auto slot = [&](TextureHandle handle) -> const detail::TextureSlot&
+                { return detail::RhiTestAccess::GetTextureSlot(device, handle); };
+                const auto finish = [&](CommandList&& list)
+                {
+                    const auto submitted = Take(queue.Submit(std::move(list)));
+                    gpu.Complete(submitted.GetValue());
+                    Require(Take(queue.Query(submitted)) == CompletionStatus::Completed,
+                            "initial layout submission did not complete");
+                };
+                const auto establish = [&](const TextureTransition& transition)
+                {
+                    auto setup = Take(queue.Begin());
+                    Check(setup.Barrier(target, transition));
+                    finish(std::move(setup));
+                };
+                const auto state = [&]
+                {
+                    return std::tuple{detail::RhiTestAccess::GetRecordingState(queue),
+                                      gpu.calls.size(), gpu.draws.size(), gpu.dispatches.size(),
+                                      gpu.bindings.size()};
+                };
+                const auto reject = [&](std::string_view label, const auto& record)
+                {
+                    const auto before = state();
+                    RequireKind(record(), RhiErrorKind::InvalidUsage);
+                    Require(state() == before, std::format("{} changed the recording", label));
+                };
+
+                const DrawArguments draw{.vertexCount = 3,
+                                         .viewport = {0, 0, static_cast<float>(desc.width),
+                                                      static_cast<float>(desc.height)},
+                                         .scissor = {0, 0, desc.width, desc.height}};
+                const auto sample = [&](CommandList& list, const auto& exercise)
+                {
+                    if (graphics)
+                    {
+                        Check(list.Barrier(other.GetHandle(),
+                                           {color, color, colorWrite, colorWrite}));
+                        Check(list.BeginRendering(other.GetHandle(), {}));
+                        exercise([&](const BindingArguments& bindings)
+                                 { return list.Draw(raster.GetHandle(), bindings, draw); });
+                        Check(list.EndRendering());
+                    }
+                    else
+                    {
+                        exercise(
+                            [&](const BindingArguments& bindings)
+                            { return list.Dispatch(compute.GetHandle(), bindings, {1, 1, 1}); });
+                    }
+                };
+                const auto acceptSample = [&](const auto& use)
+                {
+                    const auto bindings = gpu.bindings.size();
+                    const auto draws = gpu.draws.size();
+                    const auto dispatches = gpu.dispatches.size();
+                    Check(use(arguments));
+                    Require(gpu.bindings.size() == bindings + 1 &&
+                                gpu.draws.size() == draws + static_cast<size_t>(graphics) &&
+                                gpu.dispatches.size() ==
+                                    dispatches + static_cast<size_t>(!graphics) &&
+                                slot(target).pendingLayout == sampled,
+                            "sampling did not record the shader binding and command");
+                };
+
                 auto first = Take(queue.Begin());
                 Check(first.Barrier(target, {ImageLayout::Undefined, color, {}, colorWrite}));
-                const auto submitted = Take(queue.Submit(std::move(first)));
-                gpu.Complete(submitted.GetValue());
-                Take(queue.Query(submitted));
-
-                const auto reject = [&](CommandList& list, const BindingArguments& bindings)
+                Check(first.Barrier(extra.GetHandle(),
+                                    {ImageLayout::Undefined, sampled, {}, shaderRead}));
+                if (graphics)
                 {
-                    const auto before = gpu.calls.size();
-                    RequireKind(list.Dispatch(handle, bindings, {1, 1, 1}),
-                                RhiErrorKind::InvalidUsage);
-                    Require(gpu.calls.size() == before,
-                            "rejected dispatch reached native recording");
-                };
+                    Check(first.Barrier(other.GetHandle(),
+                                        {ImageLayout::Undefined, color, {}, colorWrite}));
+                }
+                finish(std::move(first));
+
                 auto render = Take(queue.Begin());
-                // The rejected call must not leave a sampled-layout fact behind.
-                reject(render, {.descriptors = invalid});
+                Require(!slot(target).pendingLayout && !slot(target).pending,
+                        "a submitted layout remained in the next batch");
+                sample(
+                    render, [&](const auto& use)
+                    { reject("invalid binding", [&] { return use({.descriptors = invalid}); }); });
                 Check(render.BeginRendering(target, {}));
+                if (graphics)
+                {
+                    reject("another view of the open attachment",
+                           [&]
+                           {
+                               return render.Draw(raster.GetHandle(), {.descriptors = aliased},
+                                                  draw);
+                           });
+                }
                 Check(render.EndRendering());
-                reject(render, arguments);
+                Require(slot(target).pendingLayout == color, "EndRendering lost the color layout");
+                sample(render,
+                       [&](const auto& use)
+                       {
+                           reject("sampling a color target",
+                                  [&] { return use({.descriptors = missingBarrier}); });
+                       });
+                Require(!slot(extra.GetHandle()).pendingLayout && !slot(extra.GetHandle()).pending,
+                        "failed binding left a layout or reference on a validated prefix view");
+                const auto liveBeforeRelease = gpu.live;
+                extraView.Reset();
+                extra.Reset();
+                Require(gpu.live.descriptors + 1 == liveBeforeRelease.descriptors &&
+                            gpu.live.textures + 1 == liveBeforeRelease.textures,
+                        "failed binding kept a prefix view alive");
+                reject(
+                    "barrier from the wrong layout", [&]
+                    { return render.Barrier(target, {sampled, color, shaderRead, colorWrite}); });
                 Check(render.Barrier(target, {color, sampled, colorWrite, shaderRead}));
-                Check(render.Dispatch(handle, arguments, {1, 1, 1}));
+                sample(render, acceptSample);
                 Take(queue.Cancel(std::move(render)));
 
                 auto afterCancel = Take(queue.Begin());
+                const auto reset = detail::RhiTestAccess::GetRecordingState(queue);
+                Require(!slot(target).pendingLayout && !slot(target).pending &&
+                            reset.layouts.empty() && reset.references.empty(),
+                        "cancel preserved layout or reference facts in a fresh list");
                 Check(afterCancel.BeginRendering(target, {}));
                 Check(afterCancel.EndRendering());
                 Take(queue.Cancel(std::move(afterCancel)));
 
-                for (const bool toTexture : {true, false})
+                const auto recordUse = [&](CommandList& list,
+                                           ImageLayout use) -> std::optional<RhiError>
                 {
+                    if (use == color)
+                    {
+                        if (auto error = list.BeginRendering(target, {}))
+                        {
+                            return error;
+                        }
+                        return list.EndRendering();
+                    }
+                    if (use == ImageLayout::CopyDestination)
+                    {
+                        return list.CopyBufferToTexture(upload.GetHandle(), target, layout);
+                    }
+                    auto copied = list.CopyTextureToBuffer(target, readback.GetHandle(), layout);
+                    if (const auto* error = std::get_if<RhiError>(&copied))
+                    {
+                        return *error;
+                    }
+                    return {};
+                };
+                constexpr std::array copies{std::pair{ImageLayout::CopyDestination, copyWrite},
+                                            std::pair{ImageLayout::CopySource, copyRead}};
+                auto lastLayout = color;
+                auto lastAccess = colorWrite;
+                for (const auto& [copyLayout, copyAccess] : copies)
+                {
+                    establish({lastLayout, copyLayout, lastAccess, copyAccess});
+                    lastLayout = copyLayout;
+                    lastAccess = copyAccess;
                     auto copy = Take(queue.Begin());
-                    const auto copyLayout =
-                        toTexture ? ImageLayout::CopyDestination : ImageLayout::CopySource;
-                    if (toTexture)
-                    {
-                        Check(copy.CopyBufferToTexture(upload.GetHandle(), target, layout));
-                    }
-                    else
-                    {
-                        Take(copy.CopyTextureToBuffer(target, readback.GetHandle(), layout));
-                    }
-                    reject(copy, arguments);
-                    Check(copy.Barrier(target, {copyLayout, sampled,
-                                                toTexture ? copyWrite : copyRead, shaderRead}));
-                    Check(copy.Dispatch(handle, arguments, {1, 1, 1}));
+                    Check(recordUse(copy, copyLayout));
+                    Require(slot(target).pendingLayout == copyLayout,
+                            "copy did not record the required layout");
+                    sample(copy, [&](const auto& use)
+                           { reject("sampling a copy resource", [&] { return use(arguments); }); });
+                    Check(copy.Barrier(target, {copyLayout, sampled, copyAccess, shaderRead}));
+                    sample(copy, acceptSample);
                     Take(queue.Cancel(std::move(copy)));
                 }
 
-                auto sampleFirst = Take(queue.Begin());
-                Check(sampleFirst.Dispatch(handle, arguments, {1, 1, 1}));
-                const auto before = gpu.calls.size();
-                RequireKind(sampleFirst.BeginRendering(target, {}), RhiErrorKind::InvalidUsage);
-                RequireKind(sampleFirst.CopyBufferToTexture(upload.GetHandle(), target, layout),
-                            RhiErrorKind::InvalidUsage);
-                RequireKind(sampleFirst.CopyTextureToBuffer(target, readback.GetHandle(), layout),
-                            RhiErrorKind::InvalidUsage);
-                Require(gpu.calls.size() == before,
-                        "copy or clear ignored the sampled-layout fact");
-                Take(queue.Cancel(std::move(sampleFirst)));
+                establish({lastLayout, sampled, lastAccess, shaderRead});
+                for (const auto& [nextLayout, nextAccess] :
+                     {std::pair{color, colorWrite}, copies[0], copies[1]})
+                {
+                    auto sampleFirst = Take(queue.Begin());
+                    sample(sampleFirst, acceptSample);
+                    reject("writing or copying a sampled texture",
+                           [&] { return recordUse(sampleFirst, nextLayout); });
+                    Check(
+                        sampleFirst.Barrier(target, {sampled, nextLayout, shaderRead, nextAccess}));
+                    const auto uses = gpu.CountCalls(Operation::RecordResource);
+                    Check(recordUse(sampleFirst, nextLayout));
+                    Require(gpu.CountCalls(Operation::RecordResource) ==
+                                uses + (nextLayout == color ? 1 : 2),
+                            "converted texture did not reach native clear or copy recording");
+                    Take(queue.Cancel(std::move(sampleFirst)));
+                }
             }
             RequireClean(gpu);
         }
@@ -1259,7 +1394,8 @@ namespace origo::rhi::tests
         constexpr Case cases[]{
             {"pipeline-descriptions", CheckPipelineDescriptions},
             {"dispatch-arguments", CheckDispatchArguments},
-            {"dispatch-layouts", CheckDispatchLayouts},
+            {"dispatch-layouts", [] { CheckTextureLayouts(false); }},
+            {"draw-layouts", [] { CheckTextureLayouts(true); }},
             {"draw-arguments", CheckDrawArguments},
             {"pipeline-submit-retry", [] { CheckPipelineRetirement(true); }},
             {"pipeline-cancel", [] { CheckPipelineRetirement(false); }},

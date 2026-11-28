@@ -242,7 +242,11 @@ namespace origo::rhi::fake
                 }
             }
 
-            void EndClear() override { Expect(State::Recording, "recorded outside recording"); }
+            void EndClear() override
+            {
+                Expect(State::Recording, "recorded outside recording");
+                static_cast<void>(gpu.Record(Operation::EndRendering));
+            }
 
             void Dispatch(std::array<uint32_t, 3> groupCount) override
             {

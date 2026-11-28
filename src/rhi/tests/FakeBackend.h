@@ -28,6 +28,7 @@ namespace origo::rhi::fake
         DestroyDescriptor,
         RecordBindings,
         Dispatch,
+        EndRendering,
         CreateTexture,
         CreateBuffer,
         CreatePipeline,

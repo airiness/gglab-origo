@@ -6,6 +6,47 @@ namespace origo::rhi::detail
 {
     struct RhiTestAccess
     {
+        struct RecordingState
+        {
+            const CommandStorage* commands;
+            const TextureSlot* colorAttachment;
+            const ResourceUse* swapchainTarget;
+            uint64_t reservation;
+            Queue::Impl::Recording recording;
+            std::vector<std::pair<const ResourceUse*, bool>> references;
+            std::vector<std::pair<const TextureSlot*, std::optional<ImageLayout>>> layouts;
+            std::vector<std::pair<const BufferSlot*, uint64_t>> readbacks;
+
+            bool operator==(const RecordingState&) const = default;
+        };
+
+        [[nodiscard]] static RecordingState GetRecordingState(const Queue& queue)
+        {
+            const auto& impl = *queue.m_Impl;
+            const auto& batch = *impl.m_Batch;
+            RecordingState state{&impl.Commands(), batch.colorAttachment, batch.swapchainTarget,
+                                 batch.reservedValue, batch.recording};
+            for (const auto* resource : batch.resourceUses.m_Uses)
+            {
+                state.references.emplace_back(resource, resource->pending);
+            }
+            for (const auto* texture : batch.resourceUses.m_TransitionedTextures)
+            {
+                state.layouts.emplace_back(texture, texture->pendingLayout);
+            }
+            for (const auto* buffer : batch.resourceUses.m_Readbacks)
+            {
+                state.readbacks.emplace_back(buffer, buffer->copySerial);
+            }
+            return state;
+        }
+
+        [[nodiscard]] static const TextureSlot& GetTextureSlot(const Device& device,
+                                                               TextureHandle texture)
+        {
+            return *device.m_Impl->resources.textures.Find(texture);
+        }
+
         template <typename Handle> static auto& PipelineRegistry(Queue& queue)
         {
             auto& resources = queue.m_Impl->owner.resources;

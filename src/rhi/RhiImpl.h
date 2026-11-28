@@ -206,6 +206,8 @@ namespace origo::rhi
             void Discard();
 
         private:
+            friend struct detail::RhiTestAccess;
+
             void ClearPending();
             void ReserveUses(size_t additional);
 

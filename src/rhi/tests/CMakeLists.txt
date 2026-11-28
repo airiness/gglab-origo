@@ -89,7 +89,7 @@ if(BUILD_TESTING)
                               bindless-close-failure bindless-growth-submit bindless-growth-cancel
                               bindless-device-lost bindless-execution-unknown bindless-shutdown
                               bindless-shutdown-timeout pipeline-descriptions pipeline-submit-retry
-                              pipeline-cancel dispatch-arguments dispatch-layouts draw-arguments)
+                              pipeline-cancel dispatch-arguments dispatch-layouts draw-arguments draw-layouts)
         add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})
     endforeach()
     if(WIN32)
