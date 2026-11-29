@@ -1,0 +1,141 @@
+#include "ResourceRange.h"
+
+#include <algorithm>
+#include <tuple>
+
+namespace origo::rendergraph::detail
+{
+    namespace
+    {
+        template <typename UInt>
+        bool ContainsInterval(UInt first, UInt count, UInt innerFirst, UInt innerCount)
+        {
+            return innerFirst >= first && innerCount != 0 && innerCount <= count &&
+                   innerFirst - first <= count - innerCount;
+        }
+    }
+
+    ResourceRange WholeRange(const PlannedResource& resource)
+    {
+        if (const auto* texture = std::get_if<TextureSpec>(&resource.spec))
+        {
+            const auto aspect = texture->texture.format == rhi::TextureFormat::D32Float
+                                    ? TextureAspect::Depth
+                                    : TextureAspect::Color;
+            return TextureRange{aspect, 0, texture->mipCount, 0, texture->layerCount};
+        }
+        return BufferRange{0, std::get<rhi::BufferDesc>(resource.spec).sizeBytes};
+    }
+
+    bool Contains(const ResourceRange& outer, const ResourceRange& inner)
+    {
+        if (const auto* texture = std::get_if<TextureRange>(&outer))
+        {
+            const auto* range = std::get_if<TextureRange>(&inner);
+            return range && texture->aspect == range->aspect &&
+                   ContainsInterval(texture->firstMip, texture->mipCount, range->firstMip,
+                                    range->mipCount) &&
+                   ContainsInterval(texture->firstLayer, texture->layerCount, range->firstLayer,
+                                    range->layerCount);
+        }
+        const auto& buffer = std::get<BufferRange>(outer);
+        const auto* range = std::get_if<BufferRange>(&inner);
+        return range && ContainsInterval(buffer.offsetBytes, buffer.sizeBytes, range->offsetBytes,
+                                         range->sizeBytes);
+    }
+
+    bool RangeLess(const ResourceRange& left, const ResourceRange& right)
+    {
+        if (left.index() != right.index())
+        {
+            return left.index() < right.index();
+        }
+        if (const auto* a = std::get_if<TextureRange>(&left))
+        {
+            const auto& b = std::get<TextureRange>(right);
+            return std::tie(a->aspect, a->firstMip, a->firstLayer, a->mipCount, a->layerCount) <
+                   std::tie(b.aspect, b.firstMip, b.firstLayer, b.mipCount, b.layerCount);
+        }
+        const auto& a = std::get<BufferRange>(left);
+        const auto& b = std::get<BufferRange>(right);
+        return std::tie(a.offsetBytes, a.sizeBytes) < std::tie(b.offsetBytes, b.sizeBytes);
+    }
+
+    std::optional<ResourceRange> Intersect(const ResourceRange& left, const ResourceRange& right)
+    {
+        if (const auto* a = std::get_if<TextureRange>(&left))
+        {
+            const auto* b = std::get_if<TextureRange>(&right);
+            if (!b || a->aspect != b->aspect)
+            {
+                return {};
+            }
+            const auto firstMip = std::max(a->firstMip, b->firstMip);
+            const auto lastMip = std::min(a->firstMip + a->mipCount, b->firstMip + b->mipCount);
+            const auto firstLayer = std::max(a->firstLayer, b->firstLayer);
+            const auto lastLayer =
+                std::min(a->firstLayer + a->layerCount, b->firstLayer + b->layerCount);
+            if (firstMip < lastMip && firstLayer < lastLayer)
+            {
+                return TextureRange{a->aspect, firstMip, lastMip - firstMip, firstLayer,
+                                    lastLayer - firstLayer};
+            }
+            return {};
+        }
+        const auto& a = std::get<BufferRange>(left);
+        const auto* b = std::get_if<BufferRange>(&right);
+        if (b)
+        {
+            const auto begin = std::max(a.offsetBytes, b->offsetBytes);
+            const auto end = std::min(a.offsetBytes + a.sizeBytes, b->offsetBytes + b->sizeBytes);
+            if (begin < end)
+            {
+                return BufferRange{begin, end - begin};
+            }
+        }
+        return {};
+    }
+
+    std::vector<ResourceRange> Subtract(const ResourceRange& range, const ResourceRange& hole)
+    {
+        std::vector<ResourceRange> result;
+        if (const auto* texture = std::get_if<TextureRange>(&range))
+        {
+            const auto& inside = std::get<TextureRange>(hole);
+            const auto add =
+                [&](uint32_t firstMip, uint32_t endMip, uint32_t firstLayer, uint32_t endLayer)
+            {
+                if (firstMip < endMip && firstLayer < endLayer)
+                {
+                    result.emplace_back(TextureRange{texture->aspect, firstMip, endMip - firstMip,
+                                                     firstLayer, endLayer - firstLayer});
+                }
+            };
+            const auto endMip = texture->firstMip + texture->mipCount;
+            const auto endLayer = texture->firstLayer + texture->layerCount;
+            const auto holeEndMip = inside.firstMip + inside.mipCount;
+            const auto holeEndLayer = inside.firstLayer + inside.layerCount;
+            add(texture->firstMip, inside.firstMip, texture->firstLayer, endLayer);
+            add(holeEndMip, endMip, texture->firstLayer, endLayer);
+            add(inside.firstMip, holeEndMip, texture->firstLayer, inside.firstLayer);
+            add(inside.firstMip, holeEndMip, holeEndLayer, endLayer);
+        }
+        else
+        {
+            const auto& buffer = std::get<BufferRange>(range);
+            const auto& inside = std::get<BufferRange>(hole);
+            const auto end = buffer.offsetBytes + buffer.sizeBytes;
+            const auto holeEnd = inside.offsetBytes + inside.sizeBytes;
+            if (buffer.offsetBytes < inside.offsetBytes)
+            {
+                result.emplace_back(
+                    BufferRange{buffer.offsetBytes, inside.offsetBytes - buffer.offsetBytes});
+            }
+            if (holeEnd < end)
+            {
+                result.emplace_back(BufferRange{holeEnd, end - holeEnd});
+            }
+        }
+        return result;
+    }
+}

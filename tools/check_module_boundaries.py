@@ -1,4 +1,4 @@
-"""Check private-header references between RHI, shader and shaderc."""
+"""Check private-header references between RenderGraph, RHI, shader and shaderc."""
 
 import os
 import posixpath
@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = tuple(Path(path) for path in ("src/rhi", "src/shader", "tools/shaderc"))
+MODULES = tuple(Path(path) for path in ("src/rendergraph", "src/rhi", "src/shader", "tools/shaderc"))
 SOURCE_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl",
                      ".slang", ".slangh"}
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include(?:[ \t]|\\\n)*["<]([^">\n]+)[">]', re.MULTILINE)

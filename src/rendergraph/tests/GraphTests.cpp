@@ -1,0 +1,675 @@
+#include <origo/rendergraph/Graph.h>
+
+#include <array>
+#include <iostream>
+#include <limits>
+#include <source_location>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace origo::rendergraph::detail
+{
+    struct GraphTestAccess
+    {
+        static BufferVersion ImportBuffer(Graph& graph, uint64_t id, std::string name,
+                                          rhi::BufferDesc spec, ImportSnapshot initial)
+        {
+            const auto index = graph.AddResource(
+                {std::move(name), std::move(spec), ResourceOrigin::Imported, std::move(initial)},
+                Graph::SyntheticIdentity{id});
+            return BufferVersionFor(graph, index);
+        }
+
+    private:
+        static BufferVersion BufferVersionFor(Graph& graph, ResourceIndex index)
+        {
+            return {graph.m_Id, {index, 0}};
+        }
+    };
+}
+
+namespace
+{
+    using namespace origo::rendergraph;
+    namespace rhi = origo::rhi;
+
+    using Code = DiagnosticCode;
+    using Layer = DiagnosticLayer;
+    using Stage = rhi::PipelineStage;
+    using Coverage = WriteCoverage;
+
+    constexpr auto kFull = Coverage::FullOverwrite;
+    constexpr AccessUse kCopySource{Usage::CopySource};
+    constexpr AccessUse kCopyDestination{Usage::CopyDestination};
+    constexpr AccessUse kSample{Usage::Sampled, Stage::FragmentShader};
+    constexpr AccessUse kComputeRead{Usage::ShaderResource, Stage::ComputeShader};
+    constexpr AccessUse kVertexRead{Usage::ShaderResource, Stage::VertexShader};
+    constexpr AccessUse kUav{Usage::StructuredUav, Stage::ComputeShader};
+    constexpr TextureRange kMip0{};
+    constexpr TextureRange kMip1{.firstMip = 1};
+    constexpr BufferRange kWholeBuffer{0, 48};
+    constexpr BufferRange kFirstPart{0, 16};
+    constexpr BufferRange kRest{16, 32};
+    constexpr auto kBufferUsage = rhi::BufferUsage::CopySource | rhi::BufferUsage::CopyDestination |
+                                  rhi::BufferUsage::ShaderRead | rhi::BufferUsage::ShaderReadWrite;
+
+    void Check(bool condition, std::string_view message,
+               std::source_location where = std::source_location::current())
+    {
+        if (!condition)
+        {
+            throw std::runtime_error(std::to_string(where.line()) + " " + std::string(message));
+        }
+    }
+
+    ExecutionPlan ExpectPlan(std::variant<ExecutionPlan, GraphDiagnostic> result,
+                             std::source_location where = std::source_location::current())
+    {
+        const auto* error = std::get_if<GraphDiagnostic>(&result);
+        if (error)
+        {
+            throw std::runtime_error(std::to_string(where.line()) + " unexpected diagnostic " +
+                                     std::to_string(static_cast<int>(error->code)));
+        }
+        return std::get<ExecutionPlan>(std::move(result));
+    }
+
+    void ExpectError(const std::variant<ExecutionPlan, GraphDiagnostic>& result,
+                     const GraphDiagnostic& expected,
+                     std::source_location where = std::source_location::current())
+    {
+        const auto* error = std::get_if<GraphDiagnostic>(&result);
+        Check(error != nullptr, "expected a diagnostic", where);
+        Check(error->code == expected.code, "diagnostic code", where);
+        Check(error->layer == expected.layer, "diagnostic layer", where);
+        Check(error->pass == expected.pass, "diagnostic pass", where);
+        Check(error->requestedVersion == expected.requestedVersion, "diagnostic version", where);
+        Check(error->range == expected.range, "diagnostic range", where);
+        Check(error->producer == expected.producer, "diagnostic producer", where);
+    }
+
+    TextureSpec Color(uint32_t mips = 1, uint32_t layers = 1)
+    {
+        return {{.width = 16,
+                 .height = 16,
+                 .usage = rhi::TextureUsage::ColorAttachment | rhi::TextureUsage::Sampled |
+                          rhi::TextureUsage::CopySource},
+                mips,
+                layers};
+    }
+
+    rhi::BufferDesc Buffer()
+    {
+        return {.sizeBytes = kWholeBuffer.sizeBytes, .usage = kBufferUsage};
+    }
+
+    ImportSnapshot Defined(BufferRange range, uint64_t revision = 0)
+    {
+        return {.stateRevision = 2, .ranges = {{range, revision}}};
+    }
+
+    BufferVersion Import(Graph& graph, uint64_t id, ImportSnapshot initial)
+    {
+        return detail::GraphTestAccess::ImportBuffer(graph, id, "Buffer", Buffer(),
+                                                     std::move(initial));
+    }
+
+    void TestDump()
+    {
+        Graph empty;
+        Check(DumpGraph(ExpectPlan(empty.Compile())).empty(), "empty graph");
+        const auto build = []
+        {
+            Graph graph;
+            const auto target = graph.CreateTexture("Color", Color());
+            const auto pass = graph.AddPass("Clear", PassKind::Graphics);
+            const auto clear = graph.UseAttachment(pass, target, kMip0, {});
+            Check(!graph.ValidateAccessToken(pass, clear.token), "own token");
+            graph.Export(clear.version, kCopySource, kMip0);
+            auto plan = ExpectPlan(graph.Compile());
+            static_cast<void>(graph.AddPass("Later", PassKind::Copy));
+            Check(plan.GetPasses().size() == 1, "plan must own its data");
+            return plan;
+        };
+        const auto dump = DumpGraph(build());
+        Check(dump == DumpGraph(build()), "deterministic output across graph identities");
+        Check(dump == "r0 \"Color\" texture transient\n"
+                      "p0 \"Clear\" graphics\n"
+                      "  write color-attachment r0.v0 -> r0.v1 color mip[0,1) layer[0,1)\n"
+                      "export copy-source r0.v1 color mip[0,1) layer[0,1)\n"
+                      "    color mip[0,1) layer[0,1) <- r0.v1 p0\n",
+              "text dump fields and order");
+    }
+
+    void TestTextureVersions()
+    {
+        constexpr ExecutionCapabilities subresources{.textureSubresources = true};
+        for (const auto requested : {kMip0, kMip1})
+        {
+            Graph graph;
+            const auto texture = graph.CreateTexture("Texture", Color(2));
+            const auto clear = graph.AddPass("Clear", PassKind::Graphics);
+            const auto t1 = graph.UseAttachment(clear, texture, kMip0, {}).version;
+            const auto sample = graph.AddPass("Sample", PassKind::Graphics);
+            static_cast<void>(graph.Read(sample, t1, kSample, requested));
+            if (requested == kMip0)
+            {
+                const auto plan = ExpectPlan(graph.Compile(subresources));
+                const auto& source = plan.GetPasses()[1].accesses[0].sources[0];
+                Check(source.range == ResourceRange{kMip0} && source.producer == 0 &&
+                          source.version == 1,
+                      "only generated mip has pass provenance");
+                ExpectError(graph.Compile(), {Layer::Capability,
+                                              Code::UnsupportedSubresources,
+                                              0,
+                                              VersionId{0, 0},
+                                              kMip0,
+                                              {}});
+            }
+            else
+            {
+                ExpectError(graph.Compile(),
+                            {Layer::Semantic, Code::UndefinedRead, 1, VersionId{0, 1}, kMip1, {}});
+            }
+        }
+
+        for (bool overwriteRequestedMip : {false, true})
+        {
+            Graph graph;
+            const auto texture = graph.CreateTexture("Texture", Color(2));
+            const auto clear = graph.AddPass("Clear", PassKind::Graphics);
+            const auto t1 = graph.UseAttachment(clear, texture, kMip0, {}).version;
+            const auto nextMip = graph.AddPass("NextMip", PassKind::Graphics);
+            // Declaration order should not affect the pass-entrance read.
+            const auto t2 = graph.UseAttachment(nextMip, t1, kMip1, {}).version;
+            static_cast<void>(graph.Read(nextMip, t1, kSample, kMip0));
+            const auto later = graph.AddPass("Later", PassKind::Graphics);
+            const auto range = overwriteRequestedMip ? kMip1 : kMip0;
+            static_cast<void>(graph.Read(later, t1, kSample, range));
+            if (overwriteRequestedMip)
+            {
+                ExpectError(graph.Compile(subresources),
+                            {Layer::Semantic, Code::StaleRead, 2, VersionId{0, 1}, kMip1, 1});
+            }
+            else
+            {
+                static_cast<void>(graph.Read(later, t2, kSample, kMip1));
+                const auto plan = ExpectPlan(graph.Compile(subresources));
+                Check(plan.GetPasses()[2].accesses[0].sources[0].producer == 0 &&
+                          plan.GetPasses()[2].accesses[1].sources[0].producer == 1,
+                      "older version remains readable only where untouched");
+            }
+        }
+
+        for (bool writeFirst : {false, true})
+        {
+            Graph graph;
+            const auto texture = graph.CreateTexture("Texture", Color());
+            const auto clear = graph.AddPass("Clear", PassKind::Graphics);
+            const auto t1 = graph.UseAttachment(clear, texture, kMip0, {}).version;
+            const auto alias = graph.AddPass("Aliased", PassKind::Graphics);
+            if (writeFirst)
+            {
+                static_cast<void>(graph.UseAttachment(alias, t1, kMip0, {}));
+            }
+            static_cast<void>(graph.Read(alias, t1, kSample, kMip0));
+            if (!writeFirst)
+            {
+                static_cast<void>(graph.UseAttachment(alias, t1, kMip0, {}));
+            }
+            ExpectError(graph.Compile(),
+                        {Layer::Semantic, Code::OverlappingAccess, 1, VersionId{0, 1}, kMip0, 1});
+        }
+    }
+
+    void TestBufferContents()
+    {
+        for (bool fillRest : {false, true})
+        {
+            Graph graph;
+            const auto buffer = Import(graph, 7, Defined(kFirstPart));
+            const auto alias = Import(graph, 7, Defined(kFirstPart));
+            Check(buffer == alias, "same imported identity shares a chain");
+            auto input = alias;
+            if (fillRest)
+            {
+                const auto pass = graph.AddPass("Fill", PassKind::Compute);
+                input = graph.Write(pass, buffer, kUav, kRest, kFull).version;
+            }
+            const auto read = graph.AddPass("Read", PassKind::Compute);
+            const BufferRange request{8, 16};
+            static_cast<void>(graph.Read(read, input, kComputeRead, request));
+            if (fillRest)
+            {
+                const auto plan = ExpectPlan(graph.Compile());
+                const auto& sources = plan.GetPasses().back().accesses[0].sources;
+                Check(plan.GetResources().size() == 1 && sources.size() == 2 &&
+                          sources[0].range == ResourceRange{BufferRange{8, 8}} &&
+                          sources[0].importedRevision == 0 &&
+                          sources[1].range == ResourceRange{BufferRange{16, 8}} &&
+                          sources[1].producer == 0,
+                      "merged content preserves per-range sources, including import revision zero");
+            }
+            else
+            {
+                ExpectError(graph.Compile(), {Layer::Semantic,
+                                              Code::UndefinedRead,
+                                              0,
+                                              VersionId{0, 0},
+                                              BufferRange{16, 8},
+                                              {}});
+            }
+        }
+
+        for (bool readModified : {false, true})
+        {
+            Graph graph;
+            const auto buffer = Import(graph, 5, Defined(kWholeBuffer));
+            const auto write = graph.AddPass("Write", PassKind::Compute);
+            const auto v1 =
+                graph.Write(write, buffer, kUav, kFirstPart, Coverage::PartialOrUnknown).version;
+            const auto read = graph.AddPass("Read", PassKind::Compute);
+            static_cast<void>(
+                graph.Read(read, v1, kComputeRead, readModified ? kFirstPart : kRest));
+            if (readModified)
+            {
+                ExpectError(graph.Compile(), {Layer::Semantic, Code::UndefinedRead, 1,
+                                              VersionId{0, 1}, kFirstPart, 0});
+            }
+            else
+            {
+                const auto plan = ExpectPlan(graph.Compile());
+                Check(plan.GetPasses()[1].accesses[0].sources[0].importedRevision == 0,
+                      "partial write preserves validity outside its declaration");
+            }
+        }
+
+        for (bool initialized : {false, true})
+        {
+            Graph graph;
+            const auto buffer = Import(graph, 6, Defined(initialized ? kWholeBuffer : kFirstPart));
+            const auto update = graph.AddPass("Update", PassKind::Compute);
+            const auto v1 = graph.ReadWrite(update, buffer, kUav, kRest).version;
+            const auto read = graph.AddPass("Read", PassKind::Compute);
+            static_cast<void>(graph.Read(read, v1, kComputeRead, kWholeBuffer));
+            if (initialized)
+            {
+                const auto plan = ExpectPlan(graph.Compile());
+                Check(plan.GetPasses()[0].accesses[0].sources[0].range == ResourceRange{kRest},
+                      "read-write preserves the initialized bytes it does not modify");
+            }
+            else
+            {
+                ExpectError(graph.Compile(),
+                            {Layer::Semantic, Code::UndefinedRead, 0, VersionId{0, 0}, kRest, {}});
+            }
+        }
+    }
+
+    void TestCapabilityBoundaries()
+    {
+        {
+            Graph graph;
+            const auto buffer = Import(graph, 4, Defined(kWholeBuffer));
+            const auto copy = graph.AddPass("Copy", PassKind::Copy);
+            static_cast<void>(graph.Read(copy, buffer, kCopySource, kFirstPart));
+            static_cast<void>(graph.Write(copy, buffer, kCopyDestination, kRest, kFull));
+            ExpectError(graph.Compile(),
+                        {Layer::Capability, Code::UnsupportedCopy, 0, VersionId{0, 0}, kRest, {}});
+            static_cast<void>(ExpectPlan(graph.Compile({.bufferSelfCopy = true})));
+        }
+        for (const auto secondary :
+             {Usage::ShaderResource, Usage::ConstantBuffer, Usage::StructuredUav})
+        {
+            Graph graph;
+            auto spec = Buffer();
+            spec.usage = spec.usage | rhi::BufferUsage::ConstantBuffer;
+            const auto buffer = detail::GraphTestAccess::ImportBuffer(graph, 4, "Buffer", spec,
+                                                                      Defined(kWholeBuffer));
+            const auto pass = graph.AddPass("Dispatch", PassKind::Compute);
+            const auto v1 = graph.Write(pass, buffer, kUav, kFirstPart, kFull).version;
+            if (secondary == Usage::StructuredUav)
+            {
+                static_cast<void>(graph.Write(pass, v1, kUav, kRest, kFull));
+            }
+            else
+            {
+                static_cast<void>(
+                    graph.Read(pass, buffer, {secondary, Stage::ComputeShader}, kRest));
+            }
+            const size_t inputVersion = secondary == Usage::StructuredUav ? 1 : 0;
+            ExpectError(graph.Compile(), {Layer::Capability,
+                                          Code::UnsupportedUavBindings,
+                                          0,
+                                          VersionId{0, inputVersion},
+                                          kRest,
+                                          {}});
+            static_cast<void>(ExpectPlan(graph.Compile({.sharedBufferUavBindings = true})));
+        }
+        {
+            Graph graph;
+            auto spec = Buffer();
+            spec.usage = rhi::BufferUsage::CopySource;
+            const auto buffer = detail::GraphTestAccess::ImportBuffer(graph, 4, "Buffer", spec,
+                                                                      Defined(kFirstPart));
+            const auto pass = graph.AddPass("Read", PassKind::Compute);
+            static_cast<void>(graph.Read(pass, buffer, kComputeRead, kFirstPart));
+            ExpectError(
+                graph.Compile(),
+                {Layer::Capability, Code::MissingUsage, 0, VersionId{0, 0}, kFirstPart, {}});
+        }
+        {
+            Graph graph;
+            const auto buffer =
+                graph.CreateBuffer("Readback", {.sizeBytes = 48,
+                                                .memoryUsage = rhi::MemoryUsage::Readback,
+                                                .usage = rhi::BufferUsage::CopyDestination});
+            const auto pass = graph.AddPass("Copy", PassKind::Copy);
+            static_cast<void>(graph.Write(pass, buffer, kCopyDestination, kFirstPart, kFull));
+            ExpectError(graph.Compile(), {Layer::Capability,
+                                          Code::UnsupportedMemoryUsage,
+                                          0,
+                                          VersionId{0, 0},
+                                          kFirstPart,
+                                          {}});
+        }
+        {
+            Graph graph;
+            const auto buffer = Import(graph, 4, Defined(kFirstPart));
+            const auto pass = graph.AddPass("Read", PassKind::Compute);
+            static_cast<void>(graph.Read(pass, buffer, kVertexRead, kFirstPart));
+            ExpectError(
+                graph.Compile(),
+                {Layer::Capability, Code::UnsupportedStages, 0, VersionId{0, 0}, kFirstPart, {}});
+            const auto later = graph.AddPass("Later", PassKind::Compute);
+            static_cast<void>(graph.Read(later, buffer, kComputeRead, kRest));
+            ExpectError(graph.Compile(),
+                        {Layer::Semantic, Code::UndefinedRead, 1, VersionId{0, 0}, kRest, {}});
+        }
+        {
+            Graph graph;
+            const auto buffer = Import(graph, 4, Defined(kFirstPart));
+            graph.Export(buffer,
+                         {Usage::ShaderResource, Stage::VertexShader | Stage::ComputeShader},
+                         kFirstPart);
+            ExpectError(
+                graph.Compile(),
+                {Layer::Capability, Code::UnsupportedStages, {}, VersionId{0, 0}, kFirstPart, {}});
+            static_cast<void>(ExpectPlan(graph.Compile({.combinedShaderReadStages = true})));
+        }
+    }
+
+    void TestIdentityAndRanges()
+    {
+        {
+            Graph graph;
+            const auto buffer = graph.CreateBuffer("Buffer", Buffer());
+            const auto first = graph.AddPass("First", PassKind::Compute);
+            const auto write = graph.Write(first, buffer, kUav, kFirstPart, kFull);
+            const auto second = graph.AddPass("Second", PassKind::Compute);
+            const auto tokenError = graph.ValidateAccessToken(second, write.token);
+            Check(tokenError == GraphDiagnostic{Layer::Semantic, Code::ForeignAccessToken, 1,
+                                                VersionId{0, 0}, kFirstPart, 0},
+                  "access credential cannot be used from another pass");
+            static_cast<void>(graph.Write(second, buffer, kUav, kRest, kFull));
+            ExpectError(graph.Compile(),
+                        {Layer::Semantic, Code::OldWriteVersion, 1, VersionId{0, 0}, kRest, 0});
+        }
+        {
+            Graph graph;
+            Graph other;
+            const auto buffer = graph.CreateBuffer("SameName", Buffer());
+            const auto local = other.CreateBuffer("SameName", Buffer());
+            const auto pass = other.AddPass("Read", PassKind::Compute);
+            Check(buffer != local, "debug name and numeric index do not establish identity");
+            static_cast<void>(other.Read(pass, buffer, kComputeRead, kFirstPart));
+            ExpectError(
+                other.Compile(),
+                {Layer::Semantic, Code::ForeignVersion, 0, VersionId{0, 0}, kFirstPart, {}});
+            static_cast<void>(graph.Read(pass, buffer, kComputeRead, kFirstPart));
+            ExpectError(graph.Compile(),
+                        {Layer::Semantic, Code::ForeignPass, 0, VersionId{0, 0}, kFirstPart, {}});
+        }
+        for (const auto range :
+             {BufferRange{0, 0}, BufferRange{std::numeric_limits<uint64_t>::max() - 1, 4}})
+        {
+            Graph graph;
+            const auto buffer =
+                graph.CreateBuffer("Buffer", {.sizeBytes = std::numeric_limits<uint64_t>::max(),
+                                              .usage = rhi::BufferUsage::CopyDestination});
+            const auto pass = graph.AddPass("Write", PassKind::Copy);
+            static_cast<void>(graph.Write(pass, buffer, kCopyDestination, range, kFull));
+            ExpectError(graph.Compile(),
+                        {Layer::Semantic, Code::InvalidRange, 0, VersionId{0, 0}, range, {}});
+        }
+        {
+            Graph graph;
+            const auto texture = graph.CreateTexture("Color", Color());
+            const auto pass = graph.AddPass("Clear", PassKind::Graphics);
+            const TextureRange depth{TextureAspect::Depth};
+            static_cast<void>(graph.UseAttachment(pass, texture, depth, {}));
+            ExpectError(graph.Compile(),
+                        {Layer::Semantic, Code::InvalidRange, 0, VersionId{0, 0}, depth, {}});
+        }
+        {
+            Graph graph;
+            const auto buffer = Import(graph, 9, Defined(kFirstPart));
+            const auto changed = Import(graph, 9, Defined(kFirstPart, 1));
+            Check(buffer == changed, "conflicting import still names the same resource");
+            ExpectError(
+                graph.Compile(),
+                {Layer::Semantic, Code::ConflictingImport, {}, VersionId{0, 0}, kWholeBuffer, {}});
+        }
+        {
+            Graph graph;
+            auto initial = Defined(kFirstPart);
+            initial.borrowedRange = kFirstPart;
+            const auto buffer = Import(graph, 8, initial);
+            const auto pass = graph.AddPass("Read", PassKind::Compute);
+            static_cast<void>(graph.Read(pass, buffer, kComputeRead, kRest));
+            ExpectError(graph.Compile(),
+                        {Layer::Semantic, Code::RangeOutsideBorrow, 0, VersionId{0, 0}, kRest, {}});
+        }
+    }
+
+    void TestAttachments()
+    {
+        constexpr ExecutionCapabilities attachments{.attachmentLoadStore = true};
+        {
+            Graph graph;
+            const auto target = graph.CreateTexture("Color", Color());
+            const auto pass = graph.AddPass("Blend", PassKind::Graphics);
+            static_cast<void>(
+                graph.UseAttachment(pass, target, kMip0, {.load = AttachmentLoad::Load}));
+            ExpectError(graph.Compile(),
+                        {Layer::Semantic, Code::UndefinedRead, 0, VersionId{0, 0}, kMip0, {}});
+        }
+        for (bool discard : {false, true})
+        {
+            Graph graph;
+            const auto target = graph.CreateTexture("Color", Color());
+            const auto depth =
+                graph.CreateTexture("Depth", {{.width = 16,
+                                               .height = 16,
+                                               .format = rhi::TextureFormat::D32Float,
+                                               .usage = rhi::TextureUsage::DepthAttachment}});
+            const auto clear = graph.AddPass("Clear", PassKind::Graphics);
+            const auto color1 = graph.UseAttachment(clear, target, kMip0, {}).version;
+            constexpr TextureRange depthRange{TextureAspect::Depth};
+            const auto depth1 = graph.UseAttachment(clear, depth, depthRange, {}).version;
+            const auto blend = graph.AddPass("Blend", PassKind::Graphics);
+            const auto store = discard ? AttachmentStore::Discard : AttachmentStore::Store;
+            const auto color2 = graph
+                                    .UseAttachment(blend, color1, kMip0,
+                                                   {.load = AttachmentLoad::Load, .store = store})
+                                    .version;
+            static_cast<void>(
+                graph.UseAttachment(blend, depth1, depthRange, {.load = AttachmentLoad::Load}));
+            const auto read = graph.AddPass("Sample", PassKind::Graphics);
+            static_cast<void>(graph.Read(read, color2, kSample, kMip0));
+            if (discard)
+            {
+                ExpectError(graph.Compile(attachments),
+                            {Layer::Semantic, Code::UndefinedRead, 2, VersionId{0, 2}, kMip0, 1});
+            }
+            else
+            {
+                ExpectError(graph.Compile(), {Layer::Capability,
+                                              Code::UnsupportedAttachmentOps,
+                                              1,
+                                              VersionId{0, 1},
+                                              kMip0,
+                                              {}});
+                const auto plan = ExpectPlan(graph.Compile(attachments));
+                Check(plan.GetPasses()[1].accesses[1].sources[0].range == ResourceRange{depthRange},
+                      "depth clear defines its own aspect");
+            }
+        }
+    }
+
+    void TestPublishedSet()
+    {
+        enum class Binding
+        {
+            Match,
+            DifferentTable,
+            DifferentSet,
+            MissingView,
+            UndeclaredTable
+        };
+        for (const auto kind : {Binding::Match, Binding::DifferentTable, Binding::DifferentSet,
+                                Binding::MissingView, Binding::UndeclaredTable})
+        {
+            Graph graph;
+            const auto table = Import(graph, 1, Defined(kWholeBuffer, 10));
+            const auto other = Import(graph, 2, Defined(kWholeBuffer, 20));
+            const auto member = Import(graph, 3, Defined(kFirstPart, 30));
+            const auto pass = graph.AddPass("Consume", PassKind::Compute);
+            const bool wrongTable = kind == Binding::DifferentTable;
+            const auto bindingTable = wrongTable ? other : table;
+            if (kind != Binding::UndeclaredTable)
+            {
+                static_cast<void>(graph.Read(pass, bindingTable, kComputeRead, kWholeBuffer));
+            }
+            const PublishedView view{2, 1};
+            const std::array members{PublishedMember{member, kFirstPart, view}};
+            const std::array views{kind == Binding::MissingView ? PublishedView{2, 5} : view};
+            const uint64_t bindingRevision = kind == Binding::DifferentSet ? 2 : 1;
+            graph.ReadPublished(pass, {table, 1, members}, {bindingTable, bindingRevision, views},
+                                Stage::ComputeShader);
+            if (kind == Binding::Match)
+            {
+                const auto plan = ExpectPlan(graph.Compile());
+                const auto& access = plan.GetPasses()[0].accesses[1];
+                Check(access.published && access.published->view == view &&
+                          access.sources[0].importedRevision == 30,
+                      "published snapshot expands to a concrete member read");
+            }
+            else
+            {
+                const auto code = kind == Binding::MissingView ? Code::PublishedViewMissing
+                                                               : Code::PublishedSetMismatch;
+                ExpectError(graph.Compile(), {Layer::Semantic,
+                                              code,
+                                              0,
+                                              VersionId{wrongTable ? size_t{1} : size_t{0}, 0},
+                                              {},
+                                              {}});
+            }
+        }
+    }
+
+    void TestMultiRangeAndAcquired()
+    {
+        Graph graph;
+        const auto buffer =
+            detail::GraphTestAccess::ImportBuffer(graph, 1, "Readback",
+                                                  {.sizeBytes = 48,
+                                                   .memoryUsage = rhi::MemoryUsage::Readback,
+                                                   .usage = rhi::BufferUsage::CopyDestination},
+                                                  {});
+        const auto pass = graph.AddPass("Copy", PassKind::Copy);
+        const std::array rows{BufferRange{24, 8}, BufferRange{8, 8}};
+        const auto output = graph.Write(pass, buffer, kCopyDestination, rows, kFull).version;
+        graph.Export(output, {Usage::HostRead}, rows);
+        const auto plan = ExpectPlan(graph.Compile());
+        const auto& exported = plan.GetExports()[0];
+        Check(exported.sources[0].range == ResourceRange{BufferRange{8, 8}} &&
+                  exported.sources[1].range == ResourceRange{BufferRange{24, 8}},
+              "row ranges stay exact and deterministically sorted");
+        graph.Export(output, {Usage::HostRead}, BufferRange{8, 24});
+        ExpectError(
+            graph.Compile(),
+            {Layer::Semantic, Code::UndefinedRead, {}, VersionId{0, 1}, BufferRange{16, 8}, {}});
+
+        Graph window;
+        const auto image = window.ImportAcquiredTexture("Window", Color(), {});
+        const auto clear = window.AddPass("Clear", PassKind::Graphics);
+        const auto color = window.UseAttachment(clear, image, kMip0, {}).version;
+        window.Export(color, {Usage::Present}, kMip0);
+        const auto windowPlan = ExpectPlan(window.Compile());
+        Check(windowPlan.GetResources()[0].origin == ResourceOrigin::Acquired,
+              "swapchain is a distinct logical slot");
+    }
+
+    void TestPartitionBoundaries()
+    {
+        Graph graph;
+        const auto buffer = Import(graph, 1, Defined(kWholeBuffer, 12));
+        const auto first = graph.AddPass("First", PassKind::Compute);
+        const std::array firstRanges{BufferRange{2, 5}, BufferRange{10, 4}};
+        const auto v1 = graph.Write(first, buffer, kUav, firstRanges, kFull).version;
+        const auto second = graph.AddPass("Second", PassKind::Compute);
+        const auto v2 = graph.Write(second, v1, kUav, BufferRange{4, 8}, kFull).version;
+        const auto last = graph.AddPass("Read", PassKind::Compute);
+        static_cast<void>(graph.Read(last, v2, kComputeRead, kWholeBuffer));
+        const auto plan = ExpectPlan(graph.Compile());
+        const auto& sources = plan.GetPasses().back().accesses[0].sources;
+        const std::array ranges{BufferRange{0, 2}, BufferRange{2, 2}, BufferRange{4, 8},
+                                BufferRange{12, 2}, BufferRange{14, 34}};
+        const std::array<size_t, 5> versions{0, 1, 2, 1, 0};
+        Check(sources.size() == ranges.size(), "crossing a partition preserves both tails");
+        for (size_t index = 0; index < ranges.size(); ++index)
+        {
+            Check(sources[index].range == ResourceRange{ranges[index]} &&
+                      sources[index].version == versions[index],
+                  "buffer partitions remain sorted and preserve per-byte versions");
+        }
+
+        Graph layered;
+        const auto texture = layered.CreateTexture("Layered", Color(2, 2));
+        const auto clear = layered.AddPass("Clear", PassKind::Graphics);
+        const TextureRange layer1Mip1{.firstMip = 1, .firstLayer = 1};
+        const auto selected = layered.UseAttachment(clear, texture, layer1Mip1, {}).version;
+        const auto copy = layered.AddPass("Copy", PassKind::Copy);
+        static_cast<void>(layered.Read(copy, selected, kCopySource, layer1Mip1));
+        const ExecutionCapabilities subresources{.textureSubresources = true};
+        static_cast<void>(ExpectPlan(layered.Compile(subresources)));
+        static_cast<void>(layered.Read(copy, selected, kCopySource, kMip1));
+        ExpectError(layered.Compile(subresources),
+                    {Layer::Semantic, Code::UndefinedRead, 1, VersionId{0, 1}, kMip1, {}});
+    }
+}
+
+int main()
+{
+    try
+    {
+        TestDump();
+        TestTextureVersions();
+        TestBufferContents();
+        TestCapabilityBoundaries();
+        TestIdentityAndRanges();
+        TestAttachments();
+        TestPublishedSet();
+        TestMultiRangeAndAcquired();
+        TestPartitionBoundaries();
+        return 0;
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

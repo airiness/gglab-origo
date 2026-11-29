@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.24)
+project(OrigoRenderGraphConsumer LANGUAGES CXX)
+enable_testing()
+
+set(ORIGO_BUILD_RENDERGRAPH ON)
+add_subdirectory(../../../.. origo)
+add_executable(consumer Main.cpp)
+target_link_libraries(consumer PRIVATE origo::rendergraph)
+origo_set_msvc_options(consumer)
+origo_source_tree(consumer .)
+add_test(NAME use-rendergraph COMMAND consumer)
