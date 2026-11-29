@@ -186,6 +186,7 @@ namespace origo::rendergraph
     {
         const auto usage =
             range.aspect == TextureAspect::Depth ? Usage::DepthAttachment : Usage::ColorAttachment;
+        // Only Load consumes the input version. Blending after Clear reads this pass's color.
         const auto mode =
             attachment.load == AttachmentLoad::Load ? AccessMode::ReadWrite : AccessMode::Write;
         const auto coverage = attachment.load == AttachmentLoad::Clear

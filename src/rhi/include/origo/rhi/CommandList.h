@@ -179,12 +179,14 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError>
         BeginRendering(TextureAttachment target, const std::array<float, 4>& color,
                        std::optional<TextureAttachment> depth = {});
-        // The caller orders attachment access with barriers. Color loads and blending
-        // require ColorAttachmentReadWrite. Load requires defined contents; discarding
-        // on load or store leaves the corresponding contents undefined.
+        // The caller synchronizes color Load as ColorAttachmentReadWrite and supplies defined
+        // contents. Clear and Discard begin with ColorAttachmentWrite. Blending within the interval
+        // can read the color produced by Clear or preserved by Load. Discard leaves contents
+        // undefined at the respective load or store boundary.
         [[nodiscard]] std::optional<RhiError> BeginRendering(const RenderingDesc& desc);
         [[nodiscard]] std::optional<RhiError> EndRendering();
-        // Records a non-indexed triangle list within a rendering interval.
+        // Records a non-indexed triangle list within a rendering interval. Alpha blending
+        // requires a color attachment initialized by Clear or Load.
         [[nodiscard]] std::optional<RhiError> Draw(GraphicsPipelineHandle pipeline,
                                                    const BindingArguments& bindings,
                                                    const DrawArguments& arguments);

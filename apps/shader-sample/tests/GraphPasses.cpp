@@ -1,3 +1,4 @@
+#include <BindlessProbe/AttachmentBlend.h>
 #include <BindlessProbe/DrawGeneratedVertices.h>
 #include <BindlessProbe/DualStageSampling.h>
 #include <BindlessProbe/GenerateVertices.h>
@@ -124,10 +125,11 @@ namespace
                     push};
         }
 
-        rhi::OwnedGraphicsPipeline Graphics(rhi::Device& device, uint32_t vsPass, uint32_t vsPush,
-                                            uint32_t fsPass, uint32_t fsPush,
-                                            std::optional<Format> depth = {},
-                                            Format colorFormat = Format::Rgba8Unorm) const
+        rhi::OwnedGraphicsPipeline
+        Graphics(rhi::Device& device, uint32_t vsPass, uint32_t vsPush, uint32_t fsPass,
+                 uint32_t fsPush, std::optional<Format> depth = {},
+                 Format colorFormat = Format::Rgba8Unorm,
+                 rhi::ColorBlendMode blend = rhi::ColorBlendMode::Opaque) const
         {
             return Take(device.CreateGraphicsPipeline(
                 {.vertex = Describe(Entry(shader::ShaderStage::Vertex), rhi::ShaderStage::Vertex,
@@ -136,7 +138,8 @@ namespace
                                       rhi::ShaderStage::Fragment, fsPass, fsPush),
                  .colorFormat = colorFormat,
                  .cullMode = rhi::CullMode::None,
-                 .depthFormat = depth}));
+                 .depthFormat = depth,
+                 .colorBlend = blend}));
         }
 
         std::string bytes;
@@ -1233,6 +1236,91 @@ namespace
             << "Window V2 presented with matching imported Before and transient After captures\n";
     }
 
+    void CheckColorBlend(rhi::Device& device, const std::filesystem::path& shaders)
+    {
+        namespace ids = shader::ids::BindlessProbe::AttachmentBlend;
+        const auto alpha =
+            Program(device, shaders / "AttachmentBlend.orsc",
+                    {ids::kProgramId, ids::kLayoutSignature}, ids::kDefaultVariantId)
+                .Graphics(device, ids::kDefaultVertexPassSizeBytes,
+                          ids::kDefaultVertexPushSizeBytes, ids::kDefaultFragmentPassSizeBytes,
+                          ids::kDefaultFragmentPushSizeBytes, {}, Format::Rgba8Unorm,
+                          rhi::ColorBlendMode::Alpha);
+        const auto draw =
+            [pipeline = alpha.GetHandle()](Fixture& fixture, PassHandle pass, AccessToken color)
+        {
+            fixture.callbacks.push_back(
+                {pass, GraphicsCallback{[=](GraphicsContext& context)
+                                        {
+                                            constexpr BindlessProbeAbi::AttachmentBlendDraw red{
+                                                {{1.0f, 0.0f, 0.0f, 0.0f}}};
+                                            auto arguments = kDraw;
+                                            arguments.scissor = {1, 1, 5, 4};
+                                            Check(context.Draw(color, pipeline, arguments,
+                                                               {.push = Bytes(red)}));
+                                        }}});
+        };
+
+        for (const bool overwrite : {false, true})
+        {
+            Fixture clear(device);
+            auto target = clear.Texture("Color", kTarget);
+            if (overwrite)
+            {
+                const auto prepare = clear.graph.AddPass("Establish old green", PassKind::Graphics);
+                target =
+                    clear.graph.UseAttachment(prepare, target, {}, {.clearColor = {0, 1, 0, 1}})
+                        .version;
+            }
+            const auto blend = clear.graph.AddPass("Clear blue and blend red", PassKind::Graphics);
+            const auto output =
+                clear.graph.UseAttachment(blend, target, {}, {.clearColor = {0, 0, 1, 0.2f}});
+            draw(clear, blend, output.token);
+            clear.Capture(output.version);
+            const auto plan = std::get<ExecutionPlan>(clear.graph.Compile());
+            const PassIndex blendIndex = overwrite ? 1 : 0;
+            const auto& attachment = plan.GetPasses()[blendIndex].accesses.front();
+            Require(attachment.mode == AccessMode::Write && attachment.sources.empty(),
+                    "clear with blending must not consume the previous version");
+            const auto [submitted, sync] = clear.Run();
+            const auto barrier =
+                std::ranges::find_if(sync.barriers,
+                                     [&](const PlannedBarrier& item)
+                                     {
+                                         return item.beforePass == blendIndex &&
+                                                item.resource == attachment.input.resource;
+                                     });
+            const auto hazard =
+                overwrite ? HazardKind::WriteAfterWrite : HazardKind::LayoutTransition;
+            Require(barrier != sync.barriers.end() &&
+                        barrier->destination.access == rhi::Access::ColorAttachmentWrite &&
+                        barrier->hazards.size() == 1 &&
+                        sync.hazards[barrier->hazards.front()].kind == hazard,
+                    "the clear must synchronize the initial layout or the previous writer");
+            clear.PixelAt(submitted.readbacks.front(), 2, 2, {170, 0, 85, 187});
+            clear.PixelAt(submitted.readbacks.front(), 0, 0, {0, 0, 255, 51});
+        }
+
+        Fixture discard(device);
+        const auto undefined = discard.Texture("Undefined color", kTarget);
+        const auto pass = discard.graph.AddPass("Discard and blend", PassKind::Graphics);
+        const auto discarded =
+            discard.graph.UseAttachment(pass, undefined, {}, {.load = AttachmentLoad::Discard});
+        draw(discard, pass, discarded.token);
+        const auto discardPlan =
+            std::get<ExecutionPlan>(discard.graph.Compile({.attachmentLoadStore = true}));
+        auto batch = Take(RecordOffscreen(discardPlan, device, discard.imports, discard.callbacks,
+                                          &discard.pool));
+        const auto error = batch.GetRecordingError();
+        const bool rejected = error && error->kind == rhi::RhiErrorKind::InvalidUsage &&
+                              error->operation == "draw" && batch.GetRunRecord().commands.empty() &&
+                              std::holds_alternative<rhi::RhiError>(batch.Submit());
+        Check(batch.Cancel());
+        Require(rejected, "Discard with alpha blending must reject the draw during recording");
+        std::cout << "Color blend: first-use and overwrite Clear match pixels without input "
+                     "dependencies; Discard is rejected\n";
+    }
+
     uint32_t Pack(Pixel values)
     {
         return std::bit_cast<uint32_t>(values);
@@ -1345,6 +1433,7 @@ try
     CheckSampling(device, argv[2]);
     CheckSubresourceSampling(device, argv[2]);
     CheckSubresourceLayers(device);
+    CheckColorBlend(device, argv[2]);
     CheckDepth(device, argv[2]);
     CheckCrossGraphReaders(device, argv[2], ReaderOutcome::Submitted);
     CheckCrossGraphReaders(device, argv[2], ReaderOutcome::Cancelled);

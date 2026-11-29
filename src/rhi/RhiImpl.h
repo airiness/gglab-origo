@@ -154,6 +154,7 @@ namespace origo::rhi
         void UseResource(detail::ResourceUse& resource);
         void RecordBindings(const detail::BindingBatch& batch, detail::BindPoint point);
         [[nodiscard]] const detail::TextureSlot& GetColorAttachment() const;
+        [[nodiscard]] AttachmentLoadOp GetColorLoad() const;
         [[nodiscard]] const detail::TextureSlot* GetDepthAttachment() const;
         [[nodiscard]] TextureSubresource GetColorSubresource() const;
         [[nodiscard]] TextureSubresource GetDepthSubresource() const;
@@ -231,6 +232,7 @@ namespace origo::rhi
             Recording recording = Recording::Open;
             detail::TextureSlot* colorAttachment = nullptr;
             TextureSubresource colorSubresource;
+            AttachmentLoadOp colorLoad = AttachmentLoadOp::Clear;
             TextureSubresource depthSubresource;
             detail::TextureSlot* depthAttachment = nullptr;
             BatchResourceUses resourceUses;

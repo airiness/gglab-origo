@@ -112,6 +112,7 @@ namespace origo::rendergraph
             switch (use.usage)
             {
             case Usage::ColorAttachment:
+                // The barrier orders entry to the rendering interval, including its load op.
                 return {{Stage::ColorAttachmentOutput, access.mode == AccessMode::ReadWrite
                                                            ? Access::ColorAttachmentReadWrite
                                                            : Access::ColorAttachmentWrite},

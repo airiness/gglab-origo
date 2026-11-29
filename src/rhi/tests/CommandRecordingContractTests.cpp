@@ -101,8 +101,10 @@ namespace origo::rhi::tests
                                              .scissor = {0, 0, kSize, kSize}};
                 auto instance = fake::CreateInstance(gpu);
                 auto device = CreateBindlessDevice(instance, {4, 4});
-                auto pipeline = Take(device.CreateGraphicsPipeline(
-                    {FakeShader(ShaderStage::Vertex), FakeShader(ShaderStage::Fragment)}));
+                auto pipeline = Take(
+                    device.CreateGraphicsPipeline({.vertex = FakeShader(ShaderStage::Vertex),
+                                                   .fragment = FakeShader(ShaderStage::Fragment),
+                                                   .colorBlend = ColorBlendMode::Alpha}));
                 auto mismatched = Take(device.CreateGraphicsPipeline(
                     {FakeShader(ShaderStage::Vertex), FakeShader(ShaderStage::Fragment),
                      TextureFormat::Bgra8Unorm}));
@@ -131,6 +133,10 @@ namespace origo::rhi::tests
                             "rejected Draw reached native recording");
                 };
                 reject(handle, {}, draw);
+                Check(list.BeginRendering(RenderingDesc{TextureAttachment{color, {}},
+                                                        {.load = AttachmentLoadOp::Discard}}));
+                reject(handle, {}, draw);
+                Check(list.EndRendering());
                 Check(list.BeginRendering(color, {}));
                 reject({}, {}, draw);
                 reject(mismatched.GetHandle(), {}, draw);

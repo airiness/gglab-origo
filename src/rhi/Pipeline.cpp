@@ -92,6 +92,7 @@ namespace origo::rhi
         detail::GraphicsPipelineSlot slot;
         slot.colorFormat = desc.colorFormat;
         slot.depthFormat = desc.depthFormat;
+        slot.colorBlend = desc.colorBlend;
         slot.bindings = {std::max(desc.vertex.passSizeBytes, desc.fragment.passSizeBytes),
                          std::max(desc.vertex.pushSizeBytes, desc.fragment.pushSizeBytes)};
         auto result = Publish(m_Impl->resources.graphicsPipelines, std::move(slot),

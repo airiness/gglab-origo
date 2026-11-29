@@ -70,6 +70,7 @@ namespace origo::rhi::detail
     {
         TextureFormat colorFormat{};
         std::optional<TextureFormat> depthFormat;
+        ColorBlendMode colorBlend = ColorBlendMode::Opaque;
     };
 
     struct BufferSlot : ResourceUse

@@ -287,6 +287,11 @@ namespace origo::rhi
         return *m_Batch->colorAttachment;
     }
 
+    AttachmentLoadOp Queue::Impl::GetColorLoad() const
+    {
+        return m_Batch->colorLoad;
+    }
+
     const detail::TextureSlot* Queue::Impl::GetDepthAttachment() const
     {
         return m_Batch->depthAttachment;
@@ -408,6 +413,7 @@ namespace origo::rhi
         Commands().BeginRendering(*texture.backend, texture.desc, color, target, nativeDepth);
         m_Batch->colorAttachment = &texture;
         m_Batch->colorSubresource = target;
+        m_Batch->colorLoad = color.load;
         m_Batch->depthAttachment = depth;
         m_Batch->depthSubresource = depthSubresource;
         return {};

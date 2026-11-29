@@ -287,6 +287,12 @@ namespace origo::rhi
             return detail::UsageError(operation,
                                       "pipeline format differs from the active attachment");
         }
+        if (pipeline->colorBlend == ColorBlendMode::Alpha &&
+            queue.GetColorLoad() == AttachmentLoadOp::Discard)
+        {
+            return detail::UsageError(
+                operation, "alpha blending requires a cleared or loaded color attachment");
+        }
         const auto* depth = queue.GetDepthAttachment();
         const auto depthFormat = depth ? std::optional{depth->desc.format} : std::nullopt;
         if (pipeline->depthFormat != depthFormat)
