@@ -222,7 +222,8 @@ namespace origo::rhi::fake
                 return {};
             }
 
-            void Barrier(detail::TextureBackend& texture, const TextureTransition&) override
+            void Barrier(detail::TextureBackend& texture, const TextureTransition&,
+                         TextureSubresourceRange) override
             {
                 Use(static_cast<Texture&>(texture).id);
             }
@@ -233,8 +234,8 @@ namespace origo::rhi::fake
             }
 
             void BeginClear(detail::TextureBackend& texture, const TextureDesc&,
-                            const std::array<float, 4>& color,
-                            detail::TextureBackend* depth) override
+                            const std::array<float, 4>& color, detail::TextureBackend* depth,
+                            TextureSubresource, TextureSubresource) override
             {
                 const auto& target = static_cast<Texture&>(texture);
                 Use(target.id);
@@ -280,14 +281,14 @@ namespace origo::rhi::fake
             }
 
             void Copy(detail::BufferBackend& buffer, detail::TextureBackend& texture,
-                      const TextureDesc&, BufferImageLayout) override
+                      const TextureDesc&, BufferImageLayout, TextureSubresource) override
             {
                 Use(static_cast<Buffer&>(buffer).resource.GetId());
                 Use(static_cast<Texture&>(texture).id);
             }
 
             void Copy(detail::TextureBackend& texture, const TextureDesc&,
-                      detail::BufferBackend& buffer, BufferImageLayout) override
+                      detail::BufferBackend& buffer, BufferImageLayout, TextureSubresource) override
             {
                 Use(static_cast<Texture&>(texture).id);
                 Use(static_cast<Buffer&>(buffer).resource.GetId());
@@ -453,7 +454,8 @@ namespace origo::rhi::fake
                 return std::make_unique<Pipeline>(gpu);
             }
 
-            WriteResult WriteTexture(uint32_t index, detail::TextureBackend& texture) override
+            WriteResult WriteTexture(uint32_t index, detail::TextureBackend& texture,
+                                     uint32_t) override
             {
                 return Write(index, DescriptorKind::SampledTexture,
                              static_cast<Texture&>(texture).id);

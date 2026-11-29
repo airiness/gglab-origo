@@ -382,7 +382,8 @@ namespace origo::rhi::vulkan
         return {};
     }
 
-    Bindless::WriteResult Bindless::WriteTexture(uint32_t index, detail::TextureBackend& texture)
+    Bindless::WriteResult Bindless::WriteTexture(uint32_t index, detail::TextureBackend& texture,
+                                                 uint32_t mip)
     {
         auto payload =
             std::make_unique<DescriptorPayload<VkImageView, vkDestroyImageView>>(m_Owner);
@@ -391,7 +392,7 @@ namespace origo::rhi::vulkan
             .image = static_cast<const Image&>(texture).image,
             .viewType = VK_IMAGE_VIEW_TYPE_2D,
             .format = kSampledFormat,
-            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 1, 0, 1}};
         VkImageView native = VK_NULL_HANDLE;
         const auto result = vkCreateImageView(m_Owner.device, &view, nullptr, &native);
         if (result != VK_SUCCESS)

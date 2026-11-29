@@ -143,9 +143,8 @@ namespace origo::rhi
         }
         const bool depth = desc.format == TextureFormat::D32Float;
         const auto extent = owner.backend->MaxColorExtent();
-        if (depth ? !desc.width || !desc.height
-                  : !detail::IsColorTexture(desc) || desc.width > extent.width ||
-                        desc.height > extent.height)
+        if (!detail::IsTextureShape(desc) || desc.width > extent.width ||
+            desc.height > extent.height || (!depth && !detail::IsColorTexture(desc)))
         {
             return detail::UsageError(operation, "unsupported texture description");
         }
@@ -162,6 +161,7 @@ namespace origo::rhi
         }
         detail::TextureSlot slot;
         slot.desc = desc;
+        slot.otherPendingLayouts.resize(size_t{desc.mipCount} * desc.layerCount - 1);
         auto& registry = owner.resources.textures;
         const auto index = registry.Reserve();
         if (!index)

@@ -57,6 +57,8 @@ namespace origo::rhi
     {
         TextureDesc texture;
         BufferImageLayout layout;
+        TextureSubresource subresource;
+        Extent2D extent;
     };
 
     class ReadbackRecord

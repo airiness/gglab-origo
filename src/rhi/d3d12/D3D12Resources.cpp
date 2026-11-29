@@ -103,7 +103,12 @@ namespace origo::rhi::d3d12
     std::variant<std::unique_ptr<detail::TextureBackend>, RhiError>
     Device::CreateTexture(const TextureDesc& desc)
     {
+        if (desc.layerCount > D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION)
+        {
+            return detail::UsageError("create texture", "texture exceeds the device array limit");
+        }
         auto target = std::make_unique<OwnedTexture>(*this);
+        target->mipCount = desc.mipCount;
         const bool depth = desc.format == TextureFormat::D32Float;
         const bool colorAttachment = core::HasAnyFlags(desc.usage, TextureUsage::ColorAttachment);
         if (depth)
@@ -151,8 +156,8 @@ namespace origo::rhi::d3d12
         const D3D12_RESOURCE_DESC1 native{.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                                           .Width = desc.width,
                                           .Height = desc.height,
-                                          .DepthOrArraySize = 1,
-                                          .MipLevels = 1,
+                                          .DepthOrArraySize = static_cast<UINT16>(desc.layerCount),
+                                          .MipLevels = static_cast<UINT16>(desc.mipCount),
                                           .Format = depth ? DXGI_FORMAT_D32_FLOAT
                                                           : DXGI_FORMAT_R8G8B8A8_UNORM,
                                           .SampleDesc = {1, 0},
@@ -173,7 +178,7 @@ namespace origo::rhi::d3d12
         {
             const D3D12_DESCRIPTOR_HEAP_DESC viewHeap{
                 .Type = depth ? D3D12_DESCRIPTOR_HEAP_TYPE_DSV : D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-                .NumDescriptors = 1};
+                .NumDescriptors = desc.mipCount * desc.layerCount};
             result = device->CreateDescriptorHeap(&viewHeap, IID_PPV_ARGS(&target->heap));
             if (FAILED(result))
             {
@@ -183,21 +188,53 @@ namespace origo::rhi::d3d12
                 return Error("ID3D12Device::CreateDescriptorHeap", name, result);
             }
             const auto view = target->heap->GetCPUDescriptorHandleForHeapStart();
+            target->attachmentIncrement = device->GetDescriptorHandleIncrementSize(viewHeap.Type);
             if (depth)
             {
-                const D3D12_DEPTH_STENCIL_VIEW_DESC dsv{.Format = DXGI_FORMAT_D32_FLOAT,
-                                                        .ViewDimension =
-                                                            D3D12_DSV_DIMENSION_TEXTURE2D};
                 target->dsv = view;
-                device->CreateDepthStencilView(target->resource, &dsv, view);
-                return target;
             }
-            target->rtv = view;
-            device->CreateRenderTargetView(target->resource, nullptr, target->rtv);
+            else
+            {
+                target->rtv = view;
+            }
+            const bool array = desc.layerCount > 1;
+            detail::ForEachSubresource(
+                {0, desc.mipCount, 0, desc.layerCount},
+                [&](TextureSubresource subresource)
+                {
+                    const auto handle = target->AttachmentView(view, subresource);
+                    if (depth)
+                    {
+                        D3D12_DEPTH_STENCIL_VIEW_DESC dsv{.Format = native.Format};
+                        if (array)
+                        {
+                            dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+                            dsv.Texture2DArray = {subresource.mip, subresource.layer, 1};
+                        }
+                        else
+                        {
+                            dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+                            dsv.Texture2D = {subresource.mip};
+                        }
+                        device->CreateDepthStencilView(target->resource, &dsv, handle);
+                    }
+                    else
+                    {
+                        D3D12_RENDER_TARGET_VIEW_DESC rtv{.Format = native.Format};
+                        if (array)
+                        {
+                            rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
+                            rtv.Texture2DArray = {subresource.mip, subresource.layer, 1, 0};
+                        }
+                        else
+                        {
+                            rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+                            rtv.Texture2D = {subresource.mip, 0};
+                        }
+                        device->CreateRenderTargetView(target->resource, &rtv, handle);
+                    }
+                });
         }
-        D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-        device->GetCopyableFootprints1(&native, 0, 1, 0, &footprint, nullptr, nullptr, nullptr);
-        target->footprint = footprint.Footprint;
         return target;
     }
 

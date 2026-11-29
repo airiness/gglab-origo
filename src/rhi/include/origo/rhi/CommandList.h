@@ -123,17 +123,24 @@ namespace origo::rhi
         // The caller supplies resource layouts and access scopes.
         [[nodiscard]] std::optional<RhiError> Barrier(TextureHandle texture,
                                                       const TextureTransition& transition);
+        [[nodiscard]] std::optional<RhiError> Barrier(TextureHandle texture,
+                                                      TextureSubresourceRange range,
+                                                      const TextureTransition& transition);
         [[nodiscard]] std::optional<RhiError> Barrier(const AcquiredImage& image,
                                                       const TextureTransition& transition);
         [[nodiscard]] std::optional<RhiError> Barrier(BufferHandle buffer, AccessScope source,
                                                       AccessScope destination);
-        // An optional D32 attachment matches the color extent and is cleared to zero.
+        // Handle-only attachments select mip 0, layer 0.
+        // An optional D32 attachment matches the selected color extent and is cleared to zero.
         [[nodiscard]] std::optional<RhiError>
         BeginRendering(TextureHandle target, const std::array<float, 4>& color,
                        std::optional<TextureHandle> depth = {});
         [[nodiscard]] std::optional<RhiError>
         BeginRendering(const AcquiredImage& image, const std::array<float, 4>& color,
                        std::optional<TextureHandle> depth = {});
+        [[nodiscard]] std::optional<RhiError>
+        BeginRendering(TextureAttachment target, const std::array<float, 4>& color,
+                       std::optional<TextureAttachment> depth = {});
         [[nodiscard]] std::optional<RhiError> EndRendering();
         // Records a non-indexed triangle list within a rendering interval.
         [[nodiscard]] std::optional<RhiError> Draw(GraphicsPipelineHandle pipeline,
@@ -148,13 +155,20 @@ namespace origo::rhi
         [[nodiscard]] std::variant<ReadbackRecord, RhiError>
         CopyBufferToReadback(BufferHandle source, BufferHandle destination,
                              BufferCopyRegion region);
-        // Copies the whole texture in CopyDestination or CopySource layout, respectively.
+        // Copies one complete subresource. Handle-only copies select mip 0, layer 0.
         [[nodiscard]] std::optional<RhiError> CopyBufferToTexture(BufferHandle source,
                                                                   TextureHandle destination,
                                                                   BufferImageLayout layout);
         [[nodiscard]] std::variant<ReadbackRecord, RhiError>
         CopyTextureToBuffer(TextureHandle source, BufferHandle destination,
                             BufferImageLayout layout);
+        [[nodiscard]] std::optional<RhiError> CopyBufferToTexture(BufferHandle source,
+                                                                  TextureHandle destination,
+                                                                  TextureSubresource subresource,
+                                                                  BufferImageLayout layout);
+        [[nodiscard]] std::variant<ReadbackRecord, RhiError>
+        CopyTextureToBuffer(TextureHandle source, TextureSubresource subresource,
+                            BufferHandle destination, BufferImageLayout layout);
 
     private:
         friend class Queue;
@@ -164,13 +178,14 @@ namespace origo::rhi
                                                              bool insideRendering) const;
         [[nodiscard]] detail::TextureSlot* ResolveTarget(TextureHandle texture,
                                                          const AcquiredImage* image) const;
-        [[nodiscard]] std::optional<RhiError> RecordBarrier(TextureHandle texture,
-                                                            const AcquiredImage* image,
-                                                            const TextureTransition& transition);
-        [[nodiscard]] std::optional<RhiError> RecordClear(TextureHandle texture,
+        [[nodiscard]] std::optional<RhiError>
+        RecordBarrier(TextureHandle texture, const AcquiredImage* image,
+                      const TextureTransition& transition,
+                      std::optional<TextureSubresourceRange> range = {});
+        [[nodiscard]] std::optional<RhiError> RecordClear(TextureAttachment target,
                                                           const AcquiredImage* image,
                                                           const std::array<float, 4>& color,
-                                                          std::optional<TextureHandle> depth);
+                                                          std::optional<TextureAttachment> depth);
         [[nodiscard]] std::variant<uint64_t, RhiError>
         RecordBufferCopy(BufferHandle source, BufferHandle destination, BufferCopyRegion region,
                          MemoryUsage destinationMemory, const char* operation);

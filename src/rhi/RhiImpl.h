@@ -155,28 +155,32 @@ namespace origo::rhi
         void RecordBindings(const detail::BindingBatch& batch, detail::BindPoint point);
         [[nodiscard]] const detail::TextureSlot& GetColorAttachment() const;
         [[nodiscard]] const detail::TextureSlot* GetDepthAttachment() const;
+        [[nodiscard]] TextureSubresource GetColorSubresource() const;
+        [[nodiscard]] TextureSubresource GetDepthSubresource() const;
         void RecordDraw(detail::GraphicsPipelineSlot& pipeline, const detail::BindingBatch& batch,
                         const DrawArguments& arguments);
         void RecordDispatch(detail::PipelineSlot& pipeline, const detail::BindingBatch& batch,
                             std::array<uint32_t, 3> groupCount);
         [[nodiscard]] std::optional<RhiError> UseSwapchainImage(detail::TextureSlot& image,
                                                                 const char* operation);
-        void RecordTextureBarrier(detail::TextureSlot& texture,
-                                  const TextureTransition& transition);
+        void RecordTextureBarrier(detail::TextureSlot& texture, const TextureTransition& transition,
+                                  TextureSubresourceRange range = {});
         void RecordBufferBarrier(detail::BufferSlot& buffer, AccessScope source,
                                  AccessScope destination);
         [[nodiscard]] std::optional<RhiError>
         RecordBeginRendering(detail::TextureSlot& texture, const std::array<float, 4>& color,
-                             detail::TextureSlot* depth, const char* operation);
+                             detail::TextureSlot* depth, const char* operation,
+                             TextureSubresource target, TextureSubresource depthSubresource);
         void RecordEndRendering();
         [[nodiscard]] uint64_t RecordBufferCopy(detail::BufferSlot& source,
                                                 detail::BufferSlot& destination,
                                                 BufferCopyRegion region);
         void RecordTextureUpload(detail::BufferSlot& source, detail::TextureSlot& destination,
-                                 BufferImageLayout layout);
+                                 BufferImageLayout layout, TextureSubresource subresource);
         [[nodiscard]] uint64_t RecordReadbackCopy(detail::TextureSlot& source,
                                                   detail::BufferSlot& destination,
-                                                  BufferImageLayout layout, size_t sizeBytes);
+                                                  BufferImageLayout layout, size_t sizeBytes,
+                                                  TextureSubresource subresource);
         // Discards the pending recording and replaces it with the backend's return commands.
         [[nodiscard]] std::optional<RhiError>
         RecordImageReturn(detail::TextureSlot& image, detail::RecordReturnCommands recordReturn);
@@ -202,7 +206,8 @@ namespace origo::rhi
                          detail::BufferSlot* readback = nullptr);
             void ReserveUses(size_t additional);
             void ReserveImageLayouts(size_t additional);
-            void SetImageLayout(detail::TextureSlot& texture, ImageLayout layout);
+            void SetImageLayout(detail::TextureSlot& texture, ImageLayout layout,
+                                TextureSubresource subresource = {});
             void MarkHostReadBarrier(detail::BufferSlot& buffer);
             void Commit(uint64_t submittedValue);
             void Discard();
@@ -215,7 +220,7 @@ namespace origo::rhi
             std::vector<detail::ResourceUse*> m_Uses;
             // Each readback slot is protected by a pending use until settlement.
             std::vector<detail::BufferSlot*> m_Readbacks;
-            std::vector<detail::TextureSlot*> m_TransitionedTextures;
+            std::vector<detail::TextureUse> m_TransitionedTextures;
         };
 
         struct Batch
@@ -224,6 +229,8 @@ namespace origo::rhi
             size_t storage;
             Recording recording = Recording::Open;
             detail::TextureSlot* colorAttachment = nullptr;
+            TextureSubresource colorSubresource;
+            TextureSubresource depthSubresource;
             detail::TextureSlot* depthAttachment = nullptr;
             BatchResourceUses resourceUses;
             // The acquired swapchain image the batch references, if any.

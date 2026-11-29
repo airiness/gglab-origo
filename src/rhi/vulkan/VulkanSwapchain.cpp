@@ -294,7 +294,7 @@ namespace origo::rhi::vulkan
         const auto& image = Current().native->GetImage(index);
         auto texture = std::make_unique<Image>(owner);
         texture->image = image.image;
-        texture->view = image.view;
+        texture->borrowedView = image.view;
         texture->borrowed = true;
         return texture;
     }

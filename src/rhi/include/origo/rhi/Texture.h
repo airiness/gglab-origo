@@ -35,6 +35,14 @@ namespace origo::rhi
 
     ORIGO_DEFINE_ENUM_FLAG_OPERATORS(TextureUsage);
 
+    struct Extent2D
+    {
+        uint32_t width = 0;
+        uint32_t height = 0;
+
+        bool operator==(const Extent2D&) const = default;
+    };
+
     struct TextureDesc
     {
         uint32_t width = 0;
@@ -42,6 +50,29 @@ namespace origo::rhi
         TextureFormat format = TextureFormat::Rgba8Unorm;
         TextureUsage usage = TextureUsage::ColorAttachment | TextureUsage::CopySource;
         std::string debugName;
+        uint32_t mipCount = 1;
+        uint32_t layerCount = 1;
+    };
+
+    struct TextureSubresource
+    {
+        uint32_t mip = 0;
+        uint32_t layer = 0;
+        bool operator==(const TextureSubresource&) const = default;
+    };
+
+    struct TextureSubresourceRange
+    {
+        uint32_t firstMip = 0;
+        uint32_t mipCount = 1;
+        uint32_t firstLayer = 0;
+        uint32_t layerCount = 1;
+    };
+
+    struct TextureAttachment
+    {
+        TextureHandle texture;
+        TextureSubresource subresource;
     };
 
     class OwnedTexture

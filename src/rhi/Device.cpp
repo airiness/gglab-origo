@@ -37,10 +37,23 @@ namespace origo::rhi
         return desc.format == TextureFormat::Rgba8Unorm && desc.width && desc.height;
     }
 
-    uint64_t detail::GetCopySize(const TextureDesc& desc, uint32_t rowPitchBytes)
+    bool detail::IsTextureShape(const TextureDesc& desc)
     {
-        return static_cast<uint64_t>(desc.height - 1) * rowPitchBytes +
-               static_cast<uint64_t>(desc.width) * kRgba8BytesPerTexel;
+        return desc.width && desc.height && desc.mipCount &&
+               desc.mipCount <=
+                   static_cast<uint32_t>(std::bit_width(std::max(desc.width, desc.height))) &&
+               desc.layerCount && desc.layerCount <= UINT16_MAX;
+    }
+
+    Extent2D detail::GetMipExtent(const TextureDesc& desc, uint32_t mip)
+    {
+        return {std::max(1u, desc.width >> mip), std::max(1u, desc.height >> mip)};
+    }
+
+    uint64_t detail::GetCopySize(Extent2D extent, uint32_t rowPitchBytes)
+    {
+        return static_cast<uint64_t>(extent.height - 1) * rowPitchBytes +
+               static_cast<uint64_t>(extent.width) * kRgba8BytesPerTexel;
     }
 
     Device::Impl::Impl(Instance::Impl& owner, detail::CreatedDevice created, bool presentation,
@@ -188,12 +201,20 @@ namespace origo::rhi
     std::variant<CopyFootprint, RhiError> Device::GetCopyFootprint(const TextureDesc& desc,
                                                                    uint32_t rowPitchAlignment) const
     {
+        return GetCopyFootprint(desc, TextureSubresource{}, rowPitchAlignment);
+    }
+
+    std::variant<CopyFootprint, RhiError> Device::GetCopyFootprint(const TextureDesc& desc,
+                                                                   TextureSubresource subresource,
+                                                                   uint32_t rowPitchAlignment) const
+    {
         m_Impl->CheckThread();
         const auto& backend = *m_Impl->backend;
         const auto extent = backend.MaxColorExtent();
         constexpr const char* operation = "query copy footprint";
-        if (!detail::IsColorTexture(desc) || desc.width > extent.width ||
-            desc.height > extent.height)
+        if (!detail::IsColorTexture(desc) || !detail::IsTextureShape(desc) ||
+            desc.width > extent.width || desc.height > extent.height ||
+            !detail::Contains(desc, subresource))
         {
             return detail::UsageError(operation, "unsupported texture description");
         }
@@ -203,7 +224,8 @@ namespace origo::rhi
         }
         constexpr uint32_t texelBytes = detail::kRgba8BytesPerTexel;
         const uint32_t alignment = std::max(backend.CopyRowAlignment(), rowPitchAlignment);
-        const uint64_t rowBytes = static_cast<uint64_t>(desc.width) * texelBytes;
+        const auto mipExtent = detail::GetMipExtent(desc, subresource.mip);
+        const uint64_t rowBytes = static_cast<uint64_t>(mipExtent.width) * texelBytes;
         const uint64_t rowPitch = (rowBytes + alignment - 1) & ~(uint64_t{alignment} - 1);
         if (rowPitch > backend.MaxCopyRowPitch())
         {
@@ -211,6 +233,6 @@ namespace origo::rhi
         }
         const auto pitch = static_cast<uint32_t>(rowPitch);
         return CopyFootprint{pitch, alignment, backend.CopyOffsetAlignment(),
-                             detail::GetCopySize(desc, pitch)};
+                             detail::GetCopySize(mipExtent, pitch)};
     }
 }

@@ -183,7 +183,7 @@ namespace origo::rhi
         }
 
         std::variant<size_t, RhiError> GetTextureCopySize(const detail::DeviceBackend& backend,
-                                                          const TextureDesc& texture,
+                                                          Extent2D texture,
                                                           const BufferDesc& buffer,
                                                           BufferImageLayout layout,
                                                           const char* operation)
@@ -269,6 +269,8 @@ namespace origo::rhi
             return detail::UsageError(operation, "graphics pipeline is not live on this device");
         }
         const auto& target = queue.GetColorAttachment();
+        const auto colorSubresource = queue.GetColorSubresource();
+        const auto extent = detail::GetMipExtent(target.desc, colorSubresource.mip);
         if (pipeline->colorFormat != target.desc.format)
         {
             return detail::UsageError(operation,
@@ -287,21 +289,21 @@ namespace origo::rhi
             return detail::UsageError(operation, "vertex or instance range is invalid");
         }
         const auto& viewport = arguments.viewport;
-        if (!FitsViewportAxis(viewport.x, viewport.width, target.desc.width) ||
-            !FitsViewportAxis(viewport.y, viewport.height, target.desc.height))
+        if (!FitsViewportAxis(viewport.x, viewport.width, extent.width) ||
+            !FitsViewportAxis(viewport.y, viewport.height, extent.height))
         {
             return detail::UsageError(operation, "viewport is outside the active attachment");
         }
         const auto& scissor = arguments.scissor;
-        if (!FitsScissorAxis(scissor.x, scissor.width, target.desc.width) ||
-            !FitsScissorAxis(scissor.y, scissor.height, target.desc.height))
+        if (!FitsScissorAxis(scissor.x, scissor.width, extent.width) ||
+            !FitsScissorAxis(scissor.y, scissor.height, extent.height))
         {
             return detail::UsageError(operation, "scissor is outside the active attachment");
         }
         detail::BindingBatch batch;
-        if (auto error = detail::BindingAccess::Prepare(owner.resources, *owner.descriptors,
-                                                        bindings, pipeline->bindings, operation,
-                                                        batch, &target, depth))
+        if (auto error = detail::BindingAccess::Prepare(
+                owner.resources, *owner.descriptors, bindings, pipeline->bindings, operation, batch,
+                &target, depth, colorSubresource, queue.GetDepthSubresource()))
         {
             return error;
         }
@@ -352,15 +354,23 @@ namespace origo::rhi
         return RecordBarrier(texture, nullptr, transition);
     }
 
+    std::optional<RhiError> CommandList::Barrier(TextureHandle texture,
+                                                 TextureSubresourceRange range,
+                                                 const TextureTransition& transition)
+    {
+        return RecordBarrier(texture, nullptr, transition, range);
+    }
+
     std::optional<RhiError> CommandList::Barrier(const AcquiredImage& image,
                                                  const TextureTransition& transition)
     {
         return RecordBarrier(image.m_Texture, &image, transition);
     }
 
-    std::optional<RhiError> CommandList::RecordBarrier(TextureHandle handle,
-                                                       const AcquiredImage* image,
-                                                       const TextureTransition& transition)
+    std::optional<RhiError>
+    CommandList::RecordBarrier(TextureHandle handle, const AcquiredImage* image,
+                               const TextureTransition& transition,
+                               std::optional<TextureSubresourceRange> selectedRange)
     {
         constexpr const char* operation = "texture barrier";
         if (auto error = CheckRecording(operation, false))
@@ -384,8 +394,24 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "unsupported texture transition");
         }
-        if (texture->pendingLayout && transition.before != ImageLayout::Undefined &&
-            transition.before != *texture->pendingLayout)
+        const auto range = selectedRange.value_or(
+            TextureSubresourceRange{0, texture->desc.mipCount, 0, texture->desc.layerCount});
+        if (!detail::Contains(texture->desc, range))
+        {
+            return detail::UsageError(operation, "texture barrier range is out of bounds");
+        }
+        bool layoutsAgree = true;
+        if (transition.before != ImageLayout::Undefined)
+        {
+            detail::ForEachSubresource(range,
+                                       [&](TextureSubresource subresource)
+                                       {
+                                           const auto& pending =
+                                               texture->PendingLayout(subresource);
+                                           layoutsAgree &= !pending || pending == transition.before;
+                                       });
+        }
+        if (!layoutsAgree)
         {
             return detail::UsageError(operation, "the old layout disagrees with this batch");
         }
@@ -393,7 +419,7 @@ namespace origo::rhi
         {
             return error;
         }
-        queue.RecordTextureBarrier(*texture, transition);
+        queue.RecordTextureBarrier(*texture, transition, range);
         return {};
     }
 
@@ -433,20 +459,29 @@ namespace origo::rhi
                                                         const std::array<float, 4>& color,
                                                         std::optional<TextureHandle> depth)
     {
-        return RecordClear(target, nullptr, color, depth);
+        return BeginRendering(TextureAttachment{target, {}}, color,
+                              depth ? std::optional{TextureAttachment{*depth, {}}} : std::nullopt);
     }
 
     std::optional<RhiError> CommandList::BeginRendering(const AcquiredImage& image,
                                                         const std::array<float, 4>& color,
                                                         std::optional<TextureHandle> depth)
     {
-        return RecordClear(image.m_Texture, &image, color, depth);
+        return RecordClear({image.m_Texture, {}}, &image, color,
+                           depth ? std::optional{TextureAttachment{*depth, {}}} : std::nullopt);
     }
 
-    std::optional<RhiError> CommandList::RecordClear(TextureHandle handle,
-                                                     const AcquiredImage* image,
-                                                     const std::array<float, 4>& color,
-                                                     std::optional<TextureHandle> depthHandle)
+    std::optional<RhiError> CommandList::BeginRendering(TextureAttachment target,
+                                                        const std::array<float, 4>& color,
+                                                        std::optional<TextureAttachment> depth)
+    {
+        return RecordClear(target, nullptr, color, depth);
+    }
+
+    std::optional<RhiError>
+    CommandList::RecordClear(TextureAttachment attachment, const AcquiredImage* image,
+                             const std::array<float, 4>& color,
+                             std::optional<TextureAttachment> depthAttachment)
     {
         constexpr const char* operation = "begin rendering";
         if (auto error = CheckRecording(operation, false))
@@ -454,41 +489,50 @@ namespace origo::rhi
             return error;
         }
         auto& queue = *m_Queue->m_Impl;
-        auto* target = ResolveTarget(handle, image);
+        auto* target = ResolveTarget(attachment.texture, image);
         if (!target)
         {
             return detail::UsageError(operation, "texture handle or acquisition is invalid");
+        }
+        if (!detail::Contains(target->desc, attachment.subresource))
+        {
+            return detail::UsageError(operation, "color attachment subresource is out of bounds");
         }
         if (!core::HasAnyFlags(target->desc.usage, TextureUsage::ColorAttachment))
         {
             return detail::UsageError(operation, "target must have color attachment usage");
         }
-        if ((target->swapchainImage || target->pendingLayout) &&
-            target->pendingLayout != ImageLayout::ColorAttachment)
+        const auto& layout = target->PendingLayout(attachment.subresource);
+        if ((target->swapchainImage || layout) && layout != ImageLayout::ColorAttachment)
         {
             return detail::UsageError(operation, "target must be in the ColorAttachment layout");
         }
         detail::TextureSlot* depth = nullptr;
-        if (depthHandle)
+        TextureSubresource depthSubresource;
+        if (depthAttachment)
         {
-            depth = ResolveTarget(*depthHandle, nullptr);
+            depth = ResolveTarget(depthAttachment->texture, nullptr);
+            depthSubresource = depthAttachment->subresource;
             if (!depth || depth->desc.format != TextureFormat::D32Float ||
-                depth->desc.usage != TextureUsage::DepthAttachment)
+                depth->desc.usage != TextureUsage::DepthAttachment ||
+                !detail::Contains(depth->desc, depthSubresource))
             {
                 return detail::UsageError(operation, "depth target must be a live D32 attachment");
             }
-            if (depth->desc.width != target->desc.width ||
-                depth->desc.height != target->desc.height)
+            if (detail::GetMipExtent(depth->desc, depthSubresource.mip) !=
+                detail::GetMipExtent(target->desc, attachment.subresource.mip))
             {
                 return detail::UsageError(operation, "color and depth attachment extents differ");
             }
-            if (depth->pendingLayout && depth->pendingLayout != ImageLayout::DepthAttachment)
+            const auto& depthLayout = depth->PendingLayout(depthSubresource);
+            if (depthLayout && depthLayout != ImageLayout::DepthAttachment)
             {
                 return detail::UsageError(operation,
                                           "depth target must be in the DepthAttachment layout");
             }
         }
-        return queue.RecordBeginRendering(*target, color, depth, operation);
+        return queue.RecordBeginRendering(*target, color, depth, operation, attachment.subresource,
+                                          depthSubresource);
     }
 
     std::optional<RhiError> CommandList::EndRendering()
@@ -571,6 +615,14 @@ namespace origo::rhi
                                                              TextureHandle destination,
                                                              BufferImageLayout layout)
     {
+        return CopyBufferToTexture(source, destination, {}, layout);
+    }
+
+    std::optional<RhiError> CommandList::CopyBufferToTexture(BufferHandle source,
+                                                             TextureHandle destination,
+                                                             TextureSubresource subresource,
+                                                             BufferImageLayout layout)
+    {
         constexpr const char* operation = "copy buffer to texture";
         if (auto error = CheckRecording(operation, false))
         {
@@ -583,28 +635,41 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "copy resource handle is invalid");
         }
+        if (!detail::Contains(texture->desc, subresource))
+        {
+            return detail::UsageError(operation, "copy subresource is out of bounds");
+        }
         if (!core::HasAnyFlags(buffer->desc.usage, BufferUsage::CopySource) ||
             !core::HasAnyFlags(texture->desc.usage, TextureUsage::CopyDestination))
         {
             return detail::UsageError(operation, "unsupported buffer to texture copy usages");
         }
-        if (texture->pendingLayout && texture->pendingLayout != ImageLayout::CopyDestination)
+        const auto& pending = texture->PendingLayout(subresource);
+        if (pending && pending != ImageLayout::CopyDestination)
         {
             return detail::UsageError(operation, "texture must be in the CopyDestination layout");
         }
-        auto size = GetTextureCopySize(*queue.owner.backend, texture->desc, buffer->desc, layout,
-                                       operation);
+        auto size = GetTextureCopySize(*queue.owner.backend,
+                                       detail::GetMipExtent(texture->desc, subresource.mip),
+                                       buffer->desc, layout, operation);
         if (auto* error = std::get_if<RhiError>(&size))
         {
             return std::move(*error);
         }
-        queue.RecordTextureUpload(*buffer, *texture, layout);
+        queue.RecordTextureUpload(*buffer, *texture, layout, subresource);
         return {};
     }
 
     std::variant<ReadbackRecord, RhiError>
     CommandList::CopyTextureToBuffer(TextureHandle source, BufferHandle destination,
                                      BufferImageLayout layout)
+    {
+        return CopyTextureToBuffer(source, {}, destination, layout);
+    }
+
+    std::variant<ReadbackRecord, RhiError>
+    CommandList::CopyTextureToBuffer(TextureHandle source, TextureSubresource subresource,
+                                     BufferHandle destination, BufferImageLayout layout)
     {
         constexpr const char* operation = "copy texture to buffer";
         if (auto error = CheckRecording(operation, false))
@@ -618,11 +683,16 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "copy resource handle is invalid");
         }
+        if (!detail::Contains(texture->desc, subresource))
+        {
+            return detail::UsageError(operation, "copy subresource is out of bounds");
+        }
         if (!core::HasAnyFlags(texture->desc.usage, TextureUsage::CopySource))
         {
             return detail::UsageError(operation, "texture must have copy source usage");
         }
-        if (texture->pendingLayout && texture->pendingLayout != ImageLayout::CopySource)
+        const auto& pending = texture->PendingLayout(subresource);
+        if (pending && pending != ImageLayout::CopySource)
         {
             return detail::UsageError(operation, "texture must be in the CopySource layout");
         }
@@ -630,14 +700,15 @@ namespace origo::rhi
         {
             return std::move(*error);
         }
-        auto size = GetTextureCopySize(*queue.owner.backend, texture->desc, buffer->desc, layout,
-                                       operation);
+        auto size = GetTextureCopySize(*queue.owner.backend,
+                                       detail::GetMipExtent(texture->desc, subresource.mip),
+                                       buffer->desc, layout, operation);
         if (auto* error = std::get_if<RhiError>(&size))
         {
             return std::move(*error);
         }
-        const auto serial =
-            queue.RecordReadbackCopy(*texture, *buffer, layout, std::get<size_t>(size));
+        const auto serial = queue.RecordReadbackCopy(*texture, *buffer, layout,
+                                                     std::get<size_t>(size), subresource);
         return ReadbackRecord(destination, serial);
     }
 }

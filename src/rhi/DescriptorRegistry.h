@@ -17,6 +17,7 @@ namespace origo::rhi::detail
         size_t samplerKey = 0;
         bool builtin = false;
         TextureSlot* texture = nullptr;
+        uint32_t mip = 0;
         BufferSlot* buffer = nullptr;
         BufferViewRange range;
         uint32_t strideBytes = 0;
@@ -59,7 +60,7 @@ namespace origo::rhi::detail
         [[nodiscard]] BindlessInfo GetInfo() const { return m_Info; }
         [[nodiscard]] BindlessBackend& GetBackend() { return *m_Backend; }
         [[nodiscard]] std::variant<DescriptorOwner, RhiError>
-        CreateView(TextureHandle texture, std::string_view debugName);
+        CreateView(TextureHandle texture, uint32_t mip, std::string_view debugName);
         [[nodiscard]] std::variant<DescriptorOwner, RhiError>
         CreateView(DescriptorKind kind, BufferHandle buffer, BufferViewRange range,
                    uint32_t strideBytes, std::string_view debugName);

@@ -4,6 +4,8 @@
 
 #include <vulkan/vulkan_core.h>
 
+#include <vector>
+
 struct VmaAllocation_T;
 
 namespace origo::rhi::vulkan
@@ -20,7 +22,15 @@ namespace origo::rhi::vulkan
 
         Device& owner;
         VkImage image = VK_NULL_HANDLE;
-        VkImageView view = VK_NULL_HANDLE;
+        VkImageView borrowedView = VK_NULL_HANDLE;
+        std::vector<VkImageView> attachmentViews;
+        uint32_t mipCount = 1;
+
+        [[nodiscard]] VkImageView AttachmentView(TextureSubresource subresource) const
+        {
+            return borrowed ? borrowedView
+                            : attachmentViews[detail::SubresourceIndex(mipCount, subresource)];
+        }
         VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
         VmaAllocation_T* allocation = nullptr;
         bool borrowed = false;

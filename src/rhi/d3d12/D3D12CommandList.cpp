@@ -111,18 +111,19 @@ namespace origo::rhi::d3d12
             return D3D12_BARRIER_LAYOUT_UNDEFINED;
         }
 
-        D3D12_TEXTURE_COPY_LOCATION TextureLocation(const Texture& texture)
+        D3D12_TEXTURE_COPY_LOCATION TextureLocation(const Texture& texture,
+                                                    TextureSubresource subresource)
         {
             return {.pResource = texture.resource,
                     .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    .SubresourceIndex = 0};
+                    .SubresourceIndex = detail::SubresourceIndex(texture.mipCount, subresource)};
         }
 
-        D3D12_TEXTURE_COPY_LOCATION BufferLocation(const Buffer& buffer, const Texture& texture,
+        D3D12_TEXTURE_COPY_LOCATION BufferLocation(const Buffer& buffer, Extent2D extent,
                                                    BufferImageLayout layout)
         {
-            auto footprint = texture.footprint;
-            footprint.RowPitch = layout.rowPitchBytes;
+            const D3D12_SUBRESOURCE_FOOTPRINT footprint{DXGI_FORMAT_R8G8B8A8_UNORM, extent.width,
+                                                        extent.height, 1, layout.rowPitchBytes};
             return {.pResource = buffer.resource.Get(),
                     .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                     .PlacedFootprint = {.Offset = layout.offsetBytes, .Footprint = footprint}};
@@ -204,7 +205,8 @@ namespace origo::rhi::d3d12
     }
 
     void GraphicsCommands::Barrier(detail::TextureBackend& texture,
-                                   const TextureTransition& transition)
+                                   const TextureTransition& transition,
+                                   TextureSubresourceRange range)
     {
         const bool discard = transition.before == ImageLayout::Undefined;
         // Discarded contents and empty access scopes can still need execution ordering.
@@ -217,7 +219,8 @@ namespace origo::rhi::d3d12
             .LayoutBefore = Layout(transition.before),
             .LayoutAfter = Layout(transition.after),
             .pResource = static_cast<Texture&>(texture).resource,
-            .Subresources = {.IndexOrFirstMipLevel = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES},
+            .Subresources = {range.firstMip, range.mipCount, range.firstLayer, range.layerCount, 0,
+                             1},
             .Flags =
                 discard ? D3D12_TEXTURE_BARRIER_FLAG_DISCARD : D3D12_TEXTURE_BARRIER_FLAG_NONE};
         const D3D12_BARRIER_GROUP group{
@@ -262,16 +265,23 @@ namespace origo::rhi::d3d12
 
     void GraphicsCommands::BeginClear(detail::TextureBackend& texture, const TextureDesc&,
                                       const std::array<float, 4>& color,
-                                      detail::TextureBackend* depth)
+                                      detail::TextureBackend* depth, TextureSubresource target,
+                                      TextureSubresource depthSubresource)
     {
-        const auto& target = static_cast<Texture&>(texture);
-        const auto* dsv = depth ? &static_cast<const Texture&>(*depth).dsv : nullptr;
-        list->OMSetRenderTargets(1, &target.rtv, FALSE, dsv);
-        list->ClearRenderTargetView(target.rtv, color.data(), 0, nullptr);
-        if (dsv)
+        const auto& native = static_cast<Texture&>(texture);
+        const auto rtv = native.AttachmentView(native.rtv, target);
+        D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
+        if (depth)
         {
-            list->ClearDepthStencilView(*dsv, D3D12_CLEAR_FLAG_DEPTH, detail::kDepthClearValue, 0,
-                                        0, nullptr);
+            const auto& nativeDepth = static_cast<const Texture&>(*depth);
+            dsv = nativeDepth.AttachmentView(nativeDepth.dsv, depthSubresource);
+        }
+        list->OMSetRenderTargets(1, &rtv, FALSE, depth ? &dsv : nullptr);
+        list->ClearRenderTargetView(rtv, color.data(), 0, nullptr);
+        if (depth)
+        {
+            list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, detail::kDepthClearValue, 0, 0,
+                                        nullptr);
         }
     }
 
@@ -285,20 +295,24 @@ namespace origo::rhi::d3d12
     }
 
     void GraphicsCommands::Copy(detail::BufferBackend& buffer, detail::TextureBackend& texture,
-                                const TextureDesc&, BufferImageLayout layout)
+                                const TextureDesc& desc, BufferImageLayout layout,
+                                TextureSubresource subresource)
     {
         const auto& target = static_cast<Texture&>(texture);
-        const auto from = BufferLocation(static_cast<Buffer&>(buffer), target, layout);
-        const auto to = TextureLocation(target);
+        const auto from = BufferLocation(static_cast<Buffer&>(buffer),
+                                         detail::GetMipExtent(desc, subresource.mip), layout);
+        const auto to = TextureLocation(target, subresource);
         list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     }
 
-    void GraphicsCommands::Copy(detail::TextureBackend& texture, const TextureDesc&,
-                                detail::BufferBackend& buffer, BufferImageLayout layout)
+    void GraphicsCommands::Copy(detail::TextureBackend& texture, const TextureDesc& desc,
+                                detail::BufferBackend& buffer, BufferImageLayout layout,
+                                TextureSubresource subresource)
     {
         const auto& source = static_cast<Texture&>(texture);
-        const auto from = TextureLocation(source);
-        const auto to = BufferLocation(static_cast<Buffer&>(buffer), source, layout);
+        const auto from = TextureLocation(source, subresource);
+        const auto to = BufferLocation(static_cast<Buffer&>(buffer),
+                                       detail::GetMipExtent(desc, subresource.mip), layout);
         list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     }
 }

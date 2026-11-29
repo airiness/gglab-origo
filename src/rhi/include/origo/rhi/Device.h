@@ -51,6 +51,9 @@ namespace origo::rhi
         CreateComputePipeline(const ComputePipelineDesc& desc);
         [[nodiscard]] std::variant<OwnedDescriptor<DescriptorKind::SampledTexture>, RhiError>
         CreateSampledTextureView(TextureHandle texture, std::string_view debugName = {});
+        // A sampled 2D view exposes exactly one mip of a single-layer texture.
+        [[nodiscard]] std::variant<OwnedDescriptor<DescriptorKind::SampledTexture>, RhiError>
+        CreateSampledTextureView(TextureHandle texture, uint32_t mip, std::string_view debugName);
         [[nodiscard]] std::variant<OwnedDescriptor<DescriptorKind::RawBufferSrv>, RhiError>
         CreateRawBufferSrv(BufferHandle buffer, BufferViewRange range,
                            std::string_view debugName = {});
@@ -91,6 +94,9 @@ namespace origo::rhi
         MapReadback(BufferHandle buffer, const ReadbackRecord& record);
         [[nodiscard]] std::variant<CopyFootprint, RhiError>
         GetCopyFootprint(const TextureDesc& desc, uint32_t rowPitchAlignment = 1) const;
+        [[nodiscard]] std::variant<CopyFootprint, RhiError>
+        GetCopyFootprint(const TextureDesc& desc, TextureSubresource subresource,
+                         uint32_t rowPitchAlignment = 1) const;
 
     private:
         friend class Instance;

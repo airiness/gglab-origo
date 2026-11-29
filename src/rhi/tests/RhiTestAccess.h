@@ -32,9 +32,10 @@ namespace origo::rhi::detail
             {
                 state.references.emplace_back(resource, resource->pending);
             }
-            for (const auto* texture : batch.resourceUses.m_TransitionedTextures)
+            for (const auto& use : batch.resourceUses.m_TransitionedTextures)
             {
-                state.layouts.emplace_back(texture, texture->pendingLayout);
+                state.layouts.emplace_back(use.texture,
+                                           use.texture->PendingLayout(use.subresource));
             }
             for (const auto* buffer : batch.resourceUses.m_Readbacks)
             {

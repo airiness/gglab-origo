@@ -149,7 +149,7 @@ namespace origo::rhi::test
     void ObserveColorAttachmentDestruction(Device& device, TextureHandle target)
     {
         const auto& slot = detail::RhiTestAccess::GetTextureSlot(device, target);
-        observedAttachment = static_cast<const vulkan::Image&>(*slot.backend).view;
+        observedAttachment = static_cast<const vulkan::Image&>(*slot.backend).AttachmentView({});
         attachmentDestructions = 0;
     }
 

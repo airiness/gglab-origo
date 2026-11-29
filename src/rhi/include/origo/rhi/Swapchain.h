@@ -18,14 +18,6 @@ namespace origo::rhi
     struct ReleasedImage;
     struct CancelNotEnqueued;
 
-    struct Extent2D
-    {
-        uint32_t width = 0;
-        uint32_t height = 0;
-
-        bool operator==(const Extent2D&) const = default;
-    };
-
     enum class PresentMode
     {
         Fifo,

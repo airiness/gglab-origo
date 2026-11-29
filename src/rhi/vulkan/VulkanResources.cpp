@@ -15,7 +15,7 @@ namespace origo::rhi::vulkan
     {
         if (!owner.retainNative && allocation)
         {
-            if (view)
+            for (const auto view : attachmentViews)
             {
                 vkDestroyImageView(owner.device, view, nullptr);
             }
@@ -43,8 +43,9 @@ namespace origo::rhi::vulkan
         image.imageType = VK_IMAGE_TYPE_2D;
         image.format = depth ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
         image.extent = {desc.width, desc.height, 1};
-        image.mipLevels = 1;
-        image.arrayLayers = 1;
+        image.mipLevels = desc.mipCount;
+        state->mipCount = desc.mipCount;
+        image.arrayLayers = desc.layerCount;
         image.samples = VK_SAMPLE_COUNT_1_BIT;
         image.tiling = VK_IMAGE_TILING_OPTIMAL;
         if (depth)
@@ -69,7 +70,7 @@ namespace origo::rhi::vulkan
         {
             image.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
         }
-        if (depth || sampled)
+        if (depth || sampled || desc.mipCount > 1 || desc.layerCount > 1)
         {
             VkImageFormatProperties properties{};
             const auto checked = vkGetPhysicalDeviceImageFormatProperties(
@@ -86,6 +87,8 @@ namespace origo::rhi::vulkan
             }
             if (desc.width > properties.maxExtent.width ||
                 desc.height > properties.maxExtent.height ||
+                desc.mipCount > properties.maxMipLevels ||
+                desc.layerCount > properties.maxArrayLayers ||
                 !(properties.sampleCounts & VK_SAMPLE_COUNT_1_BIT))
             {
                 return detail::UsageError("create texture",
@@ -108,12 +111,20 @@ namespace origo::rhi::vulkan
         view.image = state->image;
         view.viewType = VK_IMAGE_VIEW_TYPE_2D;
         view.format = image.format;
-        view.subresourceRange = {state->aspect, 0, 1, 0, 1};
-        result = vkCreateImageView(device, &view, nullptr, &state->view);
-        if (result != VK_SUCCESS)
+        state->attachmentViews.reserve(size_t{desc.mipCount} * desc.layerCount);
+        for (uint32_t layer = 0; layer < desc.layerCount; ++layer)
         {
-            state->view = VK_NULL_HANDLE;
-            return Error("vkCreateImageView", name, result);
+            for (uint32_t mip = 0; mip < desc.mipCount; ++mip)
+            {
+                view.subresourceRange = {state->aspect, mip, 1, layer, 1};
+                VkImageView handle = VK_NULL_HANDLE;
+                result = vkCreateImageView(device, &view, nullptr, &handle);
+                if (result != VK_SUCCESS)
+                {
+                    return Error("vkCreateImageView", name, result);
+                }
+                state->attachmentViews.push_back(handle);
+            }
         }
         return state;
     }
