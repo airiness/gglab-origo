@@ -677,11 +677,175 @@ namespace
               "terminal CPU failure cannot publish or recover through a rewrite");
     }
 
+    void TestReadViewReuse()
+    {
+        using Kind = rhi::DescriptorKind;
+        using Stage = rhi::PipelineStage;
+        constexpr uint32_t kUsableSlots = 4;
+        constexpr uint32_t kNullSlotCount = 1;
+        constexpr uint32_t kSamplerCapacity = 3;
+        constexpr size_t kDrawCount = 5;
+        constexpr size_t kDispatchCount = 7;
+        constexpr rhi::TextureDesc sampledDesc{kColor.width, kColor.height, kColor.format,
+                                               rhi::TextureUsage::ColorAttachment |
+                                                   rhi::TextureUsage::Sampled};
+        constexpr rhi::BufferDesc inputDesc{kBytes.sizeBytes, rhi::MemoryUsage::Dynamic,
+                                            rhi::BufferUsage::ShaderRead};
+        constexpr rhi::DrawArguments drawArgs{
+            .vertexCount = 3,
+            .viewport = {0, 0, static_cast<float>(kColor.width), static_cast<float>(kColor.height)},
+            .scissor = {0, 0, kColor.width, kColor.height}};
+        constexpr std::array<uint32_t, 2> push{};
+        constexpr std::array<std::byte, 4> fakeShader{};
+        const auto shader = [&](rhi::ShaderStage stage)
+        {
+            return rhi::PipelineShader{stage,
+                                       rhi::ShaderProfile::VulkanSpirv16,
+                                       rhi::BindlessStrategy::VulkanMutableV1,
+                                       "main",
+                                       fakeShader,
+                                       0,
+                                       sizeof(push)};
+        };
+
+        rhi::test::TestDevice fixture(
+            rhi::BindlessDesc{kNullSlotCount + kUsableSlots, kSamplerCapacity});
+        auto& device = fixture.GetDevice();
+        TransientPool pool(device);
+        auto input = Take(device.CreateBuffer(inputDesc));
+        ImportedResource owner(input.GetHandle());
+        Check(!owner.WriteBuffer(device, 0, std::array<std::byte, kBytes.sizeBytes>{}),
+              "publish the shader-readable buffer");
+        const auto graphics = Take(device.CreateGraphicsPipeline(
+            {shader(rhi::ShaderStage::Vertex), shader(rhi::ShaderStage::Fragment)}));
+        const auto compute =
+            Take(device.CreateComputePipeline({shader(rhi::ShaderStage::Compute), {1, 1, 1}}));
+        const auto drawPipeline = graphics.GetHandle();
+        const auto computePipeline = compute.GetHandle();
+        const auto pushBytes = std::as_bytes(std::span{push});
+
+        const auto record = [&]
+        {
+            Graph graph;
+            const auto values =
+                graph.ImportBuffer("Values", input.GetHandle(), inputDesc, owner.GetSnapshot());
+            const auto sampled = graph.CreateTexture("Sampled", {sampledDesc});
+            const auto clear = graph.AddPass("Initialize sampled texture", PassKind::Graphics);
+            const auto initialized = graph.UseAttachment(clear, sampled, {}, {});
+            const auto draw = graph.AddPass("Read in draws", PassKind::Graphics);
+            const auto target = graph.CreateTexture("Color", {kColor});
+            const auto color = graph.UseAttachment(draw, target, {}, {});
+            const auto drawInput =
+                graph.Read(draw, values, {Usage::ShaderResource, Stage::VertexShader}, kBytes);
+            const auto sample = graph.Read(draw, initialized.version,
+                                           {Usage::Sampled, Stage::FragmentShader}, TextureRange{});
+            const auto dispatch = graph.AddPass("Read in dispatches", PassKind::Compute);
+            const auto computeInput =
+                graph.Read(dispatch, values, {Usage::ShaderResource, Stage::ComputeShader}, kBytes);
+            const std::array imports{ImportBinding{0, owner}};
+            const std::array callbacks{
+                PassCallback{
+                    draw,
+                    GraphicsCallback{[=](GraphicsContext& context)
+                                     {
+                                         const std::array views{
+                                             ViewBinding{drawInput, Kind::RawBufferSrv, 0, kBytes},
+                                             ViewBinding{sample, Kind::SampledTexture,
+                                                         sizeof(uint32_t)}};
+                                         for (size_t i = 0; i < kDrawCount; ++i)
+                                         {
+                                             static_cast<void>(
+                                                 context.Draw(color.token, drawPipeline, drawArgs,
+                                                              {.push = pushBytes, .views = views}));
+                                         }
+                                     }}},
+                PassCallback{dispatch,
+                             ComputeCallback{
+                                 [=](ComputeContext& context)
+                                 {
+                                     const std::array views{
+                                         ViewBinding{computeInput, Kind::RawBufferSrv, 0, kBytes},
+                                         ViewBinding{computeInput, Kind::StructuredBufferSrv,
+                                                     sizeof(uint32_t), kBytes, sizeof(uint32_t)}};
+                                     for (size_t i = 0; i < kDispatchCount; ++i)
+                                     {
+                                         static_cast<void>(
+                                             context.Dispatch(computePipeline, {1, 1, 1},
+                                                              {.push = pushBytes, .views = views}));
+                                     }
+                                 }}}};
+            return Take(RecordOffscreen(Take(graph.Compile()), device, imports, callbacks, &pool));
+        };
+
+        const auto extra = [&]
+        {
+            return device.CreateRawBufferSrv(input.GetHandle(),
+                                             {kBytes.offsetBytes, kBytes.sizeBytes});
+        };
+        const auto full = [&]
+        {
+            const auto allocation = extra();
+            const auto* error = std::get_if<rhi::RhiError>(&allocation);
+            return error && error->kind == rhi::RhiErrorKind::OutOfDescriptors;
+        };
+        const auto checkReclaimed = [&]
+        {
+            std::array<rhi::OwnedDescriptor<Kind::RawBufferSrv>, kUsableSlots> views;
+            for (auto& view : views)
+            {
+                view = Take(extra());
+            }
+            Check(full(), "all user descriptor slots must be reusable after settlement");
+        };
+        const auto checkCommands = [&](size_t first)
+        {
+            const auto bindings = fixture.GetRecordedDescriptorIndices();
+            Check(bindings.size() == first + kDrawCount + kDispatchCount,
+                  "every draw and dispatch must bind its descriptor references");
+            const auto commands = std::span{bindings}.subspan(first);
+            const auto& drawViews = commands.front();
+            const auto& dispatchViews = commands[kDrawCount];
+            Check(drawViews.size() == 2 && dispatchViews.size() == 2 &&
+                      std::ranges::all_of(commands.first(kDrawCount),
+                                          [&](const auto& view) { return view == drawViews; }) &&
+                      std::ranges::all_of(commands.subspan(kDrawCount),
+                                          [&](const auto& view) { return view == dispatchViews; }),
+                  "each command must register both reused descriptor indices");
+            std::array indices{drawViews[0], drawViews[1], dispatchViews[0], dispatchViews[1]};
+            std::ranges::sort(indices);
+            Check(std::ranges::adjacent_find(indices) == indices.end(),
+                  "each pass and descriptor kind must get its own physical view");
+        };
+
+        auto cancelled = record();
+        const auto cancelError = cancelled.GetRecordingError();
+        const bool heldWhileRecording = full();
+        Check(!cancelled.Cancel() && !cancelError && heldWhileRecording && !owner.GetLastUse() &&
+                  fixture.GetSubmitAttempts() == 0,
+              "the pending batch must hold four slots and cancel without publishing");
+        checkCommands(0);
+        checkReclaimed();
+
+        auto submitted = record();
+        Check(!submitted.GetRecordingError(), "record the same pass views after cancellation");
+        const auto point = Take(submitted.Submit()).point;
+        Check(full(), "submitted descriptors must stay reserved before GPU completion");
+        checkCommands(kDrawCount + kDispatchCount);
+        fixture.Complete(point);
+        Check(Take(device.GetGraphicsQueue().Query(point)) == rhi::CompletionStatus::Completed,
+              "observe completion before reclaiming descriptor slots");
+        checkReclaimed();
+        Check(!fixture.HasBackendViolations(), "reused descriptors must stay live for GPU work");
+    }
+
     enum class ComputeRecording
     {
         None,
         MissingOutput,
         Alias,
+        PartialWrite,
+        OverlappingWrites,
+        DisjointWrites,
     };
 
     void TestComputeCoverage(ComputeRecording recording)
@@ -749,17 +913,60 @@ namespace
                                          handle, {1, 1, 1}, {.push = pushBytes, .views = views}));
                                  }}});
         }
+        if (recording == ComputeRecording::PartialWrite ||
+            recording == ComputeRecording::OverlappingWrites ||
+            recording == ComputeRecording::DisjointWrites)
+        {
+            callbacks.push_back(
+                {pass, ComputeCallback{
+                           [=](ComputeContext& context)
+                           {
+                               const auto dispatch = [&](BufferRange range)
+                               {
+                                   const std::array views{ViewBinding{
+                                       write.token, rhi::DescriptorKind::StructuredBufferUav, 0,
+                                       range, sizeof(uint32_t)}};
+                                   static_cast<void>(context.Dispatch(
+                                       handle, {1, 1, 1}, {.push = pushBytes, .views = views}));
+                               };
+                               dispatch(first);
+                               if (recording != ComputeRecording::PartialWrite)
+                               {
+                                   dispatch(recording == ComputeRecording::OverlappingWrites
+                                                ? first
+                                                : second);
+                               }
+                           }}});
+        }
 
         // The logical plan can be queried independently of the single-command RHI alias rule.
         const auto plan = Take(graph.Compile({.sharedBufferUavBindings = true}));
         auto batch = Take(RecordOffscreen(plan, device, {}, callbacks, &pool));
         const auto recorded = batch.GetRecordingError();
+        if (recording == ComputeRecording::DisjointWrites)
+        {
+            Check(!recorded && batch.GetRunRecord().commands.size() == 2,
+                  "disjoint dispatch writes must collectively cover the declared range");
+            fixture.Complete(Take(batch.Submit()).point);
+            return;
+        }
         const bool rejected = std::holds_alternative<rhi::RhiError>(batch.Submit());
         const auto cancelled = batch.Cancel();
         const auto expected = recording == ComputeRecording::Alias ? "dispatch" : "record graph";
         Check(recorded && recorded->operation == expected && rejected && !cancelled &&
                   fixture.GetSubmitAttempts() == 0,
               "missing output or same-buffer UAV alias must poison the graph batch");
+        if (recording == ComputeRecording::PartialWrite)
+        {
+            Check(recorded->message == "pass did not cover its full-overwrite declaration",
+                  "a partial UAV write must not publish a full overwrite");
+        }
+        if (recording == ComputeRecording::OverlappingWrites)
+        {
+            Check(recorded->message == "unordered view overlaps an earlier write in this pass" &&
+                      batch.GetRunRecord().commands.size() == 1,
+                  "an overlapping UAV write must be rejected before recording a second command");
+        }
     }
 }
 
@@ -784,9 +991,13 @@ int main()
         TestCpuWritePublication();
         TestTerminalCpuWrite(rhi::RhiErrorKind::DeviceLost);
         TestTerminalCpuWrite(rhi::RhiErrorKind::ExecutionUnknown);
+        TestReadViewReuse();
         TestComputeCoverage(ComputeRecording::None);
         TestComputeCoverage(ComputeRecording::MissingOutput);
         TestComputeCoverage(ComputeRecording::Alias);
+        TestComputeCoverage(ComputeRecording::PartialWrite);
+        TestComputeCoverage(ComputeRecording::OverlappingWrites);
+        TestComputeCoverage(ComputeRecording::DisjointWrites);
         return 0;
     }
     catch (const std::exception& error)

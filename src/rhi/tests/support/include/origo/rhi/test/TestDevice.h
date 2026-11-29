@@ -3,6 +3,8 @@
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Swapchain.h>
 
+#include <vector>
+
 namespace origo::rhi::test
 {
     // Keeps the scripted backend alive while the public device and its children are in use.
@@ -23,6 +25,7 @@ namespace origo::rhi::test
         void Complete(SyncPoint point);
         [[nodiscard]] uint64_t GetLastSubmittedValue() const;
         [[nodiscard]] size_t GetSubmitAttempts() const;
+        [[nodiscard]] std::vector<std::vector<uint32_t>> GetRecordedDescriptorIndices() const;
         [[nodiscard]] bool HasBackendViolations() const;
 
     private:

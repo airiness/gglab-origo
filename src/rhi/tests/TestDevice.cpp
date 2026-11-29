@@ -89,6 +89,20 @@ namespace origo::rhi::test
     {
         return m_Impl->gpu.CountCalls(fake::Operation::Submit);
     }
+    std::vector<std::vector<uint32_t>> TestDevice::GetRecordedDescriptorIndices() const
+    {
+        std::vector<std::vector<uint32_t>> indices;
+        for (const auto& bindings : m_Impl->gpu.bindings)
+        {
+            auto& command = indices.emplace_back();
+            for (const auto& descriptor : bindings.descriptors)
+            {
+                command.push_back(descriptor.index);
+            }
+        }
+        return indices;
+    }
+
     bool TestDevice::HasBackendViolations() const
     {
         return !m_Impl->gpu.violations.empty();

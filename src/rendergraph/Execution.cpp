@@ -110,17 +110,31 @@ namespace origo::rendergraph::detail
                                { return std::get<BufferRange>(range); });
         }
 
+        struct ReadViewKey
+        {
+            AccessToken access;
+            rhi::DescriptorKind kind;
+            BufferRange bytes;
+            uint32_t strideBytes;
+
+            bool operator==(const ReadViewKey&) const = default;
+        };
+
+        struct ReadView
+        {
+            ReadViewKey key;
+            std::variant<rhi::OwnedDescriptor<rhi::DescriptorKind::SampledTexture>,
+                         rhi::OwnedDescriptor<rhi::DescriptorKind::RawBufferSrv>,
+                         rhi::OwnedDescriptor<rhi::DescriptorKind::StructuredBufferSrv>>
+                owner;
+        };
+
         struct PreparedBindings
         {
-            using OwnedView =
-                std::variant<rhi::OwnedDescriptor<rhi::DescriptorKind::SampledTexture>,
-                             rhi::OwnedDescriptor<rhi::DescriptorKind::RawBufferSrv>,
-                             rhi::OwnedDescriptor<rhi::DescriptorKind::StructuredBufferSrv>,
-                             rhi::OwnedDescriptor<rhi::DescriptorKind::StructuredBufferUav>>;
             std::optional<rhi::PassConstants> constants;
             std::vector<std::byte> push;
             std::vector<rhi::DescriptorReference> descriptors;
-            std::vector<OwnedView> owners;
+            std::vector<rhi::OwnedDescriptor<rhi::DescriptorKind::StructuredBufferUav>> uavOwners;
             std::vector<uint32_t> indexOffsets;
 
             rhi::BindingArguments Arguments() const { return {constants, push, descriptors}; }
@@ -444,15 +458,9 @@ namespace origo::rendergraph::detail
 
     private:
         template <rhi::DescriptorKind Kind>
-        std::optional<rhi::RhiError>
-        AddView(PreparedBindings& prepared, uint32_t offset,
-                std::variant<rhi::OwnedDescriptor<Kind>, rhi::RhiError> result)
+        std::optional<rhi::RhiError> BindView(PreparedBindings& prepared, uint32_t offset,
+                                              const rhi::OwnedDescriptor<Kind>& owner)
         {
-            if (auto* error = std::get_if<rhi::RhiError>(&result))
-            {
-                return std::move(*error);
-            }
-            auto& owner = std::get<0>(result);
             const auto handle = owner.GetHandle();
             auto index = m_Device.GetBindlessIndex(handle);
             if (auto* error = std::get_if<rhi::RhiError>(&index))
@@ -464,8 +472,28 @@ namespace origo::rendergraph::detail
                 return Invalid("bindless index does not have a unique aligned push-data slot");
             }
             prepared.descriptors.emplace_back(handle);
-            prepared.owners.emplace_back(std::move(owner));
             return {};
+        }
+
+        template <typename CreateView>
+        std::optional<rhi::RhiError> BindReadView(const ViewBinding& view,
+                                                  PreparedBindings& prepared, CreateView create)
+        {
+            const ReadViewKey key{view.access, view.kind, view.bytes, view.strideBytes};
+            auto cached = std::ranges::find(m_ReadViews, key, &ReadView::key);
+            if (cached == m_ReadViews.end())
+            {
+                auto result = create();
+                if (auto* error = std::get_if<rhi::RhiError>(&result))
+                {
+                    return std::move(*error);
+                }
+                m_ReadViews.push_back({key, std::get<0>(std::move(result))});
+                cached = m_ReadViews.end() - 1;
+            }
+            return std::visit([&](const auto& owner)
+                              { return BindView(prepared, view.pushOffsetBytes, owner); },
+                              cached->owner);
         }
 
         std::optional<rhi::RhiError> PrepareView(const ViewBinding& view,
@@ -480,9 +508,13 @@ namespace origo::rendergraph::detail
                     return Invalid("sampled view requires a declared texture access");
                 }
                 m_Read[view.access.m_Access] = true;
-                return AddView(prepared, view.pushOffsetBytes,
-                               m_Device.CreateSampledTextureView(Texture(access->input.resource),
-                                                                 Select(*access).mip, {}));
+                return BindReadView(view, prepared,
+                                    [&]
+                                    {
+                                        return m_Device.CreateSampledTextureView(
+                                            Texture(access->input.resource), Select(*access).mip,
+                                            {});
+                                    });
             }
             const bool writes = view.kind == Kind::StructuredBufferUav;
             const auto* access =
@@ -499,19 +531,28 @@ namespace origo::rendergraph::detail
                 {
                     return Invalid("unordered view overlaps an earlier write in this pass");
                 }
-                return AddView(prepared, view.pushOffsetBytes,
-                               m_Device.CreateStructuredBufferUav(buffer, bytes, view.strideBytes));
+                auto result = m_Device.CreateStructuredBufferUav(buffer, bytes, view.strideBytes);
+                if (auto* error = std::get_if<rhi::RhiError>(&result))
+                {
+                    return std::move(*error);
+                }
+                const auto& owner = prepared.uavOwners.emplace_back(std::get<0>(std::move(result)));
+                return BindView(prepared, view.pushOffsetBytes, owner);
             }
             m_Read[view.access.m_Access] = true;
             if (view.kind == Kind::StructuredBufferSrv)
             {
-                return AddView(prepared, view.pushOffsetBytes,
-                               m_Device.CreateStructuredBufferSrv(buffer, bytes, view.strideBytes));
+                return BindReadView(view, prepared,
+                                    [&]
+                                    {
+                                        return m_Device.CreateStructuredBufferSrv(buffer, bytes,
+                                                                                  view.strideBytes);
+                                    });
             }
             if (view.kind == Kind::RawBufferSrv && view.strideBytes == 0)
             {
-                return AddView(prepared, view.pushOffsetBytes,
-                               m_Device.CreateRawBufferSrv(buffer, bytes));
+                return BindReadView(view, prepared,
+                                    [&] { return m_Device.CreateRawBufferSrv(buffer, bytes); });
             }
             return Invalid("unsupported buffer view kind or stride");
         }
@@ -1016,6 +1057,8 @@ namespace origo::rendergraph::detail
                         std::get<CopyCallback>(callback->record)(context);
                     }
                 }
+                // Commands hold their own references after these pass-local owners retire.
+                m_ReadViews.clear();
                 if (!m_Batch->m_Error)
                 {
                     static_cast<void>(Fail(CheckCoverage(pass)));
@@ -1302,6 +1345,7 @@ namespace origo::rendergraph::detail
         std::optional<ResourceIndex> m_AcquiredResource;
         ExecutionBatch* m_Batch = nullptr;
         PassIndex m_Pass = 0;
+        std::vector<ReadView> m_ReadViews;
         std::vector<std::vector<BufferRange>> m_Written;
         std::vector<bool> m_TextureWritten;
         std::vector<bool> m_Read;
