@@ -283,7 +283,9 @@ namespace origo::rendergraph
         UnsupportedCopy,
         UnsupportedUavBindings,
         UnsupportedSynchronization,
-        MissingVisibility
+        MissingVisibility,
+        UnsupportedAttachmentCount,
+        AttachmentExtentMismatch
     };
 
     struct GraphDiagnostic

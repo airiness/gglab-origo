@@ -370,7 +370,9 @@ namespace origo::rendergraph::detail
                 for (const auto& entry : initial.ranges)
                 {
                     if (!Contains(borrowed, entry.range) || (!texture && entry.layout) ||
-                        (entry.layout == rhi::ImageLayout::Undefined && entry.contentRevision))
+                        (texture && entry.contentRevision &&
+                         entry.layout.value_or(rhi::ImageLayout::Undefined) ==
+                             rhi::ImageLayout::Undefined))
                     {
                         return error(Code::InvalidImport, entry.range);
                     }
@@ -686,7 +688,8 @@ namespace origo::rendergraph::detail
         {
             for (PassIndex pass = 0; pass < m_Plan.m_Passes.size(); ++pass)
             {
-                const auto& accesses = m_Plan.m_Passes[pass].accesses;
+                const auto& planned = m_Plan.m_Passes[pass];
+                const auto& accesses = planned.accesses;
                 for (auto current = accesses.begin(); current != accesses.end(); ++current)
                 {
                     if (auto error = ValidateCapability(*current, pass))
@@ -702,6 +705,13 @@ namespace origo::rendergraph::detail
                         }
                     }
                 }
+                if (planned.kind == PassKind::Graphics)
+                {
+                    if (auto error = ValidateAttachments(pass, accesses))
+                    {
+                        return error;
+                    }
+                }
             }
             for (const auto& access : m_Plan.m_Exports)
             {
@@ -709,6 +719,49 @@ namespace origo::rendergraph::detail
                 {
                     return error;
                 }
+            }
+            return {};
+        }
+
+        std::optional<GraphDiagnostic>
+        ValidateAttachments(PassIndex pass, std::span<const PlannedAccess> accesses) const
+        {
+            const PlannedAccess* color = nullptr;
+            const PlannedAccess* depth = nullptr;
+            for (const auto& access : accesses)
+            {
+                if (!access.attachment)
+                {
+                    continue;
+                }
+                auto& slot = access.use.usage == Usage::DepthAttachment ? depth : color;
+                if (slot)
+                {
+                    return Error(Code::UnsupportedAttachmentCount, pass, access, {}, {},
+                                 DiagnosticLayer::Capability);
+                }
+                slot = &access;
+            }
+            if (!color)
+            {
+                return GraphDiagnostic{DiagnosticLayer::Capability,
+                                       Code::UnsupportedAttachmentCount,
+                                       pass,
+                                       {},
+                                       {},
+                                       {}};
+            }
+
+            const auto extent = [&](const PlannedAccess& access)
+            {
+                const auto& spec =
+                    std::get<TextureSpec>(m_Plan.m_Resources[access.input.resource].spec);
+                return MipExtent(spec, std::get<TextureRange>(access.ranges.front()).firstMip);
+            };
+            if (depth && extent(*depth) != extent(*color))
+            {
+                return Error(Code::AttachmentExtentMismatch, pass, *depth, {}, {},
+                             DiagnosticLayer::Capability);
             }
             return {};
         }

@@ -191,9 +191,8 @@ namespace origo::rendergraph
                     {
                         continue;
                     }
-                    if ((initial.contentRevision && !initial.layout) ||
-                        ((initial.layout.value_or(Layout::Undefined) == Layout::Undefined) !=
-                         (scope.stage == Stage::None && scope.access == Access::None)))
+                    if ((initial.layout.value_or(Layout::Undefined) == Layout::Undefined) !=
+                        (scope == kNone))
                     {
                         return {};
                     }

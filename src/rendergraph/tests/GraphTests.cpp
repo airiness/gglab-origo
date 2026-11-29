@@ -14,6 +14,15 @@ namespace origo::rendergraph::detail
 {
     struct GraphTestAccess
     {
+        static TextureVersion ImportTexture(Graph& graph, uint64_t id, std::string name,
+                                            TextureSpec spec, ImportSnapshot initial)
+        {
+            const auto index = graph.AddResource(
+                {std::move(name), std::move(spec), ResourceOrigin::Imported, std::move(initial)},
+                Graph::SyntheticIdentity{id});
+            return {graph.m_Id, {index, 0}};
+        }
+
         static BufferVersion ImportBuffer(Graph& graph, uint64_t id, std::string name,
                                           rhi::BufferDesc spec, ImportSnapshot initial)
         {
@@ -168,6 +177,8 @@ namespace
             const auto t1 = graph.UseAttachment(clear, texture, kMip0, {}).version;
             const auto sample = graph.AddPass("Sample", PassKind::Graphics);
             static_cast<void>(graph.Read(sample, t1, kSample, requested));
+            const auto target = graph.CreateTexture("Sample output", Color());
+            static_cast<void>(graph.UseAttachment(sample, target, kMip0, {}));
             if (requested == kMip0)
             {
                 const auto plan = ExpectPlan(graph.Compile(subresources));
@@ -200,6 +211,8 @@ namespace
             const auto t2 = graph.UseAttachment(nextMip, t1, kMip1, {}).version;
             static_cast<void>(graph.Read(nextMip, t1, kSample, kMip0));
             const auto later = graph.AddPass("Later", PassKind::Graphics);
+            const auto target = graph.CreateTexture("Sample output", Color());
+            static_cast<void>(graph.UseAttachment(later, target, kMip0, {}));
             const auto range = overwriteRequestedMip ? kMip1 : kMip0;
             static_cast<void>(graph.Read(later, t1, kSample, range));
             if (overwriteRequestedMip)
@@ -211,8 +224,8 @@ namespace
             {
                 static_cast<void>(graph.Read(later, t2, kSample, kMip1));
                 const auto plan = ExpectPlan(graph.Compile(subresources));
-                Check(plan.GetPasses()[2].accesses[0].sources[0].producer == 0 &&
-                          plan.GetPasses()[2].accesses[1].sources[0].producer == 1,
+                Check(plan.GetPasses()[2].accesses[1].sources[0].producer == 0 &&
+                          plan.GetPasses()[2].accesses[2].sources[0].producer == 1,
                       "older version remains readable only where untouched");
             }
         }
@@ -655,6 +668,8 @@ namespace
                 graph.UseAttachment(blend, depth1, depthRange, {.load = AttachmentLoad::Load}));
             const auto read = graph.AddPass("Sample", PassKind::Graphics);
             static_cast<void>(graph.Read(read, color2, kSample, kMip0));
+            const auto output = graph.CreateTexture("Sample output", Color());
+            static_cast<void>(graph.UseAttachment(read, output, kMip0, {}));
             if (discard)
             {
                 ExpectError(graph.Compile(attachments),
@@ -692,6 +707,116 @@ namespace
                       "the color barrier must expose the two hazards in the snapshot");
             }
         }
+    }
+
+    void TestAttachmentConfiguration()
+    {
+        constexpr TextureRange depthRange{TextureAspect::Depth};
+        const auto depthSpec = [](rhi::Extent2D extent)
+        {
+            return TextureSpec{{.width = extent.width,
+                                .height = extent.height,
+                                .format = rhi::TextureFormat::D32Float,
+                                .usage = rhi::TextureUsage::DepthAttachment}};
+        };
+        {
+            Graph graph;
+            const auto pass = graph.AddPass("Depth only", PassKind::Graphics);
+            const auto depth = graph.CreateTexture("Depth", depthSpec({16, 16}));
+            static_cast<void>(graph.UseAttachment(pass, depth, depthRange, {}));
+            ExpectError(graph.Compile(),
+                        {Layer::Capability, Code::UnsupportedAttachmentCount, 0, {}, {}, {}});
+        }
+        {
+            Graph graph;
+            const auto pass = graph.AddPass("Two color targets", PassKind::Graphics);
+            const auto first = graph.CreateTexture("First color", Color());
+            const auto second = graph.CreateTexture("Second color", Color());
+            static_cast<void>(graph.UseAttachment(pass, first, kMip0, {}));
+            static_cast<void>(graph.UseAttachment(pass, second, kMip0, {}));
+            ExpectError(graph.Compile(), {Layer::Capability,
+                                          Code::UnsupportedAttachmentCount,
+                                          0,
+                                          VersionId{1, 0},
+                                          kMip0,
+                                          {}});
+        }
+        {
+            Graph graph;
+            const auto pass = graph.AddPass("Two depth targets", PassKind::Graphics);
+            const auto color = graph.CreateTexture("Color", Color());
+            const auto first = graph.CreateTexture("First depth", depthSpec({16, 16}));
+            const auto second = graph.CreateTexture("Second depth", depthSpec({16, 16}));
+            static_cast<void>(graph.UseAttachment(pass, color, kMip0, {}));
+            static_cast<void>(graph.UseAttachment(pass, first, depthRange, {}));
+            static_cast<void>(graph.UseAttachment(pass, second, depthRange, {}));
+            ExpectError(graph.Compile(), {Layer::Capability,
+                                          Code::UnsupportedAttachmentCount,
+                                          0,
+                                          VersionId{2, 0},
+                                          depthRange,
+                                          {}});
+        }
+        for (const auto extent : {rhi::Extent2D{16, 16}, {7, 8}, {8, 7}, {8, 8}})
+        {
+            Graph graph;
+            const auto pass = graph.AddPass("Selected mips", PassKind::Graphics);
+            const auto color = graph.CreateTexture("Color", Color(2));
+            const auto depth = graph.CreateTexture("Depth", depthSpec(extent));
+            static_cast<void>(graph.UseAttachment(pass, depth, depthRange, {}));
+            static_cast<void>(graph.UseAttachment(pass, color, kMip1, {}));
+            auto compiled = graph.Compile({.textureSubresources = true});
+            if (extent == rhi::Extent2D{8, 8})
+            {
+                const auto plan = ExpectPlan(std::move(compiled));
+                Check(plan.GetPasses()[0].accesses.size() == 2,
+                      "matching selected mips compile across different base extents");
+            }
+            else
+            {
+                ExpectError(compiled, {Layer::Capability,
+                                       Code::AttachmentExtentMismatch,
+                                       0,
+                                       VersionId{1, 0},
+                                       depthRange,
+                                       {}});
+            }
+        }
+    }
+
+    void TestImportedTextureLayout()
+    {
+        using Layout = rhi::ImageLayout;
+        for (const auto layout : {std::optional<Layout>{}, std::optional{Layout::Undefined},
+                                  std::optional{Layout::CopySource}})
+        {
+            Graph graph;
+            const auto texture = detail::GraphTestAccess::ImportTexture(
+                graph, 1, "Imported texture", Color(),
+                {.ranges = {{.range = kMip0,
+                             .contentRevision = 7,
+                             .layout = layout,
+                             .stages = Stage::Copy,
+                             .access = rhi::Access::CopyRead}}});
+            const auto pass = graph.AddPass("Read", PassKind::Copy);
+            static_cast<void>(graph.Read(pass, texture, kCopySource, kMip0));
+            auto compiled = graph.Compile();
+            if (layout == Layout::CopySource)
+            {
+                const auto plan = ExpectPlan(std::move(compiled));
+                Check(plan.GetPasses()[0].accesses[0].sources[0].importedRevision == 7,
+                      "a defined layout preserves the imported content revision");
+            }
+            else
+            {
+                ExpectError(compiled,
+                            {Layer::Semantic, Code::InvalidImport, {}, VersionId{0, 0}, kMip0, {}});
+            }
+        }
+        Graph fresh;
+        static_cast<void>(detail::GraphTestAccess::ImportTexture(fresh, 1, "Fresh texture", Color(),
+                                                                 {.ranges = {{.range = kMip0}}}));
+        static_cast<void>(ExpectPlan(fresh.Compile()));
     }
 
     void TestPublishedSet()
@@ -825,6 +950,8 @@ namespace
         const auto color = graph.UseAttachment(draw, target, kMip0, {});
         const auto sample = graph.AddPass("Draw", PassKind::Graphics);
         const auto read = graph.Read(sample, color.version, kSample, kMip0);
+        const auto sampleTarget = graph.CreateTexture("Sample output", Color());
+        static_cast<void>(graph.UseAttachment(sample, sampleTarget, kMip0, {}));
         graph.Export(color.version, kCopySource, kMip0);
         const auto plan = ExpectPlan(graph.Compile());
         const auto snapshot = std::get<GraphSnapshot>(SnapshotGraph(plan));
@@ -972,10 +1099,13 @@ namespace
         const auto texture = stages.CreateTexture("Color", Color());
         const auto clear = stages.AddPass("Clear", PassKind::Graphics);
         const auto color = stages.UseAttachment(clear, texture, kMip0, {}).version;
+        const auto output = stages.CreateTexture("Sample output", Color());
         const auto vertex = stages.AddPass("Vertex", PassKind::Graphics);
         static_cast<void>(stages.Read(vertex, color, {Usage::Sampled, Stage::VertexShader}, kMip0));
+        const auto vertexOutput = stages.UseAttachment(vertex, output, kMip0, {}).version;
         const auto fragment = stages.AddPass("Fragment", PassKind::Graphics);
         static_cast<void>(stages.Read(fragment, color, kSample, kMip0));
+        static_cast<void>(stages.UseAttachment(fragment, vertexOutput, kMip0, {}));
         const auto compute = stages.AddPass("Compute", PassKind::Compute);
         static_cast<void>(
             stages.Read(compute, color, {Usage::Sampled, Stage::ComputeShader}, kMip0));
@@ -983,8 +1113,17 @@ namespace
         static_cast<void>(stages.UseAttachment(overwrite, color, kMip0, {}));
         sync = std::get<SynchronizationPlan>(PlanSynchronization(ExpectPlan(stages.Compile())));
         constexpr auto readers = Stage::VertexShader | Stage::FragmentShader | Stage::ComputeShader;
-        Check(sync.barriers.size() == 3 && sync.barriers[1].destination.stage == readers &&
-                  sync.barriers[2].source.stage == readers,
+        const auto textureBarrier = [&](PassIndex pass)
+        {
+            return std::ranges::find_if(
+                sync.barriers, [&](const PlannedBarrier& barrier)
+                { return barrier.resource == 0 && barrier.beforePass == pass; });
+        };
+        const auto transition = textureBarrier(1);
+        const auto rewrite = textureBarrier(4);
+        Check(std::ranges::count(sync.barriers, ResourceIndex{0}, &PlannedBarrier::resource) == 3 &&
+                  transition != sync.barriers.end() && transition->destination.stage == readers &&
+                  rewrite != sync.barriers.end() && rewrite->source.stage == readers,
               "one texture transition covers every compatible reader on each side");
 
         constexpr ExecutionCapabilities subresources{.textureSubresources = true};
@@ -1026,6 +1165,8 @@ int main()
         TestExportUsages();
         TestIdentityAndRanges();
         TestAttachments();
+        TestAttachmentConfiguration();
+        TestImportedTextureLayout();
         TestPublishedSet();
         TestMultiRangeAndAcquired();
         TestPartitionBoundaries();

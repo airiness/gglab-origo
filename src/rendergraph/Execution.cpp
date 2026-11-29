@@ -67,12 +67,6 @@ namespace origo::rendergraph::detail
             return static_cast<rhi::AttachmentStoreOp>(-1);
         }
 
-        rhi::Extent2D MipExtent(const TextureSpec& spec, uint32_t mip)
-        {
-            return {std::max(1u, spec.texture.width >> mip),
-                    std::max(1u, spec.texture.height >> mip)};
-        }
-
         uint64_t End(BufferRange range)
         {
             return range.offsetBytes + range.sizeBytes;
@@ -886,28 +880,6 @@ namespace origo::rendergraph::detail
                 m_Callbacks[pass.m_Index] = &callback;
             }
 
-            for (const auto& pass : passes)
-            {
-                if (pass.kind == PassKind::Graphics)
-                {
-                    size_t colors = 0;
-                    size_t depths = 0;
-                    for (const auto& access : pass.accesses)
-                    {
-                        if (!access.attachment)
-                        {
-                            continue;
-                        }
-                        const bool depth = access.use.usage == Usage::DepthAttachment;
-                        depth ? ++depths : ++colors;
-                    }
-                    if (colors != 1 || depths > 1)
-                    {
-                        return Invalid(
-                            "graphics recording requires one color and at most one depth target");
-                    }
-                }
-            }
             return {};
         }
 
