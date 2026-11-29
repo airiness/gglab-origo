@@ -34,9 +34,21 @@ namespace origo::rhi::detail
     {
         TextureDesc desc;
         std::unique_ptr<TextureBackend> backend;
-        // Declared by a barrier in the current batch and cleared when that batch is settled.
+        // Declared by a barrier or a successful use and cleared when the batch is settled.
         std::optional<ImageLayout> pendingLayout;
         bool swapchainImage = false;
+    };
+
+    struct PipelineSlot : ResourceUse
+    {
+        std::unique_ptr<PipelineBackend> backend;
+        BindingRequirements bindings;
+    };
+
+    struct GraphicsPipelineSlot : PipelineSlot
+    {
+        TextureFormat colorFormat{};
+        std::optional<TextureFormat> depthFormat;
     };
 
     struct BufferSlot : ResourceUse
@@ -238,19 +250,25 @@ namespace origo::rhi::detail
 
     struct DeviceResources
     {
-        DeviceResources(Device::Impl& owner, uint64_t id) : owner(owner), textures(id), buffers(id)
+        DeviceResources(Device::Impl& owner, uint64_t id)
+            : owner(owner), textures(id), buffers(id), graphicsPipelines(id), computePipelines(id)
         {
         }
 
         void AddBorrow();
         void Release(TextureHandle handle) noexcept;
         void Release(BufferHandle handle) noexcept;
+        void Release(GraphicsPipelineHandle handle) noexcept;
+        void Release(ComputePipelineHandle handle) noexcept;
+        void CollectPipelines();
         void Unmap(BufferHandle handle) noexcept;
         void Collect();
 
         Device::Impl& owner;
         ResourceRegistry<TextureHandle, TextureSlot> textures;
         ResourceRegistry<BufferHandle, BufferSlot> buffers;
+        ResourceRegistry<GraphicsPipelineHandle, GraphicsPipelineSlot> graphicsPipelines;
+        ResourceRegistry<ComputePipelineHandle, PipelineSlot> computePipelines;
         uint64_t completed = 0;
         bool lost = false;
         bool retained = false;

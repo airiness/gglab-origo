@@ -88,6 +88,81 @@ def check_dxil(binary, dxc, dxv):
     print("DXIL validated CBVs, constant offsets, descriptor heaps, strides and nonuniform flags")
 
 
+def check_pipeline_artifact(options, scratch):
+    source = Path(options.container).with_name("PipelineStages.orsc")
+    dump = run(options.shaderc, "--dump", source, "--extract", scratch)
+    vertex = dict(re.findall(r'^\[(\d+)\] (\w+) .* stage=vertex entry="makeVertex" ',
+                             dump, re.MULTILINE))
+    indices = {profile: index for index, profile in vertex.items()}
+    if options.spirv_tools:
+        binary = scratch / (indices["spirv_1_6"] + ".spv")
+        validator, disassembler = options.spirv_tools
+        run(validator, "--target-env", "vulkan1.4", binary)
+        asm = run(disassembler, binary)
+        require("OpCapability DrawParameters" in asm, "Missing DrawParameters capability")
+        builtins = dict(re.findall(r"OpDecorate (%\S+) BuiltIn (\w+)", asm))
+        values = {}
+        differences = set()
+        for line in asm.splitlines():
+            instruction = re.match(r"\s*(%\S+) = (Op\w+) %\S+ (%\S+)(?: (%\S+))?", line)
+            if instruction:
+                result, op, left, right = instruction.groups()
+                if op == "OpLoad" and left in builtins:
+                    values[result] = builtins[left]
+                elif op in ("OpBitcast", "OpCopyObject") and left in values:
+                    values[result] = values[left]
+                elif op == "OpISub":
+                    differences.add((values.get(left), values.get(right)))
+        require({("VertexIndex", "BaseVertex"), ("InstanceIndex", "BaseInstance")} <= differences,
+                f"Missing relative vertex or instance index in SPIR-V: {differences}")
+    if options.dxc_tools:
+        binary = scratch / (indices["sm_6_6"] + ".dxil")
+        dxc, validator = options.dxc_tools
+        run(validator, binary)
+        asm = run(dxc, "-dumpbin", binary)
+        inputs = dict(re.findall(r"^; SV_(?:Vertex|Instance)ID\s+0\s+x\s+(\d+)\s+(VERTID|INSTID)",
+                                 asm, re.MULTILINE))
+        reads = re.findall(r"call i32 @dx.op.loadInput.i32\(i32 4, i32 (\d+),", asm)
+        require({inputs.get(index) for index in reads} >= {"VERTID", "INSTID"},
+                "DXIL did not read both vertex and instance system values")
+
+
+def check_pass_tail(options, scratch):
+    directory = scratch / "pass-tail"
+    directory.mkdir()
+    manifest = {"namespace": "BindlessProbe", "programs": [{
+        "name": "Padded", "source": "Padded.slang", "binding": "bindless",
+        "bindlessStructuredTypes": ["uint"], "sharedHeaders": ["PaddedShared.h"]}]}
+    (directory / "programs.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (directory / "PaddedShared.h").write_text("""
+[__AttributeUsage(_AttributeTargets.Struct)] struct OrigoSharedAttribute { string cppType; };
+[OrigoShared("Padded")] struct Padded { column_major float4x4 matrix; float weight; };
+""", encoding="utf-8")
+    (directory / "Padded.slang").write_text("""
+#include "PaddedShared.h"
+#include "origo/shader/Bindless.slangh"
+[[vk::binding(0, 1)]] ConstantBuffer<Padded> passData : register(b0, space1);
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main() {
+    let output = OrigoBindless::ResolveStructuredUavUniform<uint>(1);
+    output[0] = asuint(passData.matrix[0][0] + passData.weight);
+}
+""", encoding="utf-8")
+    profiles = (["--spirv"] if options.spirv else []) + (["--dxil"] if options.dxc_tools else [])
+    modes = [[profile] for profile in profiles]
+    if len(profiles) > 1:
+        modes.append(profiles)
+    for mode in modes:
+        output = directory / "-".join(flag[2:] for flag in mode)
+        run(options.shaderc, "--program", "BindlessProbe::Padded", "--manifest",
+            directory / "programs.json", "--configuration", "Develop", "--include-directory",
+            options.include, "--output-directory", output, "--stamp", output / "Padded.stamp", *mode)
+        header = (output / "Padded.h").read_text(encoding="utf-8")
+        require("kDefaultComputePassSizeBytes = 80u;" in header, f"Unexpected pass size for {mode}")
+        print(f"80-byte matrix and scalar pass block verified for {' '.join(mode)}")
+
+
 def check_rejections(options, scratch):
     source_dir = Path(__file__).resolve().parent
     manifest = json.loads((source_dir / "programs.json").read_text())
@@ -98,6 +173,7 @@ void otherEntry() {}
 """
     header = (source_dir / "BindlessProbeShared.h").read_text()
     program = manifest["programs"][0]
+    manifest["programs"] = [program]
     program["entryPoints"] = ["main"]
     manifest_path = scratch / "programs.json"
     command = [options.shaderc, "--manifest", manifest_path, "--program",
@@ -262,6 +338,8 @@ def main():
             expected.append(("sm_6_6", "d3d12-direct-v1"))
             check_dxil(scratch / ("1.dxil" if options.spirv else "0.dxil"), *options.dxc_tools)
         require(entries == expected, f"Unexpected container keys: {entries}")
+        check_pipeline_artifact(options, scratch)
+        check_pass_tail(options, scratch)
         check_rejections(options, scratch)
         check_resource_uses(options, scratch)
 

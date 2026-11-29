@@ -13,14 +13,15 @@ namespace origo::rhi::vulkan
 
     struct Device;
 
-    struct ColorImage final : detail::TextureBackend
+    struct Image final : detail::TextureBackend
     {
-        explicit ColorImage(Device& owner) : owner(owner) {}
-        ~ColorImage() override;
+        explicit Image(Device& owner) : owner(owner) {}
+        ~Image() override;
 
         Device& owner;
         VkImage image = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
+        VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
         VmaAllocation_T* allocation = nullptr;
         bool borrowed = false;
     };

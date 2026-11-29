@@ -13,7 +13,7 @@ namespace origo::rhi::test
         using tests::Check;
         using tests::Require;
         using tests::Take;
-        using References = std::array<detail::DescriptorReference, 7>;
+        using References = std::array<DescriptorReference, 7>;
 
         constexpr uint64_t kWaitNs = 5'000'000'000;
         constexpr uint32_t kMaterialOffset = kViewAlignment;
@@ -146,9 +146,9 @@ namespace origo::rhi::test
                         inputs.sampler};
             }
 
-            std::optional<RhiError>
-            Bind(CommandList& list, const SharedInputs& inputs, const MaterialVersion& version,
-                 std::span<const detail::DescriptorReference> references) const
+            std::optional<RhiError> Bind(CommandList& list, const SharedInputs& inputs,
+                                         const MaterialVersion& version,
+                                         std::span<const DescriptorReference> references) const
             {
                 // The test producer knows which handles it encoded in the table.
                 const auto expected = Reachable(inputs, version);
@@ -159,8 +159,8 @@ namespace origo::rhi::test
                                     {},
                                     RhiErrorKind::InvalidUsage};
                 }
-                const detail::BindingArguments arguments{
-                    detail::PassConstants{version.buffer.GetHandle(), 0, kPassSize},
+                const BindingArguments arguments{
+                    PassConstants{version.buffer.GetHandle(), 0, kPassSize},
                     std::as_bytes(std::span(&push, 1)), references};
                 return detail::BindingAccess::RecordCompute(list, arguments, kProbeLayout);
             }
@@ -243,7 +243,7 @@ namespace origo::rhi::test
         Result g(device, 311);
         Result a(device, 321);
         Result b(device, 322);
-        auto gate = compute.Block(device, g.readback.GetHandle());
+        auto gate = BlockQueue(device, g.readback.GetHandle());
         auto& queue = device.GetGraphicsQueue();
         auto listG = Take(queue.Begin());
         red->Upload(listG, inputs.buffer.GetHandle());

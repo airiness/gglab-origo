@@ -16,12 +16,16 @@ target_link_libraries(origo-rhi-adapter-selection-tests PRIVATE origo::rhi)
 set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY FOLDER "Tests")
 origo_source_tree(origo-rhi-adapter-selection-tests .)
 add_executable(origo-rhi-contract-tests EXCLUDE_FROM_ALL
+    BindlessContractSupport.h
     BindlessContractTests.cpp
+    CommandRecordingContractTests.cpp
     ContractTestSupport.h
     ContractTests.cpp
     FakeBackend.cpp
     FakeBackend.h
+    PipelineContractTests.cpp
     ResourceContractTests.cpp
+    RhiTestAccess.h
 )
 if(WIN32)
     target_sources(origo-rhi-contract-tests PRIVATE WindowContractTests.cpp)
@@ -49,10 +53,11 @@ if(BUILD_TESTING)
         add_test(NAME origo-rhi-readback COMMAND origo-rhi-readback-tests)
         add_test(NAME origo-rhi-linear-readback COMMAND origo-rhi-readback-tests --linear)
         add_test(NAME origo-rhi-texture-transfer COMMAND origo-rhi-readback-tests --texture-transfer)
+        add_test(NAME origo-rhi-shader-barriers COMMAND origo-rhi-readback-tests --shader-barriers)
         set_tests_properties(origo-rhi-readback origo-rhi-linear-readback
-            origo-rhi-texture-transfer
+            origo-rhi-texture-transfer origo-rhi-shader-barriers
             PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode})
-        set_tests_properties(origo-rhi-linear-readback origo-rhi-texture-transfer PROPERTIES
+        set_tests_properties(origo-rhi-linear-readback origo-rhi-texture-transfer origo-rhi-shader-barriers PROPERTIES
             FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
         set_property(TARGET origo-rhi-vulkan-result-tests PROPERTY EXCLUDE_FROM_ALL OFF)
         add_test(NAME origo-rhi-vulkan-classification COMMAND origo-rhi-vulkan-result-tests)
@@ -63,13 +68,15 @@ if(BUILD_TESTING)
                  COMMAND origo-rhi-readback-tests --d3d12 --linear)
         add_test(NAME origo-rhi-texture-transfer-d3d12
                  COMMAND origo-rhi-readback-tests --d3d12 --texture-transfer)
+        add_test(NAME origo-rhi-shader-barriers-d3d12
+                 COMMAND origo-rhi-readback-tests --d3d12 --shader-barriers)
         set_tests_properties(origo-rhi-readback-d3d12 origo-rhi-linear-readback-d3d12
-            origo-rhi-texture-transfer-d3d12
+            origo-rhi-texture-transfer-d3d12 origo-rhi-shader-barriers-d3d12
             PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45)
-        set_tests_properties(origo-rhi-linear-readback-d3d12 origo-rhi-texture-transfer-d3d12 PROPERTIES
+        set_tests_properties(origo-rhi-linear-readback-d3d12 origo-rhi-texture-transfer-d3d12 origo-rhi-shader-barriers-d3d12 PROPERTIES
             FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
         if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
-            set_tests_properties(origo-rhi-texture-transfer-d3d12 PROPERTIES
+            set_tests_properties(origo-rhi-texture-transfer-d3d12 origo-rhi-shader-barriers-d3d12 PROPERTIES
                 ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1")
         endif()
     endif()
@@ -80,11 +87,12 @@ if(BUILD_TESTING)
                               device-lost execution-unknown shutdown-timeout resource-identity
                               resource-retirement resource-registry-growth resource-readback
                               resource-descriptions linear-readback linear-readback-fault
-                              texture-transfer bindless-requests bindless-views bindless-sampler-leases
+                              texture-transfer shader-barriers bindless-requests bindless-views bindless-sampler-leases
                               bindless-arguments bindless-submit-retry bindless-cancel-rejected
                               bindless-close-failure bindless-growth-submit bindless-growth-cancel
                               bindless-device-lost bindless-execution-unknown bindless-shutdown
-                              bindless-shutdown-timeout)
+                              bindless-shutdown-timeout pipeline-descriptions pipeline-submit-retry
+                              pipeline-cancel dispatch-arguments dispatch-layouts draw-arguments draw-layouts)
         add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})
     endforeach()
     if(WIN32)

@@ -10,6 +10,8 @@
 
 namespace origo::rhi::detail
 {
+    struct BindingBatch;
+
     // Development builds count the objects that borrow an owner's implementation, so that
     // destroying the owner first is reported.
     struct BorrowCount
@@ -150,16 +152,22 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> CheckRecording(const char* operation,
                                                              bool insideRendering) const;
         void UseResource(detail::ResourceUse& resource);
-        void RecordComputeBindings(std::span<detail::ResourceUse* const> uses,
-                                   const detail::PreparedBindings& bindings);
+        void RecordBindings(const detail::BindingBatch& batch, detail::BindPoint point);
+        [[nodiscard]] const detail::TextureSlot& GetColorAttachment() const;
+        [[nodiscard]] const detail::TextureSlot* GetDepthAttachment() const;
+        void RecordDraw(detail::GraphicsPipelineSlot& pipeline, const detail::BindingBatch& batch,
+                        const DrawArguments& arguments);
+        void RecordDispatch(detail::PipelineSlot& pipeline, const detail::BindingBatch& batch,
+                            std::array<uint32_t, 3> groupCount);
         [[nodiscard]] std::optional<RhiError> UseSwapchainImage(detail::TextureSlot& image,
                                                                 const char* operation);
         void RecordTextureBarrier(detail::TextureSlot& texture,
                                   const TextureTransition& transition);
         void RecordBufferBarrier(detail::BufferSlot& buffer, AccessScope source,
                                  AccessScope destination);
-        void RecordBeginRendering(detail::TextureBackend& texture, const TextureDesc& desc,
-                                  const std::array<float, 4>& color);
+        [[nodiscard]] std::optional<RhiError>
+        RecordBeginRendering(detail::TextureSlot& texture, const std::array<float, 4>& color,
+                             detail::TextureSlot* depth, const char* operation);
         void RecordEndRendering();
         [[nodiscard]] uint64_t RecordBufferCopy(detail::BufferSlot& source,
                                                 detail::BufferSlot& destination,
@@ -189,17 +197,20 @@ namespace origo::rhi
         {
         public:
             void Use(detail::ResourceUse& resource);
-            void UseBindings(std::span<detail::ResourceUse* const> resources);
+            void UseBindings(const detail::BindingBatch& batch);
             void UseCopy(detail::ResourceUse& source, detail::ResourceUse& destination,
                          detail::BufferSlot* readback = nullptr);
+            void ReserveUses(size_t additional);
+            void ReserveImageLayouts(size_t additional);
             void SetImageLayout(detail::TextureSlot& texture, ImageLayout layout);
             void MarkHostReadBarrier(detail::BufferSlot& buffer);
             void Commit(uint64_t submittedValue);
             void Discard();
 
         private:
+            friend struct detail::RhiTestAccess;
+
             void ClearPending();
-            void ReserveUses(size_t additional);
 
             std::vector<detail::ResourceUse*> m_Uses;
             // Each readback slot is protected by a pending use until settlement.
@@ -212,7 +223,8 @@ namespace origo::rhi
             uint64_t reservedValue;
             size_t storage;
             Recording recording = Recording::Open;
-            bool rendering = false;
+            detail::TextureSlot* colorAttachment = nullptr;
+            detail::TextureSlot* depthAttachment = nullptr;
             BatchResourceUses resourceUses;
             // The acquired swapchain image the batch references, if any.
             detail::ResourceUse* swapchainTarget = nullptr;

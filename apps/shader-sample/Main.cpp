@@ -26,7 +26,8 @@ namespace
     };
 
     bool CheckProgram(const fs::path& path, ShaderIdentity identity,
-                      std::span<const ExpectedEntry> expected)
+                      std::span<const ExpectedEntry> expected, BindingStrategy spirvBinding,
+                      BindingStrategy dxilBinding)
     {
         std::ifstream stream(path, std::ios::binary);
         if (!stream)
@@ -56,7 +57,9 @@ namespace
             for (const auto& item : expected)
             {
                 const auto result = container.FindEntry(
-                    identity, {profile, BindingStrategy::Default, item.variantId, item.stage});
+                    identity,
+                    {profile, profile == TargetProfile::VulkanSpirv16 ? spirvBinding : dxilBinding,
+                     item.variantId, item.stage});
                 if (const auto* error = std::get_if<ContainerError>(&result))
                 {
                     std::cerr << DescribeContainerError(*error) << '\n';
@@ -87,9 +90,11 @@ int wmain(int argc, wchar_t** argv)
         {Triangle::kDefaultVariantId, ShaderStage::Vertex, "drawTriangle"},
         {Triangle::kDefaultVariantId, ShaderStage::Fragment, "shadeTriangle"},
     };
-    if (!CheckProgram(compute, {Buffer::kProgramId, Buffer::kLayoutSignature}, computeEntries) ||
+    if (!CheckProgram(compute, {Buffer::kProgramId, Buffer::kLayoutSignature}, computeEntries,
+                      BindingStrategy::VulkanMutableV1, BindingStrategy::D3d12DirectV1) ||
         !CheckProgram(compute.parent_path() / "DrawTriangle.orsc",
-                      {Triangle::kProgramId, Triangle::kLayoutSignature}, graphicsEntries))
+                      {Triangle::kProgramId, Triangle::kLayoutSignature}, graphicsEntries,
+                      BindingStrategy::VulkanMutableV1, BindingStrategy::D3d12DirectV1))
     {
         return 1;
     }

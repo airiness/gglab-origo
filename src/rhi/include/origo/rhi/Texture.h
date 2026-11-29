@@ -13,13 +13,14 @@ namespace origo::rhi
         struct DeviceResources;
     }
 
-    // Created textures are Rgba8Unorm. A swapchain may also report the other formats.
+    // Offscreen textures use Rgba8Unorm or D32Float. Swapchains can report other color formats.
     enum class TextureFormat
     {
         Rgba8Unorm,
         Rgba8Srgb,
         Bgra8Unorm,
-        Bgra8Srgb
+        Bgra8Srgb,
+        D32Float
     };
 
     enum class TextureUsage : uint32_t
@@ -28,7 +29,8 @@ namespace origo::rhi
         ColorAttachment = 1u << 0,
         CopySource = 1u << 1,
         CopyDestination = 1u << 2,
-        Sampled = 1u << 3
+        Sampled = 1u << 3,
+        DepthAttachment = 1u << 4
     };
 
     ORIGO_DEFINE_ENUM_FLAG_OPERATORS(TextureUsage);

@@ -1,19 +1,25 @@
 set(runDirectory "${CMAKE_CURRENT_BINARY_DIR}/run/$<CONFIG>")
 
-add_executable(origo-shader-sample
-    Main.cpp
+add_library(origo-toolchain-sample-shaders INTERFACE
     shaders/SharedLayout.h
     shaders/sample_boost.slangh
     shaders/sample_value.slang
     shaders/sample_constants.slangh
 )
+origo_add_shaders(origo-toolchain-sample-shaders MANIFEST shaders/programs.json
+    DEPLOY_DIRECTORY "${runDirectory}/shaders")
+origo_source_tree(origo-toolchain-sample-shaders .)
+set_property(TARGET origo-toolchain-sample-shaders origo-toolchain-sample-shaders-shader-output-check
+    origo-toolchain-sample-shaders-bytecode origo-toolchain-sample-shaders-deploy PROPERTY FOLDER "Apps")
+
+add_executable(origo-shader-sample Main.cpp)
 target_compile_features(origo-shader-sample PRIVATE cxx_std_20)
 get_property(shaderProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
 target_compile_definitions(origo-shader-sample PRIVATE
     "ORIGO_SHADER_SAMPLE_SPIRV=$<IN_LIST:spirv_1_6,${shaderProfiles}>"
     "ORIGO_SHADER_SAMPLE_DXIL=$<IN_LIST:sm_6_6,${shaderProfiles}>"
 )
-target_link_libraries(origo-shader-sample PRIVATE origo::shader)
+target_link_libraries(origo-shader-sample PRIVATE origo::shader origo-toolchain-sample-shaders)
 origo_set_msvc_options(origo-shader-sample)
 set_target_properties(origo-shader-sample PROPERTIES
     FOLDER "Apps"
@@ -24,21 +30,15 @@ foreach(config IN LISTS CMAKE_CONFIGURATION_TYPES)
     set_property(TARGET origo-shader-sample PROPERTY "RUNTIME_OUTPUT_DIRECTORY_${configUpper}"
         "${runDirectory}")
 endforeach()
-origo_add_shaders(origo-shader-sample MANIFEST shaders/programs.json
-    DEPLOY_DIRECTORY "${runDirectory}/shaders")
 origo_exclude_sources(tests/consumer/Reader.cpp tests/consumer/Rhi.cpp
                       tests/consumer/ShadercFixture.cpp)
 origo_source_tree(origo-shader-sample .)
-foreach(shaderTarget IN ITEMS origo-shader-sample-shader-output-check
-                              origo-shader-sample-bytecode origo-shader-sample-deploy)
-    set_property(TARGET ${shaderTarget} PROPERTY FOLDER "Apps")
-endforeach()
 if(BUILD_TESTING)
     add_test(NAME origo-shader-sample COMMAND origo-shader-sample)
     find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
-    get_property(shaderc TARGET origo-shader-sample PROPERTY ORIGO_SHADERC_COMMAND)
-    get_property(shaderDirectory TARGET origo-shader-sample PROPERTY ORIGO_SHADER_GENERATED_DIRECTORY)
-    get_property(deployDirectory TARGET origo-shader-sample PROPERTY ORIGO_SHADER_DEPLOY_DIRECTORY)
+    get_property(shaderc TARGET origo-toolchain-sample-shaders PROPERTY ORIGO_SHADERC_COMMAND)
+    get_property(shaderDirectory TARGET origo-toolchain-sample-shaders PROPERTY ORIGO_SHADER_GENERATED_DIRECTORY)
+    get_property(deployDirectory TARGET origo-toolchain-sample-shaders PROPERTY ORIGO_SHADER_DEPLOY_DIRECTORY)
     set(layoutProfiles)
     if("spirv_1_6" IN_LIST shaderProfiles)
         list(APPEND layoutProfiles --spirv)
@@ -59,4 +59,40 @@ if(BUILD_TESTING)
             --configuration "$<CONFIG>" --scratch "${CMAKE_CURRENT_BINARY_DIR}"
             ${layoutProfiles}
     )
+endif()
+
+if(WIN32 AND BUILD_TESTING AND
+   ((ORIGO_ENABLE_VULKAN AND "spirv_1_6" IN_LIST shaderProfiles) OR
+    (ORIGO_ENABLE_D3D12 AND "sm_6_6" IN_LIST shaderProfiles)))
+    origo_enable_math()
+    add_executable(origo-write-buffer-readback tests/WriteBufferReadback.cpp)
+    target_link_libraries(origo-write-buffer-readback PRIVATE origo::math origo::rhi origo::shader
+        origo-toolchain-sample-shaders)
+    origo_set_msvc_options(origo-write-buffer-readback)
+    set_property(TARGET origo-write-buffer-readback PROPERTY FOLDER "Tests")
+    if(ORIGO_ENABLE_D3D12 AND "sm_6_6" IN_LIST shaderProfiles)
+        origo_deploy_agility_sdk(origo-write-buffer-readback)
+    endif()
+    origo_source_tree(origo-write-buffer-readback .)
+
+    foreach(backend IN ITEMS vulkan d3d12)
+        if((backend STREQUAL "vulkan" AND ORIGO_ENABLE_VULKAN AND "spirv_1_6" IN_LIST shaderProfiles) OR
+           (backend STREQUAL "d3d12" AND ORIGO_ENABLE_D3D12 AND "sm_6_6" IN_LIST shaderProfiles))
+            set(testName "origo-shader-write-buffer-${backend}")
+            add_test(NAME ${testName} COMMAND origo-write-buffer-readback ${backend}
+                "${deployDirectory}/ToolchainSample/WriteBuffer.orsc")
+            set_tests_properties(${testName} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+            if(backend STREQUAL "vulkan")
+                set_tests_properties(${testName} PROPERTIES
+                    ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
+                    FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
+            elseif(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+                set_tests_properties(${testName} PROPERTIES
+                    ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
+                    FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
+            endif()
+        endif()
+    endforeach()
+else()
+    origo_exclude_sources(tests/WriteBufferReadback.cpp)
 endif()

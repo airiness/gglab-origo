@@ -8,6 +8,7 @@
 namespace origo::rhi::detail
 {
     constexpr uint32_t kRgba8BytesPerTexel = 4;
+    constexpr float kDepthClearValue = 0.0f;
     constexpr uint64_t kGraphicsWaitTimeoutNs = 5'000'000'000;
 
     [[nodiscard]] uint64_t TakeObjectId();
@@ -43,6 +44,12 @@ namespace origo::rhi::detail
         ~SubmissionSync() = default;
     };
 
+    enum class BindPoint
+    {
+        Compute,
+        Graphics
+    };
+
     struct CommandStorage
     {
         virtual ~CommandStorage() = default;
@@ -55,8 +62,11 @@ namespace origo::rhi::detail
         virtual void Barrier(BufferBackend& buffer, AccessScope source,
                              AccessScope destination) = 0;
         virtual void BeginClear(TextureBackend& texture, const TextureDesc& desc,
-                                const std::array<float, 4>& color) = 0;
+                                const std::array<float, 4>& color,
+                                TextureBackend* depth = nullptr) = 0;
         virtual void EndClear() = 0;
+        virtual void Dispatch(std::array<uint32_t, 3> groupCount) = 0;
+        virtual void Draw(const DrawArguments& arguments) = 0;
         virtual void Copy(BufferBackend& source, BufferBackend& destination,
                           BufferCopyRegion region) = 0;
         virtual void Copy(BufferBackend& buffer, TextureBackend& texture, const TextureDesc& desc,
@@ -89,19 +99,43 @@ namespace origo::rhi::detail
         std::span<const BoundDescriptor> descriptors;
     };
 
+    struct BindingRequirements
+    {
+        uint64_t passSizeBytes = 0;
+        size_t pushSizeBytes = 0;
+    };
+
+    struct PipelineBackend
+    {
+        virtual ~PipelineBackend() = default;
+        virtual void Bind(CommandStorage& commands) = 0;
+    };
+
+    using PipelineResult = std::variant<std::unique_ptr<PipelineBackend>, RhiError>;
+
+    struct ComputeLimits
+    {
+        std::array<uint32_t, 3> localSize;
+        uint32_t invocations;
+        std::array<uint32_t, 3> groupCount;
+    };
+
     struct BindlessBackend
     {
         using WriteResult = std::variant<std::unique_ptr<DescriptorBackend>, RhiError>;
 
         virtual ~BindlessBackend() = default;
         virtual BindlessInfo GetInfo() const = 0;
+        virtual PipelineResult CreatePipeline(const ComputePipelineDesc& desc) = 0;
+        virtual PipelineResult CreatePipeline(const GraphicsPipelineDesc& desc) = 0;
         // A successful slot write can carry a native view or sampler that must outlive its use.
         virtual WriteResult WriteTexture(uint32_t index, TextureBackend& texture) = 0;
         virtual WriteResult WriteBuffer(uint32_t index, DescriptorKind kind, BufferBackend& buffer,
                                         BufferViewRange range, uint32_t strideBytes) = 0;
         virtual WriteResult WriteSampler(uint32_t index, const SamplerDesc& desc) = 0;
         // Consume arguments during recording. No span is retained by the native command storage.
-        virtual void RecordCompute(CommandStorage& storage, const PreparedBindings& bindings) = 0;
+        virtual void RecordBindings(CommandStorage& storage, const PreparedBindings& bindings,
+                                    BindPoint point) = 0;
         // Keep the storage and any issued native payloads alive when their C++ wrappers are destroyed.
         virtual void RetainNativeUntilExit() = 0;
     };
@@ -213,6 +247,7 @@ namespace origo::rhi::detail
     {
         virtual ~DeviceBackend() = default;
         virtual QueueBackend& Graphics() = 0;
+        virtual ComputeLimits GetComputeLimits() const = 0;
         virtual Extent2D MaxColorExtent() const = 0;
         virtual uint64_t MaxBufferSize() const = 0;
         virtual uint32_t CopyRowAlignment() const = 0;

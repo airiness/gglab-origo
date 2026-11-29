@@ -1,7 +1,10 @@
 #include "RhiImpl.h"
+#include "BindingArguments.h"
 
 #include <origo/core/EnumFlags.h>
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 #include <utility>
 
@@ -9,20 +12,45 @@ namespace origo::rhi
 {
     namespace
     {
-        bool IsShaderStage(PipelineStage stage)
+        bool IsDrawRange(uint32_t first, uint32_t count)
         {
-            return stage == PipelineStage::VertexShader || stage == PipelineStage::FragmentShader ||
-                   stage == PipelineStage::ComputeShader;
+            return count != 0 && uint64_t{first} + count <= (uint64_t{1} << 32);
+        }
+
+        bool FitsViewportAxis(double origin, double length, uint32_t extent)
+        {
+            return std::isfinite(origin) && std::isfinite(length) && origin >= 0 && length > 0 &&
+                   std::min(origin, length) <= extent - std::max(origin, length);
+        }
+
+        bool FitsScissorAxis(uint32_t origin, uint32_t length, uint32_t extent)
+        {
+            return length != 0 && uint64_t{origin} + length <= extent;
+        }
+
+        constexpr auto kVertexAndFragment =
+            PipelineStage::VertexShader | PipelineStage::FragmentShader;
+
+        bool HasShaderStage(PipelineStage stage)
+        {
+            return core::HasAnyFlags(stage, kVertexAndFragment | PipelineStage::ComputeShader);
         }
 
         bool IsAccessScope(AccessScope scope)
         {
+            if (scope.stage == kVertexAndFragment)
+            {
+                return scope.access == Access::ShaderRead || scope.access == Access::ConstantRead;
+            }
             switch (scope.stage)
             {
             case PipelineStage::None:
                 return scope.access == Access::None;
             case PipelineStage::ColorAttachmentOutput:
                 return scope.access == Access::None || scope.access == Access::ColorAttachmentWrite;
+            case PipelineStage::DepthTests:
+                return scope.access == Access::None ||
+                       scope.access == Access::DepthAttachmentReadWrite;
             case PipelineStage::Copy:
                 return scope.access == Access::CopyRead || scope.access == Access::CopyWrite;
             case PipelineStage::Host:
@@ -46,6 +74,8 @@ namespace origo::rhi
                 return true;
             case ImageLayout::ColorAttachment:
                 return core::HasAnyFlags(texture.desc.usage, TextureUsage::ColorAttachment);
+            case ImageLayout::DepthAttachment:
+                return texture.desc.usage == TextureUsage::DepthAttachment;
             case ImageLayout::CopySource:
                 return core::HasAnyFlags(texture.desc.usage, TextureUsage::CopySource);
             case ImageLayout::CopyDestination:
@@ -72,6 +102,22 @@ namespace origo::rhi
 
         bool IsTextureScope(TextureUsage usage, ImageLayout layout, AccessScope scope)
         {
+            if (usage == TextureUsage::DepthAttachment)
+            {
+                if (layout == ImageLayout::Undefined)
+                {
+                    return scope.access == Access::None &&
+                           (scope.stage == PipelineStage::None ||
+                            scope.stage == PipelineStage::DepthTests);
+                }
+                return layout == ImageLayout::DepthAttachment &&
+                       scope.stage == PipelineStage::DepthTests &&
+                       scope.access == Access::DepthAttachmentReadWrite;
+            }
+            if (scope.stage == PipelineStage::DepthTests)
+            {
+                return false;
+            }
             switch (scope.access)
             {
             case Access::None:
@@ -95,6 +141,7 @@ namespace origo::rhi
             case Access::HostRead:
             case Access::ShaderReadWrite:
             case Access::ConstantRead:
+            case Access::DepthAttachmentReadWrite:
                 return false;
             }
             return false;
@@ -119,6 +166,7 @@ namespace origo::rhi
             case Access::ConstantRead:
                 return core::HasAnyFlags(desc.usage, BufferUsage::ConstantBuffer);
             case Access::ColorAttachmentWrite:
+            case Access::DepthAttachmentReadWrite:
                 return false;
             }
             return false;
@@ -212,6 +260,100 @@ namespace origo::rhi
         return texture;
     }
 
+    std::optional<RhiError> CommandList::Draw(GraphicsPipelineHandle handle,
+                                              const BindingArguments& bindings,
+                                              const DrawArguments& arguments)
+    {
+        constexpr auto operation = "draw";
+        if (auto error = CheckRecording(operation, true))
+        {
+            return error;
+        }
+        auto& queue = *m_Queue->m_Impl;
+        auto& owner = queue.owner;
+        auto* pipeline = owner.resources.graphicsPipelines.Find(handle);
+        if (!pipeline)
+        {
+            return detail::UsageError(operation, "graphics pipeline is not live on this device");
+        }
+        const auto& target = queue.GetColorAttachment();
+        if (pipeline->colorFormat != target.desc.format)
+        {
+            return detail::UsageError(operation,
+                                      "pipeline format differs from the active attachment");
+        }
+        const auto* depth = queue.GetDepthAttachment();
+        const auto depthFormat = depth ? std::optional{depth->desc.format} : std::nullopt;
+        if (pipeline->depthFormat != depthFormat)
+        {
+            return detail::UsageError(operation,
+                                      "pipeline depth format differs from the active attachment");
+        }
+        if (!IsDrawRange(arguments.firstVertex, arguments.vertexCount) ||
+            !IsDrawRange(arguments.firstInstance, arguments.instanceCount))
+        {
+            return detail::UsageError(operation, "vertex or instance range is invalid");
+        }
+        const auto& viewport = arguments.viewport;
+        if (!FitsViewportAxis(viewport.x, viewport.width, target.desc.width) ||
+            !FitsViewportAxis(viewport.y, viewport.height, target.desc.height))
+        {
+            return detail::UsageError(operation, "viewport is outside the active attachment");
+        }
+        const auto& scissor = arguments.scissor;
+        if (!FitsScissorAxis(scissor.x, scissor.width, target.desc.width) ||
+            !FitsScissorAxis(scissor.y, scissor.height, target.desc.height))
+        {
+            return detail::UsageError(operation, "scissor is outside the active attachment");
+        }
+        detail::BindingBatch batch;
+        if (auto error = detail::BindingAccess::Prepare(owner.resources, *owner.descriptors,
+                                                        bindings, pipeline->bindings, operation,
+                                                        batch, &target, depth))
+        {
+            return error;
+        }
+        batch.uses.push_back(pipeline);
+        queue.RecordDraw(*pipeline, batch, arguments);
+        return {};
+    }
+
+    std::optional<RhiError> CommandList::Dispatch(ComputePipelineHandle handle,
+                                                  const BindingArguments& bindings,
+                                                  std::array<uint32_t, 3> groupCount)
+    {
+        constexpr auto operation = "dispatch";
+        if (auto error = CheckRecording(operation, false))
+        {
+            return error;
+        }
+        auto& queue = *m_Queue->m_Impl;
+        auto& owner = queue.owner;
+        auto* pipeline = owner.resources.computePipelines.Find(handle);
+        if (!pipeline)
+        {
+            return detail::UsageError(operation, "compute pipeline is not live on this device");
+        }
+        auto& registry = *owner.descriptors;
+        const auto limits = owner.backend->GetComputeLimits().groupCount;
+        for (size_t axis = 0; axis < groupCount.size(); ++axis)
+        {
+            if (!groupCount[axis] || groupCount[axis] > limits[axis])
+            {
+                return detail::UsageError(operation, "workgroup count is out of range");
+            }
+        }
+        detail::BindingBatch batch;
+        if (auto error = detail::BindingAccess::Prepare(owner.resources, registry, bindings,
+                                                        pipeline->bindings, operation, batch))
+        {
+            return error;
+        }
+        batch.uses.push_back(pipeline);
+        queue.RecordDispatch(*pipeline, batch, groupCount);
+        return {};
+    }
+
     std::optional<RhiError> CommandList::Barrier(TextureHandle texture,
                                                  const TextureTransition& transition)
     {
@@ -241,8 +383,8 @@ namespace origo::rhi
         }
         if (transition.after == ImageLayout::Undefined || !IsAccessScope(transition.source) ||
             !IsAccessScope(transition.destination) ||
-            (!queue.owner.descriptors && (IsShaderStage(transition.source.stage) ||
-                                          IsShaderStage(transition.destination.stage))) ||
+            (!queue.owner.descriptors && (HasShaderStage(transition.source.stage) ||
+                                          HasShaderStage(transition.destination.stage))) ||
             !IsTextureScope(texture->desc.usage, transition.before, transition.source) ||
             !IsTextureScope(texture->desc.usage, transition.after, transition.destination) ||
             !IsTextureLayout(*texture, transition.before) ||
@@ -282,8 +424,10 @@ namespace origo::rhi
             return detail::UsageError(operation, "buffer is mapped");
         }
         if (!IsAccessScope(source) || !IsAccessScope(destination) ||
+            source.stage == PipelineStage::DepthTests ||
+            destination.stage == PipelineStage::DepthTests ||
             (!queue.owner.descriptors &&
-             (IsShaderStage(source.stage) || IsShaderStage(destination.stage))) ||
+             (HasShaderStage(source.stage) || HasShaderStage(destination.stage))) ||
             !IsBufferAccess(buffer->desc, source.access) ||
             !IsBufferAccess(buffer->desc, destination.access))
         {
@@ -294,20 +438,23 @@ namespace origo::rhi
     }
 
     std::optional<RhiError> CommandList::BeginRendering(TextureHandle target,
-                                                        const std::array<float, 4>& color)
+                                                        const std::array<float, 4>& color,
+                                                        std::optional<TextureHandle> depth)
     {
-        return RecordClear(target, nullptr, color);
+        return RecordClear(target, nullptr, color, depth);
     }
 
     std::optional<RhiError> CommandList::BeginRendering(const AcquiredImage& image,
-                                                        const std::array<float, 4>& color)
+                                                        const std::array<float, 4>& color,
+                                                        std::optional<TextureHandle> depth)
     {
-        return RecordClear(image.m_Texture, &image, color);
+        return RecordClear(image.m_Texture, &image, color, depth);
     }
 
     std::optional<RhiError> CommandList::RecordClear(TextureHandle handle,
                                                      const AcquiredImage* image,
-                                                     const std::array<float, 4>& color)
+                                                     const std::array<float, 4>& color,
+                                                     std::optional<TextureHandle> depthHandle)
     {
         constexpr const char* operation = "begin rendering";
         if (auto error = CheckRecording(operation, false))
@@ -329,12 +476,27 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "target must be in the ColorAttachment layout");
         }
-        if (auto error = UseTexture(queue, *target, operation))
+        detail::TextureSlot* depth = nullptr;
+        if (depthHandle)
         {
-            return error;
+            depth = ResolveTarget(*depthHandle, nullptr);
+            if (!depth || depth->desc.format != TextureFormat::D32Float ||
+                depth->desc.usage != TextureUsage::DepthAttachment)
+            {
+                return detail::UsageError(operation, "depth target must be a live D32 attachment");
+            }
+            if (depth->desc.width != target->desc.width ||
+                depth->desc.height != target->desc.height)
+            {
+                return detail::UsageError(operation, "color and depth attachment extents differ");
+            }
+            if (depth->pendingLayout && depth->pendingLayout != ImageLayout::DepthAttachment)
+            {
+                return detail::UsageError(operation,
+                                          "depth target must be in the DepthAttachment layout");
+            }
         }
-        queue.RecordBeginRendering(*target->backend, target->desc, color);
-        return {};
+        return queue.RecordBeginRendering(*target, color, depth, operation);
     }
 
     std::optional<RhiError> CommandList::EndRendering()

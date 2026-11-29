@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+from apps.sandbox.tests import run_triangle_smoke
 from apps.sandbox.tools import run_clear_recipe as runner
 
 
@@ -42,11 +43,16 @@ class ClearRecipeTests(unittest.TestCase):
                                     output=self.root / "run", verify=self.root / "run",
                                     strict_validation=True, row_alignment=None, backend="vulkan")
 
-    def capture(self, diagnostics, stale=False, luid=LUID, offset=None):
+    def capture(self, diagnostics, stale=False, luid=LUID, offset=None, *, launch_from_path=False):
         def run(command, *, env, stdout, **kwargs):
             d3d12 = self.args.backend == "d3d12"
+            self.assertEqual(command[-2:], ["--backend", self.args.backend])
+            if launch_from_path:
+                self.assertEqual(command[0], self.args.sandbox.name)
+                self.assertEqual(Path(kwargs["executable"]), self.args.sandbox.resolve())
+                self.assertEqual(kwargs["cwd"], self.args.output.resolve())
+                self.assertNotEqual(kwargs["cwd"], self.args.sandbox.resolve().parent)
             if d3d12:
-                self.assertEqual(command[-2:], ["--backend", "d3d12"])
                 self.assertEqual(env[runner.D3D12_DEBUG_ENV], "1")
             elif self.args.strict_validation:
                 self.assertEqual(env["VK_KHRONOS_VALIDATION_VALIDATE_SYNC"], "true")
@@ -69,7 +75,17 @@ class ClearRecipeTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0)
 
         with mock.patch.object(runner.subprocess, "run", side_effect=run):
-            return runner.capture(self.args)
+            return runner.capture(self.args, launch_from_path=launch_from_path)
+
+    def test_path_launch_passes_the_bare_name_and_an_independent_working_directory(self):
+        sandbox = self.args.sandbox.resolve()
+        with mock.patch.object(runner.shutil, "which", return_value=str(sandbox)) as resolve:
+            report = self.capture(SYNC, launch_from_path=True)
+        self.assertEqual(report["status"], "passed")
+        resolve.assert_called_once()
+        self.assertEqual(resolve.call_args.args, (sandbox.name,))
+        self.assertEqual(resolve.call_args.kwargs["path"].split(runner.os.pathsep)[0],
+                         str(sandbox.parent))
 
     def test_clean_strict_capture_requires_archived_evidence_even_on_offline_verify(self):
         self.assertEqual(self.capture(SYNC)["validation"]["status"], "passed")
@@ -156,6 +172,22 @@ class ClearRecipeTests(unittest.TestCase):
         self.args.strict_validation = True
         with self.assertRaisesRegex(ValueError, "Expected a capture with passing"):
             runner.verify(self.args)
+
+
+class TriangleSmokeTests(unittest.TestCase):
+    def test_only_adapter_selection_failure_can_skip(self):
+        error = {"operation": "adapter selection",
+                 "message": "no adapter meets the offscreen device requirements",
+                 "backendCode": None, "frameIndex": None}
+        report = {"sandboxExitCode": 1, "backendError": error}
+        self.assertTrue(run_triangle_smoke.is_no_adapter(report))
+        for details in ({"operation": "create DrawTriangle pipeline"}, {"backendCode": -1},
+                        {"frameIndex": 0}, {"message": "unexpected error"}):
+            with self.subTest(details=details):
+                self.assertFalse(run_triangle_smoke.is_no_adapter(
+                    {**report, "backendError": {**error, **details}}))
+        self.assertFalse(run_triangle_smoke.is_no_adapter({**report, "sandboxExitCode": 2}))
+        self.assertFalse(run_triangle_smoke.is_no_adapter({"sandboxExitCode": 1}))
 
 
 if __name__ == "__main__":

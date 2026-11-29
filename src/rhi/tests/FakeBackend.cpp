@@ -232,17 +232,39 @@ namespace origo::rhi::fake
             }
 
             void BeginClear(detail::TextureBackend& texture, const TextureDesc&,
-                            const std::array<float, 4>& color) override
+                            const std::array<float, 4>& color,
+                            detail::TextureBackend* depth) override
             {
                 const auto& target = static_cast<Texture&>(texture);
                 Use(target.id);
+                if (depth)
+                {
+                    Use(static_cast<const Texture&>(*depth).id);
+                }
                 if (!target.owned)
                 {
                     windowClear = WindowClear{target.id, color};
                 }
             }
 
-            void EndClear() override { Expect(State::Recording, "recorded outside recording"); }
+            void EndClear() override
+            {
+                Expect(State::Recording, "recorded outside recording");
+                static_cast<void>(gpu.Record(Operation::EndRendering));
+            }
+
+            void Dispatch(std::array<uint32_t, 3> groupCount) override
+            {
+                Expect(State::Recording, "dispatched outside recording");
+                gpu.dispatches.push_back(groupCount);
+                static_cast<void>(gpu.Record(Operation::Dispatch));
+            }
+
+            void Draw(const DrawArguments& arguments) override
+            {
+                Expect(State::Recording, "drew outside recording");
+                gpu.draws.push_back(arguments);
+            }
 
             void Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
                       BufferCopyRegion) override
@@ -359,6 +381,16 @@ namespace origo::rhi::fake
             Gpu::DescriptorKey key;
         };
 
+        struct Pipeline final : detail::PipelineBackend
+        {
+            explicit Pipeline(Gpu& gpu) : resource(gpu, &LiveObjects::pipelines, "pipeline") {}
+            void Bind(detail::CommandStorage& storage) override
+            {
+                static_cast<Commands&>(storage).Use(resource.GetId());
+            }
+            Resource resource;
+        };
+
         struct Bindless final : detail::BindlessBackend
         {
             Bindless(Gpu& gpu, const BindlessDesc& request)
@@ -388,6 +420,22 @@ namespace origo::rhi::fake
             }
 
             BindlessInfo GetInfo() const override { return info; }
+            detail::PipelineResult CreatePipeline(const GraphicsPipelineDesc&) override
+            {
+                return AllocatePipeline();
+            }
+            detail::PipelineResult CreatePipeline(const ComputePipelineDesc&) override
+            {
+                return AllocatePipeline();
+            }
+            detail::PipelineResult AllocatePipeline()
+            {
+                if (auto planned = gpu.Record(Operation::CreatePipeline))
+                {
+                    return TakeError(std::move(*planned));
+                }
+                return std::make_unique<Pipeline>(gpu);
+            }
 
             WriteResult WriteTexture(uint32_t index, detail::TextureBackend& texture) override
             {
@@ -407,8 +455,9 @@ namespace origo::rhi::fake
                 return Write(index, DescriptorKind::Sampler, 0);
             }
 
-            void RecordCompute(detail::CommandStorage& storage,
-                               const detail::PreparedBindings& bindings) override
+            void RecordBindings(detail::CommandStorage& storage,
+                                const detail::PreparedBindings& bindings,
+                                detail::BindPoint) override
             {
                 auto& commands = static_cast<Commands&>(storage);
                 commands.Expect(Commands::State::Recording, "recorded bindings outside recording");
@@ -813,6 +862,7 @@ namespace origo::rhi::fake
             }
 
             detail::QueueBackend& Graphics() override { return graphics; }
+            detail::ComputeLimits GetComputeLimits() const override { return gpu.computeLimits; }
             Extent2D MaxColorExtent() const override { return kMaxColorExtent; }
             uint64_t MaxBufferSize() const override { return kMaxBufferSize; }
             uint32_t CopyRowAlignment() const override { return detail::kRgba8BytesPerTexel; }

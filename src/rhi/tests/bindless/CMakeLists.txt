@@ -4,8 +4,10 @@ set(commonSources BindlessAbiProbe.cpp BindlessAbiProbe.h BindlessAbiProbe.slang
 set(vulkanSource VulkanBindlessAbiProbe.cpp)
 set(d3d12Source D3D12BindlessAbiProbe.cpp)
 set(rhiSources BindlessRhiProbe.cpp BindlessRhiProbe.h BindlessVersionProbe.cpp BindlessProbeShared.h
-               ReadBindings.slang programs.json check_bindless_artifact.py)
-set(vulkanRhiSource VulkanBindlessRhiProbe.cpp)
+               PipelineCreationProbe.cpp PipelineBindingsProbe.cpp DrawProbe.cpp DepthAttachmentChecks.cpp
+               GeneratedVerticesProbe.cpp DrawProbeSupport.h ReverseZShared.h ReverseZProbe.cpp
+               DualStageSamplingProbe.cpp DrawBindingReplacementProbe.cpp check_bindless_artifact.py)
+set(vulkanRhiSource VulkanBindlessRhiProbe.cpp VulkanPipelineChecks.cpp)
 set(d3d12RhiSource D3D12BindlessRhiProbe.cpp)
 if(NOT ORIGO_BUILD_BINDLESS_ABI_PROBE)
     origo_exclude_sources(${commonSources} ${vulkanSource} ${d3d12Source}
@@ -29,6 +31,7 @@ endif()
 if(NOT ORIGO_SHADERC_EXECUTABLE)
     origo_enable_shaderc()
 endif()
+origo_enable_math()
 include("${PROJECT_SOURCE_DIR}/cmake/Slang.cmake")
 if(ORIGO_ENABLE_D3D12 OR (BUILD_TESTING AND "sm_6_6" IN_LIST shaderProfiles))
     include("${PROJECT_SOURCE_DIR}/cmake/Dxc.cmake")
@@ -37,6 +40,12 @@ set(slangc "${origo_slang_SOURCE_DIR}/bin/slangc.exe")
 set(shaderSource "${CMAKE_CURRENT_SOURCE_DIR}/BindlessAbiProbe.slang")
 set(shaderDeploy "${CMAKE_CURRENT_BINARY_DIR}/DeviceShaders/$<CONFIG>")
 set(container "${shaderDeploy}/BindlessProbe/ReadBindings.orsc")
+set(pipelineBindings "${shaderDeploy}/BindlessProbe/PipelineBindings.orsc")
+set(drawVertexCounts "${shaderDeploy}/BindlessProbe/DrawVertexCounts.orsc")
+set(drawSystemValues "${shaderDeploy}/BindlessProbe/DrawSystemValues.orsc")
+set(drawGeneratedVertices "${shaderDeploy}/BindlessProbe/DrawGeneratedVertices.orsc")
+set(reverseZ "${shaderDeploy}/BindlessProbe/ReverseZ.orsc")
+set(dualStageSampling "${shaderDeploy}/BindlessProbe/DualStageSampling.orsc")
 set(rhiProbes)
 
 function(add_bindless_probe target source bytecode)
@@ -44,7 +53,7 @@ function(add_bindless_probe target source bytecode)
     set(shaderArgument "${bytecode}")
     if(bytecode STREQUAL container)
         target_compile_definitions(${target} PRIVATE ORIGO_BINDLESS_DEVICE_PROBE)
-        target_link_libraries(${target} PRIVATE origo::shader)
+        target_link_libraries(${target} PRIVATE origo::math origo::shader user32)
         cmake_path(RELATIVE_PATH bytecode BASE_DIRECTORY "${PROJECT_BINARY_DIR}"
             OUTPUT_VARIABLE shaderArgument)
     else()
@@ -56,7 +65,32 @@ function(add_bindless_probe target source bytecode)
     if(BUILD_TESTING)
         add_test(NAME ${target} COMMAND ${target} "${shaderArgument}")
         add_test(NAME ${target}-default-capacity COMMAND ${target} "${shaderArgument}" --default-capacity)
-        set_tests_properties(${target} ${target}-default-capacity PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45
+        set(probeTests ${target} ${target}-default-capacity)
+        if(bytecode STREQUAL container)
+            add_test(NAME ${target}-pipeline-bindings COMMAND ${target} "${pipelineBindings}" --pipeline-bindings)
+            add_test(NAME ${target}-draw-vertex-counts COMMAND ${target} "${drawVertexCounts}" --draw-vertex-counts)
+            add_test(NAME ${target}-color-attachment-lifetime COMMAND ${target}
+                "${drawVertexCounts}" --color-attachment-lifetime)
+            add_test(NAME ${target}-draw-system-values COMMAND ${target}
+                "${drawSystemValues}" --draw-system-values)
+            add_test(NAME ${target}-generated-vertices COMMAND ${target}
+                "${drawGeneratedVertices}" --generated-vertices)
+            add_test(NAME ${target}-vertex-pulling COMMAND ${target}
+                "${drawGeneratedVertices}" --vertex-pulling)
+            add_test(NAME ${target}-reverse-z COMMAND ${target} "${reverseZ}" --reverse-z)
+            add_test(NAME ${target}-dual-stage-sampling COMMAND ${target}
+                "${dualStageSampling}" --dual-stage-sampling)
+            add_test(NAME ${target}-draw-binding-replacement COMMAND ${target}
+                "${pipelineBindings}" --draw-binding-replacement)
+            add_test(NAME ${target}-depth-attachments COMMAND ${target}
+                "${drawVertexCounts}" --depth-attachments)
+            list(APPEND probeTests ${target}-pipeline-bindings ${target}-draw-vertex-counts
+                ${target}-color-attachment-lifetime ${target}-draw-system-values
+                ${target}-generated-vertices ${target}-vertex-pulling ${target}-reverse-z
+                ${target}-dual-stage-sampling ${target}-draw-binding-replacement
+                ${target}-depth-attachments)
+        endif()
+        set_tests_properties(${probeTests} PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45
             WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     endif()
 endfunction()
@@ -71,14 +105,23 @@ if(ORIGO_ENABLE_VULKAN)
     target_link_libraries(origo-rhi-bindless-vulkan-probe PRIVATE origo_vulkan_loader)
     origo_source_tree(origo-rhi-bindless-vulkan-probe .)
     set(rhiProbe origo-rhi-bindless-vulkan-device)
-    add_bindless_probe(${rhiProbe} ${vulkanRhiSource} "${container}" ${rhiSources}
+    add_bindless_probe(${rhiProbe} "${vulkanRhiSource}" "${container}" ${rhiSources}
         "${origo_rhi_test_access}")
     list(APPEND rhiProbes ${rhiProbe})
     target_include_directories(${rhiProbe} PRIVATE .. ../.. ../../vulkan)
     target_include_directories(${rhiProbe} SYSTEM PRIVATE "${origo_vma_SOURCE_DIR}/include")
     target_link_libraries(${rhiProbe} PRIVATE origo::rhi origo_vulkan_loader)
     if(BUILD_TESTING)
-        set_tests_properties(${rhiProbe} ${rhiProbe}-default-capacity PROPERTIES
+        add_test(NAME ${rhiProbe}-depth-attachment-rollback COMMAND ${rhiProbe}
+            "${drawVertexCounts}" --depth-attachment-rollback)
+        set_tests_properties(${rhiProbe}-depth-attachment-rollback PROPERTIES
+            SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45
+            WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
+        set_tests_properties(${rhiProbe} ${rhiProbe}-default-capacity ${rhiProbe}-pipeline-bindings
+            ${rhiProbe}-draw-vertex-counts ${rhiProbe}-color-attachment-lifetime
+            ${rhiProbe}-draw-system-values ${rhiProbe}-generated-vertices ${rhiProbe}-vertex-pulling
+            ${rhiProbe}-reverse-z ${rhiProbe}-dual-stage-sampling ${rhiProbe}-depth-attachments
+            ${rhiProbe}-draw-binding-replacement ${rhiProbe}-depth-attachment-rollback PROPERTIES
             ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_LOADER_DEBUG=layer;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
             FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
     endif()
@@ -103,15 +146,25 @@ if(ORIGO_ENABLE_D3D12)
         "${origo_rhi_test_access}")
     list(APPEND rhiProbes ${rhiProbe})
     target_include_directories(${rhiProbe} PRIVATE .. ../.. ../../d3d12)
+    target_include_directories(${rhiProbe} SYSTEM PRIVATE "${origo_d3d12ma_SOURCE_DIR}/include")
     target_link_libraries(${rhiProbe} PRIVATE origo::rhi)
     origo_deploy_agility_sdk(${rhiProbe})
     if(BUILD_TESTING)
-        set_tests_properties(${rhiProbe} ${rhiProbe}-default-capacity PROPERTIES
+        set_tests_properties(${rhiProbe} ${rhiProbe}-default-capacity ${rhiProbe}-pipeline-bindings
+            ${rhiProbe}-draw-vertex-counts ${rhiProbe}-color-attachment-lifetime
+            ${rhiProbe}-draw-system-values ${rhiProbe}-generated-vertices ${rhiProbe}-vertex-pulling
+            ${rhiProbe}-reverse-z ${rhiProbe}-dual-stage-sampling ${rhiProbe}-depth-attachments
+            ${rhiProbe}-draw-binding-replacement PROPERTIES
             FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
     endif()
     if(BUILD_TESTING AND ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
         set_tests_properties(origo-rhi-bindless-d3d12-probe
-            origo-rhi-bindless-d3d12-probe-default-capacity ${rhiProbe} ${rhiProbe}-default-capacity PROPERTIES
+            origo-rhi-bindless-d3d12-probe-default-capacity ${rhiProbe} ${rhiProbe}-default-capacity
+            ${rhiProbe}-pipeline-bindings ${rhiProbe}-draw-vertex-counts
+            ${rhiProbe}-color-attachment-lifetime ${rhiProbe}-draw-system-values
+            ${rhiProbe}-generated-vertices ${rhiProbe}-vertex-pulling ${rhiProbe}-reverse-z
+            ${rhiProbe}-dual-stage-sampling ${rhiProbe}-depth-attachments
+            ${rhiProbe}-draw-binding-replacement PROPERTIES
             ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1")
     endif()
 else()
@@ -119,16 +172,17 @@ else()
 endif()
 
 if(rhiProbes)
-    list(GET rhiProbes 0 shaderOwner)
-    origo_add_shaders(${shaderOwner} MANIFEST programs.json DEPLOY_DIRECTORY "${shaderDeploy}")
-    get_target_property(generated ${shaderOwner} ORIGO_SHADER_GENERATED_DIRECTORY)
-    get_target_property(shaderc ${shaderOwner} ORIGO_SHADERC_COMMAND)
+    add_library(origo-rhi-bindless-shaders INTERFACE)
+    origo_add_shaders(origo-rhi-bindless-shaders MANIFEST programs.json DEPLOY_DIRECTORY "${shaderDeploy}")
+    origo_source_tree(origo-rhi-bindless-shaders .)
+    set_property(TARGET origo-rhi-bindless-shaders origo-rhi-bindless-shaders-shader-output-check
+        origo-rhi-bindless-shaders-bytecode origo-rhi-bindless-shaders-deploy PROPERTY FOLDER "Tests")
     foreach(probe IN LISTS rhiProbes)
-        target_include_directories(${probe} PRIVATE "${generated}" "${CMAKE_CURRENT_SOURCE_DIR}")
-        add_dependencies(${probe} ${shaderOwner}-deploy)
+        target_link_libraries(${probe} PRIVATE origo-rhi-bindless-shaders)
         origo_source_tree(${probe} .)
     endforeach()
     if(BUILD_TESTING)
+        get_target_property(shaderc origo-rhi-bindless-shaders ORIGO_SHADERC_COMMAND)
         find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
         set(validationOptions)
         if("spirv_1_6" IN_LIST shaderProfiles)

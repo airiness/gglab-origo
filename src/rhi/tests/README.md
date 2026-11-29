@@ -23,6 +23,12 @@ command.
   cover retries after fence wait timeouts and resetting command storage
   while it is still recording. Debug and Develop builds also remove one of two
   devices on the same adapter.
+- **Shader barriers.** `ctest -R shader-barriers` runs the shared rejection cases and
+  the enabled native backends. To inspect the native arguments, run
+  `origo-rhi-readback-tests --shader-barriers` with the Vulkan API dump layer, or add
+  `--d3d12` and inspect the texture group at `ID3D12GraphicsCommandList7::Barrier`.
+  Follow one texture from copy destination to shader read, through a same-layout
+  barrier and back to copy destination. Each call carries one texture barrier.
 - **Swapchains.** These tests create a hidden Win32 window, so run them from a
   Windows desktop session. `origo-rhi-swapchain-*` select a Vulkan
   presentation adapter and cover cancellation, rebuild, object ownership and
@@ -55,9 +61,9 @@ ctest --test-dir $build -C Develop -V -R '^origo-rhi-bindless-'
 ```
 
 The standalone `-probe` targets share one Slang source and use the locked tools
-to generate native bytecode. The `-device` targets share another Slang source
-and consume the same `ReadBindings.orsc` produced by shaderc for the enabled
-backends. Find both artifacts under `src/rhi/tests/bindless` in the build
+to generate native bytecode. Both `-device` targets consume the containers from
+`origo-rhi-bindless-shaders`, which compiles one manifest for the enabled
+profiles. Find both sets of artifacts under `src/rhi/tests/bindless` in the build
 directory. CTest runs each enabled backend with small and default descriptor
 capacities. To select an adapter, run the executable directly with its artifact
 path, `--adapter` and a case-sensitive adapter-name substring. Add
@@ -70,6 +76,12 @@ cross-type slot reuse, red/cyan material replacement after submitting or
 cancelling the old list, and gated execution after the device enters quarantine.
 The tests supply the native compute pipeline and queue gate. For a direct Vulkan
 `-device` run, enable the Khronos synchronization validation layer.
+
+The base `-device` cases also check native graphics and compute pipeline
+retirement. They hold a submitted batch behind a queue gate, reject new work
+using retired handles, and verify that each pipeline is destroyed once after
+completion. The shader sample's `WriteBuffer` cases separately check compute
+readback for both variants without a queue gate.
 
 `origo-rhi-bindless-artifact` checks the container keys and compiler rejections.
 It uses the locked DXC validator and disassembler for DXIL. Make `spirv-val`

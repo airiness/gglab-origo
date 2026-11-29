@@ -27,8 +27,11 @@ namespace origo::rhi::fake
         WriteDescriptor,
         DestroyDescriptor,
         RecordBindings,
+        Dispatch,
+        EndRendering,
         CreateTexture,
         CreateBuffer,
+        CreatePipeline,
         DestroyResource,
         CreateStorage,
         DestroyStorage,
@@ -82,6 +85,7 @@ namespace origo::rhi::fake
         size_t storages = 0;
         size_t textures = 0;
         size_t buffers = 0;
+        size_t pipelines = 0;
         size_t surfaces = 0;
         size_t swapchains = 0;
         size_t swapchainImages = 0;
@@ -113,6 +117,9 @@ namespace origo::rhi::fake
         std::vector<Call> calls;
         std::vector<PresentedFrame> presented;
         std::vector<RecordedBindings> bindings;
+        std::vector<std::array<uint32_t, 3>> dispatches;
+        std::vector<DrawArguments> draws;
+        detail::ComputeLimits computeLimits{{1024, 1024, 64}, 1024, {65535, 65535, 65535}};
         LiveObjects live;
         // Native rules the shared code broke, such as destroying an object that submitted work
         // still uses.

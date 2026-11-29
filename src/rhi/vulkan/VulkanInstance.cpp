@@ -84,7 +84,7 @@ namespace origo::rhi
         std::variant<VkDevice, RhiError>
         CreateGraphicsDevice(const vulkan::PhysicalAdapter& gpu, uint32_t queueFamilyIndex,
                              std::span<const char* const> extensions, void* additionalFeatures,
-                             bool bindless)
+                             bool bindless, bool& shaderDrawParameters)
         {
             const float priority = 1.0f;
             VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -103,12 +103,22 @@ namespace origo::rhi
             enabled12.pNext = &enabled13;
             VkPhysicalDeviceFeatures core{};
             vulkan::BindlessFeatures shader;
+            VkPhysicalDeviceVulkan11Features enabled11{
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
             if (bindless)
             {
+                VkPhysicalDeviceVulkan11Features supported{
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+                VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                                &supported};
+                vkGetPhysicalDeviceFeatures2(gpu.handle, &query);
+                enabled11.shaderDrawParameters = supported.shaderDrawParameters;
+                shaderDrawParameters = enabled11.shaderDrawParameters == VK_TRUE;
+                enabled11.pNext = &enabled12;
                 shader.Enable(core, enabled12, enabled13);
             }
             VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-            info.pNext = &enabled12;
+            info.pNext = bindless ? static_cast<void*>(&enabled11) : static_cast<void*>(&enabled12);
             info.queueCreateInfoCount = 1;
             info.pQueueCreateInfos = &queue;
             info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
@@ -366,7 +376,7 @@ namespace origo::rhi
         maintenance.swapchainMaintenance1 = VK_TRUE;
         auto created = CreateGraphicsDevice(gpu, queue.familyIndex, deviceExtensions,
                                             presentFenceExtension ? &maintenance : nullptr,
-                                            bindlessInfo.has_value());
+                                            bindlessInfo.has_value(), state->shaderDrawParameters);
         if (auto* error = std::get_if<RhiError>(&created))
         {
             return std::move(*error);
@@ -385,8 +395,19 @@ namespace origo::rhi
         VkPhysicalDeviceVulkan13Properties vulkan13{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
         VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-        properties.pNext = &vulkan13;
+        VkPhysicalDeviceVulkan12Properties vulkan12{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES, &vulkan13};
+        properties.pNext = &vulkan12;
         vkGetPhysicalDeviceProperties2(gpu.handle, &properties);
+        const auto& limits = properties.properties.limits;
+        state->maxPerStageResources = limits.maxPerStageResources;
+        state->maxPerStageUpdateAfterBindResources = vulkan12.maxPerStageUpdateAfterBindResources;
+        state->computeLimits = {
+            {limits.maxComputeWorkGroupSize[0], limits.maxComputeWorkGroupSize[1],
+             limits.maxComputeWorkGroupSize[2]},
+            limits.maxComputeWorkGroupInvocations,
+            {limits.maxComputeWorkGroupCount[0], limits.maxComputeWorkGroupCount[1],
+             limits.maxComputeWorkGroupCount[2]}};
         state->maxBufferSize = vulkan13.maxBufferSize;
         VkImageFormatProperties image{};
         const auto colorResult = QueryColorTarget(gpu.handle, image);

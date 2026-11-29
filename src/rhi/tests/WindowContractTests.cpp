@@ -1,5 +1,6 @@
 #include "ContractTestSupport.h"
 #include "BindingArguments.h"
+#include "RhiTestAccess.h"
 
 namespace origo::rhi::tests
 {
@@ -586,24 +587,51 @@ namespace origo::rhi::tests
         {
             fake::Gpu gpu;
             {
-                Window window(gpu, rhi::BindlessDesc{2, 3});
+                Window window(gpu, rhi::BindlessDesc{3, 3});
+                constexpr auto sampled = rhi::ImageLayout::ShaderReadOnly;
+                constexpr auto color = rhi::ImageLayout::ColorAttachment;
+                constexpr rhi::AccessScope shaderRead{rhi::PipelineStage::ComputeShader,
+                                                      rhi::Access::ShaderRead};
+                constexpr rhi::AccessScope colorWrite{rhi::PipelineStage::ColorAttachmentOutput,
+                                                      rhi::Access::ColorAttachmentWrite};
                 auto buffer = Take(window.device.CreateBuffer(
                     {128, rhi::MemoryUsage::Dynamic, rhi::BufferUsage::ShaderRead}));
                 auto view = Take(window.device.CreateRawBufferSrv(buffer.GetHandle(), {0, 64}));
+                auto texture = Take(window.device.CreateTexture(
+                    {kExtent.width, kExtent.height, rhi::TextureFormat::Rgba8Unorm,
+                     rhi::TextureUsage::ColorAttachment | rhi::TextureUsage::Sampled}));
+                const auto target = texture.GetHandle();
+                auto textureView = Take(window.device.CreateSampledTextureView(target));
+                auto prepare = Take(window.queue.Begin());
+                Check(prepare.Barrier(target,
+                                      {rhi::ImageLayout::Undefined, sampled, {}, shaderRead}));
+                const auto prepared = Take(window.queue.Submit(std::move(prepare)));
+                Confirm(window.queue, prepared);
+
                 auto frame = RecordFrame(window, kCyan);
-                const std::array<detail::DescriptorReference, 1> references{view.GetHandle()};
+                const std::array<DescriptorReference, 2> references{view.GetHandle(),
+                                                                    textureView.GetHandle()};
                 Check(
                     detail::BindingAccess::RecordCompute(frame.list, {.descriptors = references}));
+                const auto& slot = detail::RhiTestAccess::GetTextureSlot(window.device, target);
+                Require(slot.pendingLayout == sampled && slot.pending,
+                        "sampling did not register the texture in the window batch");
                 buffer.Reset();
                 view.Reset();
+                const auto firstReturnCall = gpu.calls.size();
                 auto returned = Take<rhi::ReturnedImage>(
                     window.swapchain.CancelAcquired(std::move(frame.image), std::move(frame.list)));
-                Require(returned.point.GetValue() == 1 && gpu.live.descriptors == 2 &&
-                            gpu.live.buffers == 0 && gpu.bindings.size() == 1,
+                Require(returned.point.GetValue() == prepared.GetValue() + 1 &&
+                            gpu.live.descriptors == 3 && gpu.live.buffers == 0 &&
+                            gpu.bindings.size() == 1,
                         "return commands retained the discarded bindless work");
+                Require(!slot.pendingLayout && !slot.pending &&
+                            slot.lastSubmittedUse == prepared.GetValue(),
+                        "image return kept the discarded texture recording");
 
+                const auto returnCalls = std::span(gpu.calls).subspan(firstReturnCall);
                 const auto firstCall = [&](Operation operation)
-                { return std::ranges::find(gpu.calls, operation, &fake::Call::operation); };
+                { return std::ranges::find(returnCalls, operation, &fake::Call::operation); };
                 Require(firstCall(Operation::Reset) < firstCall(Operation::DestroyDescriptor) &&
                             firstCall(Operation::DestroyDescriptor) <
                                 firstCall(Operation::DestroyResource) &&
@@ -612,7 +640,15 @@ namespace origo::rhi::tests
                         "reservation");
                 Present(window, std::move(returned.image));
                 Confirm(window.queue, returned.point);
-                RequireFrames(gpu, {{1, 0, 1, kReturnColor}});
+                RequireFrames(gpu, {{1, 0, returned.point.GetValue(), kReturnColor}});
+
+                auto next = Take(window.queue.Begin());
+                Check(next.Barrier(target, {sampled, color, shaderRead, colorWrite}));
+                Check(next.BeginRendering(target, {}));
+                Check(next.EndRendering());
+                Take(window.queue.Cancel(std::move(next)));
+                textureView.Reset();
+                texture.Reset();
                 Close(window);
             }
             RequireClean(gpu);

@@ -2,37 +2,29 @@
 
 #include "Backend.h"
 
+#include <vector>
+
 namespace origo::rhi::detail
 {
-    using DescriptorReference =
-        std::variant<DescriptorHandle<DescriptorKind::SampledTexture>,
-                     DescriptorHandle<DescriptorKind::RawBufferSrv>,
-                     DescriptorHandle<DescriptorKind::StructuredBufferSrv>,
-                     DescriptorHandle<DescriptorKind::StructuredBufferUav>, SamplerHandle>;
+    struct ResourceUse;
 
-    struct PassConstants
+    struct BindingBatch
     {
-        BufferHandle buffer;
-        uint64_t offsetBytes;
-        uint64_t sizeBytes;
-    };
-
-    // The caller supplies every descriptor that the command can reach through its inputs.
-    struct BindingArguments
-    {
-        std::optional<PassConstants> constants;
-        std::span<const std::byte> push;
-        std::span<const DescriptorReference> descriptors;
-    };
-
-    struct BindingRequirements
-    {
-        uint64_t passSizeBytes = 0;
-        size_t pushSizeBytes = 0;
+        PreparedBindings prepared;
+        std::vector<BoundDescriptor> native;
+        std::vector<ResourceUse*> uses;
+        std::vector<TextureSlot*> sampledTextures;
     };
 
     struct BindingAccess
     {
+        [[nodiscard]] static std::optional<RhiError>
+        Prepare(DeviceResources& resources, DeviceDescriptors& registry,
+                const BindingArguments& arguments, BindingRequirements requirements,
+                const char* operation, BindingBatch& batch,
+                const TextureSlot* colorTarget = nullptr, const TextureSlot* depthTarget = nullptr);
+
+        // Lets ABI probes record bindings independently of production pipeline and dispatch code.
         [[nodiscard]] static std::optional<RhiError>
         RecordCompute(CommandList& list, const BindingArguments& arguments,
                       BindingRequirements requirements = {});

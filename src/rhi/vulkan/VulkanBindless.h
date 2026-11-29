@@ -37,13 +37,16 @@ namespace origo::rhi::vulkan
 
         [[nodiscard]] std::optional<RhiError> Initialize();
         BindlessInfo GetInfo() const override { return m_Info; }
+        detail::PipelineResult CreatePipeline(const ComputePipelineDesc& desc) override;
+        detail::PipelineResult CreatePipeline(const GraphicsPipelineDesc& desc) override;
         [[nodiscard]] VkPipelineLayout GetLayout() const { return m_Layout; }
         WriteResult WriteTexture(uint32_t index, detail::TextureBackend& texture) override;
         WriteResult WriteBuffer(uint32_t index, DescriptorKind kind, detail::BufferBackend& buffer,
                                 BufferViewRange range, uint32_t strideBytes) override;
         WriteResult WriteSampler(uint32_t index, const SamplerDesc& desc) override;
-        void RecordCompute(detail::CommandStorage& storage,
-                           const detail::PreparedBindings& bindings) override;
+        void RecordBindings(detail::CommandStorage& storage,
+                            const detail::PreparedBindings& bindings,
+                            detail::BindPoint point) override;
         void RetainNativeUntilExit() override;
 
     private:

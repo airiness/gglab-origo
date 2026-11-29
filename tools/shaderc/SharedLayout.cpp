@@ -458,6 +458,11 @@ namespace origo::shaderc
         return reflected;
     }
 
+    std::uint64_t GetSharedConstantSize(slang::TypeLayoutReflection& type, const std::string& name)
+    {
+        return Reflect(type, name).node.size;
+    }
+
     void SharedLayout::Add(slang::ProgramLayout& program, std::string_view variant,
                            std::string_view profile,
                            const std::vector<std::string>& bindlessStructuredTypes)

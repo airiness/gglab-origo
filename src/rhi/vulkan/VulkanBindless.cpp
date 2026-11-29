@@ -388,7 +388,7 @@ namespace origo::rhi::vulkan
             std::make_unique<DescriptorPayload<VkImageView, vkDestroyImageView>>(m_Owner);
         const VkImageViewCreateInfo view{
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-            .image = static_cast<const ColorImage&>(texture).image,
+            .image = static_cast<const Image&>(texture).image,
             .viewType = VK_IMAGE_VIEW_TYPE_2D,
             .format = kSampledFormat,
             .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
@@ -460,11 +460,14 @@ namespace origo::rhi::vulkan
         return payload;
     }
 
-    void Bindless::RecordCompute(detail::CommandStorage& storage,
-                                 const detail::PreparedBindings& bindings)
+    void Bindless::RecordBindings(detail::CommandStorage& storage,
+                                  const detail::PreparedBindings& bindings,
+                                  detail::BindPoint bindPoint)
     {
         const auto commands = static_cast<GraphicsCommands&>(storage).commands;
-        constexpr auto point = VK_PIPELINE_BIND_POINT_COMPUTE;
+        const auto point = bindPoint == detail::BindPoint::Compute
+                               ? VK_PIPELINE_BIND_POINT_COMPUTE
+                               : VK_PIPELINE_BIND_POINT_GRAPHICS;
         vkCmdBindDescriptorSets(commands, point, m_Layout, abi::kVulkanGlobalSet, 1, &m_Set, 0,
                                 nullptr);
         if (bindings.constants)

@@ -340,9 +340,10 @@ namespace origo::rhi::detail
         m_Registry.VisitSlots([](DescriptorSlot& slot) { ReleasePayload(slot); });
     }
 
-    void DeviceDescriptors::RecordCompute(CommandStorage& storage, const PreparedBindings& bindings)
+    void DeviceDescriptors::RecordBindings(CommandStorage& storage,
+                                           const PreparedBindings& bindings, BindPoint point)
     {
-        m_Backend->RecordCompute(storage, bindings);
+        m_Backend->RecordBindings(storage, bindings, point);
     }
 
 #if ORIGO_DEVELOPMENT_BUILD

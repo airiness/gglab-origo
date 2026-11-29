@@ -4,7 +4,13 @@
 #include "ContractTestSupport.h"
 #include "RhiTestAccess.h"
 
+#include <origo/rhi/Surface.h>
+#include <origo/rhi/Swapchain.h>
 #include <origo/shader/ShaderContainer.h>
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
 
 #include <cstring>
 #include <iostream>
@@ -58,15 +64,24 @@ namespace origo::rhi::test
             Require(entry.threadGroupSize == std::array<uint32_t, 3>{kLaneCount, 1, 1} &&
                         entry.bytecode.size() % sizeof(uint32_t) == 0,
                     "unexpected compute artifact metadata");
-            std::vector<uint32_t> words(entry.bytecode.size() / sizeof(uint32_t));
-            std::memcpy(words.data(), entry.bytecode.data(), entry.bytecode.size());
-            return CreateCompute(device, words, entry.entryPoint);
+            const PipelineShader shader{ShaderStage::Compute,
+                                        vulkan ? ShaderProfile::VulkanSpirv16
+                                               : ShaderProfile::D3d12Sm66,
+                                        strategy,
+                                        entry.entryPoint,
+                                        entry.bytecode,
+                                        probeShader::kDefaultComputePassSizeBytes,
+                                        probeShader::kDefaultComputePushSizeBytes};
+            return CreateComputeDispatch(
+                Take(device.CreateComputePipeline({shader, entry.threadGroupSize})));
         }
 
         Device CreateDevice(Instance& instance, BindlessDesc request, std::string_view filter,
-                            bool checkCapacity)
+                            bool checkCapacity, AdapterId* selected = nullptr,
+                            const Surface* surface = nullptr)
         {
-            auto candidates = Take(instance.EnumerateAdapters({.bindless = request}));
+            auto candidates =
+                Take(instance.EnumerateAdapters({.surface = surface, .bindless = request}));
             for (const auto& candidate : candidates)
             {
                 if (std::string_view(candidate.adapter.name).find(filter) == std::string_view::npos)
@@ -89,7 +104,12 @@ namespace origo::rhi::test
                     Require(!rejected.reasons.empty(),
                             "device creation failed to recheck bindless limits");
                 }
-                auto device = Take(instance.CreateDevice(candidate.id, {.bindless = request}));
+                auto device = Take(instance.CreateDevice(
+                    candidate.id, {.presentation = surface, .bindless = request}));
+                if (selected)
+                {
+                    *selected = candidate.id;
+                }
                 const auto info = device.GetBindlessInfo();
                 const auto strategy = instance.GetBackendKind() == BackendKind::Vulkan
                                           ? BindlessStrategy::VulkanMutableV1
@@ -252,23 +272,21 @@ namespace origo::rhi::test
                 Check(list.Barrier(input.GetHandle(), kCopyRead, kShaderRead));
                 Check(list.Barrier(input.GetHandle(), kShaderRead, kConstantRead));
                 Check(list.Barrier(output.GetHandle(), kCopyWrite, kShaderWrite));
-                const std::array<detail::DescriptorReference, 11> descriptors{
-                    tables[0].GetHandle(),
-                    tables[1].GetHandle(),
-                    sampled[0].GetHandle(),
-                    sampled[1].GetHandle(),
-                    raw[0].GetHandle(),
-                    raw[1].GetHandle(),
-                    structured[0].GetHandle(),
-                    structured[1].GetHandle(),
-                    uav.GetHandle(),
-                    samplerA,
-                    samplerB};
+                const std::array<DescriptorReference, 11> descriptors{tables[0].GetHandle(),
+                                                                      tables[1].GetHandle(),
+                                                                      sampled[0].GetHandle(),
+                                                                      sampled[1].GetHandle(),
+                                                                      raw[0].GetHandle(),
+                                                                      raw[1].GetHandle(),
+                                                                      structured[0].GetHandle(),
+                                                                      structured[1].GetHandle(),
+                                                                      uav.GetHandle(),
+                                                                      samplerA,
+                                                                      samplerB};
                 const auto push = std::as_bytes(std::span(fixture.push))
                                       .first(probeShader::kDefaultComputePushSizeBytes);
-                const detail::BindingArguments arguments{
-                    detail::PassConstants{input.GetHandle(), kPassOffset, kPassSize}, push,
-                    descriptors};
+                const BindingArguments arguments{
+                    PassConstants{input.GetHandle(), kPassOffset, kPassSize}, push, descriptors};
                 Check(detail::BindingAccess::RecordCompute(list, arguments, kProbeLayout));
                 compute.Dispatch(queue);
                 Check(list.Barrier(output.GetHandle(), kShaderWrite, kShaderWrite));
@@ -309,9 +327,101 @@ namespace origo::rhi::test
         }
     }
 
+    void ComputeDispatch::Dispatch(Queue& queue)
+    {
+        tests::Require(detail::RhiTestAccess::BindPipeline(queue, m_Pipeline.GetHandle()),
+                       "compute pipeline failed to resolve");
+        RecordTestDispatch(queue);
+    }
+
+    void RunPipelineBindingsProbe(std::span<const std::byte> bytes, std::string_view adapterFilter)
+    {
+        constexpr BindlessDesc bindings{12, 3};
+        auto instance = Take(Instance::Create({GetProbeBackend()}));
+        auto device = CreateDevice(instance, bindings, adapterFilter, false);
+        CheckPipelineBindings(device, bytes);
+        Check(std::move(device).Shutdown());
+    }
+
+    void RunDrawBindingReplacementProbe(std::span<const std::byte> bytes,
+                                        std::string_view adapterFilter)
+    {
+        constexpr Extent2D extent{320, 180};
+        const auto module = GetModuleHandleW(nullptr);
+        const auto window =
+            CreateWindowExW(0, L"STATIC", L"Origo Draw binding replacement", WS_POPUP, 0, 0,
+                            extent.width, extent.height, nullptr, nullptr, module, nullptr);
+        Require(window, std::format("CreateWindowExW failed: {}", GetLastError()));
+        const std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)> owner(
+            window, DestroyWindow);
+        auto instance =
+            Take(Instance::Create({.backend = GetProbeBackend(), .presentation = true}));
+        auto surface = Take(Surface::Create(instance, {window, module}));
+        auto device = CreateDevice(instance, {4, 3}, adapterFilter, false, nullptr, &surface);
+        auto swapchain =
+            Take(Swapchain::Create(device, device.GetGraphicsQueue(), surface, {.extent = extent}));
+        CheckDrawBindingReplacement(device, swapchain, bytes);
+        Check(std::move(swapchain).Shutdown());
+        Check(std::move(device).Shutdown());
+    }
+
+    void RunDrawProbe(std::span<const std::byte> bytes, std::string_view adapterFilter,
+                      DrawProbeCase probe)
+    {
+        constexpr BindlessDesc bindings{2, 3};
+        auto instance = Take(Instance::Create({GetProbeBackend()}));
+        AdapterId selected;
+        auto device = CreateDevice(instance, bindings, adapterFilter, false, &selected);
+        switch (probe)
+        {
+        case DrawProbeCase::VertexCounts:
+            CheckDrawVertexCounts(device, bytes);
+            break;
+        case DrawProbeCase::ColorAttachmentLifetime:
+            CheckColorAttachmentLifetime(device, bytes);
+            break;
+        case DrawProbeCase::SystemValues:
+            CheckDrawSystemValues(device, bytes);
+            break;
+        case DrawProbeCase::VertexPulling:
+            CheckVertexPulling(device, bytes);
+            break;
+        case DrawProbeCase::ReverseZ:
+            CheckReverseZ(device, bytes);
+            break;
+        case DrawProbeCase::DualStageSampling:
+            CheckDualStageSampling(device, bytes);
+            break;
+        case DrawProbeCase::DepthAttachments:
+        {
+            CheckDepthDraw(device, bytes);
+            auto plain = Take(instance.CreateDevice(selected, {}));
+            CheckDepthClear(plain);
+            Check(std::move(plain).Shutdown());
+            break;
+        }
+        case DrawProbeCase::DepthAttachmentRollback:
+            CheckDepthAttachmentRollback(device);
+            break;
+        }
+        Check(std::move(device).Shutdown());
+    }
+
+    void RunGeneratedVerticesProbe(std::span<const std::byte> producer,
+                                   std::span<const std::byte> consumer,
+                                   std::string_view adapterFilter)
+    {
+        constexpr BindlessDesc bindings{3, 3};
+        auto instance = Take(Instance::Create({GetProbeBackend()}));
+        auto device = CreateDevice(instance, bindings, adapterFilter, false);
+        CheckGeneratedVertices(device, producer, consumer);
+        Check(std::move(device).Shutdown());
+    }
+
     std::vector<std::byte> RunBindlessContainerProbe(std::span<const std::byte> bytes,
                                                      const Fixture& fixture, Capacity capacity,
-                                                     std::string_view adapterFilter)
+                                                     std::string_view adapterFilter,
+                                                     const std::filesystem::path& pipelineArtifact)
     {
         const auto opened = shader::ShaderContainer::Open(bytes);
         if (const auto* error = std::get_if<shader::ContainerError>(&opened))
@@ -329,6 +439,7 @@ namespace origo::rhi::test
         {
             auto device = CreateDevice(instance, request, adapterFilter, true);
             auto compute = OpenCompute(device, container);
+            CheckPipelineCreation(device, pipelineArtifact);
             {
                 Scene scene(device, fixture);
                 expected = Readback(device, scene, *compute, fixture);
@@ -355,7 +466,7 @@ namespace origo::rhi::test
         auto device = CreateDevice(instance, request, adapterFilter, false);
         auto compute = OpenCompute(device, container);
         auto scene = std::make_unique<Scene>(device, fixture);
-        auto gate = compute->Block(device, scene->readback.GetHandle());
+        auto gate = BlockQueue(device, scene->readback.GetHandle());
         auto& queue = device.GetGraphicsQueue();
         auto list = Take(queue.Begin());
         static_cast<void>(scene->RecordDispatch(queue, list, *compute, fixture));
@@ -364,6 +475,7 @@ namespace origo::rhi::test
                 "queue gate did not keep the dispatch in flight");
         const auto fault = detail::RhiTestAccess::MarkCompletionUnknown(device);
         scene.reset();
+        compute.reset();
         tests::RequireShutdownError(device, fault, point.GetValue(), 0);
         Require(gate->Finish(point.GetValue()) == expected,
                 "retained native work returned different bytes after shutdown");

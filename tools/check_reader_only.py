@@ -1,4 +1,4 @@
-"""Build and test the shader reader without graphics or shader compiler dependencies."""
+"""Build and test the shader reader without graphics, math or shader compiler dependencies."""
 
 import json
 from pathlib import Path
@@ -20,7 +20,7 @@ cmake_language(SET_DEPENDENCY_PROVIDER reject_reader_dependency
 
 # Check direct paths, tool invocations and library flags outside CMake's package APIs.
 FORBIDDEN_BUILD_INPUT = re.compile(
-    r"""(?<![\w.-])(?:-l)?(?:lib)?(?:src/rhi|tools/shaderc|_deps|"""
+    r"""(?<![\w.-])(?:-l)?(?:lib)?(?:src/rhi|src/math|tools/shaderc|_deps|glm|"""
     r"""vulkansdk|vulkan(?:-1|[-_](?:sdk|headers|loader))?|volk|vma|"""
     r"""d3d12(?:core|sdklayers|ma)?|d3dcompiler(?:_\d+)?|dxgi|dxguid|"""
     r"""agility[-_]?sdk|origo-shaderc|slang(?:c|-compiler|-glslang)?|"""

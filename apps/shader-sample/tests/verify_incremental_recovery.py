@@ -41,7 +41,7 @@ def main():
     logs = build / "shader-recovery-evidence"
     logs.mkdir(exist_ok=True)
     app = build / "apps/shader-sample"
-    generated = app / "generated/origo-shader-sample" / args.configuration / "ToolchainSample"
+    generated = app / "generated/origo-toolchain-sample-shaders" / args.configuration / "ToolchainSample"
     runtime = app / "run" / args.configuration
     deployment = runtime / "shaders/ToolchainSample"
     paths = {"host": runtime / "origo-shader-sample.exe"}

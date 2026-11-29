@@ -1,9 +1,12 @@
 #pragma once
 
+#include <origo/core/EnumFlags.h>
+#include <origo/rhi/BindingArguments.h>
 #include <origo/rhi/Buffer.h>
 #include <origo/rhi/RhiError.h>
 
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <variant>
 
@@ -18,16 +21,19 @@ namespace origo::rhi
         struct TextureSlot;
     }
 
-    enum class PipelineStage
+    enum class PipelineStage : uint32_t
     {
-        None,
-        ColorAttachmentOutput,
-        Copy,
-        Host,
-        VertexShader,
-        FragmentShader,
-        ComputeShader
+        None = 0,
+        ColorAttachmentOutput = 1u << 0,
+        Copy = 1u << 1,
+        Host = 1u << 2,
+        VertexShader = 1u << 3,
+        FragmentShader = 1u << 4,
+        ComputeShader = 1u << 5,
+        DepthTests = 1u << 6
     };
+
+    ORIGO_DEFINE_ENUM_FLAG_OPERATORS(PipelineStage);
 
     enum class Access
     {
@@ -38,12 +44,14 @@ namespace origo::rhi
         HostRead,
         ShaderRead,
         ShaderReadWrite,
-        ConstantRead
+        ConstantRead,
+        DepthAttachmentReadWrite
     };
 
     struct AccessScope
     {
-        // A stage can order execution even when no memory access is specified.
+        // VertexShader | FragmentShader supports ShaderRead and ConstantRead.
+        // A single stage can order execution even when no memory access is specified.
         PipelineStage stage;
         Access access;
     };
@@ -58,7 +66,8 @@ namespace origo::rhi
         Present,
         // Offscreen textures only.
         CopyDestination,
-        ShaderReadOnly
+        ShaderReadOnly,
+        DepthAttachment
     };
 
     struct TextureTransition
@@ -68,6 +77,33 @@ namespace origo::rhi
         // An execution-only scope (nonempty stage, Access::None) requires Undefined layout.
         AccessScope source;
         AccessScope destination;
+    };
+
+    // Rectangles use pixel coordinates measured from the top left of the color attachment.
+    struct Viewport
+    {
+        float x;
+        float y;
+        float width;
+        float height;
+    };
+
+    struct Scissor
+    {
+        uint32_t x;
+        uint32_t y;
+        uint32_t width;
+        uint32_t height;
+    };
+
+    struct DrawArguments
+    {
+        uint32_t firstVertex = 0;
+        uint32_t vertexCount = 0;
+        uint32_t firstInstance = 0;
+        uint32_t instanceCount = 1;
+        Viewport viewport{};
+        Scissor scissor{};
     };
 
     class CommandList
@@ -84,11 +120,22 @@ namespace origo::rhi
                                                       const TextureTransition& transition);
         [[nodiscard]] std::optional<RhiError> Barrier(BufferHandle buffer, AccessScope source,
                                                       AccessScope destination);
-        [[nodiscard]] std::optional<RhiError> BeginRendering(TextureHandle target,
-                                                             const std::array<float, 4>& color);
-        [[nodiscard]] std::optional<RhiError> BeginRendering(const AcquiredImage& image,
-                                                             const std::array<float, 4>& color);
+        // An optional D32 attachment matches the color extent and is cleared to zero.
+        [[nodiscard]] std::optional<RhiError>
+        BeginRendering(TextureHandle target, const std::array<float, 4>& color,
+                       std::optional<TextureHandle> depth = {});
+        [[nodiscard]] std::optional<RhiError>
+        BeginRendering(const AcquiredImage& image, const std::array<float, 4>& color,
+                       std::optional<TextureHandle> depth = {});
         [[nodiscard]] std::optional<RhiError> EndRendering();
+        // Records a non-indexed triangle list within a rendering interval.
+        [[nodiscard]] std::optional<RhiError> Draw(GraphicsPipelineHandle pipeline,
+                                                   const BindingArguments& bindings,
+                                                   const DrawArguments& arguments);
+        // Records compute work outside a rendering interval. Dependencies are explicit barriers.
+        [[nodiscard]] std::optional<RhiError> Dispatch(ComputePipelineHandle pipeline,
+                                                       const BindingArguments& bindings,
+                                                       std::array<uint32_t, 3> groupCount);
         [[nodiscard]] std::optional<RhiError>
         CopyBuffer(BufferHandle source, BufferHandle destination, BufferCopyRegion region);
         [[nodiscard]] std::variant<ReadbackRecord, RhiError>
@@ -115,7 +162,8 @@ namespace origo::rhi
                                                             const TextureTransition& transition);
         [[nodiscard]] std::optional<RhiError> RecordClear(TextureHandle texture,
                                                           const AcquiredImage* image,
-                                                          const std::array<float, 4>& color);
+                                                          const std::array<float, 4>& color,
+                                                          std::optional<TextureHandle> depth);
         [[nodiscard]] std::variant<uint64_t, RhiError>
         RecordBufferCopy(BufferHandle source, BufferHandle destination, BufferCopyRegion region,
                          MemoryUsage destinationMemory, const char* operation);

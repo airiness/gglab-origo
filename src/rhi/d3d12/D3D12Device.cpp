@@ -53,6 +53,15 @@ namespace origo::rhi::d3d12
         allocator.Reset();
     }
 
+    detail::ComputeLimits Device::GetComputeLimits() const
+    {
+        constexpr auto maxGroups = D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+        return {
+            {D3D12_CS_THREAD_GROUP_MAX_X, D3D12_CS_THREAD_GROUP_MAX_Y, D3D12_CS_THREAD_GROUP_MAX_Z},
+            D3D12_CS_THREAD_GROUP_MAX_THREADS_PER_GROUP,
+            {maxGroups, maxGroups, maxGroups}};
+    }
+
     Extent2D Device::MaxColorExtent() const
     {
         return {D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION, D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION};

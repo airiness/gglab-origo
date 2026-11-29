@@ -1,5 +1,6 @@
 #include "ClearCapture.h"
 #include "CommandLine.h"
+#include "DrawTriangle.h"
 #include "ExitCode.h"
 #include "WindowHost.h"
 
@@ -98,7 +99,10 @@ namespace
             return fail(*error);
         }
         auto& instance = std::get<rhi::Instance>(created);
-        auto enumerated = instance.EnumerateAdapters();
+        const auto bindless = options.drawTriangle
+                                  ? std::optional{origo::sandbox::kDrawTriangleBindings}
+                                  : std::nullopt;
+        auto enumerated = instance.EnumerateAdapters({.bindless = bindless});
         if (const auto* error = std::get_if<rhi::RhiError>(&enumerated))
         {
             return fail(*error);
@@ -106,8 +110,8 @@ namespace
         auto selection = rhi::SelectAdapters(
             std::get<std::vector<rhi::AdapterCandidate>>(std::move(enumerated)), requested);
         auto outcome = rhi::CreateOnSelectedAdapter<rhi::Device>(
-            selection, "offscreen device",
-            [&](const rhi::AdapterId& adapter) { return instance.CreateDevice(adapter); });
+            selection, "offscreen device", [&](const rhi::AdapterId& adapter)
+            { return instance.CreateDevice(adapter, {.bindless = bindless}); });
         for (const auto& candidate : selection.candidates)
         {
             std::cout << "Candidate: " << FormatAdapterIdentity(candidate.adapter) << " ("
@@ -139,9 +143,31 @@ namespace
             std::cout << "Enabled features: timelineSemaphore, synchronization2, dynamicRendering\n"
                          "Graphics queue: acquired (index 0)\n";
         }
-        std::cout << "Renderer features (mesh/task, bindless, AS, RayQuery): not checked\n";
-        const auto exitCode = origo::sandbox::CaptureFrames(instance, device, options.colors,
-                                                            options.readbackRowAlignment);
+        if (options.drawTriangle)
+        {
+            std::cout << "DrawTriangle: bindless enabled\n";
+        }
+        else
+        {
+            std::cout << "Renderer features (mesh/task, bindless, AS, RayQuery): not checked\n";
+        }
+        const auto exitCode = [&]
+        {
+            using namespace origo::sandbox;
+            if (!options.drawTriangle)
+            {
+                return CaptureFrames(instance, device, options.colors,
+                                     options.readbackRowAlignment);
+            }
+            auto pipeline = CreateDrawTrianglePipeline(device, kCaptureFormat);
+            if (const auto* error = std::get_if<rhi::RhiError>(&pipeline))
+            {
+                return fail(*error);
+            }
+            return CaptureFrames(instance, device, std::span(&kBlack, 1),
+                                 options.readbackRowAlignment,
+                                 std::get<rhi::OwnedGraphicsPipeline>(pipeline).GetHandle());
+        }();
         if (auto error = std::move(device).Shutdown())
         {
             return exitCode == ExitCode::Success ? fail(*error) : PrintError(*error);

@@ -1,0 +1,8 @@
+{
+  "recipeVersion": 1,
+  "fixture": "offscreen-draw-triangle/v1",
+  "setup": { "target": "offscreen", "format": "RGBA8_UNORM", "resolution": [7, 5] },
+  "steps": [
+    { "id": "triangle", "clear": [0, 0, 0, 1], "capture": "color", "expectRGBA8": [0, 128, 255, 255], "toleranceRGBA8": [0, 1, 0, 0] }
+  ]
+}

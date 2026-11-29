@@ -4,6 +4,8 @@
     {
       "name": "WriteBuffer",
       "source": "WriteBuffer.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": ["ToolchainAbi::Transform", "ToolchainAbi::Nested", "uint"],
       "sharedHeaders": ["SharedLayout.h"],
       "variants": {
         "Boosted": {
@@ -13,7 +15,8 @@
     },
     {
       "name": "DrawTriangle",
-      "source": "DrawTriangle.slang"
+      "source": "DrawTriangle.slang",
+      "binding": "bindless"
     }
   ]
 }

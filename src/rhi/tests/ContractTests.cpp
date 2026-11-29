@@ -276,7 +276,9 @@ int main(int argc, char** argv)
             }
         }
         if (origo::rhi::tests::RunResourceContract(name) ||
-            origo::rhi::tests::RunBindlessContract(name))
+            origo::rhi::tests::RunBindlessContract(name) ||
+            origo::rhi::tests::RunPipelineContract(name) ||
+            origo::rhi::tests::RunCommandRecordingContract(name))
         {
             return 0;
         }

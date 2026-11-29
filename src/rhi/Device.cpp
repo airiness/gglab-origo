@@ -144,6 +144,7 @@ namespace origo::rhi
         if (descriptors)
         {
             graphics.m_Impl->ReleaseStorageForShutdown();
+            resources.CollectPipelines();
             descriptors->Close();
             resources.Collect();
             descriptors.reset();

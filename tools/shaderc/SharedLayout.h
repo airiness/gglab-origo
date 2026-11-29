@@ -35,6 +35,8 @@ namespace origo::shaderc
     };
 
     inline constexpr std::uint64_t kSharedStructAlignment = 16;
+    [[nodiscard]] std::uint64_t GetSharedConstantSize(slang::TypeLayoutReflection& type,
+                                                      const std::string& name);
 
     struct LayoutNode
     {

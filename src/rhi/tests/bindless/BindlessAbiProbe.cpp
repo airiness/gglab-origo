@@ -123,6 +123,9 @@ int main(int argc, char** argv)
         }
         auto capacity = kSmallCapacity;
         std::string_view adapterFilter;
+#ifdef ORIGO_BINDLESS_DEVICE_PROBE
+        std::string_view deviceProbe;
+#endif
         for (int index = 2; index < argc; ++index)
         {
             const std::string_view argument = argv[index];
@@ -134,18 +137,88 @@ int main(int argc, char** argv)
             {
                 capacity = kDefaultCapacity;
             }
+#ifdef ORIGO_BINDLESS_DEVICE_PROBE
+            else if ((argument == "--pipeline-bindings" || argument == "--draw-vertex-counts" ||
+                      argument == "--color-attachment-lifetime" ||
+                      argument == "--draw-system-values" || argument == "--generated-vertices" ||
+                      argument == "--vertex-pulling" || argument == "--reverse-z" ||
+                      argument == "--dual-stage-sampling" ||
+                      argument == "--draw-binding-replacement" ||
+                      argument == "--depth-attachments" ||
+                      argument == "--depth-attachment-rollback") &&
+                     deviceProbe.empty())
+            {
+                deviceProbe = argument;
+            }
+#endif
             else
             {
                 throw std::runtime_error("Unknown argument: " + std::string(argument));
             }
         }
-        const auto fixture = MakeFixture();
 #ifdef ORIGO_BINDLESS_DEVICE_PROBE
         const auto shader = LoadShader<std::byte>(argv[1]);
-        CheckReadback(RunBindlessContainerProbe(shader, fixture, capacity, adapterFilter));
+        if (deviceProbe == "--pipeline-bindings")
+        {
+            RunPipelineBindingsProbe(shader, adapterFilter);
+            return 0;
+        }
+        if (deviceProbe == "--draw-vertex-counts")
+        {
+            RunDrawProbe(shader, adapterFilter, DrawProbeCase::VertexCounts);
+            return 0;
+        }
+        if (deviceProbe == "--color-attachment-lifetime")
+        {
+            RunDrawProbe(shader, adapterFilter, DrawProbeCase::ColorAttachmentLifetime);
+            return 0;
+        }
+        if (deviceProbe == "--draw-system-values")
+        {
+            RunDrawProbe(shader, adapterFilter, DrawProbeCase::SystemValues);
+            return 0;
+        }
+        if (deviceProbe == "--generated-vertices")
+        {
+            const auto producer = LoadShader<std::byte>(
+                std::filesystem::path(argv[1]).parent_path() / "GenerateVertices.orsc");
+            RunGeneratedVerticesProbe(producer, shader, adapterFilter);
+            return 0;
+        }
+        if (deviceProbe == "--vertex-pulling")
+        {
+            RunDrawProbe(shader, adapterFilter, DrawProbeCase::VertexPulling);
+            return 0;
+        }
+        if (deviceProbe == "--reverse-z")
+        {
+            RunDrawProbe(shader, adapterFilter, DrawProbeCase::ReverseZ);
+            return 0;
+        }
+        if (deviceProbe == "--dual-stage-sampling")
+        {
+            RunDrawProbe(shader, adapterFilter, DrawProbeCase::DualStageSampling);
+            return 0;
+        }
+        if (deviceProbe == "--draw-binding-replacement")
+        {
+            RunDrawBindingReplacementProbe(shader, adapterFilter);
+            return 0;
+        }
+        if (deviceProbe == "--depth-attachments" || deviceProbe == "--depth-attachment-rollback")
+        {
+            RunDrawProbe(shader, adapterFilter,
+                         deviceProbe == "--depth-attachments"
+                             ? DrawProbeCase::DepthAttachments
+                             : DrawProbeCase::DepthAttachmentRollback);
+            return 0;
+        }
+        CheckReadback(RunBindlessContainerProbe(shader, MakeFixture(), capacity, adapterFilter,
+                                                std::filesystem::path(argv[1]).parent_path() /
+                                                    "PipelineStages.orsc"));
 #else
         const auto shader = LoadShader<uint32_t>(argv[1]);
-        CheckReadback(RunBindlessProbe(shader, fixture, capacity, adapterFilter));
+        CheckReadback(RunBindlessProbe(shader, MakeFixture(), capacity, adapterFilter));
 #endif
         return 0;
     }

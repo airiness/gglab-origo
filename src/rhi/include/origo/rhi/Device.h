@@ -1,5 +1,7 @@
 #pragma once
 
+#include <origo/rhi/Pipeline.h>
+
 #include <origo/rhi/AdapterInfo.h>
 #include <origo/rhi/Bindless.h>
 #include <origo/rhi/Queue.h>
@@ -43,6 +45,10 @@ namespace origo::rhi
         [[nodiscard]] const AdapterInfo& GetAdapterInfo() const;
         [[nodiscard]] Queue& GetGraphicsQueue();
         [[nodiscard]] std::optional<BindlessInfo> GetBindlessInfo() const;
+        [[nodiscard]] std::variant<OwnedGraphicsPipeline, RhiError>
+        CreateGraphicsPipeline(const GraphicsPipelineDesc& desc);
+        [[nodiscard]] std::variant<OwnedComputePipeline, RhiError>
+        CreateComputePipeline(const ComputePipelineDesc& desc);
         [[nodiscard]] std::variant<OwnedDescriptor<DescriptorKind::SampledTexture>, RhiError>
         CreateSampledTextureView(TextureHandle texture, std::string_view debugName = {});
         [[nodiscard]] std::variant<OwnedDescriptor<DescriptorKind::RawBufferSrv>, RhiError>

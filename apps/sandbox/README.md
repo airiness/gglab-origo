@@ -1,14 +1,13 @@
 # Origo sandbox
 
-`origo-sandbox` clears a Vulkan or D3D12 target in a window or offscreen.
+`origo-sandbox` renders to a Vulkan or D3D12 target in a window or offscreen.
 Build it as described in the
 [repository README](../../README.md). The run results are recorded in the
 branch notes of the [Origo design documents](https://github.com/airiness/gglab-origo-docs).
 
-In Visual Studio, **origo-sandbox** is the default startup project with
-`--list-adapters` as its debugger argument. Clear the argument in the project's
-debugging properties to open the window on F5. Press Ctrl+F5 to
-keep the console open without the debugger.
+In Visual Studio, **origo-sandbox** is the default startup project. F5 launches
+it without arguments and opens the clear-color window. Press Ctrl+F5 to run
+without the debugger.
 
 ## Command line
 
@@ -19,6 +18,18 @@ keep the console open without the debugger.
 | none or `--window` | On Windows, render red for about one second, then cyan until the window is closed. |
 | `--background` | Open the window without activating it. |
 | `--capture-clears R G B A R G B A` | Clear the 7×5 RGBA8 target to two colors in turn and print both readbacks for the recipe runner. Channels are in [0, 1]. |
+| `--draw-triangle` | Present the shader sample in a window. |
+| `--capture-triangle` | Draw the shader sample to the 7×5 RGBA8 target and print the readback. |
+
+The triangle commands require `ORIGO_BUILD_SHADER_SAMPLE` and a shader profile
+for the selected backend: `spirv_1_6` for Vulkan or `sm_6_6` for D3D12. See
+`--help` for the backends that can draw the triangle. If the default backend
+has no matching shader, select a supported one with `--backend`. Clear commands
+do not need either profile.
+
+On Windows and Linux, the sandbox loads its selected configuration's
+`shaders/ToolchainSample/DrawTriangle.orsc` relative to the executable's directory,
+even when launched from `PATH` with a different working directory.
 
 The sandbox defaults to Vulkan when it is enabled and to D3D12 in a D3D12-only
 build. Use `--backend vulkan` or `--backend d3d12` to select a backend explicitly.
@@ -29,7 +40,8 @@ then integrated GPUs, then other devices. It sorts each group by Vulkan UUID
 or D3D12 LUID.
 
 The exit code is 0 on success, 1 on a backend error, a failed check or an
-unknown or ineligible adapter, and 2 on invalid arguments.
+unknown or ineligible adapter, and 2 on invalid arguments (including selecting
+a backend that cannot run a triangle command in this build).
 
 ## Window
 
@@ -68,6 +80,12 @@ and checks both native diagnostic queues. `--desktop-pixels` raises the
 sandbox window without giving it keyboard focus and samples five visible
 client points per observed generation.
 
+Add `--draw-triangle` to exercise the triangle scene through the same window
+lifecycle. The runner checks pipeline reuse across size changes and, with
+`--desktop-pixels`, also samples near the resized client's bottom-right edge.
+A Vulkan `--api-dump` run verifies pipeline creation, viewport, scissor and
+draw arguments against the swapchain generation.
+
 ## Offscreen red/cyan recipe
 
 From the repository root:
@@ -99,7 +117,24 @@ To confirm that verification catches stale data, copy a result directory,
 replace its `cyan.npy` with its `red.npy` and run `--verify` on the copy. It
 must fail at cyan pixel (0, 0).
 
+For the shader sample, pass `--recipe apps/sandbox/recipes/draw-triangle.json`
+to the capture and verify commands. The recipe checks all 35 RGBA8 pixels
+against `(0,128,255,255)` with one quantization level of tolerance in green.
+
 ## Tests
+
+With `BUILD_TESTING=ON`, CTest registers `origo-sandbox-triangle-vulkan` and/or
+`origo-sandbox-triangle-d3d12` for the enabled backends with matching shader profiles.
+From the repository root after building the VS 2026 preset:
+
+```powershell
+ctest --test-dir build/windows-vs2026-x64 -C Develop -L sandbox --output-on-failure
+```
+
+The smoke tests use the deployed executable and shader, launch by name from a
+separate working directory, and check the offscreen recipe's pixels. They do
+not require a desktop or validation layers and skip if adapter selection finds
+no eligible adapter.
 
 The log checks and failure handling of both runners run without a GPU:
 

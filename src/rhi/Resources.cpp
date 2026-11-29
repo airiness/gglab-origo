@@ -67,6 +67,10 @@ namespace origo::rhi
 
     void detail::DeviceResources::Collect()
     {
+        if (!owner.drained)
+        {
+            CollectPipelines();
+        }
         if (const auto value = ReclaimThrough())
         {
             if (owner.descriptors)
@@ -137,9 +141,11 @@ namespace origo::rhi
         {
             return *owner.fault;
         }
+        const bool depth = desc.format == TextureFormat::D32Float;
         const auto extent = owner.backend->MaxColorExtent();
-        if (!detail::IsColorTexture(desc) || desc.width > extent.width ||
-            desc.height > extent.height)
+        if (depth ? !desc.width || !desc.height
+                  : !detail::IsColorTexture(desc) || desc.width > extent.width ||
+                        desc.height > extent.height)
         {
             return detail::UsageError(operation, "unsupported texture description");
         }
@@ -149,7 +155,8 @@ namespace origo::rhi
         {
             allowed = allowed | TextureUsage::Sampled;
         }
-        if (desc.usage == TextureUsage::None || (desc.usage & allowed) != desc.usage)
+        if (depth ? desc.usage != TextureUsage::DepthAttachment
+                  : desc.usage == TextureUsage::None || (desc.usage & allowed) != desc.usage)
         {
             return detail::UsageError(operation, "unsupported texture usage");
         }

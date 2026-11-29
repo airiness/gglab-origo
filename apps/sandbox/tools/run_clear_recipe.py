@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -24,7 +25,8 @@ from tools.vulkan_layers import check_layers, layer_environment, layer_settings
 
 DEFAULT_RECIPE = ROOT / "apps/sandbox/recipes/red-cyan.json"
 DEFAULT_SANDBOX = ROOT / "build/windows-vs2026-x64/Develop/origo-sandbox.exe"
-FRAME_IDS = ("red", "cyan")
+TRIANGLE_FIXTURE = "offscreen-draw-triangle/v1"
+FIXTURE_FRAMES = {"offscreen-clear/v1": ("red", "cyan"), TRIANGLE_FIXTURE: ("triangle",)}
 NPY_MAGIC = b"\x93NUMPY\x01\x00"
 NPY_HEADER_LENGTH = struct.Struct("<H")
 NPY_PREAMBLE_SIZE = len(NPY_MAGIC) + NPY_HEADER_LENGTH.size
@@ -52,18 +54,24 @@ def read_recipe(path):
     source = path.read_bytes()
     recipe = json.loads(source)
     setup = {"target": "offscreen", "format": "RGBA8_UNORM", "resolution": [7, 5]}
-    if (recipe["recipeVersion"] != 1 or recipe["fixture"] != "offscreen-clear/v1"
+    fixture = recipe["fixture"]
+    if (recipe["recipeVersion"] != 1 or fixture not in FIXTURE_FRAMES
             or recipe["setup"] != setup):
-        raise ValueError("Expected offscreen-clear/v1 with a 7x5 offscreen RGBA8_UNORM target")
+        raise ValueError("Expected a supported fixture with a 7x5 offscreen RGBA8_UNORM target")
     steps = recipe["steps"]
-    if [step["id"] for step in steps] != list(FRAME_IDS):
-        raise ValueError("Expected the red and cyan steps in that order")
+    if tuple(step["id"] for step in steps) != FIXTURE_FRAMES[fixture]:
+        raise ValueError(f"Unexpected steps for {fixture}")
     for step in steps:
         clear, expected = step["clear"], step["expectRGBA8"]
         if (step["capture"] != "color" or len(clear) != 4 or len(expected) != 4
                 or not all(type(c) in (int, float) and 0 <= c <= 1 for c in clear)
                 or not all(type(c) is int and 0 <= c <= 255 for c in expected)):
             raise ValueError(f"Invalid color step: {step['id']}")
+        if fixture == TRIANGLE_FIXTURE and clear != [0, 0, 0, 1]:
+            raise ValueError("DrawTriangle uses an opaque black clear")
+        if "toleranceRGBA8" in step and (fixture != TRIANGLE_FIXTURE or
+                                        step["toleranceRGBA8"] != [0, 1, 0, 0]):
+            raise ValueError("DrawTriangle allows one quantization level in green")
     return recipe, hashlib.sha256(source).hexdigest()
 
 
@@ -99,14 +107,17 @@ def read_rgba8_npy(stream, width, height):
     return data
 
 
-def compare_artifact(path, width, height, expected):
+def compare_artifact(path, width, height, expected, tolerance=None):
     with path.open("rb") as stream:
         pixels = read_rgba8_npy(stream, width, height)
     comparison = {"expectedRGBA8": expected, "total": width * height, "matched": 0}
     color = bytes(expected)
+    if tolerance is not None:
+        comparison["toleranceRGBA8"] = tolerance
     for i in range(width * height):
         actual = pixels[i * 4:i * 4 + 4]
-        if actual == color:
+        if actual == color or (tolerance is not None and
+                              all(abs(a - b) <= limit for a, b, limit in zip(actual, color, tolerance))):
             comparison["matched"] += 1
         elif "firstMismatch" not in comparison:
             comparison["firstMismatch"] = {"x": i % width, "y": i // width, "actualRGBA8": list(actual)}
@@ -120,7 +131,7 @@ def require_match(frame_id, comparison):
                          f"expected {comparison['expectedRGBA8']}, got {pixel['actualRGBA8']}")
 
 
-def capture_records(args, recipe, report):
+def capture_records(args, recipe, report, *, launch_from_path=False):
     if args.backend == "d3d12":
         env = os.environ.copy()
         env[D3D12_DEBUG_ENV] = "1" if args.strict_validation else "0"
@@ -138,18 +149,32 @@ def capture_records(args, recipe, report):
         log_name = "loader.log"
     loader = {"log": log_name, "environment": {k: env[k] for k in settings if k in env}}
     report["loader"] = loader
-    command = [str(args.sandbox.resolve()), "--capture-clears"]
-    for step in recipe["steps"]:
-        command.extend(str(c) for c in step["clear"])
+    sandbox = args.sandbox.resolve()
+    command = [str(sandbox)]
+    if recipe["fixture"] == TRIANGLE_FIXTURE:
+        command.append("--capture-triangle")
+    else:
+        command.append("--capture-clears")
+        for step in recipe["steps"]:
+            command.extend(str(c) for c in step["clear"])
     if args.row_alignment is not None:
         command.extend(["--readback-row-alignment", str(args.row_alignment)])
     if args.adapter:
         command.extend(["--adapter", str(args.adapter)])
-    if args.backend == "d3d12":
-        command.extend(["--backend", args.backend])
+    command.extend(["--backend", args.backend])
+    launch = {}
+    if launch_from_path:
+        env["PATH"] = os.pathsep.join(filter(None, (str(sandbox.parent), env.get("PATH"))))
+        executable = shutil.which(sandbox.name, path=env["PATH"])
+        if executable is None or Path(executable).resolve() != sandbox:
+            raise ValueError(f"PATH did not resolve to {sandbox}")
+        # Supply the resolved executable separately so Windows receives the bare name as argv[0].
+        command[0] = sandbox.name
+        launch = {"executable": executable, "cwd": args.output.resolve()}
     log_path = args.output / loader["log"]
     with log_path.open("xb") as log:
-        result = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=60)
+        result = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=60,
+                                **launch)
     report["sandboxExitCode"] = result.returncode
     return read_capture_log(log_path, loader if args.backend == "vulkan" else None)
 
@@ -191,13 +216,16 @@ def read_capture_log(log_path, loader):
 
 def process_frames(args, recipe, report, records):
     width, height = recipe["setup"]["resolution"]
+    steps = recipe["steps"]
     previous = 0
     for record in records:
         kind = record["type"]
         if kind == "error":
             report["backendError"] = record
             index = record["frameIndex"]
-            report["stage"] = f"{FRAME_IDS[index]}: GPU" if index in (0, 1) else "device initialization"
+            report["stage"] = (f"{steps[index]['id']}: GPU"
+                               if type(index) is int and 0 <= index < len(steps)
+                               else "device initialization")
             raise ValueError(f"{record['operation']}: {record['message']}")
         if kind == "device" and "device" not in report:
             if record["backendKind"] != args.backend:
@@ -211,10 +239,10 @@ def process_frames(args, recipe, report, records):
                     raise ValueError(f"Selected GPU differs from the requested {field.upper()}")
             continue
         index = len(report["frames"])
-        if (kind != "frame" or "device" not in report or index >= len(FRAME_IDS)
+        if (kind != "frame" or "device" not in report or index >= len(steps)
                 or record["index"] != index):
             raise ValueError("Unexpected sandbox capture record or frame order")
-        step = recipe["steps"][index]
+        step = steps[index]
         name = step["id"]
         point = record["graphicsTimelineValue"]
         report["stage"] = f"{name}: readback"
@@ -240,10 +268,11 @@ def process_frames(args, recipe, report, records):
             write_rgba8_npy(output, bytes.fromhex(record["bytes"]), width, height,
                             frame["offsetBytes"], frame["rowPitchBytes"])
         report["stage"] = f"{name}: compare"
-        frame["comparison"] = compare_artifact(path, width, height, step["expectRGBA8"])
+        frame["comparison"] = compare_artifact(path, width, height, step["expectRGBA8"],
+                                               step.get("toleranceRGBA8"))
         require_match(name, frame["comparison"])
     report["stage"] = "sandbox completion"
-    if report["sandboxExitCode"] or len(report["frames"]) != len(FRAME_IDS):
+    if report["sandboxExitCode"] or len(report["frames"]) != len(steps):
         raise ValueError(f"Incomplete capture (sandbox exit {report['sandboxExitCode']}); "
                          f"see {report['loader']['log']}")
     check_teardown((args.output / report["loader"]["log"]).read_text(encoding="utf-8", errors="replace"))
@@ -272,7 +301,7 @@ def validation_stage(mode):
     return "D3D12 Debug Layer validation" if mode == D3D12_VALIDATION else "synchronization validation"
 
 
-def capture(args):
+def capture(args, *, launch_from_path=False):
     args.output.mkdir(parents=True, exist_ok=True)
     manifest = args.output / "manifest.json"
     # Claim a run before writing its artifacts, including when two runners start together.
@@ -289,7 +318,7 @@ def capture(args):
         report["stage"] = "sandbox launch"
         report["build"] = {"executable": args.sandbox.name,
                            "sha256": hashlib.sha256(args.sandbox.read_bytes()).hexdigest()}
-        records = capture_records(args, recipe, report)
+        records = capture_records(args, recipe, report, launch_from_path=launch_from_path)
         if args.strict_validation:
             report["stage"] = validation_stage(mode)
             report["validation"] = validation_evidence(args.output, mode)
@@ -317,7 +346,7 @@ def verify(args):
     report = json.loads((args.verify / "manifest.json").read_text(encoding="utf-8"))
     if (report["schemaVersion"] not in VERIFIABLE_SCHEMA_VERSIONS or report["status"] != "passed"
             or report["recipe"]["sha256"] != digest
-            or report["setup"] != recipe["setup"] or len(report["frames"]) != len(FRAME_IDS)):
+            or report["setup"] != recipe["setup"] or len(report["frames"]) != len(recipe["steps"])):
         raise ValueError("Expected a completed run of this recipe")
     validation = report.get("validation", {})
     mode = validation_mode(report.get("device", {}).get("backendKind", "vulkan"))
@@ -337,7 +366,8 @@ def verify(args):
                 or completion["value"] <= previous):
             raise ValueError(f"Invalid artifact identity or completion point for {name}")
         previous = completion["value"]
-        comparison = compare_artifact(args.verify / frame["artifact"], width, height, step["expectRGBA8"])
+        comparison = compare_artifact(args.verify / frame["artifact"], width, height, step["expectRGBA8"],
+                                      step.get("toleranceRGBA8"))
         require_match(name, comparison)
         if frame["comparison"] != comparison:
             raise ValueError(f"{name}: recorded comparison differs from the artifact")

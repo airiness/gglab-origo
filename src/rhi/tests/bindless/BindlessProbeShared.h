@@ -7,11 +7,13 @@
 #define ORIGO_PROBE_SHARED(Name, QualifiedName) struct alignas(16) Name
 #define ORIGO_PROBE_UINT std::uint32_t
 #define ORIGO_PROBE_UINT4 ::origo::shader::SharedVector<std::uint32_t, 4>
+#define ORIGO_PROBE_FLOAT4 ::origo::shader::SharedVector<float, 4>
 #else
 [__AttributeUsage(_AttributeTargets.Struct)] struct OrigoSharedAttribute { string cppType; };
 #define ORIGO_PROBE_SHARED(Name, QualifiedName) [OrigoShared(QualifiedName)] struct Name
 #define ORIGO_PROBE_UINT uint
 #define ORIGO_PROBE_UINT4 uint4
+#define ORIGO_PROBE_FLOAT4 float4
 #endif
 
 namespace BindlessProbeAbi
@@ -53,8 +55,30 @@ namespace BindlessProbeAbi
         ORIGO_PROBE_UINT pass;
         ORIGO_PROBE_UINT push;
     };
+
+    ORIGO_PROBE_SHARED(GeneratedVertex, "BindlessProbeAbi::GeneratedVertex")
+    {
+        ORIGO_PROBE_FLOAT4 positionAndColor;
+    };
+
+    ORIGO_PROBE_SHARED(GeneratedVerticesPush, "BindlessProbeAbi::GeneratedVerticesPush")
+    {
+        ORIGO_PROBE_UINT descriptorIndex;
+        ORIGO_PROBE_UINT triangleIndex;
+        ORIGO_PROBE_UINT padding0;
+        ORIGO_PROBE_UINT padding1;
+    };
+
+    ORIGO_PROBE_SHARED(SampledTextureIndices, "BindlessProbeAbi::SampledTextureIndices")
+    {
+        ORIGO_PROBE_UINT textureIndex;
+        ORIGO_PROBE_UINT samplerIndex;
+        ORIGO_PROBE_UINT padding0;
+        ORIGO_PROBE_UINT padding1;
+    };
 }
 
+#undef ORIGO_PROBE_FLOAT4
 #undef ORIGO_PROBE_UINT4
 #undef ORIGO_PROBE_UINT
 #undef ORIGO_PROBE_SHARED
