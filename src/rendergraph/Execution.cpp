@@ -143,13 +143,11 @@ namespace origo::rendergraph::detail
     class Recorder
     {
     public:
-        Recorder(const Graph& graph, const ExecutionPlan& plan, rhi::Device& device,
-                 TransientPool* pool, CapturePool* capturePool = nullptr,
-                 std::vector<PlannedCapture> captures = {}, rhi::Swapchain* swapchain = nullptr,
-                 rhi::AcquiredImage* image = nullptr)
-            : m_Graph(graph), m_Plan(plan), m_Device(device), m_Pool(pool),
-              m_CapturePool(capturePool), m_CapturePlan(std::move(captures)),
-              m_Swapchain(swapchain), m_Image(image)
+        Recorder(const ExecutionPlan& plan, rhi::Device& device, TransientPool* pool,
+                 CapturePool* capturePool = nullptr, std::vector<PlannedCapture> captures = {},
+                 rhi::Swapchain* swapchain = nullptr, rhi::AcquiredImage* image = nullptr)
+            : m_Plan(plan), m_Device(device), m_Pool(pool), m_CapturePool(capturePool),
+              m_CapturePlan(std::move(captures)), m_Swapchain(swapchain), m_Image(image)
         {
         }
 
@@ -601,9 +599,7 @@ namespace origo::rendergraph::detail
             const auto importedCount =
                 std::ranges::count_if(resources, [](const PlannedResource& resource)
                                       { return resource.origin == ResourceOrigin::Imported; });
-            if (m_Graph.m_Id != m_Plan.m_GraphId ||
-                m_Graph.m_Resources.size() != resources.size() ||
-                imports.size() != static_cast<size_t>(importedCount))
+            if (imports.size() != static_cast<size_t>(importedCount))
             {
                 return Invalid("imports must match the resources of the compiled graph");
             }
@@ -617,15 +613,13 @@ namespace origo::rendergraph::detail
                 if (index >= resources.size() || m_Imports[index] ||
                     resources[index].origin != ResourceOrigin::Imported)
                 {
-                    return Invalid(
-                        "offscreen recording requires one imported binding per resource");
+                    return Invalid("recording requires one binding per imported resource");
                 }
                 const auto& resource = resources[index];
                 const auto checkHandle = [&](auto handle) -> std::optional<rhi::RhiError>
                 {
                     using Handle = decltype(handle);
-                    const auto* compiled =
-                        std::get_if<Handle>(&m_Graph.m_Resources[index].identity);
+                    const auto* compiled = std::get_if<Handle>(&m_Plan.m_ImportHandles[index]);
                     if (!compiled || *compiled != handle)
                     {
                         return Invalid("import handle differs from the declared resource");
@@ -811,7 +805,7 @@ namespace origo::rendergraph::detail
             for (const auto& callback : callbacks)
             {
                 const auto& pass = callback.pass;
-                if (pass.m_Graph != m_Graph.m_Id || pass.m_Index >= passes.size() ||
+                if (pass.m_Graph != m_Plan.m_GraphId || pass.m_Index >= passes.size() ||
                     m_Callbacks[pass.m_Index])
                 {
                     return Invalid("callback does not name a unique pass in the plan");
@@ -1291,7 +1285,6 @@ namespace origo::rendergraph::detail
 
         rhi::CommandList& List() const { return *m_Batch->m_List; }
 
-        const Graph& m_Graph;
         const ExecutionPlan& m_Plan;
         rhi::Device& m_Device;
         TransientPool* m_Pool;
@@ -1356,11 +1349,11 @@ namespace origo::rendergraph
     }
 
     std::variant<ExecutionBatch, rhi::RhiError>
-    RecordOffscreen(const Graph& graph, const ExecutionPlan& plan, rhi::Device& device,
+    RecordOffscreen(const ExecutionPlan& plan, rhi::Device& device,
                     std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
                     TransientPool* pool)
     {
-        auto result = detail::Recorder(graph, plan, device, pool).Record(imports, callbacks);
+        auto result = detail::Recorder(plan, device, pool).Record(imports, callbacks);
         if (auto* error = std::get_if<rhi::RhiError>(&result))
         {
             return std::move(*error);
@@ -1369,7 +1362,7 @@ namespace origo::rendergraph
     }
 
     std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic>
-    RecordOffscreen(const Graph& graph, const ExecutionPlan& plan, rhi::Device& device,
+    RecordOffscreen(const ExecutionPlan& plan, rhi::Device& device,
                     std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
                     TransientPool* pool, CapturePool& capturePool,
                     std::span<const CaptureRequest> requests)
@@ -1379,18 +1372,17 @@ namespace origo::rendergraph
         {
             return *error;
         }
-        return detail::Recorder(graph, plan, device, pool, &capturePool,
+        return detail::Recorder(plan, device, pool, &capturePool,
                                 std::get<std::vector<PlannedCapture>>(std::move(captures)))
             .Record(imports, callbacks);
     }
 
     std::variant<ExecutionBatch, rhi::RhiError>
-    RecordWindowed(const Graph& graph, const ExecutionPlan& plan, rhi::Device& device,
-                   rhi::Swapchain& swapchain, rhi::AcquiredImage&& image,
-                   std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
-                   TransientPool* pool)
+    RecordWindowed(const ExecutionPlan& plan, rhi::Device& device, rhi::Swapchain& swapchain,
+                   rhi::AcquiredImage&& image, std::span<const ImportBinding> imports,
+                   std::span<const PassCallback> callbacks, TransientPool* pool)
     {
-        auto result = detail::Recorder(graph, plan, device, pool, nullptr, {}, &swapchain, &image)
+        auto result = detail::Recorder(plan, device, pool, nullptr, {}, &swapchain, &image)
                           .Record(imports, callbacks);
         if (auto* error = std::get_if<rhi::RhiError>(&result))
         {

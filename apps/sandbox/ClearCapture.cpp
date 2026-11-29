@@ -213,7 +213,7 @@ namespace origo::sandbox
                                                             context.CopyTextureToReadback(
                                                                 source, output.token, layout));
                                                     }}}};
-            auto recorded = RecordOffscreen(graph, plan, device, imports, callbacks, &pool);
+            auto recorded = RecordOffscreen(plan, device, imports, callbacks, &pool);
             if (auto* error = std::get_if<rhi::RhiError>(&recorded))
             {
                 return std::move(*error);

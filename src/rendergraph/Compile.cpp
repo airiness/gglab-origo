@@ -315,6 +315,7 @@ namespace origo::rendergraph::detail
         std::optional<GraphDiagnostic> InitializeResources()
         {
             m_Plan.m_Resources.reserve(m_Graph.m_Resources.size());
+            m_Plan.m_ImportHandles.resize(m_Graph.m_Resources.size());
             m_State.resize(m_Graph.m_Resources.size());
             for (ResourceIndex index = 0; index < m_Graph.m_Resources.size(); ++index)
             {
@@ -339,6 +340,16 @@ namespace origo::rendergraph::detail
                     declaration.identity == Graph::ImportIdentity{rhi::BufferHandle{}})
                 {
                     return error(Code::InvalidImport, whole);
+                }
+                if (const auto* textureHandle =
+                        std::get_if<rhi::TextureHandle>(&declaration.identity))
+                {
+                    m_Plan.m_ImportHandles[index] = *textureHandle;
+                }
+                else if (const auto* bufferHandle =
+                             std::get_if<rhi::BufferHandle>(&declaration.identity))
+                {
+                    m_Plan.m_ImportHandles[index] = *bufferHandle;
                 }
 
                 auto& state = m_State[index];

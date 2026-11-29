@@ -20,8 +20,8 @@ namespace
 {
     namespace rg = origo::rendergraph;
     using RecordFunction = std::variant<rg::ExecutionBatch, origo::rhi::RhiError> (*)(
-        const rg::Graph&, const rg::ExecutionPlan&, origo::rhi::Device&,
-        std::span<const rg::ImportBinding>, std::span<const rg::PassCallback>, rg::TransientPool*);
+        const rg::ExecutionPlan&, origo::rhi::Device&, std::span<const rg::ImportBinding>,
+        std::span<const rg::PassCallback>, rg::TransientPool*);
 
     // Reference the execution library at link time without opening a device.
     RecordFunction volatile recordOffscreen = &rg::RecordOffscreen;

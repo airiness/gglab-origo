@@ -330,14 +330,15 @@ namespace origo::rendergraph
         bool m_CancelOnly = false;
     };
 
+    // The plan holds the declared import identities and can be recorded after its Graph is destroyed.
     // Preflight failures return an error. Once a list is acquired, failures return a cancel-only batch.
     [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError>
-    RecordOffscreen(const Graph& graph, const ExecutionPlan& plan, rhi::Device& device,
+    RecordOffscreen(const ExecutionPlan& plan, rhi::Device& device,
                     std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
                     TransientPool* pool = nullptr);
 
     [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic>
-    RecordOffscreen(const Graph& graph, const ExecutionPlan& plan, rhi::Device& device,
+    RecordOffscreen(const ExecutionPlan& plan, rhi::Device& device,
                     std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
                     TransientPool* pool, CapturePool& capturePool,
                     std::span<const CaptureRequest> captures);
@@ -345,8 +346,7 @@ namespace origo::rendergraph
     // A preflight error leaves the acquisition with the caller. A batch owns it until
     // SubmitWindow or CancelWindow returns the token for host presentation.
     [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError>
-    RecordWindowed(const Graph& graph, const ExecutionPlan& plan, rhi::Device& device,
-                   rhi::Swapchain& swapchain, rhi::AcquiredImage&& image,
-                   std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
-                   TransientPool* pool = nullptr);
+    RecordWindowed(const ExecutionPlan& plan, rhi::Device& device, rhi::Swapchain& swapchain,
+                   rhi::AcquiredImage&& image, std::span<const ImportBinding> imports,
+                   std::span<const PassCallback> callbacks, TransientPool* pool = nullptr);
 }

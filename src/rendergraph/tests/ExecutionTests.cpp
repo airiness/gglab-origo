@@ -6,6 +6,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace
 {
@@ -54,7 +55,78 @@ namespace
         static_cast<void>(graph.UseAttachment(pass, color, {}, {}));
         const auto plan = Take(graph.Compile());
         const std::array imports{ImportBinding{0, owner}};
-        return Take(RecordOffscreen(graph, plan, device, imports, {}));
+        return Take(RecordOffscreen(plan, device, imports, {}));
+    }
+
+    void TestPlanOutlivesGraph()
+    {
+        rhi::test::TestDevice fixture;
+        auto& device = fixture.GetDevice();
+        auto texture = Take(device.CreateTexture(kColor));
+        const auto declared = texture.GetHandle();
+        ImportedResource owner(declared);
+        auto otherTexture = Take(device.CreateTexture(kColor));
+        ImportedResource other(otherTexture.GetHandle());
+
+        const auto [plan, pass] = [&]
+        {
+            Graph graph;
+            const auto color =
+                graph.ImportTexture("Color", declared, {kColor}, owner.GetSnapshot());
+            const auto clear = graph.AddPass("Clear", PassKind::Graphics);
+            static_cast<void>(graph.UseAttachment(clear, color, {}, {}));
+            return std::pair{Take(graph.Compile()), clear};
+        }();
+
+        size_t callbacksRun = 0;
+        const auto clear = [&](GraphicsContext&) { ++callbacksRun; };
+        const std::array callbacks{PassCallback{pass, GraphicsCallback{clear}}};
+        const std::array imports{ImportBinding{0, owner}};
+        const auto rejectWrongHandle = [&](ImportedResource& wrong)
+        {
+            const std::array bindings{ImportBinding{0, wrong}};
+            const auto rejected = RecordOffscreen(plan, device, bindings, callbacks);
+            const auto* error = std::get_if<rhi::RhiError>(&rejected);
+            Check(error && error->kind == rhi::RhiErrorKind::InvalidUsage &&
+                      error->message == "import handle differs from the declared resource",
+                  "same-spec imports must match the plan's declared handle");
+        };
+        rejectWrongHandle(other);
+        const auto foreignPass = []
+        {
+            Graph graph;
+            return graph.AddPass("Clear", PassKind::Graphics);
+        }();
+        const std::array foreignCallbacks{PassCallback{foreignPass, GraphicsCallback{clear}}};
+        Check(std::holds_alternative<rhi::RhiError>(
+                  RecordOffscreen(plan, device, imports, foreignCallbacks)) &&
+                  callbacksRun == 0 && fixture.GetSubmitAttempts() == 0,
+              "preflight must reject a pass from another graph before invoking callbacks");
+
+        auto recorded = Take(RecordOffscreen(plan, device, imports, callbacks));
+        Check(!recorded.GetRecordingError() && callbacksRun == 1 &&
+                  owner.GetSnapshot().stateRevision == 0,
+              "the detached plan must record its callback without publishing import state");
+        const auto sent = Take(recorded.Submit());
+        const auto lastUse = owner.GetLastUse();
+        Check(owner.GetSnapshot().stateRevision == 1 && lastUse &&
+                  device.GetGraphicsQueue().Owns(*lastUse) &&
+                  lastUse->GetValue() == sent.point.GetValue(),
+              "submitting a detached plan must publish the declared import");
+        fixture.Complete(sent.point);
+
+        texture.Reset();
+        auto replacement = Take(device.CreateTexture(kColor));
+        ImportedResource recycled(replacement.GetHandle());
+        rejectWrongHandle(recycled);
+        ImportedResource retired(declared);
+        const std::array expired{ImportBinding{0, retired}};
+        const auto rejected = RecordOffscreen(plan, device, expired, callbacks);
+        const auto* error = std::get_if<rhi::RhiError>(&rejected);
+        Check(error && error->kind == rhi::RhiErrorKind::InvalidUsage &&
+                  error->operation == "query texture description" && callbacksRun == 1 &&
+                  fixture.GetSubmitAttempts() == 1 && !fixture.HasBackendViolations(),
+              "the original handle still has to be live when recording a detached plan");
     }
 
     void TestRetryAndCancellation()
@@ -148,7 +220,7 @@ namespace
         CapturePool tiny(device, {1, footprint.sizeBytes - 1});
         constexpr TextureRange color{};
 
-        const auto record = [&](CapturePool& captures, size_t count)
+        const auto compile = [&]
         {
             Graph graph;
             const auto imported =
@@ -159,11 +231,16 @@ namespace
             const auto second = graph.AddPass("Clear cyan", PassKind::Graphics);
             const auto cyan =
                 graph.UseAttachment(second, red.version, color, {.clearColor = {0, 1, 1, 1}});
-            const std::array imports{ImportBinding{0, state}};
             const std::array requests{CaptureRequest{red.token, CapturePosition::After, color},
                                       CaptureRequest{cyan.token, CapturePosition::After, color}};
-            return RecordOffscreen(graph, Take(graph.Compile()), device, imports, {}, nullptr,
-                                   captures, std::span(requests).first(count));
+            return std::pair{Take(graph.Compile()), requests};
+        };
+        const auto record = [&](CapturePool& captures, size_t count)
+        {
+            const auto [plan, requests] = compile();
+            const std::array imports{ImportBinding{0, state}};
+            return RecordOffscreen(plan, device, imports, {}, nullptr, captures,
+                                   std::span(requests).first(count));
         };
 
         const auto missingBytes = std::get<CaptureDiagnostic>(record(tiny, 1));
@@ -225,12 +302,12 @@ namespace
         const auto pass = graph.AddPass("Clear", PassKind::Graphics);
         const auto clear = graph.UseAttachment(pass, target, {}, {});
         const auto plan = Take(graph.Compile());
-        auto plain = Take(RecordOffscreen(graph, plan, device, {}, {}, &transients));
+        auto plain = Take(RecordOffscreen(plan, device, {}, {}, &transients));
         fixture.Complete(Take(plain.Submit()).point);
         const std::array requests{
             CaptureRequest{clear.token, CapturePosition::After, TextureRange{}}};
         auto observed =
-            Take(RecordOffscreen(graph, plan, device, {}, {}, &transients, captures, requests));
+            Take(RecordOffscreen(plan, device, {}, {}, &transients, captures, requests));
         const bool distinct = observed.GetTransientAllocations().front().allocation !=
                               plain.GetTransientAllocations().front().allocation;
         const auto capturedUsage =
@@ -253,7 +330,7 @@ namespace
         ImportedResource intermediate(texture.GetHandle());
         auto first = RecordClear(device, texture.GetHandle(), intermediate);
         const auto v1 = Take(first.Submit());
-        const auto build = [&](rhi::AcquiredImage&& image, bool exportPresent)
+        const auto compile = [&](bool exportPresent)
         {
             const auto info = swapchain.GetInfo();
             Graph graph;
@@ -272,9 +349,13 @@ namespace
             {
                 graph.Export(color.version, {Usage::Present}, TextureRange{});
             }
+            return Take(graph.Compile());
+        };
+        const auto build = [&](rhi::AcquiredImage&& image, bool exportPresent)
+        {
+            const auto plan = compile(exportPresent);
             const std::array imports{ImportBinding{0, intermediate}};
-            return RecordWindowed(graph, Take(graph.Compile()), device, swapchain, std::move(image),
-                                  imports, {});
+            return RecordWindowed(plan, device, swapchain, std::move(image), imports, {});
         };
 
         auto image = Take(swapchain.Acquire(0));
@@ -412,7 +493,7 @@ namespace
                                                             workSrc, rbDst.token,
                                                             {0, 0, kBytes.sizeBytes}));
                                                     }}}};
-        auto batch = Take(RecordOffscreen(graph, plan, device, imports, callbacks));
+        auto batch = Take(RecordOffscreen(plan, device, imports, callbacks));
         if (recording != CopyRecording::Full && recording != CopyRecording::Adjacent)
         {
             const bool failed = batch.GetRecordingError().has_value();
@@ -435,7 +516,7 @@ namespace
               "a read advances state but preserves the content revision");
         Check(!fixture.HasBackendViolations(), "the fake backend observed no lifetime violation");
 
-        const auto stale = RecordOffscreen(graph, plan, device, imports, callbacks);
+        const auto stale = RecordOffscreen(plan, device, imports, callbacks);
         Check(std::holds_alternative<rhi::RhiError>(stale),
               "an expired import snapshot must fail preflight");
     }
@@ -459,7 +540,7 @@ namespace
                     static_cast<void>(graph.UseAttachment(next, other, {}, {}));
                 }
                 const auto plan = Take(graph.Compile());
-                return Take(RecordOffscreen(graph, plan, device, {}, {}, &pool));
+                return Take(RecordOffscreen(plan, device, {}, {}, &pool));
             };
 
             auto first = record(true);
@@ -537,17 +618,20 @@ namespace
               "CPU byte validity must be exact");
         Check(!owner.WriteBuffer(device, 16, data), "publish remaining CPU data");
 
-        Graph graph;
-        const std::array callbacks{compile(graph, owner.GetSnapshot())};
-        const auto plan = Take(graph.Compile());
+        const auto [plan, callbacks] = [&]
+        {
+            Graph graph;
+            std::array callbacks{compile(graph, owner.GetSnapshot())};
+            return std::pair{Take(graph.Compile()), std::move(callbacks)};
+        }();
         const std::array imports{ImportBinding{0, owner}, ImportBinding{1, destination}};
         const auto published = owner.GetSnapshot();
-        auto pending = Take(RecordOffscreen(graph, plan, device, imports, callbacks));
+        auto pending = Take(RecordOffscreen(plan, device, imports, callbacks));
         const auto busy = owner.WriteBuffer(device, 0, std::span{data}.first(4));
         Check(busy && busy->kind == rhi::RhiErrorKind::InvalidUsage && !pending.Cancel() &&
                   owner.GetSnapshot() == published,
               "pending rejection and cancellation must preserve the CPU publication");
-        auto inFlight = Take(RecordOffscreen(graph, plan, device, imports, callbacks));
+        auto inFlight = Take(RecordOffscreen(plan, device, imports, callbacks));
         const auto submitted = Take(inFlight.Submit());
         const auto before = owner.GetSnapshot();
         const auto queued = owner.WriteBuffer(device, 0, std::span{data}.first(4));
@@ -571,7 +655,7 @@ namespace
         static_cast<void>(compile(repaired, owner.GetSnapshot()));
         static_cast<void>(Take(repaired.Compile()));
         Check(std::holds_alternative<rhi::RhiError>(
-                  RecordOffscreen(graph, plan, device, imports, callbacks)),
+                  RecordOffscreen(plan, device, imports, callbacks)),
               "a graph compiled before the CPU publication cannot record with it");
     }
 
@@ -668,7 +752,7 @@ namespace
 
         // The logical plan can be queried independently of the single-command RHI alias rule.
         const auto plan = Take(graph.Compile({.sharedBufferUavBindings = true}));
-        auto batch = Take(RecordOffscreen(graph, plan, device, {}, callbacks, &pool));
+        auto batch = Take(RecordOffscreen(plan, device, {}, callbacks, &pool));
         const auto recorded = batch.GetRecordingError();
         const bool rejected = std::holds_alternative<rhi::RhiError>(batch.Submit());
         const auto cancelled = batch.Cancel();
@@ -683,6 +767,7 @@ int main()
 {
     try
     {
+        TestPlanOutlivesGraph();
         TestRetryAndCancellation();
         TestCaptureSettlement();
         TestWindowSettlement();

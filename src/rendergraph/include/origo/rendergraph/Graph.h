@@ -374,8 +374,12 @@ namespace origo::rendergraph
         friend struct detail::CapturePlanner;
         ExecutionPlan() = default;
 
+        using ImportHandle = std::variant<std::monostate, rhi::TextureHandle, rhi::BufferHandle>;
+
         uint64_t m_GraphId;
         std::vector<PlannedResource> m_Resources;
+        // Indexed by resource slot. A handle preserves identity without owning the resource.
+        std::vector<ImportHandle> m_ImportHandles;
         std::vector<PlannedPass> m_Passes;
         std::vector<PlannedAccess> m_Exports;
         std::vector<std::vector<ContentSource>> m_FinalContents;
@@ -449,7 +453,6 @@ namespace origo::rendergraph
 
     private:
         friend class detail::GraphCompiler;
-        friend class detail::Recorder;
         friend struct detail::GraphTestAccess;
 
         struct AcquiredSlot

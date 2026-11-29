@@ -249,7 +249,7 @@ namespace
                                  ImportBinding{2, readbackStateA},
                                  ImportBinding{3, readbackStateB}};
         const auto plan = std::get<ExecutionPlan>(graph.Compile());
-        auto batch = Take(RecordOffscreen(graph, plan, device, imports, callbacks, &pool));
+        auto batch = Take(RecordOffscreen(plan, device, imports, callbacks, &pool));
         if (const auto error = batch.GetRecordingError())
         {
             Check(batch.Cancel());

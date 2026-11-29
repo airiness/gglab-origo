@@ -239,10 +239,9 @@ namespace
         {
             const auto plan = std::get<ExecutionPlan>(
                 graph.Compile({.textureSubresources = true, .combinedShaderReadStages = true}));
-            auto batch =
-                captures ? Take(RecordOffscreen(graph, plan, device, imports, callbacks, &pool,
-                                                *captures, requests))
-                         : Take(RecordOffscreen(graph, plan, device, imports, callbacks, &pool));
+            auto batch = captures ? Take(RecordOffscreen(plan, device, imports, callbacks, &pool,
+                                                         *captures, requests))
+                                  : Take(RecordOffscreen(plan, device, imports, callbacks, &pool));
             if (const auto error = batch.GetRecordingError())
             {
                 static_cast<void>(batch.Cancel());
@@ -881,8 +880,7 @@ namespace
         if (outcome == ReaderOutcome::MissingVisibility)
         {
             const auto issue = std::get<GraphDiagnostic>(PlanSynchronization(plan));
-            const auto failed =
-                RecordOffscreen(b.graph, plan, device, b.imports, b.callbacks, &b.pool);
+            const auto failed = RecordOffscreen(plan, device, b.imports, b.callbacks, &b.pool);
             const auto* error = std::get_if<rhi::RhiError>(&failed);
             Require(issue.code == DiagnosticCode::MissingVisibility && issue.missingScope &&
                         issue.missingScope->stage == Stage::FragmentShader && error &&
@@ -891,8 +889,7 @@ namespace
         }
         else if (outcome == ReaderOutcome::Cancelled)
         {
-            auto batch =
-                Take(RecordOffscreen(b.graph, plan, device, b.imports, b.callbacks, &b.pool));
+            auto batch = Take(RecordOffscreen(plan, device, b.imports, b.callbacks, &b.pool));
             const auto recording = batch.GetRecordingError();
             Check(batch.Cancel());
             Check(recording);
@@ -1078,9 +1075,8 @@ namespace
             const auto color =
                 Sample(fixture, input, output, pipeline, Stage::FragmentShader, info.extent);
             graph.Export(color.version, {Usage::Present}, TextureRange{});
-            return Take(RecordWindowed(graph, std::get<ExecutionPlan>(graph.Compile()), device,
-                                       swapchain, std::move(image), fixture.imports,
-                                       fixture.callbacks));
+            return Take(RecordWindowed(std::get<ExecutionPlan>(graph.Compile()), device, swapchain,
+                                       std::move(image), fixture.imports, fixture.callbacks));
         };
         const auto presentV2 = [&](rhi::SyncPoint v1)
         {

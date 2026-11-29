@@ -470,7 +470,7 @@ namespace origo::sandbox
                                         }}});
             frame.graph.Export(target.version, {rg::Usage::Sampled, Stage::FragmentShader},
                                rg::TextureRange{});
-            auto batch = Take(rg::RecordOffscreen(frame.graph, Take(frame.graph.Compile()), device,
+            auto batch = Take(rg::RecordOffscreen(Take(frame.graph.Compile()), device,
                                                   frame.imports, frame.callbacks));
             static_cast<void>(Submit(batch));
             atlas->ClearTexData();
@@ -514,7 +514,7 @@ namespace origo::sandbox
             const auto color = frame.graph.UseAttachment(clear, target, {}, ops);
             frame.graph.Export(color.version, {rg::Usage::Sampled, Stage::FragmentShader},
                                rg::TextureRange{});
-            auto batch = Take(rg::RecordOffscreen(frame.graph, Take(frame.graph.Compile()), device,
+            auto batch = Take(rg::RecordOffscreen(Take(frame.graph.Compile()), device,
                                                   frame.imports, frame.callbacks));
             const auto submitted = Submit(batch);
             if (appliedBackground != alternate)
@@ -682,8 +682,8 @@ namespace origo::sandbox
             rg::CapturePool captures(device, {1, footprint.sizeBytes});
             const std::array requests{
                 rg::CaptureRequest{output.token, rg::CapturePosition::After, rg::TextureRange{}}};
-            auto batch = Take(rg::RecordOffscreen(frame.graph, plan, device, frame.imports,
-                                                  frame.callbacks, &pool, captures, requests));
+            auto batch = Take(rg::RecordOffscreen(plan, device, frame.imports, frame.callbacks,
+                                                  &pool, captures, requests));
             auto submitted = Submit(batch);
             Require(submitted.point.GetValue() == v1.GetValue() + 1,
                     "the captured output must use the next graphics submission after V1");
@@ -741,8 +741,8 @@ namespace origo::sandbox
             }
             auto image = Take(std::move(acquired));
             const bool suboptimal = image.IsSuboptimal();
-            auto recorded = rg::RecordWindowed(frame.graph, plan, device, swapchain,
-                                               std::move(image), frame.imports, frame.callbacks);
+            auto recorded = rg::RecordWindowed(plan, device, swapchain, std::move(image),
+                                               frame.imports, frame.callbacks);
             if (const auto* error = std::get_if<rhi::RhiError>(&recorded))
             {
                 ReturnAcquisition(swapchain, std::move(image));
