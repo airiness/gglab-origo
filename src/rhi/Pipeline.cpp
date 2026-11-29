@@ -79,6 +79,8 @@ namespace origo::rhi
             !Compatible(desc.vertex.pushSizeBytes, desc.fragment.pushSizeBytes) ||
             (desc.cullMode != CullMode::None && desc.cullMode != CullMode::Back) ||
             (desc.depthFormat && *desc.depthFormat != TextureFormat::D32Float) ||
+            (desc.colorBlend != ColorBlendMode::Opaque &&
+             desc.colorBlend != ColorBlendMode::Alpha) ||
             (desc.colorFormat != TextureFormat::Rgba8Unorm &&
              desc.colorFormat != TextureFormat::Rgba8Srgb &&
              desc.colorFormat != TextureFormat::Bgra8Unorm &&

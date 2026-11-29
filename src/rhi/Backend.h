@@ -82,6 +82,15 @@ namespace origo::rhi::detail
         Graphics
     };
 
+    struct DepthTarget
+    {
+        TextureBackend& texture;
+        TextureSubresource subresource;
+        AttachmentLoadOp load;
+        AttachmentStoreOp store;
+        float clearDepth;
+    };
+
     struct CommandStorage
     {
         virtual ~CommandStorage() = default;
@@ -94,11 +103,10 @@ namespace origo::rhi::detail
                              TextureSubresourceRange range = {}) = 0;
         virtual void Barrier(BufferBackend& buffer, AccessScope source,
                              AccessScope destination) = 0;
-        virtual void BeginClear(TextureBackend& texture, const TextureDesc& desc,
-                                const std::array<float, 4>& color, TextureBackend* depth = nullptr,
-                                TextureSubresource target = {},
-                                TextureSubresource depthSubresource = {}) = 0;
-        virtual void EndClear() = 0;
+        virtual void BeginRendering(TextureBackend& texture, const TextureDesc& desc,
+                                    const ColorAttachmentOps& color, TextureSubresource target = {},
+                                    const std::optional<DepthTarget>& depth = {}) = 0;
+        virtual void EndRendering() = 0;
         virtual void Dispatch(std::array<uint32_t, 3> groupCount) = 0;
         virtual void Draw(const DrawArguments& arguments) = 0;
         virtual void Copy(BufferBackend& source, BufferBackend& destination,

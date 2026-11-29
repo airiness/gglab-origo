@@ -168,9 +168,10 @@ namespace origo::rhi
         void RecordBufferBarrier(detail::BufferSlot& buffer, AccessScope source,
                                  AccessScope destination);
         [[nodiscard]] std::optional<RhiError>
-        RecordBeginRendering(detail::TextureSlot& texture, const std::array<float, 4>& color,
-                             detail::TextureSlot* depth, const char* operation,
-                             TextureSubresource target, TextureSubresource depthSubresource);
+        RecordBeginRendering(detail::TextureSlot& texture, TextureSubresource target,
+                             const ColorAttachmentOps& color, detail::TextureSlot* depth,
+                             const std::optional<DepthAttachment>& depthAttachment,
+                             const char* operation);
         void RecordEndRendering();
         [[nodiscard]] uint64_t RecordBufferCopy(detail::BufferSlot& source,
                                                 detail::BufferSlot& destination,

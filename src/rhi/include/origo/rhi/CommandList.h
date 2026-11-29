@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <variant>
 
@@ -52,7 +53,8 @@ namespace origo::rhi
         ShaderRead,
         ShaderReadWrite,
         ConstantRead,
-        DepthAttachmentReadWrite
+        DepthAttachmentReadWrite,
+        ColorAttachmentReadWrite
     };
 
     struct AccessScope
@@ -114,6 +116,41 @@ namespace origo::rhi
         Scissor scissor{};
     };
 
+    enum class AttachmentLoadOp
+    {
+        Clear,
+        Load,
+        Discard
+    };
+
+    enum class AttachmentStoreOp
+    {
+        Store,
+        Discard
+    };
+
+    struct ColorAttachmentOps
+    {
+        AttachmentLoadOp load = AttachmentLoadOp::Clear;
+        AttachmentStoreOp store = AttachmentStoreOp::Store;
+        std::array<float, 4> clearColor{};
+    };
+
+    struct DepthAttachment
+    {
+        TextureAttachment target;
+        AttachmentLoadOp load = AttachmentLoadOp::Clear;
+        AttachmentStoreOp store = AttachmentStoreOp::Store;
+        float clearDepth = 0.0f;
+    };
+
+    struct RenderingDesc
+    {
+        std::variant<TextureAttachment, std::reference_wrapper<const AcquiredImage>> color;
+        ColorAttachmentOps colorOps;
+        std::optional<DepthAttachment> depth;
+    };
+
     class CommandList
     {
     public:
@@ -142,6 +179,10 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError>
         BeginRendering(TextureAttachment target, const std::array<float, 4>& color,
                        std::optional<TextureAttachment> depth = {});
+        // The caller orders attachment access with barriers. Color loads and blending
+        // require ColorAttachmentReadWrite. Load requires defined contents; discarding
+        // on load or store leaves the corresponding contents undefined.
+        [[nodiscard]] std::optional<RhiError> BeginRendering(const RenderingDesc& desc);
         [[nodiscard]] std::optional<RhiError> EndRendering();
         // Records a non-indexed triangle list within a rendering interval.
         [[nodiscard]] std::optional<RhiError> Draw(GraphicsPipelineHandle pipeline,
@@ -183,10 +224,10 @@ namespace origo::rhi
         RecordBarrier(TextureHandle texture, const AcquiredImage* image,
                       const TextureTransition& transition,
                       std::optional<TextureSubresourceRange> range = {});
-        [[nodiscard]] std::optional<RhiError> RecordClear(TextureAttachment target,
-                                                          const AcquiredImage* image,
-                                                          const std::array<float, 4>& color,
-                                                          std::optional<TextureAttachment> depth);
+        [[nodiscard]] std::optional<RhiError>
+        RecordRendering(TextureAttachment target, const AcquiredImage* image,
+                        const ColorAttachmentOps& color,
+                        const std::optional<DepthAttachment>& depth);
         [[nodiscard]] std::variant<uint64_t, RhiError>
         RecordBufferCopy(BufferHandle source, BufferHandle destination, BufferCopyRegion region,
                          MemoryUsage destinationMemory, const char* operation);

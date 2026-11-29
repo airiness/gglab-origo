@@ -28,6 +28,13 @@ namespace origo::rhi
             return length != 0 && uint64_t{origin} + length <= extent;
         }
 
+        bool IsAttachmentOperation(AttachmentLoadOp load, AttachmentStoreOp store)
+        {
+            return (load == AttachmentLoadOp::Clear || load == AttachmentLoadOp::Load ||
+                    load == AttachmentLoadOp::Discard) &&
+                   (store == AttachmentStoreOp::Store || store == AttachmentStoreOp::Discard);
+        }
+
         bool IsAccessScope(AccessScope scope)
         {
             if (IsShaderReadStages(scope.stage) &&
@@ -40,7 +47,9 @@ namespace origo::rhi
             case PipelineStage::None:
                 return scope.access == Access::None;
             case PipelineStage::ColorAttachmentOutput:
-                return scope.access == Access::None || scope.access == Access::ColorAttachmentWrite;
+                return scope.access == Access::None ||
+                       scope.access == Access::ColorAttachmentWrite ||
+                       scope.access == Access::ColorAttachmentReadWrite;
             case PipelineStage::DepthTests:
                 return scope.access == Access::None ||
                        scope.access == Access::DepthAttachmentReadWrite;
@@ -116,6 +125,7 @@ namespace origo::rhi
                 // D3D12 texture barriers need an undefined layout on a NO_ACCESS side with sync.
                 return scope.stage == PipelineStage::None || layout == ImageLayout::Undefined;
             case Access::ColorAttachmentWrite:
+            case Access::ColorAttachmentReadWrite:
                 return (layout == ImageLayout::ColorAttachment ||
                         layout == ImageLayout::Undefined) &&
                        core::HasAnyFlags(usage, TextureUsage::ColorAttachment);
@@ -158,6 +168,7 @@ namespace origo::rhi
             case Access::ConstantRead:
                 return core::HasAnyFlags(desc.usage, BufferUsage::ConstantBuffer);
             case Access::ColorAttachmentWrite:
+            case Access::ColorAttachmentReadWrite:
             case Access::DepthAttachmentReadWrite:
                 return false;
             }
@@ -467,21 +478,35 @@ namespace origo::rhi
                                                         const std::array<float, 4>& color,
                                                         std::optional<TextureHandle> depth)
     {
-        return RecordClear({image.m_Texture, {}}, &image, color,
-                           depth ? std::optional{TextureAttachment{*depth, {}}} : std::nullopt);
+        return BeginRendering(
+            {std::cref(image),
+             {.clearColor = color},
+             depth ? std::optional{DepthAttachment{{*depth, {}}}} : std::nullopt});
     }
 
     std::optional<RhiError> CommandList::BeginRendering(TextureAttachment target,
                                                         const std::array<float, 4>& color,
                                                         std::optional<TextureAttachment> depth)
     {
-        return RecordClear(target, nullptr, color, depth);
+        return BeginRendering({target,
+                               {.clearColor = color},
+                               depth ? std::optional{DepthAttachment{*depth}} : std::nullopt});
+    }
+
+    std::optional<RhiError> CommandList::BeginRendering(const RenderingDesc& desc)
+    {
+        if (const auto* texture = std::get_if<TextureAttachment>(&desc.color))
+        {
+            return RecordRendering(*texture, nullptr, desc.colorOps, desc.depth);
+        }
+        const auto& image = std::get<std::reference_wrapper<const AcquiredImage>>(desc.color).get();
+        return RecordRendering({image.m_Texture, {}}, &image, desc.colorOps, desc.depth);
     }
 
     std::optional<RhiError>
-    CommandList::RecordClear(TextureAttachment attachment, const AcquiredImage* image,
-                             const std::array<float, 4>& color,
-                             std::optional<TextureAttachment> depthAttachment)
+    CommandList::RecordRendering(TextureAttachment attachment, const AcquiredImage* image,
+                                 const ColorAttachmentOps& color,
+                                 const std::optional<DepthAttachment>& depthAttachment)
     {
         constexpr const char* operation = "begin rendering";
         if (auto error = CheckRecording(operation, false))
@@ -502,17 +527,20 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "target must have color attachment usage");
         }
+        if (!IsAttachmentOperation(color.load, color.store))
+        {
+            return detail::UsageError(operation, "unsupported color load or store operation");
+        }
         const auto& layout = target->PendingLayout(attachment.subresource);
         if ((target->swapchainImage || layout) && layout != ImageLayout::ColorAttachment)
         {
             return detail::UsageError(operation, "target must be in the ColorAttachment layout");
         }
         detail::TextureSlot* depth = nullptr;
-        TextureSubresource depthSubresource;
         if (depthAttachment)
         {
-            depth = ResolveTarget(depthAttachment->texture, nullptr);
-            depthSubresource = depthAttachment->subresource;
+            depth = ResolveTarget(depthAttachment->target.texture, nullptr);
+            const auto depthSubresource = depthAttachment->target.subresource;
             if (!depth || depth->desc.format != TextureFormat::D32Float ||
                 depth->desc.usage != TextureUsage::DepthAttachment ||
                 !detail::Contains(depth->desc, depthSubresource))
@@ -524,6 +552,13 @@ namespace origo::rhi
             {
                 return detail::UsageError(operation, "color and depth attachment extents differ");
             }
+            if (!IsAttachmentOperation(depthAttachment->load, depthAttachment->store) ||
+                (depthAttachment->load == AttachmentLoadOp::Clear &&
+                 !(depthAttachment->clearDepth >= 0.0f && depthAttachment->clearDepth <= 1.0f)))
+            {
+                return detail::UsageError(operation,
+                                          "unsupported depth load, store or clear value");
+            }
             const auto& depthLayout = depth->PendingLayout(depthSubresource);
             if (depthLayout && depthLayout != ImageLayout::DepthAttachment)
             {
@@ -531,8 +566,8 @@ namespace origo::rhi
                                           "depth target must be in the DepthAttachment layout");
             }
         }
-        return queue.RecordBeginRendering(*target, color, depth, operation, attachment.subresource,
-                                          depthSubresource);
+        return queue.RecordBeginRendering(*target, attachment.subresource, color, depth,
+                                          depthAttachment, operation);
     }
 
     std::optional<RhiError> CommandList::EndRendering()

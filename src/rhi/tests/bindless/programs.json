@@ -90,6 +90,12 @@
       "sharedHeaders": ["BindlessProbeShared.h"]
     },
     {
+      "name": "AttachmentBlend",
+      "source": "AttachmentBlend.slang",
+      "binding": "bindless",
+      "sharedHeaders": ["BindlessProbeShared.h"]
+    },
+    {
       "name": "FragmentSampling",
       "source": "DualStageSampling.slang",
       "binding": "bindless",

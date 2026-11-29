@@ -19,10 +19,10 @@ namespace origo::rhi::d3d12
                      TextureSubresourceRange range) override;
         void Barrier(detail::BufferBackend& buffer, AccessScope source,
                      AccessScope destination) override;
-        void BeginClear(detail::TextureBackend& texture, const TextureDesc& desc,
-                        const std::array<float, 4>& color, detail::TextureBackend* depth,
-                        TextureSubresource target, TextureSubresource depthSubresource) override;
-        void EndClear() override {}
+        void BeginRendering(detail::TextureBackend& texture, const TextureDesc& desc,
+                            const ColorAttachmentOps& color, TextureSubresource target,
+                            const std::optional<detail::DepthTarget>& depth) override;
+        void EndRendering() override;
         void Dispatch(std::array<uint32_t, 3> groupCount) override;
         void Draw(const DrawArguments& arguments) override;
         void Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
@@ -38,6 +38,7 @@ namespace origo::rhi::d3d12
         ComPtr<ID3D12CommandAllocator> allocator;
         ComPtr<ID3D12GraphicsCommandList7> list;
         bool open = false;
+        bool rendering = false;
         bool descriptorHeapsSet = false;
         bool computeBindingsSet = false;
         bool graphicsBindingsSet = false;

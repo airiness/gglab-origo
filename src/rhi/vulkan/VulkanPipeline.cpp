@@ -134,6 +134,13 @@ namespace origo::rhi::vulkan
         {
             return detail::UsageError(operation, "unsupported color attachment format");
         }
+        const bool alpha = desc.colorBlend == ColorBlendMode::Alpha;
+        if (alpha &&
+            !(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT))
+        {
+            return detail::UsageError(operation,
+                                      "color attachment format does not support blending");
+        }
         if (desc.depthFormat)
         {
             vkGetPhysicalDeviceFormatProperties(m_Owner.gpu, VK_FORMAT_D32_SFLOAT, &properties);
@@ -185,6 +192,13 @@ namespace origo::rhi::vulkan
             .depthWriteEnable = VK_TRUE,
             .depthCompareOp = VK_COMPARE_OP_GREATER};
         const VkPipelineColorBlendAttachmentState attachment{
+            .blendEnable = alpha ? VK_TRUE : VK_FALSE,
+            .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
+            .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+            .colorBlendOp = VK_BLEND_OP_ADD,
+            .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+            .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+            .alphaBlendOp = VK_BLEND_OP_ADD,
             .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                               VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT};
         const VkPipelineColorBlendStateCreateInfo blend{

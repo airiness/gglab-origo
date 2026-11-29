@@ -69,6 +69,11 @@ namespace BindlessProbeAbi
         ORIGO_PROBE_UINT padding1;
     };
 
+    ORIGO_PROBE_SHARED(AttachmentBlendDraw, "BindlessProbeAbi::AttachmentBlendDraw")
+    {
+        ORIGO_PROBE_FLOAT4 colorAndDepth;
+    };
+
     ORIGO_PROBE_SHARED(SampledTextureIndices, "BindlessProbeAbi::SampledTextureIndices")
     {
         ORIGO_PROBE_UINT textureIndex;

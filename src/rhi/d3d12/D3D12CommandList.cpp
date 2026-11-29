@@ -4,6 +4,8 @@
 #include "D3D12Queue.h"
 #include "D3D12Resources.h"
 
+#include <algorithm>
+
 namespace origo::rhi::d3d12
 {
     void GraphicsCommands::Dispatch(std::array<uint32_t, 3> groupCount)
@@ -69,6 +71,7 @@ namespace origo::rhi::d3d12
             switch (access)
             {
             case Access::ColorAttachmentWrite:
+            case Access::ColorAttachmentReadWrite:
                 return D3D12_BARRIER_ACCESS_RENDER_TARGET;
             case Access::DepthAttachmentReadWrite:
                 return D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE;
@@ -109,6 +112,28 @@ namespace origo::rhi::d3d12
                 return D3D12_BARRIER_LAYOUT_UNDEFINED;
             }
             return D3D12_BARRIER_LAYOUT_UNDEFINED;
+        }
+
+        D3D12_RENDER_PASS_BEGINNING_ACCESS BeginningAccess(AttachmentLoadOp load,
+                                                           const D3D12_CLEAR_VALUE& clear)
+        {
+            switch (load)
+            {
+            case AttachmentLoadOp::Clear:
+                return {.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR, .Clear = {clear}};
+            case AttachmentLoadOp::Load:
+                return {.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE};
+            case AttachmentLoadOp::Discard:
+                return {.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_DISCARD};
+            }
+            return {.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_DISCARD};
+        }
+
+        D3D12_RENDER_PASS_ENDING_ACCESS EndingAccess(AttachmentStoreOp store)
+        {
+            return {.Type = store == AttachmentStoreOp::Store
+                                ? D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE
+                                : D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_DISCARD};
         }
 
         D3D12_TEXTURE_COPY_LOCATION TextureLocation(const Texture& texture,
@@ -163,6 +188,11 @@ namespace origo::rhi::d3d12
     std::optional<RhiError> GraphicsCommands::Reset()
     {
         // Neither the allocator nor the list can be reset while the list is recording.
+        if (rendering)
+        {
+            // Cancel can abandon an open interval. Close it before resetting the discarded list.
+            EndRendering();
+        }
         if (open)
         {
             // A failed Close leaves the command list permanently unusable.
@@ -263,26 +293,40 @@ namespace origo::rhi::d3d12
         list->Barrier(1, &group);
     }
 
-    void GraphicsCommands::BeginClear(detail::TextureBackend& texture, const TextureDesc&,
-                                      const std::array<float, 4>& color,
-                                      detail::TextureBackend* depth, TextureSubresource target,
-                                      TextureSubresource depthSubresource)
+    void GraphicsCommands::BeginRendering(detail::TextureBackend& texture, const TextureDesc& desc,
+                                          const ColorAttachmentOps& color,
+                                          TextureSubresource target,
+                                          const std::optional<detail::DepthTarget>& depth)
     {
         const auto& native = static_cast<Texture&>(texture);
-        const auto rtv = native.AttachmentView(native.rtv, target);
-        D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
+        D3D12_CLEAR_VALUE clearColor{.Format = ColorFormat(desc.format)};
+        std::ranges::copy(color.clearColor, clearColor.Color);
+        const D3D12_RENDER_PASS_RENDER_TARGET_DESC rtv{
+            .cpuDescriptor = native.AttachmentView(native.rtv, target),
+            .BeginningAccess = BeginningAccess(color.load, clearColor),
+            .EndingAccess = EndingAccess(color.store)};
+        D3D12_RENDER_PASS_DEPTH_STENCIL_DESC dsv{};
         if (depth)
         {
-            const auto& nativeDepth = static_cast<const Texture&>(*depth);
-            dsv = nativeDepth.AttachmentView(nativeDepth.dsv, depthSubresource);
+            const auto& nativeDepth = static_cast<const Texture&>(depth->texture);
+            const D3D12_CLEAR_VALUE clearDepth{.Format = DXGI_FORMAT_D32_FLOAT,
+                                               .DepthStencil = {depth->clearDepth, 0}};
+            dsv = {
+                .cpuDescriptor = nativeDepth.AttachmentView(nativeDepth.dsv, depth->subresource),
+                .DepthBeginningAccess = BeginningAccess(depth->load, clearDepth),
+                .StencilBeginningAccess = {.Type =
+                                               D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_NO_ACCESS},
+                .DepthEndingAccess = EndingAccess(depth->store),
+                .StencilEndingAccess = {.Type = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_NO_ACCESS}};
         }
-        list->OMSetRenderTargets(1, &rtv, FALSE, depth ? &dsv : nullptr);
-        list->ClearRenderTargetView(rtv, color.data(), 0, nullptr);
-        if (depth)
-        {
-            list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, detail::kDepthClearValue, 0, 0,
-                                        nullptr);
-        }
+        list->BeginRenderPass(1, &rtv, depth ? &dsv : nullptr, D3D12_RENDER_PASS_FLAG_NONE);
+        rendering = true;
+    }
+
+    void GraphicsCommands::EndRendering()
+    {
+        list->EndRenderPass();
+        rendering = false;
     }
 
     void GraphicsCommands::Copy(detail::BufferBackend& source, detail::BufferBackend& destination,

@@ -1,6 +1,7 @@
 #include "D3D12Bindless.h"
 #include "D3D12CommandList.h"
 #include "D3D12Device.h"
+#include "D3D12Resources.h"
 
 #include <utility>
 
@@ -17,27 +18,6 @@ namespace origo::rhi::d3d12
     void Pipeline::Bind(detail::CommandStorage& storage)
     {
         static_cast<GraphicsCommands&>(storage).list->SetPipelineState(state.Get());
-    }
-
-    namespace
-    {
-        DXGI_FORMAT ColorFormat(TextureFormat format)
-        {
-            switch (format)
-            {
-            case TextureFormat::Rgba8Unorm:
-                return DXGI_FORMAT_R8G8B8A8_UNORM;
-            case TextureFormat::Bgra8Unorm:
-                return DXGI_FORMAT_B8G8R8A8_UNORM;
-            case TextureFormat::Rgba8Srgb:
-                return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-            case TextureFormat::Bgra8Srgb:
-                return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-            case TextureFormat::D32Float:
-                break;
-            }
-            return DXGI_FORMAT_UNKNOWN;
-        }
     }
 
     detail::PipelineResult Bindless::CreatePipeline(const ComputePipelineDesc& desc)
@@ -71,6 +51,12 @@ namespace origo::rhi::d3d12
             return detail::UsageError("create graphics pipeline",
                                       "unsupported color attachment format");
         }
+        const bool alpha = desc.colorBlend == ColorBlendMode::Alpha;
+        if (alpha && !(support.Support1 & D3D12_FORMAT_SUPPORT1_BLENDABLE))
+        {
+            return detail::UsageError("create graphics pipeline",
+                                      "color attachment format does not support blending");
+        }
         if (desc.depthFormat)
         {
             if (auto error = m_Owner.CheckDepthAttachmentSupport())
@@ -87,7 +73,15 @@ namespace origo::rhi::d3d12
             desc.cullMode == CullMode::Back ? D3D12_CULL_MODE_BACK : D3D12_CULL_MODE_NONE;
         info.RasterizerState.FrontCounterClockwise = TRUE;
         info.RasterizerState.DepthClipEnable = TRUE;
-        info.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        auto& blend = info.BlendState.RenderTarget[0];
+        blend.BlendEnable = alpha;
+        blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+        blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+        blend.BlendOp = D3D12_BLEND_OP_ADD;
+        blend.SrcBlendAlpha = D3D12_BLEND_ONE;
+        blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+        blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
         info.SampleMask = UINT_MAX;
         info.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         info.NumRenderTargets = 1;

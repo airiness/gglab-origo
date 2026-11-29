@@ -392,6 +392,9 @@ namespace origo::rhi::test
         case DrawProbeCase::DualStageSampling:
             CheckDualStageSampling(device, bytes);
             break;
+        case DrawProbeCase::AttachmentBlend:
+            CheckAttachmentBlend(device, bytes);
+            break;
         case DrawProbeCase::DepthAttachments:
         {
             CheckDepthDraw(device, bytes);

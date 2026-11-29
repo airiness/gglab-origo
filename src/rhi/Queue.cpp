@@ -371,10 +371,14 @@ namespace origo::rhi
         }
     }
 
-    std::optional<RhiError> Queue::Impl::RecordBeginRendering(
-        detail::TextureSlot& texture, const std::array<float, 4>& color, detail::TextureSlot* depth,
-        const char* operation, TextureSubresource target, TextureSubresource depthSubresource)
+    std::optional<RhiError>
+    Queue::Impl::RecordBeginRendering(detail::TextureSlot& texture, TextureSubresource target,
+                                      const ColorAttachmentOps& color, detail::TextureSlot* depth,
+                                      const std::optional<DepthAttachment>& depthAttachment,
+                                      const char* operation)
     {
+        const auto depthSubresource =
+            depth ? depthAttachment->target.subresource : TextureSubresource{};
         auto& uses = m_Batch->resourceUses;
         uses.ReserveImageLayouts(size_t{!texture.PendingLayout(target)} +
                                  (depth && !depth->PendingLayout(depthSubresource)));
@@ -396,8 +400,12 @@ namespace origo::rhi
             uses.Use(*depth);
             uses.SetImageLayout(*depth, ImageLayout::DepthAttachment, depthSubresource);
         }
-        Commands().BeginClear(*texture.backend, texture.desc, color,
-                              depth ? depth->backend.get() : nullptr, target, depthSubresource);
+        const auto nativeDepth =
+            depth ? std::optional{detail::DepthTarget{*depth->backend, depthSubresource,
+                                                      depthAttachment->load, depthAttachment->store,
+                                                      depthAttachment->clearDepth}}
+                  : std::nullopt;
+        Commands().BeginRendering(*texture.backend, texture.desc, color, target, nativeDepth);
         m_Batch->colorAttachment = &texture;
         m_Batch->colorSubresource = target;
         m_Batch->depthAttachment = depth;
@@ -407,7 +415,7 @@ namespace origo::rhi
 
     void Queue::Impl::RecordEndRendering()
     {
-        Commands().EndClear();
+        Commands().EndRendering();
         m_Batch->colorAttachment = nullptr;
         m_Batch->depthAttachment = nullptr;
     }

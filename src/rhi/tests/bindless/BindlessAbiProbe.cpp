@@ -142,7 +142,7 @@ int main(int argc, char** argv)
                       argument == "--color-attachment-lifetime" ||
                       argument == "--draw-system-values" || argument == "--generated-vertices" ||
                       argument == "--vertex-pulling" || argument == "--reverse-z" ||
-                      argument == "--dual-stage-sampling" ||
+                      argument == "--dual-stage-sampling" || argument == "--attachment-blend" ||
                       argument == "--draw-binding-replacement" ||
                       argument == "--depth-attachments" ||
                       argument == "--depth-attachment-rollback") &&
@@ -193,6 +193,11 @@ int main(int argc, char** argv)
         if (deviceProbe == "--reverse-z")
         {
             RunDrawProbe(shader, adapterFilter, DrawProbeCase::ReverseZ);
+            return 0;
+        }
+        if (deviceProbe == "--attachment-blend")
+        {
+            RunDrawProbe(shader, adapterFilter, DrawProbeCase::AttachmentBlend);
             return 0;
         }
         if (deviceProbe == "--dual-stage-sampling")

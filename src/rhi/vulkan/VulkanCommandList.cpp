@@ -62,6 +62,12 @@ namespace origo::rhi::vulkan
                 }
                 break;
             case PipelineStage::ColorAttachmentOutput:
+                if (scope.access == Access::ColorAttachmentReadWrite)
+                {
+                    return NativeScope{VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                       VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT |
+                                           VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT};
+                }
                 if (scope.access == Access::ColorAttachmentWrite)
                 {
                     return NativeScope{VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -127,6 +133,26 @@ namespace origo::rhi::vulkan
                 return VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
             }
             return VK_IMAGE_LAYOUT_MAX_ENUM;
+        }
+
+        VkAttachmentLoadOp ToNative(AttachmentLoadOp load)
+        {
+            switch (load)
+            {
+            case AttachmentLoadOp::Clear:
+                return VK_ATTACHMENT_LOAD_OP_CLEAR;
+            case AttachmentLoadOp::Load:
+                return VK_ATTACHMENT_LOAD_OP_LOAD;
+            case AttachmentLoadOp::Discard:
+                return VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            }
+            return VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        }
+
+        VkAttachmentStoreOp ToNative(AttachmentStoreOp store)
+        {
+            return store == AttachmentStoreOp::Store ? VK_ATTACHMENT_STORE_OP_STORE
+                                                     : VK_ATTACHMENT_STORE_OP_DONT_CARE;
         }
 
         VkBufferImageCopy MakeTextureCopyRegion(const TextureDesc& desc, BufferImageLayout layout,
@@ -257,17 +283,17 @@ namespace origo::rhi::vulkan
         vkCmdPipelineBarrier2(commands, &dependency);
     }
 
-    void GraphicsCommands::BeginClear(detail::TextureBackend& texture, const TextureDesc& desc,
-                                      const std::array<float, 4>& color,
-                                      detail::TextureBackend* depth, TextureSubresource target,
-                                      TextureSubresource depthSubresource)
+    void GraphicsCommands::BeginRendering(detail::TextureBackend& texture, const TextureDesc& desc,
+                                          const ColorAttachmentOps& color,
+                                          TextureSubresource target,
+                                          const std::optional<detail::DepthTarget>& depth)
     {
         VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         attachment.imageView = static_cast<Image&>(texture).AttachmentView(target);
         attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        std::ranges::copy(color, attachment.clearValue.color.float32);
+        attachment.loadOp = ToNative(color.load);
+        attachment.storeOp = ToNative(color.store);
+        std::ranges::copy(color.clearColor, attachment.clearValue.color.float32);
         VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
         const auto extent = detail::GetMipExtent(desc, target.mip);
         rendering.renderArea.extent = {extent.width, extent.height};
@@ -278,11 +304,11 @@ namespace origo::rhi::vulkan
         if (depth)
         {
             depthAttachment.imageView =
-                static_cast<const Image&>(*depth).AttachmentView(depthSubresource);
+                static_cast<const Image&>(depth->texture).AttachmentView(depth->subresource);
             depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-            depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            depthAttachment.clearValue.depthStencil = {detail::kDepthClearValue, 0};
+            depthAttachment.loadOp = ToNative(depth->load);
+            depthAttachment.storeOp = ToNative(depth->store);
+            depthAttachment.clearValue.depthStencil = {depth->clearDepth, 0};
             rendering.pDepthAttachment = &depthAttachment;
         }
         vkCmdBeginRendering(commands, &rendering);
@@ -306,7 +332,7 @@ namespace origo::rhi::vulkan
                   arguments.firstInstance);
     }
 
-    void GraphicsCommands::EndClear()
+    void GraphicsCommands::EndRendering()
     {
         vkCmdEndRendering(commands);
     }

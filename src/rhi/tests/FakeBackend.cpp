@@ -233,23 +233,23 @@ namespace origo::rhi::fake
                 Use(static_cast<Buffer&>(buffer).resource.GetId());
             }
 
-            void BeginClear(detail::TextureBackend& texture, const TextureDesc&,
-                            const std::array<float, 4>& color, detail::TextureBackend* depth,
-                            TextureSubresource, TextureSubresource) override
+            void BeginRendering(detail::TextureBackend& texture, const TextureDesc&,
+                                const ColorAttachmentOps& color, TextureSubresource,
+                                const std::optional<detail::DepthTarget>& depth) override
             {
                 const auto& target = static_cast<Texture&>(texture);
                 Use(target.id);
                 if (depth)
                 {
-                    Use(static_cast<const Texture&>(*depth).id);
+                    Use(static_cast<const Texture&>(depth->texture).id);
                 }
-                if (!target.owned)
+                if (!target.owned && color.load == AttachmentLoadOp::Clear)
                 {
-                    windowClear = WindowClear{target.id, color};
+                    windowClear = WindowClear{target.id, color.clearColor};
                 }
             }
 
-            void EndClear() override
+            void EndRendering() override
             {
                 Expect(State::Recording, "recorded outside recording");
                 static_cast<void>(gpu.Record(Operation::EndRendering));
@@ -761,8 +761,8 @@ namespace origo::rhi::fake
                           const TextureDesc& desc)
                 {
                     constexpr std::array<float, 4> kReturnColor{0.0f, 0.0f, 0.0f, 1.0f};
-                    commands.BeginClear(texture, desc, kReturnColor);
-                    commands.EndClear();
+                    commands.BeginRendering(texture, desc, {.clearColor = kReturnColor});
+                    commands.EndRendering();
                 };
             }
 

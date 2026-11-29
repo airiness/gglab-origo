@@ -33,6 +33,24 @@ namespace origo::rhi::d3d12
         };
     }
 
+    DXGI_FORMAT ColorFormat(TextureFormat format)
+    {
+        switch (format)
+        {
+        case TextureFormat::Rgba8Unorm:
+            return DXGI_FORMAT_R8G8B8A8_UNORM;
+        case TextureFormat::Bgra8Unorm:
+            return DXGI_FORMAT_B8G8R8A8_UNORM;
+        case TextureFormat::Rgba8Srgb:
+            return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        case TextureFormat::Bgra8Srgb:
+            return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        case TextureFormat::D32Float:
+            break;
+        }
+        return DXGI_FORMAT_UNKNOWN;
+    }
+
     Buffer::Buffer(Device& owner, MemoryUsage memoryUsage) : owner(owner), memoryUsage(memoryUsage)
     {
     }

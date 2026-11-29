@@ -158,8 +158,11 @@ namespace
             storage->Barrier(
                 *texture,
                 {rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, color});
-            storage->BeginClear(*texture, target, {1.0f, 0.0f, 0.0f, 1.0f});
-            storage->EndClear();
+            storage->BeginRendering(*texture, target, {.clearColor = {1.0f, 0.0f, 0.0f, 1.0f}});
+            if (round == 0)
+            {
+                storage->EndRendering();
+            }
             Check(storage->Reset());
         }
         Check(storage->Begin());

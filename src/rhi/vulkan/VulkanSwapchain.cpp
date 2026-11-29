@@ -45,8 +45,8 @@ namespace origo::rhi::vulkan
                                               Access::ColorAttachmentWrite};
             commands.Barrier(texture, {ImageLayout::Undefined, ImageLayout::ColorAttachment,
                                        kNoAccess, kColorWrite});
-            commands.BeginClear(texture, desc, kReturnColor, nullptr);
-            commands.EndClear();
+            commands.BeginRendering(texture, desc, {.clearColor = kReturnColor});
+            commands.EndRendering();
             commands.Barrier(texture, {ImageLayout::ColorAttachment, ImageLayout::Present,
                                        kColorWrite, kNoAccess});
         }

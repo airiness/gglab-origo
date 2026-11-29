@@ -11,6 +11,7 @@ namespace D3D12MA
 namespace origo::rhi::d3d12
 {
     struct Device;
+    [[nodiscard]] DXGI_FORMAT ColorFormat(TextureFormat format);
 
     // Native recording payload. The allocation and descriptor live in the owning texture or
     // swapchain generation.
