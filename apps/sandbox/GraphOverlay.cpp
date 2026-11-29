@@ -99,6 +99,12 @@ namespace origo::sandbox
                 Check(batch.Cancel());
                 Check(rejected->error);
             }
+            if (const auto* error = std::get_if<rhi::RhiError>(&submitted);
+                error && error->kind != rhi::RhiErrorKind::DeviceLost &&
+                error->kind != rhi::RhiErrorKind::ExecutionUnknown)
+            {
+                Check(batch.Cancel());
+            }
             return Take(std::move(submitted));
         }
 
@@ -759,6 +765,12 @@ namespace origo::sandbox
             {
                 CancelWindow(swapchain, batch);
                 Check(rejected->error);
+            }
+            if (const auto* error = std::get_if<rhi::RhiError>(&submission);
+                error && error->kind != rhi::RhiErrorKind::DeviceLost &&
+                error->kind != rhi::RhiErrorKind::ExecutionUnknown)
+            {
+                CancelWindow(swapchain, batch);
             }
             auto submitted = Take(std::move(submission));
             lastWindowUse = submitted.graph.point;

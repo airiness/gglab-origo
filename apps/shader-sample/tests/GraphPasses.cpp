@@ -1042,6 +1042,27 @@ namespace
         }
     }
 
+    void CancelWindow(rhi::Swapchain& swapchain, ExecutionBatch& batch)
+    {
+        for (;;)
+        {
+            auto returned = batch.CancelWindow();
+            if (std::holds_alternative<ReturnNotEnqueued>(returned))
+            {
+                continue;
+            }
+            if (auto* image = std::get_if<rhi::ReturnedImage>(&returned))
+            {
+                PresentWindow(swapchain, std::move(image->image));
+            }
+            else if (const auto* error = std::get_if<rhi::RhiError>(&returned))
+            {
+                Check(*error);
+            }
+            return;
+        }
+    }
+
     void CheckWindowHandoff(rhi::BackendKind backend, const std::filesystem::path& shaders)
     {
         auto instance = Take(rhi::Instance::Create({.backend = backend, .presentation = true}));
@@ -1119,14 +1140,22 @@ namespace
             auto batch = recordV2(std::move(acquired), pipeline.GetHandle());
             if (const auto recordingError = batch.GetRecordingError())
             {
-                auto returned = batch.CancelWindow();
-                if (auto* image = std::get_if<rhi::ReturnedImage>(&returned))
-                {
-                    PresentWindow(swapchain, std::move(image->image));
-                }
+                CancelWindow(swapchain, batch);
                 Check(recordingError);
             }
-            auto submitted = Take(batch.SubmitWindow());
+            auto submission = batch.SubmitWindow();
+            if (const auto* rejected = std::get_if<SubmitNotEnqueued>(&submission))
+            {
+                CancelWindow(swapchain, batch);
+                Check(rejected->error);
+            }
+            if (const auto* error = std::get_if<rhi::RhiError>(&submission);
+                error && error->kind != rhi::RhiErrorKind::DeviceLost &&
+                error->kind != rhi::RhiErrorKind::ExecutionUnknown)
+            {
+                CancelWindow(swapchain, batch);
+            }
+            auto submitted = Take(std::move(submission));
             const auto point = submitted.graph.point;
             Require(point.GetValue() == v1.GetValue() + 1 &&
                         state.GetLastUse()->GetValue() == point.GetValue() &&
@@ -1188,16 +1217,7 @@ namespace
                                                  swapchain.GetInfo().format);
             auto acquired = Take(swapchain.Acquire(kWaitNs));
             auto cancelled = recordV2(std::move(acquired), pipeline.GetHandle());
-            auto returned = cancelled.CancelWindow();
-            if (auto* image = std::get_if<rhi::ReturnedImage>(&returned))
-            {
-                PresentWindow(swapchain, std::move(image->image));
-            }
-            else
-            {
-                Require(std::holds_alternative<rhi::ReleasedImage>(returned),
-                        "the host could not return its cancelled acquisition");
-            }
+            CancelWindow(swapchain, cancelled);
             Require(!cancelled.GetRunRecord().point && state.GetSnapshot().stateRevision == 3,
                     "window cancellation published a V2");
         }

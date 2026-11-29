@@ -183,14 +183,20 @@ namespace
         ImportedResource state(texture.GetHandle());
         auto batch = RecordClear(device, texture.GetHandle(), state);
         fixture.FailNextEnd();
-        const auto error = batch.Submit();
-        Check(std::holds_alternative<rhi::RhiError>(error) && !fixture.GetSubmitAttempts(),
+        const auto failed = batch.Submit();
+        const auto* error = std::get_if<rhi::RhiError>(&failed);
+        Check(error && error->operation == "fake end" && fixture.GetSubmitAttempts() == 0,
               "command finalization failure must not reach native submit");
         Check(std::holds_alternative<rhi::RhiError>(batch.Submit()) && !batch.Cancel() &&
-                  !state.GetLastUse(),
+                  !batch.GetRunRecord().point && !state.GetLastUse() &&
+                  state.GetSnapshot().stateRevision == 0 && fixture.GetSubmitAttempts() == 0,
               "failed finalization leaves the original list only cancellable");
         auto replacement = RecordClear(device, texture.GetHandle(), state);
-        fixture.Complete(Take(replacement.Submit()).point);
+        const auto submitted = Take(replacement.Submit());
+        Check(submitted.point.GetValue() == 1 && fixture.GetSubmitAttempts() == 1 &&
+                  state.GetSnapshot().stateRevision == 1 && !fixture.HasBackendViolations(),
+              "cancelling the failed list must release the reservation for a fresh recording");
+        fixture.Complete(submitted.point);
     }
 
     void TestTerminalFault(rhi::RhiErrorKind fault)
@@ -418,15 +424,28 @@ namespace
 
         auto another = Take(swapchain.Acquire(0));
         auto cancelled = Take(build(std::move(another), true, captures));
+        const auto submitsBeforeFailure = fixture.GetSubmitAttempts();
+        const auto presentsBeforeFailure = fixture.GetPresentAttempts();
         fixture.FailNextEnd();
-        Check(std::holds_alternative<rhi::RhiError>(cancelled.SubmitWindow()),
-              "window command finalization failure must return the error");
+        const auto failed = cancelled.SubmitWindow();
+        const auto* error = std::get_if<rhi::RhiError>(&failed);
+        Check(error && error->operation == "fake end" &&
+                  fixture.GetSubmitAttempts() == submitsBeforeFailure,
+              "window command finalization failure must return before native submit");
         fixture.RejectNextSubmit();
-        Check(std::holds_alternative<ReturnNotEnqueued>(cancelled.CancelWindow()) &&
-                  std::holds_alternative<rhi::RhiError>(cancelled.SubmitWindow()),
+        const auto rejected = cancelled.CancelWindow();
+        const auto* retry = std::get_if<ReturnNotEnqueued>(&rejected);
+        Check(retry && retry->error.operation == "fake submit" &&
+                  std::holds_alternative<rhi::RhiError>(cancelled.SubmitWindow()) &&
+                  fixture.GetSubmitAttempts() == submitsBeforeFailure + 1 &&
+                  fixture.GetLastSubmittedValue() == v2.graph.point.GetValue() &&
+                  fixture.GetPresentAttempts() == presentsBeforeFailure,
               "a failed return must keep both tokens in the original cancel-only batch");
         auto returned = std::get<rhi::ReturnedImage>(cancelled.CancelWindow());
         Check(Take(swapchain.Present(std::move(returned.image))) == rhi::PresentStatus::Presented &&
+                  returned.point.GetValue() == v2.graph.point.GetValue() + 1 &&
+                  fixture.GetSubmitAttempts() == submitsBeforeFailure + 2 &&
+                  fixture.GetPresentAttempts() == presentsBeforeFailure + 1 &&
                   !cancelled.GetRunRecord().point && intermediate.GetSnapshot() == committed &&
                   intermediate.GetLastUse()->GetValue() == v2.graph.point.GetValue(),
               "return-only work must not settle a business capture or import");
