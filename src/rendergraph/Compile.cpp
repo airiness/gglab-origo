@@ -108,6 +108,12 @@ namespace origo::rendergraph::detail
                    usage == Usage::ConstantBuffer;
         }
 
+        bool IsExportUsage(Usage usage)
+        {
+            return IsShaderRead(usage) || usage == Usage::CopySource || usage == Usage::HostRead ||
+                   usage == Usage::Present;
+        }
+
         bool IsAttachment(Usage usage)
         {
             return usage == Usage::ColorAttachment || usage == Usage::DepthAttachment;
@@ -631,7 +637,8 @@ namespace origo::rendergraph::detail
             const auto kind = pass ? std::optional{m_Plan.m_Passes[*pass].kind} : std::nullopt;
             const auto& resource = m_Plan.m_Resources[access.input.resource];
             const auto usage = access.use.usage;
-            if (kind && !MatchesPass(access, *kind))
+            const bool validUse = kind ? MatchesPass(access, *kind) : IsExportUsage(usage);
+            if (!validUse)
             {
                 return error(Code::InvalidAccess);
             }

@@ -489,6 +489,63 @@ namespace
         }
     }
 
+    void TestExportUsages()
+    {
+        for (const auto use : {kCopyDestination, kUav})
+        {
+            Graph graph;
+            const auto buffer = Import(graph, 4, Defined(kWholeBuffer));
+            graph.Export(buffer, use, kWholeBuffer);
+            ExpectError(
+                graph.Compile(),
+                {Layer::Capability, Code::InvalidAccess, {}, VersionId{0, 0}, kWholeBuffer, {}});
+        }
+        for (const auto use : {kCopyDestination, AccessUse{Usage::ColorAttachment}})
+        {
+            Graph graph;
+            auto spec = Color();
+            spec.texture.usage = spec.texture.usage | rhi::TextureUsage::CopyDestination;
+            const auto color = graph.CreateTexture("Color", spec);
+            const auto clear = graph.AddPass("Clear", PassKind::Graphics);
+            const auto initialized = graph.UseAttachment(clear, color, kMip0, {}).version;
+            graph.Export(initialized, use, kMip0);
+            ExpectError(graph.Compile(),
+                        {Layer::Capability, Code::InvalidAccess, {}, VersionId{0, 1}, kMip0, {}});
+        }
+        {
+            Graph graph;
+            const auto depth =
+                graph.CreateTexture("Depth", {{.width = 16,
+                                               .height = 16,
+                                               .format = rhi::TextureFormat::D32Float,
+                                               .usage = rhi::TextureUsage::DepthAttachment}});
+            constexpr TextureRange range{TextureAspect::Depth};
+            const auto color = graph.CreateTexture("Color", Color());
+            const auto clear = graph.AddPass("Clear color and depth", PassKind::Graphics);
+            static_cast<void>(graph.UseAttachment(clear, color, kMip0, {}));
+            const auto initialized = graph.UseAttachment(clear, depth, range, {}).version;
+            graph.Export(initialized, {Usage::DepthAttachment}, range);
+            ExpectError(graph.Compile(),
+                        {Layer::Capability, Code::InvalidAccess, {}, VersionId{0, 1}, range, {}});
+        }
+        for (const auto use :
+             {kCopySource, kComputeRead, AccessUse{Usage::ConstantBuffer, Stage::VertexShader}})
+        {
+            Graph graph;
+            auto spec = Buffer();
+            spec.usage = spec.usage | rhi::BufferUsage::ConstantBuffer;
+            const auto buffer = graph.CreateBuffer("Buffer", spec);
+            const auto initialize = graph.AddPass("Initialize", PassKind::Compute);
+            const auto written = graph.Write(initialize, buffer, kUav, kWholeBuffer, kFull).version;
+            graph.Export(written, use, kWholeBuffer);
+            const auto plan = ExpectPlan(graph.Compile());
+            const auto& exported = plan.GetExports()[0];
+            Check(exported.use == use && exported.mode == AccessMode::Read &&
+                      exported.sources.size() == 1 && exported.sources.front().producer == 0,
+                  "read-only exports must preserve the declared usage and source");
+        }
+    }
+
     void TestIdentityAndRanges()
     {
         {
@@ -895,6 +952,7 @@ int main()
         TestBufferContents();
         TestDisjointWritesInOnePass();
         TestCapabilityBoundaries();
+        TestExportUsages();
         TestIdentityAndRanges();
         TestAttachments();
         TestPublishedSet();

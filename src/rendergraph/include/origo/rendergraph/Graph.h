@@ -439,6 +439,8 @@ namespace origo::rendergraph
         void ReadPublished(PassHandle pass, const PublishedSet& set,
                            const PublishedBindings& bindings, rhi::PipelineStage stages);
 
+        // Export prepares a version for Sampled, ShaderResource, ConstantBuffer, CopySource,
+        // HostRead or Present.
         template <typename Range>
         void Export(ResourceVersion<Range> input, AccessUse use, Range range)
         {
