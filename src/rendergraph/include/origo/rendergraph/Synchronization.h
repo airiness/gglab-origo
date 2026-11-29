@@ -1,6 +1,6 @@
 #pragma once
 
-#include <origo/rendergraph/Capture.h>
+#include <origo/rendergraph/Graph.h>
 
 namespace origo::rendergraph
 {
@@ -9,13 +9,13 @@ namespace origo::rendergraph
         Import,
         Pass,
         Export,
-        Capture
+        Observation
     };
 
     struct AccessLocation
     {
         Boundary boundary;
-        size_t index;      // Resource, pass, or export index.
+        size_t index;      // Resource, pass, export, or observation index.
         size_t access = 0; // Pass-local access index.
         bool operator==(const AccessLocation&) const = default;
     };
@@ -57,7 +57,22 @@ namespace origo::rendergraph
         GpuAccessHistory gpu;
     };
 
-    struct CaptureBarriers
+    enum class ObservationPosition
+    {
+        Before,
+        After
+    };
+
+    // A temporary copy read at a pass boundary that preserves the graph's access state.
+    struct CopyObservation
+    {
+        PassIndex pass;
+        ObservationPosition position;
+        VersionId version;
+        ResourceRange range;
+    };
+
+    struct ObservationBarriers
     {
         std::vector<PlannedBarrier> beforeCopy;
         std::vector<PlannedBarrier> afterCopy;
@@ -69,14 +84,14 @@ namespace origo::rendergraph
         std::vector<PlannedBarrier> barriers;
         // Same order as the logical plan's resources. Textures have disjoint range states.
         std::vector<std::vector<FinalAccess>> finalAccess;
-        // Same order as the resolved captures.
-        std::vector<CaptureBarriers> captures;
+        // Same order as the requested copy observations.
+        std::vector<ObservationBarriers> observations;
     };
 
     [[nodiscard]] std::variant<SynchronizationPlan, GraphDiagnostic>
     PlanSynchronization(const ExecutionPlan& plan,
                         std::span<const std::vector<FinalAccess>> transientAccess = {},
-                        std::span<const PlannedCapture> captures = {});
+                        std::span<const CopyObservation> observations = {});
     struct ResourceLifetime
     {
         PassIndex first;

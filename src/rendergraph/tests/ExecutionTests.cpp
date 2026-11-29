@@ -330,6 +330,9 @@ namespace
         ImportedResource intermediate(texture.GetHandle());
         auto first = RecordClear(device, texture.GetHandle(), intermediate);
         const auto v1 = Take(first.Submit());
+        const auto footprint = Take(device.GetCopyFootprint(kColor));
+        CapturePool captures(device, {1, footprint.sizeBytes});
+        CapturePool tiny(device, {1, footprint.sizeBytes - 1});
         const auto compile = [&](bool exportPresent)
         {
             const auto info = swapchain.GetInfo();
@@ -337,7 +340,7 @@ namespace
             const auto imported = graph.ImportTexture("Intermediate", texture.GetHandle(), {kColor},
                                                       intermediate.GetSnapshot());
             const auto change = graph.AddPass("Update imported content", PassKind::Graphics);
-            static_cast<void>(graph.UseAttachment(change, imported, {}, {}));
+            const auto updated = graph.UseAttachment(change, imported, {}, {});
             const auto output =
                 graph.ImportAcquiredTexture("Window",
                                             {{info.extent.width, info.extent.height, info.format,
@@ -349,13 +352,18 @@ namespace
             {
                 graph.Export(color.version, {Usage::Present}, TextureRange{});
             }
-            return Take(graph.Compile());
+            return std::pair{
+                Take(graph.Compile()),
+                std::array{CaptureRequest{updated.token, CapturePosition::After, TextureRange{}},
+                           CaptureRequest{color.token, CapturePosition::After, TextureRange{}}}};
         };
-        const auto build = [&](rhi::AcquiredImage&& image, bool exportPresent)
+        const auto build = [&](rhi::AcquiredImage&& image, bool exportPresent, CapturePool& pool,
+                               bool captureAcquired = false)
         {
-            const auto plan = compile(exportPresent);
+            const auto [plan, requests] = compile(exportPresent);
             const std::array imports{ImportBinding{0, intermediate}};
-            return RecordWindowed(plan, device, swapchain, std::move(image), imports, {});
+            return RecordWindowed(plan, device, swapchain, std::move(image), imports, {}, nullptr,
+                                  pool, std::span{requests}.subspan(captureAcquired ? 1 : 0, 1));
         };
 
         auto image = Take(swapchain.Acquire(0));
@@ -363,15 +371,25 @@ namespace
         Check(swapchain.ValidateAcquiredImage(other.GetDevice().GetGraphicsQueue(), image)
                   .has_value(),
               "a different queue cannot adopt the outstanding image");
-        Check(std::holds_alternative<rhi::RhiError>(build(std::move(image), false)) &&
+        Check(std::holds_alternative<rhi::RhiError>(build(std::move(image), false, captures)) &&
                   !swapchain.ValidateAcquiredImage(device.GetGraphicsQueue(), image) &&
                   intermediate.GetSnapshot().stateRevision == 1,
               "window preflight must leave the original image with the caller");
-        auto second = Take(build(std::move(image), true));
+        const auto rejectAcquired = build(std::move(image), true, captures, true);
+        const auto rejectBudget = build(std::move(image), true, tiny);
+        Check(std::get<CaptureDiagnostic>(rejectAcquired).code ==
+                      CaptureErrorCode::UnsupportedTarget &&
+                  std::get<CaptureDiagnostic>(rejectBudget).code ==
+                      CaptureErrorCode::BudgetExceeded &&
+                  !swapchain.ValidateAcquiredImage(device.GetGraphicsQueue(), image),
+              "capture preflight must diagnose unsupported targets and budgets without taking the "
+              "image");
+        auto second = Take(build(std::move(image), true, captures));
         fixture.RejectNextSubmit();
         Check(!second.GetRecordingError() &&
                   std::holds_alternative<SubmitNotEnqueued>(second.SubmitWindow()) &&
-                  !second.GetRunRecord().point && intermediate.GetSnapshot().stateRevision == 1,
+                  !second.GetRunRecord().point && second.GetRunRecord().captures.size() == 1 &&
+                  intermediate.GetSnapshot().stateRevision == 1,
               "image not enqueued must retain the acquired token and import candidates");
         auto v2 = Take(second.SubmitWindow());
         const auto committed = intermediate.GetSnapshot();
@@ -380,7 +398,10 @@ namespace
               "the V2 state must publish without the GPU completion gate");
         Check(v2.graph.point.GetValue() == v1.point.GetValue() + 1 &&
                   intermediate.GetLastUse()->GetValue() == v2.graph.point.GetValue() &&
-                  committed.stateRevision == 2 && fixture.GetPresentAttempts() == 0,
+                  committed.stateRevision == 2 && fixture.GetPresentAttempts() == 0 &&
+                  v2.graph.captures.size() == 1 &&
+                  v2.graph.captures.front().GetPoint()->GetValue() == v2.graph.point.GetValue() &&
+                  std::holds_alternative<rhi::RhiError>(v2.graph.captures.front().Read()),
               "the window submit publishes once and leaves presentation to the caller");
         fixture.RejectNextPresent();
         auto refused = std::get<rhi::PresentNotEnqueued>(swapchain.Present(std::move(v2.image)));
@@ -391,9 +412,12 @@ namespace
                   intermediate.GetSnapshot() == committed,
               "host retry must only re-present the same image");
         fixture.Complete(v2.graph.point);
+        Check(Take(v2.graph.captures.front().Read()).extent ==
+                  rhi::Extent2D{kColor.width, kColor.height},
+              "the V2 capture becomes readable at completion");
 
         auto another = Take(swapchain.Acquire(0));
-        auto cancelled = Take(build(std::move(another), true));
+        auto cancelled = Take(build(std::move(another), true, captures));
         fixture.FailNextEnd();
         Check(std::holds_alternative<rhi::RhiError>(cancelled.SubmitWindow()),
               "window command finalization failure must return the error");

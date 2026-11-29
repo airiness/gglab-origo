@@ -208,7 +208,7 @@ namespace origo::rendergraph
     std::string DumpSynchronization(const SynchronizationPlan& plan)
     {
         constexpr std::array hazardNames{"RAW", "WAR", "WAW", "layout", "visibility"};
-        constexpr std::array boundaryNames{"import", "pass", "export", "capture"};
+        constexpr std::array boundaryNames{"import", "pass", "export", "observation"};
         constexpr std::array layoutNames{"Undefined",      "ColorAttachment", "CopySource",
                                          "Present",        "CopyDestination", "ShaderReadOnly",
                                          "DepthAttachment"};
@@ -271,13 +271,13 @@ namespace origo::rendergraph
             out << '\n';
         }
         const auto writeBarrier =
-            [&](const PlannedBarrier& barrier, std::optional<size_t> capture, bool afterCopy)
+            [&](const PlannedBarrier& barrier, std::optional<size_t> observation, bool afterCopy)
         {
             out << "barrier r" << barrier.resource << ' ';
             WriteRange(out, barrier.physicalRange);
-            if (capture)
+            if (observation)
             {
-                out << (afterCopy ? " after capture " : " before capture ") << *capture;
+                out << (afterCopy ? " after observation " : " before observation ") << *observation;
             }
             else if (barrier.beforePass)
             {
@@ -306,15 +306,15 @@ namespace origo::rendergraph
         {
             writeBarrier(barrier, {}, false);
         }
-        for (size_t capture = 0; capture < plan.captures.size(); ++capture)
+        for (size_t index = 0; index < plan.observations.size(); ++index)
         {
-            for (const auto& barrier : plan.captures[capture].beforeCopy)
+            for (const auto& barrier : plan.observations[index].beforeCopy)
             {
-                writeBarrier(barrier, capture, false);
+                writeBarrier(barrier, index, false);
             }
-            for (const auto& barrier : plan.captures[capture].afterCopy)
+            for (const auto& barrier : plan.observations[index].afterCopy)
             {
-                writeBarrier(barrier, capture, true);
+                writeBarrier(barrier, index, true);
             }
         }
         return std::move(out).str();

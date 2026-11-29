@@ -377,7 +377,7 @@ namespace
                                          [kind](const GpuHazard& item)
                                          {
                                              return item.resource == 0 && item.kind == kind &&
-                                                    item.later.boundary != Boundary::Capture;
+                                                    item.later.boundary != Boundary::Observation;
                                          });
         };
         Require(hazards(HazardKind::ReadAfterWrite) == 2 &&
@@ -417,7 +417,7 @@ namespace
         else
         {
             Require(output.captures.empty() && fixture.run.captures.empty() &&
-                        sync.captures.empty(),
+                        sync.observations.empty(),
                     "disabled capture inserted observation work");
         }
     }
@@ -491,7 +491,7 @@ namespace
         Require(std::ranges::equal(after.bytes, Bytes(expected)) &&
                     std::get<rhi::BufferDesc>(fixture.run.allocatedResources.front().spec).usage ==
                         (BufferUsage::ShaderReadWrite | BufferUsage::CopySource) &&
-                    sync.captures.size() == 2,
+                    sync.observations.size() == 2,
                 "in-place GPU update or observation allocation was incorrect");
         std::cout << "In-place before/after copies verified against the same submission\n";
     }
@@ -795,9 +795,15 @@ namespace
                       format);
     }
 
-    WriteResult<TextureRange> Sample(Fixture& fixture, TextureVersion input, TextureVersion output,
-                                     rhi::GraphicsPipelineHandle pipeline, Stage stage,
-                                     rhi::Extent2D extent = {kTarget.width, kTarget.height})
+    struct SamplePass
+    {
+        AccessToken input;
+        WriteResult<TextureRange> color;
+    };
+
+    SamplePass Sample(Fixture& fixture, TextureVersion input, TextureVersion output,
+                      rhi::GraphicsPipelineHandle pipeline, Stage stage,
+                      rhi::Extent2D extent = {kTarget.width, kTarget.height})
     {
         using Push = BindlessProbeAbi::SampledTextureIndices;
         auto& graph = fixture.graph;
@@ -823,7 +829,7 @@ namespace
                                       target.token, pipeline, draw,
                                       {.push = Bytes(push), .views = views, .samplers = samplers}));
                               }}});
-        return target;
+        return {read, target};
     }
 
     WriteResult<TextureRange> Produce(Fixture& fixture, rhi::TextureHandle image,
@@ -861,8 +867,8 @@ namespace
         Fixture a(device);
         const auto written = Produce(a, image.GetHandle(), state, kGreenClear, advertised);
         const auto preview = a.Texture("Vertex preview", kTarget);
-        a.Capture(
-            Sample(a, written.version, preview, vertex.GetHandle(), Stage::VertexShader).version);
+        a.Capture(Sample(a, written.version, preview, vertex.GetHandle(), Stage::VertexShader)
+                      .color.version);
         const auto [first, aSync] = a.Run(nullptr, {}, false);
         const auto published = state.GetSnapshot();
         const auto& initial = *published.ranges.front().gpu;
@@ -874,7 +880,8 @@ namespace
         Fixture b(device);
         const auto input = b.Import("Intermediate", image.GetHandle(), kIntermediate, state);
         const auto output = b.Texture("Fragment preview", kTarget);
-        b.Capture(Sample(b, input, output, fragment.GetHandle(), Stage::FragmentShader).version);
+        b.Capture(
+            Sample(b, input, output, fragment.GetHandle(), Stage::FragmentShader).color.version);
         const auto plan = std::get<ExecutionPlan>(b.graph.Compile());
         std::optional<SubmittedGraph> second;
         if (outcome == ReaderOutcome::MissingVisibility)
@@ -980,7 +987,7 @@ namespace
             const auto target = frame.Texture("Output", kTarget);
             frame.Capture(
                 Sample(frame, imported, target, pipeline.GetHandle(), Stage::FragmentShader)
-                    .version);
+                    .color.version);
             return frame.Run(nullptr, {}, false);
         };
         auto t1 = Take(device.CreateTexture(desc));
@@ -1060,6 +1067,12 @@ namespace
         auto swapchain = Take(rhi::Swapchain::Create(device, queue, surface, {initial}));
         auto texture = Take(device.CreateTexture(kIntermediate));
         ImportedResource state(texture.GetHandle());
+        constexpr Pixel green{0, 255, 0, 255};
+        constexpr rhi::TextureDesc scratchDesc{1, 1, Format::Rgba8Unorm,
+                                               TextureUsage::ColorAttachment};
+        const auto footprint = Take(device.GetCopyFootprint(kIntermediate));
+        TransientPool transients(device);
+        CapturePool windowCaptures(device, {2, 2 * footprint.sizeBytes});
         const auto recordV2 = [&](rhi::AcquiredImage&& image, rhi::GraphicsPipelineHandle pipeline)
         {
             const auto info = swapchain.GetInfo();
@@ -1067,16 +1080,36 @@ namespace
             auto& graph = fixture.graph;
             const auto input =
                 fixture.Import("V1 intermediate", texture.GetHandle(), kIntermediate, state);
+            const auto scratch = fixture.Texture("V2 transient", scratchDesc);
+            const auto clear = graph.AddPass("Clear V2 transient", PassKind::Graphics);
+            const auto cleared =
+                graph.UseAttachment(clear, scratch, {}, {.clearColor = {0, 1, 1, 1}});
             const auto output =
                 graph.ImportAcquiredTexture("Swapchain",
                                             {{info.extent.width, info.extent.height, info.format,
                                               TextureUsage::ColorAttachment}},
                                             {});
-            const auto color =
+            const auto sampled =
                 Sample(fixture, input, output, pipeline, Stage::FragmentShader, info.extent);
-            graph.Export(color.version, {Usage::Present}, TextureRange{});
-            return Take(RecordWindowed(std::get<ExecutionPlan>(graph.Compile()), device, swapchain,
-                                       std::move(image), fixture.imports, fixture.callbacks));
+            graph.Export(sampled.color.version, {Usage::Present}, TextureRange{});
+            const std::array requests{
+                CaptureRequest{cleared.token, CapturePosition::After, TextureRange{}},
+                CaptureRequest{sampled.input, CapturePosition::Before, TextureRange{}}};
+            const auto plan = std::get<ExecutionPlan>(graph.Compile());
+            auto recorded =
+                RecordWindowed(plan, device, swapchain, std::move(image), fixture.imports,
+                               fixture.callbacks, &transients, windowCaptures, requests);
+            if (!std::holds_alternative<ExecutionBatch>(recorded))
+            {
+                auto returned = swapchain.CancelAcquired(std::move(image));
+                if (auto* returnedImage = std::get_if<rhi::ReturnedImage>(&returned))
+                {
+                    PresentWindow(swapchain, std::move(returnedImage->image));
+                }
+                Require(!std::holds_alternative<CaptureDiagnostic>(recorded),
+                        "window capture preflight rejected a non-acquired resource");
+            }
+            return Take(std::move(recorded));
         };
         const auto presentV2 = [&](rhi::SyncPoint v1)
         {
@@ -1094,25 +1127,38 @@ namespace
                 Check(recordingError);
             }
             auto submitted = Take(batch.SubmitWindow());
-            Require(submitted.graph.point.GetValue() == v1.GetValue() + 1 &&
-                        state.GetLastUse()->GetValue() == submitted.graph.point.GetValue(),
+            const auto point = submitted.graph.point;
+            Require(point.GetValue() == v1.GetValue() + 1 &&
+                        state.GetLastUse()->GetValue() == point.GetValue() &&
+                        state.GetSnapshot().ranges.front().layout ==
+                            rhi::ImageLayout::ShaderReadOnly,
                     "V2 must extend the frame's last use exactly once");
             PresentWindow(swapchain, std::move(submitted.image));
-            return submitted.graph.point;
+            Require(Take(queue.Wait(point, kWaitNs)) == rhi::CompletionStatus::Completed &&
+                        submitted.graph.captures.size() == 2,
+                    "V2 must complete with both requested captures");
+            const auto after = Take(submitted.graph.captures[0].Read());
+            const auto before = Take(submitted.graph.captures[1].Read());
+            Require(after.point.GetValue() == point.GetValue() &&
+                        after.capture.position == CapturePosition::After &&
+                        after.capture.requests == std::vector<size_t>{0} &&
+                        std::ranges::equal(after.bytes, Bytes(kCyan)) &&
+                        before.point.GetValue() == point.GetValue() &&
+                        before.capture.position == CapturePosition::Before &&
+                        before.capture.requests == std::vector<size_t>{1} &&
+                        std::ranges::equal(before.bytes, Bytes(green)),
+                    "V2 captures must contain the transient clear and original imported texel");
         };
         {
             Fixture frame(device);
             const auto intermediate =
                 Produce(frame, texture.GetHandle(), state, kGreenClear, Stage::FragmentShader);
-            const auto footprint = Take(device.GetCopyFootprint(kIntermediate));
             CapturePool captures(device, {1, footprint.sizeBytes});
             const std::array requests{
                 CaptureRequest{intermediate.token, CapturePosition::After, TextureRange{}}};
             auto [v1, sync] = frame.Run(&captures, requests, false);
-            const auto v2 = presentV2(v1.point);
-            Require(Take(queue.Wait(v2, kWaitNs)) == rhi::CompletionStatus::Completed &&
-                        std::ranges::equal(Take(v1.captures.front().Read()).bytes,
-                                           Bytes(Pixel{0, 255, 0, 255})) &&
+            presentV2(v1.point);
+            Require(std::ranges::equal(Take(v1.captures.front().Read()).bytes, Bytes(green)) &&
                         state.GetSnapshot().ranges.front().contentRevision == 1 &&
                         state.GetSnapshot().stateRevision == 2,
                     "window V1/V2 evidence does not agree with the intermediate content");
@@ -1159,12 +1205,12 @@ namespace
         static_cast<void>(
             Produce(resumed, texture.GetHandle(), state, kGreenClear, Stage::FragmentShader));
         auto [again, planned] = resumed.Run(nullptr, {}, false);
-        Require(Take(queue.Wait(presentV2(again.point), kWaitNs)) ==
-                    rhi::CompletionStatus::Completed,
-                "resumed V2 did not complete");
+        presentV2(again.point);
         Check(std::move(swapchain).Shutdown());
         texture.Reset();
         std::cout << "Window V1/V2, skip, acquire return, and resumed generation verified\n";
+        std::cout
+            << "Window V2 presented with matching imported Before and transient After captures\n";
     }
 
     uint32_t Pack(Pixel values)

@@ -158,10 +158,10 @@ namespace origo::rendergraph::detail
     {
     public:
         Recorder(const ExecutionPlan& plan, rhi::Device& device, TransientPool* pool,
-                 CapturePool* capturePool = nullptr, std::vector<PlannedCapture> captures = {},
-                 rhi::Swapchain* swapchain = nullptr, rhi::AcquiredImage* image = nullptr)
+                 CapturePool* capturePool = nullptr, rhi::Swapchain* swapchain = nullptr,
+                 rhi::AcquiredImage* image = nullptr)
             : m_Plan(plan), m_Device(device), m_Pool(pool), m_CapturePool(capturePool),
-              m_CapturePlan(std::move(captures)), m_Swapchain(swapchain), m_Image(image)
+              m_Swapchain(swapchain), m_Image(image)
         {
         }
 
@@ -174,8 +174,28 @@ namespace origo::rendergraph::detail
         }
 
         std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic>
-        Record(std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks)
+        Record(std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
+               std::span<const CaptureRequest> requests = {})
         {
+            std::vector<CopyObservation> observations;
+            if (m_CapturePool)
+            {
+                auto captures = PlanCaptures(m_Plan, requests);
+                if (const auto* error = std::get_if<CaptureDiagnostic>(&captures))
+                {
+                    return *error;
+                }
+                m_CapturePlan = std::get<std::vector<PlannedCapture>>(std::move(captures));
+                observations.reserve(m_CapturePlan.size());
+                for (const auto& capture : m_CapturePlan)
+                {
+                    const auto position = capture.position == CapturePosition::Before
+                                              ? ObservationPosition::Before
+                                              : ObservationPosition::After;
+                    observations.push_back(
+                        {capture.pass, position, capture.version, capture.range});
+                }
+            }
             auto& queue = m_Device.GetGraphicsQueue();
 
             if (auto error = PrepareImports(imports, queue))
@@ -190,7 +210,7 @@ namespace origo::rendergraph::detail
             {
                 return std::move(*error);
             }
-            auto syncResult = PlanSynchronization(m_Plan, {}, m_CapturePlan);
+            auto syncResult = PlanSynchronization(m_Plan, {}, observations);
             if (const auto* error = std::get_if<GraphDiagnostic>(&syncResult))
             {
                 return SynchronizationError(*error);
@@ -222,7 +242,7 @@ namespace origo::rendergraph::detail
             if (std::ranges::any_of(m_TransientAccess,
                                     [](const auto& ranges) { return !ranges.empty(); }))
             {
-                syncResult = PlanSynchronization(m_Plan, m_TransientAccess, m_CapturePlan);
+                syncResult = PlanSynchronization(m_Plan, m_TransientAccess, observations);
                 if (const auto* error = std::get_if<GraphDiagnostic>(&syncResult))
                 {
                     return SynchronizationError(*error);
@@ -1101,7 +1121,7 @@ namespace origo::rendergraph::detail
                 {
                     continue;
                 }
-                const auto& barriers = m_Batch->m_Sync.captures[index];
+                const auto& barriers = m_Batch->m_Sync.observations[index];
                 for (const auto& barrier : barriers.beforeCopy)
                 {
                     if (auto error = RecordBarrier(barrier, index))
@@ -1411,14 +1431,8 @@ namespace origo::rendergraph
                     TransientPool* pool, CapturePool& capturePool,
                     std::span<const CaptureRequest> requests)
     {
-        auto captures = PlanCaptures(plan, requests);
-        if (const auto* error = std::get_if<CaptureDiagnostic>(&captures))
-        {
-            return *error;
-        }
-        return detail::Recorder(plan, device, pool, &capturePool,
-                                std::get<std::vector<PlannedCapture>>(std::move(captures)))
-            .Record(imports, callbacks);
+        return detail::Recorder(plan, device, pool, &capturePool)
+            .Record(imports, callbacks, requests);
     }
 
     std::variant<ExecutionBatch, rhi::RhiError>
@@ -1426,12 +1440,22 @@ namespace origo::rendergraph
                    rhi::AcquiredImage&& image, std::span<const ImportBinding> imports,
                    std::span<const PassCallback> callbacks, TransientPool* pool)
     {
-        auto result = detail::Recorder(plan, device, pool, nullptr, {}, &swapchain, &image)
+        auto result = detail::Recorder(plan, device, pool, nullptr, &swapchain, &image)
                           .Record(imports, callbacks);
         if (auto* error = std::get_if<rhi::RhiError>(&result))
         {
             return std::move(*error);
         }
         return std::get<ExecutionBatch>(std::move(result));
+    }
+
+    std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic>
+    RecordWindowed(const ExecutionPlan& plan, rhi::Device& device, rhi::Swapchain& swapchain,
+                   rhi::AcquiredImage&& image, std::span<const ImportBinding> imports,
+                   std::span<const PassCallback> callbacks, TransientPool* pool,
+                   CapturePool& capturePool, std::span<const CaptureRequest> requests)
+    {
+        return detail::Recorder(plan, device, pool, &capturePool, &swapchain, &image)
+            .Record(imports, callbacks, requests);
     }
 }

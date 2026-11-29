@@ -1,5 +1,6 @@
 #pragma once
 
+#include <origo/rendergraph/Capture.h>
 #include <origo/rendergraph/Synchronization.h>
 #include <origo/rendergraph/TransientPool.h>
 #include <origo/rhi/Swapchain.h>
@@ -349,4 +350,11 @@ namespace origo::rendergraph
     RecordWindowed(const ExecutionPlan& plan, rhi::Device& device, rhi::Swapchain& swapchain,
                    rhi::AcquiredImage&& image, std::span<const ImportBinding> imports,
                    std::span<const PassCallback> callbacks, TransientPool* pool = nullptr);
+
+    // Captures share the window batch's submission point. Acquired images are unsupported targets.
+    [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic>
+    RecordWindowed(const ExecutionPlan& plan, rhi::Device& device, rhi::Swapchain& swapchain,
+                   rhi::AcquiredImage&& image, std::span<const ImportBinding> imports,
+                   std::span<const PassCallback> callbacks, TransientPool* pool,
+                   CapturePool& capturePool, std::span<const CaptureRequest> captures);
 }

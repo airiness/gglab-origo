@@ -1,3 +1,4 @@
+#include <origo/rendergraph/Capture.h>
 #include <origo/rendergraph/Synchronization.h>
 
 #include <algorithm>
