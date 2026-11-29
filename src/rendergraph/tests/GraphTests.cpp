@@ -321,6 +321,81 @@ namespace
         }
     }
 
+    void TestDisjointWritesInOnePass()
+    {
+        constexpr ExecutionCapabilities capabilities{.sharedBufferUavBindings = true};
+        constexpr uint64_t kInputRevision = 41;
+        for (const bool writeFirst : {true, false})
+        {
+            Graph graph;
+            const auto buffer = Import(graph, 4, Defined(kWholeBuffer, kInputRevision));
+            const auto update = graph.AddPass("Update disjoint ranges", PassKind::Compute);
+            const auto first = writeFirst ? graph.Write(update, buffer, kUav, kFirstPart, kFull)
+                                          : graph.ReadWrite(update, buffer, kUav, kRest);
+            const auto second = writeFirst
+                                    ? graph.ReadWrite(update, first.version, kUav, kRest)
+                                    : graph.Write(update, first.version, kUav, kFirstPart, kFull);
+            const auto consume = graph.AddPass("Read both results", PassKind::Compute);
+            static_cast<void>(graph.Read(consume, second.version, kComputeRead, kWholeBuffer));
+
+            const auto plan = ExpectPlan(graph.Compile(capabilities));
+            const auto& writes = plan.GetPasses()[0].accesses;
+            Check(writes[0].output == VersionId{0, 1} && writes[1].input == VersionId{0, 1} &&
+                      writes[1].output == VersionId{0, 2},
+                  "both writes must advance the same version chain");
+            const auto& sources = writes[writeFirst ? 1 : 0].sources;
+            Check(sources.size() == 1 && sources[0].range == ResourceRange{kRest} &&
+                      sources[0].version == 0 && !sources[0].producer &&
+                      sources[0].importedRevision == kInputRevision,
+                  "ReadWrite must consume the contents at pass entry");
+            const auto& results = plan.GetPasses()[1].accesses[0].sources;
+            Check(results.size() == 2 && results[0].range == ResourceRange{kFirstPart} &&
+                      results[0].version == (writeFirst ? 1u : 2u) && results[0].producer == 0 &&
+                      results[1].range == ResourceRange{kRest} &&
+                      results[1].version == (writeFirst ? 2u : 1u) && results[1].producer == 0,
+                  "the later pass must see the new version for each range");
+        }
+
+        {
+            Graph graph;
+            const auto buffer = Import(graph, 4, Defined(kWholeBuffer));
+            const auto pass = graph.AddPass("Stale write input", PassKind::Compute);
+            static_cast<void>(graph.Write(pass, buffer, kUav, kFirstPart, kFull));
+            static_cast<void>(graph.ReadWrite(pass, buffer, kUav, kRest));
+            ExpectError(graph.Compile(capabilities),
+                        {Layer::Semantic, Code::OldWriteVersion, 0, VersionId{0, 0}, kRest, 0});
+        }
+        {
+            Graph graph;
+            const auto buffer = Import(graph, 4, Defined(kWholeBuffer));
+            const auto pass = graph.AddPass("Overlapping writes", PassKind::Compute);
+            const auto first = graph.Write(pass, buffer, kUav, kFirstPart, kFull);
+            static_cast<void>(graph.ReadWrite(pass, first.version, kUav, BufferRange{8, 16}));
+            ExpectError(graph.Compile(capabilities), {Layer::Semantic, Code::OverlappingAccess, 0,
+                                                      VersionId{0, 1}, BufferRange{8, 8}, 0});
+        }
+        {
+            Graph graph;
+            const auto buffer = Import(graph, 4, Defined(kFirstPart));
+            const auto pass = graph.AddPass("Undefined ReadWrite input", PassKind::Compute);
+            const auto first = graph.Write(pass, buffer, kUav, kFirstPart, kFull);
+            static_cast<void>(graph.ReadWrite(pass, first.version, kUav, kRest));
+            ExpectError(graph.Compile(capabilities),
+                        {Layer::Semantic, Code::UndefinedRead, 0, VersionId{0, 1}, kRest, {}});
+        }
+        {
+            Graph graph;
+            const auto buffer = Import(graph, 4, Defined(kWholeBuffer));
+            const auto pass = graph.AddPass("Read disjoint from write", PassKind::Compute);
+            const auto first = graph.Write(pass, buffer, kUav, kFirstPart, kFull);
+            static_cast<void>(graph.Read(pass, buffer, kComputeRead, kRest));
+            static_cast<void>(ExpectPlan(graph.Compile(capabilities)));
+            static_cast<void>(graph.Read(pass, first.version, kComputeRead, kRest));
+            ExpectError(graph.Compile(capabilities),
+                        {Layer::Semantic, Code::InvalidVersion, 0, VersionId{0, 1}, kRest, {}});
+        }
+    }
+
     void TestCapabilityBoundaries()
     {
         {
@@ -818,6 +893,7 @@ int main()
         TestDump();
         TestTextureVersions();
         TestBufferContents();
+        TestDisjointWritesInOnePass();
         TestCapabilityBoundaries();
         TestIdentityAndRanges();
         TestAttachments();

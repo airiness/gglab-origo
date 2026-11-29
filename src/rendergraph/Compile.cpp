@@ -440,7 +440,8 @@ namespace origo::rendergraph::detail
                                                     std::optional<PassIndex> pass) const
         {
             const auto& state = m_State[access.input.resource];
-            if (access.input.version > state.head)
+            // ReadWrite has already checked the write chain and still reads the pass entry.
+            if (!access.output && access.input.version > state.head)
             {
                 return Error(Code::InvalidVersion, pass, access);
             }
