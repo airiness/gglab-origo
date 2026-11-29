@@ -154,6 +154,28 @@ namespace origo::rendergraph
                                                        : std::nullopt;
         }
 
+        bool DescribesLastAccess(const GpuAccessHistory& history, Scope last, bool texture)
+        {
+            if (history.transition && !texture)
+            {
+                return false;
+            }
+            if (last == kNone)
+            {
+                return history == GpuAccessHistory{};
+            }
+            if (history.transition == last)
+            {
+                return true;
+            }
+            if (IsWriter(last.access))
+            {
+                return history.writer == last;
+            }
+            return std::ranges::any_of(history.readers,
+                                       [&](Scope reader) { return Covers(reader, last); });
+        }
+
         State RestoreState(const FinalAccess& access, ResourceIndex index)
         {
             const AccessLocation location{Boundary::Import, index};
@@ -209,12 +231,12 @@ namespace origo::rendergraph
                 {
                     return {};
                 }
+                if (initial.gpu && !DescribesLastAccess(*initial.gpu, scope, texture))
+                {
+                    return {};
+                }
                 if (scope == kNone)
                 {
-                    if (initial.gpu && *initial.gpu != GpuAccessHistory{})
-                    {
-                        return {};
-                    }
                     continue;
                 }
                 if (state.last &&
@@ -551,8 +573,7 @@ namespace origo::rendergraph
                     {
                         if (!detail::Contains(whole, prior.range) ||
                             prior.layout.has_value() != texture ||
-                            (prior.last.value_or(kNone) == kNone &&
-                             prior.gpu != GpuAccessHistory{}))
+                            !DescribesLastAccess(prior.gpu, prior.last.value_or(kNone), texture))
                         {
                             return invalidInitialAccess(index, prior.range);
                         }

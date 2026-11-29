@@ -489,6 +489,14 @@ namespace
         Check(error && error->operation == "fake end" &&
                   fixture.GetSubmitAttempts() == submitsBeforeFailure,
               "window command finalization failure must return before native submit");
+        fixture.FailNextReset();
+        const auto resetFailure = cancelled.CancelWindow();
+        const auto* resetRetry = std::get_if<ReturnNotEnqueued>(&resetFailure);
+        Check(resetRetry && resetRetry->error.operation == "fake reset" &&
+                  fixture.GetSubmitAttempts() == submitsBeforeFailure &&
+                  std::holds_alternative<rhi::RhiError>(device.GetGraphicsQueue().Begin()) &&
+                  !cancelled.GetRunRecord().point && intermediate.GetSnapshot() == committed,
+              "a failed return reset must keep the reserved batch without publishing or enqueuing");
         fixture.RejectNextSubmit();
         const auto rejected = cancelled.CancelWindow();
         const auto* retry = std::get_if<ReturnNotEnqueued>(&rejected);

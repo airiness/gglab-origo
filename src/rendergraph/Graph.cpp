@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 #include <type_traits>
 
 namespace origo::rendergraph
@@ -162,7 +163,7 @@ namespace origo::rendergraph
                                   access.input,
                                   range,
                                   {}});
-            return AccessToken(pass.m_Graph, pass.m_Index, 0);
+            return AccessToken(m_Id, pass.m_Index, std::numeric_limits<size_t>::max());
         }
         auto& accesses = m_Passes[pass.m_Index].accesses;
         const auto index = accesses.size();

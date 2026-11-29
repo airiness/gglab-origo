@@ -266,6 +266,8 @@ namespace origo::rendergraph
         rhi::PresentableImage image;
     };
 
+    // Return preparation failed or submission was definitely not enqueued. The same batch
+    // retains the acquisition and pending list; retry CancelWindow, not SubmitWindow.
     struct ReturnNotEnqueued
     {
         rhi::RhiError error;

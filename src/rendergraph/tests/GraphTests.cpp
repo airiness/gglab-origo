@@ -591,6 +591,22 @@ namespace
             ExpectError(graph.Compile(),
                         {Layer::Semantic, Code::ForeignPass, 0, VersionId{0, 0}, kFirstPart, {}});
         }
+        {
+            Graph owner;
+            Graph other;
+            const auto target = owner.CreateTexture("Target", Color());
+            const auto otherTarget = other.CreateTexture("Other target", Color());
+            const auto pass = owner.AddPass("Clear", PassKind::Graphics);
+            const auto valid = owner.UseAttachment(pass, target, {}, {});
+            const auto rejected = other.UseAttachment(pass, otherTarget, {}, {});
+            Check(rejected.token != valid.token && owner.ValidateAccessToken(pass, rejected.token),
+                  "a rejected declaration cannot name access zero in the pass owner's graph");
+            const std::array requests{
+                CaptureRequest{rejected.token, CapturePosition::After, TextureRange{}}};
+            const auto captures = PlanCaptures(ExpectPlan(owner.Compile()), requests);
+            Check(std::get<CaptureDiagnostic>(captures).code == CaptureErrorCode::InvalidAccess,
+                  "a rejected declaration cannot capture the other graph's attachment");
+        }
         for (const auto range :
              {BufferRange{0, 0}, BufferRange{std::numeric_limits<uint64_t>::max() - 1, 4}})
         {
@@ -1082,6 +1098,7 @@ namespace
         rejectPrior(0, {kMip0, {}, {}, {}});
         rejectPrior(1, {kWholeBuffer, Layout::CopyDestination, {}, {}});
         rejectPrior(1, {kWholeBuffer, {}, kNoAccess, {.writer = kCopyWrite}});
+        rejectPrior(1, {kWholeBuffer, {}, kCopyWrite, {}});
 
         const auto importedPlan = [](GpuAccessHistory history)
         {
@@ -1110,6 +1127,41 @@ namespace
         }
         Check(std::holds_alternative<SynchronizationPlan>(PlanSynchronization(importedPlan({}))),
               "CPU-published contents may carry an empty GPU history");
+    }
+
+    void TestImportedWriterHistory()
+    {
+        constexpr rhi::AccessScope kWriter{Stage::Copy, rhi::Access::CopyWrite};
+        constexpr rhi::AccessScope kReader{Stage::ComputeShader, rhi::Access::ShaderRead};
+        const auto planRead = [&](std::optional<GpuAccessHistory> history)
+        {
+            Graph graph;
+            const auto buffer = Import(
+                graph, 1,
+                {.ranges = {
+                     {kWholeBuffer, 1, {}, kWriter.stage, kWriter.access, std::move(history)}}});
+            const auto pass = graph.AddPass("Consume copied data", PassKind::Compute);
+            static_cast<void>(graph.Read(pass, buffer, kComputeRead, kWholeBuffer));
+            return PlanSynchronization(ExpectPlan(graph.Compile()));
+        };
+        for (const auto& history : {GpuAccessHistory{}, GpuAccessHistory{.visible = {kReader}},
+                                    GpuAccessHistory{.transition = kWriter}})
+        {
+            ExpectError(planRead(history), {Layer::Capability,
+                                            Code::UnsupportedSynchronization,
+                                            {},
+                                            VersionId{0, 0},
+                                            kWholeBuffer,
+                                            {}});
+        }
+        for (const auto& history : {std::optional<GpuAccessHistory>{},
+                                    std::optional{GpuAccessHistory{.writer = kWriter}}})
+        {
+            const auto sync = std::get<SynchronizationPlan>(planRead(history));
+            Check(sync.barriers.size() == 1 && sync.barriers.front().source == kWriter &&
+                      sync.barriers.front().destination == kReader,
+                  "inferred and explicit imported writers must both synchronize the first read");
+        }
     }
 
     void TestSynchronization()
@@ -1214,6 +1266,7 @@ int main()
         TestPartitionBoundaries();
         TestSynchronizationDump();
         TestSynchronizationInputs();
+        TestImportedWriterHistory();
         TestSynchronization();
         TestCapturePlanning();
         return 0;

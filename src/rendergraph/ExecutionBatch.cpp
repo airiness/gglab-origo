@@ -251,6 +251,12 @@ namespace origo::rendergraph
         }
         if (auto* error = std::get_if<rhi::RhiError>(&returned))
         {
+            // Backend failures preparing the return have not enqueued work. Failures with
+            // uncertain execution are reported separately and must still quarantine the batch.
+            if (error->kind == rhi::RhiErrorKind::Backend)
+            {
+                return ReturnNotEnqueued{std::move(*error)};
+            }
             KeepCancellationOrQuarantine(*error);
             return std::move(*error);
         }

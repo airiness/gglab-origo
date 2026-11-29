@@ -20,6 +20,7 @@ namespace origo::rhi::test
         void RejectNextPresent();
         [[nodiscard]] size_t GetPresentAttempts() const;
         void FailNextEnd();
+        void FailNextReset();
         void FailNextSubmit(RhiErrorKind fault);
         void FailNextWrite(RhiErrorKind fault);
         void Complete(SyncPoint point);

@@ -489,9 +489,15 @@ namespace origo::rhi
         auto& storage = m_Storages[batch.storage].backend;
         if (!storage)
         {
-            return detail::UsageError("record swapchain return", "cancel the invalid list first");
+            // A failed reset discarded the native storage, not the pending batch or acquisition.
+            auto created = m_Backend.CreateStorage();
+            if (auto* error = std::get_if<RhiError>(&created))
+            {
+                return owner.RememberFault(std::move(*error));
+            }
+            storage = std::get<std::unique_ptr<detail::CommandStorage>>(std::move(created));
         }
-        if (auto error = storage->Reset())
+        else if (auto error = storage->Reset())
         {
             auto failure = owner.RememberFault(std::move(*error));
             storage.reset();

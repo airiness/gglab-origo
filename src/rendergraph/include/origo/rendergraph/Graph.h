@@ -205,8 +205,8 @@ namespace origo::rendergraph
         std::optional<rhi::ImageLayout> layout;
         rhi::PipelineStage stages = rhi::PipelineStage::None;
         rhi::Access access = rhi::Access::None;
-        // When supplied, stages/access name the last operation. Visibility and readers are
-        // carried separately so an export's advertised stages do not become fictional readers.
+        // An explicit history must account for stages/access as a writer, transition or reader.
+        // Visibility alone does not record an access. Omit gpu to infer history from the last use.
         std::optional<GpuAccessHistory> gpu;
         bool operator==(const ImportedRange&) const = default;
     };

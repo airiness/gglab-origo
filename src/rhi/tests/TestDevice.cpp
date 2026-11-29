@@ -63,6 +63,13 @@ namespace origo::rhi::test
                  RhiError{"fake end", "recording could not be finalized"});
     }
 
+    void TestDevice::FailNextReset()
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::Reset, gpu.CountCalls(fake::Operation::Reset) + 1,
+                 RhiError{"fake reset", "command storage could not be reset"});
+    }
+
     void TestDevice::FailNextSubmit(RhiErrorKind fault)
     {
         auto& gpu = m_Impl->gpu;
