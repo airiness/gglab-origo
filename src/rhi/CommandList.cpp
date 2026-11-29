@@ -119,26 +119,27 @@ namespace origo::rhi
             {
                 return false;
             }
+            if (layout == ImageLayout::Undefined)
+            {
+                return scope.access == Access::None;
+            }
             switch (scope.access)
             {
             case Access::None:
                 // D3D12 texture barriers need an undefined layout on a NO_ACCESS side with sync.
-                return scope.stage == PipelineStage::None || layout == ImageLayout::Undefined;
+                return scope.stage == PipelineStage::None;
             case Access::ColorAttachmentWrite:
             case Access::ColorAttachmentReadWrite:
-                return (layout == ImageLayout::ColorAttachment ||
-                        layout == ImageLayout::Undefined) &&
+                return layout == ImageLayout::ColorAttachment &&
                        core::HasAnyFlags(usage, TextureUsage::ColorAttachment);
             case Access::CopyRead:
-                return (layout == ImageLayout::CopySource || layout == ImageLayout::Undefined) &&
+                return layout == ImageLayout::CopySource &&
                        core::HasAnyFlags(usage, TextureUsage::CopySource);
             case Access::CopyWrite:
-                return (layout == ImageLayout::CopyDestination ||
-                        layout == ImageLayout::Undefined) &&
+                return layout == ImageLayout::CopyDestination &&
                        core::HasAnyFlags(usage, TextureUsage::CopyDestination);
             case Access::ShaderRead:
-                return (layout == ImageLayout::ShaderReadOnly ||
-                        layout == ImageLayout::Undefined) &&
+                return layout == ImageLayout::ShaderReadOnly &&
                        core::HasAnyFlags(usage, TextureUsage::Sampled);
             case Access::HostRead:
             case Access::ShaderReadWrite:

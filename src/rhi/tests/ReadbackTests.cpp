@@ -208,9 +208,10 @@ namespace
             std::optional<rhi::OwnedBuffer> buffer{
                 Take(device.CreateReadbackBuffer(busyFootprint.sizeBytes))};
             auto earlier = Take(queue.Begin());
-            Check(earlier.Barrier(
-                busy.GetHandle(),
-                {ImageLayout::Undefined, ImageLayout::ColorAttachment, kCopyRead, kColorWrite}));
+            const auto before = attempt == 1 ? ImageLayout::Undefined : ImageLayout::CopySource;
+            const auto source = attempt == 1 ? kNoAccess : kCopyRead;
+            Check(earlier.Barrier(busy.GetHandle(),
+                                  {before, ImageLayout::ColorAttachment, source, kColorWrite}));
             Check(earlier.BeginRendering(busy.GetHandle(), {0.0f, 0.0f, 1.0f, 1.0f}));
             Check(earlier.EndRendering());
             Check(earlier.Barrier(

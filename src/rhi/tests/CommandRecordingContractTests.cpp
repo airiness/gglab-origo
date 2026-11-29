@@ -430,6 +430,12 @@ namespace origo::rhi::tests
             constexpr auto stages = PipelineStage::VertexShader | PipelineStage::FragmentShader;
             constexpr AccessScope sampled{stages, Access::ShaderRead};
             constexpr AccessScope constant{stages, Access::ConstantRead};
+            constexpr AccessScope ordered{PipelineStage::ColorAttachmentOutput, Access::None};
+            constexpr AccessScope colorWrite{PipelineStage::ColorAttachmentOutput,
+                                             Access::ColorAttachmentWrite};
+            constexpr AccessScope colorReadWrite{PipelineStage::ColorAttachmentOutput,
+                                                 Access::ColorAttachmentReadWrite};
+            constexpr AccessScope copyRead{PipelineStage::Copy, Access::CopyRead};
             constexpr AccessScope copy{PipelineStage::Copy, Access::CopyWrite};
             constexpr auto writable = ImageLayout::CopyDestination;
             constexpr auto readable = ImageLayout::ShaderReadOnly;
@@ -437,9 +443,10 @@ namespace origo::rhi::tests
             {
                 auto instance = fake::CreateInstance(gpu);
                 auto device = CreateBindlessDevice(instance);
-                auto texture = Take(
-                    device.CreateTexture({2, 2, TextureFormat::Rgba8Unorm,
-                                          TextureUsage::Sampled | TextureUsage::CopyDestination}));
+                auto texture = Take(device.CreateTexture(
+                    {2, 2, TextureFormat::Rgba8Unorm,
+                     TextureUsage::Sampled | TextureUsage::CopyDestination |
+                         TextureUsage::CopySource | TextureUsage::ColorAttachment}));
                 auto buffer = Take(device.CreateBuffer(
                     {256, MemoryUsage::GpuOnly,
                      kShaderData | BufferUsage::ShaderReadWrite | BufferUsage::CopyDestination}));
@@ -451,7 +458,7 @@ namespace origo::rhi::tests
                 const auto image = texture.GetHandle();
                 const auto data = buffer.GetHandle();
                 auto valid = Take(queue.Begin());
-                Check(valid.Barrier(image, {ImageLayout::Undefined, writable, {}, copy}));
+                Check(valid.Barrier(image, {ImageLayout::Undefined, writable, ordered, copy}));
                 Check(valid.Barrier(image, {writable, readable, copy, sampled}));
                 RequireKind(
                     valid.Barrier(image, {readable, writable, {stages, Access::None}, copy}),
@@ -466,6 +473,12 @@ namespace origo::rhi::tests
                 Take(queue.Cancel(std::move(valid)));
 
                 auto list = Take(queue.Begin());
+                for (const auto source : {colorWrite, colorReadWrite, copyRead, copy, sampled})
+                {
+                    RequireKind(
+                        list.Barrier(image, {ImageLayout::Undefined, writable, source, copy}),
+                        RhiErrorKind::InvalidUsage);
+                }
                 constexpr AccessScope invalid[] = {
                     {static_cast<PipelineStage>(1u << 31) | stages, Access::ShaderRead},
                     {PipelineStage::Copy | PipelineStage::FragmentShader, Access::ShaderRead},

@@ -158,7 +158,8 @@ namespace origo::rhi
         // Drops an unsubmitted list. Call Queue::Cancel to settle its reservation explicitly.
         ~CommandList();
 
-        // The caller supplies resource layouts and access scopes.
+        // The caller supplies resource layouts and access scopes. A texture source layout of
+        // Undefined requires Access::None and can still carry a stage for execution ordering.
         [[nodiscard]] std::optional<RhiError> Barrier(TextureHandle texture,
                                                       const TextureTransition& transition);
         [[nodiscard]] std::optional<RhiError> Barrier(TextureHandle texture,
