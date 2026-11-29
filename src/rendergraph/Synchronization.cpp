@@ -36,6 +36,7 @@ namespace origo::rendergraph
         {
             std::optional<Layout> layout;
             std::optional<PriorAccess> writer;
+            std::optional<PriorAccess> transition;
             std::vector<PriorAccess> readers;
             std::vector<Scope> visible;
             std::optional<PriorAccess> last;
@@ -148,6 +149,24 @@ namespace origo::rendergraph
                                                        : std::nullopt;
         }
 
+        State RestoreState(const FinalAccess& access, ResourceIndex index)
+        {
+            const AccessLocation location{Boundary::Import, index};
+            const auto previous = [=](std::optional<Scope> scope) -> std::optional<PriorAccess>
+            { return scope ? std::optional{PriorAccess{location, *scope}} : std::nullopt; };
+            State state;
+            state.layout = access.layout;
+            state.last = previous(access.last);
+            state.writer = previous(access.gpu.writer);
+            state.transition = previous(access.gpu.transition);
+            state.visible = access.gpu.visible;
+            for (const auto scope : access.gpu.readers)
+            {
+                state.readers.push_back({location, scope});
+            }
+            return state;
+        }
+
         std::optional<State> StartState(const PlannedResource& resource, ResourceIndex index,
                                         const ResourceRange& range)
         {
@@ -157,6 +176,7 @@ namespace origo::rendergraph
             {
                 state.layout = Layout::Undefined;
             }
+            std::optional<GpuAccessHistory> history;
             for (const auto& initial : resource.initial.ranges)
             {
                 const Scope scope{initial.stages, initial.access};
@@ -194,6 +214,20 @@ namespace origo::rendergraph
                 {
                     return {};
                 }
+                if (initial.gpu)
+                {
+                    if (state.last && history != initial.gpu)
+                    {
+                        return {};
+                    }
+                    history = initial.gpu;
+                    state = RestoreState({range, state.layout, scope, *history}, index);
+                    continue;
+                }
+                if (history)
+                {
+                    return {};
+                }
                 const PriorAccess previous{{Boundary::Import, index}, scope};
                 state.last = previous;
                 if (IsWriter(initial.access))
@@ -204,27 +238,6 @@ namespace origo::rendergraph
                 {
                     state.readers.push_back(previous);
                     state.visible.push_back(scope);
-                }
-            }
-            return state;
-        }
-
-        State StartTransient(const FinalAccess& initial, ResourceIndex index)
-        {
-            State state;
-            state.layout = initial.layout;
-            for (const auto scope : initial.scopes)
-            {
-                const PriorAccess previous{{Boundary::Import, index}, scope};
-                state.last = previous;
-                if (IsWriter(scope.access))
-                {
-                    state.writer = previous;
-                }
-                else
-                {
-                    state.readers.push_back(previous);
-                    AddScope(state.visible, scope);
                 }
             }
             return state;
@@ -255,6 +268,17 @@ namespace origo::rendergraph
                         return use.scope;
                     }
                     if (CanCombine(use.scope, nextUse.scope))
+                    {
+                        use.scope.stage = use.scope.stage | nextUse.scope.stage;
+                    }
+                }
+            }
+            for (const auto& next : plan.GetExports())
+            {
+                if (next.input.resource == access.input.resource && Touches(next, range))
+                {
+                    const auto nextUse = Translate(next.use, use.layout.has_value());
+                    if (nextUse.layout == use.layout && CanCombine(use.scope, nextUse.scope))
                     {
                         use.scope.stage = use.scope.stage | nextUse.scope.stage;
                     }
@@ -314,17 +338,16 @@ namespace origo::rendergraph
                     auto& final = m_Result.finalAccess.emplace_back();
                     for (const auto& [range, state] : ranges)
                     {
-                        auto& access = final.emplace_back(FinalAccess{range, state.layout, {}});
-                        if (!state.readers.empty())
+                        const auto scope = [](const std::optional<PriorAccess>& access)
+                        { return access ? std::optional{access->scope} : std::nullopt; };
+                        auto& access = final.emplace_back(FinalAccess{
+                            range,
+                            state.layout,
+                            scope(state.last),
+                            {scope(state.writer), scope(state.transition), state.visible, {}}});
+                        for (const auto& reader : state.readers)
                         {
-                            for (const auto& reader : state.readers)
-                            {
-                                AddScope(access.scopes, reader.scope);
-                            }
-                        }
-                        else if (state.last)
-                        {
-                            AddScope(access.scopes, state.last->scope);
+                            AddScope(access.gpu.readers, reader.scope);
                         }
                     }
                 }
@@ -442,6 +465,7 @@ namespace origo::rendergraph
                     pieces.push_back(detail::WholeRange(resource));
                     if (std::holds_alternative<TextureSpec>(resource.spec))
                     {
+                        std::optional<GpuAccessHistory> history;
                         for (const auto& initial : resource.initial.ranges)
                         {
                             Split(pieces, initial.range);
@@ -514,7 +538,7 @@ namespace origo::rendergraph
                                                  { return detail::Contains(access.range, range); });
                         auto state = prior == pooled.end()
                                          ? StartState(resource, index, range)
-                                         : std::optional{StartTransient(*prior, index)};
+                                         : std::optional{RestoreState(*prior, index)};
                         if (!state)
                         {
                             return GraphDiagnostic{DiagnosticLayer::Capability,
@@ -551,7 +575,6 @@ namespace origo::rendergraph
                                                       const ResourceRange& range, State& state)
             {
                 const auto index = access.input.resource;
-                const auto& resource = m_Logical.GetResources()[index];
                 const auto use = Translate(access.use, state.layout.has_value());
                 const bool exporting = location.boundary == Boundary::Export;
                 const bool writes = !exporting && access.mode != AccessMode::Read;
@@ -568,22 +591,46 @@ namespace origo::rendergraph
                                            state.last ? GetPass(state.last->location)
                                                       : std::nullopt};
                 };
-                if (resource.origin == ResourceOrigin::Acquired)
-                {
-                    return error();
-                }
                 if ((use.scope.access == Access::ShaderRead ||
                      use.scope.access == Access::ConstantRead) &&
                     !SupportedShaderStages(use.scope.stage))
                 {
                     return error();
                 }
-                if (!writes && !state.writer && !state.readers.empty() &&
-                    state.readers.front().location.boundary == Boundary::Import &&
-                    !std::ranges::any_of(state.visible,
-                                         [&](Scope scope) { return Covers(scope, use.scope); }))
+                const auto* buffer =
+                    std::get_if<rhi::BufferDesc>(&m_Logical.GetResources()[index].spec);
+                const bool hostVisible =
+                    buffer && (buffer->memoryUsage == rhi::MemoryUsage::Upload ||
+                               buffer->memoryUsage == rhi::MemoryUsage::Dynamic);
+                const auto visible =
+                    hostVisible || std::ranges::any_of(state.visible, [&](Scope scope)
+                                                       { return Covers(scope, use.scope); });
+                const auto missingVisibility = [&]
                 {
-                    return error();
+                    auto diagnostic = error();
+                    diagnostic.code = DiagnosticCode::MissingVisibility;
+                    auto missing = use.scope;
+                    for (const auto scope : state.visible)
+                    {
+                        if (!transition && scope.access == missing.access)
+                        {
+                            missing.stage =
+                                static_cast<Stage>(static_cast<uint32_t>(missing.stage) &
+                                                   ~static_cast<uint32_t>(scope.stage));
+                        }
+                    }
+                    diagnostic.missingScope = missing;
+                    return diagnostic;
+                };
+                const bool importedReaders =
+                    std::ranges::any_of(state.readers, [](const PriorAccess& reader)
+                                        { return reader.location.boundary == Boundary::Import; });
+                const bool importedTransition =
+                    state.transition && state.transition->location.boundary == Boundary::Import;
+                if (!writes && !transition && !visible && use.scope.access != Access::None &&
+                    (importedReaders || importedTransition))
+                {
+                    return missingVisibility();
                 }
 
                 std::vector<size_t> hazards;
@@ -629,28 +676,31 @@ namespace origo::rendergraph
                             AddScope(sources, reader.scope);
                         }
                     }
-                    if (state.writer && !SamePass(state.writer->location, location) &&
-                        (!use.layout || state.readers.empty()))
+                    const auto& producer = state.transition ? state.transition : state.writer;
+                    if (producer && !SamePass(producer->location, location) &&
+                        (!use.layout || sources.empty()))
                     {
-                        AddScope(sources, state.writer->scope);
+                        AddScope(sources, producer->scope);
                     }
                     if (transition && sources.empty())
                     {
                         AddScope(sources, state.last ? state.last->scope : kNone);
                     }
                 }
-                else if (state.writer && !SamePass(state.writer->location, location) &&
-                         !std::ranges::any_of(state.visible, [&](Scope scope)
-                                              { return Covers(scope, use.scope); }))
+                else if ((state.writer || state.transition) && !visible &&
+                         use.scope.access != Access::None)
                 {
                     // An earlier texture transition gives visibility only to its destination.
                     // A new read scope cannot use the original writer's scope in the new layout.
-                    if (use.layout && !state.readers.empty())
+                    if (use.layout && state.transition)
                     {
-                        return error();
+                        return missingVisibility();
                     }
-                    AddScope(sources, state.writer->scope);
-                    addHazard(HazardKind::Visibility, state.writer->location);
+                    if (state.writer && !SamePass(state.writer->location, location))
+                    {
+                        AddScope(sources, state.writer->scope);
+                        addHazard(HazardKind::Visibility, state.writer->location);
+                    }
                 }
 
                 if (use.layout && sources.size() > 1)
@@ -682,6 +732,11 @@ namespace origo::rendergraph
                     AddScope(state.visible, destination);
                 }
 
+                if (transition)
+                {
+                    state.transition = PriorAccess{location, destination};
+                    state.last = state.transition;
+                }
                 if (!exporting)
                 {
                     const PriorAccess current{location, use.scope};
@@ -689,16 +744,12 @@ namespace origo::rendergraph
                     if (writes)
                     {
                         state.writer = current;
+                        state.transition.reset();
                     }
                     else
                     {
                         state.readers.push_back(current);
                     }
-                }
-                else if (transition)
-                {
-                    // The export transition is the last layout operation; it does not add a reader.
-                    state.last = PriorAccess{location, destination};
                 }
                 return {};
             }

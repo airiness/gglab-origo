@@ -108,6 +108,7 @@ namespace origo::rendergraph
 
     ExecutionBatch::ExecutionBatch(ExecutionBatch&& other) noexcept
         : m_Queue(std::exchange(other.m_Queue, nullptr)), m_List(std::move(other.m_List)),
+          m_Swapchain(std::exchange(other.m_Swapchain, nullptr)), m_Image(std::move(other.m_Image)),
           m_Sync(std::move(other.m_Sync)), m_Updates(std::move(other.m_Updates)),
           m_Readbacks(std::move(other.m_Readbacks)), m_Pool(std::exchange(other.m_Pool, nullptr)),
           m_Leases(std::move(other.m_Leases)), m_Run(std::move(other.m_Run)),
@@ -115,11 +116,12 @@ namespace origo::rendergraph
           m_CancelOnly(other.m_CancelOnly)
     {
         other.m_List.reset();
+        other.m_Image.reset();
     }
 
     ExecutionBatch::~ExecutionBatch()
     {
-        ORIGO_DEV_ASSERT(!m_List);
+        ORIGO_DEV_ASSERT(!m_List && !m_Image);
         m_List.reset();
         SettlePool({}, false);
     }
@@ -147,7 +149,7 @@ namespace origo::rendergraph
 
     std::variant<SubmittedGraph, SubmitNotEnqueued, rhi::RhiError> ExecutionBatch::Submit()
     {
-        if (!m_List || m_CancelOnly)
+        if (!m_List || m_Swapchain || m_CancelOnly)
         {
             return Unavailable("submit graph");
         }
@@ -160,21 +162,38 @@ namespace origo::rendergraph
         }
         if (auto* error = std::get_if<rhi::RhiError>(&submitted))
         {
-            m_CancelOnly = true;
-            if (IsTerminal(*error))
-            {
-                m_List.reset();
-                SettlePool({}, true);
-                for (auto& capture : m_Captures)
-                {
-                    capture.Quarantine(error->kind);
-                }
-                m_Captures.clear();
-            }
+            KeepCancellationOrQuarantine(*error);
             return std::move(*error);
         }
 
-        const auto point = std::get<rhi::SyncPoint>(submitted);
+        return SettleSubmission(std::get<rhi::SyncPoint>(submitted));
+    }
+
+    std::variant<SubmittedWindowGraph, SubmitNotEnqueued, rhi::RhiError>
+    ExecutionBatch::SubmitWindow()
+    {
+        if (!m_List || !m_Image || m_CancelOnly)
+        {
+            return Unavailable("submit window graph");
+        }
+        auto submitted = m_Queue->Submit(std::move(*m_List), std::move(*m_Image));
+        if (auto* rejected = std::get_if<rhi::ImageNotEnqueued>(&submitted))
+        {
+            m_List.emplace(std::move(rejected->list));
+            m_Image.emplace(std::move(rejected->image));
+            return SubmitNotEnqueued{std::move(rejected->error)};
+        }
+        if (auto* error = std::get_if<rhi::RhiError>(&submitted))
+        {
+            KeepCancellationOrQuarantine(*error);
+            return std::move(*error);
+        }
+        auto& image = std::get<rhi::SubmittedImage>(submitted);
+        return SubmittedWindowGraph{SettleSubmission(image.point), std::move(image.image)};
+    }
+
+    SubmittedGraph ExecutionBatch::SettleSubmission(rhi::SyncPoint point) noexcept
+    {
         static_assert(std::is_nothrow_move_assignable_v<ImportSnapshot>);
         for (auto& update : m_Updates)
         {
@@ -183,6 +202,7 @@ namespace origo::rendergraph
         }
         m_Updates.clear();
         m_List.reset();
+        m_Image.reset();
         SettlePool(point, false);
         m_Run.point = point;
         for (auto& capture : m_Captures)
@@ -194,7 +214,7 @@ namespace origo::rendergraph
 
     std::optional<rhi::RhiError> ExecutionBatch::Cancel()
     {
-        if (!m_List)
+        if (!m_List || m_Swapchain)
         {
             return Unavailable("cancel graph");
         }
@@ -207,23 +227,66 @@ namespace origo::rendergraph
         }
         if (auto* error = std::get_if<rhi::RhiError>(&cancelled))
         {
-            if (IsTerminal(*error))
-            {
-                m_List.reset();
-                SettlePool({}, true);
-                for (auto& capture : m_Captures)
-                {
-                    capture.Quarantine(error->kind);
-                }
-                m_Captures.clear();
-            }
+            KeepCancellationOrQuarantine(*error);
             return std::move(*error);
         }
+        SettleCancellation();
+        return {};
+    }
+
+    std::variant<rhi::ReturnedImage, rhi::ReleasedImage, ReturnNotEnqueued, rhi::RhiError>
+    ExecutionBatch::CancelWindow()
+    {
+        if (!m_List || !m_Image)
+        {
+            return Unavailable("cancel window graph");
+        }
+        m_CancelOnly = true;
+        auto returned = m_Swapchain->CancelAcquired(std::move(*m_Image), std::move(*m_List));
+        if (auto* rejected = std::get_if<rhi::CancelNotEnqueued>(&returned))
+        {
+            m_List.emplace(std::move(rejected->list));
+            m_Image.emplace(std::move(rejected->image));
+            return ReturnNotEnqueued{std::move(rejected->error)};
+        }
+        if (auto* error = std::get_if<rhi::RhiError>(&returned))
+        {
+            KeepCancellationOrQuarantine(*error);
+            return std::move(*error);
+        }
+        SettleCancellation();
+        if (auto* enqueued = std::get_if<rhi::ReturnedImage>(&returned))
+        {
+            return std::move(*enqueued);
+        }
+        return rhi::ReleasedImage{};
+    }
+
+    void ExecutionBatch::SettleCancellation() noexcept
+    {
         m_List.reset();
+        m_Image.reset();
         SettlePool({}, false);
         m_Updates.clear();
         m_Readbacks.clear();
         m_Captures.clear();
-        return {};
+    }
+
+    void ExecutionBatch::KeepCancellationOrQuarantine(const rhi::RhiError& error) noexcept
+    {
+        m_CancelOnly = true;
+        if (IsTerminal(error))
+        {
+            m_List.reset();
+            m_Image.reset();
+            SettlePool({}, true);
+            for (auto& capture : m_Captures)
+            {
+                capture.Quarantine(error.kind);
+            }
+            m_Updates.clear();
+            m_Readbacks.clear();
+            m_Captures.clear();
+        }
     }
 }

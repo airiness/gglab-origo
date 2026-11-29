@@ -6,17 +6,20 @@ namespace origo::rhi::test
 {
     struct TestDevice::Impl
     {
-        explicit Impl(std::optional<BindlessDesc> bindless)
-            : device(tests::CreateDevice(instance, nullptr, bindless))
+        explicit Impl(std::optional<BindlessDesc> bindless, bool presentation)
+            : surface(presentation ? std::optional{tests::Take(Surface::Create(instance, {}))}
+                                   : std::nullopt),
+              device(tests::CreateDevice(instance, surface ? &*surface : nullptr, bindless))
         {
         }
         fake::Gpu gpu;
         Instance instance = fake::CreateInstance(gpu);
+        std::optional<Surface> surface;
         Device device;
     };
 
-    TestDevice::TestDevice(std::optional<BindlessDesc> bindless)
-        : m_Impl(std::make_unique<Impl>(bindless))
+    TestDevice::TestDevice(std::optional<BindlessDesc> bindless, bool presentation)
+        : m_Impl(std::make_unique<Impl>(bindless, presentation))
     {
     }
     TestDevice::~TestDevice() = default;
@@ -24,6 +27,26 @@ namespace origo::rhi::test
     Device& TestDevice::GetDevice()
     {
         return m_Impl->device;
+    }
+
+    Swapchain TestDevice::MakeSwapchain(Extent2D extent)
+    {
+        auto& impl = *m_Impl;
+        tests::Require(impl.surface.has_value(), "presentation is disabled on this test device");
+        return tests::Take(Swapchain::Create(impl.device, impl.device.GetGraphicsQueue(),
+                                             *impl.surface, {extent}));
+    }
+
+    void TestDevice::RejectNextPresent()
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::Present, GetPresentAttempts() + 1,
+                 detail::NativeNotEnqueued{RhiError{"fake present", "not enqueued"}});
+    }
+
+    size_t TestDevice::GetPresentAttempts() const
+    {
+        return m_Impl->gpu.CountCalls(fake::Operation::Present);
     }
 
     void TestDevice::RejectNextSubmit()

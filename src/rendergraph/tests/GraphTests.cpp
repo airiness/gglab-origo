@@ -674,7 +674,7 @@ namespace
         graph.Export(color.version, kCopySource, kMip0);
         const auto plan = ExpectPlan(graph.Compile());
         const auto snapshot = std::get<GraphSnapshot>(SnapshotGraph(plan));
-        Check(snapshot.schemaVersion == 1 && snapshot.lifetimes[0]->first == 0 &&
+        Check(snapshot.schemaVersion == 2 && snapshot.lifetimes[0]->first == 0 &&
                   snapshot.lifetimes[0]->last == 1 && snapshot.finalContents[0][0].version == 1 &&
                   snapshot.synchronization.finalAccess[0][0].layout == rhi::ImageLayout::CopySource,
               "structured snapshot carries planned lifetimes, terminal content and layout");

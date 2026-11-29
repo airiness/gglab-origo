@@ -2,7 +2,7 @@
 
 #include <origo/rendergraph/Synchronization.h>
 #include <origo/rendergraph/TransientPool.h>
-#include <origo/rhi/Queue.h>
+#include <origo/rhi/Swapchain.h>
 
 #include <functional>
 #include <memory>
@@ -258,6 +258,17 @@ namespace origo::rendergraph
         rhi::RhiError error;
     };
 
+    struct SubmittedWindowGraph
+    {
+        SubmittedGraph graph;
+        rhi::PresentableImage image;
+    };
+
+    struct ReturnNotEnqueued
+    {
+        rhi::RhiError error;
+    };
+
     class ExecutionBatch
     {
     public:
@@ -277,6 +288,11 @@ namespace origo::rendergraph
         [[nodiscard]] const GraphRunRecord& GetRunRecord() const { return m_Run; }
         [[nodiscard]] std::variant<SubmittedGraph, SubmitNotEnqueued, rhi::RhiError> Submit();
         [[nodiscard]] std::optional<rhi::RhiError> Cancel();
+        [[nodiscard]] std::variant<SubmittedWindowGraph, SubmitNotEnqueued, rhi::RhiError>
+        SubmitWindow();
+        [[nodiscard]] std::variant<rhi::ReturnedImage, rhi::ReleasedImage, ReturnNotEnqueued,
+                                   rhi::RhiError>
+        CancelWindow();
 
     private:
         friend class detail::Recorder;
@@ -294,10 +310,15 @@ namespace origo::rendergraph
         };
 
         void SettlePool(std::optional<rhi::SyncPoint> point, bool faulted) noexcept;
+        [[nodiscard]] SubmittedGraph SettleSubmission(rhi::SyncPoint point) noexcept;
+        void SettleCancellation() noexcept;
+        void KeepCancellationOrQuarantine(const rhi::RhiError& error) noexcept;
 
         ExecutionBatch(rhi::Queue& queue, rhi::CommandList list, SynchronizationPlan sync);
         rhi::Queue* m_Queue;
         std::optional<rhi::CommandList> m_List;
+        rhi::Swapchain* m_Swapchain = nullptr;
+        std::optional<rhi::AcquiredImage> m_Image;
         SynchronizationPlan m_Sync;
         std::vector<StateUpdate> m_Updates;
         std::vector<RecordedReadback> m_Readbacks;
@@ -320,4 +341,12 @@ namespace origo::rendergraph
                     std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
                     TransientPool* pool, CapturePool& capturePool,
                     std::span<const CaptureRequest> captures);
+
+    // A preflight error leaves the acquisition with the caller. A batch owns it until
+    // SubmitWindow or CancelWindow returns the token for host presentation.
+    [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError>
+    RecordWindowed(const Graph& graph, const ExecutionPlan& plan, rhi::Device& device,
+                   rhi::Swapchain& swapchain, rhi::AcquiredImage&& image,
+                   std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
+                   TransientPool* pool = nullptr);
 }

@@ -115,6 +115,11 @@ namespace origo::rendergraph::detail
 
         bool SupportsUsage(const PlannedResource& resource, Usage usage)
         {
+            if (resource.origin == ResourceOrigin::Acquired && usage != Usage::ColorAttachment &&
+                usage != Usage::Present)
+            {
+                return false;
+            }
             if (const auto* texture = std::get_if<TextureSpec>(&resource.spec))
             {
                 using Flag = rhi::TextureUsage;

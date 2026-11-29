@@ -61,6 +61,7 @@ namespace origo::rhi
         // A single stage can order execution even when no memory access is specified.
         PipelineStage stage;
         Access access;
+        bool operator==(const AccessScope&) const = default;
     };
 
     enum class ImageLayout

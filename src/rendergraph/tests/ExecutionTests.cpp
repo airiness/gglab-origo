@@ -244,6 +244,95 @@ namespace
               "captured transient must acquire storage with its augmented usage and matching key");
     }
 
+    void TestWindowSettlement()
+    {
+        rhi::test::TestDevice fixture({}, true);
+        auto& device = fixture.GetDevice();
+        auto swapchain = fixture.MakeSwapchain({32, 16});
+        auto texture = Take(device.CreateTexture(kColor));
+        ImportedResource intermediate(texture.GetHandle());
+        auto first = RecordClear(device, texture.GetHandle(), intermediate);
+        const auto v1 = Take(first.Submit());
+        const auto build = [&](rhi::AcquiredImage&& image, bool exportPresent)
+        {
+            const auto info = swapchain.GetInfo();
+            Graph graph;
+            const auto imported = graph.ImportTexture("Intermediate", texture.GetHandle(), {kColor},
+                                                      intermediate.GetSnapshot());
+            const auto change = graph.AddPass("Update imported content", PassKind::Graphics);
+            static_cast<void>(graph.UseAttachment(change, imported, {}, {}));
+            const auto output =
+                graph.ImportAcquiredTexture("Window",
+                                            {{info.extent.width, info.extent.height, info.format,
+                                              rhi::TextureUsage::ColorAttachment}},
+                                            {});
+            const auto draw = graph.AddPass("Window color", PassKind::Graphics);
+            const auto color = graph.UseAttachment(draw, output, {}, {.clearColor = {0, 1, 1, 1}});
+            if (exportPresent)
+            {
+                graph.Export(color.version, {Usage::Present}, TextureRange{});
+            }
+            const std::array imports{ImportBinding{0, intermediate}};
+            return RecordWindowed(graph, Take(graph.Compile()), device, swapchain, std::move(image),
+                                  imports, {});
+        };
+
+        auto image = Take(swapchain.Acquire(0));
+        rhi::test::TestDevice other;
+        Check(swapchain.ValidateAcquiredImage(other.GetDevice().GetGraphicsQueue(), image)
+                  .has_value(),
+              "a different queue cannot adopt the outstanding image");
+        Check(std::holds_alternative<rhi::RhiError>(build(std::move(image), false)) &&
+                  !swapchain.ValidateAcquiredImage(device.GetGraphicsQueue(), image) &&
+                  intermediate.GetSnapshot().stateRevision == 1,
+              "window preflight must leave the original image with the caller");
+        auto second = Take(build(std::move(image), true));
+        fixture.RejectNextSubmit();
+        Check(!second.GetRecordingError() &&
+                  std::holds_alternative<SubmitNotEnqueued>(second.SubmitWindow()) &&
+                  !second.GetRunRecord().point && intermediate.GetSnapshot().stateRevision == 1,
+              "image not enqueued must retain the acquired token and import candidates");
+        auto v2 = Take(second.SubmitWindow());
+        const auto committed = intermediate.GetSnapshot();
+        Check(Take(device.GetGraphicsQueue().Query(v2.graph.point)) ==
+                  rhi::CompletionStatus::Pending,
+              "the V2 state must publish without the GPU completion gate");
+        Check(v2.graph.point.GetValue() == v1.point.GetValue() + 1 &&
+                  intermediate.GetLastUse()->GetValue() == v2.graph.point.GetValue() &&
+                  committed.stateRevision == 2 && fixture.GetPresentAttempts() == 0,
+              "the window submit publishes once and leaves presentation to the caller");
+        fixture.RejectNextPresent();
+        auto refused = std::get<rhi::PresentNotEnqueued>(swapchain.Present(std::move(v2.image)));
+        const auto presents = fixture.GetPresentAttempts();
+        Check(Take(swapchain.Present(std::move(refused.image))) == rhi::PresentStatus::Presented &&
+                  fixture.GetPresentAttempts() == presents + 1 &&
+                  fixture.GetLastSubmittedValue() == v2.graph.point.GetValue() &&
+                  intermediate.GetSnapshot() == committed,
+              "host retry must only re-present the same image");
+        fixture.Complete(v2.graph.point);
+
+        auto another = Take(swapchain.Acquire(0));
+        auto cancelled = Take(build(std::move(another), true));
+        fixture.FailNextEnd();
+        Check(std::holds_alternative<rhi::RhiError>(cancelled.SubmitWindow()),
+              "window command finalization failure must return the error");
+        fixture.RejectNextSubmit();
+        Check(std::holds_alternative<ReturnNotEnqueued>(cancelled.CancelWindow()) &&
+                  std::holds_alternative<rhi::RhiError>(cancelled.SubmitWindow()),
+              "a failed return must keep both tokens in the original cancel-only batch");
+        auto returned = std::get<rhi::ReturnedImage>(cancelled.CancelWindow());
+        Check(Take(swapchain.Present(std::move(returned.image))) == rhi::PresentStatus::Presented &&
+                  !cancelled.GetRunRecord().point && intermediate.GetSnapshot() == committed &&
+                  intermediate.GetLastUse()->GetValue() == v2.graph.point.GetValue(),
+              "return-only work must not settle a business capture or import");
+        fixture.Complete(returned.point);
+        const auto generation = swapchain.GetInfo().generation;
+        Check(Take(swapchain.Rebuild({})) == rhi::RebuildStatus::Deferred &&
+                  Take(swapchain.Rebuild({40, 24})) == rhi::RebuildStatus::Rebuilt &&
+                  swapchain.GetInfo().generation > generation && !fixture.HasBackendViolations(),
+              "window recreation must be possible after settling the old acquire");
+    }
+
     enum class CopyRecording
     {
         Empty,
@@ -596,6 +685,7 @@ int main()
     {
         TestRetryAndCancellation();
         TestCaptureSettlement();
+        TestWindowSettlement();
         TestCaptureTransientUsage();
         TestEndFailure();
         TestTerminalFault(rhi::RhiErrorKind::ExecutionUnknown);

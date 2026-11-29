@@ -191,6 +191,15 @@ namespace origo::rendergraph
         Acquired
     };
 
+    struct GpuAccessHistory
+    {
+        std::optional<rhi::AccessScope> writer;
+        std::optional<rhi::AccessScope> transition;
+        std::vector<rhi::AccessScope> visible;
+        std::vector<rhi::AccessScope> readers;
+        bool operator==(const GpuAccessHistory&) const = default;
+    };
+
     struct ImportedRange
     {
         ResourceRange range;
@@ -198,6 +207,9 @@ namespace origo::rendergraph
         std::optional<rhi::ImageLayout> layout;
         rhi::PipelineStage stages = rhi::PipelineStage::None;
         rhi::Access access = rhi::Access::None;
+        // When supplied, stages/access name the last operation. Visibility and readers are
+        // carried separately so an export's advertised stages do not become fictional readers.
+        std::optional<GpuAccessHistory> gpu;
         bool operator==(const ImportedRange&) const = default;
     };
 
@@ -270,7 +282,8 @@ namespace origo::rendergraph
         UnsupportedAttachmentOps,
         UnsupportedCopy,
         UnsupportedUavBindings,
-        UnsupportedSynchronization
+        UnsupportedSynchronization,
+        MissingVisibility
     };
 
     struct GraphDiagnostic
@@ -281,6 +294,7 @@ namespace origo::rendergraph
         std::optional<VersionId> requestedVersion;
         std::optional<ResourceRange> range;
         std::optional<PassIndex> producer;
+        std::optional<rhi::AccessScope> missingScope;
         bool operator==(const GraphDiagnostic&) const = default;
     };
 

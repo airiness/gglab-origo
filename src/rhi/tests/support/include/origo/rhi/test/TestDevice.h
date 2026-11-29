@@ -1,6 +1,7 @@
 #pragma once
 
 #include <origo/rhi/Device.h>
+#include <origo/rhi/Swapchain.h>
 
 namespace origo::rhi::test
 {
@@ -8,11 +9,14 @@ namespace origo::rhi::test
     class TestDevice
     {
     public:
-        explicit TestDevice(std::optional<BindlessDesc> bindless = {});
+        explicit TestDevice(std::optional<BindlessDesc> bindless = {}, bool presentation = false);
         ~TestDevice();
 
         [[nodiscard]] Device& GetDevice();
+        [[nodiscard]] Swapchain MakeSwapchain(Extent2D extent);
         void RejectNextSubmit();
+        void RejectNextPresent();
+        [[nodiscard]] size_t GetPresentAttempts() const;
         void FailNextEnd();
         void FailNextSubmit(RhiErrorKind fault);
         void FailNextWrite(RhiErrorKind fault);

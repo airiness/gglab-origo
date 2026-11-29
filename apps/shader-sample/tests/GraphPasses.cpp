@@ -1,11 +1,14 @@
 #include <BindlessProbe/DrawGeneratedVertices.h>
 #include <BindlessProbe/DualStageSampling.h>
 #include <BindlessProbe/GenerateVertices.h>
+#include <BindlessProbe/FragmentSampling.h>
+#include <BindlessProbe/VertexSampling.h>
 #include <BindlessProbe/ReverseZ.h>
 #include <BindlessProbe/ShiftGeneratedVertices.h>
 #include <origo/rendergraph/Execution.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
+#include <origo/rhi/Surface.h>
 #include <origo/shader/ShaderContainer.h>
 
 #include <algorithm>
@@ -17,6 +20,10 @@
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
 
 namespace
 {
@@ -119,13 +126,15 @@ namespace
 
         rhi::OwnedGraphicsPipeline Graphics(rhi::Device& device, uint32_t vsPass, uint32_t vsPush,
                                             uint32_t fsPass, uint32_t fsPush,
-                                            std::optional<Format> depth = {}) const
+                                            std::optional<Format> depth = {},
+                                            Format colorFormat = Format::Rgba8Unorm) const
         {
             return Take(device.CreateGraphicsPipeline(
                 {.vertex = Describe(Entry(shader::ShaderStage::Vertex), rhi::ShaderStage::Vertex,
                                     vsPass, vsPush),
                  .fragment = Describe(Entry(shader::ShaderStage::Fragment),
                                       rhi::ShaderStage::Fragment, fsPass, fsPush),
+                 .colorFormat = colorFormat,
                  .cullMode = rhi::CullMode::None,
                  .depthFormat = depth}));
         }
@@ -188,7 +197,7 @@ namespace
             const auto read = graph.Read(pass, source, {Usage::CopySource}, range);
             const auto write = graph.Write(pass, destination, {Usage::CopyDestination}, range,
                                            WriteCoverage::FullOverwrite);
-            callbacks.push_back({pass, CopyCallback{[=](CopyContext& context)
+            callbacks.push_back({pass, CopyCallback{[=](rendergraph::CopyContext& context)
                                                     {
                                                         Check(context.CopyBuffer(
                                                             read, write.token,
@@ -216,7 +225,7 @@ namespace
             const auto write = graph.Write(pass, host, {Usage::CopyDestination}, rows,
                                            WriteCoverage::FullOverwrite);
             callbacks.push_back(
-                {pass, CopyCallback{[=](CopyContext& context)
+                {pass, CopyCallback{[=](rendergraph::CopyContext& context)
                                     {
                                         Check(context.CopyTextureToReadback(
                                             source, write.token, {0, footprint.rowPitchBytes}));
@@ -225,7 +234,8 @@ namespace
         }
 
         std::pair<SubmittedGraph, SynchronizationPlan>
-        Run(CapturePool* captures = nullptr, std::span<const CaptureRequest> requests = {})
+        Run(CapturePool* captures = nullptr, std::span<const CaptureRequest> requests = {},
+            bool wait = true)
         {
             const auto plan = std::get<ExecutionPlan>(
                 graph.Compile({.textureSubresources = true, .combinedShaderReadStages = true}));
@@ -254,9 +264,12 @@ namespace
                 Check(*fault);
             }
             auto sent = std::get<SubmittedGraph>(std::move(submitted));
-            Require(Take(device.GetGraphicsQueue().Wait(sent.point, kWaitNs)) ==
-                        rhi::CompletionStatus::Completed,
-                    "graph GPU work timed out");
+            if (wait)
+            {
+                Require(Take(device.GetGraphicsQueue().Wait(sent.point, kWaitNs)) ==
+                            rhi::CompletionStatus::Completed,
+                        "graph GPU work timed out");
+            }
             run = batch.GetRunRecord();
             return {std::move(sent), batch.GetSynchronization()};
         }
@@ -521,7 +534,7 @@ namespace
             const auto write = graph.Write(pass, image, {Usage::CopyDestination}, TextureRange{},
                                            WriteCoverage::FullOverwrite);
             fixture.callbacks.push_back(
-                {pass, CopyCallback{[=](CopyContext& context)
+                {pass, CopyCallback{[=](rendergraph::CopyContext& context)
                                     {
                                         Check(context.CopyBufferToTexture(
                                             read, write.token, {offset, footprint.rowPitchBytes}));
@@ -702,7 +715,7 @@ namespace
         const auto written = graph.Write(copy, cleared.version, {Usage::CopyDestination}, second,
                                          WriteCoverage::FullOverwrite);
         produce.callbacks.push_back(
-            {copy, CopyCallback{[=](CopyContext& context)
+            {copy, CopyCallback{[=](rendergraph::CopyContext& context)
                                 {
                                     Check(context.CopyBufferToTexture(
                                         input, written.token, {0, footprint.rowPitchBytes}));
@@ -754,6 +767,408 @@ namespace
                     failure.range == ResourceRange{unwritten},
                 "an untouched mip borrowed another layer's contents");
         std::cout << "Layered graph barriers:\n" << DumpSynchronization(sync);
+    }
+
+    constexpr Stage kGraphicsReaders = Stage::VertexShader | Stage::FragmentShader;
+    constexpr rhi::TextureDesc kIntermediate{1, 1, Format::Rgba8Unorm,
+                                             TextureUsage::ColorAttachment | TextureUsage::Sampled |
+                                                 TextureUsage::CopySource};
+    constexpr std::array kGreenClear{0.0f, 1.0f, 0.0f, 1.0f};
+
+    rhi::OwnedGraphicsPipeline MakeSamplingPipeline(rhi::Device& device,
+                                                    const std::filesystem::path& shaders,
+                                                    Stage stage, Format format = Format::Rgba8Unorm)
+    {
+        namespace vs = shader::ids::BindlessProbe::VertexSampling;
+        namespace fs = shader::ids::BindlessProbe::FragmentSampling;
+        if (stage == Stage::VertexShader)
+        {
+            return Program(device, shaders / "VertexSampling.orsc",
+                           {vs::kProgramId, vs::kLayoutSignature}, vs::kDefaultVariantId)
+                .Graphics(device, vs::kDefaultVertexPassSizeBytes, vs::kDefaultVertexPushSizeBytes,
+                          vs::kDefaultFragmentPassSizeBytes, vs::kDefaultFragmentPushSizeBytes, {},
+                          format);
+        }
+        return Program(device, shaders / "FragmentSampling.orsc",
+                       {fs::kProgramId, fs::kLayoutSignature}, fs::kDefaultVariantId)
+            .Graphics(device, fs::kDefaultVertexPassSizeBytes, fs::kDefaultVertexPushSizeBytes,
+                      fs::kDefaultFragmentPassSizeBytes, fs::kDefaultFragmentPushSizeBytes, {},
+                      format);
+    }
+
+    WriteResult<TextureRange> Sample(Fixture& fixture, TextureVersion input, TextureVersion output,
+                                     rhi::GraphicsPipelineHandle pipeline, Stage stage,
+                                     rhi::Extent2D extent = {kTarget.width, kTarget.height})
+    {
+        using Push = BindlessProbeAbi::SampledTextureIndices;
+        auto& graph = fixture.graph;
+        const auto pass = graph.AddPass("Sample published image", PassKind::Graphics);
+        const auto read = graph.Read(pass, input, {Usage::Sampled, stage}, TextureRange{});
+        const auto target = graph.UseAttachment(pass, output, {}, {.clearColor = {0, 0, 0, 1}});
+        const auto sampler =
+            Take(fixture.device.GetBuiltinSampler(rhi::BuiltinSampler::PointClamp));
+        fixture.callbacks.push_back(
+            {pass,
+             GraphicsCallback{[=](GraphicsContext& context)
+                              {
+                                  const Push push{};
+                                  const std::array views{ViewBinding{read, Kind::SampledTexture,
+                                                                     offsetof(Push, textureIndex)}};
+                                  const std::array samplers{
+                                      SamplerBinding{sampler, offsetof(Push, samplerIndex)}};
+                                  const rhi::DrawArguments draw{
+                                      .vertexCount = 3,
+                                      .viewport = {0, 0, float(extent.width), float(extent.height)},
+                                      .scissor = {0, 0, extent.width, extent.height}};
+                                  Check(context.Draw(
+                                      target.token, pipeline, draw,
+                                      {.push = Bytes(push), .views = views, .samplers = samplers}));
+                              }}});
+        return target;
+    }
+
+    WriteResult<TextureRange> Produce(Fixture& fixture, rhi::TextureHandle image,
+                                      ImportedResource& state, std::array<float, 4> clear,
+                                      Stage exportTo = Stage::None)
+    {
+        auto& graph = fixture.graph;
+        const auto input = fixture.Import("Intermediate", image, kIntermediate, state);
+        const auto pass = graph.AddPass("Produce intermediate", PassKind::Graphics);
+        const auto written = graph.UseAttachment(pass, input, {}, {.clearColor = clear});
+        if (exportTo != Stage::None)
+        {
+            graph.Export(written.version, {Usage::Sampled, exportTo}, TextureRange{});
+        }
+        return written;
+    }
+
+    enum class ReaderOutcome
+    {
+        Submitted,
+        Cancelled,
+        MissingVisibility
+    };
+
+    void CheckCrossGraphReaders(rhi::Device& device, const std::filesystem::path& shaders,
+                                ReaderOutcome outcome)
+    {
+        const auto vertex = MakeSamplingPipeline(device, shaders, Stage::VertexShader);
+        const auto fragment = MakeSamplingPipeline(device, shaders, Stage::FragmentShader);
+        auto image = Take(device.CreateTexture(kIntermediate));
+        ImportedResource state(image.GetHandle());
+        const auto advertised =
+            outcome == ReaderOutcome::MissingVisibility ? Stage::VertexShader : kGraphicsReaders;
+
+        Fixture a(device);
+        const auto written = Produce(a, image.GetHandle(), state, kGreenClear, advertised);
+        const auto preview = a.Texture("Vertex preview", kTarget);
+        a.Capture(
+            Sample(a, written.version, preview, vertex.GetHandle(), Stage::VertexShader).version);
+        const auto [first, aSync] = a.Run(nullptr, {}, false);
+        const auto published = state.GetSnapshot();
+        const auto& initial = *published.ranges.front().gpu;
+        Require(initial.readers.size() == 1 &&
+                    initial.readers.front().stage == Stage::VertexShader &&
+                    initial.visible.size() == 1 && initial.visible.front().stage == advertised,
+                "advertising visibility recorded a reader that never ran");
+
+        Fixture b(device);
+        const auto input = b.Import("Intermediate", image.GetHandle(), kIntermediate, state);
+        const auto output = b.Texture("Fragment preview", kTarget);
+        b.Capture(Sample(b, input, output, fragment.GetHandle(), Stage::FragmentShader).version);
+        const auto plan = std::get<ExecutionPlan>(b.graph.Compile());
+        std::optional<SubmittedGraph> second;
+        if (outcome == ReaderOutcome::MissingVisibility)
+        {
+            const auto issue = std::get<GraphDiagnostic>(PlanSynchronization(plan));
+            const auto failed =
+                RecordOffscreen(b.graph, plan, device, b.imports, b.callbacks, &b.pool);
+            const auto* error = std::get_if<rhi::RhiError>(&failed);
+            Require(issue.code == DiagnosticCode::MissingVisibility && issue.missingScope &&
+                        issue.missingScope->stage == Stage::FragmentShader && error &&
+                        error->message.find("Fragment") != std::string::npos,
+                    "an imported fragment read without visibility was accepted");
+        }
+        else if (outcome == ReaderOutcome::Cancelled)
+        {
+            auto batch =
+                Take(RecordOffscreen(b.graph, plan, device, b.imports, b.callbacks, &b.pool));
+            const auto recording = batch.GetRecordingError();
+            Check(batch.Cancel());
+            Check(recording);
+        }
+        else
+        {
+            auto [submitted, sync] = b.Run(nullptr, {}, false);
+            Require(std::ranges::none_of(sync.barriers, [](const auto& barrier)
+                                         { return barrier.resource == 0; }) &&
+                        state.GetSnapshot().ranges.front().contentRevision ==
+                            published.ranges.front().contentRevision &&
+                        state.GetSnapshot().stateRevision == published.stateRevision + 1 &&
+                        state.GetLastUse()->GetValue() == submitted.point.GetValue(),
+                    "a read-only graph should only publish its actual access and use point");
+            second.emplace(std::move(submitted));
+        }
+        if (!second)
+        {
+            Require(state.GetSnapshot() == published &&
+                        state.GetLastUse()->GetValue() == first.point.GetValue(),
+                    "unsubmitted reader changed the import snapshot");
+        }
+
+        Fixture c(device);
+        const auto overwritten = Produce(c, image.GetHandle(), state, {1, 0, 0, 1});
+        c.Capture(overwritten.version, kIntermediate);
+        const auto [last, cSync] = c.Run();
+        const auto sources = second ? kGraphicsReaders : Stage::VertexShader;
+        const auto overwrite = std::ranges::find_if(
+            cSync.barriers,
+            [](const auto& barrier)
+            {
+                return barrier.resource == 0 && barrier.texture &&
+                       barrier.texture->after == rhi::ImageLayout::ColorAttachment;
+            });
+        Require(overwrite != cSync.barriers.end() && overwrite->source.stage == sources &&
+                    last.point.GetValue() == first.point.GetValue() + (second ? 2u : 1u),
+                "the overwrite did not order exactly the submitted readers");
+        a.PixelAt(first.readbacks.at(0), 5, 5, kCyan);
+        if (second)
+        {
+            b.PixelAt(second->readbacks.at(0), 5, 5, {0, 255, 0, 255});
+        }
+        c.PixelAt(last.readbacks.at(0), 0, 0, kRed);
+        std::cout << "A at " << first.point.GetValue() << ", C at " << last.point.GetValue()
+                  << ", overwrite waits for " << (second ? "Vertex and Fragment" : "Vertex")
+                  << (outcome == ReaderOutcome::Cancelled ? " after B cancellation"
+                      : outcome == ReaderOutcome::MissingVisibility
+                          ? " after Fragment visibility rejection"
+                          : " after B submission")
+                  << '\n';
+    }
+
+    void CheckExternalReplacement(rhi::Device& device, const std::filesystem::path& shaders)
+    {
+        constexpr rhi::TextureDesc desc{1, 1, Format::Rgba8Unorm,
+                                        TextureUsage::CopyDestination | TextureUsage::Sampled};
+        constexpr rhi::AccessScope write{Stage::Copy, rhi::Access::CopyWrite};
+        constexpr rhi::AccessScope read{Stage::FragmentShader, rhi::Access::ShaderRead};
+        constexpr auto sampled = rhi::ImageLayout::ShaderReadOnly;
+        const auto footprint = Take(device.GetCopyFootprint(desc));
+        auto& queue = device.GetGraphicsQueue();
+        const auto publish = [&](rhi::TextureHandle texture, Pixel pixel, uint64_t revision)
+        {
+            auto source = Take(device.CreateBuffer(
+                {footprint.sizeBytes, MemoryUsage::Upload, BufferUsage::CopySource}));
+            Check(device.WriteBuffer(source.GetHandle(), 0, Bytes(pixel)));
+            auto list = Take(queue.Begin());
+            Check(list.Barrier(
+                texture,
+                {rhi::ImageLayout::Undefined, rhi::ImageLayout::CopyDestination, {}, write}));
+            Check(list.CopyBufferToTexture(source.GetHandle(), texture,
+                                           {0, footprint.rowPitchBytes}));
+            Check(list.Barrier(texture, {rhi::ImageLayout::CopyDestination, sampled, write, read}));
+            const auto point = Take(queue.Submit(std::move(list)));
+            return ImportedResource(texture,
+                                    {revision,
+                                     TextureRange{},
+                                     {{TextureRange{}, revision, sampled, read.stage, read.access,
+                                       GpuAccessHistory{write, read, {read}, {}}}}},
+                                    point);
+        };
+        const auto pipeline = MakeSamplingPipeline(device, shaders, Stage::FragmentShader);
+        const auto draw =
+            [&](Fixture& frame, rhi::TextureHandle image, ImportedResource& publication)
+        {
+            const auto imported = frame.Import("Host texture", image, desc, publication);
+            const auto target = frame.Texture("Output", kTarget);
+            frame.Capture(
+                Sample(frame, imported, target, pipeline.GetHandle(), Stage::FragmentShader)
+                    .version);
+            return frame.Run(nullptr, {}, false);
+        };
+        auto t1 = Take(device.CreateTexture(desc));
+        auto first = publish(t1.GetHandle(), {0, 255, 0, 255}, 1);
+        Fixture a(device);
+        const auto [old, oldSync] = draw(a, t1.GetHandle(), first);
+        auto t2 = Take(device.CreateTexture(desc));
+        auto second = publish(t2.GetHandle(), {0, 64, 0, 255}, 2);
+        t1.Reset();
+        Fixture b(device);
+        const auto [current, currentSync] = draw(b, t2.GetHandle(), second);
+        Require(Take(queue.Wait(current.point, kWaitNs)) == rhi::CompletionStatus::Completed,
+                "external publication timed out");
+        for (const auto* sync : {&oldSync, &currentSync})
+        {
+            Require(std::ranges::none_of(sync->barriers,
+                                         [](const auto& barrier) { return barrier.resource == 0; }),
+                    "first graph sample should use the upload's established visibility");
+        }
+        Require(first.GetLastUse()->GetValue() == old.point.GetValue() &&
+                    second.GetLastUse()->GetValue() == current.point.GetValue() &&
+                    first.GetSnapshot().ranges.front().contentRevision == 1 &&
+                    second.GetSnapshot().ranges.front().contentRevision == 2,
+                "replacing a publication changed an earlier graph's read");
+        a.PixelAt(old.readbacks.at(0), 5, 5, {0, 255, 0, 255});
+        b.PixelAt(current.readbacks.at(0), 5, 5, {0, 64, 0, 255});
+        std::cout << "Externally uploaded T1/T2 sampled without CPU waits\n";
+    }
+
+    struct TestWindow
+    {
+        HWND handle;
+        ~TestWindow() { DestroyWindow(handle); }
+    };
+
+    void PresentWindow(rhi::Swapchain& swapchain, rhi::PresentableImage&& image)
+    {
+        std::optional<rhi::PresentableImage> pending(std::move(image));
+        for (;;)
+        {
+            auto presented = swapchain.Present(std::move(*pending));
+            if (auto* retry = std::get_if<rhi::PresentNotEnqueued>(&presented))
+            {
+                pending.emplace(std::move(retry->image));
+                continue;
+            }
+            const auto status = Take(std::move(presented));
+            Require(status == rhi::PresentStatus::Presented ||
+                        status == rhi::PresentStatus::Suboptimal,
+                    "window presentation was not accepted");
+            return;
+        }
+    }
+
+    void CheckWindowHandoff(rhi::BackendKind backend, const std::filesystem::path& shaders)
+    {
+        auto instance = Take(rhi::Instance::Create({.backend = backend, .presentation = true}));
+        const auto module = GetModuleHandleW(nullptr);
+        constexpr rhi::Extent2D initial{64, 48};
+        const TestWindow window{CreateWindowExW(0, L"STATIC", L"Origo graph handoff", WS_POPUP, 0,
+                                                0, initial.width, initial.height, nullptr, nullptr,
+                                                module, nullptr)};
+        Require(window.handle != nullptr, "could not create the graph test window");
+        ShowWindow(window.handle, SW_SHOWNOACTIVATE);
+        auto surface = Take(rhi::Surface::Create(instance, {window.handle, module}));
+        const rhi::BindlessDesc bindings{8, 4};
+        auto selection = rhi::SelectAdapters(
+            Take(instance.EnumerateAdapters({.surface = &surface, .bindless = bindings})));
+        auto device = Take(rhi::CreateOnSelectedAdapter<rhi::Device>(
+            selection, "RenderGraph window device",
+            [&](const rhi::AdapterId& adapter)
+            {
+                return instance.CreateDevice(adapter,
+                                             {.presentation = &surface, .bindless = bindings});
+            }));
+        auto& queue = device.GetGraphicsQueue();
+        auto swapchain = Take(rhi::Swapchain::Create(device, queue, surface, {initial}));
+        auto texture = Take(device.CreateTexture(kIntermediate));
+        ImportedResource state(texture.GetHandle());
+        const auto recordV2 = [&](rhi::AcquiredImage&& image, rhi::GraphicsPipelineHandle pipeline)
+        {
+            const auto info = swapchain.GetInfo();
+            Fixture fixture(device);
+            auto& graph = fixture.graph;
+            const auto input =
+                fixture.Import("V1 intermediate", texture.GetHandle(), kIntermediate, state);
+            const auto output =
+                graph.ImportAcquiredTexture("Swapchain",
+                                            {{info.extent.width, info.extent.height, info.format,
+                                              TextureUsage::ColorAttachment}},
+                                            {});
+            const auto color =
+                Sample(fixture, input, output, pipeline, Stage::FragmentShader, info.extent);
+            graph.Export(color.version, {Usage::Present}, TextureRange{});
+            return Take(RecordWindowed(graph, std::get<ExecutionPlan>(graph.Compile()), device,
+                                       swapchain, std::move(image), fixture.imports,
+                                       fixture.callbacks));
+        };
+        const auto presentV2 = [&](rhi::SyncPoint v1)
+        {
+            auto pipeline = MakeSamplingPipeline(device, shaders, Stage::FragmentShader,
+                                                 swapchain.GetInfo().format);
+            auto acquired = Take(swapchain.Acquire(kWaitNs));
+            auto batch = recordV2(std::move(acquired), pipeline.GetHandle());
+            if (const auto recordingError = batch.GetRecordingError())
+            {
+                auto returned = batch.CancelWindow();
+                if (auto* image = std::get_if<rhi::ReturnedImage>(&returned))
+                {
+                    PresentWindow(swapchain, std::move(image->image));
+                }
+                Check(recordingError);
+            }
+            auto submitted = Take(batch.SubmitWindow());
+            Require(submitted.graph.point.GetValue() == v1.GetValue() + 1 &&
+                        state.GetLastUse()->GetValue() == submitted.graph.point.GetValue(),
+                    "V2 must extend the frame's last use exactly once");
+            PresentWindow(swapchain, std::move(submitted.image));
+            return submitted.graph.point;
+        };
+        {
+            Fixture frame(device);
+            const auto intermediate =
+                Produce(frame, texture.GetHandle(), state, kGreenClear, Stage::FragmentShader);
+            const auto footprint = Take(device.GetCopyFootprint(kIntermediate));
+            CapturePool captures(device, {1, footprint.sizeBytes});
+            const std::array requests{
+                CaptureRequest{intermediate.token, CapturePosition::After, TextureRange{}}};
+            auto [v1, sync] = frame.Run(&captures, requests, false);
+            const auto v2 = presentV2(v1.point);
+            Require(Take(queue.Wait(v2, kWaitNs)) == rhi::CompletionStatus::Completed &&
+                        std::ranges::equal(Take(v1.captures.front().Read()).bytes,
+                                           Bytes(Pixel{0, 255, 0, 255})) &&
+                        state.GetSnapshot().ranges.front().contentRevision == 1 &&
+                        state.GetSnapshot().stateRevision == 2,
+                    "window V1/V2 evidence does not agree with the intermediate content");
+        }
+        const auto generation = swapchain.GetInfo().generation;
+        ShowWindow(window.handle, SW_SHOWMINNOACTIVE);
+        Require(Take(swapchain.Rebuild({})) == rhi::RebuildStatus::Deferred,
+                "the minimized window must defer rebuilding");
+        Fixture skipped(device);
+        static_cast<void>(
+            Produce(skipped, texture.GetHandle(), state, {0, 0, 0, 1}, Stage::FragmentShader));
+        const auto [v1, sync] = skipped.Run(nullptr, {}, false);
+        Require(state.GetLastUse()->GetValue() == v1.point.GetValue() &&
+                    state.GetSnapshot().stateRevision == 3,
+                "an unavailable output must leave the frame settled at V1 alone");
+
+        ShowWindow(window.handle, SW_SHOWNOACTIVATE);
+        constexpr rhi::Extent2D resized{80, 56};
+        Require(SetWindowPos(window.handle, nullptr, 0, 0, resized.width, resized.height,
+                             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != 0,
+                "could not resize the graph test window");
+        Require(Take(swapchain.Rebuild(resized)) == rhi::RebuildStatus::Rebuilt &&
+                    swapchain.GetInfo().generation > generation,
+                "the resumed window must have a new swapchain generation");
+        {
+            auto pipeline = MakeSamplingPipeline(device, shaders, Stage::FragmentShader,
+                                                 swapchain.GetInfo().format);
+            auto acquired = Take(swapchain.Acquire(kWaitNs));
+            auto cancelled = recordV2(std::move(acquired), pipeline.GetHandle());
+            auto returned = cancelled.CancelWindow();
+            if (auto* image = std::get_if<rhi::ReturnedImage>(&returned))
+            {
+                PresentWindow(swapchain, std::move(image->image));
+            }
+            else
+            {
+                Require(std::holds_alternative<rhi::ReleasedImage>(returned),
+                        "the host could not return its cancelled acquisition");
+            }
+            Require(!cancelled.GetRunRecord().point && state.GetSnapshot().stateRevision == 3,
+                    "window cancellation published a V2");
+        }
+        Fixture resumed(device);
+        static_cast<void>(
+            Produce(resumed, texture.GetHandle(), state, kGreenClear, Stage::FragmentShader));
+        auto [again, planned] = resumed.Run(nullptr, {}, false);
+        Require(Take(queue.Wait(presentV2(again.point), kWaitNs)) ==
+                    rhi::CompletionStatus::Completed,
+                "resumed V2 did not complete");
+        Check(std::move(swapchain).Shutdown());
+        texture.Reset();
+        std::cout << "Window V1/V2, skip, acquire return, and resumed generation verified\n";
     }
 
     uint32_t Pack(Pixel values)
@@ -812,10 +1227,10 @@ namespace
                 {pass, GraphicsCallback{
                            [=](GraphicsContext& context)
                            {
-                               for (const bool near : {nearFirst, !nearFirst})
+                               for (const bool isNear : {nearFirst, !nearFirst})
                                {
-                                   const Push push{.firstRecord = near ? 0u : kDraw.vertexCount,
-                                                   .packedColor = Pack(near ? kRed : kBlue)};
+                                   const Push push{.firstRecord = isNear ? 0u : kDraw.vertexCount,
+                                                   .packedColor = Pack(isNear ? kRed : kBlue)};
                                    const std::array views{ViewBinding{
                                        srv, Kind::StructuredBufferSrv, offsetof(Push, vertexSrv),
                                        vertexBytes, sizeof(Vertex)}};
@@ -869,7 +1284,12 @@ try
     CheckSubresourceSampling(device, argv[2]);
     CheckSubresourceLayers(device);
     CheckDepth(device, argv[2]);
+    CheckCrossGraphReaders(device, argv[2], ReaderOutcome::Submitted);
+    CheckCrossGraphReaders(device, argv[2], ReaderOutcome::Cancelled);
+    CheckCrossGraphReaders(device, argv[2], ReaderOutcome::MissingVisibility);
+    CheckExternalReplacement(device, argv[2]);
     Check(std::move(device).Shutdown());
+    CheckWindowHandoff(instance.GetBackendKind(), argv[2]);
     return 0;
 }
 catch (const std::exception& error)

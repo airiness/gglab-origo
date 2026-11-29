@@ -53,7 +53,8 @@ namespace origo::rendergraph
     {
         ResourceRange range;
         std::optional<rhi::ImageLayout> layout;
-        std::vector<rhi::AccessScope> scopes;
+        std::optional<rhi::AccessScope> last;
+        GpuAccessHistory gpu;
     };
 
     struct CaptureBarriers
@@ -84,7 +85,7 @@ namespace origo::rendergraph
 
     struct GraphSnapshot
     {
-        uint32_t schemaVersion = 1;
+        uint32_t schemaVersion = 2;
         std::vector<PlannedResource> resources;
         std::vector<PlannedPass> passes;
         std::vector<PlannedAccess> exports;

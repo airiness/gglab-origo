@@ -58,6 +58,7 @@ namespace origo::rhi::tests
         RecordedFrame RecordFrame(Window& window, const Color& color)
         {
             auto image = Take(window.swapchain.Acquire(kWaitTimeoutNs));
+            Check(window.swapchain.ValidateAcquiredImage(window.queue, image));
             Require(image.GetGeneration() == window.swapchain.GetInfo().generation,
                     "the acquisition does not match the current swapchain generation");
 

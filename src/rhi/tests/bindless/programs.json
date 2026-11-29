@@ -79,6 +79,21 @@
       "name": "DualStageSampling",
       "source": "DualStageSampling.slang",
       "binding": "bindless",
+      "entryPoints": ["position", "color"],
+      "sharedHeaders": ["BindlessProbeShared.h"]
+    },
+    {
+      "name": "VertexSampling",
+      "source": "DualStageSampling.slang",
+      "binding": "bindless",
+      "entryPoints": ["position", "cyan"],
+      "sharedHeaders": ["BindlessProbeShared.h"]
+    },
+    {
+      "name": "FragmentSampling",
+      "source": "DualStageSampling.slang",
+      "binding": "bindless",
+      "entryPoints": ["basePosition", "color"],
       "sharedHeaders": ["BindlessProbeShared.h"]
     }
   ]
