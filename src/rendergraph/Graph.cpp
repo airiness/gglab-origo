@@ -42,6 +42,11 @@ namespace origo::rendergraph
 
     ResourceIndex Graph::AddResource(PlannedResource resource, ImportIdentity identity)
     {
+        if (auto* texture = std::get_if<TextureSpec>(&resource.spec))
+        {
+            texture->texture.mipCount = texture->mipCount;
+            texture->texture.layerCount = texture->layerCount;
+        }
         if (resource.origin != ResourceOrigin::Transient)
         {
             if (!resource.initial.borrowedRange)

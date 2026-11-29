@@ -145,6 +145,18 @@ namespace
     void TestTextureVersions()
     {
         constexpr ExecutionCapabilities subresources{.textureSubresources = true};
+        {
+            Graph graph;
+            const auto unused =
+                graph.CreateTexture("Oversized mip chain", {{.width = 4, .height = 1}, 4, 1});
+            static_cast<void>(unused);
+            ExpectError(graph.Compile(subresources), {Layer::Semantic,
+                                                      Code::InvalidResource,
+                                                      {},
+                                                      VersionId{0, 0},
+                                                      TextureRange{.mipCount = 4},
+                                                      {}});
+        }
         for (const auto requested : {kMip0, kMip1})
         {
             Graph graph;
@@ -686,6 +698,31 @@ namespace
         Check(sync.barriers.size() == 3 && sync.barriers[1].destination.stage == readers &&
                   sync.barriers[2].source.stage == readers,
               "one texture transition covers every compatible reader on each side");
+
+        constexpr ExecutionCapabilities subresources{.textureSubresources = true};
+        constexpr TextureRange lastSubresource{.firstMip = 1, .firstLayer = 1};
+        Graph firstUse;
+        const auto twoMips = firstUse.CreateTexture("Reusable", Color(2, 2));
+        const auto write = firstUse.AddPass("Initialize one subresource", PassKind::Graphics);
+        const auto written = firstUse.UseAttachment(write, twoMips, lastSubresource, {});
+        firstUse.Export(written.version, kCopySource, lastSubresource);
+        const auto firstSync = std::get<SynchronizationPlan>(
+            PlanSynchronization(ExpectPlan(firstUse.Compile(subresources))));
+
+        Graph reuse;
+        const auto pooled = reuse.CreateTexture("Reusable", Color(2, 2));
+        const auto mip0 = reuse.AddPass("Write a fresh subresource", PassKind::Graphics);
+        const auto partial = reuse.UseAttachment(mip0, pooled, kMip0, {});
+        const auto mip1 = reuse.AddPass("Replace the used subresource", PassKind::Graphics);
+        static_cast<void>(reuse.UseAttachment(mip1, partial.version, lastSubresource, {}));
+        sync = std::get<SynchronizationPlan>(
+            PlanSynchronization(ExpectPlan(reuse.Compile(subresources)), firstSync.finalAccess));
+        Check(sync.barriers.size() == 2 && sync.barriers[0].physicalRange == ResourceRange{kMip0} &&
+                  sync.barriers[0].texture->before == rhi::ImageLayout::Undefined &&
+                  sync.barriers[1].physicalRange == ResourceRange{lastSubresource} &&
+                  sync.barriers[1].texture->before == rhi::ImageLayout::CopySource &&
+                  sync.barriers[1].source.access == rhi::Access::CopyRead,
+              "pooled subresources inherit their own layouts and access scopes");
     }
 }
 

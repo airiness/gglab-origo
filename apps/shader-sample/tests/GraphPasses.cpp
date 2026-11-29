@@ -154,6 +154,13 @@ namespace
             return graph.CreateTexture(std::move(name), {std::move(desc)});
         }
 
+        TextureVersion Import(std::string name, rhi::TextureHandle handle,
+                              const rhi::TextureDesc& desc, ImportedResource& state)
+        {
+            imports.push_back({resourceCount++, state});
+            return graph.ImportTexture(std::move(name), handle, {desc}, state.GetSnapshot());
+        }
+
         BufferVersion Buffer(std::string name, rhi::BufferDesc desc)
         {
             ++resourceCount;
@@ -189,17 +196,20 @@ namespace
             destination = write.version;
         }
 
-        void Capture(TextureVersion texture)
+        void Capture(TextureVersion texture, const rhi::TextureDesc& desc = kTarget,
+                     TextureRange range = {})
         {
-            const auto footprint = Take(device.GetCopyFootprint(kTarget));
+            const auto footprint = Take(device.GetCopyFootprint(
+                desc, rhi::TextureSubresource{range.firstMip, range.firstLayer}));
             const auto host = Import("Readback", {footprint.sizeBytes, MemoryUsage::Readback,
                                                   BufferUsage::CopyDestination});
             const auto pass = graph.AddPass("Read color", PassKind::Copy);
-            const auto source = graph.Read(pass, texture, {Usage::CopySource}, TextureRange{});
-            std::array<BufferRange, kTarget.height> rows{};
+            const auto source = graph.Read(pass, texture, {Usage::CopySource}, range);
+            const auto width = std::max(1u, desc.width >> range.firstMip);
+            std::vector<BufferRange> rows(std::max(1u, desc.height >> range.firstMip));
             for (size_t row = 0; row < rows.size(); ++row)
             {
-                rows[row] = {row * footprint.rowPitchBytes, kTarget.width * sizeof(Pixel)};
+                rows[row] = {row * footprint.rowPitchBytes, width * sizeof(Pixel)};
             }
             const auto write = graph.Write(pass, host, {Usage::CopyDestination}, rows,
                                            WriteCoverage::FullOverwrite);
@@ -214,8 +224,8 @@ namespace
 
         std::pair<SubmittedGraph, SynchronizationPlan> Run()
         {
-            const auto plan =
-                std::get<ExecutionPlan>(graph.Compile({.combinedShaderReadStages = true}));
+            const auto plan = std::get<ExecutionPlan>(
+                graph.Compile({.textureSubresources = true, .combinedShaderReadStages = true}));
             auto batch = Take(RecordOffscreen(graph, plan, device, imports, callbacks, &pool));
             if (const auto error = batch.GetRecordingError())
             {
@@ -439,6 +449,165 @@ namespace
         std::cout << "vertex/fragment sampling and same-layout overwrites\n";
     }
 
+    void CheckSubresourceSampling(rhi::Device& device, const std::filesystem::path& shaders)
+    {
+        namespace ids = shader::ids::BindlessProbe::DualStageSampling;
+        using Push = BindlessProbeAbi::SampledTextureIndices;
+        constexpr auto stages = Stage::VertexShader | Stage::FragmentShader;
+        const auto graphics =
+            Program(device, shaders / "DualStageSampling.orsc",
+                    {ids::kProgramId, ids::kLayoutSignature}, ids::kDefaultVariantId)
+                .Graphics(device, ids::kDefaultVertexPassSizeBytes,
+                          ids::kDefaultVertexPushSizeBytes, ids::kDefaultFragmentPassSizeBytes,
+                          ids::kDefaultFragmentPushSizeBytes);
+        Fixture fixture(device);
+        auto& graph = fixture.graph;
+        auto desc = kTarget;
+        desc.usage = desc.usage | TextureUsage::Sampled;
+        desc.mipCount = 2;
+        constexpr TextureRange sampledMip{.firstMip = 1};
+        constexpr TextureRange targetMip{};
+        const auto image = fixture.Texture("Mip chain", desc);
+        const auto clear = graph.AddPass("Generate sampled mip", PassKind::Graphics);
+        const auto initialized =
+            graph.UseAttachment(clear, image, sampledMip, {.clearColor = {0, 1, 0, 1}});
+
+        const auto draw = graph.AddPass("Sample mip 1 into mip 0", PassKind::Graphics);
+        const auto sample =
+            graph.Read(draw, initialized.version, {Usage::Sampled, stages}, sampledMip);
+        const auto color =
+            graph.UseAttachment(draw, initialized.version, targetMip, {.clearColor = {0, 0, 0, 1}});
+        const auto sampler = Take(device.GetBuiltinSampler(rhi::BuiltinSampler::PointClamp));
+        const auto pipeline = graphics.GetHandle();
+        fixture.callbacks.push_back(
+            {draw,
+             GraphicsCallback{[=](GraphicsContext& context)
+                              {
+                                  const Push push{};
+                                  const std::array views{ViewBinding{sample, Kind::SampledTexture,
+                                                                     offsetof(Push, textureIndex)}};
+                                  const std::array samplers{
+                                      SamplerBinding{sampler, offsetof(Push, samplerIndex)}};
+                                  Check(context.Draw(
+                                      color.token, pipeline, kDraw,
+                                      {.push = Bytes(push), .views = views, .samplers = samplers}));
+                              }}});
+        fixture.Capture(color.version, desc, targetMip);
+
+        const auto [output, sync] = fixture.Run();
+        using Layout = rhi::ImageLayout;
+        const auto rangeWas = [&](PassIndex pass, TextureRange range, Layout before, Layout after)
+        {
+            return std::ranges::any_of(
+                sync.barriers,
+                [&](const PlannedBarrier& barrier)
+                {
+                    return barrier.resource == 0 && barrier.beforePass == pass &&
+                           barrier.physicalRange == ResourceRange{range} && barrier.texture &&
+                           barrier.texture->before == before && barrier.texture->after == after;
+                });
+        };
+        Require(rangeWas(1, sampledMip, Layout::ColorAttachment, Layout::ShaderReadOnly) &&
+                    rangeWas(1, targetMip, Layout::Undefined, Layout::ColorAttachment),
+                "draw barriers did not preserve distinct mip layouts");
+        Require(std::ranges::count_if(sync.barriers, [](const PlannedBarrier& barrier)
+                                      { return barrier.resource == 0; }) == 4,
+                "unexpected mip chain barrier");
+        fixture.PixelAt(output.readbacks.at(0), 5, 5, {0, 255, 0, 255});
+        fixture.PixelAt(output.readbacks.at(0), 21, 5, kBlack);
+        std::cout << "Texture graph barriers:\n" << DumpSynchronization(sync);
+    }
+
+    void CheckSubresourceLayers(rhi::Device& device)
+    {
+        constexpr rhi::TextureDesc desc{5,
+                                        3,
+                                        Format::Rgba8Unorm,
+                                        TextureUsage::ColorAttachment | TextureUsage::CopySource |
+                                            TextureUsage::CopyDestination,
+                                        {},
+                                        2,
+                                        2};
+        constexpr TextureRange first{};
+        constexpr TextureRange second{.firstMip = 1, .firstLayer = 1};
+        constexpr TextureRange unwritten{.firstMip = 1};
+        constexpr std::array texels{kCyan, kCyan};
+        const auto physical = Take(device.CreateTexture(desc));
+        ImportedResource state(physical.GetHandle());
+
+        Fixture produce(device);
+        auto& graph = produce.graph;
+        const auto image = produce.Import("Layered texture", physical.GetHandle(), desc, state);
+        const auto clearFirst = graph.AddPass("Clear mip 0, layer 0", PassKind::Graphics);
+        const auto initialized =
+            graph.UseAttachment(clearFirst, image, first, {.clearColor = {1, 0, 0, 1}});
+        const auto clearSecond = graph.AddPass("Clear mip 1, layer 1", PassKind::Graphics);
+        const auto cleared = graph.UseAttachment(clearSecond, initialized.version, second,
+                                                 {.clearColor = {0, 0, 1, 1}});
+        const auto footprint = Take(device.GetCopyFootprint(desc, rhi::TextureSubresource{1, 1}));
+        const auto upload = produce.Import(
+            "Layer texels", {footprint.sizeBytes, MemoryUsage::Upload, BufferUsage::CopySource},
+            std::as_bytes(std::span{texels}));
+        const auto copy = graph.AddPass("Overwrite mip 1, layer 1", PassKind::Copy);
+        const auto input =
+            graph.Read(copy, upload, {Usage::CopySource}, BufferRange{0, sizeof(texels)});
+        const auto written = graph.Write(copy, cleared.version, {Usage::CopyDestination}, second,
+                                         WriteCoverage::FullOverwrite);
+        produce.callbacks.push_back(
+            {copy, CopyCallback{[=](CopyContext& context)
+                                {
+                                    Check(context.CopyBufferToTexture(
+                                        input, written.token, {0, footprint.rowPitchBytes}));
+                                }}});
+        produce.Capture(written.version, desc, first);
+        produce.Capture(written.version, desc, second);
+        const auto [output, sync] = produce.Run();
+        produce.PixelAt(output.readbacks.at(0), 4, 2, kRed);
+        produce.PixelAt(output.readbacks.at(1), 1, 0, kCyan);
+        Require(std::ranges::any_of(sync.barriers,
+                                    [&](const PlannedBarrier& barrier)
+                                    {
+                                        return barrier.resource == 0 && barrier.beforePass == 2 &&
+                                               barrier.physicalRange == ResourceRange{second} &&
+                                               barrier.texture &&
+                                               barrier.texture->after ==
+                                                   rhi::ImageLayout::CopyDestination;
+                                    }),
+                "selected mip and layer did not get the upload barrier");
+        const auto published = state.GetSnapshot();
+        for (const auto& range : {first, second})
+        {
+            const auto piece =
+                std::ranges::find(published.ranges, ResourceRange{range}, &ImportedRange::range);
+            Require(piece != published.ranges.end() && piece->contentRevision &&
+                        piece->layout == rhi::ImageLayout::CopySource,
+                    "selected subresource did not publish its copy layout and contents");
+        }
+
+        Fixture consume(device);
+        const auto imported = consume.Import("Published layers", physical.GetHandle(), desc, state);
+        consume.Capture(imported, desc, second);
+        consume.Capture(imported, desc, first);
+        const auto [again, reimported] = consume.Run();
+        Require(std::ranges::none_of(reimported.barriers, [](const PlannedBarrier& barrier)
+                                     { return barrier.resource == 0; }),
+                "reimport changed the published physical layout of a copied subresource");
+        consume.PixelAt(again.readbacks.at(0), 1, 0, kCyan);
+        consume.PixelAt(again.readbacks.at(1), 4, 2, kRed);
+
+        Graph negative;
+        const auto sparse =
+            negative.ImportTexture("Sparse", physical.GetHandle(), {desc}, state.GetSnapshot());
+        const auto read = negative.AddPass("Read an unwritten mip", PassKind::Copy);
+        static_cast<void>(negative.Read(read, sparse, {Usage::CopySource}, unwritten));
+        const auto failure =
+            std::get<GraphDiagnostic>(negative.Compile({.textureSubresources = true}));
+        Require(failure.code == DiagnosticCode::UndefinedRead &&
+                    failure.range == ResourceRange{unwritten},
+                "an untouched mip borrowed another layer's contents");
+        std::cout << "Layered graph barriers:\n" << DumpSynchronization(sync);
+    }
+
     uint32_t Pack(Pixel values)
     {
         return std::bit_cast<uint32_t>(values);
@@ -547,6 +716,8 @@ try
     std::cout << device.GetAdapterInfo().name << '\n';
     CheckGeneratedVertices(device, argv[2]);
     CheckSampling(device, argv[2]);
+    CheckSubresourceSampling(device, argv[2]);
+    CheckSubresourceLayers(device);
     CheckDepth(device, argv[2]);
     Check(std::move(device).Shutdown());
     return 0;

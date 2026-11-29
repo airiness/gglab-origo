@@ -50,6 +50,7 @@ namespace origo::rendergraph
 
     struct FinalAccess
     {
+        ResourceRange range;
         std::optional<rhi::ImageLayout> layout;
         std::vector<rhi::AccessScope> scopes;
     };
@@ -58,12 +59,12 @@ namespace origo::rendergraph
     {
         std::vector<GpuHazard> hazards;
         std::vector<PlannedBarrier> barriers;
-        // Same order as the logical plan's resources.
-        std::vector<FinalAccess> finalAccess;
+        // Same order as the logical plan's resources. Textures have disjoint range states.
+        std::vector<std::vector<FinalAccess>> finalAccess;
     };
 
     [[nodiscard]] std::variant<SynchronizationPlan, GraphDiagnostic>
     PlanSynchronization(const ExecutionPlan& plan,
-                        std::span<const std::optional<FinalAccess>> transientAccess = {});
+                        std::span<const std::vector<FinalAccess>> transientAccess = {});
     [[nodiscard]] std::string DumpSynchronization(const SynchronizationPlan& plan);
 }

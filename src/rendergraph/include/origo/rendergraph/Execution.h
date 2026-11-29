@@ -182,7 +182,7 @@ namespace origo::rendergraph
         {
             ResourceIndex resource;
             TransientPool::Entry* entry;
-            FinalAccess final;
+            std::vector<FinalAccess> final;
         };
 
         void SettlePool(std::optional<rhi::SyncPoint> point, bool faulted) noexcept;

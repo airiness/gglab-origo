@@ -33,7 +33,7 @@ namespace origo::rendergraph
             uint64_t id;
             std::variant<TextureSpec, rhi::BufferDesc> spec;
             std::variant<rhi::OwnedTexture, rhi::OwnedBuffer> physical;
-            FinalAccess access;
+            std::vector<FinalAccess> access;
             std::optional<rhi::SyncPoint> lastUse;
             bool leased = false;
         };

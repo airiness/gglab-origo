@@ -102,17 +102,12 @@ namespace origo::rendergraph
         entry->leased = true;
         if (const auto* texture = std::get_if<TextureSpec>(&resource.spec))
         {
-            if (texture->mipCount != 1 || texture->layerCount != 1)
-            {
-                return Unavailable("texture allocation requires one mip and one layer");
-            }
             auto made = m_Device->CreateTexture(texture->texture);
             if (auto* error = std::get_if<rhi::RhiError>(&made))
             {
                 return std::move(*error);
             }
             entry->physical = std::get<rhi::OwnedTexture>(std::move(made));
-            entry->access.layout = rhi::ImageLayout::Undefined;
         }
         else
         {

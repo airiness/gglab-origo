@@ -53,8 +53,8 @@ namespace origo::rendergraph
     struct TextureSpec
     {
         rhi::TextureDesc texture;
-        uint32_t mipCount = 1;
-        uint32_t layerCount = 1;
+        uint32_t mipCount = texture.mipCount;
+        uint32_t layerCount = texture.layerCount;
     };
 
     struct VersionId

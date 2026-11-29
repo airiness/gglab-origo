@@ -3,6 +3,7 @@
 #include "ResourceRange.h"
 
 #include <algorithm>
+#include <bit>
 
 namespace origo::rendergraph::detail
 {
@@ -322,7 +323,10 @@ namespace origo::rendergraph::detail
                                            std::move(range),          {}};
                 };
                 if (!Contains(whole, whole) ||
-                    (texture && (!texture->texture.width || !texture->texture.height)))
+                    (texture &&
+                     (!texture->texture.width || !texture->texture.height ||
+                      texture->mipCount > static_cast<uint32_t>(std::bit_width(std::max(
+                                              texture->texture.width, texture->texture.height))))))
                 {
                     return error(Code::InvalidResource, whole);
                 }
@@ -627,7 +631,8 @@ namespace origo::rendergraph::detail
                 const auto& range = std::get<TextureRange>(access.ranges.front());
                 if ((!m_Capabilities.textureSubresources &&
                      (texture->mipCount != 1 || texture->layerCount != 1)) ||
-                    (access.attachment && (range.mipCount != 1 || range.layerCount != 1)) ||
+                    ((access.attachment || (kind && IsCopy(usage))) &&
+                     (range.mipCount != 1 || range.layerCount != 1)) ||
                     (usage == Usage::Sampled && (texture->layerCount != 1 || range.mipCount != 1)))
                 {
                     return error(Code::UnsupportedSubresources);

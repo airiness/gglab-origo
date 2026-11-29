@@ -22,9 +22,10 @@ namespace origo::rendergraph::detail
         bool Bindable(const PlannedResource& resource, const rhi::TextureDesc& actual)
         {
             const auto* spec = std::get_if<TextureSpec>(&resource.spec);
-            return spec && spec->mipCount == 1 && spec->layerCount == 1 &&
-                   spec->texture.width == actual.width && spec->texture.height == actual.height &&
-                   spec->texture.format == actual.format && spec->texture.usage == actual.usage;
+            return spec && spec->mipCount == actual.mipCount &&
+                   spec->layerCount == actual.layerCount && spec->texture.width == actual.width &&
+                   spec->texture.height == actual.height && spec->texture.format == actual.format &&
+                   spec->texture.usage == actual.usage;
         }
 
         bool Bindable(const PlannedResource& resource, const rhi::BufferDesc& actual)
@@ -32,6 +33,18 @@ namespace origo::rendergraph::detail
             const auto* spec = std::get_if<rhi::BufferDesc>(&resource.spec);
             return spec && spec->sizeBytes == actual.sizeBytes && spec->usage == actual.usage &&
                    spec->memoryUsage == actual.memoryUsage;
+        }
+
+        rhi::TextureSubresource Select(const PlannedAccess& access)
+        {
+            const auto& range = std::get<TextureRange>(access.ranges.front());
+            return {range.firstMip, range.firstLayer};
+        }
+
+        rhi::Extent2D MipExtent(const TextureSpec& spec, uint32_t mip)
+        {
+            return {std::max(1u, spec.texture.width >> mip),
+                    std::max(1u, spec.texture.height >> mip)};
         }
 
         uint64_t End(BufferRange range)
@@ -275,21 +288,24 @@ namespace origo::rendergraph::detail
                 return Fail(
                     Invalid("texture upload requires a declared buffer and a fresh texture write"));
             }
-            const auto& desc =
-                std::get<TextureSpec>(m_Plan.GetResources()[write->input.resource].spec).texture;
+            const auto subresource = Select(*write);
+            const auto extent =
+                MipExtent(std::get<TextureSpec>(m_Plan.GetResources()[write->input.resource].spec),
+                          subresource.mip);
             constexpr uint64_t rgba8BytesPerTexel = 4;
-            for (uint64_t row = 0; row < desc.height; ++row)
+            for (uint64_t row = 0; row < extent.height; ++row)
             {
                 const auto offset = row * layout.rowPitchBytes;
                 if (offset > std::numeric_limits<uint64_t>::max() - layout.offsetBytes ||
                     !Declares(*read,
-                              {layout.offsetBytes + offset, rgba8BytesPerTexel * desc.width}))
+                              {layout.offsetBytes + offset, rgba8BytesPerTexel * extent.width}))
                 {
                     return Fail(Invalid("texture upload rows exceed their declared source"));
                 }
             }
-            if (auto error = List().CopyBufferToTexture(Buffer(read->input.resource),
-                                                        Texture(write->input.resource), layout))
+            if (auto error =
+                    List().CopyBufferToTexture(Buffer(read->input.resource),
+                                               Texture(write->input.resource), subresource, layout))
             {
                 return Fail(std::move(error));
             }
@@ -320,11 +336,13 @@ namespace origo::rendergraph::detail
                 return Fail(std::move(error));
             }
 
-            const auto& desc =
-                std::get<TextureSpec>(m_Plan.GetResources()[read->input.resource].spec).texture;
+            const auto subresource = Select(*read);
+            const auto extent =
+                MipExtent(std::get<TextureSpec>(m_Plan.GetResources()[read->input.resource].spec),
+                          subresource.mip);
             constexpr uint64_t rgba8BytesPerTexel = 4;
-            const auto rowBytes = rgba8BytesPerTexel * desc.width;
-            for (uint64_t row = 0; row < desc.height; ++row)
+            const auto rowBytes = rgba8BytesPerTexel * extent.width;
+            for (uint64_t row = 0; row < extent.height; ++row)
             {
                 const auto offset = row * layout.rowPitchBytes;
                 if (offset > std::numeric_limits<uint64_t>::max() - layout.offsetBytes ||
@@ -333,7 +351,7 @@ namespace origo::rendergraph::detail
                     return Fail(Invalid("texture readback rows exceed their declared destination"));
                 }
             }
-            auto result = List().CopyTextureToBuffer(Texture(read->input.resource),
+            auto result = List().CopyTextureToBuffer(Texture(read->input.resource), subresource,
                                                      Buffer(write->input.resource), layout);
             if (auto error = RegisterReadback(write->input.resource, std::move(result)))
             {
@@ -382,7 +400,8 @@ namespace origo::rendergraph::detail
                 }
                 m_Read[view.access.m_Access] = true;
                 return AddView(prepared, view.pushOffsetBytes,
-                               m_Device.CreateSampledTextureView(Texture(access->input.resource)));
+                               m_Device.CreateSampledTextureView(Texture(access->input.resource),
+                                                                 Select(*access).mip, {}));
             }
             const bool writes = view.kind == Kind::StructuredBufferUav;
             const auto* access =
@@ -650,31 +669,73 @@ namespace origo::rendergraph::detail
                     continue;
                 }
                 const auto& initial = resources[resource].initial;
-                const auto& access = sync.finalAccess[resource];
+                const auto& accesses = sync.finalAccess[resource];
                 auto previousRevision = initial.stateRevision;
                 for (const auto& piece : initial.ranges)
                 {
                     previousRevision =
                         std::max(previousRevision, piece.contentRevision.value_or(0));
                 }
-                if (access.scopes.size() != 1 ||
-                    previousRevision == std::numeric_limits<uint64_t>::max())
+                if (previousRevision == std::numeric_limits<uint64_t>::max())
                 {
-                    return Invalid("cannot publish the final access scope or revision");
+                    return Invalid("cannot advance the import revision");
                 }
                 ImportSnapshot snapshot{previousRevision + 1, initial.borrowedRange, {}};
-                const auto scope = access.scopes.front();
-                for (const auto& content : m_Plan.GetFinalContents()[resource])
+                const auto& contents = m_Plan.GetFinalContents()[resource];
+                for (const auto& access : accesses)
                 {
-                    snapshot.ranges.push_back(
-                        {content.range, content.importedRevision.value_or(snapshot.stateRevision),
-                         access.layout, scope.stage, scope.access});
+                    const auto borrowed = Intersect(*initial.borrowedRange, access.range);
+                    if (!borrowed)
+                    {
+                        continue;
+                    }
+                    if (access.scopes.size() > 1 || (!access.layout && access.scopes.empty()))
+                    {
+                        return Invalid("cannot publish the final access scope");
+                    }
+                    const auto scope =
+                        access.scopes.empty() ? rhi::AccessScope{} : access.scopes.front();
+                    std::vector<ResourceRange> undefined{*borrowed};
+                    for (const auto& content : contents)
+                    {
+                        const auto overlap = Intersect(content.range, *borrowed);
+                        if (!overlap)
+                        {
+                            continue;
+                        }
+                        snapshot.ranges.push_back(
+                            {*overlap, content.importedRevision.value_or(snapshot.stateRevision),
+                             access.layout, scope.stage, scope.access});
+                        if (!access.layout)
+                        {
+                            continue;
+                        }
+                        std::vector<ResourceRange> remaining;
+                        for (const auto& piece : undefined)
+                        {
+                            const auto intersection = Intersect(piece, *overlap);
+                            if (intersection)
+                            {
+                                auto rest = Subtract(piece, *intersection);
+                                remaining.insert(remaining.end(), rest.begin(), rest.end());
+                            }
+                            else
+                            {
+                                remaining.push_back(piece);
+                            }
+                        }
+                        undefined = std::move(remaining);
+                    }
+                    if (access.layout || snapshot.ranges.empty())
+                    {
+                        for (const auto& piece : undefined)
+                        {
+                            snapshot.ranges.push_back(
+                                {piece, {}, access.layout, scope.stage, scope.access});
+                        }
+                    }
                 }
-                if (snapshot.ranges.empty())
-                {
-                    snapshot.ranges.push_back(
-                        {*initial.borrowedRange, {}, access.layout, scope.stage, scope.access});
-                }
+                std::ranges::sort(snapshot.ranges, RangeLess, &ImportedRange::range);
                 updates.push_back({m_Imports[resource], std::move(snapshot)});
             }
             return updates;
@@ -705,12 +766,14 @@ namespace origo::rendergraph::detail
                     };
                     const auto color = attachment(Usage::ColorAttachment);
                     const auto depth = attachment(Usage::DepthAttachment);
-                    const auto depthHandle = depth != pass.accesses.end()
-                                                 ? std::optional{Texture(depth->input.resource)}
-                                                 : std::nullopt;
-                    if (auto error =
-                            List().BeginRendering(Texture(color->input.resource),
-                                                  color->attachment->clearColor, depthHandle))
+                    const auto depthAttachment =
+                        depth != pass.accesses.end()
+                            ? std::optional{rhi::TextureAttachment{Texture(depth->input.resource),
+                                                                   Select(*depth)}}
+                            : std::nullopt;
+                    if (auto error = List().BeginRendering(
+                            rhi::TextureAttachment{Texture(color->input.resource), Select(*color)},
+                            color->attachment->clearColor, depthAttachment))
                     {
                         static_cast<void>(Fail(std::move(error)));
                         return;
@@ -758,10 +821,20 @@ namespace origo::rendergraph::detail
                 {
                     continue;
                 }
-                auto error = barrier.texture
-                                 ? List().Barrier(Texture(barrier.resource), *barrier.texture)
-                                 : List().Barrier(Buffer(barrier.resource), barrier.source,
-                                                  barrier.destination);
+                std::optional<rhi::RhiError> error;
+                if (barrier.texture)
+                {
+                    const auto& range = std::get<TextureRange>(barrier.physicalRange);
+                    error = List().Barrier(
+                        Texture(barrier.resource),
+                        {range.firstMip, range.mipCount, range.firstLayer, range.layerCount},
+                        *barrier.texture);
+                }
+                else
+                {
+                    error = List().Barrier(Buffer(barrier.resource), barrier.source,
+                                           barrier.destination);
+                }
                 if (error)
                 {
                     return error;
@@ -911,7 +984,7 @@ namespace origo::rendergraph::detail
         std::vector<ImportedResource*> m_Imports;
         std::vector<ImportedResource::Handle> m_Handles;
         std::vector<ExecutionBatch::Lease> m_Leases;
-        std::vector<std::optional<FinalAccess>> m_TransientAccess;
+        std::vector<std::vector<FinalAccess>> m_TransientAccess;
         std::vector<const PassCallback*> m_Callbacks;
         ExecutionBatch* m_Batch = nullptr;
         PassIndex m_Pass = 0;

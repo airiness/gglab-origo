@@ -41,6 +41,35 @@ namespace origo::rendergraph
             std::optional<PriorAccess> last;
         };
 
+        struct RangeState
+        {
+            ResourceRange range;
+            State state;
+        };
+
+        // Split texture state at every access boundary before computing reader scope unions.
+        void Split(std::vector<ResourceRange>& pieces, const ResourceRange& cut)
+        {
+            const auto count = pieces.size();
+            for (size_t index = 0; index < count; ++index)
+            {
+                auto& piece = pieces[index];
+                const auto overlap = detail::Intersect(piece, cut);
+                if (overlap && *overlap != piece)
+                {
+                    const auto rest = detail::Subtract(piece, *overlap);
+                    piece = *overlap;
+                    pieces.insert(pieces.end(), rest.begin(), rest.end());
+                }
+            }
+        }
+
+        bool Touches(const PlannedAccess& access, const ResourceRange& range)
+        {
+            return std::ranges::any_of(access.ranges, [&](const ResourceRange& requested)
+                                       { return detail::Intersect(range, requested).has_value(); });
+        }
+
         bool Covers(Scope available, Scope required)
         {
             return available.access == required.access &&
@@ -119,7 +148,8 @@ namespace origo::rendergraph
                                                        : std::nullopt;
         }
 
-        std::optional<State> StartState(const PlannedResource& resource, ResourceIndex index)
+        std::optional<State> StartState(const PlannedResource& resource, ResourceIndex index,
+                                        const ResourceRange& range)
         {
             const bool texture = std::holds_alternative<TextureSpec>(resource.spec);
             State state;
@@ -132,8 +162,11 @@ namespace origo::rendergraph
                 const Scope scope{initial.stages, initial.access};
                 if (texture)
                 {
-                    if (initial.range != detail::WholeRange(resource) ||
-                        (initial.contentRevision && !initial.layout) ||
+                    if (!detail::Contains(initial.range, range))
+                    {
+                        continue;
+                    }
+                    if ((initial.contentRevision && !initial.layout) ||
                         ((initial.layout.value_or(Layout::Undefined) == Layout::Undefined) !=
                          (scope.stage == Stage::None && scope.access == Access::None)))
                     {
@@ -198,7 +231,7 @@ namespace origo::rendergraph
         }
 
         Scope ReadGroup(const ExecutionPlan& plan, const PlannedAccess& access,
-                        AccessLocation location, Use use)
+                        AccessLocation location, Use use, const ResourceRange& range)
         {
             if (location.boundary != Boundary::Pass)
             {
@@ -212,7 +245,7 @@ namespace origo::rendergraph
                 for (size_t index = start; index < accesses.size(); ++index)
                 {
                     const auto& next = accesses[index];
-                    if (next.input.resource != access.input.resource)
+                    if (next.input.resource != access.input.resource || !Touches(next, range))
                     {
                         continue;
                     }
@@ -234,35 +267,16 @@ namespace origo::rendergraph
         {
         public:
             Planner(const ExecutionPlan& logical,
-                    std::span<const std::optional<FinalAccess>> transientAccess)
+                    std::span<const std::vector<FinalAccess>> transientAccess)
                 : m_Logical(logical), m_TransientAccess(transientAccess)
             {
             }
 
             std::variant<SynchronizationPlan, GraphDiagnostic> Build()
             {
-                const auto resources = m_Logical.GetResources();
-                for (ResourceIndex index = 0; index < resources.size(); ++index)
+                if (auto error = Initialize())
                 {
-                    if (index < m_TransientAccess.size() && m_TransientAccess[index] &&
-                        resources[index].origin == ResourceOrigin::Transient)
-                    {
-                        m_State.push_back(StartTransient(*m_TransientAccess[index], index));
-                        continue;
-                    }
-                    if (auto initial = StartState(resources[index], index))
-                    {
-                        m_State.push_back(std::move(*initial));
-                    }
-                    else
-                    {
-                        return GraphDiagnostic{DiagnosticLayer::Capability,
-                                               DiagnosticCode::UnsupportedSynchronization,
-                                               {},
-                                               VersionId{index, 0},
-                                               detail::WholeRange(resources[index]),
-                                               {}};
-                    }
+                    return *error;
                 }
 
                 const auto passes = m_Logical.GetPasses();
@@ -285,33 +299,130 @@ namespace origo::rendergraph
                         return *error;
                     }
                 }
-                for (const auto& state : m_State)
+                for (const auto& ranges : m_State)
                 {
-                    FinalAccess final{state.layout, {}};
-                    if (!state.readers.empty())
+                    auto& final = m_Result.finalAccess.emplace_back();
+                    for (const auto& [range, state] : ranges)
                     {
-                        for (const auto& reader : state.readers)
+                        auto& access = final.emplace_back(FinalAccess{range, state.layout, {}});
+                        if (!state.readers.empty())
                         {
-                            AddScope(final.scopes, reader.scope);
+                            for (const auto& reader : state.readers)
+                            {
+                                AddScope(access.scopes, reader.scope);
+                            }
+                        }
+                        else if (state.last)
+                        {
+                            AddScope(access.scopes, state.last->scope);
                         }
                     }
-                    else if (state.last)
-                    {
-                        AddScope(final.scopes, state.last->scope);
-                    }
-                    m_Result.finalAccess.push_back(std::move(final));
                 }
                 return std::move(m_Result);
             }
 
         private:
+            std::optional<GraphDiagnostic> Initialize()
+            {
+                const auto resources = m_Logical.GetResources();
+                std::vector<std::vector<ResourceRange>> partitions;
+                partitions.reserve(resources.size());
+                for (const auto& resource : resources)
+                {
+                    auto& pieces = partitions.emplace_back();
+                    pieces.push_back(detail::WholeRange(resource));
+                    if (std::holds_alternative<TextureSpec>(resource.spec))
+                    {
+                        for (const auto& initial : resource.initial.ranges)
+                        {
+                            Split(pieces, initial.range);
+                        }
+                    }
+                }
+                const auto partitionAccess = [&](const PlannedAccess& access)
+                {
+                    for (const auto& range : access.ranges)
+                    {
+                        if (std::holds_alternative<TextureRange>(range))
+                        {
+                            Split(partitions[access.input.resource], range);
+                        }
+                    }
+                };
+                for (const auto& pass : m_Logical.GetPasses())
+                {
+                    for (const auto& access : pass.accesses)
+                    {
+                        partitionAccess(access);
+                    }
+                }
+                for (const auto& access : m_Logical.GetExports())
+                {
+                    partitionAccess(access);
+                }
+
+                m_State.resize(resources.size());
+                for (ResourceIndex index = 0; index < resources.size(); ++index)
+                {
+                    const auto& resource = resources[index];
+                    auto& pieces = partitions[index];
+                    const auto pooled = index < m_TransientAccess.size() &&
+                                                resource.origin == ResourceOrigin::Transient
+                                            ? std::span<const FinalAccess>{m_TransientAccess[index]}
+                                            : std::span<const FinalAccess>{};
+                    if (std::holds_alternative<TextureSpec>(resource.spec))
+                    {
+                        for (const auto& prior : pooled)
+                        {
+                            Split(pieces, prior.range);
+                        }
+                    }
+                    std::ranges::sort(pieces, detail::RangeLess);
+                    for (const auto& range : pieces)
+                    {
+                        const auto prior =
+                            std::ranges::find_if(pooled, [&](const FinalAccess& access)
+                                                 { return detail::Contains(access.range, range); });
+                        auto state = prior == pooled.end()
+                                         ? StartState(resource, index, range)
+                                         : std::optional{StartTransient(*prior, index)};
+                        if (!state)
+                        {
+                            return GraphDiagnostic{DiagnosticLayer::Capability,
+                                                   DiagnosticCode::UnsupportedSynchronization,
+                                                   {},
+                                                   VersionId{index, 0},
+                                                   range,
+                                                   {}};
+                        }
+                        m_State[index].push_back({range, std::move(*state)});
+                    }
+                }
+                return {};
+            }
+
             std::optional<GraphDiagnostic> Visit(const PlannedAccess& access,
                                                  AccessLocation location)
             {
+                for (auto& [range, state] : m_State[access.input.resource])
+                {
+                    if (Touches(access, range))
+                    {
+                        if (auto error = VisitRange(access, location, range, state))
+                        {
+                            return error;
+                        }
+                    }
+                }
+                return {};
+            }
+
+            std::optional<GraphDiagnostic> VisitRange(const PlannedAccess& access,
+                                                      AccessLocation location,
+                                                      const ResourceRange& range, State& state)
+            {
                 const auto index = access.input.resource;
                 const auto& resource = m_Logical.GetResources()[index];
-                const auto range = detail::WholeRange(resource);
-                auto& state = m_State[index];
                 const auto use = Translate(access.use, state.layout.has_value());
                 const bool exporting = location.boundary == Boundary::Export;
                 const bool writes = !exporting && access.mode != AccessMode::Read;
@@ -328,9 +439,7 @@ namespace origo::rendergraph
                                            state.last ? GetPass(state.last->location)
                                                       : std::nullopt};
                 };
-                if (const auto* texture = std::get_if<TextureSpec>(&resource.spec);
-                    texture && (texture->mipCount != 1 || texture->layerCount != 1 ||
-                                resource.origin == ResourceOrigin::Acquired))
+                if (resource.origin == ResourceOrigin::Acquired)
                 {
                     return error();
                 }
@@ -420,7 +529,7 @@ namespace origo::rendergraph
                     return error();
                 }
                 const Scope destination =
-                    !writes ? ReadGroup(m_Logical, access, location, use) : use.scope;
+                    !writes ? ReadGroup(m_Logical, access, location, use, range) : use.scope;
                 for (const Scope source : sources)
                 {
                     PlannedBarrier barrier{
@@ -466,15 +575,15 @@ namespace origo::rendergraph
             }
 
             const ExecutionPlan& m_Logical;
-            std::span<const std::optional<FinalAccess>> m_TransientAccess;
-            std::vector<State> m_State;
+            std::span<const std::vector<FinalAccess>> m_TransientAccess;
+            std::vector<std::vector<RangeState>> m_State;
             SynchronizationPlan m_Result;
         };
     }
 
     std::variant<SynchronizationPlan, GraphDiagnostic>
     PlanSynchronization(const ExecutionPlan& plan,
-                        std::span<const std::optional<FinalAccess>> transientAccess)
+                        std::span<const std::vector<FinalAccess>> transientAccess)
     {
         return Planner(plan, transientAccess).Build();
     }
