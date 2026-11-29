@@ -6,12 +6,17 @@ namespace origo::rhi::test
 {
     struct TestDevice::Impl
     {
+        explicit Impl(std::optional<BindlessDesc> bindless)
+            : device(tests::CreateDevice(instance, nullptr, bindless))
+        {
+        }
         fake::Gpu gpu;
         Instance instance = fake::CreateInstance(gpu);
-        Device device = tests::CreateDevice(instance);
+        Device device;
     };
 
-    TestDevice::TestDevice() : m_Impl(std::make_unique<Impl>())
+    TestDevice::TestDevice(std::optional<BindlessDesc> bindless)
+        : m_Impl(std::make_unique<Impl>(bindless))
     {
     }
     TestDevice::~TestDevice() = default;
@@ -45,6 +50,13 @@ namespace origo::rhi::test
     void TestDevice::Complete(SyncPoint point)
     {
         m_Impl->gpu.Complete(point.GetValue());
+    }
+
+    void TestDevice::FailNextWrite(RhiErrorKind fault)
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::WriteBuffer, gpu.CountCalls(fake::Operation::WriteBuffer) + 1,
+                 RhiError{"fake write", "host write failed", {}, fault});
     }
     uint64_t TestDevice::GetLastSubmittedValue() const
     {

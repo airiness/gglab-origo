@@ -5,6 +5,7 @@
 #include <origo/rhi/Device.h>
 
 #include <algorithm>
+#include <cstring>
 #include <exception>
 #include <format>
 #include <limits>
@@ -69,26 +70,57 @@ namespace origo::rendergraph::detail
                    CoversBytes(access.ranges, bytes, [](const ResourceRange& range)
                                { return std::get<BufferRange>(range); });
         }
+
+        struct PreparedBindings
+        {
+            using OwnedView =
+                std::variant<rhi::OwnedDescriptor<rhi::DescriptorKind::SampledTexture>,
+                             rhi::OwnedDescriptor<rhi::DescriptorKind::RawBufferSrv>,
+                             rhi::OwnedDescriptor<rhi::DescriptorKind::StructuredBufferSrv>,
+                             rhi::OwnedDescriptor<rhi::DescriptorKind::StructuredBufferUav>>;
+            std::optional<rhi::PassConstants> constants;
+            std::vector<std::byte> push;
+            std::vector<rhi::DescriptorReference> descriptors;
+            std::vector<OwnedView> owners;
+            std::vector<uint32_t> indexOffsets;
+
+            rhi::BindingArguments Arguments() const { return {constants, push, descriptors}; }
+
+            bool WriteIndex(uint32_t offset, uint32_t index)
+            {
+                if (offset % sizeof(index) || offset > push.size() ||
+                    push.size() - offset < sizeof(index) ||
+                    std::ranges::find(indexOffsets, offset) != indexOffsets.end())
+                {
+                    return false;
+                }
+                std::memcpy(push.data() + offset, &index, sizeof(index));
+                indexOffsets.push_back(offset);
+                return true;
+            }
+        };
     }
 
     class Recorder
     {
     public:
-        Recorder(const Graph& graph, const ExecutionPlan& plan, rhi::Device& device)
-            : m_Graph(graph), m_Plan(plan), m_Device(device)
+        Recorder(const Graph& graph, const ExecutionPlan& plan, rhi::Device& device,
+                 TransientPool* pool)
+            : m_Graph(graph), m_Plan(plan), m_Device(device), m_Pool(pool)
         {
+        }
+
+        ~Recorder()
+        {
+            for (const auto& lease : m_Leases)
+            {
+                lease.entry->leased = false;
+            }
         }
 
         std::variant<ExecutionBatch, rhi::RhiError> Record(std::span<const ImportBinding> imports,
                                                            std::span<const PassCallback> callbacks)
         {
-            auto syncResult = PlanSynchronization(m_Plan);
-            if (const auto* error = std::get_if<GraphDiagnostic>(&syncResult))
-            {
-                return Invalid(std::format("cannot express synchronization for resource {}",
-                                           error->requestedVersion->resource));
-            }
-            auto& sync = std::get<SynchronizationPlan>(syncResult);
             auto& queue = m_Device.GetGraphicsQueue();
 
             if (auto error = PrepareImports(imports, queue))
@@ -98,6 +130,24 @@ namespace origo::rendergraph::detail
             if (auto error = PrepareCallbacks(callbacks))
             {
                 return std::move(*error);
+            }
+            if (auto error = PrepareTransients())
+            {
+                return std::move(*error);
+            }
+            auto syncResult = PlanSynchronization(m_Plan, m_TransientAccess);
+            if (const auto* error = std::get_if<GraphDiagnostic>(&syncResult))
+            {
+                return Invalid(std::format("cannot express synchronization for resource {}",
+                                           error->requestedVersion->resource));
+            }
+            auto& sync = std::get<SynchronizationPlan>(syncResult);
+            std::vector<TransientAllocation> allocations;
+            allocations.reserve(m_Leases.size());
+            for (auto& lease : m_Leases)
+            {
+                lease.final = sync.finalAccess[lease.resource];
+                allocations.push_back({lease.resource, lease.entry->id});
             }
             auto updates = PrepareUpdates(sync);
             if (auto* error = std::get_if<rhi::RhiError>(&updates))
@@ -113,6 +163,9 @@ namespace origo::rendergraph::detail
                                  std::move(sync));
             batch.m_Updates =
                 std::get<std::vector<ExecutionBatch::StateUpdate>>(std::move(updates));
+            batch.m_Pool = m_Pool;
+            batch.m_Leases = std::exchange(m_Leases, {});
+            batch.m_Allocations = std::move(allocations);
             m_Batch = &batch;
             try
             {
@@ -131,7 +184,8 @@ namespace origo::rendergraph::detail
         }
 
         std::optional<rhi::RhiError> Draw(AccessToken token, rhi::GraphicsPipelineHandle pipeline,
-                                          const rhi::DrawArguments& arguments)
+                                          const rhi::DrawArguments& arguments,
+                                          const ShaderBindings& bindings)
         {
             if (m_Batch->m_Error)
             {
@@ -141,7 +195,28 @@ namespace origo::rendergraph::detail
             {
                 return Fail(Invalid("draw requires the current pass's color attachment token"));
             }
-            return Fail(List().Draw(pipeline, {}, arguments));
+            PreparedBindings prepared;
+            if (auto error = PrepareBindings(bindings, prepared))
+            {
+                return Fail(std::move(error));
+            }
+            return Fail(List().Draw(pipeline, prepared.Arguments(), arguments));
+        }
+
+        std::optional<rhi::RhiError> Dispatch(rhi::ComputePipelineHandle pipeline,
+                                              std::array<uint32_t, 3> groups,
+                                              const ShaderBindings& bindings)
+        {
+            if (m_Batch->m_Error)
+            {
+                return m_Batch->m_Error;
+            }
+            PreparedBindings prepared;
+            if (auto error = PrepareBindings(bindings, prepared))
+            {
+                return Fail(std::move(error));
+            }
+            return Fail(List().Dispatch(pipeline, prepared.Arguments(), groups));
         }
 
         std::optional<rhi::RhiError> CopyBuffer(AccessToken source, AccessToken destination,
@@ -181,6 +256,45 @@ namespace origo::rendergraph::detail
                 return Fail(std::move(error));
             }
             m_Read[source.m_Access] = true;
+            return {};
+        }
+
+        std::optional<rhi::RhiError> CopyBufferToTexture(AccessToken source,
+                                                         AccessToken destination,
+                                                         rhi::BufferImageLayout layout)
+        {
+            if (m_Batch->m_Error)
+            {
+                return m_Batch->m_Error;
+            }
+            const auto* read = Resolve(source, Usage::CopySource);
+            const auto* write = Resolve(destination, Usage::CopyDestination);
+            if (!read || !write || !std::holds_alternative<TextureRange>(write->ranges.front()) ||
+                m_TextureWritten[destination.m_Access])
+            {
+                return Fail(
+                    Invalid("texture upload requires a declared buffer and a fresh texture write"));
+            }
+            const auto& desc =
+                std::get<TextureSpec>(m_Plan.GetResources()[write->input.resource].spec).texture;
+            constexpr uint64_t rgba8BytesPerTexel = 4;
+            for (uint64_t row = 0; row < desc.height; ++row)
+            {
+                const auto offset = row * layout.rowPitchBytes;
+                if (offset > std::numeric_limits<uint64_t>::max() - layout.offsetBytes ||
+                    !Declares(*read,
+                              {layout.offsetBytes + offset, rgba8BytesPerTexel * desc.width}))
+                {
+                    return Fail(Invalid("texture upload rows exceed their declared source"));
+                }
+            }
+            if (auto error = List().CopyBufferToTexture(Buffer(read->input.resource),
+                                                        Texture(write->input.resource), layout))
+            {
+                return Fail(std::move(error));
+            }
+            m_Read[source.m_Access] = true;
+            m_TextureWritten[destination.m_Access] = true;
             return {};
         }
 
@@ -230,18 +344,134 @@ namespace origo::rendergraph::detail
         }
 
     private:
+        template <rhi::DescriptorKind Kind>
+        std::optional<rhi::RhiError>
+        AddView(PreparedBindings& prepared, uint32_t offset,
+                std::variant<rhi::OwnedDescriptor<Kind>, rhi::RhiError> result)
+        {
+            if (auto* error = std::get_if<rhi::RhiError>(&result))
+            {
+                return std::move(*error);
+            }
+            auto& owner = std::get<0>(result);
+            const auto handle = owner.GetHandle();
+            auto index = m_Device.GetBindlessIndex(handle);
+            if (auto* error = std::get_if<rhi::RhiError>(&index))
+            {
+                return std::move(*error);
+            }
+            if (!prepared.WriteIndex(offset, std::get<0>(index).GetValue()))
+            {
+                return Invalid("bindless index does not have a unique aligned push-data slot");
+            }
+            prepared.descriptors.emplace_back(handle);
+            prepared.owners.emplace_back(std::move(owner));
+            return {};
+        }
+
+        std::optional<rhi::RhiError> PrepareView(const ViewBinding& view,
+                                                 PreparedBindings& prepared)
+        {
+            using Kind = rhi::DescriptorKind;
+            if (view.kind == Kind::SampledTexture)
+            {
+                const auto* access = Resolve(view.access, Usage::Sampled);
+                if (!access || view.bytes != BufferRange{} || view.strideBytes != 0)
+                {
+                    return Invalid("sampled view requires a declared texture access");
+                }
+                m_Read[view.access.m_Access] = true;
+                return AddView(prepared, view.pushOffsetBytes,
+                               m_Device.CreateSampledTextureView(Texture(access->input.resource)));
+            }
+            const bool writes = view.kind == Kind::StructuredBufferUav;
+            const auto* access =
+                Resolve(view.access, writes ? Usage::StructuredUav : Usage::ShaderResource);
+            if (!access || !Declares(*access, view.bytes))
+            {
+                return Invalid("buffer view exceeds its declared access");
+            }
+            const auto buffer = Buffer(access->input.resource);
+            const rhi::BufferViewRange bytes{view.bytes.offsetBytes, view.bytes.sizeBytes};
+            if (writes)
+            {
+                if (!AddWrite(view.access, *access, view.bytes))
+                {
+                    return Invalid("unordered view overlaps an earlier write in this pass");
+                }
+                return AddView(prepared, view.pushOffsetBytes,
+                               m_Device.CreateStructuredBufferUav(buffer, bytes, view.strideBytes));
+            }
+            m_Read[view.access.m_Access] = true;
+            if (view.kind == Kind::StructuredBufferSrv)
+            {
+                return AddView(prepared, view.pushOffsetBytes,
+                               m_Device.CreateStructuredBufferSrv(buffer, bytes, view.strideBytes));
+            }
+            if (view.kind == Kind::RawBufferSrv && view.strideBytes == 0)
+            {
+                return AddView(prepared, view.pushOffsetBytes,
+                               m_Device.CreateRawBufferSrv(buffer, bytes));
+            }
+            return Invalid("unsupported buffer view kind or stride");
+        }
+
+        std::optional<rhi::RhiError> PrepareBindings(const ShaderBindings& bindings,
+                                                     PreparedBindings& prepared)
+        {
+            prepared.push.assign(bindings.push.begin(), bindings.push.end());
+            if (bindings.constants)
+            {
+                const auto& constants = *bindings.constants;
+                const auto* access = Resolve(constants.access, Usage::ConstantBuffer);
+                if (!access || !Declares(*access, constants.bytes))
+                {
+                    return Invalid("constant range exceeds its declared access");
+                }
+                prepared.constants =
+                    rhi::PassConstants{Buffer(access->input.resource), constants.bytes.offsetBytes,
+                                       constants.bytes.sizeBytes};
+                m_Read[constants.access.m_Access] = true;
+            }
+            for (const auto& view : bindings.views)
+            {
+                if (auto error = PrepareView(view, prepared))
+                {
+                    return error;
+                }
+            }
+            for (const auto& sampler : bindings.samplers)
+            {
+                auto index = m_Device.GetBindlessIndex(sampler.sampler);
+                if (auto* error = std::get_if<rhi::RhiError>(&index))
+                {
+                    return std::move(*error);
+                }
+                if (!prepared.WriteIndex(sampler.pushOffsetBytes, std::get<0>(index).GetValue()))
+                {
+                    return Invalid("sampler index does not have a unique aligned push-data slot");
+                }
+                prepared.descriptors.emplace_back(sampler.sampler);
+            }
+            return {};
+        }
+
         std::optional<rhi::RhiError> PrepareImports(std::span<const ImportBinding> imports,
                                                     const rhi::Queue& queue)
         {
             const auto resources = m_Plan.GetResources();
+            const auto importedCount =
+                std::ranges::count_if(resources, [](const PlannedResource& resource)
+                                      { return resource.origin == ResourceOrigin::Imported; });
             if (m_Graph.m_Id != m_Plan.m_GraphId ||
                 m_Graph.m_Resources.size() != resources.size() ||
-                imports.size() != resources.size())
+                imports.size() != static_cast<size_t>(importedCount))
             {
                 return Invalid("imports must match the resources of the compiled graph");
             }
 
             m_Imports.resize(resources.size());
+            m_Handles.resize(resources.size());
             for (const auto& binding : imports)
             {
                 const auto index = binding.resource;
@@ -299,6 +529,40 @@ namespace origo::rendergraph::detail
                     return Invalid("import is stale or its use belongs to another queue");
                 }
                 m_Imports[index] = &owner;
+                m_Handles[index] = owner.m_Handle;
+            }
+            return {};
+        }
+
+        std::optional<rhi::RhiError> PrepareTransients()
+        {
+            const auto resources = m_Plan.GetResources();
+            m_TransientAccess.resize(resources.size());
+            m_Leases.reserve(resources.size());
+            for (ResourceIndex index = 0; index < resources.size(); ++index)
+            {
+                if (resources[index].origin == ResourceOrigin::Acquired)
+                {
+                    return Invalid("offscreen recording cannot bind an acquired image");
+                }
+                if (resources[index].origin != ResourceOrigin::Transient)
+                {
+                    continue;
+                }
+                if (!m_Pool || m_Pool->m_Device != &m_Device)
+                {
+                    return Invalid("transient resources require a pool for the recording device");
+                }
+                auto acquired = m_Pool->Acquire(resources[index]);
+                if (auto* error = std::get_if<rhi::RhiError>(&acquired))
+                {
+                    return std::move(*error);
+                }
+                auto* entry = std::get<TransientPool::Entry*>(acquired);
+                m_Leases.push_back({index, entry, {}});
+                m_TransientAccess[index] = entry->access;
+                m_Handles[index] = std::visit([](const auto& owned) -> ImportedResource::Handle
+                                              { return owned.GetHandle(); }, entry->physical);
             }
             return {};
         }
@@ -318,6 +582,8 @@ namespace origo::rendergraph::detail
                 const auto kind = passes[pass.m_Index].kind;
                 if ((kind == PassKind::Graphics &&
                      !std::holds_alternative<GraphicsCallback>(callback.record)) ||
+                    (kind == PassKind::Compute &&
+                     !std::holds_alternative<ComputeCallback>(callback.record)) ||
                     (kind == PassKind::Copy &&
                      !std::holds_alternative<CopyCallback>(callback.record)) ||
                     !std::visit([](const auto& record) { return static_cast<bool>(record); },
@@ -330,29 +596,31 @@ namespace origo::rendergraph::detail
 
             for (const auto& pass : passes)
             {
-                if (pass.kind == PassKind::Compute)
+                if (pass.kind == PassKind::Graphics)
                 {
-                    return Invalid("offscreen recording supports graphics and copy passes");
-                }
-                if (pass.kind == PassKind::Graphics &&
-                    (pass.accesses.size() != 1 ||
-                     pass.accesses.front().use.usage != Usage::ColorAttachment ||
-                     !pass.accesses.front().attachment ||
-                     pass.accesses.front().attachment->load != AttachmentLoad::Clear ||
-                     pass.accesses.front().attachment->store != AttachmentStore::Store))
-                {
-                    return Invalid("graphics recording requires one clear/store color attachment");
-                }
-                if (pass.kind == PassKind::Copy &&
-                    std::ranges::any_of(pass.accesses,
-                                        [](const PlannedAccess& access)
-                                        {
-                                            return access.output &&
-                                                   std::holds_alternative<TextureRange>(
-                                                       access.ranges.front());
-                                        }))
-                {
-                    return Invalid("offscreen copy recording requires a buffer destination");
+                    size_t colors = 0;
+                    size_t depths = 0;
+                    for (const auto& access : pass.accesses)
+                    {
+                        if (!access.attachment)
+                        {
+                            continue;
+                        }
+                        const bool depth = access.use.usage == Usage::DepthAttachment;
+                        depth ? ++depths : ++colors;
+                        if (access.attachment->load != AttachmentLoad::Clear ||
+                            access.attachment->store != AttachmentStore::Store ||
+                            (depth && access.attachment->clearDepth != 0.0f))
+                        {
+                            return Invalid(
+                                "graphics recording requires clear/store and zero depth clear");
+                        }
+                    }
+                    if (colors != 1 || depths > 1)
+                    {
+                        return Invalid(
+                            "graphics recording requires one color and at most one depth target");
+                    }
                 }
             }
             return {};
@@ -377,7 +645,7 @@ namespace origo::rendergraph::detail
             }
             for (ResourceIndex resource = 0; resource < resources.size(); ++resource)
             {
-                if (!touched[resource])
+                if (!touched[resource] || !m_Imports[resource])
                 {
                     continue;
                 }
@@ -425,13 +693,24 @@ namespace origo::rendergraph::detail
 
                 const auto& pass = passes[m_Pass];
                 m_Written.assign(pass.accesses.size(), {});
+                m_TextureWritten.assign(pass.accesses.size(), false);
                 m_Read.assign(pass.accesses.size(), false);
                 const auto* callback = m_Callbacks[m_Pass];
                 if (pass.kind == PassKind::Graphics)
                 {
-                    const auto& access = pass.accesses.front();
-                    if (auto error = List().BeginRendering(Texture(access.input.resource),
-                                                           access.attachment->clearColor))
+                    const auto attachment = [&](Usage use)
+                    {
+                        return std::ranges::find_if(pass.accesses, [&](const PlannedAccess& access)
+                                                    { return access.use.usage == use; });
+                    };
+                    const auto color = attachment(Usage::ColorAttachment);
+                    const auto depth = attachment(Usage::DepthAttachment);
+                    const auto depthHandle = depth != pass.accesses.end()
+                                                 ? std::optional{Texture(depth->input.resource)}
+                                                 : std::nullopt;
+                    if (auto error =
+                            List().BeginRendering(Texture(color->input.resource),
+                                                  color->attachment->clearColor, depthHandle))
                     {
                         static_cast<void>(Fail(std::move(error)));
                         return;
@@ -446,17 +725,22 @@ namespace origo::rendergraph::detail
                         static_cast<void>(Fail(List().EndRendering()));
                     }
                 }
-                else
+                else if (callback)
                 {
-                    if (callback)
+                    if (pass.kind == PassKind::Compute)
+                    {
+                        ComputeContext context(*this);
+                        std::get<ComputeCallback>(callback->record)(context);
+                    }
+                    else
                     {
                         CopyContext context(*this);
                         std::get<CopyCallback>(callback->record)(context);
                     }
-                    if (!m_Batch->m_Error)
-                    {
-                        static_cast<void>(Fail(CheckCopyCoverage(pass)));
-                    }
+                }
+                if (!m_Batch->m_Error)
+                {
+                    static_cast<void>(Fail(CheckCoverage(pass)));
                 }
                 if (m_Batch->m_Error)
                 {
@@ -515,23 +799,35 @@ namespace origo::rendergraph::detail
             return true;
         }
 
-        std::optional<rhi::RhiError> CheckCopyCoverage(const PlannedPass& pass) const
+        std::optional<rhi::RhiError> CheckCoverage(const PlannedPass& pass) const
         {
             for (size_t index = 0; index < pass.accesses.size(); ++index)
             {
                 const auto& access = pass.accesses[index];
+                if (access.attachment)
+                {
+                    continue;
+                }
                 if (access.mode == AccessMode::Read && !m_Read[index])
                 {
-                    return Invalid("copy pass did not record a declared source");
+                    return Invalid("pass did not record a declared read");
                 }
                 if (!access.output)
                 {
                     continue;
                 }
+                if (std::holds_alternative<TextureRange>(access.ranges.front()))
+                {
+                    if (!m_TextureWritten[index])
+                    {
+                        return Invalid("pass did not record its texture write");
+                    }
+                    continue;
+                }
                 const auto& writes = m_Written[index];
                 if (writes.empty())
                 {
-                    return Invalid("copy pass did not record a declared destination");
+                    return Invalid("pass did not record a declared write");
                 }
                 if (access.coverage == WriteCoverage::FullOverwrite)
                 {
@@ -540,8 +836,7 @@ namespace origo::rendergraph::detail
                         const auto declared = std::get<BufferRange>(range);
                         if (!CoversBytes(writes, declared, std::identity{}))
                         {
-                            return Invalid(
-                                "copy pass did not cover its full-overwrite declaration");
+                            return Invalid("pass did not cover its full-overwrite declaration");
                         }
                     }
                 }
@@ -599,12 +894,12 @@ namespace origo::rendergraph::detail
 
         rhi::BufferHandle Buffer(ResourceIndex index) const
         {
-            return std::get<rhi::BufferHandle>(m_Imports[index]->m_Handle);
+            return std::get<rhi::BufferHandle>(m_Handles[index]);
         }
 
         rhi::TextureHandle Texture(ResourceIndex index) const
         {
-            return std::get<rhi::TextureHandle>(m_Imports[index]->m_Handle);
+            return std::get<rhi::TextureHandle>(m_Handles[index]);
         }
 
         rhi::CommandList& List() const { return *m_Batch->m_List; }
@@ -612,11 +907,16 @@ namespace origo::rendergraph::detail
         const Graph& m_Graph;
         const ExecutionPlan& m_Plan;
         rhi::Device& m_Device;
+        TransientPool* m_Pool;
         std::vector<ImportedResource*> m_Imports;
+        std::vector<ImportedResource::Handle> m_Handles;
+        std::vector<ExecutionBatch::Lease> m_Leases;
+        std::vector<std::optional<FinalAccess>> m_TransientAccess;
         std::vector<const PassCallback*> m_Callbacks;
         ExecutionBatch* m_Batch = nullptr;
         PassIndex m_Pass = 0;
         std::vector<std::vector<BufferRange>> m_Written;
+        std::vector<bool> m_TextureWritten;
         std::vector<bool> m_Read;
     };
 }
@@ -625,9 +925,17 @@ namespace origo::rendergraph
 {
     std::optional<rhi::RhiError> GraphicsContext::Draw(AccessToken color,
                                                        rhi::GraphicsPipelineHandle pipeline,
-                                                       const rhi::DrawArguments& arguments)
+                                                       const rhi::DrawArguments& arguments,
+                                                       const ShaderBindings& bindings)
     {
-        return m_Recorder.Draw(color, pipeline, arguments);
+        return m_Recorder.Draw(color, pipeline, arguments, bindings);
+    }
+
+    std::optional<rhi::RhiError> ComputeContext::Dispatch(rhi::ComputePipelineHandle pipeline,
+                                                          std::array<uint32_t, 3> groups,
+                                                          const ShaderBindings& bindings)
+    {
+        return m_Recorder.Dispatch(pipeline, groups, bindings);
     }
 
     std::optional<rhi::RhiError> CopyContext::CopyBuffer(AccessToken source,
@@ -644,10 +952,18 @@ namespace origo::rendergraph
         return m_Recorder.CopyTextureToReadback(source, destination, layout);
     }
 
+    std::optional<rhi::RhiError> CopyContext::CopyBufferToTexture(AccessToken source,
+                                                                  AccessToken destination,
+                                                                  rhi::BufferImageLayout layout)
+    {
+        return m_Recorder.CopyBufferToTexture(source, destination, layout);
+    }
+
     std::variant<ExecutionBatch, rhi::RhiError>
     RecordOffscreen(const Graph& graph, const ExecutionPlan& plan, rhi::Device& device,
-                    std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks)
+                    std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
+                    TransientPool* pool)
     {
-        return detail::Recorder(graph, plan, device).Record(imports, callbacks);
+        return detail::Recorder(graph, plan, device, pool).Record(imports, callbacks);
     }
 }

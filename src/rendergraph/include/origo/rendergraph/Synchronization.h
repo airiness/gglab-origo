@@ -63,6 +63,7 @@ namespace origo::rendergraph
     };
 
     [[nodiscard]] std::variant<SynchronizationPlan, GraphDiagnostic>
-    PlanSynchronization(const ExecutionPlan& plan);
+    PlanSynchronization(const ExecutionPlan& plan,
+                        std::span<const std::optional<FinalAccess>> transientAccess = {});
     [[nodiscard]] std::string DumpSynchronization(const SynchronizationPlan& plan);
 }

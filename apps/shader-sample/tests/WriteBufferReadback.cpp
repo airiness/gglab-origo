@@ -4,6 +4,10 @@
 #include <origo/rhi/Instance.h>
 #include <origo/shader/ShaderContainer.h>
 
+#if ORIGO_WRITE_BUFFER_HAS_RENDERGRAPH
+#include <origo/rendergraph/Execution.h>
+#endif
+
 #include <array>
 #include <bit>
 #include <cstring>
@@ -117,7 +121,174 @@ namespace
         std::cout << variant << ": 3*i+" << base << "; matrix product (13,23,38,1)\n";
     }
 
-    void CheckWriteBuffer(rhi::Device& device, const std::filesystem::path& artifact)
+#if ORIGO_WRITE_BUFFER_HAS_RENDERGRAPH
+    void CheckGraphWriteBuffer(rhi::Device& device,
+                               const std::array<rhi::OwnedComputePipeline, 2>& pipelines,
+                               const ToolchainAbi::Transform& pass,
+                               std::span<const std::byte> records,
+                               std::span<const std::byte> nested)
+    {
+        using namespace rendergraph;
+        using enum rhi::BufferUsage;
+        using Stage = rhi::PipelineStage;
+        const rhi::BufferDesc uploadDesc{records.size() + nested.size(), rhi::MemoryUsage::Upload,
+                                         CopySource};
+        const rhi::BufferDesc constantsDesc{kPassRangeBytes, rhi::MemoryUsage::Dynamic,
+                                            ConstantBuffer};
+        const rhi::BufferDesc readbackDesc{kOutputBytes, rhi::MemoryUsage::Readback,
+                                           CopyDestination};
+        auto upload = Take(device.CreateBuffer(uploadDesc));
+        auto constants = Take(device.CreateBuffer(constantsDesc));
+        auto readbackA = Take(device.CreateBuffer(readbackDesc));
+        auto readbackB = Take(device.CreateBuffer(readbackDesc));
+        ImportedResource uploadState(upload.GetHandle());
+        ImportedResource constantsState(constants.GetHandle());
+        ImportedResource readbackStateA(readbackA.GetHandle());
+        ImportedResource readbackStateB(readbackB.GetHandle());
+        std::array<std::byte, kPassRangeBytes> passBytes{};
+        std::memcpy(passBytes.data(), &pass, sizeof(pass));
+        Check(uploadState.WriteBuffer(device, 0, records));
+        Check(uploadState.WriteBuffer(device, records.size(), nested));
+        Check(constantsState.WriteBuffer(device, 0, passBytes));
+
+        TransientPool pool(device);
+        Graph graph;
+        const auto source =
+            graph.ImportBuffer("Upload", upload.GetHandle(), uploadDesc, uploadState.GetSnapshot());
+        const auto passData = graph.ImportBuffer("Constants", constants.GetHandle(), constantsDesc,
+                                                 constantsState.GetSnapshot());
+        const auto outA =
+            graph.ImportBuffer("Default readback", readbackA.GetHandle(), readbackDesc, {});
+        const auto outB =
+            graph.ImportBuffer("Boosted readback", readbackB.GetHandle(), readbackDesc, {});
+        const auto inputA = graph.CreateBuffer(
+            "Records", {records.size(), rhi::MemoryUsage::GpuOnly, CopyDestination | ShaderRead});
+        const auto inputB = graph.CreateBuffer(
+            "Nested", {nested.size(), rhi::MemoryUsage::GpuOnly, CopyDestination | ShaderRead});
+        const auto copy = graph.AddPass("Upload", PassKind::Copy);
+        const auto recordsIn =
+            graph.Read(copy, source, {Usage::CopySource}, BufferRange{0, records.size()});
+        const auto nestedIn = graph.Read(copy, source, {Usage::CopySource},
+                                         BufferRange{records.size(), nested.size()});
+        const auto recordsOut =
+            graph.Write(copy, inputA, {Usage::CopyDestination}, BufferRange{0, records.size()},
+                        WriteCoverage::FullOverwrite);
+        const auto nestedOut =
+            graph.Write(copy, inputB, {Usage::CopyDestination}, BufferRange{0, nested.size()},
+                        WriteCoverage::FullOverwrite);
+        std::vector<PassCallback> callbacks{
+            {copy, CopyCallback{[&](CopyContext& context)
+                                {
+                                    Check(context.CopyBuffer(recordsIn, recordsOut.token,
+                                                             {0, 0, records.size()}));
+                                    Check(context.CopyBuffer(nestedIn, nestedOut.token,
+                                                             {records.size(), 0, nested.size()}));
+                                }}}};
+        constexpr BufferRange resultBytes{0, kOutputBytes};
+        constexpr BufferRange constantBytes{0, kPassRangeBytes};
+        const auto addVariant = [&](BufferVersion host, size_t variant)
+        {
+            const auto output =
+                graph.CreateBuffer("Shader results", {kOutputBytes, rhi::MemoryUsage::GpuOnly,
+                                                      CopySource | ShaderReadWrite});
+            const auto shaderPass =
+                graph.AddPass(variant == 0 ? "Default" : "Boosted", PassKind::Compute);
+            const auto readRecords = graph.Read(shaderPass, recordsOut.version,
+                                                {Usage::ShaderResource, Stage::ComputeShader},
+                                                BufferRange{0, records.size()});
+            const auto readNested = graph.Read(shaderPass, nestedOut.version,
+                                               {Usage::ShaderResource, Stage::ComputeShader},
+                                               BufferRange{0, nested.size()});
+            const auto cb = graph.Read(
+                shaderPass, passData, {Usage::ConstantBuffer, Stage::ComputeShader}, constantBytes);
+            const auto written =
+                graph.Write(shaderPass, output, {Usage::StructuredUav, Stage::ComputeShader},
+                            resultBytes, WriteCoverage::FullOverwrite);
+            const auto pipeline = pipelines[variant].GetHandle();
+            callbacks.push_back(
+                {shaderPass,
+                 ComputeCallback{
+                     [=](ComputeContext& context)
+                     {
+                         using Kind = rhi::DescriptorKind;
+                         const ToolchainAbi::WriteBufferIndices indices{};
+                         const std::array views{
+                             ViewBinding{written.token, Kind::StructuredBufferUav,
+                                         offsetof(ToolchainAbi::WriteBufferIndices, output),
+                                         resultBytes, sizeof(uint32_t)},
+                             ViewBinding{readRecords,
+                                         Kind::StructuredBufferSrv,
+                                         offsetof(ToolchainAbi::WriteBufferIndices, records),
+                                         {0, records.size()},
+                                         sizeof(ToolchainAbi::Transform)},
+                             ViewBinding{readNested,
+                                         Kind::StructuredBufferSrv,
+                                         offsetof(ToolchainAbi::WriteBufferIndices, nested),
+                                         {0, nested.size()},
+                                         sizeof(ToolchainAbi::Nested)}};
+                         Check(context.Dispatch(
+                             pipeline, {1, 1, 1},
+                             {ConstantBinding{cb, constantBytes}, Bytes(indices), views, {}}));
+                     }}});
+            const auto download = graph.AddPass("Readback", PassKind::Copy);
+            const auto read =
+                graph.Read(download, written.version, {Usage::CopySource}, resultBytes);
+            const auto write = graph.Write(download, host, {Usage::CopyDestination}, resultBytes,
+                                           WriteCoverage::FullOverwrite);
+            callbacks.push_back(
+                {download, CopyCallback{[=](CopyContext& context)
+                                        {
+                                            Check(context.CopyBuffer(
+                                                read, write.token, {0, 0, resultBytes.sizeBytes}));
+                                        }}});
+            graph.Export(write.version, {Usage::HostRead}, resultBytes);
+        };
+        addVariant(outA, 0);
+        addVariant(outB, 1);
+        const std::array imports{ImportBinding{0, uploadState}, ImportBinding{1, constantsState},
+                                 ImportBinding{2, readbackStateA},
+                                 ImportBinding{3, readbackStateB}};
+        const auto plan = std::get<ExecutionPlan>(graph.Compile());
+        auto batch = Take(RecordOffscreen(graph, plan, device, imports, callbacks, &pool));
+        if (const auto error = batch.GetRecordingError())
+        {
+            Check(batch.Cancel());
+            Check(error);
+        }
+        auto submitted = batch.Submit();
+        if (const auto* retry = std::get_if<SubmitNotEnqueued>(&submitted))
+        {
+            const auto error = retry->error;
+            Check(batch.Cancel());
+            Check(error);
+        }
+        if (const auto* error = std::get_if<rhi::RhiError>(&submitted))
+        {
+            if (error->kind != rhi::RhiErrorKind::DeviceLost &&
+                error->kind != rhi::RhiErrorKind::ExecutionUnknown)
+            {
+                Check(batch.Cancel());
+            }
+            Check(*error);
+        }
+        const auto& sent = std::get<SubmittedGraph>(submitted);
+        if (Take(device.GetGraphicsQueue().Wait(sent.point, kTimeoutNs)) !=
+            rhi::CompletionStatus::Completed)
+        {
+            throw std::runtime_error("WriteBuffer graph timed out");
+        }
+        VerifyOutput(
+            Take(device.MapReadback(sent.readbacks.at(0).buffer, sent.readbacks.at(0).record))
+                .GetBytes(),
+            54, "graph default");
+        VerifyOutput(
+            Take(device.MapReadback(sent.readbacks.at(1).buffer, sent.readbacks.at(1).record))
+                .GetBytes(),
+            65, "graph Boosted");
+    }
+#endif
+
+    void CheckWriteBuffer(rhi::Device& device, const std::filesystem::path& artifact, bool graph)
     {
         using enum rhi::BufferUsage;
         using Stage = rhi::PipelineStage;
@@ -153,6 +324,15 @@ namespace
         nested[1].values[1][0].weight = 23;
 
         auto pipelines = LoadPipelines(device, artifact);
+        if (graph)
+        {
+#if ORIGO_WRITE_BUFFER_HAS_RENDERGRAPH
+            CheckGraphWriteBuffer(device, pipelines, pass, Bytes(records), Bytes(nested));
+            return;
+#else
+            throw std::runtime_error("RenderGraph is not enabled in this build");
+#endif
+        }
         auto staging = Take(device.CreateBuffer(
             {sizeof(records) + sizeof(nested), rhi::MemoryUsage::Upload, CopySource}));
         auto inputA = Take(device.CreateBuffer(
@@ -228,11 +408,11 @@ namespace
 int wmain(int argc, wchar_t** argv)
 try
 {
-    if (argc != 3 ||
+    if ((argc != 3 && (argc != 4 || std::wstring_view(argv[3]) != L"--graph")) ||
         (std::wstring_view(argv[1]) != L"vulkan" && std::wstring_view(argv[1]) != L"d3d12"))
     {
         throw std::runtime_error(
-            "usage: origo-write-buffer-readback vulkan|d3d12 <WriteBuffer.orsc>");
+            "usage: origo-write-buffer-readback vulkan|d3d12 <WriteBuffer.orsc> [--graph]");
     }
     const auto backend = std::wstring_view(argv[1]) == L"vulkan" ? rhi::BackendKind::Vulkan
                                                                  : rhi::BackendKind::D3D12;
@@ -252,7 +432,7 @@ try
     {
         std::cout << detail.key << '=' << detail.value << '\n';
     }
-    CheckWriteBuffer(device, argv[2]);
+    CheckWriteBuffer(device, argv[2], argc == 4);
     Check(std::move(device).Shutdown());
     return 0;
 }

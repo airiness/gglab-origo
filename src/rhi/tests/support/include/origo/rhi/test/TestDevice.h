@@ -8,13 +8,14 @@ namespace origo::rhi::test
     class TestDevice
     {
     public:
-        TestDevice();
+        explicit TestDevice(std::optional<BindlessDesc> bindless = {});
         ~TestDevice();
 
         [[nodiscard]] Device& GetDevice();
         void RejectNextSubmit();
         void FailNextEnd();
         void FailNextSubmit(RhiErrorKind fault);
+        void FailNextWrite(RhiErrorKind fault);
         void Complete(SyncPoint point);
         [[nodiscard]] uint64_t GetLastSubmittedValue() const;
         [[nodiscard]] size_t GetSubmitAttempts() const;

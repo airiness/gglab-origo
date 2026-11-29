@@ -1,6 +1,7 @@
 #pragma once
 
 #include <origo/rendergraph/Synchronization.h>
+#include <origo/rendergraph/TransientPool.h>
 #include <origo/rhi/Queue.h>
 
 #include <functional>
@@ -24,6 +25,8 @@ namespace origo::rendergraph
         ImportedResource& operator=(const ImportedResource&) = delete;
         [[nodiscard]] const ImportSnapshot& GetSnapshot() const { return m_Snapshot; }
         [[nodiscard]] std::optional<rhi::SyncPoint> GetLastUse() const { return m_LastUse; }
+        [[nodiscard]] std::optional<rhi::RhiError>
+        WriteBuffer(rhi::Device& device, uint64_t offsetBytes, std::span<const std::byte> bytes);
 
     private:
         friend class detail::Recorder;
@@ -39,6 +42,37 @@ namespace origo::rendergraph
         std::reference_wrapper<ImportedResource> state;
     };
 
+    struct ViewBinding
+    {
+        AccessToken access;
+        rhi::DescriptorKind kind;
+        uint32_t pushOffsetBytes;
+        BufferRange bytes{};
+        uint32_t strideBytes = 0;
+    };
+
+    struct ConstantBinding
+    {
+        AccessToken access;
+        BufferRange bytes;
+    };
+
+    struct SamplerBinding
+    {
+        rhi::SamplerHandle sampler;
+        uint32_t pushOffsetBytes;
+    };
+
+    // Recording resolves each view, patches its index in the copied push bytes, and registers
+    // the corresponding descriptor for the same command.
+    struct ShaderBindings
+    {
+        std::optional<ConstantBinding> constants;
+        std::span<const std::byte> push;
+        std::span<const ViewBinding> views;
+        std::span<const SamplerBinding> samplers;
+    };
+
     class GraphicsContext
     {
     public:
@@ -46,11 +80,27 @@ namespace origo::rendergraph
         GraphicsContext& operator=(const GraphicsContext&) = delete;
         [[nodiscard]] std::optional<rhi::RhiError> Draw(AccessToken color,
                                                         rhi::GraphicsPipelineHandle pipeline,
-                                                        const rhi::DrawArguments& arguments);
+                                                        const rhi::DrawArguments& arguments,
+                                                        const ShaderBindings& bindings = {});
 
     private:
         friend class detail::Recorder;
         explicit GraphicsContext(detail::Recorder& recorder) : m_Recorder(recorder) {}
+        detail::Recorder& m_Recorder;
+    };
+
+    class ComputeContext
+    {
+    public:
+        ComputeContext(const ComputeContext&) = delete;
+        ComputeContext& operator=(const ComputeContext&) = delete;
+        [[nodiscard]] std::optional<rhi::RhiError> Dispatch(rhi::ComputePipelineHandle pipeline,
+                                                            std::array<uint32_t, 3> groups,
+                                                            const ShaderBindings& bindings = {});
+
+    private:
+        friend class detail::Recorder;
+        explicit ComputeContext(detail::Recorder& recorder) : m_Recorder(recorder) {}
         detail::Recorder& m_Recorder;
     };
 
@@ -62,6 +112,9 @@ namespace origo::rendergraph
         [[nodiscard]] std::optional<rhi::RhiError>
         CopyBuffer(AccessToken source, AccessToken destination, rhi::BufferCopyRegion region);
         [[nodiscard]] std::optional<rhi::RhiError>
+        CopyBufferToTexture(AccessToken source, AccessToken destination,
+                            rhi::BufferImageLayout layout);
+        [[nodiscard]] std::optional<rhi::RhiError>
         CopyTextureToReadback(AccessToken source, AccessToken destination,
                               rhi::BufferImageLayout layout);
 
@@ -72,11 +125,12 @@ namespace origo::rendergraph
     };
 
     using GraphicsCallback = std::function<void(GraphicsContext&)>;
+    using ComputeCallback = std::function<void(ComputeContext&)>;
     using CopyCallback = std::function<void(CopyContext&)>;
     struct PassCallback
     {
         PassHandle pass;
-        std::variant<GraphicsCallback, CopyCallback> record;
+        std::variant<GraphicsCallback, ComputeCallback, CopyCallback> record;
     };
 
     struct RecordedReadback
@@ -109,6 +163,10 @@ namespace origo::rendergraph
             return m_Error;
         }
         [[nodiscard]] const SynchronizationPlan& GetSynchronization() const { return m_Sync; }
+        [[nodiscard]] std::span<const TransientAllocation> GetTransientAllocations() const
+        {
+            return m_Allocations;
+        }
         [[nodiscard]] std::variant<SubmittedGraph, SubmitNotEnqueued, rhi::RhiError> Submit();
         [[nodiscard]] std::optional<rhi::RhiError> Cancel();
 
@@ -120,12 +178,24 @@ namespace origo::rendergraph
             ImportSnapshot snapshot;
         };
 
+        struct Lease
+        {
+            ResourceIndex resource;
+            TransientPool::Entry* entry;
+            FinalAccess final;
+        };
+
+        void SettlePool(std::optional<rhi::SyncPoint> point, bool faulted) noexcept;
+
         ExecutionBatch(rhi::Queue& queue, rhi::CommandList list, SynchronizationPlan sync);
         rhi::Queue* m_Queue;
         std::optional<rhi::CommandList> m_List;
         SynchronizationPlan m_Sync;
         std::vector<StateUpdate> m_Updates;
         std::vector<RecordedReadback> m_Readbacks;
+        TransientPool* m_Pool = nullptr;
+        std::vector<Lease> m_Leases;
+        std::vector<TransientAllocation> m_Allocations;
         std::optional<rhi::RhiError> m_Error;
         bool m_CancelOnly = false;
     };
@@ -133,6 +203,6 @@ namespace origo::rendergraph
     // Preflight failures return an error. Once a list is acquired, failures return a cancel-only batch.
     [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError>
     RecordOffscreen(const Graph& graph, const ExecutionPlan& plan, rhi::Device& device,
-                    std::span<const ImportBinding> imports,
-                    std::span<const PassCallback> callbacks);
+                    std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
+                    TransientPool* pool = nullptr);
 }

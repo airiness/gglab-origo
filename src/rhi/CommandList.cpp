@@ -28,19 +28,12 @@ namespace origo::rhi
             return length != 0 && uint64_t{origin} + length <= extent;
         }
 
-        constexpr auto kVertexAndFragment =
-            PipelineStage::VertexShader | PipelineStage::FragmentShader;
-
-        bool HasShaderStage(PipelineStage stage)
-        {
-            return core::HasAnyFlags(stage, kVertexAndFragment | PipelineStage::ComputeShader);
-        }
-
         bool IsAccessScope(AccessScope scope)
         {
-            if (scope.stage == kVertexAndFragment)
+            if (IsShaderReadStages(scope.stage) &&
+                (scope.access == Access::ShaderRead || scope.access == Access::ConstantRead))
             {
-                return scope.access == Access::ShaderRead || scope.access == Access::ConstantRead;
+                return true;
             }
             switch (scope.stage)
             {
@@ -58,8 +51,7 @@ namespace origo::rhi
             case PipelineStage::VertexShader:
             case PipelineStage::FragmentShader:
             case PipelineStage::ComputeShader:
-                return scope.access == Access::None || scope.access == Access::ShaderRead ||
-                       scope.access == Access::ConstantRead ||
+                return scope.access == Access::None ||
                        (scope.stage == PipelineStage::ComputeShader &&
                         scope.access == Access::ShaderReadWrite);
             }
@@ -383,8 +375,8 @@ namespace origo::rhi
         }
         if (transition.after == ImageLayout::Undefined || !IsAccessScope(transition.source) ||
             !IsAccessScope(transition.destination) ||
-            (!queue.owner.descriptors && (HasShaderStage(transition.source.stage) ||
-                                          HasShaderStage(transition.destination.stage))) ||
+            (!queue.owner.descriptors && (IsShaderReadStages(transition.source.stage) ||
+                                          IsShaderReadStages(transition.destination.stage))) ||
             !IsTextureScope(texture->desc.usage, transition.before, transition.source) ||
             !IsTextureScope(texture->desc.usage, transition.after, transition.destination) ||
             !IsTextureLayout(*texture, transition.before) ||
@@ -427,7 +419,7 @@ namespace origo::rhi
             source.stage == PipelineStage::DepthTests ||
             destination.stage == PipelineStage::DepthTests ||
             (!queue.owner.descriptors &&
-             (HasShaderStage(source.stage) || HasShaderStage(destination.stage))) ||
+             (IsShaderReadStages(source.stage) || IsShaderReadStages(destination.stage))) ||
             !IsBufferAccess(buffer->desc, source.access) ||
             !IsBufferAccess(buffer->desc, destination.access))
         {

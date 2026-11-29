@@ -676,13 +676,16 @@ namespace
         static_cast<void>(stages.Read(vertex, color, {Usage::Sampled, Stage::VertexShader}, kMip0));
         const auto fragment = stages.AddPass("Fragment", PassKind::Graphics);
         static_cast<void>(stages.Read(fragment, color, kSample, kMip0));
+        const auto compute = stages.AddPass("Compute", PassKind::Compute);
+        static_cast<void>(
+            stages.Read(compute, color, {Usage::Sampled, Stage::ComputeShader}, kMip0));
         const auto overwrite = stages.AddPass("Overwrite", PassKind::Graphics);
         static_cast<void>(stages.UseAttachment(overwrite, color, kMip0, {}));
         sync = std::get<SynchronizationPlan>(PlanSynchronization(ExpectPlan(stages.Compile())));
-        constexpr auto readers = Stage::VertexShader | Stage::FragmentShader;
+        constexpr auto readers = Stage::VertexShader | Stage::FragmentShader | Stage::ComputeShader;
         Check(sync.barriers.size() == 3 && sync.barriers[1].destination.stage == readers &&
                   sync.barriers[2].source.stage == readers,
-              "one texture transition covers both compatible readers on each side");
+              "one texture transition covers every compatible reader on each side");
     }
 }
 

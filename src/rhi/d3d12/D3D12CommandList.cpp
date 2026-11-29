@@ -30,9 +30,22 @@ namespace origo::rhi::d3d12
     {
         D3D12_BARRIER_SYNC Sync(PipelineStage stage)
         {
-            if (stage == (PipelineStage::VertexShader | PipelineStage::FragmentShader))
+            if (IsShaderReadStages(stage))
             {
-                return D3D12_BARRIER_SYNC_VERTEX_SHADING | D3D12_BARRIER_SYNC_PIXEL_SHADING;
+                auto sync = D3D12_BARRIER_SYNC_NONE;
+                if (core::HasAnyFlags(stage, PipelineStage::VertexShader))
+                {
+                    sync |= D3D12_BARRIER_SYNC_VERTEX_SHADING;
+                }
+                if (core::HasAnyFlags(stage, PipelineStage::FragmentShader))
+                {
+                    sync |= D3D12_BARRIER_SYNC_PIXEL_SHADING;
+                }
+                if (core::HasAnyFlags(stage, PipelineStage::ComputeShader))
+                {
+                    sync |= D3D12_BARRIER_SYNC_COMPUTE_SHADING;
+                }
+                return sync;
             }
             switch (stage)
             {
@@ -42,15 +55,11 @@ namespace origo::rhi::d3d12
                 return D3D12_BARRIER_SYNC_DEPTH_STENCIL;
             case PipelineStage::Copy:
                 return D3D12_BARRIER_SYNC_COPY;
-            case PipelineStage::VertexShader:
-                return D3D12_BARRIER_SYNC_VERTEX_SHADING;
-            case PipelineStage::FragmentShader:
-                return D3D12_BARRIER_SYNC_PIXEL_SHADING;
-            case PipelineStage::ComputeShader:
-                return D3D12_BARRIER_SYNC_COMPUTE_SHADING;
             case PipelineStage::None:
             case PipelineStage::Host:
                 return D3D12_BARRIER_SYNC_NONE;
+            default:
+                break;
             }
             return D3D12_BARRIER_SYNC_NONE;
         }

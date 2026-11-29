@@ -68,6 +68,26 @@ if(WIN32 AND BUILD_TESTING AND
     add_executable(origo-write-buffer-readback tests/WriteBufferReadback.cpp)
     target_link_libraries(origo-write-buffer-readback PRIVATE origo::math origo::rhi origo::shader
         origo-toolchain-sample-shaders)
+    target_compile_definitions(origo-write-buffer-readback PRIVATE
+        ORIGO_WRITE_BUFFER_HAS_RENDERGRAPH=$<TARGET_EXISTS:origo_rendergraph>)
+    if(TARGET origo_rendergraph)
+        target_link_libraries(origo-write-buffer-readback PRIVATE origo::rendergraph)
+    endif()
+    if(TARGET origo_rendergraph AND TARGET origo-rhi-bindless-shaders)
+        add_executable(origo-graph-pass-tests tests/GraphPasses.cpp)
+        target_link_libraries(origo-graph-pass-tests PRIVATE origo::rendergraph origo::rhi
+            origo::shader origo-rhi-bindless-shaders)
+        target_include_directories(origo-graph-pass-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/rhi/tests/bindless")
+        origo_set_msvc_options(origo-graph-pass-tests)
+        set_property(TARGET origo-graph-pass-tests PROPERTY FOLDER "Tests")
+        if(ORIGO_ENABLE_D3D12)
+            origo_deploy_agility_sdk(origo-graph-pass-tests)
+        endif()
+        origo_source_tree(origo-graph-pass-tests .)
+        get_target_property(graphShaders origo-rhi-bindless-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
+    else()
+        origo_exclude_sources(tests/GraphPasses.cpp)
+    endif()
     origo_set_msvc_options(origo-write-buffer-readback)
     set_property(TARGET origo-write-buffer-readback PROPERTY FOLDER "Tests")
     if(ORIGO_ENABLE_D3D12 AND "sm_6_6" IN_LIST shaderProfiles)
@@ -81,18 +101,29 @@ if(WIN32 AND BUILD_TESTING AND
             set(testName "origo-shader-write-buffer-${backend}")
             add_test(NAME ${testName} COMMAND origo-write-buffer-readback ${backend}
                 "${deployDirectory}/ToolchainSample/WriteBuffer.orsc")
-            set_tests_properties(${testName} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+            set(testNames ${testName})
+            if(TARGET origo_rendergraph)
+                add_test(NAME ${testName}-graph COMMAND origo-write-buffer-readback ${backend}
+                    "${deployDirectory}/ToolchainSample/WriteBuffer.orsc" --graph)
+                list(APPEND testNames ${testName}-graph)
+            endif()
+            if(TARGET origo-graph-pass-tests)
+                add_test(NAME origo-rendergraph-passes-${backend} COMMAND origo-graph-pass-tests
+                    ${backend} "${graphShaders}/BindlessProbe")
+                list(APPEND testNames origo-rendergraph-passes-${backend})
+            endif()
+            set_tests_properties(${testNames} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
             if(backend STREQUAL "vulkan")
-                set_tests_properties(${testName} PROPERTIES
+                set_tests_properties(${testNames} PROPERTIES
                     ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
                     FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
             elseif(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
-                set_tests_properties(${testName} PROPERTIES
+                set_tests_properties(${testNames} PROPERTIES
                     ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
                     FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
             endif()
         endif()
     endforeach()
 else()
-    origo_exclude_sources(tests/WriteBufferReadback.cpp)
+    origo_exclude_sources(tests/WriteBufferReadback.cpp tests/GraphPasses.cpp)
 endif()

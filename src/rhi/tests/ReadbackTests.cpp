@@ -410,7 +410,8 @@ namespace
 
     void CheckShaderBarriers(rhi::Device& device)
     {
-        constexpr auto stages = PipelineStage::VertexShader | PipelineStage::FragmentShader;
+        constexpr auto stages = PipelineStage::VertexShader | PipelineStage::FragmentShader |
+                                PipelineStage::ComputeShader;
         constexpr AccessScope sampled{stages, Access::ShaderRead};
         constexpr AccessScope constant{stages, Access::ConstantRead};
         auto desc = kTransferTarget;
@@ -423,10 +424,10 @@ namespace
         auto readback = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
         const auto payload = MakeTexturePayload(footprint, 37);
         Check(device.WriteBuffer(upload.GetHandle(), 0, payload));
-        auto buffer = Take(
-            device.CreateBuffer({256, rhi::MemoryUsage::GpuOnly,
-                                 rhi::BufferUsage::CopyDestination | rhi::BufferUsage::ShaderRead |
-                                     rhi::BufferUsage::ConstantBuffer}));
+        auto buffer = Take(device.CreateBuffer(
+            {256, rhi::MemoryUsage::GpuOnly,
+             rhi::BufferUsage::CopyDestination | rhi::BufferUsage::ShaderRead |
+                 rhi::BufferUsage::ConstantBuffer | rhi::BufferUsage::ShaderReadWrite}));
         const auto image = texture.GetHandle();
         const auto data = buffer.GetHandle();
         auto& queue = device.GetGraphicsQueue();
@@ -445,7 +446,16 @@ namespace
         const auto record = Copy(list, image, readback.GetHandle(), layout);
         Check(list.CopyBuffer(upload.GetHandle(), data, {0, 0, 256}));
         Check(list.Barrier(data, kCopyWrite, sampled));
-        Check(list.Barrier(data, sampled, constant));
+        constexpr AccessScope computePixel{
+            PipelineStage::ComputeShader | PipelineStage::FragmentShader, Access::ShaderRead};
+        constexpr AccessScope computeVertex{
+            PipelineStage::ComputeShader | PipelineStage::VertexShader, Access::ConstantRead};
+        Check(list.Barrier(data, sampled, computeVertex));
+        Check(list.Barrier(data, computeVertex, computePixel));
+        Check(list.Barrier(data, computePixel, constant));
+        const auto illegal = list.Barrier(data, {stages, Access::ShaderReadWrite}, sampled);
+        Require(illegal && illegal->kind == rhi::RhiErrorKind::InvalidUsage,
+                "mixed shader stages accepted unordered writes");
         Check(list.Barrier(data, constant, kCopyWrite));
         Wait(queue, Take(queue.Submit(std::move(list))));
         CheckTexturePayload(device, readback.GetHandle(), record, layout, payload);

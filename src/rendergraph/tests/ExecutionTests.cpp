@@ -243,6 +243,244 @@ namespace
         Check(std::holds_alternative<rhi::RhiError>(stale),
               "an expired import snapshot must fail preflight");
     }
+
+    void TestPool()
+    {
+        rhi::test::TestDevice fixture;
+        auto& device = fixture.GetDevice();
+        {
+            TransientPool pool(device);
+            const auto record = [&](bool two)
+            {
+                Graph graph;
+                const auto color = graph.CreateTexture("Color", {kColor});
+                const auto pass = graph.AddPass("Clear", PassKind::Graphics);
+                static_cast<void>(graph.UseAttachment(pass, color, {}, {}));
+                if (two)
+                {
+                    const auto other = graph.CreateTexture("Other", {kColor});
+                    const auto next = graph.AddPass("Clear other", PassKind::Graphics);
+                    static_cast<void>(graph.UseAttachment(next, other, {}, {}));
+                }
+                const auto plan = Take(graph.Compile());
+                return Take(RecordOffscreen(graph, plan, device, {}, {}, &pool));
+            };
+
+            auto first = record(true);
+            const auto allocations = first.GetTransientAllocations();
+            Check(allocations.size() == 2 && allocations[0].allocation != allocations[1].allocation,
+                  "different transient resources in one batch must not alias");
+            const auto firstId = allocations[0].allocation;
+            const auto releasedWhileRecording = Take(pool.Trim());
+            const auto submitted = Take(first.Submit());
+            Check(releasedWhileRecording == 0 && Take(pool.Trim()) == 0,
+                  "trim cannot release pending or in-flight objects");
+
+            auto second = record(false);
+            const auto secondId = second.GetTransientAllocations().front().allocation;
+            Check(secondId != firstId && secondId != allocations[1].allocation && !second.Cancel(),
+                  "an incomplete point cannot make an allocation available");
+            fixture.Complete(submitted.point);
+
+            auto retry = record(false);
+            const auto barrier = retry.GetSynchronization().barriers.front();
+            const auto reused = retry.GetTransientAllocations().front().allocation;
+            Check(!retry.Cancel(), "cancel did not release its lease");
+            Check(reused == firstId && barrier.texture &&
+                      barrier.texture->before == rhi::ImageLayout::ColorAttachment,
+                  "completed storage keeps its actual physical layout");
+
+            Graph fresh;
+            const auto contents = fresh.CreateTexture("Reused storage", {kColor});
+            const auto read = fresh.AddPass("Copy old data", PassKind::Copy);
+            static_cast<void>(fresh.Read(read, contents, {Usage::CopySource}, TextureRange{}));
+            const auto invalid = std::get<GraphDiagnostic>(fresh.Compile());
+            Check(invalid.code == DiagnosticCode::UndefinedRead,
+                  "old storage contents cannot initialize a new transient graph version");
+            Check(Take(pool.Trim()) == 3, "completed and cancelled allocations were not reclaimed");
+        }
+        Check(!std::move(device).Shutdown() && !fixture.HasBackendViolations(),
+              "destroy the pool before device shutdown");
+    }
+
+    void TestCpuWritePublication()
+    {
+        constexpr rhi::BufferDesc uploadDesc{48, rhi::MemoryUsage::Upload,
+                                             rhi::BufferUsage::CopySource};
+        constexpr BufferRange consumed{8, 16};
+        rhi::test::TestDevice fixture;
+        auto& device = fixture.GetDevice();
+        auto buffer = Take(device.CreateBuffer(uploadDesc));
+        auto physical = Take(device.CreateBuffer(kWork));
+        ImportedResource owner(buffer.GetHandle());
+        ImportedResource destination(physical.GetHandle());
+        std::array<std::byte, 32> data{};
+
+        const auto compile = [&](Graph& graph, const ImportSnapshot& initial)
+        {
+            const auto source =
+                graph.ImportBuffer("CPU input", buffer.GetHandle(), uploadDesc, initial);
+            const auto target = graph.ImportBuffer("Copy target", physical.GetHandle(), kWork,
+                                                   destination.GetSnapshot());
+            const auto pass = graph.AddPass("Copy", PassKind::Copy);
+            const auto read = graph.Read(pass, source, {Usage::CopySource}, consumed);
+            const auto written = graph.Write(pass, target, {Usage::CopyDestination}, kBytes,
+                                             WriteCoverage::FullOverwrite);
+            return PassCallback{pass, CopyCallback{[=](CopyContext& copy)
+                                                   {
+                                                       static_cast<void>(copy.CopyBuffer(
+                                                           read, written.token, {8, 0, 16}));
+                                                   }}};
+        };
+        Check(!owner.WriteBuffer(device, 0, std::span{data}.first(16)), "publish partial CPU data");
+        Graph incomplete;
+        static_cast<void>(compile(incomplete, owner.GetSnapshot()));
+        const auto gap = std::get<GraphDiagnostic>(incomplete.Compile());
+        Check(gap.code == DiagnosticCode::UndefinedRead &&
+                  gap.range == ResourceRange{BufferRange{16, 8}},
+              "CPU byte validity must be exact");
+        Check(!owner.WriteBuffer(device, 16, data), "publish remaining CPU data");
+
+        Graph graph;
+        const std::array callbacks{compile(graph, owner.GetSnapshot())};
+        const auto plan = Take(graph.Compile());
+        const std::array imports{ImportBinding{0, owner}, ImportBinding{1, destination}};
+        const auto published = owner.GetSnapshot();
+        auto pending = Take(RecordOffscreen(graph, plan, device, imports, callbacks));
+        const auto busy = owner.WriteBuffer(device, 0, std::span{data}.first(4));
+        Check(busy && busy->kind == rhi::RhiErrorKind::InvalidUsage && !pending.Cancel() &&
+                  owner.GetSnapshot() == published,
+              "pending rejection and cancellation must preserve the CPU publication");
+        auto inFlight = Take(RecordOffscreen(graph, plan, device, imports, callbacks));
+        const auto submitted = Take(inFlight.Submit());
+        const auto before = owner.GetSnapshot();
+        const auto queued = owner.WriteBuffer(device, 0, std::span{data}.first(4));
+        Check(queued && queued->kind == rhi::RhiErrorKind::InvalidUsage &&
+                  owner.GetSnapshot() == before,
+              "in-flight rejection cannot change the snapshot");
+        fixture.Complete(submitted.point);
+
+        fixture.FailNextWrite(rhi::RhiErrorKind::Backend);
+        const auto failure = owner.WriteBuffer(device, 16, std::span{data}.first(8));
+        Graph damaged;
+        static_cast<void>(compile(damaged, owner.GetSnapshot()));
+        const auto invalid = std::get<GraphDiagnostic>(damaged.Compile());
+        Check(failure && failure->kind == rhi::RhiErrorKind::Backend &&
+                  invalid.code == DiagnosticCode::UndefinedRead && invalid.range == gap.range &&
+                  owner.GetSnapshot().stateRevision > before.stateRevision,
+              "ambiguous host failure must invalidate only the attempted bytes");
+        Check(!owner.WriteBuffer(device, 16, std::span{data}.first(8)),
+              "rewrite the invalidated bytes");
+        Graph repaired;
+        static_cast<void>(compile(repaired, owner.GetSnapshot()));
+        static_cast<void>(Take(repaired.Compile()));
+        Check(std::holds_alternative<rhi::RhiError>(
+                  RecordOffscreen(graph, plan, device, imports, callbacks)),
+              "a graph compiled before the CPU publication cannot record with it");
+    }
+
+    void TestTerminalCpuWrite(rhi::RhiErrorKind kind)
+    {
+        rhi::test::TestDevice fixture;
+        auto& device = fixture.GetDevice();
+        auto buffer = Take(device.CreateBuffer(kUpload));
+        ImportedResource owner(buffer.GetHandle());
+        const std::array<std::byte, 4> data{};
+        Check(!owner.WriteBuffer(device, 0, data),
+              "publish successful CPU writes before the fault");
+        const auto before = owner.GetSnapshot();
+        fixture.FailNextWrite(kind);
+        const auto error = owner.WriteBuffer(device, 0, data);
+        const auto retry = owner.WriteBuffer(device, 0, data);
+        Check(error && error->kind == kind && retry && retry->kind == kind &&
+                  owner.GetSnapshot() == before,
+              "terminal CPU failure cannot publish or recover through a rewrite");
+    }
+
+    enum class ComputeRecording
+    {
+        None,
+        MissingOutput,
+        Alias,
+    };
+
+    void TestComputeCoverage(ComputeRecording recording)
+    {
+        rhi::test::TestDevice fixture(rhi::BindlessDesc{12, 4});
+        auto& device = fixture.GetDevice();
+        TransientPool pool(device);
+        constexpr std::array<std::byte, 4> fakeShader{};
+        constexpr std::array<uint32_t, 2> push{};
+        const auto pipeline = Take(device.CreateComputePipeline(
+            {{rhi::ShaderStage::Compute, rhi::ShaderProfile::VulkanSpirv16,
+              rhi::BindlessStrategy::VulkanMutableV1, "main", fakeShader, 0, sizeof(push)},
+             {1, 1, 1}}));
+        Graph graph;
+        constexpr BufferRange full{0, 512};
+        constexpr BufferRange first{0, 256};
+        constexpr BufferRange second{256, 256};
+        constexpr auto stage = rhi::PipelineStage::ComputeShader;
+        const auto buffer = graph.CreateBuffer(
+            "UAV", {full.sizeBytes, rhi::MemoryUsage::GpuOnly,
+                    rhi::BufferUsage::ShaderRead | rhi::BufferUsage::ShaderReadWrite});
+        const auto pass = graph.AddPass("Dispatch", PassKind::Compute);
+        const auto write = graph.Write(pass, buffer, {Usage::StructuredUav, stage}, full,
+                                       WriteCoverage::FullOverwrite);
+        const auto handle = pipeline.GetHandle();
+        std::vector<PassCallback> callbacks;
+        const auto pushBytes = std::as_bytes(std::span{push});
+        if (recording == ComputeRecording::MissingOutput)
+        {
+            callbacks.push_back(
+                {pass, ComputeCallback{[=](ComputeContext& context)
+                                       {
+                                           static_cast<void>(context.Dispatch(handle, {1, 1, 1},
+                                                                              {.push = pushBytes}));
+                                       }}});
+        }
+        if (recording == ComputeRecording::Alias)
+        {
+            callbacks.push_back(
+                {pass,
+                 ComputeCallback{[=](ComputeContext& context)
+                                 {
+                                     const std::array views{ViewBinding{
+                                         write.token, rhi::DescriptorKind::StructuredBufferUav, 0,
+                                         full, sizeof(uint32_t)}};
+                                     static_cast<void>(context.Dispatch(
+                                         handle, {1, 1, 1}, {.push = pushBytes, .views = views}));
+                                 }}});
+            const auto alias = graph.AddPass("Alias the same buffer", PassKind::Compute);
+            const auto read =
+                graph.Read(alias, write.version, {Usage::ShaderResource, stage}, second);
+            const auto rewrite = graph.Write(alias, write.version, {Usage::StructuredUav, stage},
+                                             first, WriteCoverage::FullOverwrite);
+            callbacks.push_back(
+                {alias,
+                 ComputeCallback{[=](ComputeContext& context)
+                                 {
+                                     const std::array views{
+                                         ViewBinding{rewrite.token,
+                                                     rhi::DescriptorKind::StructuredBufferUav, 0,
+                                                     first, sizeof(uint32_t)},
+                                         ViewBinding{read, rhi::DescriptorKind::StructuredBufferSrv,
+                                                     sizeof(uint32_t), second, sizeof(uint32_t)}};
+                                     static_cast<void>(context.Dispatch(
+                                         handle, {1, 1, 1}, {.push = pushBytes, .views = views}));
+                                 }}});
+        }
+
+        // The logical plan can be queried independently of the single-command RHI alias rule.
+        const auto plan = Take(graph.Compile({.sharedBufferUavBindings = true}));
+        auto batch = Take(RecordOffscreen(graph, plan, device, {}, callbacks, &pool));
+        const auto recorded = batch.GetRecordingError();
+        const bool rejected = std::holds_alternative<rhi::RhiError>(batch.Submit());
+        const auto cancelled = batch.Cancel();
+        const auto expected = recording == ComputeRecording::Alias ? "dispatch" : "record graph";
+        Check(recorded && recorded->operation == expected && rejected && !cancelled &&
+                  fixture.GetSubmitAttempts() == 0,
+              "missing output or same-buffer UAV alias must poison the graph batch");
+    }
 }
 
 int main()
@@ -258,6 +496,13 @@ int main()
         TestCopyCoverage(CopyRecording::InvalidToken);
         TestCopyCoverage(CopyRecording::Full);
         TestCopyCoverage(CopyRecording::Adjacent);
+        TestPool();
+        TestCpuWritePublication();
+        TestTerminalCpuWrite(rhi::RhiErrorKind::DeviceLost);
+        TestTerminalCpuWrite(rhi::RhiErrorKind::ExecutionUnknown);
+        TestComputeCoverage(ComputeRecording::None);
+        TestComputeCoverage(ComputeRecording::MissingOutput);
+        TestComputeCoverage(ComputeRecording::Alias);
         return 0;
     }
     catch (const std::exception& error)

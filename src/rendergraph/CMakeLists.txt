@@ -17,12 +17,13 @@ target_sources(origo_rendergraph PUBLIC
         include/origo/rendergraph/Synchronization.h
 )
 if(TARGET origo_rhi)
-    target_sources(origo_rendergraph PRIVATE Execution.cpp ExecutionBatch.cpp)
+    target_sources(origo_rendergraph PRIVATE Execution.cpp ExecutionBatch.cpp TransientPool.cpp)
     target_sources(origo_rendergraph PUBLIC FILE_SET HEADERS FILES
-        include/origo/rendergraph/Execution.h)
+        include/origo/rendergraph/Execution.h include/origo/rendergraph/TransientPool.h)
     target_link_libraries(origo_rendergraph PRIVATE origo::rhi)
 else()
-    origo_exclude_sources(Execution.cpp ExecutionBatch.cpp include/origo/rendergraph/Execution.h)
+    origo_exclude_sources(Execution.cpp ExecutionBatch.cpp TransientPool.cpp
+        include/origo/rendergraph/Execution.h include/origo/rendergraph/TransientPool.h)
 endif()
 origo_source_tree(origo_rendergraph .)
 

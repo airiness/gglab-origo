@@ -158,15 +158,14 @@ namespace origo::sandbox
 
 #if ORIGO_SANDBOX_HAS_RENDERGRAPH
         std::variant<CaptureFrame, rhi::RhiError>
-        ReadGraphFrame(rhi::Device& device, rhi::TextureHandle texture, rhi::BufferHandle buffer,
-                       rhi::BufferImageLayout layout, uint64_t bufferSize, const ClearColor& color,
-                       const std::optional<ColorDraw>& draw, rendergraph::ImportedResource& target,
+        ReadGraphFrame(rhi::Device& device, rendergraph::TransientPool& pool,
+                       rhi::BufferHandle buffer, rhi::BufferImageLayout layout, uint64_t bufferSize,
+                       const ClearColor& color, const std::optional<ColorDraw>& draw,
                        rendergraph::ImportedResource& readback)
         {
             using namespace rendergraph;
             Graph graph;
-            const auto color0 =
-                graph.ImportTexture("Color", texture, {kCaptureTarget}, target.GetSnapshot());
+            const auto color0 = graph.CreateTexture("Color", {kCaptureTarget});
             const auto buffer0 = graph.ImportBuffer(
                 "Readback", buffer,
                 {bufferSize, rhi::MemoryUsage::Readback, rhi::BufferUsage::CopyDestination},
@@ -196,7 +195,7 @@ namespace origo::sandbox
                     rhi::RhiErrorKind::InvalidUsage};
             }
             const auto& plan = std::get<ExecutionPlan>(compiled);
-            const std::array imports{ImportBinding{0, target}, ImportBinding{1, readback}};
+            const std::array imports{ImportBinding{1, readback}};
             const std::array callbacks{
                 PassCallback{drawPass,
                              GraphicsCallback{[&](GraphicsContext& context)
@@ -214,7 +213,7 @@ namespace origo::sandbox
                                                             context.CopyTextureToReadback(
                                                                 source, output.token, layout));
                                                     }}}};
-            auto recorded = RecordOffscreen(graph, plan, device, imports, callbacks);
+            auto recorded = RecordOffscreen(graph, plan, device, imports, callbacks, &pool);
             if (auto* error = std::get_if<rhi::RhiError>(&recorded))
             {
                 return std::move(*error);
@@ -242,7 +241,9 @@ namespace origo::sandbox
             }
             const auto& sent = std::get<SubmittedGraph>(submitted);
             return MapFrame(device, buffer, sent.readbacks.front().record, sent.point,
-                            DumpGraph(plan) + DumpSynchronization(batch.GetSynchronization()));
+                            DumpGraph(plan) + DumpSynchronization(batch.GetSynchronization()) +
+                                std::format("allocation r0 {}\n",
+                                            batch.GetTransientAllocations().front().allocation));
         }
 #endif
 
@@ -364,10 +365,15 @@ namespace origo::sandbox
         // Exercise the D3D12 placed-footprint alignment as well as its padded rows.
         const uint64_t offset =
             instance.GetBackendKind() == rhi::BackendKind::D3D12 ? copy.offsetAlignment : 0;
-        auto target = device.CreateTexture(kCaptureTarget);
-        if (const auto* error = std::get_if<rhi::RhiError>(&target))
+        rhi::OwnedTexture target;
+        if (execution == CaptureExecution::Manual)
         {
-            return fail(*error);
+            auto physical = device.CreateTexture(kCaptureTarget);
+            if (const auto* error = std::get_if<rhi::RhiError>(&physical))
+            {
+                return fail(*error);
+            }
+            target = std::get<rhi::OwnedTexture>(std::move(physical));
         }
         auto readback = device.CreateReadbackBuffer(offset + copy.sizeBytes);
         if (const auto* error = std::get_if<rhi::RhiError>(&readback))
@@ -379,10 +385,10 @@ namespace origo::sandbox
                           ? "D3D12 READBACK heap"
                           : "compatible host-visible memory")
                   << '\n';
-        const auto texture = std::get<rhi::OwnedTexture>(target).GetHandle();
+        const auto texture = target.GetHandle();
         const auto buffer = std::get<rhi::OwnedBuffer>(readback).GetHandle();
 #if ORIGO_SANDBOX_HAS_RENDERGRAPH
-        rendergraph::ImportedResource targetState(texture);
+        rendergraph::TransientPool pool(device);
         rendergraph::ImportedResource readbackState(buffer);
 #endif
         const auto draw =
@@ -397,9 +403,8 @@ namespace origo::sandbox
 #if ORIGO_SANDBOX_HAS_RENDERGRAPH
                 if (execution == CaptureExecution::Graph)
                 {
-                    return ReadGraphFrame(device, texture, buffer, {offset, copy.rowPitchBytes},
-                                          offset + copy.sizeBytes, colors[i], draw, targetState,
-                                          readbackState);
+                    return ReadGraphFrame(device, pool, buffer, {offset, copy.rowPitchBytes},
+                                          offset + copy.sizeBytes, colors[i], draw, readbackState);
                 }
 #endif
                 return ReadFrame(device, texture, buffer, {offset, copy.rowPitchBytes}, before,

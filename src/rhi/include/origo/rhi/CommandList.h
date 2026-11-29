@@ -35,6 +35,13 @@ namespace origo::rhi
 
     ORIGO_DEFINE_ENUM_FLAG_OPERATORS(PipelineStage);
 
+    [[nodiscard]] constexpr bool IsShaderReadStages(PipelineStage stages)
+    {
+        constexpr auto shaderStages = PipelineStage::VertexShader | PipelineStage::FragmentShader |
+                                      PipelineStage::ComputeShader;
+        return stages != PipelineStage::None && (stages & shaderStages) == stages;
+    }
+
     enum class Access
     {
         None,
@@ -50,7 +57,7 @@ namespace origo::rhi
 
     struct AccessScope
     {
-        // VertexShader | FragmentShader supports ShaderRead and ConstantRead.
+        // Any nonempty subset of the shader stages supports ShaderRead and ConstantRead.
         // A single stage can order execution even when no memory access is specified.
         PipelineStage stage;
         Access access;

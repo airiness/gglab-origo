@@ -14,12 +14,10 @@ namespace origo::rendergraph
         using Scope = rhi::AccessScope;
 
         constexpr Scope kNone{Stage::None, Access::None};
-        constexpr Stage kGraphicsShaders = Stage::VertexShader | Stage::FragmentShader;
 
         bool SupportedShaderStages(Stage stage)
         {
-            return stage == Stage::VertexShader || stage == Stage::FragmentShader ||
-                   stage == kGraphicsShaders || stage == Stage::ComputeShader;
+            return rhi::IsShaderReadStages(stage);
         }
 
         struct Use
@@ -61,8 +59,7 @@ namespace origo::rendergraph
             return first.access == second.access &&
                    (first.stage == second.stage ||
                     ((first.access == Access::ShaderRead || first.access == Access::ConstantRead) &&
-                     ((first.stage | second.stage) & kGraphicsShaders) ==
-                         (first.stage | second.stage)));
+                     SupportedShaderStages(first.stage | second.stage)));
         }
 
         void AddScope(std::vector<Scope>& scopes, Scope scope)
@@ -179,6 +176,27 @@ namespace origo::rendergraph
             return state;
         }
 
+        State StartTransient(const FinalAccess& initial, ResourceIndex index)
+        {
+            State state;
+            state.layout = initial.layout;
+            for (const auto scope : initial.scopes)
+            {
+                const PriorAccess previous{{Boundary::Import, index}, scope};
+                state.last = previous;
+                if (IsWriter(scope.access))
+                {
+                    state.writer = previous;
+                }
+                else
+                {
+                    state.readers.push_back(previous);
+                    AddScope(state.visible, scope);
+                }
+            }
+            return state;
+        }
+
         Scope ReadGroup(const ExecutionPlan& plan, const PlannedAccess& access,
                         AccessLocation location, Use use)
         {
@@ -215,13 +233,23 @@ namespace origo::rendergraph
         class Planner
         {
         public:
-            explicit Planner(const ExecutionPlan& logical) : m_Logical(logical) {}
+            Planner(const ExecutionPlan& logical,
+                    std::span<const std::optional<FinalAccess>> transientAccess)
+                : m_Logical(logical), m_TransientAccess(transientAccess)
+            {
+            }
 
             std::variant<SynchronizationPlan, GraphDiagnostic> Build()
             {
                 const auto resources = m_Logical.GetResources();
                 for (ResourceIndex index = 0; index < resources.size(); ++index)
                 {
+                    if (index < m_TransientAccess.size() && m_TransientAccess[index] &&
+                        resources[index].origin == ResourceOrigin::Transient)
+                    {
+                        m_State.push_back(StartTransient(*m_TransientAccess[index], index));
+                        continue;
+                    }
                     if (auto initial = StartState(resources[index], index))
                     {
                         m_State.push_back(std::move(*initial));
@@ -438,14 +466,16 @@ namespace origo::rendergraph
             }
 
             const ExecutionPlan& m_Logical;
+            std::span<const std::optional<FinalAccess>> m_TransientAccess;
             std::vector<State> m_State;
             SynchronizationPlan m_Result;
         };
     }
 
     std::variant<SynchronizationPlan, GraphDiagnostic>
-    PlanSynchronization(const ExecutionPlan& plan)
+    PlanSynchronization(const ExecutionPlan& plan,
+                        std::span<const std::optional<FinalAccess>> transientAccess)
     {
-        return Planner(plan).Build();
+        return Planner(plan, transientAccess).Build();
     }
 }

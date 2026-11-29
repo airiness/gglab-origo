@@ -36,11 +36,22 @@ namespace origo::rhi::vulkan
 
         std::optional<NativeScope> ToNative(AccessScope scope, bool sampled = false)
         {
-            if (scope.stage == (PipelineStage::VertexShader | PipelineStage::FragmentShader))
+            if (IsShaderReadStages(scope.stage))
             {
-                return ShaderScope(VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
-                                       VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                                   scope.access, sampled);
+                VkPipelineStageFlags2 stages = 0;
+                if (core::HasAnyFlags(scope.stage, PipelineStage::VertexShader))
+                {
+                    stages |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+                }
+                if (core::HasAnyFlags(scope.stage, PipelineStage::FragmentShader))
+                {
+                    stages |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                }
+                if (core::HasAnyFlags(scope.stage, PipelineStage::ComputeShader))
+                {
+                    stages |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                }
+                return ShaderScope(stages, scope.access, sampled);
             }
             switch (scope.stage)
             {
@@ -90,12 +101,8 @@ namespace origo::rhi::vulkan
                     return NativeScope{VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT};
                 }
                 break;
-            case PipelineStage::VertexShader:
-                return ShaderScope(VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, scope.access, sampled);
-            case PipelineStage::FragmentShader:
-                return ShaderScope(VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, scope.access, sampled);
-            case PipelineStage::ComputeShader:
-                return ShaderScope(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, scope.access, sampled);
+            default:
+                break;
             }
             return {};
         }
