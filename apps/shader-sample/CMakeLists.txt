@@ -77,7 +77,6 @@ if(WIN32 AND BUILD_TESTING AND
         add_executable(origo-graph-pass-tests tests/GraphPasses.cpp)
         target_link_libraries(origo-graph-pass-tests PRIVATE origo::rendergraph origo::rhi
             origo::shader origo-rhi-bindless-shaders)
-        target_include_directories(origo-graph-pass-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/rhi/tests/bindless")
         origo_set_msvc_options(origo-graph-pass-tests)
         set_property(TARGET origo-graph-pass-tests PROPERTY FOLDER "Tests")
         if(ORIGO_ENABLE_D3D12)

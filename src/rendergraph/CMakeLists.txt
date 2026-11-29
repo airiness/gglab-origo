@@ -10,8 +10,6 @@ add_library(origo_rendergraph STATIC
 add_library(origo::rendergraph ALIAS origo_rendergraph)
 origo_set_msvc_options(origo_rendergraph)
 target_link_libraries(origo_rendergraph PUBLIC origo::core)
-# Compilation uses public RHI value types and does not require a backend target.
-target_include_directories(origo_rendergraph PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src/rhi/include>")
 target_sources(origo_rendergraph PUBLIC
     FILE_SET HEADERS BASE_DIRS include FILES
         include/origo/rendergraph/Capture.h
@@ -22,8 +20,10 @@ if(TARGET origo_rhi)
     target_sources(origo_rendergraph PRIVATE CaptureReadback.cpp Execution.cpp ExecutionBatch.cpp TransientPool.cpp)
     target_sources(origo_rendergraph PUBLIC FILE_SET HEADERS FILES
         include/origo/rendergraph/Execution.h include/origo/rendergraph/TransientPool.h)
-    target_link_libraries(origo_rendergraph PRIVATE origo::rhi)
+    target_link_libraries(origo_rendergraph PUBLIC origo::rhi)
 else()
+    # The compiler uses public RHI value types without a backend library.
+    target_include_directories(origo_rendergraph PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src/rhi/include>")
     origo_exclude_sources(CaptureReadback.cpp Execution.cpp ExecutionBatch.cpp TransientPool.cpp
         include/origo/rendergraph/Execution.h include/origo/rendergraph/TransientPool.h)
 endif()

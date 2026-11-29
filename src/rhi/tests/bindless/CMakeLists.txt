@@ -3,16 +3,17 @@ option(ORIGO_BUILD_BINDLESS_ABI_PROBE "Build the Windows bindless ABI and Device
 set(commonSources BindlessAbiProbe.cpp BindlessAbiProbe.h BindlessAbiProbe.slang)
 set(vulkanSource VulkanBindlessAbiProbe.cpp)
 set(d3d12Source D3D12BindlessAbiProbe.cpp)
-set(rhiSources BindlessRhiProbe.cpp BindlessRhiProbe.h BindlessVersionProbe.cpp BindlessProbeShared.h
+set(shaderAbiHeaders shaders/BindlessProbeShared.h shaders/ReverseZShared.h)
+set(rhiSources BindlessRhiProbe.cpp BindlessRhiProbe.h BindlessVersionProbe.cpp
                PipelineCreationProbe.cpp PipelineBindingsProbe.cpp DrawProbe.cpp DepthAttachmentChecks.cpp
-               GeneratedVerticesProbe.cpp DrawProbeSupport.h ReverseZShared.h ReverseZProbe.cpp
+               GeneratedVerticesProbe.cpp DrawProbeSupport.h ReverseZProbe.cpp
                DualStageSamplingProbe.cpp DrawBindingReplacementProbe.cpp AttachmentBlendProbe.cpp
                check_bindless_artifact.py)
 set(vulkanRhiSource VulkanBindlessRhiProbe.cpp VulkanPipelineChecks.cpp)
 set(d3d12RhiSource D3D12BindlessRhiProbe.cpp)
 if(NOT ORIGO_BUILD_BINDLESS_ABI_PROBE)
     origo_exclude_sources(${commonSources} ${vulkanSource} ${d3d12Source}
-                          ${rhiSources} ${vulkanRhiSource} ${d3d12RhiSource})
+                          ${rhiSources} ${vulkanRhiSource} ${d3d12RhiSource} ${shaderAbiHeaders})
     return()
 endif()
 
@@ -178,8 +179,9 @@ else()
 endif()
 
 if(rhiProbes)
-    add_library(origo-rhi-bindless-shaders INTERFACE)
-    origo_add_shaders(origo-rhi-bindless-shaders MANIFEST programs.json DEPLOY_DIRECTORY "${shaderDeploy}")
+    add_library(origo-rhi-bindless-shaders INTERFACE ${shaderAbiHeaders})
+    origo_add_shaders(origo-rhi-bindless-shaders MANIFEST shaders/programs.json
+        DEPLOY_DIRECTORY "${shaderDeploy}")
     origo_source_tree(origo-rhi-bindless-shaders .)
     set_property(TARGET origo-rhi-bindless-shaders origo-rhi-bindless-shaders-shader-output-check
         origo-rhi-bindless-shaders-bytecode origo-rhi-bindless-shaders-deploy PROPERTY FOLDER "Tests")

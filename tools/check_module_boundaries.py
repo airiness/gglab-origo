@@ -1,4 +1,4 @@
-"""Check private-header references between RenderGraph, RHI, shader and shaderc."""
+"""Check private headers and test-only headers across Origo modules and apps."""
 
 import os
 import posixpath
@@ -10,7 +10,14 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = tuple(Path(path) for path in ("src/rendergraph", "src/rhi", "src/shader", "tools/shaderc"))
+MODULES = tuple(Path(path) for path in (
+    "src/rendergraph", "src/rhi", "src/shader", "tools/shaderc",
+    "apps/sandbox", "apps/shader-sample",
+))
+SHARED_TEST_ROOTS = (
+    Path("src/rhi/tests/support/include/origo/rhi/test"),
+    Path("src/rhi/tests/bindless/shaders"),
+)
 SOURCE_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl",
                      ".slang", ".slangh"}
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include(?:[ \t]|\\\n)*["<]([^">\n]+)[">]', re.MULTILINE)
@@ -36,6 +43,10 @@ def module_files(root):
 def check_includes(root, files):
     # Windows accepts case-insensitive spellings even though CI runs on Linux.
     paths = {(root / path).resolve().as_posix().casefold(): path for path in files}
+    test_files = {path for path, module in files.items()
+                  if path.relative_to(module).parts[0] == "tests"}
+    shared_test_files = {path for path in test_files
+                         if any(directory in path.parents for directory in SHARED_TEST_ROOTS)}
     public_files = set()
     public_names = set()
     private_names = defaultdict(list)
@@ -44,9 +55,6 @@ def check_includes(root, files):
         if relative.parts[:3] == ("include", "origo", module.name):
             public_files.add(path)
             public_names.add(relative.relative_to("include").as_posix().casefold())
-        elif path == Path("src/rhi/tests/support/include/origo/rhi/test/TestDevice.h"):
-            public_files.add(path)
-            public_names.add("origo/rhi/test/testdevice.h")
         else:
             # A private file can be reached by a short spelling if someone adds its parent
             # or one of its ancestors to a foreign target's include directories.
@@ -69,10 +77,16 @@ def check_includes(root, files):
                     continue
                 candidates = private_names.get(lookup_name, ())
             for target in candidates:
-                if files[target] != module and target not in public_files:
-                    line = text.count("\n", 0, match.start()) + 1
-                    yield (f"{source.as_posix()}:{line}: include '{match[1]}' reaches "
-                           f"private file {target.as_posix()} in {files[target].as_posix()}")
+                if target in test_files and source not in test_files:
+                    visibility = "test-only"
+                elif (files[target] != module and target not in public_files
+                      and target not in shared_test_files):
+                    visibility = "private"
+                else:
+                    continue
+                line = text.count("\n", 0, match.start()) + 1
+                yield (f"{source.as_posix()}:{line}: include '{match[1]}' reaches "
+                       f"{visibility} file {target.as_posix()} in {files[target].as_posix()}")
 
 
 def main(root=ROOT):
