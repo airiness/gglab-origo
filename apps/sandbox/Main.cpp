@@ -164,9 +164,9 @@ namespace
             {
                 return fail(*error);
             }
-            return CaptureFrames(instance, device, std::span(&kBlack, 1),
-                                 options.readbackRowAlignment,
-                                 std::get<rhi::OwnedGraphicsPipeline>(pipeline).GetHandle());
+            return CaptureFrames(
+                instance, device, std::span(&kBlack, 1), options.readbackRowAlignment,
+                std::get<rhi::OwnedGraphicsPipeline>(pipeline).GetHandle(), options.execution);
         }();
         if (auto error = std::move(device).Shutdown())
         {

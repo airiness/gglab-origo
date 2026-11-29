@@ -36,6 +36,7 @@ namespace origo::sandbox
         ClearPair colors{};
         uint32_t readbackRowAlignment = 1;
         bool drawTriangle = false;
+        CaptureExecution execution = CaptureExecution::Manual;
     };
 
     struct CommandLineError

@@ -18,6 +18,7 @@ namespace origo::rendergraph
     namespace detail
     {
         class GraphCompiler;
+        class Recorder;
         struct GraphTestAccess;
     }
 
@@ -87,6 +88,7 @@ namespace origo::rendergraph
 
     private:
         friend class Graph;
+        friend class detail::Recorder;
         PassHandle(uint64_t graph, PassIndex index) : m_Graph(graph), m_Index(index) {}
 
         uint64_t m_Graph;
@@ -100,6 +102,7 @@ namespace origo::rendergraph
 
     private:
         friend class Graph;
+        friend class detail::Recorder;
         AccessToken(uint64_t graph, PassIndex pass, size_t access)
             : m_Graph(graph), m_Pass(pass), m_Access(access)
         {
@@ -264,7 +267,8 @@ namespace origo::rendergraph
         UnsupportedSubresources,
         UnsupportedAttachmentOps,
         UnsupportedCopy,
-        UnsupportedUavBindings
+        UnsupportedUavBindings,
+        UnsupportedSynchronization
     };
 
     struct GraphDiagnostic
@@ -343,14 +347,21 @@ namespace origo::rendergraph
         [[nodiscard]] std::span<const PlannedResource> GetResources() const { return m_Resources; }
         [[nodiscard]] std::span<const PlannedPass> GetPasses() const { return m_Passes; }
         [[nodiscard]] std::span<const PlannedAccess> GetExports() const { return m_Exports; }
+        [[nodiscard]] std::span<const std::vector<ContentSource>> GetFinalContents() const
+        {
+            return m_FinalContents;
+        }
 
     private:
         friend class detail::GraphCompiler;
+        friend class detail::Recorder;
         ExecutionPlan() = default;
 
+        uint64_t m_GraphId;
         std::vector<PlannedResource> m_Resources;
         std::vector<PlannedPass> m_Passes;
         std::vector<PlannedAccess> m_Exports;
+        std::vector<std::vector<ContentSource>> m_FinalContents;
     };
 
     class Graph
@@ -421,6 +432,7 @@ namespace origo::rendergraph
 
     private:
         friend class detail::GraphCompiler;
+        friend class detail::Recorder;
         friend struct detail::GraphTestAccess;
 
         struct AcquiredSlot

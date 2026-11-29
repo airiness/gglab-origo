@@ -290,6 +290,18 @@ namespace origo::rendergraph::detail
             {
                 return *error;
             }
+            m_Plan.m_GraphId = m_Graph.m_Id;
+            for (const auto& state : m_State)
+            {
+                auto& contents = m_Plan.m_FinalContents.emplace_back();
+                for (const auto& piece : state.contents)
+                {
+                    if (piece.defined)
+                    {
+                        contents.push_back(piece.source);
+                    }
+                }
+            }
             return std::move(m_Plan);
         }
 

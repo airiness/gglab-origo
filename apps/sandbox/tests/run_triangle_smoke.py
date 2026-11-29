@@ -24,7 +24,7 @@ def is_no_adapter(report):
             and error.get("backendCode") is None and error.get("frameIndex") is None)
 
 
-def run(sandbox, backend):
+def run(sandbox, backend, compare_graph=False):
     shader = sandbox.resolve().parent / "shaders" / "ToolchainSample" / "DrawTriangle.orsc"
     if not shader.is_file():
         raise ValueError(f"Missing deployed shader: {shader}")
@@ -47,6 +47,25 @@ def run(sandbox, backend):
                 return NO_ADAPTER_EXIT_CODE
             raise
         frame, = report["frames"]
+        if compare_graph:
+            graph_output = output / "graph"
+            args.output = graph_output
+            args.execution = "graph"
+            graph = runner.capture(args, launch_from_path=True)
+            graph_frame, = graph["frames"]
+            if (report["executionPath"] != "manual" or graph["executionPath"] != "graph"
+                    or any(report["device"][field] != graph["device"][field] for field in ("uuid", "luid"))
+                    or frame["completion"]["value"] != 1 or graph_frame["completion"]["value"] != 1
+                    or frame["offsetBytes"] != graph_frame["offsetBytes"]
+                    or frame["rowPitchBytes"] != graph_frame["rowPitchBytes"]):
+                raise ValueError("DrawTriangle did not exercise distinct paths with one submission and the same footprint")
+            if (output / frame["artifact"]).read_bytes() != (graph_output / graph_frame["artifact"]).read_bytes():
+                raise ValueError("Manual and graph DrawTriangle pixels differ")
+            plan = graph_frame["graphDump"]
+            if (plan.count("barrier ") != 3 or "Undefined -> ColorAttachment" not in plan
+                    or "ColorAttachment -> CopySource" not in plan
+                    or "CopyWrite@Copy -> HostRead@Host" not in plan):
+                raise ValueError("Graph did not record the three required barrier scopes")
         comparison = frame["comparison"]
         print(f"{backend} DrawTriangle: {comparison['matched']}/{comparison['total']} pixels")
         return 0
@@ -56,9 +75,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sandbox", required=True, type=Path)
     parser.add_argument("--backend", required=True, choices=("vulkan", "d3d12"))
+    parser.add_argument("--compare-graph", action="store_true")
     args = parser.parse_args()
     try:
-        return run(args.sandbox, args.backend)
+        return run(args.sandbox, args.backend, args.compare_graph)
     except (OSError, ValueError) as error:
         print(f"DrawTriangle smoke test failed: {error}", file=sys.stderr)
         return 1

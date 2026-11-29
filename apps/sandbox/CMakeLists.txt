@@ -19,6 +19,12 @@ add_executable(origo-sandbox
 target_compile_definitions(origo-sandbox PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
 origo_set_msvc_options(origo-sandbox)
 target_link_libraries(origo-sandbox PRIVATE origo::core origo::rhi nlohmann_json::nlohmann_json)
+if(TARGET origo_rendergraph AND TARGET origo-toolchain-sample-shaders)
+    target_link_libraries(origo-sandbox PRIVATE origo::rendergraph)
+    target_compile_definitions(origo-sandbox PRIVATE ORIGO_SANDBOX_HAS_RENDERGRAPH=1)
+else()
+    target_compile_definitions(origo-sandbox PRIVATE ORIGO_SANDBOX_HAS_RENDERGRAPH=0)
+endif()
 set(triangleProfiles "")
 if(TARGET origo-toolchain-sample-shaders)
     get_property(triangleProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
@@ -73,5 +79,12 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_triangle_smoke.py"
                 --sandbox "$<TARGET_FILE:origo-sandbox>" --backend "${backend}")
         set_tests_properties(${testName} PROPERTIES LABELS "gpu;sandbox" SKIP_RETURN_CODE 77 TIMEOUT 75)
+        if(TARGET origo_rendergraph)
+            set(testName "origo-sandbox-triangle-graph-${backend}")
+            add_test(NAME ${testName}
+                COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_triangle_smoke.py"
+                        --sandbox "$<TARGET_FILE:origo-sandbox>" --backend "${backend}" --compare-graph)
+            set_tests_properties(${testName} PROPERTIES LABELS "gpu;sandbox" SKIP_RETURN_CODE 77 TIMEOUT 75)
+        endif()
     endforeach()
 endif()

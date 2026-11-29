@@ -4,6 +4,7 @@ add_library(origo_rendergraph STATIC
     GraphDump.cpp
     ResourceRange.cpp
     ResourceRange.h
+    Synchronization.cpp
 )
 add_library(origo::rendergraph ALIAS origo_rendergraph)
 origo_set_msvc_options(origo_rendergraph)
@@ -13,7 +14,16 @@ target_include_directories(origo_rendergraph PUBLIC "$<BUILD_INTERFACE:${PROJECT
 target_sources(origo_rendergraph PUBLIC
     FILE_SET HEADERS BASE_DIRS include FILES
         include/origo/rendergraph/Graph.h
+        include/origo/rendergraph/Synchronization.h
 )
+if(TARGET origo_rhi)
+    target_sources(origo_rendergraph PRIVATE Execution.cpp ExecutionBatch.cpp)
+    target_sources(origo_rendergraph PUBLIC FILE_SET HEADERS FILES
+        include/origo/rendergraph/Execution.h)
+    target_link_libraries(origo_rendergraph PRIVATE origo::rhi)
+else()
+    origo_exclude_sources(Execution.cpp ExecutionBatch.cpp include/origo/rendergraph/Execution.h)
+endif()
 origo_source_tree(origo_rendergraph .)
 
 origo_exclude_sources(tests/consumer/Main.cpp)
@@ -28,10 +38,26 @@ else()
     origo_exclude_sources(tests/GraphTests.cpp)
 endif()
 
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support)
+    add_executable(origo-rendergraph-execution-tests tests/ExecutionTests.cpp)
+    target_link_libraries(origo-rendergraph-execution-tests PRIVATE origo::rendergraph origo_rhi_test_support)
+    origo_set_msvc_options(origo-rendergraph-execution-tests)
+    set_property(TARGET origo-rendergraph-execution-tests PROPERTY FOLDER "Tests")
+    origo_source_tree(origo-rendergraph-execution-tests .)
+    add_test(NAME origo-rendergraph-execution COMMAND origo-rendergraph-execution-tests)
+else()
+    origo_exclude_sources(tests/ExecutionTests.cpp)
+endif()
+
 if(PROJECT_IS_TOP_LEVEL)
-    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/public_headers/Graph.cpp"
-        CONTENT "#include <origo/rendergraph/Graph.h>\n")
-    add_library(origo_rendergraph_public_headers OBJECT "${CMAKE_CURRENT_BINARY_DIR}/public_headers/Graph.cpp")
+    get_target_property(origo_graph_public_headers origo_rendergraph HEADER_SET)
+    foreach(header IN LISTS origo_graph_public_headers)
+        cmake_path(GET header STEM name)
+        set(check "${CMAKE_CURRENT_BINARY_DIR}/public_headers/${name}.cpp")
+        file(CONFIGURE OUTPUT "${check}" CONTENT "#include <origo/rendergraph/${name}.h>\n")
+        list(APPEND origo_graph_header_checks "${check}")
+    endforeach()
+    add_library(origo_rendergraph_public_headers OBJECT ${origo_graph_header_checks})
     target_link_libraries(origo_rendergraph_public_headers PRIVATE origo::rendergraph)
     origo_set_msvc_options(origo_rendergraph_public_headers)
     set_property(TARGET origo_rendergraph_public_headers PROPERTY FOLDER "Checks")

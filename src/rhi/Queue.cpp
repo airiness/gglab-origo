@@ -730,6 +730,12 @@ namespace origo::rhi
         m_Impl->DiscardPending();
     }
 
+    bool Queue::Owns(SyncPoint point) const
+    {
+        m_Impl->owner.CheckThread();
+        return point.m_QueueId == m_Impl->GetId();
+    }
+
     std::optional<RhiError> Queue::CheckPoint(SyncPoint point)
     {
         m_Impl->owner.CheckThread();

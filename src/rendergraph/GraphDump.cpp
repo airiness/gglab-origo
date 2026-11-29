@@ -1,4 +1,4 @@
-#include <origo/rendergraph/Graph.h>
+#include <origo/rendergraph/Synchronization.h>
 
 #include <locale>
 #include <ostream>
@@ -201,6 +201,100 @@ namespace origo::rendergraph
         {
             out << "export ";
             WriteAccess(out, access);
+        }
+        return std::move(out).str();
+    }
+
+    std::string DumpSynchronization(const SynchronizationPlan& plan)
+    {
+        constexpr std::array hazardNames{"RAW", "WAR", "WAW", "layout", "visibility"};
+        constexpr std::array boundaryNames{"import", "pass", "export"};
+        constexpr std::array layoutNames{"Undefined",      "ColorAttachment", "CopySource",
+                                         "Present",        "CopyDestination", "ShaderReadOnly",
+                                         "DepthAttachment"};
+        constexpr std::array accessNames{"None",
+                                         "ColorAttachmentWrite",
+                                         "CopyRead",
+                                         "CopyWrite",
+                                         "HostRead",
+                                         "ShaderRead",
+                                         "ShaderReadWrite",
+                                         "ConstantRead",
+                                         "DepthAttachmentReadWrite"};
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        const auto location = [&](AccessLocation site)
+        {
+            out << boundaryNames[static_cast<size_t>(site.boundary)] << ' ' << site.index;
+            if (site.boundary == Boundary::Pass)
+            {
+                out << '.' << site.access;
+            }
+        };
+        const auto scope = [&](rhi::AccessScope value)
+        {
+            using Stage = rhi::PipelineStage;
+            constexpr std::array stages{
+                std::pair{Stage::ColorAttachmentOutput, "ColorAttachmentOutput"},
+                std::pair{Stage::Copy, "Copy"},
+                std::pair{Stage::Host, "Host"},
+                std::pair{Stage::VertexShader, "Vertex"},
+                std::pair{Stage::FragmentShader, "Fragment"},
+                std::pair{Stage::ComputeShader, "Compute"},
+                std::pair{Stage::DepthTests, "DepthTests"}};
+            out << accessNames[static_cast<size_t>(value.access)] << '@';
+            if (value.stage == Stage::None)
+            {
+                out << "None";
+            }
+            bool wroteStage = false;
+            for (const auto& [flag, name] : stages)
+            {
+                if ((value.stage & flag) != Stage::None)
+                {
+                    out << (wroteStage ? "|" : "") << name;
+                    wroteStage = true;
+                }
+            }
+        };
+        for (size_t index = 0; index < plan.hazards.size(); ++index)
+        {
+            const auto& hazard = plan.hazards[index];
+            out << 'h' << index << ' ' << hazardNames[static_cast<size_t>(hazard.kind)] << " r"
+                << hazard.resource << ' ';
+            WriteRange(out, hazard.physicalRange);
+            out << ' ';
+            location(hazard.earlier);
+            out << " -> ";
+            location(hazard.later);
+            out << '\n';
+        }
+        for (const auto& barrier : plan.barriers)
+        {
+            out << "barrier r" << barrier.resource << ' ';
+            WriteRange(out, barrier.physicalRange);
+            if (barrier.beforePass)
+            {
+                out << " before p" << *barrier.beforePass;
+            }
+            else
+            {
+                out << " at export";
+            }
+            if (barrier.texture)
+            {
+                out << ' ' << layoutNames[static_cast<size_t>(barrier.texture->before)] << " -> "
+                    << layoutNames[static_cast<size_t>(barrier.texture->after)];
+            }
+            out << ' ';
+            scope(barrier.source);
+            out << " -> ";
+            scope(barrier.destination);
+            for (const auto hazard : barrier.hazards)
+            {
+                out << " h" << hazard;
+            }
+            out << '\n';
         }
         return std::move(out).str();
     }

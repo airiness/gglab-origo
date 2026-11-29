@@ -93,6 +93,9 @@ namespace origo::sandbox
                       "  --capture-triangle         Draw the shader sample and read back the "
                       "target.\n";
         }
+#if ORIGO_SANDBOX_HAS_RENDERGRAPH
+        output << "  --execution <manual|graph> Choose the offscreen triangle execution path.\n";
+#endif
         output << "\nBackends in this build: " << availableBackends
                << " (default: " << defaultBackend << ")\n";
         if (kHasDrawTriangleShaders)
@@ -126,6 +129,7 @@ namespace origo::sandbox
         bool background = false;
         bool rowAlignmentSet = false;
         bool backendSet = false;
+        std::optional<CaptureExecution> execution;
         for (int i = 1; i < argc; ++i)
         {
             const std::string_view arg = argv[i];
@@ -155,6 +159,24 @@ namespace origo::sandbox
             else if (kHasDrawTriangleShaders && arg == "--capture-triangle" && !action)
             {
                 action = Action::CaptureTriangle;
+            }
+            else if (arg == "--execution" && !execution && i + 1 < argc)
+            {
+                const std::string_view value = argv[++i];
+                if (value == "manual")
+                {
+                    execution = CaptureExecution::Manual;
+                }
+#if ORIGO_SANDBOX_HAS_RENDERGRAPH
+                else if (value == "graph")
+                {
+                    execution = CaptureExecution::Graph;
+                }
+#endif
+                else
+                {
+                    return CommandLineError{"Requested execution path is unavailable."};
+                }
             }
             else if (arg == "--capture-clears" && !action && argc - i > kCaptureChannelCount)
             {
@@ -212,14 +234,22 @@ namespace origo::sandbox
                 return CommandLineError{error};
             }
         }
+        if (execution && action != Action::CaptureTriangle)
+        {
+            return CommandLineError{"--execution applies to --capture-triangle."};
+        }
         if (action == Action::Capture || action == Action::CaptureTriangle)
         {
             if (background)
             {
                 return CommandLineError{kUsage};
             }
-            return CaptureOptions{backend, requestedAdapter, colors, readbackRowAlignment,
-                                  action == Action::CaptureTriangle};
+            return CaptureOptions{backend,
+                                  requestedAdapter,
+                                  colors,
+                                  readbackRowAlignment,
+                                  action == Action::CaptureTriangle,
+                                  execution.value_or(CaptureExecution::Manual)};
         }
         if (rowAlignmentSet)
         {

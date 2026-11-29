@@ -195,6 +195,7 @@ namespace origo::rhi::fake
                 state = State::Initial;
                 SettleDescriptors();
                 resources.clear();
+                bufferCopies.clear();
                 windowClear.reset();
                 return {};
             }
@@ -267,10 +268,15 @@ namespace origo::rhi::fake
             }
 
             void Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
-                      BufferCopyRegion) override
+                      BufferCopyRegion region) override
             {
-                Use(static_cast<Buffer&>(source).resource.GetId());
-                Use(static_cast<Buffer&>(destination).resource.GetId());
+                auto& from = static_cast<Buffer&>(source);
+                auto& to = static_cast<Buffer&>(destination);
+                const auto sourceId = from.resource.GetId();
+                const auto destinationId = to.resource.GetId();
+                Use(sourceId);
+                Use(destinationId);
+                bufferCopies.push_back({&from, &to, sourceId, destinationId, region});
             }
 
             void Copy(detail::BufferBackend& buffer, detail::TextureBackend& texture,
@@ -345,10 +351,20 @@ namespace origo::rhi::fake
                 std::array<float, 4> color;
             };
 
+            struct BufferCopy
+            {
+                Buffer* source;
+                Buffer* destination;
+                uint64_t sourceId;
+                uint64_t destinationId;
+                BufferCopyRegion region;
+            };
+
             Gpu& gpu;
             State state = State::Initial;
             // The resources the recorded commands name, by id.
             std::vector<uint64_t> resources;
+            std::vector<BufferCopy> bufferCopies;
             std::vector<Gpu::DescriptorKey> descriptors;
             std::optional<WindowClear> windowClear;
             uint64_t lastUse = 0;
@@ -614,6 +630,21 @@ namespace origo::rhi::fake
                         continue;
                     }
                     use->second = std::max(use->second, value);
+                }
+                for (const auto& copy : commands.bufferCopies)
+                {
+                    if (gpu.resourceUses.contains(copy.sourceId) &&
+                        gpu.resourceUses.contains(copy.destinationId))
+                    {
+                        const auto bytes =
+                            std::span(copy.source->memory)
+                                .subspan(static_cast<size_t>(copy.region.sourceOffsetBytes),
+                                         static_cast<size_t>(copy.region.sizeBytes));
+                        const auto target =
+                            std::span(copy.destination->memory)
+                                .subspan(static_cast<size_t>(copy.region.destinationOffsetBytes));
+                        std::ranges::copy(bytes, target.begin());
+                    }
                 }
                 commands.SettleDescriptors(value);
                 commands.lastUse = value;

@@ -2,6 +2,10 @@
 
 #include "CommandLine.h"
 
+#if ORIGO_SANDBOX_HAS_RENDERGRAPH
+#include <origo/rendergraph/Execution.h>
+#endif
+
 #include <nlohmann/json.hpp>
 
 #include <format>
@@ -26,6 +30,14 @@ namespace origo::sandbox
         constexpr rhi::AccessScope kCopyWrite{rhi::PipelineStage::Copy, rhi::Access::CopyWrite};
         constexpr rhi::AccessScope kHostRead{rhi::PipelineStage::Host, rhi::Access::HostRead};
         constexpr uint64_t kCaptureWaitNs = 5'000'000'000;
+
+        rhi::DrawArguments TriangleArguments(rhi::Extent2D extent)
+        {
+            const auto [width, height] = extent;
+            return {.vertexCount = 3,
+                    .viewport = {0, 0, static_cast<float>(width), static_cast<float>(height)},
+                    .scissor = {0, 0, width, height}};
+        }
 
         // The access that uses or used the target in `layout` outside the clear.
         rhi::AccessScope GetLayoutAccess(rhi::ImageLayout layout)
@@ -60,12 +72,7 @@ namespace origo::sandbox
             }
             if (draw)
             {
-                const auto [width, height] = draw->extent;
-                const rhi::DrawArguments arguments{
-                    .vertexCount = 3,
-                    .viewport = {0, 0, static_cast<float>(width), static_cast<float>(height)},
-                    .scissor = {0, 0, width, height}};
-                if (auto error = list.Draw(draw->pipeline, {}, arguments))
+                if (auto error = list.Draw(draw->pipeline, {}, TriangleArguments(draw->extent)))
                 {
                     return error;
                 }
@@ -82,7 +89,33 @@ namespace origo::sandbox
         {
             rhi::ReadbackBufferMapping mapping;
             rhi::SyncPoint point;
+            std::string graphDump;
         };
+
+        std::variant<CaptureFrame, rhi::RhiError>
+        MapFrame(rhi::Device& device, rhi::BufferHandle buffer, const rhi::ReadbackRecord& copied,
+                 rhi::SyncPoint point, std::string graphDump = {})
+        {
+            auto waited = device.GetGraphicsQueue().Wait(point, kCaptureWaitNs);
+            if (auto* error = std::get_if<rhi::RhiError>(&waited))
+            {
+                return std::move(*error);
+            }
+            if (std::get<rhi::CompletionStatus>(waited) != rhi::CompletionStatus::Completed)
+            {
+                return rhi::RhiError{
+                    "wait for readback",
+                    std::format("timed out at graphics timeline {}", point.GetValue()),
+                    {}};
+            }
+            auto mapped = device.MapReadback(buffer, copied);
+            if (auto* error = std::get_if<rhi::RhiError>(&mapped))
+            {
+                return std::move(*error);
+            }
+            return CaptureFrame{std::get<rhi::ReadbackBufferMapping>(std::move(mapped)), point,
+                                std::move(graphDump)};
+        }
 
         std::variant<CaptureFrame, rhi::RhiError>
         ReadFrame(rhi::Device& device, rhi::TextureHandle texture, rhi::BufferHandle buffer,
@@ -119,26 +152,99 @@ namespace origo::sandbox
             {
                 return std::move(*error);
             }
-            const auto point = std::get<rhi::SyncPoint>(submitted);
-            auto waited = queue.Wait(point, kCaptureWaitNs);
-            if (auto* error = std::get_if<rhi::RhiError>(&waited))
+            return MapFrame(device, buffer, std::get<rhi::ReadbackRecord>(copied),
+                            std::get<rhi::SyncPoint>(submitted));
+        }
+
+#if ORIGO_SANDBOX_HAS_RENDERGRAPH
+        std::variant<CaptureFrame, rhi::RhiError>
+        ReadGraphFrame(rhi::Device& device, rhi::TextureHandle texture, rhi::BufferHandle buffer,
+                       rhi::BufferImageLayout layout, uint64_t bufferSize, const ClearColor& color,
+                       const std::optional<ColorDraw>& draw, rendergraph::ImportedResource& target,
+                       rendergraph::ImportedResource& readback)
+        {
+            using namespace rendergraph;
+            Graph graph;
+            const auto color0 =
+                graph.ImportTexture("Color", texture, {kCaptureTarget}, target.GetSnapshot());
+            const auto buffer0 = graph.ImportBuffer(
+                "Readback", buffer,
+                {bufferSize, rhi::MemoryUsage::Readback, rhi::BufferUsage::CopyDestination},
+                readback.GetSnapshot());
+            const auto drawPass = graph.AddPass("DrawTriangle", PassKind::Graphics);
+            const auto color1 = graph.UseAttachment(drawPass, color0, {}, {.clearColor = color});
+            const auto copyPass = graph.AddPass("ReadColor", PassKind::Copy);
+            const auto source =
+                graph.Read(copyPass, color1.version, {Usage::CopySource}, TextureRange{});
+            std::array<BufferRange, kCaptureTarget.height> rows{};
+            constexpr uint64_t rgba8BytesPerTexel = 4;
+            for (size_t row = 0; row < rows.size(); ++row)
             {
-                return std::move(*error);
+                rows[row] = {layout.offsetBytes + row * layout.rowPitchBytes,
+                             kCaptureTarget.width * rgba8BytesPerTexel};
             }
-            if (std::get<rhi::CompletionStatus>(waited) != rhi::CompletionStatus::Completed)
+            const auto output = graph.Write(copyPass, buffer0, {Usage::CopyDestination}, rows,
+                                            WriteCoverage::FullOverwrite);
+            graph.Export(output.version, {Usage::HostRead}, rows);
+            auto compiled = graph.Compile();
+            if (const auto* error = std::get_if<GraphDiagnostic>(&compiled))
             {
                 return rhi::RhiError{
-                    "wait for readback",
-                    std::format("timed out at graphics timeline {}", point.GetValue()),
-                    {}};
+                    "compile graph",
+                    std::format("graph diagnostic {}", static_cast<int>(error->code)),
+                    {},
+                    rhi::RhiErrorKind::InvalidUsage};
             }
-            auto mapped = device.MapReadback(buffer, std::get<rhi::ReadbackRecord>(copied));
-            if (auto* error = std::get_if<rhi::RhiError>(&mapped))
+            const auto& plan = std::get<ExecutionPlan>(compiled);
+            const std::array imports{ImportBinding{0, target}, ImportBinding{1, readback}};
+            const std::array callbacks{
+                PassCallback{drawPass,
+                             GraphicsCallback{[&](GraphicsContext& context)
+                                              {
+                                                  if (draw)
+                                                  {
+                                                      static_cast<void>(context.Draw(
+                                                          color1.token, draw->pipeline,
+                                                          TriangleArguments(draw->extent)));
+                                                  }
+                                              }}},
+                PassCallback{copyPass, CopyCallback{[&](CopyContext& context)
+                                                    {
+                                                        static_cast<void>(
+                                                            context.CopyTextureToReadback(
+                                                                source, output.token, layout));
+                                                    }}}};
+            auto recorded = RecordOffscreen(graph, plan, device, imports, callbacks);
+            if (auto* error = std::get_if<rhi::RhiError>(&recorded))
             {
                 return std::move(*error);
             }
-            return CaptureFrame{std::get<rhi::ReadbackBufferMapping>(std::move(mapped)), point};
+            auto& batch = std::get<ExecutionBatch>(recorded);
+            if (const auto& error = batch.GetRecordingError())
+            {
+                static_cast<void>(batch.Cancel());
+                return *error;
+            }
+            auto submitted = batch.Submit();
+            if (auto* rejected = std::get_if<SubmitNotEnqueued>(&submitted))
+            {
+                static_cast<void>(batch.Cancel());
+                return std::move(rejected->error);
+            }
+            if (auto* error = std::get_if<rhi::RhiError>(&submitted))
+            {
+                if (error->kind != rhi::RhiErrorKind::DeviceLost &&
+                    error->kind != rhi::RhiErrorKind::ExecutionUnknown)
+                {
+                    static_cast<void>(batch.Cancel());
+                }
+                return std::move(*error);
+            }
+            const auto& sent = std::get<SubmittedGraph>(submitted);
+            return MapFrame(device, buffer, sent.readbacks.front().record, sent.point,
+                            DumpGraph(plan) + DumpSynchronization(batch.GetSynchronization()));
         }
+#endif
 
         std::string EncodeRows(const rhi::ReadbackBufferMapping& view)
         {
@@ -180,7 +286,8 @@ namespace origo::sandbox
             return result;
         }
 
-        void ReportDevice(const rhi::Instance& instance, const rhi::AdapterInfo& adapter)
+        void ReportDevice(const rhi::Instance& instance, const rhi::AdapterInfo& adapter,
+                          CaptureExecution execution)
         {
             Json driver = nullptr;
             if (adapter.driver)
@@ -189,16 +296,18 @@ namespace origo::sandbox
             }
             const auto uuid = adapter.deviceUuid;
             const auto luid = adapter.deviceLuid;
-            PrintCaptureRecord({{"type", "device"},
-                                {"build", ORIGO_BUILD_CONFIGURATION},
-                                {"backendKind", FormatBackend(instance.GetBackendKind())},
-                                {"uuid", uuid ? Json(rhi::FormatAdapterUuid(*uuid)) : Json()},
-                                {"luid", luid ? Json(rhi::FormatAdapterLuid(*luid)) : Json()},
-                                {"name", adapter.name},
-                                {"driver", driver},
-                                {"backend", ReportDetails(adapter.backendDetails)},
-                                {"instanceBackend", ReportDetails(instance.GetBackendDetails())},
-                                {"queueIndex", 0}});
+            PrintCaptureRecord(
+                {{"type", "device"},
+                 {"build", ORIGO_BUILD_CONFIGURATION},
+                 {"backendKind", FormatBackend(instance.GetBackendKind())},
+                 {"executionPath", execution == CaptureExecution::Graph ? "graph" : "manual"},
+                 {"uuid", uuid ? Json(rhi::FormatAdapterUuid(*uuid)) : Json()},
+                 {"luid", luid ? Json(rhi::FormatAdapterLuid(*luid)) : Json()},
+                 {"name", adapter.name},
+                 {"driver", driver},
+                 {"backend", ReportDetails(adapter.backendDetails)},
+                 {"instanceBackend", ReportDetails(instance.GetBackendDetails())},
+                 {"queueIndex", 0}});
         }
     }
 
@@ -237,9 +346,10 @@ namespace origo::sandbox
 
     ExitCode CaptureFrames(const rhi::Instance& instance, rhi::Device& device,
                            std::span<const ClearColor> colors, uint32_t rowAlignment,
-                           std::optional<rhi::GraphicsPipelineHandle> pipeline)
+                           std::optional<rhi::GraphicsPipelineHandle> pipeline,
+                           CaptureExecution execution)
     {
-        ReportDevice(instance, device.GetAdapterInfo());
+        ReportDevice(instance, device.GetAdapterInfo(), execution);
         const auto fail = [](const rhi::RhiError& error)
         {
             ReportCaptureError(error);
@@ -271,6 +381,10 @@ namespace origo::sandbox
                   << '\n';
         const auto texture = std::get<rhi::OwnedTexture>(target).GetHandle();
         const auto buffer = std::get<rhi::OwnedBuffer>(readback).GetHandle();
+#if ORIGO_SANDBOX_HAS_RENDERGRAPH
+        rendergraph::ImportedResource targetState(texture);
+        rendergraph::ImportedResource readbackState(buffer);
+#endif
         const auto draw =
             pipeline
                 ? std::optional{ColorDraw{*pipeline, {kCaptureTarget.width, kCaptureTarget.height}}}
@@ -278,8 +392,19 @@ namespace origo::sandbox
         auto before = rhi::ImageLayout::Undefined;
         for (size_t i = 0; i < colors.size(); ++i)
         {
-            const auto result = ReadFrame(device, texture, buffer, {offset, copy.rowPitchBytes},
-                                          before, colors[i], draw);
+            const auto result = [&]
+            {
+#if ORIGO_SANDBOX_HAS_RENDERGRAPH
+                if (execution == CaptureExecution::Graph)
+                {
+                    return ReadGraphFrame(device, texture, buffer, {offset, copy.rowPitchBytes},
+                                          offset + copy.sizeBytes, colors[i], draw, targetState,
+                                          readbackState);
+                }
+#endif
+                return ReadFrame(device, texture, buffer, {offset, copy.rowPitchBytes}, before,
+                                 colors[i], draw);
+            }();
             if (const auto* error = std::get_if<rhi::RhiError>(&result))
             {
                 ReportCaptureError(*error, i);
@@ -296,6 +421,7 @@ namespace origo::sandbox
                                 {"offsetBytes", layout.offsetBytes},
                                 {"rowPitchBytes", layout.rowPitchBytes},
                                 {"graphicsTimelineValue", frame.point.GetValue()},
+                                {"graphDump", frame.graphDump},
                                 {"bytes", EncodeRows(frame.mapping)}});
             before = rhi::ImageLayout::CopySource;
         }

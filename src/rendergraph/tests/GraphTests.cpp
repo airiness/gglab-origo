@@ -1,4 +1,4 @@
-#include <origo/rendergraph/Graph.h>
+#include <origo/rendergraph/Synchronization.h>
 
 #include <array>
 #include <iostream>
@@ -650,6 +650,40 @@ namespace
         ExpectError(layered.Compile(subresources),
                     {Layer::Semantic, Code::UndefinedRead, 1, VersionId{0, 1}, kMip1, {}});
     }
+
+    void TestSynchronization()
+    {
+        Graph graph;
+        const auto buffer = graph.CreateBuffer("Buffer", Buffer());
+        const auto first = graph.AddPass("First", PassKind::Copy);
+        const auto v1 = graph.Write(first, buffer, kCopyDestination, kFirstPart, kFull).version;
+        const auto second = graph.AddPass("Second", PassKind::Copy);
+        static_cast<void>(graph.Write(second, v1, kCopyDestination, kRest, kFull));
+        const auto plan = ExpectPlan(graph.Compile());
+        Check(plan.GetPasses()[1].accesses.front().sources.empty(),
+              "disjoint writes have no content dependency");
+        auto sync = std::get<SynchronizationPlan>(PlanSynchronization(plan));
+        Check(sync.hazards.size() == 1 && sync.hazards[0].kind == HazardKind::WriteAfterWrite &&
+                  sync.hazards[0].physicalRange == ResourceRange{kWholeBuffer} &&
+                  sync.barriers.size() == 1 && sync.barriers[0].beforePass == 1,
+              "whole-buffer ordering is separate from the logical ranges");
+
+        Graph stages;
+        const auto texture = stages.CreateTexture("Color", Color());
+        const auto clear = stages.AddPass("Clear", PassKind::Graphics);
+        const auto color = stages.UseAttachment(clear, texture, kMip0, {}).version;
+        const auto vertex = stages.AddPass("Vertex", PassKind::Graphics);
+        static_cast<void>(stages.Read(vertex, color, {Usage::Sampled, Stage::VertexShader}, kMip0));
+        const auto fragment = stages.AddPass("Fragment", PassKind::Graphics);
+        static_cast<void>(stages.Read(fragment, color, kSample, kMip0));
+        const auto overwrite = stages.AddPass("Overwrite", PassKind::Graphics);
+        static_cast<void>(stages.UseAttachment(overwrite, color, kMip0, {}));
+        sync = std::get<SynchronizationPlan>(PlanSynchronization(ExpectPlan(stages.Compile())));
+        constexpr auto readers = Stage::VertexShader | Stage::FragmentShader;
+        Check(sync.barriers.size() == 3 && sync.barriers[1].destination.stage == readers &&
+                  sync.barriers[2].source.stage == readers,
+              "one texture transition covers both compatible readers on each side");
+    }
 }
 
 int main()
@@ -665,6 +699,7 @@ int main()
         TestPublishedSet();
         TestMultiRangeAndAcquired();
         TestPartitionBoundaries();
+        TestSynchronization();
         return 0;
     }
     catch (const std::exception& error)

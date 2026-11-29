@@ -44,6 +44,9 @@ def check_includes(root, files):
         if relative.parts[:3] == ("include", "origo", module.name):
             public_files.add(path)
             public_names.add(relative.relative_to("include").as_posix().casefold())
+        elif path == Path("src/rhi/tests/support/include/origo/rhi/test/TestDevice.h"):
+            public_files.add(path)
+            public_names.add("origo/rhi/test/testdevice.h")
         else:
             # A private file can be reached by a short spelling if someone adds its parent
             # or one of its ancestors to a foreign target's include directories.
