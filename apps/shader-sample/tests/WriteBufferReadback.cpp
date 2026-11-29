@@ -245,9 +245,10 @@ namespace
         };
         addVariant(outA, 0);
         addVariant(outB, 1);
-        const std::array imports{ImportBinding{0, uploadState}, ImportBinding{1, constantsState},
-                                 ImportBinding{2, readbackStateA},
-                                 ImportBinding{3, readbackStateB}};
+        const std::array imports{ImportBinding{source.GetResourceIndex(), uploadState},
+                                 ImportBinding{passData.GetResourceIndex(), constantsState},
+                                 ImportBinding{outA.GetResourceIndex(), readbackStateA},
+                                 ImportBinding{outB.GetResourceIndex(), readbackStateB}};
         const auto plan = std::get<ExecutionPlan>(graph.Compile());
         auto batch = Take(RecordOffscreen(plan, device, imports, callbacks, &pool));
         if (const auto error = batch.GetRecordingError())

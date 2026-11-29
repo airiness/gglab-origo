@@ -158,13 +158,12 @@ namespace origo::rhi::vulkan
         VkBufferImageCopy MakeTextureCopyRegion(const TextureDesc& desc, BufferImageLayout layout,
                                                 TextureSubresource subresource)
         {
-            constexpr auto texelBytes = detail::kRgba8BytesPerTexel;
             const auto extent = detail::GetMipExtent(desc, subresource.mip);
-            const auto rowBytes = static_cast<uint64_t>(extent.width) * texelBytes;
+            const auto rowBytes = GetRgba8RowBytes(extent.width);
             VkBufferImageCopy copy{};
             copy.bufferOffset = layout.offsetBytes;
             copy.bufferRowLength =
-                layout.rowPitchBytes == rowBytes ? 0 : layout.rowPitchBytes / texelBytes;
+                layout.rowPitchBytes == rowBytes ? 0 : layout.rowPitchBytes / kRgba8BytesPerTexel;
             copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, subresource.mip, subresource.layer,
                                      1};
             copy.imageExtent = {extent.width, extent.height, 1};

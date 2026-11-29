@@ -397,13 +397,12 @@ namespace origo::rendergraph::detail
             const auto extent =
                 MipExtent(std::get<TextureSpec>(m_Plan.GetResources()[write->input.resource].spec),
                           subresource.mip);
-            constexpr uint64_t rgba8BytesPerTexel = 4;
+            const auto rowBytes = rhi::GetRgba8RowBytes(extent.width);
             for (uint64_t row = 0; row < extent.height; ++row)
             {
                 const auto offset = row * layout.rowPitchBytes;
                 if (offset > std::numeric_limits<uint64_t>::max() - layout.offsetBytes ||
-                    !Declares(*read,
-                              {layout.offsetBytes + offset, rgba8BytesPerTexel * extent.width}))
+                    !Declares(*read, {layout.offsetBytes + offset, rowBytes}))
                 {
                     return Fail(Invalid("texture upload rows exceed their declared source"));
                 }
@@ -445,8 +444,7 @@ namespace origo::rendergraph::detail
             const auto extent =
                 MipExtent(std::get<TextureSpec>(m_Plan.GetResources()[read->input.resource].spec),
                           subresource.mip);
-            constexpr uint64_t rgba8BytesPerTexel = 4;
-            const auto rowBytes = rgba8BytesPerTexel * extent.width;
+            const auto rowBytes = rhi::GetRgba8RowBytes(extent.width);
             for (uint64_t row = 0; row < extent.height; ++row)
             {
                 const auto offset = row * layout.rowPitchBytes;
@@ -1372,6 +1370,19 @@ namespace origo::rendergraph::detail
 
 namespace origo::rendergraph
 {
+    void AddImportBinding(std::vector<ImportBinding>& bindings, ImportBinding binding)
+    {
+        if (std::ranges::none_of(bindings,
+                                 [&](const ImportBinding& prior)
+                                 {
+                                     return prior.resource == binding.resource &&
+                                            &prior.state.get() == &binding.state.get();
+                                 }))
+        {
+            bindings.push_back(binding);
+        }
+    }
+
     std::optional<rhi::RhiError> GraphicsContext::Draw(AccessToken color,
                                                        rhi::GraphicsPipelineHandle pipeline,
                                                        const rhi::DrawArguments& arguments,

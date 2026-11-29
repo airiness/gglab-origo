@@ -54,8 +54,42 @@ namespace
         const auto pass = graph.AddPass("Clear", PassKind::Graphics);
         static_cast<void>(graph.UseAttachment(pass, color, {}, {}));
         const auto plan = Take(graph.Compile());
-        const std::array imports{ImportBinding{0, owner}};
+        const std::array imports{ImportBinding{color.GetResourceIndex(), owner}};
         return Take(RecordOffscreen(plan, device, imports, {}));
+    }
+
+    void TestImportBindingCollection()
+    {
+        rhi::test::TestDevice fixture;
+        auto& device = fixture.GetDevice();
+        auto texture = Take(device.CreateTexture(kColor));
+        auto buffer = Take(device.CreateBuffer(kWork));
+        ImportedResource color(texture.GetHandle());
+        ImportedResource work(buffer.GetHandle());
+        Graph graph;
+        const auto image = graph.ImportTexture("Color", texture.GetHandle(), {kColor}, {});
+        const auto alias = graph.ImportTexture("Same color", texture.GetHandle(), {kColor}, {});
+        const auto bytes = graph.ImportBuffer("Work", buffer.GetHandle(), kWork, {});
+        const auto clear = graph.AddPass("Clear", PassKind::Graphics);
+        const auto output = graph.UseAttachment(clear, alias, {}, {});
+        const auto plan = Take(graph.Compile());
+        std::vector<ImportBinding> bindings;
+        AddImportBinding(bindings, {bytes.GetResourceIndex(), work});
+        AddImportBinding(bindings, {image.GetResourceIndex(), color});
+        AddImportBinding(bindings, {output.version.GetResourceIndex(), color});
+        Check(bindings.size() == plan.GetResources().size(),
+              "aliases and successor versions must bind the same import slot");
+        auto ambiguous = bindings;
+        ImportedResource conflicting(texture.GetHandle());
+        AddImportBinding(ambiguous, {alias.GetResourceIndex(), conflicting});
+        Check(std::holds_alternative<rhi::RhiError>(RecordOffscreen(plan, device, ambiguous, {})),
+              "conflicting state owners for one slot must still fail preflight");
+
+        auto batch = Take(RecordOffscreen(plan, device, bindings, {}));
+        const auto sent = Take(batch.Submit());
+        fixture.Complete(sent.point);
+        Check(color.GetLastUse() && !work.GetLastUse(),
+              "reversing binding order must not change which resource was cleared");
     }
 
     void TestPlanOutlivesGraph()
@@ -324,7 +358,7 @@ namespace
                 requests.push_back({clear.token, CapturePosition::After, TextureRange{}});
             }
             const auto plan = Take(graph.Compile());
-            const std::array imports{ImportBinding{0, state}};
+            const std::array imports{ImportBinding{image.GetResourceIndex(), state}};
             return RecordOffscreen(plan, device, imports, {}, nullptr, pool, requests);
         };
 
@@ -569,8 +603,9 @@ namespace
         graph.Export(rbDst.version, {Usage::HostRead}, kBytes);
 
         const auto plan = Take(graph.Compile());
-        const std::array imports{ImportBinding{0, source}, ImportBinding{1, middle},
-                                 ImportBinding{2, host}};
+        const std::array imports{ImportBinding{input.GetResourceIndex(), source},
+                                 ImportBinding{temporary.GetResourceIndex(), middle},
+                                 ImportBinding{output.GetResourceIndex(), host}};
         const std::array callbacks{
             PassCallback{
                 uploadPass,
@@ -850,7 +885,7 @@ namespace
             const auto dispatch = graph.AddPass("Read in dispatches", PassKind::Compute);
             const auto computeInput =
                 graph.Read(dispatch, values, {Usage::ShaderResource, Stage::ComputeShader}, kBytes);
-            const std::array imports{ImportBinding{0, owner}};
+            const std::array imports{ImportBinding{values.GetResourceIndex(), owner}};
             const std::array callbacks{
                 PassCallback{
                     draw,
@@ -1082,6 +1117,7 @@ int main()
 {
     try
     {
+        TestImportBindingCollection();
         TestPlanOutlivesGraph();
         TestRetryAndCancellation();
         TestCaptureSettlement();

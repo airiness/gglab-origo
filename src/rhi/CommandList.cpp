@@ -200,8 +200,7 @@ namespace origo::rhi
                                                           BufferImageLayout layout,
                                                           const char* operation)
         {
-            const uint64_t rowBytes =
-                static_cast<uint64_t>(texture.width) * detail::kRgba8BytesPerTexel;
+            const auto rowBytes = GetRgba8RowBytes(texture.width);
             if (layout.offsetBytes % backend.CopyOffsetAlignment() ||
                 layout.rowPitchBytes % backend.CopyRowAlignment() ||
                 layout.rowPitchBytes < rowBytes || layout.rowPitchBytes > backend.MaxCopyRowPitch())

@@ -23,6 +23,14 @@ namespace origo::rhi
         D32Float
     };
 
+    inline constexpr uint32_t kRgba8BytesPerTexel = 4;
+
+    // Texel bytes only; the row pitch of a copy can include additional padding.
+    [[nodiscard]] constexpr uint64_t GetRgba8RowBytes(uint32_t width)
+    {
+        return uint64_t{width} * kRgba8BytesPerTexel;
+    }
+
     enum class TextureUsage : uint32_t
     {
         None = 0,

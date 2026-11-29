@@ -20,8 +20,8 @@ namespace origo::rhi::vulkan
         detail::ComputeLimits GetComputeLimits() const override { return computeLimits; }
         Extent2D MaxColorExtent() const override { return maxColorExtent; }
         uint64_t MaxBufferSize() const override { return maxBufferSize; }
-        uint32_t CopyRowAlignment() const override { return detail::kRgba8BytesPerTexel; }
-        uint32_t CopyOffsetAlignment() const override { return detail::kRgba8BytesPerTexel; }
+        uint32_t CopyRowAlignment() const override { return kRgba8BytesPerTexel; }
+        uint32_t CopyOffsetAlignment() const override { return kRgba8BytesPerTexel; }
         uint32_t MaxCopyRowPitch() const override;
         std::variant<std::unique_ptr<detail::TextureBackend>, RhiError>
         CreateTexture(const TextureDesc& desc) override;

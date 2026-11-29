@@ -22,14 +22,13 @@ float3 SrgbToLinear(float3 color)
 OverlayVertex pullVertex(uint vertex : SV_VertexID)
 {
     let vertices = ResolveRawBuffer(overlay.vertices);
-    const uint offset = (overlay.vertexBase + vertex) * 20;
-    const float4 xyuv = asfloat(vertices.Load4(offset));
-    const uint rgba = vertices.Load(offset + 16);
+    const uint offset = (overlay.vertexBase + vertex) * sizeof(PackedOverlayVertex);
+    let packed = vertices.Load<PackedOverlayVertex>(offset);
     OverlayVertex result;
-    result.position = float4(xyuv.xy * float2(overlay.scaleX, overlay.scaleY) + float2(-1, 1),
-                             0, 1);
-    result.uv = xyuv.zw;
-    result.color = float4((rgba >> uint4(0, 8, 16, 24)) & 255) / 255.0;
+    result.position = float4(float2(packed.x, packed.y) * float2(overlay.scaleX, overlay.scaleY)
+                             + float2(-1, 1), 0, 1);
+    result.uv = float2(packed.u, packed.v);
+    result.color = float4((packed.rgba >> uint4(0, 8, 16, 24)) & 255) / 255.0;
     if (overlay.decodeSrgb != 0)
     {
         result.color.rgb = SrgbToLinear(result.color.rgb);

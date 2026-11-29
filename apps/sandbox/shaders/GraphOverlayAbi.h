@@ -1,6 +1,7 @@
 #pragma once
 
 #ifdef __cplusplus
+#include <cstddef>
 #include <cstdint>
 #define ORIGO_OVERLAY_SHARED(Name, QualifiedName) struct alignas(16) Name
 #else
@@ -18,6 +19,16 @@ namespace SandboxOverlayAbi
 #else
     typedef uint Uint;
 #endif
+
+    // Packed element of the raw vertex buffer, not a push-constant structure.
+    struct PackedOverlayVertex
+    {
+        float x;
+        float y;
+        float u;
+        float v;
+        Uint rgba;
+    };
 
     ORIGO_OVERLAY_SHARED(OverlayPush, "SandboxOverlayAbi::OverlayPush")
     {
@@ -40,6 +51,8 @@ namespace SandboxOverlayAbi
     };
 
 #ifdef __cplusplus
+    static_assert(sizeof(PackedOverlayVertex) == 20);
+    static_assert(offsetof(PackedOverlayVertex, rgba) == 16);
     static_assert(sizeof(OverlayPush) == 32);
     static_assert(sizeof(CompositePush) == 16);
 #endif

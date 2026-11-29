@@ -912,8 +912,8 @@ namespace origo::rhi::fake
             detail::ComputeLimits GetComputeLimits() const override { return gpu.computeLimits; }
             Extent2D MaxColorExtent() const override { return kMaxColorExtent; }
             uint64_t MaxBufferSize() const override { return kMaxBufferSize; }
-            uint32_t CopyRowAlignment() const override { return detail::kRgba8BytesPerTexel; }
-            uint32_t CopyOffsetAlignment() const override { return detail::kRgba8BytesPerTexel; }
+            uint32_t CopyRowAlignment() const override { return kRgba8BytesPerTexel; }
+            uint32_t CopyOffsetAlignment() const override { return kRgba8BytesPerTexel; }
             uint32_t MaxCopyRowPitch() const override
             {
                 return std::numeric_limits<uint32_t>::max();

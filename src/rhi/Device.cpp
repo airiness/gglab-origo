@@ -53,7 +53,7 @@ namespace origo::rhi
     uint64_t detail::GetCopySize(Extent2D extent, uint32_t rowPitchBytes)
     {
         return static_cast<uint64_t>(extent.height - 1) * rowPitchBytes +
-               static_cast<uint64_t>(extent.width) * kRgba8BytesPerTexel;
+               GetRgba8RowBytes(extent.width);
     }
 
     Device::Impl::Impl(Instance::Impl& owner, detail::CreatedDevice created, bool presentation,
@@ -222,10 +222,9 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "row alignment must be a nonzero power of two");
         }
-        constexpr uint32_t texelBytes = detail::kRgba8BytesPerTexel;
         const uint32_t alignment = std::max(backend.CopyRowAlignment(), rowPitchAlignment);
         const auto mipExtent = detail::GetMipExtent(desc, subresource.mip);
-        const uint64_t rowBytes = static_cast<uint64_t>(mipExtent.width) * texelBytes;
+        const uint64_t rowBytes = GetRgba8RowBytes(mipExtent.width);
         const uint64_t rowPitch = (rowBytes + alignment - 1) & ~(uint64_t{alignment} - 1);
         if (rowPitch > backend.MaxCopyRowPitch())
         {

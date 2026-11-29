@@ -176,11 +176,10 @@ namespace origo::sandbox
             const auto source =
                 graph.Read(copyPass, color1.version, {Usage::CopySource}, TextureRange{});
             std::array<BufferRange, kCaptureTarget.height> rows{};
-            constexpr uint64_t rgba8BytesPerTexel = 4;
+            constexpr auto rowBytes = rhi::GetRgba8RowBytes(kCaptureTarget.width);
             for (size_t row = 0; row < rows.size(); ++row)
             {
-                rows[row] = {layout.offsetBytes + row * layout.rowPitchBytes,
-                             kCaptureTarget.width * rgba8BytesPerTexel};
+                rows[row] = {layout.offsetBytes + row * layout.rowPitchBytes, rowBytes};
             }
             const auto output = graph.Write(copyPass, buffer0, {Usage::CopyDestination}, rows,
                                             WriteCoverage::FullOverwrite);
@@ -195,7 +194,7 @@ namespace origo::sandbox
                     rhi::RhiErrorKind::InvalidUsage};
             }
             const auto& plan = std::get<ExecutionPlan>(compiled);
-            const std::array imports{ImportBinding{1, readback}};
+            const std::array imports{ImportBinding{buffer0.GetResourceIndex(), readback}};
             const std::array callbacks{
                 PassCallback{drawPass,
                              GraphicsCallback{[&](GraphicsContext& context)
@@ -240,10 +239,11 @@ namespace origo::sandbox
                 return std::move(*error);
             }
             const auto& sent = std::get<SubmittedGraph>(submitted);
-            return MapFrame(device, buffer, sent.readbacks.front().record, sent.point,
-                            DumpGraph(plan) + DumpSynchronization(batch.GetSynchronization()) +
-                                std::format("allocation r0 {}\n",
-                                            batch.GetTransientAllocations().front().allocation));
+            const auto& allocation = batch.GetTransientAllocations().front();
+            return MapFrame(
+                device, buffer, sent.readbacks.front().record, sent.point,
+                DumpGraph(plan) + DumpSynchronization(batch.GetSynchronization()) +
+                    std::format("allocation r{} {}\n", allocation.resource, allocation.allocation));
         }
 #endif
 
@@ -252,8 +252,7 @@ namespace origo::sandbox
             constexpr std::string_view digits = "0123456789abcdef";
             const auto desc = view.GetTextureDesc();
             const auto layout = view.GetLayout();
-            constexpr size_t rgba8BytesPerTexel = 4;
-            const size_t rowBytes = desc.width * rgba8BytesPerTexel;
+            const auto rowBytes = static_cast<size_t>(rhi::GetRgba8RowBytes(desc.width));
             const auto source = view.GetBytes();
             // Padding has no texels. Zero-fill it without reading uninitialized GPU bytes.
             std::string bytes((static_cast<size_t>(layout.offsetBytes) + source.size()) * 2, '0');

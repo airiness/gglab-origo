@@ -147,7 +147,8 @@ namespace origo::rendergraph
             if (const auto texture = mapping.GetTextureCopy())
             {
                 result.extent = texture->extent;
-                const size_t rowBytes = size_t{texture->extent.width} * 4;
+                const auto rowBytes =
+                    static_cast<size_t>(rhi::GetRgba8RowBytes(texture->extent.width));
                 result.bytes.resize(rowBytes * texture->extent.height);
                 for (uint32_t row = 0; row < texture->extent.height; ++row)
                 {

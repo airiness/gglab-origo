@@ -44,6 +44,10 @@ namespace origo::rendergraph
         std::reference_wrapper<ImportedResource> state;
     };
 
+    // Collect repeated declarations of the same slot and owner once. Conflicting owners
+    // remain distinct so recording diagnoses the ambiguity instead of silently picking one.
+    void AddImportBinding(std::vector<ImportBinding>& bindings, ImportBinding binding);
+
     struct ViewBinding
     {
         AccessToken access;

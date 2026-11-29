@@ -7,7 +7,6 @@
 
 namespace origo::rhi::detail
 {
-    constexpr uint32_t kRgba8BytesPerTexel = 4;
     constexpr float kDepthClearValue = 0.0f;
     constexpr uint64_t kGraphicsWaitTimeoutNs = 5'000'000'000;
 

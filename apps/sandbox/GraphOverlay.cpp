@@ -31,6 +31,7 @@ namespace origo::sandbox
         using Format = rhi::TextureFormat;
         using SandboxOverlayAbi::CompositePush;
         using SandboxOverlayAbi::OverlayPush;
+        using SandboxOverlayAbi::PackedOverlayVertex;
         constexpr uint64_t kWaitNs = 5'000'000'000;
         constexpr uint64_t kAcquireNs = 50'000'000;
         constexpr rhi::Scissor kMenu{16, 16, 424, 248};
@@ -202,21 +203,24 @@ namespace origo::sandbox
         {
             rg::TextureVersion Import(ExternalTexture& texture)
             {
-                imports.push_back({resourceCount++, texture.state});
-                return graph.ImportTexture(texture.desc.debugName, texture.owner.GetHandle(),
-                                           {texture.desc}, texture.state.GetSnapshot());
+                const auto version =
+                    graph.ImportTexture(texture.desc.debugName, texture.owner.GetHandle(),
+                                        {texture.desc}, texture.state.GetSnapshot());
+                rg::AddImportBinding(imports, {version.GetResourceIndex(), texture.state});
+                return version;
             }
 
             rg::BufferVersion Import(ExternalBuffer& buffer)
             {
-                imports.push_back({resourceCount++, buffer.state});
-                return graph.ImportBuffer(buffer.desc.debugName, buffer.owner.GetHandle(),
-                                          buffer.desc, buffer.state.GetSnapshot());
+                const auto version =
+                    graph.ImportBuffer(buffer.desc.debugName, buffer.owner.GetHandle(), buffer.desc,
+                                       buffer.state.GetSnapshot());
+                rg::AddImportBinding(imports, {version.GetResourceIndex(), buffer.state});
+                return version;
             }
 
             rg::TextureVersion Target(rhi::TextureDesc desc, bool windowed)
             {
-                ++resourceCount;
                 return windowed ? graph.ImportAcquiredTexture("Swapchain", {desc}, {})
                                 : graph.CreateTexture("Offscreen output", {desc});
             }
@@ -224,7 +228,6 @@ namespace origo::sandbox
             rg::Graph graph;
             std::vector<rg::ImportBinding> imports;
             std::vector<rg::PassCallback> callbacks;
-            rg::ResourceIndex resourceCount = 0;
         };
 
         struct ShaderProgram
@@ -314,16 +317,6 @@ namespace origo::sandbox
             return rhi::Scissor{left, top, right - left, bottom - top};
         }
 
-        struct OverlayVertex
-        {
-            float x;
-            float y;
-            float u;
-            float v;
-            uint32_t rgba;
-        };
-        static_assert(sizeof(OverlayVertex) == 20);
-
         struct OverlayDraw
         {
             uint32_t vertexBase;
@@ -333,7 +326,7 @@ namespace origo::sandbox
 
         struct DrawStream
         {
-            std::vector<OverlayVertex> vertices;
+            std::vector<PackedOverlayVertex> vertices;
             std::vector<OverlayDraw> draws;
         };
 
@@ -352,7 +345,7 @@ namespace origo::sandbox
                     Require(!cmd.UserCallback && cmd.GetTexID() == font,
                             "graph overlay expects ordinary draws using the font atlas");
                     constexpr auto kMaxVertexCount =
-                        std::numeric_limits<uint32_t>::max() / sizeof(OverlayVertex);
+                        std::numeric_limits<uint32_t>::max() / sizeof(PackedOverlayVertex);
                     Require(cmd.ElemCount <= kMaxVertexCount - stream.vertices.size(),
                             "graph overlay vertex stream is too large");
                     stream.draws.push_back(
@@ -447,7 +440,7 @@ namespace origo::sandbox
                                  rhi::TextureUsage::CopyDestination | rhi::TextureUsage::Sampled,
                                  "Overlay font atlas"});
             const auto footprint = Take(device.GetCopyFootprint(font->desc));
-            const auto rowBytes = static_cast<size_t>(width) * 4;
+            const auto rowBytes = static_cast<size_t>(rhi::GetRgba8RowBytes(font->desc.width));
             std::vector<std::byte> bytes(footprint.sizeBytes);
             for (int row = 0; row < height; ++row)
             {

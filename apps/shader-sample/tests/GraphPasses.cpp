@@ -164,20 +164,20 @@ namespace
 
         TextureVersion Texture(std::string name, rhi::TextureDesc desc)
         {
-            ++resourceCount;
             return graph.CreateTexture(std::move(name), {std::move(desc)});
         }
 
         TextureVersion Import(std::string name, rhi::TextureHandle handle,
                               const rhi::TextureDesc& desc, ImportedResource& state)
         {
-            imports.push_back({resourceCount++, state});
-            return graph.ImportTexture(std::move(name), handle, {desc}, state.GetSnapshot());
+            const auto version =
+                graph.ImportTexture(std::move(name), handle, {desc}, state.GetSnapshot());
+            AddImportBinding(imports, {version.GetResourceIndex(), state});
+            return version;
         }
 
         BufferVersion Buffer(std::string name, rhi::BufferDesc desc)
         {
-            ++resourceCount;
             return graph.CreateBuffer(std::move(name), std::move(desc));
         }
 
@@ -189,9 +189,10 @@ namespace
             {
                 Check(buffer.state.WriteBuffer(device, 0, bytes));
             }
-            imports.push_back({resourceCount++, buffer.state});
-            return graph.ImportBuffer(std::move(name), buffer.owned.GetHandle(), desc,
-                                      buffer.state.GetSnapshot());
+            const auto version = graph.ImportBuffer(std::move(name), buffer.owned.GetHandle(), desc,
+                                                    buffer.state.GetSnapshot());
+            AddImportBinding(imports, {version.GetResourceIndex(), buffer.state});
+            return version;
         }
 
         void CopyBuffer(BufferVersion source, BufferVersion& destination, BufferRange range)
@@ -290,7 +291,6 @@ namespace
         std::deque<ExternalBuffer> buffers;
         std::vector<ImportBinding> imports;
         std::vector<PassCallback> callbacks;
-        ResourceIndex resourceCount = 0;
         GraphRunRecord run;
     };
 

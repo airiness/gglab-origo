@@ -67,6 +67,8 @@ namespace origo::rendergraph
     {
     public:
         bool operator==(const ResourceVersion&) const = default;
+        // Plan-local slot shared by every version of this resource.
+        [[nodiscard]] ResourceIndex GetResourceIndex() const { return m_Id.resource; }
 
     private:
         friend class Graph;
