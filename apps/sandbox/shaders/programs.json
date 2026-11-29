@@ -1,0 +1,19 @@
+{
+  "namespace": "SandboxOverlay",
+  "programs": [
+    {
+      "name": "Overlay",
+      "source": "GraphOverlay.slang",
+      "binding": "bindless",
+      "entryPoints": ["pullVertex", "shadeOverlay"],
+      "sharedHeaders": ["GraphOverlayAbi.h"]
+    },
+    {
+      "name": "Composite",
+      "source": "GraphComposite.slang",
+      "binding": "bindless",
+      "entryPoints": ["fullscreen", "shadeBackground"],
+      "sharedHeaders": ["GraphOverlayAbi.h"]
+    }
+  ]
+}

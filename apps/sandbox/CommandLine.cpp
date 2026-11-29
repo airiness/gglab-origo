@@ -31,7 +31,9 @@ namespace origo::sandbox
             ListAdapters,
             Capture,
             WindowTriangle,
-            CaptureTriangle
+            CaptureTriangle,
+            WindowOverlay,
+            CheckOverlay
         };
 
         std::string_view GetTriangleBackendError(rhi::BackendKind backend)
@@ -95,6 +97,11 @@ namespace origo::sandbox
         }
 #if ORIGO_SANDBOX_HAS_RENDERGRAPH
         output << "  --execution <manual|graph> Choose the offscreen triangle execution path.\n";
+#endif
+#if ORIGO_SANDBOX_HAS_OVERLAY
+        output
+            << "  --graph-overlay            Open the RenderGraph debug overlay in a window.\n"
+               "  --verify-graph-overlay     Compare offscreen pixels with and without the menu.\n";
 #endif
         output << "\nBackends in this build: " << availableBackends
                << " (default: " << defaultBackend << ")\n";
@@ -160,6 +167,16 @@ namespace origo::sandbox
             {
                 action = Action::CaptureTriangle;
             }
+#if ORIGO_SANDBOX_HAS_OVERLAY
+            else if (arg == "--graph-overlay" && !action)
+            {
+                action = Action::WindowOverlay;
+            }
+            else if (arg == "--verify-graph-overlay" && !action)
+            {
+                action = Action::CheckOverlay;
+            }
+#endif
             else if (arg == "--execution" && !execution && i + 1 < argc)
             {
                 const std::string_view value = argv[++i];
@@ -227,7 +244,8 @@ namespace origo::sandbox
                 return CommandLineError{kUsage};
             }
         }
-        if (action == Action::WindowTriangle || action == Action::CaptureTriangle)
+        if (action == Action::WindowTriangle || action == Action::CaptureTriangle ||
+            action == Action::WindowOverlay || action == Action::CheckOverlay)
         {
             if (const auto error = GetTriangleBackendError(backend); !error.empty())
             {
@@ -263,7 +281,15 @@ namespace origo::sandbox
             }
             return ListAdaptersCommand{backend};
         }
+        if (action == Action::CheckOverlay)
+        {
+            if (background)
+            {
+                return CommandLineError{kUsage};
+            }
+            return OverlayCheckOptions{backend, requestedAdapter};
+        }
         return WindowOptions{backend, requestedAdapter, background,
-                             action == Action::WindowTriangle};
+                             action == Action::WindowTriangle, action == Action::WindowOverlay};
     }
 }

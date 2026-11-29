@@ -220,7 +220,8 @@ namespace origo::rendergraph
                                          "ShaderRead",
                                          "ShaderReadWrite",
                                          "ConstantRead",
-                                         "DepthAttachmentReadWrite"};
+                                         "DepthAttachmentReadWrite",
+                                         "ColorAttachmentReadWrite"};
         std::ostringstream out;
         out.imbue(std::locale::classic());
         const auto location = [&](AccessLocation site)

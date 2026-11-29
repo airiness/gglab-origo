@@ -47,6 +47,47 @@ target_compile_definitions(origo-sandbox PRIVATE
     "ORIGO_SANDBOX_HAS_TRIANGLE_SPIRV=$<IN_LIST:spirv_1_6,${triangleProfiles}>"
     "ORIGO_SANDBOX_HAS_TRIANGLE_DXIL=$<IN_LIST:sm_6_6,${triangleProfiles}>"
 )
+option(ORIGO_BUILD_SANDBOX_OVERLAY "Build the sandbox RenderGraph debug overlay" OFF)
+if(ORIGO_BUILD_SANDBOX_OVERLAY)
+    if(NOT WIN32 OR NOT TARGET origo_rendergraph OR NOT TARGET origo-toolchain-sample-shaders)
+        message(FATAL_ERROR "The sandbox overlay requires Windows, RenderGraph and the shader sample")
+    endif()
+    include(FetchContent)
+    FetchContent_Declare(origo_imgui
+        URL https://codeload.github.com/ocornut/imgui/tar.gz/refs/tags/v1.91.9b
+        URL_HASH SHA256=8e1bbc76c71d74fef2fb85db7e7ca8eba13d6a86623c54992b60162db554ffdb)
+    FetchContent_MakeAvailable(origo_imgui)
+    add_library(origo-sandbox-imgui STATIC
+        "${origo_imgui_SOURCE_DIR}/imgui.cpp"
+        "${origo_imgui_SOURCE_DIR}/imgui_draw.cpp"
+        "${origo_imgui_SOURCE_DIR}/imgui_tables.cpp"
+        "${origo_imgui_SOURCE_DIR}/imgui_widgets.cpp")
+    target_include_directories(origo-sandbox-imgui SYSTEM PUBLIC "${origo_imgui_SOURCE_DIR}")
+    set_property(TARGET origo-sandbox-imgui PROPERTY FOLDER "Apps")
+    target_link_libraries(origo-sandbox PRIVATE origo-sandbox-imgui)
+    target_sources(origo-sandbox PRIVATE GraphOverlay.cpp GraphOverlay.h shaders/GraphOverlayAbi.h)
+    origo_add_shaders(origo-sandbox MANIFEST shaders/programs.json
+        DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/overlay/$<CONFIG>")
+    get_target_property(overlayShaders origo-sandbox ORIGO_SHADER_DEPLOY_DIRECTORY)
+    add_custom_target(origo-sandbox-overlay-deploy
+        COMMAND "${CMAKE_COMMAND}"
+            "-DINPUT=${overlayShaders}/SandboxOverlay/Overlay.orsc"
+            "-DOUTPUT=$<TARGET_FILE_DIR:origo-sandbox>/shaders/SandboxOverlay/Overlay.orsc"
+            -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DINPUT=${overlayShaders}/SandboxOverlay/Composite.orsc"
+            "-DOUTPUT=$<TARGET_FILE_DIR:origo-sandbox>/shaders/SandboxOverlay/Composite.orsc"
+            -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake"
+        VERBATIM)
+    add_dependencies(origo-sandbox-overlay-deploy origo-sandbox-deploy)
+    add_dependencies(origo-sandbox origo-sandbox-overlay-deploy)
+    set_property(TARGET origo-sandbox-overlay-deploy origo-sandbox-deploy
+        origo-sandbox-bytecode origo-sandbox-shader-output-check PROPERTY FOLDER "Apps")
+else()
+    origo_exclude_sources(GraphOverlay.cpp GraphOverlay.h shaders/GraphOverlayAbi.h)
+endif()
+target_compile_definitions(origo-sandbox PRIVATE
+    ORIGO_SANDBOX_HAS_OVERLAY=$<BOOL:${ORIGO_BUILD_SANDBOX_OVERLAY}>)
 if(WIN32)
     target_sources(origo-sandbox PRIVATE Win32ExecutableDirectory.cpp WindowHost.cpp)
     target_link_libraries(origo-sandbox PRIVATE user32)
@@ -85,6 +126,13 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND
                 COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_triangle_smoke.py"
                         --sandbox "$<TARGET_FILE:origo-sandbox>" --backend "${backend}" --compare-graph)
             set_tests_properties(${testName} PROPERTIES LABELS "gpu;sandbox" SKIP_RETURN_CODE 77 TIMEOUT 75)
+        endif()
+        if(ORIGO_BUILD_SANDBOX_OVERLAY)
+            set(testName "origo-sandbox-graph-overlay-${backend}")
+            add_test(NAME ${testName}
+                COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_graph_overlay.py"
+                    --sandbox "$<TARGET_FILE:origo-sandbox>" --backend "${backend}")
+            set_tests_properties(${testName} PROPERTIES LABELS "gpu;sandbox" SKIP_RETURN_CODE 77 TIMEOUT 30)
         endif()
     endforeach()
 endif()

@@ -4,6 +4,10 @@
 #include "CommandLine.h"
 #include "DrawTriangle.h"
 
+#if ORIGO_SANDBOX_HAS_OVERLAY
+#include "GraphOverlay.h"
+#endif
+
 #include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/Surface.h>
@@ -13,8 +17,14 @@
 #define NOMINMAX
 #include <windows.h>
 
+#if ORIGO_SANDBOX_HAS_OVERLAY
+#include <windowsx.h>
+#endif
+
 #include <array>
+#include <exception>
 #include <iostream>
+#include <limits>
 #include <string_view>
 #include <utility>
 
@@ -62,6 +72,9 @@ namespace origo::sandbox
         {
             // Remember a minimize even if restore arrives in the same message pump.
             bool restoreNeedsRebuild = false;
+#if ORIGO_SANDBOX_HAS_OVERLAY
+            GraphOverlay* overlay = nullptr;
+#endif
         };
 
         LRESULT CALLBACK HandleMessage(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -72,15 +85,55 @@ namespace origo::sandbox
                 SetWindowLongPtrW(window, GWLP_USERDATA,
                                   reinterpret_cast<LONG_PTR>(created->lpCreateParams));
             }
-            if (message == WM_SIZE && wparam == SIZE_MINIMIZED)
+            auto* events =
+                reinterpret_cast<WindowEvents*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+            if (events && message == WM_SIZE && wparam == SIZE_MINIMIZED)
             {
-                auto* events =
-                    reinterpret_cast<WindowEvents*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-                if (events)
+                events->restoreNeedsRebuild = true;
+            }
+#if ORIGO_SANDBOX_HAS_OVERLAY
+            if (events && events->overlay)
+            {
+                auto& overlay = *events->overlay;
+                switch (message)
                 {
-                    events->restoreNeedsRebuild = true;
+                case WM_MOUSEMOVE:
+                {
+                    TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE, window, 0};
+                    TrackMouseEvent(&tracking);
+                    overlay.MousePosition(static_cast<float>(GET_X_LPARAM(lparam)),
+                                          static_cast<float>(GET_Y_LPARAM(lparam)));
+                    break;
+                }
+                case WM_MOUSELEAVE:
+                    overlay.MousePosition(std::numeric_limits<float>::lowest(),
+                                          std::numeric_limits<float>::lowest());
+                    break;
+                case WM_LBUTTONDOWN:
+                    overlay.MousePosition(static_cast<float>(GET_X_LPARAM(lparam)),
+                                          static_cast<float>(GET_Y_LPARAM(lparam)));
+                    SetCapture(window);
+                    overlay.MouseButton(true);
+                    break;
+                case WM_LBUTTONUP:
+                    overlay.MousePosition(static_cast<float>(GET_X_LPARAM(lparam)),
+                                          static_cast<float>(GET_Y_LPARAM(lparam)));
+                    overlay.MouseButton(false);
+                    if (GetCapture() == window)
+                    {
+                        ReleaseCapture();
+                    }
+                    break;
+                case WM_CAPTURECHANGED:
+                    overlay.MouseButton(false);
+                    break;
+                case WM_SETFOCUS:
+                case WM_KILLFOCUS:
+                    overlay.Focus(message == WM_SETFOCUS);
+                    break;
                 }
             }
+#endif
             if (message == WM_CLOSE || (message == WM_KEYDOWN && wparam == VK_ESCAPE))
             {
                 // Keep the HWND alive until the host has torn down its swapchain and surface.
@@ -317,6 +370,23 @@ namespace origo::sandbox
                                                                           : FrameOutcome::Presented;
         }
 
+#if ORIGO_SANDBOX_HAS_OVERLAY
+        FrameOutcome RunOverlayFrame(GraphOverlay& overlay, rhi::Swapchain& swapchain)
+        {
+            const auto status = overlay.RenderWindow(swapchain);
+            if (!status)
+            {
+                return FrameOutcome::Retry;
+            }
+            if (*status == rhi::PresentStatus::OutOfDate)
+            {
+                return FrameOutcome::Rebuild;
+            }
+            return *status == rhi::PresentStatus::Suboptimal ? FrameOutcome::Suboptimal
+                                                             : FrameOutcome::Presented;
+        }
+#endif
+
         // Renders continuously. The frame slots and the FIFO acquire pace the loop.
         ExitCode RunWindowLoop(HWND window, WindowEvents& events, rhi::Device& device,
                                rhi::Swapchain& swapchain, rhi::Extent2D lastClientExtent,
@@ -416,7 +486,11 @@ namespace origo::sandbox
                                   << info.extent.height << std::endl;
                     }
                 }
-                const auto frame = RunFrame(queue, swapchain, slots, cyan, draw);
+                const std::variant<FrameOutcome, rhi::RhiError> frame =
+#if ORIGO_SANDBOX_HAS_OVERLAY
+                    events.overlay ? RunOverlayFrame(*events.overlay, swapchain) :
+#endif
+                                   RunFrame(queue, swapchain, slots, cyan, draw);
                 if (const auto* error = std::get_if<rhi::RhiError>(&frame))
                 {
                     return PrintWindowError(*error);
@@ -473,8 +547,29 @@ namespace origo::sandbox
                 ShowWindow(window, SW_SHOWNORMAL);
             }
 
-            auto status = RunWindowLoop(window, events, device, swapchain, clientExtent,
-                                        options.drawTriangle);
+            ExitCode status;
+#if ORIGO_SANDBOX_HAS_OVERLAY
+            if (options.graphOverlay)
+            {
+                try
+                {
+                    GraphOverlay overlay(device);
+                    events.overlay = &overlay;
+                    status = RunWindowLoop(window, events, device, swapchain, clientExtent, false);
+                }
+                catch (const std::exception& error)
+                {
+                    std::cerr << error.what() << '\n';
+                    status = ExitCode::Failure;
+                }
+                events.overlay = nullptr;
+            }
+            else
+#endif
+            {
+                status = RunWindowLoop(window, events, device, swapchain, clientExtent,
+                                       options.drawTriangle);
+            }
             if (auto error = std::move(swapchain).Shutdown())
             {
                 status = PrintWindowError(*error);
@@ -536,8 +631,13 @@ namespace origo::sandbox
             return PrintWindowError(*error);
         }
         auto& surface = std::get<rhi::Surface>(createdSurface);
-        const auto bindless =
-            options.drawTriangle ? std::optional{kDrawTriangleBindings} : std::nullopt;
+        auto bindless = options.drawTriangle ? std::optional{kDrawTriangleBindings} : std::nullopt;
+#if ORIGO_SANDBOX_HAS_OVERLAY
+        if (options.graphOverlay)
+        {
+            bindless = kGraphOverlayBindings;
+        }
+#endif
         auto enumerated =
             rhiInstance.EnumerateAdapters({.surface = &surface, .bindless = bindless});
         if (const auto* error = std::get_if<rhi::RhiError>(&enumerated))

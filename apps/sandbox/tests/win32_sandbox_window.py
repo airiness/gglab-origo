@@ -6,6 +6,9 @@ from ctypes import wintypes as w
 
 WINDOW_CLASS = "OrigoSandboxWindow"
 WM_CLOSE = 0x0010
+WM_LBUTTONDOWN = 0x0201
+WM_LBUTTONUP = 0x0202
+MK_LBUTTON = 0x0001
 SW_SHOWNOACTIVATE = 4
 SW_SHOWMINNOACTIVE = 7
 SWP_NOSIZE = 0x0001
@@ -104,6 +107,12 @@ class SandboxWindow:
 
     def close(self):
         check(self._post(self._handle(), WM_CLOSE, 0, 0), "PostMessageW (WM_CLOSE)")
+
+    def click(self, x, y):
+        hwnd = self._handle()
+        position = x | (y << 16)
+        check(self._post(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, position), "PostMessageW (WM_LBUTTONDOWN)")
+        check(self._post(hwnd, WM_LBUTTONUP, 0, position), "PostMessageW (WM_LBUTTONUP)")
 
     def expose_for_sampling(self):
         flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS

@@ -80,6 +80,7 @@ namespace origo::rendergraph
         bool IsWriter(Access access)
         {
             return access == Access::ColorAttachmentWrite ||
+                   access == Access::ColorAttachmentReadWrite ||
                    access == Access::DepthAttachmentReadWrite || access == Access::CopyWrite ||
                    access == Access::ShaderReadWrite;
         }
@@ -105,12 +106,15 @@ namespace origo::rendergraph
             scopes.push_back(scope);
         }
 
-        Use Translate(AccessUse use, bool texture)
+        Use Translate(const PlannedAccess& access, bool texture)
         {
+            const auto use = access.use;
             switch (use.usage)
             {
             case Usage::ColorAttachment:
-                return {{Stage::ColorAttachmentOutput, Access::ColorAttachmentWrite},
+                return {{Stage::ColorAttachmentOutput, access.mode == AccessMode::ReadWrite
+                                                           ? Access::ColorAttachmentReadWrite
+                                                           : Access::ColorAttachmentWrite},
                         Layout::ColorAttachment};
             case Usage::DepthAttachment:
                 return {{Stage::DepthTests, Access::DepthAttachmentReadWrite},
@@ -262,7 +266,7 @@ namespace origo::rendergraph
                     {
                         continue;
                     }
-                    const auto nextUse = Translate(next.use, use.layout.has_value());
+                    const auto nextUse = Translate(next, use.layout.has_value());
                     if (next.mode != AccessMode::Read || nextUse.layout != use.layout)
                     {
                         return use.scope;
@@ -277,7 +281,7 @@ namespace origo::rendergraph
             {
                 if (next.input.resource == access.input.resource && Touches(next, range))
                 {
-                    const auto nextUse = Translate(next.use, use.layout.has_value());
+                    const auto nextUse = Translate(next, use.layout.has_value());
                     if (nextUse.layout == use.layout && CanCombine(use.scope, nextUse.scope))
                     {
                         use.scope.stage = use.scope.stage | nextUse.scope.stage;
@@ -575,7 +579,7 @@ namespace origo::rendergraph
                                                       const ResourceRange& range, State& state)
             {
                 const auto index = access.input.resource;
-                const auto use = Translate(access.use, state.layout.has_value());
+                const auto use = Translate(access, state.layout.has_value());
                 const bool exporting = location.boundary == Boundary::Export;
                 const bool writes = !exporting && access.mode != AccessMode::Read;
                 const bool reads = access.mode != AccessMode::Write;

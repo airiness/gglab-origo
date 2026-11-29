@@ -1,5 +1,6 @@
 #include <origo/rendergraph/Synchronization.h>
 
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <limits>
@@ -536,6 +537,25 @@ namespace
                 const auto plan = ExpectPlan(graph.Compile(attachments));
                 Check(plan.GetPasses()[1].accesses[1].sources[0].range == ResourceRange{depthRange},
                       "depth clear defines its own aspect");
+                const auto snapshot = std::get<GraphSnapshot>(SnapshotGraph(plan));
+                const auto& sync = snapshot.synchronization;
+                const auto barrier = std::ranges::find_if(
+                    sync.barriers, [](const PlannedBarrier& barrier)
+                    { return barrier.resource == 0 && barrier.beforePass == 1; });
+                Check(barrier != sync.barriers.end() && barrier->texture &&
+                          barrier->texture->before == rhi::ImageLayout::ColorAttachment &&
+                          barrier->texture->after == rhi::ImageLayout::ColorAttachment &&
+                          barrier->source.access == rhi::Access::ColorAttachmentWrite &&
+                          barrier->destination.access == rhi::Access::ColorAttachmentReadWrite,
+                      "loading color must use a same-layout write-to-read/write barrier");
+                const auto hasReason = [&](HazardKind kind)
+                {
+                    return std::ranges::any_of(barrier->hazards, [&](size_t index)
+                                               { return sync.hazards[index].kind == kind; });
+                };
+                Check(hasReason(HazardKind::ReadAfterWrite) &&
+                          hasReason(HazardKind::WriteAfterWrite),
+                      "the color barrier must expose the two hazards in the snapshot");
             }
         }
     }

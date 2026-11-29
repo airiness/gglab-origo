@@ -41,6 +41,32 @@ namespace origo::rendergraph::detail
             return {range.firstMip, range.firstLayer};
         }
 
+        rhi::AttachmentLoadOp TranslateLoad(AttachmentLoad load)
+        {
+            switch (load)
+            {
+            case AttachmentLoad::Clear:
+                return rhi::AttachmentLoadOp::Clear;
+            case AttachmentLoad::Load:
+                return rhi::AttachmentLoadOp::Load;
+            case AttachmentLoad::Discard:
+                return rhi::AttachmentLoadOp::Discard;
+            }
+            return static_cast<rhi::AttachmentLoadOp>(-1);
+        }
+
+        rhi::AttachmentStoreOp TranslateStore(AttachmentStore store)
+        {
+            switch (store)
+            {
+            case AttachmentStore::Store:
+                return rhi::AttachmentStoreOp::Store;
+            case AttachmentStore::Discard:
+                return rhi::AttachmentStoreOp::Discard;
+            }
+            return static_cast<rhi::AttachmentStoreOp>(-1);
+        }
+
         rhi::Extent2D MipExtent(const TextureSpec& spec, uint32_t mip)
         {
             return {std::max(1u, spec.texture.width >> mip),
@@ -819,36 +845,11 @@ namespace origo::rendergraph::detail
                         }
                         const bool depth = access.use.usage == Usage::DepthAttachment;
                         depth ? ++depths : ++colors;
-                        if (access.attachment->load != AttachmentLoad::Clear ||
-                            access.attachment->store != AttachmentStore::Store ||
-                            (depth && access.attachment->clearDepth != 0.0f))
-                        {
-                            return Invalid(
-                                "graphics recording requires clear/store and zero depth clear");
-                        }
                     }
                     if (colors != 1 || depths > 1)
                     {
                         return Invalid(
                             "graphics recording requires one color and at most one depth target");
-                    }
-                    const auto acquired = std::ranges::find_if(
-                        pass.accesses,
-                        [&](const auto& access)
-                        {
-                            return access.use.usage == Usage::ColorAttachment &&
-                                   m_AcquiredResource == access.input.resource;
-                        });
-                    if (acquired != pass.accesses.end() &&
-                        std::ranges::any_of(pass.accesses,
-                                            [](const auto& access)
-                                            {
-                                                return access.use.usage == Usage::DepthAttachment &&
-                                                       Select(access) != rhi::TextureSubresource{};
-                                            }))
-                    {
-                        return Invalid(
-                            "window rendering requires a base subresource depth attachment");
                     }
                 }
             }
@@ -976,25 +977,24 @@ namespace origo::rendergraph::detail
                     };
                     const auto color = attachment(Usage::ColorAttachment);
                     const auto depth = attachment(Usage::DepthAttachment);
-                    const auto depthAttachment =
-                        depth != pass.accesses.end()
-                            ? std::optional{rhi::TextureAttachment{Texture(depth->input.resource),
-                                                                   Select(*depth)}}
-                            : std::nullopt;
-                    const auto begin = [&]() -> std::optional<rhi::RhiError>
+                    using ColorTarget = decltype(rhi::RenderingDesc::color);
+                    rhi::RenderingDesc rendering{
+                        m_AcquiredResource == color->input.resource
+                            ? ColorTarget{std::cref(*m_Batch->m_Image)}
+                            : ColorTarget{rhi::TextureAttachment{Texture(color->input.resource),
+                                                                 Select(*color)}},
+                        {TranslateLoad(color->attachment->load),
+                         TranslateStore(color->attachment->store), color->attachment->clearColor},
+                        {}};
+                    if (depth != pass.accesses.end())
                     {
-                        if (m_AcquiredResource == color->input.resource)
-                        {
-                            return List().BeginRendering(
-                                *m_Batch->m_Image, color->attachment->clearColor,
-                                depthAttachment ? std::optional{depthAttachment->texture}
-                                                : std::nullopt);
-                        }
-                        return List().BeginRendering(
-                            rhi::TextureAttachment{Texture(color->input.resource), Select(*color)},
-                            color->attachment->clearColor, depthAttachment);
-                    };
-                    if (auto error = begin())
+                        rendering.depth =
+                            rhi::DepthAttachment{{Texture(depth->input.resource), Select(*depth)},
+                                                 TranslateLoad(depth->attachment->load),
+                                                 TranslateStore(depth->attachment->store),
+                                                 depth->attachment->clearDepth};
+                    }
+                    if (auto error = List().BeginRendering(rendering))
                     {
                         static_cast<void>(Fail(std::move(error)));
                         return;
