@@ -210,8 +210,12 @@ namespace origo::rendergraph
                 {
                     return {};
                 }
-                if (scope.stage == Stage::None && scope.access == Access::None)
+                if (scope == kNone)
                 {
+                    if (initial.gpu && *initial.gpu != GpuAccessHistory{})
+                    {
+                        return {};
+                    }
                     continue;
                 }
                 if (state.last &&
@@ -462,6 +466,20 @@ namespace origo::rendergraph
             std::optional<GraphDiagnostic> Initialize()
             {
                 const auto resources = m_Logical.GetResources();
+                const auto invalidInitialAccess =
+                    [](ResourceIndex resource, std::optional<ResourceRange> range)
+                {
+                    return GraphDiagnostic{DiagnosticLayer::Capability,
+                                           DiagnosticCode::UnsupportedSynchronization,
+                                           {},
+                                           VersionId{resource, 0},
+                                           range,
+                                           {}};
+                };
+                if (m_TransientAccess.size() > resources.size())
+                {
+                    return invalidInitialAccess(resources.size(), {});
+                }
                 std::vector<std::vector<ResourceRange>> partitions;
                 partitions.reserve(resources.size());
                 for (const auto& resource : resources)
@@ -524,14 +542,23 @@ namespace origo::rendergraph
                 for (ResourceIndex index = 0; index < resources.size(); ++index)
                 {
                     const auto& resource = resources[index];
+                    const auto whole = detail::WholeRange(resource);
+                    const bool texture = std::holds_alternative<TextureSpec>(resource.spec);
                     auto& pieces = partitions[index];
                     const auto pooled = index < m_TransientAccess.size() &&
                                                 resource.origin == ResourceOrigin::Transient
                                             ? std::span<const FinalAccess>{m_TransientAccess[index]}
                                             : std::span<const FinalAccess>{};
-                    if (std::holds_alternative<TextureSpec>(resource.spec))
+                    for (const auto& prior : pooled)
                     {
-                        for (const auto& prior : pooled)
+                        if (!detail::Contains(whole, prior.range) ||
+                            prior.layout.has_value() != texture ||
+                            (prior.last.value_or(kNone) == kNone &&
+                             prior.gpu != GpuAccessHistory{}))
+                        {
+                            return invalidInitialAccess(index, prior.range);
+                        }
+                        if (texture)
                         {
                             Split(pieces, prior.range);
                         }
@@ -547,12 +574,7 @@ namespace origo::rendergraph
                                          : std::optional{RestoreState(*prior, index)};
                         if (!state)
                         {
-                            return GraphDiagnostic{DiagnosticLayer::Capability,
-                                                   DiagnosticCode::UnsupportedSynchronization,
-                                                   {},
-                                                   VersionId{index, 0},
-                                                   range,
-                                                   {}};
+                            return invalidInitialAccess(index, range);
                         }
                         m_State[index].push_back({range, std::move(*state)});
                     }

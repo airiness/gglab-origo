@@ -77,7 +77,8 @@ namespace
         return std::get<ExecutionPlan>(std::move(result));
     }
 
-    void ExpectError(const std::variant<ExecutionPlan, GraphDiagnostic>& result,
+    template <typename T>
+    void ExpectError(const std::variant<T, GraphDiagnostic>& result,
                      const GraphDiagnostic& expected,
                      std::source_location where = std::source_location::current())
     {
@@ -880,6 +881,69 @@ namespace
               "a foreign graph's token cannot resolve a capture");
     }
 
+    void TestSynchronizationInputs()
+    {
+        using Layout = rhi::ImageLayout;
+        using Scope = rhi::AccessScope;
+        constexpr Scope kCopyWrite{Stage::Copy, rhi::Access::CopyWrite};
+        constexpr Scope kNoAccess{Stage::None, rhi::Access::None};
+        Graph graph;
+        static_cast<void>(graph.CreateTexture("Texture", Color(2, 2)));
+        static_cast<void>(graph.CreateBuffer("Buffer", Buffer()));
+        const auto plan = ExpectPlan(graph.Compile({.textureSubresources = true}));
+        const std::array<std::vector<FinalAccess>, 3> oversized{};
+        ExpectError(
+            PlanSynchronization(plan, oversized),
+            {Layer::Capability, Code::UnsupportedSynchronization, {}, VersionId{2, 0}, {}, {}});
+
+        const auto rejectPrior = [&](ResourceIndex index, FinalAccess prior)
+        {
+            std::array<std::vector<FinalAccess>, 2> pooled;
+            pooled[index].push_back(prior);
+            ExpectError(PlanSynchronization(plan, pooled), {Layer::Capability,
+                                                            Code::UnsupportedSynchronization,
+                                                            {},
+                                                            VersionId{index, 0},
+                                                            prior.range,
+                                                            {}});
+        };
+        rejectPrior(0, {TextureRange{.firstMip = 2}, Layout::Undefined, {}, {}});
+        rejectPrior(0, {TextureRange{.firstLayer = 2}, Layout::Undefined, {}, {}});
+        rejectPrior(0, {kFirstPart, Layout::Undefined, {}, {}});
+        rejectPrior(1, {BufferRange{kWholeBuffer.sizeBytes - 1, 2}, {}, {}, {}});
+        rejectPrior(0, {kMip0, {}, {}, {}});
+        rejectPrior(1, {kWholeBuffer, Layout::CopyDestination, {}, {}});
+        rejectPrior(1, {kWholeBuffer, {}, kNoAccess, {.writer = kCopyWrite}});
+
+        const auto importedPlan = [](GpuAccessHistory history)
+        {
+            Graph imported;
+            auto initial = Defined(kWholeBuffer);
+            initial.ranges.front().gpu = std::move(history);
+            const auto buffer = detail::GraphTestAccess::ImportBuffer(
+                imported, 1, "Dynamic",
+                {kWholeBuffer.sizeBytes, rhi::MemoryUsage::Dynamic, rhi::BufferUsage::ShaderRead},
+                std::move(initial));
+            const auto read = imported.AddPass("Read CPU-published data", PassKind::Compute);
+            static_cast<void>(imported.Read(read, buffer, kComputeRead, kWholeBuffer));
+            return ExpectPlan(imported.Compile());
+        };
+        for (const auto& history :
+             {GpuAccessHistory{.writer = kCopyWrite}, GpuAccessHistory{.transition = kCopyWrite},
+              GpuAccessHistory{.visible = {kCopyWrite}}, GpuAccessHistory{.readers = {kCopyWrite}}})
+        {
+            ExpectError(PlanSynchronization(importedPlan(history)),
+                        {Layer::Capability,
+                         Code::UnsupportedSynchronization,
+                         {},
+                         VersionId{0, 0},
+                         kWholeBuffer,
+                         {}});
+        }
+        Check(std::holds_alternative<SynchronizationPlan>(PlanSynchronization(importedPlan({}))),
+              "CPU-published contents may carry an empty GPU history");
+    }
+
     void TestSynchronization()
     {
         Graph graph;
@@ -896,6 +960,13 @@ namespace
                   sync.hazards[0].physicalRange == ResourceRange{kWholeBuffer} &&
                   sync.barriers.size() == 1 && sync.barriers[0].beforePass == 1,
               "whole-buffer ordering is separate from the logical ranges");
+
+        const auto reused =
+            std::get<SynchronizationPlan>(PlanSynchronization(plan, sync.finalAccess));
+        constexpr rhi::AccessScope kCopyWrite{Stage::Copy, rhi::Access::CopyWrite};
+        Check(reused.barriers.size() == 2 && reused.barriers.front().beforePass == 0 &&
+                  reused.barriers.front().source == kCopyWrite && !reused.barriers.front().texture,
+              "pooled buffer state must restore the previous writer without an image layout");
 
         Graph stages;
         const auto texture = stages.CreateTexture("Color", Color());
@@ -958,6 +1029,7 @@ int main()
         TestPublishedSet();
         TestMultiRangeAndAcquired();
         TestPartitionBoundaries();
+        TestSynchronizationInputs();
         TestSynchronization();
         TestCapturePlanning();
         return 0;
