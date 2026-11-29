@@ -22,10 +22,10 @@ namespace origo::rendergraph::detail
         bool Bindable(const PlannedResource& resource, const rhi::TextureDesc& actual)
         {
             const auto* spec = std::get_if<TextureSpec>(&resource.spec);
-            return spec && spec->mipCount == actual.mipCount &&
-                   spec->layerCount == actual.layerCount && spec->texture.width == actual.width &&
-                   spec->texture.height == actual.height && spec->texture.format == actual.format &&
-                   spec->texture.usage == actual.usage;
+            return spec && spec->texture.mipCount == actual.mipCount &&
+                   spec->texture.layerCount == actual.layerCount &&
+                   spec->texture.width == actual.width && spec->texture.height == actual.height &&
+                   spec->texture.format == actual.format && spec->texture.usage == actual.usage;
         }
 
         bool Bindable(const PlannedResource& resource, const rhi::BufferDesc& actual)
@@ -215,18 +215,14 @@ namespace origo::rendergraph::detail
                 {
                     return Invalid("capture pool belongs to another device");
                 }
-                for (const auto& requested : m_CapturePlan)
+                auto result = PrepareCaptures();
+                if (auto* error = std::get_if<rhi::RhiError>(&result))
                 {
-                    auto result = PrepareCapture(requested);
-                    if (auto* error = std::get_if<rhi::RhiError>(&result))
-                    {
-                        return std::move(*error);
-                    }
-                    if (const auto* diagnostic = std::get_if<CaptureDiagnostic>(&result))
-                    {
-                        return *diagnostic;
-                    }
-                    m_PreparedCaptures.push_back(std::get<CaptureReadback>(std::move(result)));
+                    return std::move(*error);
+                }
+                if (const auto* diagnostic = std::get_if<CaptureDiagnostic>(&result))
+                {
+                    return *diagnostic;
                 }
             }
             if (auto error = PrepareTransients())
@@ -721,43 +717,74 @@ namespace origo::rendergraph::detail
             return {};
         }
 
-        std::variant<CaptureReadback, rhi::RhiError, CaptureDiagnostic>
-        PrepareCapture(const PlannedCapture& capture)
+        std::variant<std::monostate, rhi::RhiError, CaptureDiagnostic> PrepareCaptures()
         {
-            rhi::BufferImageLayout layout{};
-            uint64_t bytes = 0;
-            if (const auto* buffer = std::get_if<BufferRange>(&capture.range))
+            struct Storage
             {
-                bytes = buffer->sizeBytes;
-            }
-            else
-            {
-                const auto& texture =
-                    std::get<TextureSpec>(m_Plan.GetResources()[capture.version.resource].spec)
-                        .texture;
-                const auto& range = std::get<TextureRange>(capture.range);
-                auto footprint = m_Device.GetCopyFootprint(
-                    texture, rhi::TextureSubresource{range.firstMip, range.firstLayer});
-                if (auto* error = std::get_if<rhi::RhiError>(&footprint))
-                {
-                    return std::move(*error);
-                }
-                const auto copy = std::get<rhi::CopyFootprint>(footprint);
-                layout.rowPitchBytes = copy.rowPitchBytes;
-                bytes = copy.sizeBytes;
-            }
-            auto slot = m_CapturePool->Acquire(bytes);
-            if (auto* error = std::get_if<rhi::RhiError>(&slot))
-            {
-                return std::move(*error);
-            }
-            if (std::holds_alternative<std::monostate>(slot))
+                rhi::BufferImageLayout layout{};
+                uint64_t bytes = 0;
+            };
+            const auto budgetExceeded = [](const PlannedCapture& capture)
             {
                 return CaptureDiagnostic{CaptureErrorCode::BudgetExceeded, capture.requests.front(),
                                          capture.pass, capture.version, capture.range};
+            };
+            const auto budget = m_CapturePool->m_Budget;
+            std::vector<Storage> storage;
+            storage.reserve(m_CapturePlan.size());
+            uint64_t remainingBytes = 0;
+            for (const auto& capture : m_CapturePlan)
+            {
+                Storage required;
+                if (const auto* buffer = std::get_if<BufferRange>(&capture.range))
+                {
+                    required.bytes = buffer->sizeBytes;
+                }
+                else
+                {
+                    const auto& texture =
+                        std::get<TextureSpec>(m_Plan.GetResources()[capture.version.resource].spec)
+                            .texture;
+                    const auto& range = std::get<TextureRange>(capture.range);
+                    auto footprint = m_Device.GetCopyFootprint(
+                        texture, rhi::TextureSubresource{range.firstMip, range.firstLayer});
+                    if (auto* error = std::get_if<rhi::RhiError>(&footprint))
+                    {
+                        return std::move(*error);
+                    }
+                    const auto copy = std::get<rhi::CopyFootprint>(footprint);
+                    required.layout.rowPitchBytes = copy.rowPitchBytes;
+                    required.bytes = copy.sizeBytes;
+                }
+                if (storage.size() == budget.slots ||
+                    required.bytes > budget.bytes - remainingBytes)
+                {
+                    return budgetExceeded(capture);
+                }
+                remainingBytes += required.bytes;
+                storage.push_back(required);
             }
-            return CaptureReadback(m_Device, capture, std::get<CapturePool::Slot>(std::move(slot)),
-                                   layout);
+
+            m_PreparedCaptures.reserve(storage.size());
+            for (size_t index = 0; index < storage.size(); ++index)
+            {
+                const auto& capture = m_CapturePlan[index];
+                const auto& required = storage[index];
+                remainingBytes -= required.bytes;
+                auto slot = m_CapturePool->Acquire(required.bytes, remainingBytes);
+                if (auto* error = std::get_if<rhi::RhiError>(&slot))
+                {
+                    return std::move(*error);
+                }
+                if (std::holds_alternative<std::monostate>(slot))
+                {
+                    return budgetExceeded(capture);
+                }
+                m_PreparedCaptures.push_back(
+                    CaptureReadback(m_Device, capture, std::get<CapturePool::Slot>(std::move(slot)),
+                                    required.layout));
+            }
+            return {};
         }
 
         std::optional<rhi::RhiError> PrepareAcquisition(rhi::Queue& queue)
@@ -780,12 +807,11 @@ namespace origo::rendergraph::detail
                     return error;
                 }
                 const auto info = m_Swapchain->GetInfo();
-                const auto& texture = std::get<TextureSpec>(resource.spec);
+                const auto& texture = std::get<TextureSpec>(resource.spec).texture;
                 if (texture.mipCount != 1 || texture.layerCount != 1 ||
-                    texture.texture.width != info.extent.width ||
-                    texture.texture.height != info.extent.height ||
-                    texture.texture.format != info.format ||
-                    texture.texture.usage != rhi::TextureUsage::ColorAttachment ||
+                    texture.width != info.extent.width || texture.height != info.extent.height ||
+                    texture.format != info.format ||
+                    texture.usage != rhi::TextureUsage::ColorAttachment ||
                     !resource.initial.ranges.empty() || resource.initial.stateRevision ||
                     resource.initial.borrowedRange != WholeRange(resource))
                 {

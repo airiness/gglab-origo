@@ -294,6 +294,63 @@ namespace
               "capture slots are reusable after GPU completion and CPU consumption");
     }
 
+    void TestCaptureReplacesOversizedSlot()
+    {
+        rhi::test::TestDevice fixture;
+        auto& device = fixture.GetDevice();
+        auto largeDesc = kColor;
+        largeDesc.height *= 2;
+        auto large = Take(device.CreateTexture(largeDesc));
+        auto small = Take(device.CreateTexture(kColor));
+        ImportedResource largeState(large.GetHandle());
+        ImportedResource smallState(small.GetHandle());
+        const auto largeBytes = Take(device.GetCopyFootprint(largeDesc)).sizeBytes;
+        const auto smallBytes = Take(device.GetCopyFootprint(kColor)).sizeBytes;
+        Check(smallBytes < largeBytes && smallBytes <= largeBytes - smallBytes,
+              "two small captures must fit in the large slot's byte budget");
+        CapturePool pool(device, {2, largeBytes});
+
+        const auto record = [&](const rhi::TextureDesc& desc, rhi::TextureHandle handle,
+                                ImportedResource& state, size_t count)
+        {
+            Graph graph;
+            auto image = graph.ImportTexture("Color", handle, {desc}, state.GetSnapshot());
+            std::vector<CaptureRequest> requests;
+            for (size_t index = 0; index < count; ++index)
+            {
+                const auto pass = graph.AddPass("Clear", PassKind::Graphics);
+                const auto clear = graph.UseAttachment(pass, image, {}, {});
+                image = clear.version;
+                requests.push_back({clear.token, CapturePosition::After, TextureRange{}});
+            }
+            const auto plan = Take(graph.Compile());
+            const std::array imports{ImportBinding{0, state}};
+            return RecordOffscreen(plan, device, imports, {}, nullptr, pool, requests);
+        };
+
+        auto seed = Take<ExecutionBatch>(record(largeDesc, large.GetHandle(), largeState, 1));
+        auto seeded = Take(seed.Submit());
+        fixture.Complete(seeded.point);
+        static_cast<void>(Take(seeded.captures.front().Read()));
+
+        auto result = record(kColor, small.GetHandle(), smallState, 2);
+        Check(!std::holds_alternative<CaptureDiagnostic>(result),
+              "the idle oversized slot must leave room for both small captures");
+        auto batch = Take(std::move(result));
+        auto sent = Take(batch.Submit());
+        fixture.Complete(sent.point);
+        Check(sent.captures.size() == 2, "both distinct captures must be submitted");
+        for (size_t index = 0; index < sent.captures.size(); ++index)
+        {
+            const auto captured = Take(sent.captures[index].Read());
+            Check(captured.capture.pass == index &&
+                      captured.extent == rhi::Extent2D{kColor.width, kColor.height} &&
+                      captured.bytes.size() == kColor.width * kColor.height * 4,
+                  "each capture keeps its own readback and pass position");
+        }
+        Check(!fixture.HasBackendViolations(), "capture resizing must preserve backend lifetimes");
+    }
+
     void TestCaptureTransientUsage()
     {
         rhi::test::TestDevice fixture;
@@ -1020,6 +1077,7 @@ int main()
         TestPlanOutlivesGraph();
         TestRetryAndCancellation();
         TestCaptureSettlement();
+        TestCaptureReplacesOversizedSlot();
         TestWindowSettlement();
         TestCaptureTransientUsage();
         TestEndFailure();

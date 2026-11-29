@@ -175,7 +175,8 @@ namespace origo::rendergraph
     private:
         friend class detail::Recorder;
         using Slot = std::shared_ptr<detail::CaptureSlot>;
-        std::variant<Slot, std::monostate, rhi::RhiError> Acquire(uint64_t bytes);
+        std::variant<Slot, std::monostate, rhi::RhiError> Acquire(uint64_t bytes,
+                                                                  uint64_t remainingBytes);
 
         rhi::Device* m_Device;
         CaptureBudget m_Budget;

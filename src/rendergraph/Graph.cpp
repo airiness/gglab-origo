@@ -18,7 +18,8 @@ namespace origo::rendergraph
             if (const auto* a = std::get_if<TextureSpec>(&first))
             {
                 const auto* b = std::get_if<TextureSpec>(&second);
-                return b && a->mipCount == b->mipCount && a->layerCount == b->layerCount &&
+                return b && a->texture.mipCount == b->texture.mipCount &&
+                       a->texture.layerCount == b->texture.layerCount &&
                        a->texture.width == b->texture.width &&
                        a->texture.height == b->texture.height &&
                        a->texture.format == b->texture.format &&
@@ -42,11 +43,6 @@ namespace origo::rendergraph
 
     ResourceIndex Graph::AddResource(PlannedResource resource, ImportIdentity identity)
     {
-        if (auto* texture = std::get_if<TextureSpec>(&resource.spec))
-        {
-            texture->texture.mipCount = texture->mipCount;
-            texture->texture.layerCount = texture->layerCount;
-        }
         if (resource.origin != ResourceOrigin::Transient)
         {
             if (!resource.initial.borrowedRange)
@@ -213,12 +209,13 @@ namespace origo::rendergraph
         }
         auto& declaration = m_Passes[pass.m_Index];
         auto& error = declaration.error;
-        if (set.table.m_Graph != m_Id || bindings.table.m_Graph != m_Id)
+        const auto foreign = set.table.m_Graph != m_Id ? set.table : bindings.table;
+        if (foreign.m_Graph != m_Id)
         {
             RecordError(error, {DiagnosticLayer::Semantic,
                                 DiagnosticCode::ForeignVersion,
                                 pass.m_Index,
-                                set.table.m_Id,
+                                foreign.m_Id,
                                 {},
                                 {}});
             return;

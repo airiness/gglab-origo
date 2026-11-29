@@ -2,7 +2,6 @@
 
 #include <origo/rhi/Device.h>
 
-#include <algorithm>
 #include <cstring>
 
 namespace origo::rendergraph
@@ -24,13 +23,15 @@ namespace origo::rendergraph
     }
 
     std::variant<CapturePool::Slot, std::monostate, rhi::RhiError>
-    CapturePool::Acquire(uint64_t bytes)
+    CapturePool::Acquire(uint64_t bytes, uint64_t remainingBytes)
     {
         if (!m_Budget.slots || bytes > m_Budget.bytes)
         {
             return std::monostate{};
         }
         std::vector<size_t> idle;
+        uint64_t idleBytes = 0;
+        std::optional<size_t> bestFit;
         for (size_t index = 0; index < m_Slots.size(); ++index)
         {
             const auto& slot = m_Slots[index];
@@ -56,11 +57,24 @@ namespace origo::rendergraph
                 }
                 slot->lastUse.reset();
             }
-            if (slot->bytes >= bytes)
+            if (slot->bytes == bytes)
             {
                 return slot;
             }
+            if (slot->bytes > bytes && (!bestFit || slot->bytes < m_Slots[*bestFit]->bytes))
+            {
+                bestFit = index;
+            }
             idle.push_back(index);
+            idleBytes += slot->bytes;
+        }
+
+        // Idle slots can be evicted. Leave room for the minimum storage of the remaining copies.
+        const auto availableBytes = m_Budget.bytes - (m_Bytes - idleBytes);
+        if (bestFit && remainingBytes <= availableBytes &&
+            m_Slots[*bestFit]->bytes <= availableBytes - remainingBytes)
+        {
+            return m_Slots[*bestFit];
         }
 
         while (!idle.empty() &&

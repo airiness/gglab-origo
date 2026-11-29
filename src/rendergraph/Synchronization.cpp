@@ -487,7 +487,6 @@ namespace origo::rendergraph
                     pieces.push_back(detail::WholeRange(resource));
                     if (std::holds_alternative<TextureSpec>(resource.spec))
                     {
-                        std::optional<GpuAccessHistory> history;
                         for (const auto& initial : resource.initial.ranges)
                         {
                             Split(pieces, initial.range);

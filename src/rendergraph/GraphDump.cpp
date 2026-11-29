@@ -1,5 +1,6 @@
 #include <origo/rendergraph/Synchronization.h>
 
+#include <array>
 #include <locale>
 #include <ostream>
 #include <sstream>
@@ -98,6 +99,90 @@ namespace origo::rendergraph
                 return "compute";
             case PassKind::Copy:
                 return "copy";
+            }
+            return "unknown";
+        }
+
+        std::string_view HazardName(HazardKind kind)
+        {
+            switch (kind)
+            {
+            case HazardKind::ReadAfterWrite:
+                return "RAW";
+            case HazardKind::WriteAfterRead:
+                return "WAR";
+            case HazardKind::WriteAfterWrite:
+                return "WAW";
+            case HazardKind::LayoutTransition:
+                return "layout";
+            case HazardKind::Visibility:
+                return "visibility";
+            }
+            return "unknown";
+        }
+
+        std::string_view BoundaryName(Boundary boundary)
+        {
+            switch (boundary)
+            {
+            case Boundary::Import:
+                return "import";
+            case Boundary::Pass:
+                return "pass";
+            case Boundary::Export:
+                return "export";
+            case Boundary::Observation:
+                return "observation";
+            }
+            return "unknown";
+        }
+
+        std::string_view LayoutName(rhi::ImageLayout layout)
+        {
+            switch (layout)
+            {
+            case rhi::ImageLayout::Undefined:
+                return "Undefined";
+            case rhi::ImageLayout::ColorAttachment:
+                return "ColorAttachment";
+            case rhi::ImageLayout::CopySource:
+                return "CopySource";
+            case rhi::ImageLayout::Present:
+                return "Present";
+            case rhi::ImageLayout::CopyDestination:
+                return "CopyDestination";
+            case rhi::ImageLayout::ShaderReadOnly:
+                return "ShaderReadOnly";
+            case rhi::ImageLayout::DepthAttachment:
+                return "DepthAttachment";
+            }
+            return "unknown";
+        }
+
+        std::string_view AccessName(rhi::Access access)
+        {
+            switch (access)
+            {
+            case rhi::Access::None:
+                return "None";
+            case rhi::Access::ColorAttachmentWrite:
+                return "ColorAttachmentWrite";
+            case rhi::Access::CopyRead:
+                return "CopyRead";
+            case rhi::Access::CopyWrite:
+                return "CopyWrite";
+            case rhi::Access::HostRead:
+                return "HostRead";
+            case rhi::Access::ShaderRead:
+                return "ShaderRead";
+            case rhi::Access::ShaderReadWrite:
+                return "ShaderReadWrite";
+            case rhi::Access::ConstantRead:
+                return "ConstantRead";
+            case rhi::Access::DepthAttachmentReadWrite:
+                return "DepthAttachmentReadWrite";
+            case rhi::Access::ColorAttachmentReadWrite:
+                return "ColorAttachmentReadWrite";
             }
             return "unknown";
         }
@@ -207,26 +292,11 @@ namespace origo::rendergraph
 
     std::string DumpSynchronization(const SynchronizationPlan& plan)
     {
-        constexpr std::array hazardNames{"RAW", "WAR", "WAW", "layout", "visibility"};
-        constexpr std::array boundaryNames{"import", "pass", "export", "observation"};
-        constexpr std::array layoutNames{"Undefined",      "ColorAttachment", "CopySource",
-                                         "Present",        "CopyDestination", "ShaderReadOnly",
-                                         "DepthAttachment"};
-        constexpr std::array accessNames{"None",
-                                         "ColorAttachmentWrite",
-                                         "CopyRead",
-                                         "CopyWrite",
-                                         "HostRead",
-                                         "ShaderRead",
-                                         "ShaderReadWrite",
-                                         "ConstantRead",
-                                         "DepthAttachmentReadWrite",
-                                         "ColorAttachmentReadWrite"};
         std::ostringstream out;
         out.imbue(std::locale::classic());
         const auto location = [&](AccessLocation site)
         {
-            out << boundaryNames[static_cast<size_t>(site.boundary)] << ' ' << site.index;
+            out << BoundaryName(site.boundary) << ' ' << site.index;
             if (site.boundary == Boundary::Pass)
             {
                 out << '.' << site.access;
@@ -243,7 +313,7 @@ namespace origo::rendergraph
                 std::pair{Stage::FragmentShader, "Fragment"},
                 std::pair{Stage::ComputeShader, "Compute"},
                 std::pair{Stage::DepthTests, "DepthTests"}};
-            out << accessNames[static_cast<size_t>(value.access)] << '@';
+            out << AccessName(value.access) << '@';
             if (value.stage == Stage::None)
             {
                 out << "None";
@@ -261,8 +331,7 @@ namespace origo::rendergraph
         for (size_t index = 0; index < plan.hazards.size(); ++index)
         {
             const auto& hazard = plan.hazards[index];
-            out << 'h' << index << ' ' << hazardNames[static_cast<size_t>(hazard.kind)] << " r"
-                << hazard.resource << ' ';
+            out << 'h' << index << ' ' << HazardName(hazard.kind) << " r" << hazard.resource << ' ';
             WriteRange(out, hazard.physicalRange);
             out << ' ';
             location(hazard.earlier);
@@ -289,8 +358,8 @@ namespace origo::rendergraph
             }
             if (barrier.texture)
             {
-                out << ' ' << layoutNames[static_cast<size_t>(barrier.texture->before)] << " -> "
-                    << layoutNames[static_cast<size_t>(barrier.texture->after)];
+                out << ' ' << LayoutName(barrier.texture->before) << " -> "
+                    << LayoutName(barrier.texture->after);
             }
             out << ' ';
             scope(barrier.source);

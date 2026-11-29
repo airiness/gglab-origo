@@ -106,9 +106,9 @@ namespace
         return {{.width = 16,
                  .height = 16,
                  .usage = rhi::TextureUsage::ColorAttachment | rhi::TextureUsage::Sampled |
-                          rhi::TextureUsage::CopySource},
-                mips,
-                layers};
+                          rhi::TextureUsage::CopySource,
+                 .mipCount = mips,
+                 .layerCount = layers}};
     }
 
     rhi::BufferDesc Buffer()
@@ -159,8 +159,8 @@ namespace
         constexpr ExecutionCapabilities subresources{.textureSubresources = true};
         {
             Graph graph;
-            const auto unused =
-                graph.CreateTexture("Oversized mip chain", {{.width = 4, .height = 1}, 4, 1});
+            const auto unused = graph.CreateTexture("Oversized mip chain",
+                                                    {{.width = 4, .height = 1, .mipCount = 4}});
             static_cast<void>(unused);
             ExpectError(graph.Compile(subresources), {Layer::Semantic,
                                                       Code::InvalidResource,
@@ -871,6 +871,23 @@ namespace
         }
     }
 
+    void TestForeignPublishedTable()
+    {
+        for (bool foreignBinding : {false, true})
+        {
+            Graph graph;
+            Graph other;
+            const auto local = graph.CreateBuffer("Local table", Buffer());
+            static_cast<void>(other.CreateBuffer("Other buffer", Buffer()));
+            const auto foreign = other.CreateBuffer("Foreign table", Buffer());
+            const auto pass = graph.AddPass("Consume", PassKind::Compute);
+            graph.ReadPublished(pass, {foreignBinding ? local : foreign, 1, {}},
+                                {foreignBinding ? foreign : local, 1, {}}, Stage::ComputeShader);
+            ExpectError(graph.Compile(),
+                        {Layer::Semantic, Code::ForeignVersion, 0, VersionId{1, 0}, {}, {}});
+        }
+    }
+
     void TestMultiRangeAndAcquired()
     {
         Graph graph;
@@ -1006,6 +1023,30 @@ namespace
         Check(std::get<CaptureDiagnostic>(PlanCaptures(externalPlan, requests)).code ==
                   CaptureErrorCode::InvalidAccess,
               "a foreign graph's token cannot resolve a capture");
+    }
+
+    void TestSynchronizationDump()
+    {
+        const rhi::AccessScope source{Stage::None, static_cast<rhi::Access>(-1)};
+        const rhi::AccessScope destination{Stage::ColorAttachmentOutput,
+                                           rhi::Access::ColorAttachmentReadWrite};
+        const rhi::TextureTransition transition{static_cast<rhi::ImageLayout>(-1),
+                                                rhi::ImageLayout::ColorAttachment, source,
+                                                destination};
+        const SynchronizationPlan plan{
+            .hazards = {{static_cast<HazardKind>(-1),
+                         0,
+                         {static_cast<Boundary>(-1), 3},
+                         {Boundary::Pass, 1, 2},
+                         kMip0}},
+            .barriers = {{0, 1, kMip0, source, destination, transition, {0}}}};
+        const auto dump = DumpSynchronization(plan);
+        Check(dump.starts_with("h0 unknown r0") &&
+                  dump.find("unknown 3 -> pass 1.2") != std::string::npos &&
+                  dump.find("unknown -> ColorAttachment unknown@None -> "
+                            "ColorAttachmentReadWrite@ColorAttachmentOutput h0") !=
+                      std::string::npos,
+              "synchronization dump uses stable names for known and unknown enum values");
     }
 
     void TestSynchronizationInputs()
@@ -1168,8 +1209,10 @@ int main()
         TestAttachmentConfiguration();
         TestImportedTextureLayout();
         TestPublishedSet();
+        TestForeignPublishedTable();
         TestMultiRangeAndAcquired();
         TestPartitionBoundaries();
+        TestSynchronizationDump();
         TestSynchronizationInputs();
         TestSynchronization();
         TestCapturePlanning();

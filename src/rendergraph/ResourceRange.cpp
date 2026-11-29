@@ -27,7 +27,8 @@ namespace origo::rendergraph::detail
             const auto aspect = texture->texture.format == rhi::TextureFormat::D32Float
                                     ? TextureAspect::Depth
                                     : TextureAspect::Color;
-            return TextureRange{aspect, 0, texture->mipCount, 0, texture->layerCount};
+            return TextureRange{aspect, 0, texture->texture.mipCount, 0,
+                                texture->texture.layerCount};
         }
         return BufferRange{0, std::get<rhi::BufferDesc>(resource.spec).sizeBytes};
     }

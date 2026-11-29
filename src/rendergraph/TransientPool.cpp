@@ -16,8 +16,8 @@ namespace origo::rendergraph
             if (const auto* texture = std::get_if<TextureSpec>(&cached))
             {
                 const auto* other = std::get_if<TextureSpec>(&requested);
-                return other && texture->mipCount == other->mipCount &&
-                       texture->layerCount == other->layerCount &&
+                return other && texture->texture.mipCount == other->texture.mipCount &&
+                       texture->texture.layerCount == other->texture.layerCount &&
                        texture->texture.width == other->texture.width &&
                        texture->texture.height == other->texture.height &&
                        texture->texture.format == other->texture.format &&
