@@ -104,6 +104,27 @@ namespace origo::rhi::fake
         std::vector<detail::BoundDescriptor> descriptors;
     };
 
+    struct RecordedTextureBarrier
+    {
+        TextureTransition transition;
+        TextureSubresourceRange range;
+    };
+
+    struct RecordedDepthAttachment
+    {
+        TextureSubresource subresource;
+        AttachmentLoadOp load;
+        AttachmentStoreOp store;
+        float clearDepth;
+    };
+
+    struct RecordedRendering
+    {
+        ColorAttachmentOps color;
+        TextureSubresource colorSubresource;
+        std::optional<RecordedDepthAttachment> depth;
+    };
+
     // The native side of the fake adapter. It must outlive every instance created from it.
     struct Gpu
     {
@@ -117,6 +138,9 @@ namespace origo::rhi::fake
         std::vector<Call> calls;
         std::vector<PresentedFrame> presented;
         std::vector<RecordedBindings> bindings;
+        std::vector<RecordedTextureBarrier> textureBarriers;
+        std::vector<RecordedRendering> renderings;
+        std::vector<ColorBlendMode> boundColorBlends;
         std::vector<std::array<uint32_t, 3>> dispatches;
         std::vector<DrawArguments> draws;
         detail::ComputeLimits computeLimits{{1024, 1024, 64}, 1024, {65535, 65535, 65535}};

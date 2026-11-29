@@ -222,10 +222,11 @@ namespace origo::rhi::fake
                 return {};
             }
 
-            void Barrier(detail::TextureBackend& texture, const TextureTransition&,
-                         TextureSubresourceRange) override
+            void Barrier(detail::TextureBackend& texture, const TextureTransition& transition,
+                         TextureSubresourceRange range) override
             {
                 Use(static_cast<Texture&>(texture).id);
+                gpu.textureBarriers.push_back({transition, range});
             }
 
             void Barrier(detail::BufferBackend& buffer, AccessScope, AccessScope) override
@@ -234,14 +235,18 @@ namespace origo::rhi::fake
             }
 
             void BeginRendering(detail::TextureBackend& texture, const TextureDesc&,
-                                const ColorAttachmentOps& color, TextureSubresource,
+                                const ColorAttachmentOps& color, TextureSubresource subresource,
                                 const std::optional<detail::DepthTarget>& depth) override
             {
                 const auto& target = static_cast<Texture&>(texture);
                 Use(target.id);
+                auto& recorded =
+                    gpu.renderings.emplace_back(RecordedRendering{color, subresource, {}});
                 if (depth)
                 {
                     Use(static_cast<const Texture&>(depth->texture).id);
+                    recorded.depth = RecordedDepthAttachment{depth->subresource, depth->load,
+                                                             depth->store, depth->clearDepth};
                 }
                 if (!target.owned && color.load == AttachmentLoadOp::Clear)
                 {
@@ -400,12 +405,21 @@ namespace origo::rhi::fake
 
         struct Pipeline final : detail::PipelineBackend
         {
-            explicit Pipeline(Gpu& gpu) : resource(gpu, &LiveObjects::pipelines, "pipeline") {}
+            Pipeline(Gpu& gpu, std::optional<ColorBlendMode> blend)
+                : resource(gpu, &LiveObjects::pipelines, "pipeline"), blend(blend)
+            {
+            }
             void Bind(detail::CommandStorage& storage) override
             {
-                static_cast<Commands&>(storage).Use(resource.GetId());
+                auto& commands = static_cast<Commands&>(storage);
+                commands.Use(resource.GetId());
+                if (blend)
+                {
+                    commands.gpu.boundColorBlends.push_back(*blend);
+                }
             }
             Resource resource;
+            std::optional<ColorBlendMode> blend;
         };
 
         struct Bindless final : detail::BindlessBackend
@@ -437,21 +451,21 @@ namespace origo::rhi::fake
             }
 
             BindlessInfo GetInfo() const override { return info; }
-            detail::PipelineResult CreatePipeline(const GraphicsPipelineDesc&) override
+            detail::PipelineResult CreatePipeline(const GraphicsPipelineDesc& desc) override
             {
-                return AllocatePipeline();
+                return AllocatePipeline(desc.colorBlend);
             }
             detail::PipelineResult CreatePipeline(const ComputePipelineDesc&) override
             {
                 return AllocatePipeline();
             }
-            detail::PipelineResult AllocatePipeline()
+            detail::PipelineResult AllocatePipeline(std::optional<ColorBlendMode> blend = {})
             {
                 if (auto planned = gpu.Record(Operation::CreatePipeline))
                 {
                     return TakeError(std::move(*planned));
                 }
-                return std::make_unique<Pipeline>(gpu);
+                return std::make_unique<Pipeline>(gpu, blend);
             }
 
             WriteResult WriteTexture(uint32_t index, detail::TextureBackend& texture,
