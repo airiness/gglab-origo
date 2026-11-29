@@ -18,6 +18,16 @@ void generateTriangle(uint vertex : SV_GroupIndex)
     vertices[vertex].positionAndColor = float4(clip, color);
 }
 
+[shader("compute")]
+[numthreads(3, 1, 1)]
+void shiftTriangle(uint vertex : SV_GroupIndex)
+{
+    let vertices = ResolveStructuredUavUniform<GeneratedVertex>(pushData.descriptorIndex);
+    float4 data = vertices[vertex].positionAndColor;
+    data.x += 1.0;
+    vertices[vertex].positionAndColor = data;
+}
+
 struct VertexOutput
 {
     float4 position : SV_Position;

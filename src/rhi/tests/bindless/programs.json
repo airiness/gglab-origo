@@ -53,6 +53,14 @@
       "bindlessStructuredTypes": ["BindlessProbeAbi::GeneratedVertex"]
     },
     {
+      "name": "ShiftGeneratedVertices",
+      "source": "GeneratedVertices.slang",
+      "binding": "bindless",
+      "entryPoints": ["shiftTriangle"],
+      "sharedHeaders": ["BindlessProbeShared.h"],
+      "bindlessStructuredTypes": ["BindlessProbeAbi::GeneratedVertex"]
+    },
+    {
       "name": "DrawGeneratedVertices",
       "source": "GeneratedVertices.slang",
       "binding": "bindless",

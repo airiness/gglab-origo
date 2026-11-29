@@ -1,0 +1,153 @@
+#include <origo/rendergraph/Execution.h>
+
+#include <origo/rhi/Device.h>
+
+#include <algorithm>
+#include <cstring>
+
+namespace origo::rendergraph
+{
+    namespace detail
+    {
+        struct CaptureSlot
+        {
+            rhi::OwnedBuffer buffer;
+            uint64_t bytes;
+            std::optional<rhi::SyncPoint> lastUse;
+            std::optional<rhi::RhiErrorKind> fault;
+        };
+    }
+
+    CapturePool::CapturePool(rhi::Device& device, CaptureBudget budget)
+        : m_Device(&device), m_Budget(budget)
+    {
+    }
+
+    std::variant<CapturePool::Slot, std::monostate, rhi::RhiError>
+    CapturePool::Acquire(uint64_t bytes)
+    {
+        if (!m_Budget.slots || bytes > m_Budget.bytes)
+        {
+            return std::monostate{};
+        }
+        std::vector<size_t> idle;
+        for (size_t index = 0; index < m_Slots.size(); ++index)
+        {
+            const auto& slot = m_Slots[index];
+            if (slot->fault)
+            {
+                return rhi::RhiError{
+                    "reserve capture", "a capture submission faulted", {}, *slot->fault};
+            }
+            if (slot.use_count() != 1)
+            {
+                continue;
+            }
+            if (slot->lastUse)
+            {
+                auto completion = m_Device->GetGraphicsQueue().Query(*slot->lastUse);
+                if (auto* error = std::get_if<rhi::RhiError>(&completion))
+                {
+                    return std::move(*error);
+                }
+                if (std::get<rhi::CompletionStatus>(completion) != rhi::CompletionStatus::Completed)
+                {
+                    continue;
+                }
+                slot->lastUse.reset();
+            }
+            if (slot->bytes >= bytes)
+            {
+                return slot;
+            }
+            idle.push_back(index);
+        }
+
+        while (!idle.empty() &&
+               (m_Slots.size() == m_Budget.slots || bytes > m_Budget.bytes - m_Bytes))
+        {
+            const auto index = idle.back();
+            idle.pop_back();
+            m_Bytes -= m_Slots[index]->bytes;
+            m_Slots.erase(m_Slots.begin() + static_cast<ptrdiff_t>(index));
+        }
+        if (m_Slots.size() == m_Budget.slots || bytes > m_Budget.bytes - m_Bytes)
+        {
+            return std::monostate{};
+        }
+
+        auto buffer = m_Device->CreateReadbackBuffer(bytes);
+        if (auto* error = std::get_if<rhi::RhiError>(&buffer))
+        {
+            return std::move(*error);
+        }
+        auto slot = std::make_shared<detail::CaptureSlot>(
+            detail::CaptureSlot{std::get<rhi::OwnedBuffer>(std::move(buffer)), bytes, {}, {}});
+        m_Slots.push_back(slot);
+        m_Bytes += bytes;
+        return slot;
+    }
+
+    CaptureReadback::CaptureReadback(rhi::Device& device, PlannedCapture capture,
+                                     std::shared_ptr<detail::CaptureSlot> slot,
+                                     rhi::BufferImageLayout layout)
+        : m_Device(&device), m_Capture(std::move(capture)), m_Slot(std::move(slot)),
+          m_Layout(layout)
+    {
+    }
+
+    rhi::BufferHandle CaptureReadback::Buffer() const
+    {
+        return m_Slot->buffer.GetHandle();
+    }
+
+    void CaptureReadback::SetSubmitted(rhi::SyncPoint point) noexcept
+    {
+        m_Point = point;
+        m_Slot->lastUse = point;
+    }
+
+    void CaptureReadback::Quarantine(rhi::RhiErrorKind kind) noexcept
+    {
+        m_Slot->fault = kind;
+    }
+
+    std::variant<CaptureData, rhi::RhiError> CaptureReadback::Read()
+    {
+        if (!m_Slot || !m_Point || !m_Record)
+        {
+            return rhi::RhiError{"read capture",
+                                 "capture has no available readback",
+                                 {},
+                                 rhi::RhiErrorKind::InvalidUsage};
+        }
+        auto mapped = m_Device->MapReadback(Buffer(), *m_Record);
+        if (auto* error = std::get_if<rhi::RhiError>(&mapped))
+        {
+            return std::move(*error);
+        }
+        CaptureData result{m_Capture, *m_Point, {}, {}};
+        {
+            const auto mapping = std::get<rhi::ReadbackBufferMapping>(std::move(mapped));
+            const auto bytes = mapping.GetBytes();
+            if (const auto texture = mapping.GetTextureCopy())
+            {
+                result.extent = texture->extent;
+                const size_t rowBytes = size_t{texture->extent.width} * 4;
+                result.bytes.resize(rowBytes * texture->extent.height);
+                for (uint32_t row = 0; row < texture->extent.height; ++row)
+                {
+                    std::memcpy(result.bytes.data() + row * rowBytes,
+                                bytes.data() + size_t{row} * texture->layout.rowPitchBytes,
+                                rowBytes);
+                }
+            }
+            else
+            {
+                result.bytes.assign(bytes.begin(), bytes.end());
+            }
+        }
+        m_Slot.reset();
+        return result;
+    }
+}

@@ -663,6 +663,70 @@ namespace
                     {Layer::Semantic, Code::UndefinedRead, 1, VersionId{0, 1}, kMip1, {}});
     }
 
+    void TestCapturePlanning()
+    {
+        Graph graph;
+        const auto target = graph.CreateTexture("Color", Color());
+        const auto draw = graph.AddPass("Draw", PassKind::Graphics);
+        const auto color = graph.UseAttachment(draw, target, kMip0, {});
+        const auto sample = graph.AddPass("Draw", PassKind::Graphics);
+        const auto read = graph.Read(sample, color.version, kSample, kMip0);
+        graph.Export(color.version, kCopySource, kMip0);
+        const auto plan = ExpectPlan(graph.Compile());
+        const auto snapshot = std::get<GraphSnapshot>(SnapshotGraph(plan));
+        Check(snapshot.schemaVersion == 1 && snapshot.lifetimes[0]->first == 0 &&
+                  snapshot.lifetimes[0]->last == 1 && snapshot.finalContents[0][0].version == 1 &&
+                  snapshot.synchronization.finalAccess[0][0].layout == rhi::ImageLayout::CopySource,
+              "structured snapshot carries planned lifetimes, terminal content and layout");
+
+        const std::array requests{CaptureRequest{read, CapturePosition::Before, kMip0},
+                                  CaptureRequest{color.token, CapturePosition::After, kMip0},
+                                  CaptureRequest{read, CapturePosition::Before, kMip0}};
+        const auto resolved = std::get<std::vector<PlannedCapture>>(PlanCaptures(plan, requests));
+        Check(
+            resolved.size() == 2 && resolved[0].pass == 0 && resolved[1].pass == 1 &&
+                resolved[1].contents.front().producer == 0 &&
+                resolved[1].requests == std::vector<size_t>{0, 2},
+            "typed access tokens disambiguate equal pass names and deduplicate only equal copies");
+
+        Graph unsupported;
+        const auto clear = unsupported.AddPass("Unsupported", PassKind::Graphics);
+        const auto depth = unsupported.CreateTexture(
+            "Depth", {{16, 16, rhi::TextureFormat::D32Float, rhi::TextureUsage::DepthAttachment}});
+        const TextureRange depthRange{TextureAspect::Depth};
+        const auto written = unsupported.UseAttachment(clear, depth, depthRange, {});
+        const auto acquired = unsupported.ImportAcquiredTexture("Window", Color(), {});
+        const auto window = unsupported.UseAttachment(clear, acquired, kMip0, {});
+        const auto unsupportedPlan = ExpectPlan(unsupported.Compile());
+        for (const auto request :
+             {CaptureRequest{written.token, CapturePosition::After, depthRange},
+              CaptureRequest{window.token, CapturePosition::After, kMip0}})
+        {
+            const auto error =
+                std::get<CaptureDiagnostic>(PlanCaptures(unsupportedPlan, std::span{&request, 1}));
+            Check(error.code == CaptureErrorCode::UnsupportedTarget && error.pass == 0 &&
+                      error.range == request.range,
+                  "unsupported capture targets carry a structured diagnostic");
+        }
+
+        Graph external;
+        auto spec = Buffer();
+        spec.usage = rhi::BufferUsage::ShaderReadWrite;
+        const auto imported =
+            detail::GraphTestAccess::ImportBuffer(external, 1, "Imported", spec, {});
+        const auto compute = external.AddPass("Write", PassKind::Compute);
+        const auto output = external.Write(compute, imported, kUav, kWholeBuffer, kFull);
+        const auto externalPlan = ExpectPlan(external.Compile());
+        const auto request = CaptureRequest{output.token, CapturePosition::After, kWholeBuffer};
+        Check(
+            std::get<CaptureDiagnostic>(PlanCaptures(externalPlan, std::span{&request, 1})).code ==
+                CaptureErrorCode::MissingCopySource,
+            "capture cannot amend the usage of an imported buffer");
+        Check(std::get<CaptureDiagnostic>(PlanCaptures(externalPlan, requests)).code ==
+                  CaptureErrorCode::InvalidAccess,
+              "a foreign graph's token cannot resolve a capture");
+    }
+
     void TestSynchronization()
     {
         Graph graph;
@@ -740,6 +804,7 @@ int main()
         TestMultiRangeAndAcquired();
         TestPartitionBoundaries();
         TestSynchronization();
+        TestCapturePlanning();
         return 0;
     }
     catch (const std::exception& error)

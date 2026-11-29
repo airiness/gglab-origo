@@ -18,6 +18,7 @@ namespace origo::rendergraph
     namespace detail
     {
         class GraphCompiler;
+        struct CapturePlanner;
         class Recorder;
         struct GraphTestAccess;
     }
@@ -103,6 +104,7 @@ namespace origo::rendergraph
     private:
         friend class Graph;
         friend class detail::Recorder;
+        friend struct detail::CapturePlanner;
         AccessToken(uint64_t graph, PassIndex pass, size_t access)
             : m_Graph(graph), m_Pass(pass), m_Access(access)
         {
@@ -355,6 +357,7 @@ namespace origo::rendergraph
     private:
         friend class detail::GraphCompiler;
         friend class detail::Recorder;
+        friend struct detail::CapturePlanner;
         ExecutionPlan() = default;
 
         uint64_t m_GraphId;

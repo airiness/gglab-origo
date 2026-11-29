@@ -208,7 +208,7 @@ namespace origo::rendergraph
     std::string DumpSynchronization(const SynchronizationPlan& plan)
     {
         constexpr std::array hazardNames{"RAW", "WAR", "WAW", "layout", "visibility"};
-        constexpr std::array boundaryNames{"import", "pass", "export"};
+        constexpr std::array boundaryNames{"import", "pass", "export", "capture"};
         constexpr std::array layoutNames{"Undefined",      "ColorAttachment", "CopySource",
                                          "Present",        "CopyDestination", "ShaderReadOnly",
                                          "DepthAttachment"};
@@ -269,11 +269,16 @@ namespace origo::rendergraph
             location(hazard.later);
             out << '\n';
         }
-        for (const auto& barrier : plan.barriers)
+        const auto writeBarrier =
+            [&](const PlannedBarrier& barrier, std::optional<size_t> capture, bool afterCopy)
         {
             out << "barrier r" << barrier.resource << ' ';
             WriteRange(out, barrier.physicalRange);
-            if (barrier.beforePass)
+            if (capture)
+            {
+                out << (afterCopy ? " after capture " : " before capture ") << *capture;
+            }
+            else if (barrier.beforePass)
             {
                 out << " before p" << *barrier.beforePass;
             }
@@ -295,6 +300,21 @@ namespace origo::rendergraph
                 out << " h" << hazard;
             }
             out << '\n';
+        };
+        for (const auto& barrier : plan.barriers)
+        {
+            writeBarrier(barrier, {}, false);
+        }
+        for (size_t capture = 0; capture < plan.captures.size(); ++capture)
+        {
+            for (const auto& barrier : plan.captures[capture].beforeCopy)
+            {
+                writeBarrier(barrier, capture, false);
+            }
+            for (const auto& barrier : plan.captures[capture].afterCopy)
+            {
+                writeBarrier(barrier, capture, true);
+            }
         }
         return std::move(out).str();
     }

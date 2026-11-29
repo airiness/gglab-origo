@@ -137,6 +137,113 @@ namespace
               "terminal failure neither publishes nor permits retry");
     }
 
+    void TestCaptureSettlement()
+    {
+        rhi::test::TestDevice fixture;
+        auto& device = fixture.GetDevice();
+        auto texture = Take(device.CreateTexture(kColor));
+        ImportedResource state(texture.GetHandle());
+        const auto footprint = Take(device.GetCopyFootprint(kColor));
+        CapturePool pool(device, {1, footprint.sizeBytes});
+        CapturePool tiny(device, {1, footprint.sizeBytes - 1});
+        constexpr TextureRange color{};
+
+        const auto record = [&](CapturePool& captures, size_t count)
+        {
+            Graph graph;
+            const auto imported =
+                graph.ImportTexture("Color", texture.GetHandle(), {kColor}, state.GetSnapshot());
+            const auto first = graph.AddPass("Clear red", PassKind::Graphics);
+            const auto red =
+                graph.UseAttachment(first, imported, color, {.clearColor = {1, 0, 0, 1}});
+            const auto second = graph.AddPass("Clear cyan", PassKind::Graphics);
+            const auto cyan =
+                graph.UseAttachment(second, red.version, color, {.clearColor = {0, 1, 1, 1}});
+            const std::array imports{ImportBinding{0, state}};
+            const std::array requests{CaptureRequest{red.token, CapturePosition::After, color},
+                                      CaptureRequest{cyan.token, CapturePosition::After, color}};
+            return RecordOffscreen(graph, Take(graph.Compile()), device, imports, {}, nullptr,
+                                   captures, std::span(requests).first(count));
+        };
+
+        const auto missingBytes = std::get<CaptureDiagnostic>(record(tiny, 1));
+        const auto missingSlot = std::get<CaptureDiagnostic>(record(pool, 2));
+        Check(missingBytes.code == CaptureErrorCode::BudgetExceeded && missingBytes.request == 0 &&
+                  missingSlot.code == CaptureErrorCode::BudgetExceeded &&
+                  missingSlot.request == 1 && fixture.GetSubmitAttempts() == 0,
+              "slot and byte budget errors should identify the missing request before recording");
+
+        auto cancelled = Take<ExecutionBatch>(record(pool, 1));
+        Check(!cancelled.GetRecordingError() && !cancelled.Cancel() &&
+                  !cancelled.GetRunRecord().point && state.GetSnapshot().stateRevision == 0,
+              "cancel must not publish observations or external state");
+
+        auto retry = Take<ExecutionBatch>(record(pool, 1));
+        fixture.RejectNextSubmit();
+        Check(std::holds_alternative<SubmitNotEnqueued>(retry.Submit()) &&
+                  !retry.GetRunRecord().point,
+              "a not-enqueued capture retains its exact batch and still has no submission point");
+        auto sent = Take(retry.Submit());
+        Check(sent.point.GetValue() == 1 && sent.captures.size() == 1 &&
+                  sent.captures.front().GetPoint()->GetValue() == 1 &&
+                  state.GetSnapshot().ranges.front().layout == rhi::ImageLayout::ColorAttachment &&
+                  std::holds_alternative<rhi::RhiError>(sent.captures.front().Read()),
+              "capture must settle with the actual batch and preserve the declared final layout");
+
+        sent.captures.front().Discard();
+        Check(std::get<CaptureDiagnostic>(record(pool, 1)).code == CaptureErrorCode::BudgetExceeded,
+              "discarding the CPU request cannot reuse GPU work still in flight");
+        fixture.Complete(sent.point);
+        auto completed = Take<ExecutionBatch>(record(pool, 1));
+        auto again = Take(completed.Submit());
+        fixture.Complete(again.point);
+        Check(std::get<CaptureDiagnostic>(record(pool, 1)).code == CaptureErrorCode::BudgetExceeded,
+              "GPU completion alone cannot recycle a live observation");
+        const auto capture = Take(again.captures.front().Read());
+        Check(capture.extent == rhi::Extent2D{kColor.width, kColor.height} &&
+                  capture.bytes.size() == kColor.width * kColor.height * 4 &&
+                  capture.capture.version.version > 0 &&
+                  capture.point.GetValue() == again.point.GetValue(),
+              "capture must map its readback record with the selected version and actual point");
+        auto reusable = Take<ExecutionBatch>(record(pool, 1));
+        Check(!reusable.GetRecordingError() && !reusable.Cancel() &&
+                  !fixture.HasBackendViolations(),
+              "capture slots are reusable after GPU completion and CPU consumption");
+    }
+
+    void TestCaptureTransientUsage()
+    {
+        rhi::test::TestDevice fixture;
+        auto& device = fixture.GetDevice();
+        TransientPool transients(device);
+        const rhi::TextureDesc desc{7, 5, rhi::TextureFormat::Rgba8Unorm,
+                                    rhi::TextureUsage::ColorAttachment};
+        const auto footprint = Take(device.GetCopyFootprint(desc));
+        CapturePool captures(device, {1, footprint.sizeBytes});
+        Graph graph;
+        const auto target = graph.CreateTexture("Color", {desc});
+        const auto pass = graph.AddPass("Clear", PassKind::Graphics);
+        const auto clear = graph.UseAttachment(pass, target, {}, {});
+        const auto plan = Take(graph.Compile());
+        auto plain = Take(RecordOffscreen(graph, plan, device, {}, {}, &transients));
+        fixture.Complete(Take(plain.Submit()).point);
+        const std::array requests{
+            CaptureRequest{clear.token, CapturePosition::After, TextureRange{}}};
+        auto observed =
+            Take(RecordOffscreen(graph, plan, device, {}, {}, &transients, captures, requests));
+        const bool distinct = observed.GetTransientAllocations().front().allocation !=
+                              plain.GetTransientAllocations().front().allocation;
+        const auto capturedUsage =
+            std::get<TextureSpec>(observed.GetRunRecord().allocatedResources.front().spec)
+                .texture.usage;
+        const auto cancelled = observed.Cancel();
+        Check(distinct && !cancelled &&
+                  capturedUsage == (desc.usage | rhi::TextureUsage::CopySource) &&
+                  std::get<TextureSpec>(plan.GetResources().front().spec).texture.usage ==
+                      desc.usage,
+              "captured transient must acquire storage with its augmented usage and matching key");
+    }
+
     enum class CopyRecording
     {
         Empty,
@@ -488,6 +595,8 @@ int main()
     try
     {
         TestRetryAndCancellation();
+        TestCaptureSettlement();
+        TestCaptureTransientUsage();
         TestEndFailure();
         TestTerminalFault(rhi::RhiErrorKind::ExecutionUnknown);
         TestTerminalFault(rhi::RhiErrorKind::DeviceLost);

@@ -2,6 +2,7 @@
 #include <BindlessProbe/DualStageSampling.h>
 #include <BindlessProbe/GenerateVertices.h>
 #include <BindlessProbe/ReverseZ.h>
+#include <BindlessProbe/ShiftGeneratedVertices.h>
 #include <origo/rendergraph/Execution.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -55,7 +57,7 @@ namespace
         }
     }
 
-    template <typename T> T Take(std::variant<T, rhi::RhiError> result)
+    template <typename T, typename... Errors> T Take(std::variant<T, Errors...> result)
     {
         if (const auto* error = std::get_if<rhi::RhiError>(&result))
         {
@@ -222,11 +224,15 @@ namespace
             graph.Export(write.version, {Usage::HostRead}, rows);
         }
 
-        std::pair<SubmittedGraph, SynchronizationPlan> Run()
+        std::pair<SubmittedGraph, SynchronizationPlan>
+        Run(CapturePool* captures = nullptr, std::span<const CaptureRequest> requests = {})
         {
             const auto plan = std::get<ExecutionPlan>(
                 graph.Compile({.textureSubresources = true, .combinedShaderReadStages = true}));
-            auto batch = Take(RecordOffscreen(graph, plan, device, imports, callbacks, &pool));
+            auto batch =
+                captures ? Take(RecordOffscreen(graph, plan, device, imports, callbacks, &pool,
+                                                *captures, requests))
+                         : Take(RecordOffscreen(graph, plan, device, imports, callbacks, &pool));
             if (const auto error = batch.GetRecordingError())
             {
                 static_cast<void>(batch.Cancel());
@@ -251,6 +257,7 @@ namespace
             Require(Take(device.GetGraphicsQueue().Wait(sent.point, kWaitNs)) ==
                         rhi::CompletionStatus::Completed,
                     "graph GPU work timed out");
+            run = batch.GetRunRecord();
             return {std::move(sent), batch.GetSynchronization()};
         }
 
@@ -269,9 +276,11 @@ namespace
         std::vector<ImportBinding> imports;
         std::vector<PassCallback> callbacks;
         ResourceIndex resourceCount = 0;
+        GraphRunRecord run;
     };
 
-    void CheckGeneratedVertices(rhi::Device& device, const std::filesystem::path& shaders)
+    void CheckGeneratedVertices(rhi::Device& device, const std::filesystem::path& shaders,
+                                bool observe)
     {
         namespace cs = shader::ids::BindlessProbe::GenerateVertices;
         namespace gs = shader::ids::BindlessProbe::DrawGeneratedVertices;
@@ -293,9 +302,11 @@ namespace
                           gs::kDefaultFragmentPassSizeBytes, gs::kDefaultFragmentPushSizeBytes);
         Fixture fixture(device);
         auto& graph = fixture.graph;
-        auto vertices = fixture.Buffer("Generated vertices",
-                                       {range.sizeBytes, MemoryUsage::GpuOnly,
-                                        BufferUsage::ShaderRead | BufferUsage::ShaderReadWrite});
+        auto vertices = fixture.Buffer(
+            "Generated vertices",
+            {range.sizeBytes, MemoryUsage::GpuOnly,
+             BufferUsage::ShaderRead | BufferUsage::ShaderReadWrite | BufferUsage::CopySource});
+        std::vector<CaptureRequest> requests;
         for (uint32_t index = 0; index < 2; ++index)
         {
             const auto generate =
@@ -304,6 +315,7 @@ namespace
                 graph.Write(generate, vertices, {Usage::StructuredUav, Stage::ComputeShader}, range,
                             WriteCoverage::FullOverwrite);
             vertices = write.version;
+            requests.push_back({write.token, CapturePosition::After, range});
             const auto computeHandle = compute.GetHandle();
             fixture.callbacks.push_back(
                 {generate,
@@ -314,13 +326,18 @@ namespace
                                          write.token, Kind::StructuredBufferUav,
                                          offsetof(Push, descriptorIndex), range, stride}};
                                      Check(context.Dispatch(computeHandle, {1, 1, 1},
-                                                            {.push = Bytes(push), .views = views}));
+                                                            {.push = Bytes(push), .views = views},
+                                                            "Generate triangle"));
                                  }}});
 
             const auto target = fixture.Texture("Color", kTarget);
             const auto draw = graph.AddPass(index == 0 ? "Draw A" : "Draw B", PassKind::Graphics);
             const auto read =
                 graph.Read(draw, vertices, {Usage::ShaderResource, Stage::VertexShader}, range);
+            if (index == 0)
+            {
+                requests.push_back({read, CapturePosition::Before, range});
+            }
             const auto color = graph.UseAttachment(draw, target, {}, {.clearColor = {0, 0, 0, 1}});
             const auto graphicsHandle = graphics.GetHandle();
             fixture.callbacks.push_back(
@@ -332,16 +349,24 @@ namespace
                                                                   offsetof(Push, descriptorIndex),
                                                                   range, stride}};
                                Check(context.Draw(color.token, graphicsHandle, kDraw,
-                                                  {.push = Bytes(push), .views = views}));
+                                                  {.push = Bytes(push), .views = views},
+                                                  "Draw triangle"));
                            }}});
             fixture.Capture(color.version);
         }
 
-        const auto [output, sync] = fixture.Run();
+        // Duplicate the same observation without increasing its slot or byte budget.
+        requests.push_back(requests.front());
+        CapturePool captures(device, {3, 3 * range.sizeBytes});
+        auto [output, sync] = observe ? fixture.Run(&captures, requests) : fixture.Run();
         const auto hazards = [&](HazardKind kind)
         {
-            return std::ranges::count_if(sync.hazards, [kind](const GpuHazard& item)
-                                         { return item.resource == 0 && item.kind == kind; });
+            return std::ranges::count_if(sync.hazards,
+                                         [kind](const GpuHazard& item)
+                                         {
+                                             return item.resource == 0 && item.kind == kind &&
+                                                    item.later.boundary != Boundary::Capture;
+                                         });
         };
         Require(hazards(HazardKind::ReadAfterWrite) == 2 &&
                     hazards(HazardKind::WriteAfterRead) == 1,
@@ -351,6 +376,112 @@ namespace
         fixture.PixelAt(output.readbacks.at(1), 5, 5, kBlack);
         fixture.PixelAt(output.readbacks.at(1), 21, 5, kCyan);
         std::cout << "48-byte vertices: A red/black, B black/cyan\n";
+        Require(fixture.run.point && fixture.run.point->GetValue() == output.point.GetValue() &&
+                    fixture.run.commands.size() == 4 &&
+                    fixture.run.commands[1].accesses.size() == 2,
+                "runtime command, binding, and submission evidence is incomplete");
+        if (observe)
+        {
+            Require(output.captures.size() == 3 && fixture.run.captures.size() == 3 &&
+                        output.captures.front().GetCapture().requests.size() == 2,
+                    "capture requests did not share only the identical copy");
+            const auto producedA = Take(output.captures[0].Read());
+            const auto drawnA = Take(output.captures[1].Read());
+            const auto producedB = Take(output.captures[2].Read());
+            constexpr std::array a{-0.875f, 0.75f, 1.0f,    0.0f,   -0.125f, 0.75f,
+                                   1.0f,    0.0f,  -0.875f, -0.75f, 1.0f,    0.0f};
+            constexpr std::array b{0.125f, 0.75f, 0.0f,   1.0f,   0.875f, 0.75f,
+                                   0.0f,   1.0f,  0.125f, -0.75f, 0.0f,   1.0f};
+            Require(producedA.bytes == drawnA.bytes &&
+                        std::ranges::equal(producedA.bytes, Bytes(a)) &&
+                        std::ranges::equal(producedB.bytes, Bytes(b)) &&
+                        producedA.capture.version == drawnA.capture.version &&
+                        producedA.capture.version != producedB.capture.version &&
+                        producedB.point.GetValue() == output.point.GetValue(),
+                    "pass observations disagreed with the reference versions or vertex bytes");
+            std::cout << "Capture verified 48 bytes at after(Generate A), before(Draw A), and "
+                         "after(Generate B)\n";
+        }
+        else
+        {
+            Require(output.captures.empty() && fixture.run.captures.empty() &&
+                        sync.captures.empty(),
+                    "disabled capture inserted observation work");
+        }
+    }
+
+    void CheckInPlaceCapture(rhi::Device& device, const std::filesystem::path& shaders)
+    {
+        namespace init = shader::ids::BindlessProbe::GenerateVertices;
+        namespace shift = shader::ids::BindlessProbe::ShiftGeneratedVertices;
+        using Push = BindlessProbeAbi::GeneratedVerticesPush;
+        constexpr auto stride = sizeof(BindlessProbeAbi::GeneratedVertex);
+        constexpr BufferRange range{0, 3 * stride};
+        const auto pipeline =
+            [&](const char* file, shader::ShaderIdentity identity, uint64_t variant)
+        {
+            Program program(device, shaders / file, identity, variant);
+            const auto entry = program.Entry(shader::ShaderStage::Compute);
+            return Take(device.CreateComputePipeline(
+                {program.Describe(entry, rhi::ShaderStage::Compute, 0, sizeof(Push)),
+                 entry.threadGroupSize}));
+        };
+        const auto populate =
+            pipeline("GenerateVertices.orsc", {init::kProgramId, init::kLayoutSignature},
+                     init::kDefaultVariantId);
+        const auto modify =
+            pipeline("ShiftGeneratedVertices.orsc", {shift::kProgramId, shift::kLayoutSignature},
+                     shift::kDefaultVariantId);
+        Fixture fixture(device);
+        auto& graph = fixture.graph;
+        const auto buffer =
+            fixture.Buffer("In-place vertices",
+                           {range.sizeBytes, MemoryUsage::GpuOnly, BufferUsage::ShaderReadWrite});
+        const auto initial = graph.AddPass("Populate", PassKind::Compute);
+        const AccessUse uav{Usage::StructuredUav, Stage::ComputeShader};
+        const auto written = graph.Write(initial, buffer, uav, range, WriteCoverage::FullOverwrite);
+        const auto update = graph.AddPass("Shift in place", PassKind::Compute);
+        const auto shifted = graph.ReadWrite(update, written.version, uav, range);
+        const auto record =
+            [&](PassHandle pass, AccessToken token, rhi::ComputePipelineHandle shader)
+        {
+            fixture.callbacks.push_back(
+                {pass, ComputeCallback{
+                           [=](ComputeContext& context)
+                           {
+                               const Push push{};
+                               const std::array views{ViewBinding{token, Kind::StructuredBufferUav,
+                                                                  offsetof(Push, descriptorIndex),
+                                                                  range, stride}};
+                               Check(context.Dispatch(shader, {1, 1, 1},
+                                                      {.push = Bytes(push), .views = views}));
+                           }}});
+        };
+        record(initial, written.token, populate.GetHandle());
+        record(update, shifted.token, modify.GetHandle());
+        const std::array requests{CaptureRequest{shifted.token, CapturePosition::Before, range},
+                                  CaptureRequest{shifted.token, CapturePosition::After, range}};
+        CapturePool captures(device, {2, 2 * range.sizeBytes});
+        auto [output, sync] = fixture.Run(&captures, requests);
+        const auto before = Take(output.captures.at(0).Read());
+        const auto after = Take(output.captures.at(1).Read());
+        Require(before.bytes.size() == range.sizeBytes && after.bytes.size() == range.sizeBytes &&
+                    before.capture.version.version + 1 == after.capture.version.version &&
+                    before.point.GetValue() == after.point.GetValue() &&
+                    before.bytes != after.bytes,
+                "before/after observations did not preserve separate contents and receipts");
+        std::array<float, 12> expected{};
+        std::memcpy(expected.data(), before.bytes.data(), before.bytes.size());
+        for (size_t vertex = 0; vertex < 3; ++vertex)
+        {
+            expected[vertex * 4] += 1.0f;
+        }
+        Require(std::ranges::equal(after.bytes, Bytes(expected)) &&
+                    std::get<rhi::BufferDesc>(fixture.run.allocatedResources.front().spec).usage ==
+                        (BufferUsage::ShaderReadWrite | BufferUsage::CopySource) &&
+                    sync.captures.size() == 2,
+                "in-place GPU update or observation allocation was incorrect");
+        std::cout << "In-place before/after copies verified against the same submission\n";
     }
 
     void CheckSampling(rhi::Device& device, const std::filesystem::path& shaders)
@@ -493,8 +624,15 @@ namespace
                                       {.push = Bytes(push), .views = views, .samplers = samplers}));
                               }}});
         fixture.Capture(color.version, desc, targetMip);
+        const std::array observations{
+            CaptureRequest{color.token, CapturePosition::After, targetMip}};
+        CapturePool captures(device, {1, Take(device.GetCopyFootprint(desc)).sizeBytes});
 
-        const auto [output, sync] = fixture.Run();
+        auto [output, sync] = fixture.Run(&captures, observations);
+        const auto observed = Take(output.captures.at(0).Read());
+        Require(observed.extent == rhi::Extent2D{desc.width, desc.height} &&
+                    observed.bytes.size() == size_t{desc.width} * desc.height * sizeof(Pixel),
+                "texture capture did not strip row pitch padding");
         using Layout = rhi::ImageLayout;
         const auto rangeWas = [&](PassIndex pass, TextureRange range, Layout before, Layout after)
         {
@@ -515,6 +653,16 @@ namespace
                 "unexpected mip chain barrier");
         fixture.PixelAt(output.readbacks.at(0), 5, 5, {0, 255, 0, 255});
         fixture.PixelAt(output.readbacks.at(0), 21, 5, kBlack);
+        const auto pixels =
+            Take(device.MapReadback(output.readbacks[0].buffer, output.readbacks[0].record));
+        const size_t rowBytes = desc.width * sizeof(Pixel);
+        for (uint32_t row = 0; row < desc.height; ++row)
+        {
+            Require(std::ranges::equal(std::span{observed.bytes}.subspan(row * rowBytes, rowBytes),
+                                       pixels.GetBytes().subspan(
+                                           row * pixels.GetLayout().rowPitchBytes, rowBytes)),
+                    "pass capture and business readback disagreed");
+        }
         std::cout << "Texture graph barriers:\n" << DumpSynchronization(sync);
     }
 
@@ -714,7 +862,9 @@ try
         selection, "RenderGraph device", [&](const rhi::AdapterId& adapter)
         { return instance.CreateDevice(adapter, {.bindless = bindless}); }));
     std::cout << device.GetAdapterInfo().name << '\n';
-    CheckGeneratedVertices(device, argv[2]);
+    CheckGeneratedVertices(device, argv[2], false);
+    CheckGeneratedVertices(device, argv[2], true);
+    CheckInPlaceCapture(device, argv[2]);
     CheckSampling(device, argv[2]);
     CheckSubresourceSampling(device, argv[2]);
     CheckSubresourceLayers(device);

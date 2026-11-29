@@ -1,4 +1,5 @@
 add_library(origo_rendergraph STATIC
+    Capture.cpp
     Compile.cpp
     Graph.cpp
     GraphDump.cpp
@@ -13,16 +14,17 @@ target_link_libraries(origo_rendergraph PUBLIC origo::core)
 target_include_directories(origo_rendergraph PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src/rhi/include>")
 target_sources(origo_rendergraph PUBLIC
     FILE_SET HEADERS BASE_DIRS include FILES
+        include/origo/rendergraph/Capture.h
         include/origo/rendergraph/Graph.h
         include/origo/rendergraph/Synchronization.h
 )
 if(TARGET origo_rhi)
-    target_sources(origo_rendergraph PRIVATE Execution.cpp ExecutionBatch.cpp TransientPool.cpp)
+    target_sources(origo_rendergraph PRIVATE CaptureReadback.cpp Execution.cpp ExecutionBatch.cpp TransientPool.cpp)
     target_sources(origo_rendergraph PUBLIC FILE_SET HEADERS FILES
         include/origo/rendergraph/Execution.h include/origo/rendergraph/TransientPool.h)
     target_link_libraries(origo_rendergraph PRIVATE origo::rhi)
 else()
-    origo_exclude_sources(Execution.cpp ExecutionBatch.cpp TransientPool.cpp
+    origo_exclude_sources(CaptureReadback.cpp Execution.cpp ExecutionBatch.cpp TransientPool.cpp
         include/origo/rendergraph/Execution.h include/origo/rendergraph/TransientPool.h)
 endif()
 origo_source_tree(origo_rendergraph .)

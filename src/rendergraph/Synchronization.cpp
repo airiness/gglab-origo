@@ -267,8 +267,9 @@ namespace origo::rendergraph
         {
         public:
             Planner(const ExecutionPlan& logical,
-                    std::span<const std::vector<FinalAccess>> transientAccess)
-                : m_Logical(logical), m_TransientAccess(transientAccess)
+                    std::span<const std::vector<FinalAccess>> transientAccess,
+                    std::span<const PlannedCapture> captures)
+                : m_Logical(logical), m_TransientAccess(transientAccess), m_Captures(captures)
             {
             }
 
@@ -280,8 +281,13 @@ namespace origo::rendergraph
                 }
 
                 const auto passes = m_Logical.GetPasses();
+                m_Result.captures.resize(m_Captures.size());
                 for (PassIndex pass = 0; pass < passes.size(); ++pass)
                 {
+                    if (auto error = Observe(pass, CapturePosition::Before))
+                    {
+                        return *error;
+                    }
                     for (size_t access = 0; access < passes[pass].accesses.size(); ++access)
                     {
                         if (auto error = Visit(passes[pass].accesses[access],
@@ -289,6 +295,10 @@ namespace origo::rendergraph
                         {
                             return *error;
                         }
+                    }
+                    if (auto error = Observe(pass, CapturePosition::After))
+                    {
+                        return *error;
                     }
                 }
                 const auto exports = m_Logical.GetExports();
@@ -322,6 +332,105 @@ namespace origo::rendergraph
             }
 
         private:
+            std::optional<GraphDiagnostic> Observe(PassIndex pass, CapturePosition position)
+            {
+                constexpr Scope copyRead{Stage::Copy, Access::CopyRead};
+                for (size_t index = 0; index < m_Captures.size(); ++index)
+                {
+                    const auto& capture = m_Captures[index];
+                    if (capture.pass != pass || capture.position != position)
+                    {
+                        continue;
+                    }
+                    const auto resource = capture.version.resource;
+                    auto& barriers = m_Result.captures[index];
+                    const AccessLocation observation{Boundary::Capture, index};
+                    for (const auto& [range, state] : m_State[resource])
+                    {
+                        if (!detail::Intersect(range, capture.range))
+                        {
+                            continue;
+                        }
+
+                        std::vector<Scope> sources;
+                        if (!state.layout && state.writer)
+                        {
+                            AddScope(sources, state.writer->scope);
+                        }
+                        for (const auto& reader : state.readers)
+                        {
+                            AddScope(sources, reader.scope);
+                        }
+                        if (sources.empty() && state.last)
+                        {
+                            AddScope(sources, state.last->scope);
+                        }
+
+                        auto restore = sources;
+                        for (const auto scope : state.visible)
+                        {
+                            AddScope(restore, scope);
+                        }
+                        if (state.layout)
+                        {
+                            if (*state.layout == Layout::CopySource)
+                            {
+                                continue;
+                            }
+                            if (*state.layout == Layout::Undefined || sources.size() != 1 ||
+                                restore.size() != 1)
+                            {
+                                return GraphDiagnostic{DiagnosticLayer::Capability,
+                                                       DiagnosticCode::UnsupportedSynchronization,
+                                                       pass,
+                                                       capture.version,
+                                                       capture.range,
+                                                       {}};
+                            }
+                        }
+
+                        // Fold the observation into the existing scopes before resuming the graph.
+                        // This retains the graph's layout and visibility contract at its exports.
+                        std::vector<size_t> hazards;
+                        if (state.writer)
+                        {
+                            hazards.push_back(m_Result.hazards.size());
+                            m_Result.hazards.push_back({HazardKind::ReadAfterWrite, resource,
+                                                        state.writer->location, observation,
+                                                        range});
+                        }
+                        if (state.layout)
+                        {
+                            hazards.push_back(m_Result.hazards.size());
+                            m_Result.hazards.push_back({HazardKind::LayoutTransition, resource,
+                                                        state.last->location, observation, range});
+                        }
+                        for (const auto scope : sources)
+                        {
+                            PlannedBarrier barrier{resource, pass, range,  scope,
+                                                   copyRead, {},   hazards};
+                            if (state.layout)
+                            {
+                                barrier.texture = rhi::TextureTransition{
+                                    *state.layout, Layout::CopySource, scope, copyRead};
+                            }
+                            barriers.beforeCopy.push_back(std::move(barrier));
+                        }
+                        for (const auto scope : restore)
+                        {
+                            PlannedBarrier barrier{resource, pass, range, copyRead, scope, {}, {}};
+                            if (state.layout)
+                            {
+                                barrier.texture = rhi::TextureTransition{
+                                    Layout::CopySource, *state.layout, copyRead, scope};
+                            }
+                            barriers.afterCopy.push_back(std::move(barrier));
+                        }
+                    }
+                }
+                return {};
+            }
+
             std::optional<GraphDiagnostic> Initialize()
             {
                 const auto resources = m_Logical.GetResources();
@@ -359,6 +468,26 @@ namespace origo::rendergraph
                 for (const auto& access : m_Logical.GetExports())
                 {
                     partitionAccess(access);
+                }
+
+                for (const auto& capture : m_Captures)
+                {
+                    const auto resource = capture.version.resource;
+                    if (resource >= resources.size() ||
+                        capture.pass >= m_Logical.GetPasses().size() ||
+                        !detail::Contains(detail::WholeRange(resources[resource]), capture.range))
+                    {
+                        return GraphDiagnostic{DiagnosticLayer::Capability,
+                                               DiagnosticCode::UnsupportedSynchronization,
+                                               capture.pass,
+                                               capture.version,
+                                               capture.range,
+                                               {}};
+                    }
+                    if (std::holds_alternative<TextureRange>(capture.range))
+                    {
+                        Split(partitions[resource], capture.range);
+                    }
                 }
 
                 m_State.resize(resources.size());
@@ -577,14 +706,49 @@ namespace origo::rendergraph
             const ExecutionPlan& m_Logical;
             std::span<const std::vector<FinalAccess>> m_TransientAccess;
             std::vector<std::vector<RangeState>> m_State;
+            std::span<const PlannedCapture> m_Captures;
             SynchronizationPlan m_Result;
         };
     }
 
     std::variant<SynchronizationPlan, GraphDiagnostic>
     PlanSynchronization(const ExecutionPlan& plan,
-                        std::span<const std::vector<FinalAccess>> transientAccess)
+                        std::span<const std::vector<FinalAccess>> transientAccess,
+                        std::span<const PlannedCapture> captures)
     {
-        return Planner(plan, transientAccess).Build();
+        return Planner(plan, transientAccess, captures).Build();
+    }
+
+    std::variant<GraphSnapshot, GraphDiagnostic> SnapshotGraph(const ExecutionPlan& plan)
+    {
+        auto sync = PlanSynchronization(plan);
+        if (const auto* error = std::get_if<GraphDiagnostic>(&sync))
+        {
+            return *error;
+        }
+        const auto resources = plan.GetResources();
+        const auto passes = plan.GetPasses();
+        const auto exports = plan.GetExports();
+        const auto contents = plan.GetFinalContents();
+        GraphSnapshot snapshot{.resources = {resources.begin(), resources.end()},
+                               .passes = {passes.begin(), passes.end()},
+                               .exports = {exports.begin(), exports.end()},
+                               .finalContents = {contents.begin(), contents.end()},
+                               .lifetimes =
+                                   std::vector<std::optional<ResourceLifetime>>(resources.size()),
+                               .synchronization = std::get<SynchronizationPlan>(std::move(sync))};
+        for (size_t pass = 0; pass < passes.size(); ++pass)
+        {
+            for (const auto& access : passes[pass].accesses)
+            {
+                auto& lifetime = snapshot.lifetimes[access.input.resource];
+                if (!lifetime)
+                {
+                    lifetime = ResourceLifetime{pass, pass};
+                }
+                lifetime->last = pass;
+            }
+        }
+        return snapshot;
     }
 }

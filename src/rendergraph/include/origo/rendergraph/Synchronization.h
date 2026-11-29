@@ -1,6 +1,6 @@
 #pragma once
 
-#include <origo/rendergraph/Graph.h>
+#include <origo/rendergraph/Capture.h>
 
 namespace origo::rendergraph
 {
@@ -8,7 +8,8 @@ namespace origo::rendergraph
     {
         Import,
         Pass,
-        Export
+        Export,
+        Capture
     };
 
     struct AccessLocation
@@ -55,16 +56,45 @@ namespace origo::rendergraph
         std::vector<rhi::AccessScope> scopes;
     };
 
+    struct CaptureBarriers
+    {
+        std::vector<PlannedBarrier> beforeCopy;
+        std::vector<PlannedBarrier> afterCopy;
+    };
+
     struct SynchronizationPlan
     {
         std::vector<GpuHazard> hazards;
         std::vector<PlannedBarrier> barriers;
         // Same order as the logical plan's resources. Textures have disjoint range states.
         std::vector<std::vector<FinalAccess>> finalAccess;
+        // Same order as the resolved captures.
+        std::vector<CaptureBarriers> captures;
     };
 
     [[nodiscard]] std::variant<SynchronizationPlan, GraphDiagnostic>
     PlanSynchronization(const ExecutionPlan& plan,
-                        std::span<const std::vector<FinalAccess>> transientAccess = {});
+                        std::span<const std::vector<FinalAccess>> transientAccess = {},
+                        std::span<const PlannedCapture> captures = {});
+    struct ResourceLifetime
+    {
+        PassIndex first;
+        PassIndex last;
+    };
+
+    struct GraphSnapshot
+    {
+        uint32_t schemaVersion = 1;
+        std::vector<PlannedResource> resources;
+        std::vector<PlannedPass> passes;
+        std::vector<PlannedAccess> exports;
+        std::vector<std::vector<ContentSource>> finalContents;
+        std::vector<std::optional<ResourceLifetime>> lifetimes;
+        SynchronizationPlan synchronization;
+    };
+
+    [[nodiscard]] std::variant<GraphSnapshot, GraphDiagnostic>
+    SnapshotGraph(const ExecutionPlan& plan);
+
     [[nodiscard]] std::string DumpSynchronization(const SynchronizationPlan& plan);
 }

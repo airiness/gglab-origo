@@ -110,8 +110,9 @@ namespace origo::rendergraph
         : m_Queue(std::exchange(other.m_Queue, nullptr)), m_List(std::move(other.m_List)),
           m_Sync(std::move(other.m_Sync)), m_Updates(std::move(other.m_Updates)),
           m_Readbacks(std::move(other.m_Readbacks)), m_Pool(std::exchange(other.m_Pool, nullptr)),
-          m_Leases(std::move(other.m_Leases)), m_Allocations(std::move(other.m_Allocations)),
-          m_Error(std::move(other.m_Error)), m_CancelOnly(other.m_CancelOnly)
+          m_Leases(std::move(other.m_Leases)), m_Run(std::move(other.m_Run)),
+          m_Captures(std::move(other.m_Captures)), m_Error(std::move(other.m_Error)),
+          m_CancelOnly(other.m_CancelOnly)
     {
         other.m_List.reset();
     }
@@ -164,6 +165,11 @@ namespace origo::rendergraph
             {
                 m_List.reset();
                 SettlePool({}, true);
+                for (auto& capture : m_Captures)
+                {
+                    capture.Quarantine(error->kind);
+                }
+                m_Captures.clear();
             }
             return std::move(*error);
         }
@@ -178,7 +184,12 @@ namespace origo::rendergraph
         m_Updates.clear();
         m_List.reset();
         SettlePool(point, false);
-        return SubmittedGraph{point, std::move(m_Readbacks)};
+        m_Run.point = point;
+        for (auto& capture : m_Captures)
+        {
+            capture.SetSubmitted(point);
+        }
+        return SubmittedGraph{point, std::move(m_Readbacks), std::move(m_Captures)};
     }
 
     std::optional<rhi::RhiError> ExecutionBatch::Cancel()
@@ -200,6 +211,11 @@ namespace origo::rendergraph
             {
                 m_List.reset();
                 SettlePool({}, true);
+                for (auto& capture : m_Captures)
+                {
+                    capture.Quarantine(error->kind);
+                }
+                m_Captures.clear();
             }
             return std::move(*error);
         }
@@ -207,6 +223,7 @@ namespace origo::rendergraph
         SettlePool({}, false);
         m_Updates.clear();
         m_Readbacks.clear();
+        m_Captures.clear();
         return {};
     }
 }

@@ -5,6 +5,7 @@
 #include <origo/rhi/Queue.h>
 
 #include <functional>
+#include <memory>
 
 namespace origo::rhi
 {
@@ -81,7 +82,8 @@ namespace origo::rendergraph
         [[nodiscard]] std::optional<rhi::RhiError> Draw(AccessToken color,
                                                         rhi::GraphicsPipelineHandle pipeline,
                                                         const rhi::DrawArguments& arguments,
-                                                        const ShaderBindings& bindings = {});
+                                                        const ShaderBindings& bindings = {},
+                                                        std::string_view name = {});
 
     private:
         friend class detail::Recorder;
@@ -96,7 +98,8 @@ namespace origo::rendergraph
         ComputeContext& operator=(const ComputeContext&) = delete;
         [[nodiscard]] std::optional<rhi::RhiError> Dispatch(rhi::ComputePipelineHandle pipeline,
                                                             std::array<uint32_t, 3> groups,
-                                                            const ShaderBindings& bindings = {});
+                                                            const ShaderBindings& bindings = {},
+                                                            std::string_view name = {});
 
     private:
         friend class detail::Recorder;
@@ -140,10 +143,114 @@ namespace origo::rendergraph
         rhi::ReadbackRecord record;
     };
 
+    namespace detail
+    {
+        struct CaptureSlot;
+    }
+
+    struct CaptureBudget
+    {
+        size_t slots;
+        uint64_t bytes;
+    };
+
+    struct CaptureData
+    {
+        PlannedCapture capture;
+        rhi::SyncPoint point;
+        std::optional<rhi::Extent2D> extent;
+        // Buffer bytes or tightly packed RGBA8 texels.
+        std::vector<std::byte> bytes;
+    };
+
+    // The device outlives the pool and any submitted captures. All access is on the device thread.
+    class CapturePool
+    {
+    public:
+        CapturePool(rhi::Device& device, CaptureBudget budget);
+        CapturePool(const CapturePool&) = delete;
+        CapturePool& operator=(const CapturePool&) = delete;
+
+    private:
+        friend class detail::Recorder;
+        using Slot = std::shared_ptr<detail::CaptureSlot>;
+        std::variant<Slot, std::monostate, rhi::RhiError> Acquire(uint64_t bytes);
+
+        rhi::Device* m_Device;
+        CaptureBudget m_Budget;
+        std::vector<Slot> m_Slots;
+        uint64_t m_Bytes = 0;
+    };
+
+    class CaptureReadback
+    {
+    public:
+        CaptureReadback(CaptureReadback&&) noexcept = default;
+        CaptureReadback& operator=(CaptureReadback&&) noexcept = default;
+        [[nodiscard]] const PlannedCapture& GetCapture() const { return m_Capture; }
+        [[nodiscard]] std::optional<rhi::SyncPoint> GetPoint() const { return m_Point; }
+        // Read can be retried after GPU completion. On success the returned bytes own their storage.
+        [[nodiscard]] std::variant<CaptureData, rhi::RhiError> Read();
+        void Discard() noexcept { m_Slot.reset(); }
+
+    private:
+        friend class detail::Recorder;
+        friend class ExecutionBatch;
+        CaptureReadback(rhi::Device& device, PlannedCapture capture,
+                        std::shared_ptr<detail::CaptureSlot> slot, rhi::BufferImageLayout layout);
+        [[nodiscard]] rhi::BufferHandle Buffer() const;
+        void SetSubmitted(rhi::SyncPoint point) noexcept;
+        void Quarantine(rhi::RhiErrorKind kind) noexcept;
+
+        rhi::Device* m_Device;
+        PlannedCapture m_Capture;
+        std::shared_ptr<detail::CaptureSlot> m_Slot;
+        rhi::BufferImageLayout m_Layout;
+        std::optional<rhi::ReadbackRecord> m_Record;
+        std::optional<rhi::SyncPoint> m_Point;
+    };
+
+    struct RecordedCommand
+    {
+        PassIndex pass;
+        std::string name;
+        std::variant<rhi::DrawArguments, std::array<uint32_t, 3>> arguments;
+        // Indices of the resolved accesses in this pass's logical plan.
+        std::vector<size_t> accesses;
+    };
+
+    struct RecordedBarrier
+    {
+        PlannedBarrier barrier;
+        std::optional<size_t> capture;
+        bool afterCopy = false;
+    };
+
+    struct RecordedReadbackBarrier
+    {
+        size_t capture;
+        rhi::AccessScope source;
+        rhi::AccessScope destination;
+    };
+
+    struct GraphRunRecord
+    {
+        uint32_t schemaVersion = 1;
+        std::vector<PassIndex> passes;
+        std::vector<TransientAllocation> allocations;
+        std::vector<PlannedResource> allocatedResources;
+        std::vector<RecordedBarrier> barriers;
+        std::vector<PlannedCapture> captures;
+        std::vector<RecordedReadbackBarrier> readbackBarriers;
+        std::vector<RecordedCommand> commands;
+        std::optional<rhi::SyncPoint> point;
+    };
+
     struct SubmittedGraph
     {
         rhi::SyncPoint point;
         std::vector<RecordedReadback> readbacks;
+        std::vector<CaptureReadback> captures;
     };
 
     struct SubmitNotEnqueued
@@ -165,8 +272,9 @@ namespace origo::rendergraph
         [[nodiscard]] const SynchronizationPlan& GetSynchronization() const { return m_Sync; }
         [[nodiscard]] std::span<const TransientAllocation> GetTransientAllocations() const
         {
-            return m_Allocations;
+            return m_Run.allocations;
         }
+        [[nodiscard]] const GraphRunRecord& GetRunRecord() const { return m_Run; }
         [[nodiscard]] std::variant<SubmittedGraph, SubmitNotEnqueued, rhi::RhiError> Submit();
         [[nodiscard]] std::optional<rhi::RhiError> Cancel();
 
@@ -195,7 +303,8 @@ namespace origo::rendergraph
         std::vector<RecordedReadback> m_Readbacks;
         TransientPool* m_Pool = nullptr;
         std::vector<Lease> m_Leases;
-        std::vector<TransientAllocation> m_Allocations;
+        GraphRunRecord m_Run;
+        std::vector<CaptureReadback> m_Captures;
         std::optional<rhi::RhiError> m_Error;
         bool m_CancelOnly = false;
     };
@@ -205,4 +314,10 @@ namespace origo::rendergraph
     RecordOffscreen(const Graph& graph, const ExecutionPlan& plan, rhi::Device& device,
                     std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
                     TransientPool* pool = nullptr);
+
+    [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic>
+    RecordOffscreen(const Graph& graph, const ExecutionPlan& plan, rhi::Device& device,
+                    std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
+                    TransientPool* pool, CapturePool& capturePool,
+                    std::span<const CaptureRequest> captures);
 }
