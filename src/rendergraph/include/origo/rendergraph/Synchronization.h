@@ -9,7 +9,8 @@ namespace origo::rendergraph
         Import,
         Pass,
         Export,
-        Observation
+        Observation,
+        ObservationRestore
     };
 
     struct AccessLocation

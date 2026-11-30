@@ -35,6 +35,9 @@ namespace origo::rendergraph
             std::vector<PriorAccess> readers;
             std::vector<Scope> visible;
             std::optional<PriorAccess> last;
+            // Sequential texture barriers must cover the previous barrier's full destination stage mask.
+            std::optional<PriorAccess> lastTextureBarrier;
+            std::optional<size_t> copySourceBarrier;
         };
 
         struct RangeState
@@ -394,10 +397,48 @@ namespace origo::rendergraph
                     const auto resource = observation.version.resource;
                     auto& barriers = m_Result.observations[index];
                     const AccessLocation location{Boundary::Observation, index};
-                    for (const auto& [range, state] : m_State[resource])
+                    for (auto& [range, state] : m_State[resource])
                     {
                         if (!detail::Intersect(range, observation.range))
                         {
+                            continue;
+                        }
+
+                        const auto previous = state.last
+                                                  ? state.last->location
+                                                  : AccessLocation{Boundary::Import, resource};
+                        const auto addHazard =
+                            [&](HazardKind kind, AccessLocation earlier, AccessLocation later)
+                        {
+                            const auto hazard = m_Result.hazards.size();
+                            m_Result.hazards.push_back({kind, resource, earlier, later, range});
+                            return hazard;
+                        };
+                        std::vector<size_t> hazards;
+                        if (state.writer)
+                        {
+                            hazards.push_back(addHazard(HazardKind::ReadAfterWrite,
+                                                        state.writer->location, location));
+                        }
+                        if (state.layout == Layout::CopySource)
+                        {
+                            // Reuse copy visibility and retain the reader for the next transition.
+                            const auto visibleFrom =
+                                state.lastTextureBarrier
+                                    ? state.lastTextureBarrier->location
+                                    : AccessLocation{Boundary::Import, resource};
+                            const auto readHazard =
+                                hazards.empty()
+                                    ? addHazard(HazardKind::Visibility, visibleFrom, location)
+                                    : hazards.front();
+                            if (state.copySourceBarrier)
+                            {
+                                m_Result.barriers[*state.copySourceBarrier].hazards.push_back(
+                                    readHazard);
+                            }
+                            const PriorAccess reader{location, copyRead};
+                            state.readers.push_back(reader);
+                            state.last = reader;
                             continue;
                         }
 
@@ -414,44 +455,42 @@ namespace origo::rendergraph
                         {
                             AddScope(sources, state.last->scope);
                         }
+                        if (state.lastTextureBarrier && !sources.empty())
+                        {
+                            sources.front().stage =
+                                sources.front().stage | state.lastTextureBarrier->scope.stage;
+                        }
 
                         auto restore = sources;
                         for (const auto scope : state.visible)
                         {
                             AddScope(restore, scope);
                         }
-                        if (state.layout)
+                        if (state.layout && (*state.layout == Layout::Undefined ||
+                                             sources.size() != 1 || restore.size() != 1))
                         {
-                            if (*state.layout == Layout::CopySource)
-                            {
-                                continue;
-                            }
-                            if (*state.layout == Layout::Undefined || sources.size() != 1 ||
-                                restore.size() != 1)
-                            {
-                                return GraphDiagnostic{DiagnosticLayer::Capability,
-                                                       DiagnosticCode::UnsupportedSynchronization,
-                                                       pass,
-                                                       observation.version,
-                                                       observation.range,
-                                                       {}};
-                            }
+                            return GraphDiagnostic{DiagnosticLayer::Capability,
+                                                   DiagnosticCode::UnsupportedSynchronization,
+                                                   pass,
+                                                   observation.version,
+                                                   observation.range,
+                                                   {}};
                         }
 
                         // Fold the observation into the existing scopes before resuming the graph.
                         // This retains the graph's layout and visibility contract at its exports.
-                        std::vector<size_t> hazards;
-                        if (state.writer)
+                        if (state.lastTextureBarrier &&
+                            state.lastTextureBarrier->location.boundary ==
+                                Boundary::ObservationRestore)
                         {
-                            hazards.push_back(m_Result.hazards.size());
-                            m_Result.hazards.push_back({HazardKind::ReadAfterWrite, resource,
-                                                        state.writer->location, location, range});
+                            hazards.push_back(addHazard(HazardKind::Visibility,
+                                                        state.lastTextureBarrier->location,
+                                                        location));
                         }
                         if (state.layout)
                         {
-                            hazards.push_back(m_Result.hazards.size());
-                            m_Result.hazards.push_back({HazardKind::LayoutTransition, resource,
-                                                        state.last->location, location, range});
+                            hazards.push_back(
+                                addHazard(HazardKind::LayoutTransition, previous, location));
                         }
                         for (const auto scope : sources)
                         {
@@ -464,13 +503,23 @@ namespace origo::rendergraph
                             }
                             barriers.beforeCopy.push_back(std::move(barrier));
                         }
+                        if (restore.empty())
+                        {
+                            continue;
+                        }
+                        const AccessLocation restored{Boundary::ObservationRestore, index};
+                        const auto restoreHazard = addHazard(
+                            state.layout ? HazardKind::LayoutTransition : HazardKind::Visibility,
+                            location, restored);
                         for (const auto scope : restore)
                         {
-                            PlannedBarrier barrier{resource, pass, range, copyRead, scope, {}, {}};
+                            PlannedBarrier barrier{resource, pass, range,          copyRead,
+                                                   scope,    {},   {restoreHazard}};
                             if (state.layout)
                             {
                                 barrier.texture = rhi::TextureTransition{
                                     Layout::CopySource, *state.layout, copyRead, scope};
+                                state.lastTextureBarrier = PriorAccess{restored, scope};
                             }
                             barriers.afterCopy.push_back(std::move(barrier));
                         }
@@ -692,11 +741,12 @@ namespace origo::rendergraph
                         addHazard(HazardKind::WriteAfterWrite, state.writer->location);
                     }
                 }
-                if (writes)
+                if (writes || transition)
                 {
                     for (const auto& reader : state.readers)
                     {
-                        if (!SamePass(reader.location, location))
+                        if ((writes || reader.location.boundary == Boundary::Observation) &&
+                            !SamePass(reader.location, location))
                         {
                             addHazard(HazardKind::WriteAfterRead, reader.location);
                         }
@@ -749,6 +799,13 @@ namespace origo::rendergraph
                 {
                     return error();
                 }
+                if (use.layout && !sources.empty() && state.lastTextureBarrier &&
+                    state.lastTextureBarrier->location.boundary == Boundary::ObservationRestore)
+                {
+                    const auto& prior = *state.lastTextureBarrier;
+                    sources.front().stage = sources.front().stage | prior.scope.stage;
+                    addHazard(HazardKind::Visibility, prior.location);
+                }
                 const Scope destination =
                     !writes ? ReadGroup(m_Logical, access, location, use, range) : use.scope;
                 for (const Scope source : sources)
@@ -759,6 +816,10 @@ namespace origo::rendergraph
                     {
                         barrier.texture =
                             rhi::TextureTransition{*state.layout, *use.layout, source, destination};
+                        state.lastTextureBarrier = PriorAccess{location, destination};
+                        state.copySourceBarrier = use.layout == Layout::CopySource
+                                                      ? std::optional{m_Result.barriers.size()}
+                                                      : std::nullopt;
                     }
                     m_Result.barriers.push_back(std::move(barrier));
                 }

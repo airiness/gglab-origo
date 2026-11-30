@@ -211,8 +211,8 @@ namespace
             destination = write.version;
         }
 
-        void Capture(TextureVersion texture, const rhi::TextureDesc& desc = kTarget,
-                     TextureRange range = {})
+        AccessToken Capture(TextureVersion texture, const rhi::TextureDesc& desc = kTarget,
+                            TextureRange range = {})
         {
             const auto footprint = Take(device.GetCopyFootprint(
                 desc, rhi::TextureSubresource{range.firstMip, range.firstLayer}));
@@ -235,6 +235,7 @@ namespace
                                             source, write.token, {0, footprint.rowPitchBytes}));
                                     }}});
             graph.Export(write.version, {Usage::HostRead}, rows);
+            return source;
         }
 
         std::pair<SubmittedGraph, SynchronizationPlan>
@@ -849,6 +850,103 @@ namespace
         return written;
     }
 
+    enum class CaptureSource
+    {
+        ColorAttachment,
+        CopySource,
+        AfterShaderReads,
+        BetweenShaderReads
+    };
+
+    void CheckCrossGraphCapture(rhi::Device& device, const std::filesystem::path& shaders,
+                                CaptureSource source)
+    {
+        using Layout = rhi::ImageLayout;
+        using Access = rhi::Access;
+        constexpr rhi::AccessScope colorWrite{Stage::ColorAttachmentOutput,
+                                              Access::ColorAttachmentWrite};
+        constexpr rhi::AccessScope copyRead{Stage::Copy, Access::CopyRead};
+        auto image = Take(device.CreateTexture(kIntermediate));
+        ImportedResource state(image.GetHandle());
+        CapturePool captures(device, {1, Take(device.GetCopyFootprint(kIntermediate)).sizeBytes});
+        Fixture a(device);
+        const auto written = Produce(a, image.GetHandle(), state, kGreenClear);
+        CaptureRequest request{written.token, CapturePosition::After, TextureRange{}};
+        auto layout = Layout::ColorAttachment;
+        auto scope = colorWrite;
+        std::optional<rhi::OwnedGraphicsPipeline> vertex;
+        std::optional<rhi::OwnedGraphicsPipeline> fragment;
+        if (source == CaptureSource::CopySource)
+        {
+            a.Capture(written.version, kIntermediate);
+            request = {a.Capture(written.version, kIntermediate), CapturePosition::Before,
+                       TextureRange{}};
+            layout = Layout::CopySource;
+            scope = copyRead;
+        }
+        else if (source == CaptureSource::AfterShaderReads ||
+                 source == CaptureSource::BetweenShaderReads)
+        {
+            vertex.emplace(MakeSamplingPipeline(device, shaders, Stage::VertexShader));
+            fragment.emplace(MakeSamplingPipeline(device, shaders, Stage::FragmentShader));
+            const auto output = a.Texture("Preview", kTarget);
+            const auto first =
+                Sample(a, written.version, output, vertex->GetHandle(), Stage::VertexShader);
+            const auto second = Sample(a, written.version, first.color.version,
+                                       fragment->GetHandle(), Stage::FragmentShader);
+            const auto third = Sample(a, written.version, second.color.version, vertex->GetHandle(),
+                                      Stage::VertexShader);
+            const auto anchor =
+                source == CaptureSource::BetweenShaderReads ? second.input : third.input;
+            request = {anchor, CapturePosition::Before, TextureRange{}};
+            layout = Layout::ShaderReadOnly;
+            scope = {kGraphicsReaders, Access::ShaderRead};
+        }
+
+        auto [first, aSync] = a.Run(&captures, std::span{&request, 1}, false);
+        const auto& observed = aSync.observations.at(0);
+        Require(a.run.captures.size() == 1 && first.captures.size() == 1 &&
+                    state.GetSnapshot().ranges.at(0).layout == layout &&
+                    state.GetLastUse()->GetValue() == first.point.GetValue(),
+                "capture must publish the source's business layout at its submission point");
+        if (layout == Layout::CopySource)
+        {
+            Require(observed.beforeCopy.empty() && observed.afterCopy.empty(),
+                    "capture can share an already established copy-source layout");
+        }
+        else
+        {
+            const auto& before = observed.beforeCopy.at(0);
+            const auto& after = observed.afterCopy.at(0);
+            Require(observed.beforeCopy.size() == 1 && observed.afterCopy.size() == 1 &&
+                        before.texture && before.texture->before == layout &&
+                        before.texture->after == Layout::CopySource && before.source == scope &&
+                        before.destination == copyRead && after.texture &&
+                        after.texture->before == Layout::CopySource &&
+                        after.texture->after == layout && after.source == copyRead &&
+                        after.destination == scope,
+                    "observation barriers must order copy reads and restore the business scope");
+        }
+
+        Fixture b(device);
+        const auto overwritten = Produce(b, image.GetHandle(), state, {1, 0, 0, 1});
+        b.Capture(overwritten.version, kIntermediate);
+        const auto [last, bSync] = b.Run();
+        const auto& overwrite = bSync.barriers.at(0);
+        Require(last.point.GetValue() == first.point.GetValue() + 1 && overwrite.resource == 0 &&
+                    overwrite.beforePass == 0 && overwrite.texture &&
+                    overwrite.texture->before == layout &&
+                    overwrite.texture->after == Layout::ColorAttachment &&
+                    overwrite.source == scope && overwrite.destination == colorWrite,
+                "the next submission must order the source scope before overwriting the image");
+        const auto captured = Take(first.captures.at(0).Read());
+        constexpr Pixel green{0, 255, 0, 255};
+        Require(std::ranges::equal(captured.bytes, Bytes(green)),
+                "capture must still contain the pre-overwrite pixel");
+        b.PixelAt(last.readbacks.at(0), 0, 0, kRed);
+        std::cout << "Cross-graph capture handoff passed: " << DumpSynchronization(aSync);
+    }
+
     enum class ReaderOutcome
     {
         Submitted,
@@ -1437,6 +1535,10 @@ try
     CheckCrossGraphReaders(device, argv[2], ReaderOutcome::Submitted);
     CheckCrossGraphReaders(device, argv[2], ReaderOutcome::Cancelled);
     CheckCrossGraphReaders(device, argv[2], ReaderOutcome::MissingVisibility);
+    CheckCrossGraphCapture(device, argv[2], CaptureSource::ColorAttachment);
+    CheckCrossGraphCapture(device, argv[2], CaptureSource::CopySource);
+    CheckCrossGraphCapture(device, argv[2], CaptureSource::AfterShaderReads);
+    CheckCrossGraphCapture(device, argv[2], CaptureSource::BetweenShaderReads);
     CheckExternalReplacement(device, argv[2]);
     Check(std::move(device).Shutdown());
     CheckWindowHandoff(instance.GetBackendKind(), argv[2]);

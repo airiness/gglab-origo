@@ -133,6 +133,8 @@ namespace origo::rendergraph
                 return "export";
             case Boundary::Observation:
                 return "observation";
+            case Boundary::ObservationRestore:
+                return "observation restore";
             }
             return "unknown";
         }

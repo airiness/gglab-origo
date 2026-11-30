@@ -1214,6 +1214,77 @@ namespace
         }
     }
 
+    void TestObservationSynchronization()
+    {
+        Graph graph;
+        const auto texture = graph.CreateTexture("Observed", Color());
+        const auto clear = graph.AddPass("Clear", PassKind::Graphics);
+        const auto color = graph.UseAttachment(clear, texture, kMip0, {}).version;
+        const auto copy = graph.AddPass("Copy", PassKind::Copy);
+        static_cast<void>(graph.Read(copy, color, kCopySource, kMip0));
+        const auto preview = graph.CreateTexture("Preview", Color());
+        const auto vertex = graph.AddPass("Vertex", PassKind::Graphics);
+        static_cast<void>(graph.Read(vertex, color, {Usage::Sampled, Stage::VertexShader}, kMip0));
+        const auto firstPreview = graph.UseAttachment(vertex, preview, kMip0, {}).version;
+        const auto fragment = graph.AddPass("Fragment", PassKind::Graphics);
+        static_cast<void>(graph.Read(fragment, color, kSample, kMip0));
+        static_cast<void>(graph.UseAttachment(fragment, firstPreview, kMip0, {}));
+        const auto overwrite = graph.AddPass("Overwrite", PassKind::Graphics);
+        static_cast<void>(graph.UseAttachment(overwrite, color, kMip0, {}));
+
+        constexpr PassIndex copyIndex = 1;
+        constexpr PassIndex vertexIndex = 2;
+        constexpr PassIndex fragmentIndex = 3;
+        constexpr PassIndex overwriteIndex = 4;
+        const VersionId version{color.GetResourceIndex(), 1};
+        const std::array observations{
+            CopyObservation{vertexIndex, ObservationPosition::Before, version, kMip0},
+            CopyObservation{fragmentIndex, ObservationPosition::Before, version, kMip0}};
+        const auto sync = std::get<SynchronizationPlan>(
+            PlanSynchronization(ExpectPlan(graph.Compile()), {}, observations));
+        const auto barrierAt = [&](PassIndex pass) -> const PlannedBarrier&
+        {
+            const auto barrier = std::ranges::find_if(
+                sync.barriers, [&](const PlannedBarrier& entry)
+                { return entry.resource == version.resource && entry.beforePass == pass; });
+            Check(barrier != sync.barriers.end(), "expected a texture barrier before the pass");
+            return *barrier;
+        };
+        const auto links = [&](const PlannedBarrier& barrier, HazardKind kind,
+                               AccessLocation earlier, AccessLocation later)
+        {
+            return std::ranges::any_of(barrier.hazards,
+                                       [&](size_t index)
+                                       {
+                                           const auto& hazard = sync.hazards.at(index);
+                                           return hazard.kind == kind &&
+                                                  hazard.earlier == earlier &&
+                                                  hazard.later == later;
+                                       });
+        };
+        constexpr AccessLocation copyObservation{Boundary::Observation, 0};
+        constexpr AccessLocation sampleObservation{Boundary::Observation, 1};
+        constexpr AccessLocation restore{Boundary::ObservationRestore, 1};
+        Check(sync.observations[0].beforeCopy.empty() && sync.observations[0].afterCopy.empty() &&
+                  links(barrierAt(copyIndex), HazardKind::ReadAfterWrite, {Boundary::Pass, 0},
+                        copyObservation) &&
+                  links(barrierAt(vertexIndex), HazardKind::WriteAfterRead, copyObservation,
+                        {Boundary::Pass, vertexIndex}),
+              "a copy-source observation must be tracked through the next layout transition");
+
+        const auto& before = sync.observations[1].beforeCopy.at(0);
+        const auto& after = sync.observations[1].afterCopy.at(0);
+        constexpr auto shaderStages = Stage::VertexShader | Stage::FragmentShader;
+        Check(
+            barrierAt(vertexIndex).destination.stage == shaderStages &&
+                before.source.stage == shaderStages && after.destination.stage == shaderStages &&
+                links(before, HazardKind::ReadAfterWrite, {Boundary::Pass, 0}, sampleObservation) &&
+                links(after, HazardKind::LayoutTransition, sampleObservation, restore) &&
+                links(barrierAt(overwriteIndex), HazardKind::Visibility, restore,
+                      {Boundary::Pass, overwriteIndex}),
+            "the observation must cover the earlier destination and record the restore chain");
+    }
+
     void TestSynchronization()
     {
         Graph graph;
@@ -1317,6 +1388,7 @@ int main()
         TestSynchronizationDump();
         TestSynchronizationInputs();
         TestImportedWriterHistory();
+        TestObservationSynchronization();
         TestSynchronization();
         TestCapturePlanning();
         return 0;
