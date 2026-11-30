@@ -384,16 +384,36 @@ namespace origo::rendergraph
             }
 
         private:
+            struct PassObservations
+            {
+                std::vector<size_t> before;
+                std::vector<size_t> after;
+            };
+
+            GraphDiagnostic ObservationError(size_t index) const
+            {
+                const auto& observation = m_Observations[index];
+                return {.layer = DiagnosticLayer::Capability,
+                        .code = DiagnosticCode::UnsupportedSynchronization,
+                        .pass = observation.pass,
+                        .requestedVersion = observation.version,
+                        .range = observation.range,
+                        .observationIndex = index};
+            }
+
             std::optional<GraphDiagnostic> Observe(PassIndex pass, PassBoundary position)
             {
+                if (m_ObservationsByPass.empty())
+                {
+                    return {};
+                }
+                const auto& boundary = m_ObservationsByPass[pass];
+                const auto& indices =
+                    position == PassBoundary::Before ? boundary.before : boundary.after;
                 constexpr Scope copyRead{Stage::Copy, Access::CopyRead};
-                for (size_t index = 0; index < m_Observations.size(); ++index)
+                for (const auto index : indices)
                 {
                     const auto& observation = m_Observations[index];
-                    if (observation.pass != pass || observation.position != position)
-                    {
-                        continue;
-                    }
                     const auto resource = observation.version.resource;
                     auto& barriers = m_Result.observations[index];
                     const AccessLocation location{Boundary::Observation, index};
@@ -469,12 +489,7 @@ namespace origo::rendergraph
                         if (state.layout && (*state.layout == Layout::Undefined ||
                                              sources.size() != 1 || restore.size() != 1))
                         {
-                            return GraphDiagnostic{DiagnosticLayer::Capability,
-                                                   DiagnosticCode::UnsupportedSynchronization,
-                                                   pass,
-                                                   observation.version,
-                                                   observation.range,
-                                                   {}};
+                            return ObservationError(index);
                         }
 
                         // Fold the observation into the existing scopes before resuming the graph.
@@ -581,20 +596,29 @@ namespace origo::rendergraph
                     partitionAccess(access);
                 }
 
-                for (const auto& observation : m_Observations)
+                if (!m_Observations.empty())
                 {
+                    m_ObservationsByPass.resize(m_Logical.GetPasses().size());
+                }
+                for (size_t index = 0; index < m_Observations.size(); ++index)
+                {
+                    const auto& observation = m_Observations[index];
                     const auto resource = observation.version.resource;
                     if (resource >= resources.size() ||
-                        observation.pass >= m_Logical.GetPasses().size() ||
+                        observation.pass >= m_ObservationsByPass.size() ||
                         !detail::Contains(detail::WholeRange(resources[resource]),
                                           observation.range))
                     {
-                        return GraphDiagnostic{DiagnosticLayer::Capability,
-                                               DiagnosticCode::UnsupportedSynchronization,
-                                               observation.pass,
-                                               observation.version,
-                                               observation.range,
-                                               {}};
+                        return ObservationError(index);
+                    }
+                    auto& boundary = m_ObservationsByPass[observation.pass];
+                    if (observation.position == PassBoundary::Before)
+                    {
+                        boundary.before.push_back(index);
+                    }
+                    else if (observation.position == PassBoundary::After)
+                    {
+                        boundary.after.push_back(index);
                     }
                     if (std::holds_alternative<TextureRange>(observation.range))
                     {
@@ -860,6 +884,7 @@ namespace origo::rendergraph
             std::span<const std::vector<FinalAccess>> m_TransientAccess;
             std::vector<std::vector<RangeState>> m_State;
             std::span<const CopyObservation> m_Observations;
+            std::vector<PassObservations> m_ObservationsByPass;
             SynchronizationPlan m_Result;
         };
     }

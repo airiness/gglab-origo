@@ -92,6 +92,7 @@ namespace origo::rendergraph
 
     // Optional prior states use the logical plan's resource indices. Transient texture ranges
     // carry an image layout, and transient buffer ranges omit it.
+    // Observations at the same pass boundary are processed in input order.
     [[nodiscard]] std::variant<SynchronizationPlan, GraphDiagnostic>
     PlanSynchronization(const ExecutionPlan& plan,
                         std::span<const std::vector<FinalAccess>> transientAccess = {},

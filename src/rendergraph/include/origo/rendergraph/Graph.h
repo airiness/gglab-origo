@@ -163,7 +163,7 @@ namespace origo::rendergraph
         rhi::AttachmentLoadOp load = rhi::AttachmentLoadOp::Clear;
         rhi::AttachmentStoreOp store = rhi::AttachmentStoreOp::Store;
         std::array<float, 4> clearColor{};
-        float clearDepth = 0.0f;
+        float clearDepth = rhi::kReverseZClearDepth;
     };
 
     enum class ResourceOrigin
@@ -278,6 +278,8 @@ namespace origo::rendergraph
         std::optional<ResourceRange> range;
         std::optional<PassIndex> producer;
         std::optional<rhi::AccessScope> missingScope;
+        // Index in the input to PlanSynchronization for errors caused by a copy observation.
+        std::optional<size_t> observationIndex;
         bool operator==(const GraphDiagnostic&) const = default;
     };
 

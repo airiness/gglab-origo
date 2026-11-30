@@ -40,6 +40,7 @@ namespace origo::rendergraph
                 return rhi::RhiError{
                     "reserve capture", "a capture submission faulted", {}, *slot->fault};
             }
+            // The pool must be the sole owner before the slot can be reused.
             if (slot.use_count() != 1)
             {
                 continue;

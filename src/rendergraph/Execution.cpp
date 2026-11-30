@@ -152,13 +152,14 @@ namespace origo::rendergraph::detail
             {
                 return SynchronizationError(*error);
             }
+            std::vector<CaptureStorage> captureStorage;
             if (m_CapturePool)
             {
                 if (m_CapturePool->m_Device != &m_Device)
                 {
                     return Invalid("capture pool belongs to another device");
                 }
-                auto result = PrepareCaptures();
+                auto result = ReserveCaptureSlots(captureStorage);
                 if (auto* error = std::get_if<rhi::RhiError>(&result))
                 {
                     return std::move(*error);
@@ -191,6 +192,14 @@ namespace origo::rendergraph::detail
             {
                 return std::move(*error);
             }
+            std::vector<CaptureReadback> captures;
+            captures.reserve(captureStorage.size());
+            for (size_t index = 0; index < captureStorage.size(); ++index)
+            {
+                auto& storage = captureStorage[index];
+                captures.push_back(CaptureReadback(m_Device, std::move(m_CapturePlan[index]),
+                                                   std::move(storage.slot), storage.layout));
+            }
             auto begun = queue.Begin();
             if (auto* error = std::get_if<rhi::RhiError>(&begun))
             {
@@ -208,7 +217,7 @@ namespace origo::rendergraph::detail
             batch.m_Pool = m_Pool;
             batch.m_Leases = std::exchange(m_Leases, {});
             batch.m_Run.allocations = std::move(m_Allocations);
-            batch.m_Captures = std::move(m_PreparedCaptures);
+            batch.m_Captures = std::move(captures);
             m_Batch = &batch;
             try
             {
@@ -535,15 +544,12 @@ namespace origo::rendergraph::detail
         std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic>
         SynchronizationError(const GraphDiagnostic& error) const
         {
-            for (const auto& capture : m_CapturePlan)
+            if (error.observationIndex)
             {
-                if (error.pass == capture.pass && error.requestedVersion == capture.version &&
-                    error.range == capture.range)
-                {
-                    return CaptureDiagnostic{CaptureErrorCode::UnsupportedSynchronization,
-                                             capture.requests.front(), capture.pass,
-                                             capture.version, capture.range};
-                }
+                const auto& capture = m_CapturePlan[*error.observationIndex];
+                return CaptureDiagnostic{CaptureErrorCode::UnsupportedSynchronization,
+                                         capture.requests.front(), capture.pass, capture.version,
+                                         capture.range};
             }
             if (error.missingScope)
             {
@@ -638,28 +644,30 @@ namespace origo::rendergraph::detail
             return {};
         }
 
-        std::variant<std::monostate, rhi::RhiError, CaptureDiagnostic> PrepareCaptures()
+        struct CaptureStorage
         {
-            struct Storage
-            {
-                rhi::BufferImageLayout layout{};
-                uint64_t bytes = 0;
-            };
+            rhi::BufferImageLayout layout{};
+            uint64_t requiredBytes = 0;
+            CapturePool::Slot slot;
+        };
+
+        std::variant<std::monostate, rhi::RhiError, CaptureDiagnostic>
+        ReserveCaptureSlots(std::vector<CaptureStorage>& storage)
+        {
             const auto budgetExceeded = [](const PlannedCapture& capture)
             {
                 return CaptureDiagnostic{CaptureErrorCode::BudgetExceeded, capture.requests.front(),
                                          capture.pass, capture.version, capture.range};
             };
             const auto budget = m_CapturePool->m_Budget;
-            std::vector<Storage> storage;
             storage.reserve(m_CapturePlan.size());
             uint64_t remainingBytes = 0;
             for (const auto& capture : m_CapturePlan)
             {
-                Storage required;
+                CaptureStorage required;
                 if (const auto* buffer = std::get_if<rhi::BufferRange>(&capture.range))
                 {
-                    required.bytes = buffer->sizeBytes;
+                    required.requiredBytes = buffer->sizeBytes;
                 }
                 else
                 {
@@ -674,35 +682,31 @@ namespace origo::rendergraph::detail
                     }
                     const auto copy = std::get<rhi::CopyFootprint>(footprint);
                     required.layout.rowPitchBytes = copy.rowPitchBytes;
-                    required.bytes = copy.sizeBytes;
+                    required.requiredBytes = copy.sizeBytes;
                 }
                 if (storage.size() == budget.slots ||
-                    required.bytes > budget.bytes - remainingBytes)
+                    required.requiredBytes > budget.bytes - remainingBytes)
                 {
                     return budgetExceeded(capture);
                 }
-                remainingBytes += required.bytes;
-                storage.push_back(required);
+                remainingBytes += required.requiredBytes;
+                storage.push_back(std::move(required));
             }
 
-            m_PreparedCaptures.reserve(storage.size());
             for (size_t index = 0; index < storage.size(); ++index)
             {
-                const auto& capture = m_CapturePlan[index];
-                const auto& required = storage[index];
-                remainingBytes -= required.bytes;
-                auto slot = m_CapturePool->Acquire(required.bytes, remainingBytes);
+                auto& required = storage[index];
+                remainingBytes -= required.requiredBytes;
+                auto slot = m_CapturePool->Acquire(required.requiredBytes, remainingBytes);
                 if (auto* error = std::get_if<rhi::RhiError>(&slot))
                 {
                     return std::move(*error);
                 }
                 if (std::holds_alternative<std::monostate>(slot))
                 {
-                    return budgetExceeded(capture);
+                    return budgetExceeded(m_CapturePlan[index]);
                 }
-                m_PreparedCaptures.push_back(
-                    CaptureReadback(m_Device, capture, std::get<CapturePool::Slot>(std::move(slot)),
-                                    required.layout));
+                required.slot = std::get<CapturePool::Slot>(std::move(slot));
             }
             return {};
         }
@@ -923,9 +927,10 @@ namespace origo::rendergraph::detail
         void Execute()
         {
             const auto passes = m_Plan.GetPasses();
+            size_t nextCapture = 0;
             for (m_Pass = 0; m_Pass < passes.size(); ++m_Pass)
             {
-                if (auto error = RecordCaptures(PassBoundary::Before))
+                if (auto error = RecordCaptures(PassBoundary::Before, nextCapture))
                 {
                     static_cast<void>(Fail(std::move(error)));
                     return;
@@ -1006,7 +1011,7 @@ namespace origo::rendergraph::detail
                     return;
                 }
                 m_Batch->m_Run.passes.push_back(m_Pass);
-                if (auto error = RecordCaptures(PassBoundary::After))
+                if (auto error = RecordCaptures(PassBoundary::After, nextCapture))
                 {
                     static_cast<void>(Fail(std::move(error)));
                     return;
@@ -1027,15 +1032,23 @@ namespace origo::rendergraph::detail
             }
         }
 
-        std::optional<rhi::RhiError> RecordCaptures(PassBoundary position)
+        std::optional<rhi::RhiError> RecordCaptures(PassBoundary position, size_t& nextCapture)
         {
             constexpr rhi::AccessScope copyWrite{rhi::PipelineStage::Copy, rhi::Access::CopyWrite};
             constexpr rhi::AccessScope hostRead{rhi::PipelineStage::Host, rhi::Access::HostRead};
-            for (size_t index = 0; index < m_Batch->m_Captures.size(); ++index)
+            // PlanCaptures sorts the tickets in the order Execute visits the pass boundaries.
+            const auto boundary = std::pair{m_Pass, position};
+            for (; nextCapture < m_Batch->m_Captures.size(); ++nextCapture)
             {
+                const auto index = nextCapture;
                 auto& ticket = m_Batch->m_Captures[index];
                 const auto& capture = ticket.m_Capture;
-                if (capture.pass != m_Pass || capture.position != position)
+                const auto scheduled = std::pair{capture.pass, capture.position};
+                if (scheduled > boundary)
+                {
+                    break;
+                }
+                if (scheduled < boundary)
                 {
                     continue;
                 }
@@ -1282,7 +1295,6 @@ namespace origo::rendergraph::detail
         std::vector<const PassCallback*> m_Callbacks;
         CapturePool* m_CapturePool;
         std::vector<PlannedCapture> m_CapturePlan;
-        std::vector<CaptureReadback> m_PreparedCaptures;
         std::vector<TransientAllocation> m_Allocations;
         rhi::Swapchain* m_Swapchain;
         rhi::AcquiredImage* m_Image;

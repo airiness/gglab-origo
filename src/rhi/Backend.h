@@ -7,7 +7,6 @@
 
 namespace origo::rhi::detail
 {
-    constexpr float kDepthClearValue = 0.0f;
     constexpr uint64_t kGraphicsWaitTimeoutNs = 5'000'000'000;
 
     [[nodiscard]] uint64_t TakeObjectId();

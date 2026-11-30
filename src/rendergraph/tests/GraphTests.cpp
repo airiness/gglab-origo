@@ -1252,10 +1252,11 @@ namespace
         constexpr PassIndex overwriteIndex = 4;
         const VersionId version{color.GetResourceIndex(), 1};
         const std::array observations{
-            CopyObservation{vertexIndex, PassBoundary::Before, version, kMip0},
-            CopyObservation{fragmentIndex, PassBoundary::Before, version, kMip0}};
-        const auto sync = std::get<SynchronizationPlan>(
-            PlanSynchronization(ExpectPlan(graph.Compile()), {}, observations));
+            CopyObservation{fragmentIndex, PassBoundary::Before, version, kMip0},
+            CopyObservation{vertexIndex, PassBoundary::Before, version, kMip0}};
+        const auto plan = ExpectPlan(graph.Compile());
+        const auto sync =
+            std::get<SynchronizationPlan>(PlanSynchronization(plan, {}, observations));
         const auto barrierAt = [&](PassIndex pass) -> const PlannedBarrier&
         {
             const auto barrier = std::ranges::find_if(
@@ -1276,18 +1277,18 @@ namespace
                                                   hazard.later == later;
                                        });
         };
-        constexpr AccessLocation copyObservation{Boundary::Observation, 0};
-        constexpr AccessLocation sampleObservation{Boundary::Observation, 1};
-        constexpr AccessLocation restore{Boundary::ObservationRestore, 1};
-        Check(sync.observations[0].beforeCopy.empty() && sync.observations[0].afterCopy.empty() &&
+        constexpr AccessLocation copyObservation{Boundary::Observation, 1};
+        constexpr AccessLocation sampleObservation{Boundary::Observation, 0};
+        constexpr AccessLocation restore{Boundary::ObservationRestore, 0};
+        Check(sync.observations[1].beforeCopy.empty() && sync.observations[1].afterCopy.empty() &&
                   links(barrierAt(copyIndex), HazardKind::ReadAfterWrite, {Boundary::Pass, 0},
                         copyObservation) &&
                   links(barrierAt(vertexIndex), HazardKind::WriteAfterRead, copyObservation,
                         {Boundary::Pass, vertexIndex}),
               "a copy-source observation must be tracked through the next layout transition");
 
-        const auto& before = sync.observations[1].beforeCopy.at(0);
-        const auto& after = sync.observations[1].afterCopy.at(0);
+        const auto& before = sync.observations[0].beforeCopy.at(0);
+        const auto& after = sync.observations[0].afterCopy.at(0);
         constexpr auto shaderStages = Stage::VertexShader | Stage::FragmentShader;
         Check(
             barrierAt(vertexIndex).destination.stage == shaderStages &&
@@ -1297,6 +1298,14 @@ namespace
                 links(barrierAt(overwriteIndex), HazardKind::Visibility, restore,
                       {Boundary::Pass, overwriteIndex}),
             "the observation must cover the earlier destination and record the restore chain");
+
+        constexpr PassIndex clearIndex = 0;
+        const CopyObservation beforeClear{clearIndex, PassBoundary::Before, version, kMip0};
+        const std::array invalid{observations.front(), beforeClear, beforeClear};
+        const auto error = std::get<GraphDiagnostic>(PlanSynchronization(plan, {}, invalid));
+        Check(error.code == Code::UnsupportedSynchronization && error.pass == clearIndex &&
+                  error.observationIndex == 1,
+              "an observation failure must retain its original index and same-boundary order");
     }
 
     void TestSynchronization()

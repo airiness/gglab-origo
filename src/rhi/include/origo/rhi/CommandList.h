@@ -4,6 +4,7 @@
 #include <origo/rhi/BindingArguments.h>
 #include <origo/rhi/Buffer.h>
 #include <origo/rhi/RhiError.h>
+#include <origo/rhi/Texture.h>
 
 #include <array>
 #include <cstdint>
@@ -141,7 +142,7 @@ namespace origo::rhi
         TextureAttachment target;
         AttachmentLoadOp load = AttachmentLoadOp::Clear;
         AttachmentStoreOp store = AttachmentStoreOp::Store;
-        float clearDepth = 0.0f;
+        float clearDepth = kReverseZClearDepth;
     };
 
     struct RenderingDesc

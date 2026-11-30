@@ -336,7 +336,7 @@ namespace
               "GPU completion alone cannot recycle a live observation");
         const auto capture = Take(again.captures.front().Read());
         Check(capture.extent == rhi::Extent2D{kColor.width, kColor.height} &&
-                  capture.bytes.size() == kColor.width * kColor.height * 4 &&
+                  capture.bytes.size() == rhi::GetRgba8RowBytes(kColor.width) * kColor.height &&
                   capture.capture.version.version > 0 &&
                   capture.point.GetValue() == again.point.GetValue(),
               "capture must map its readback record with the selected version and actual point");
@@ -344,6 +344,38 @@ namespace
         Check(!reusable.GetRecordingError() && !reusable.Cancel() &&
                   !fixture.HasBackendViolations(),
               "capture slots are reusable after GPU completion and CPU consumption");
+    }
+
+    void TestCapturePreservesPassSynchronizationError()
+    {
+        rhi::test::TestDevice fixture(rhi::BindlessDesc{12, 4});
+        auto& device = fixture.GetDevice();
+        auto desc = kColor;
+        desc.usage = desc.usage | rhi::TextureUsage::Sampled;
+        auto texture = Take(device.CreateTexture(desc));
+        constexpr TextureRange color{};
+        constexpr rhi::AccessScope fragmentRead{rhi::PipelineStage::FragmentShader,
+                                                rhi::Access::ShaderRead};
+        ImportedResource state(
+            texture.GetHandle(),
+            {.ranges = {{color, 1, rhi::ImageLayout::ShaderReadOnly, fragmentRead}}});
+        Graph graph;
+        const auto source =
+            graph.ImportTexture("Source", texture.GetHandle(), desc, state.GetSnapshot());
+        const auto target = graph.CreateTexture("Target", kColor);
+        const auto draw = graph.AddPass("Read in vertex", PassKind::Graphics);
+        const auto read =
+            graph.Read(draw, source, {Usage::Sampled, rhi::PipelineStage::VertexShader}, color);
+        static_cast<void>(graph.UseAttachment(draw, target, color, {}));
+        const auto plan = Take(graph.Compile());
+        const std::array imports{ImportBinding{source.GetResourceIndex(), state}};
+        const std::array requests{CaptureRequest{read, PassBoundary::Before, color}};
+        const auto footprint = Take(device.GetCopyFootprint(desc));
+        CapturePool pool(device, {1, footprint.sizeBytes});
+        const auto result = RecordOffscreen(plan, device, imports, {}, nullptr, pool, requests);
+        const auto* error = std::get_if<rhi::RhiError>(&result);
+        Check(error && error->message.ends_with("lacks visibility for Vertex"),
+              "a capture of the same range must preserve the pass's missing visibility");
     }
 
     void TestCaptureReplacesOversizedSlot()
@@ -375,6 +407,7 @@ namespace
                 image = clear.version;
                 requests.push_back({clear.token, PassBoundary::After, TextureRange{}});
             }
+            std::ranges::reverse(requests);
             const auto plan = Take(graph.Compile());
             const std::array imports{ImportBinding{image.GetResourceIndex(), state}};
             return RecordOffscreen(plan, device, imports, {}, nullptr, pool, requests);
@@ -396,8 +429,9 @@ namespace
         {
             const auto captured = Take(sent.captures[index].Read());
             Check(captured.capture.pass == index &&
+                      captured.capture.requests == std::vector{sent.captures.size() - 1 - index} &&
                       captured.extent == rhi::Extent2D{kColor.width, kColor.height} &&
-                      captured.bytes.size() == kColor.width * kColor.height * 4,
+                      captured.bytes.size() == rhi::GetRgba8RowBytes(kColor.width) * kColor.height,
                   "each capture keeps its own readback and pass position");
         }
         Check(!fixture.HasBackendViolations(), "capture resizing must preserve backend lifetimes");
@@ -1142,6 +1176,7 @@ int main()
         TestPlanOutlivesGraph();
         TestRetryAndCancellation();
         TestCaptureSettlement();
+        TestCapturePreservesPassSynchronizationError();
         TestCaptureReplacesOversizedSlot();
         TestWindowSettlement();
         TestCaptureTransientUsage();

@@ -24,6 +24,7 @@ namespace origo::rhi
         D32Float
     };
 
+    inline constexpr float kReverseZClearDepth = 0.0f;
     inline constexpr uint32_t kRgba8BytesPerTexel = 4;
 
     // Texel bytes only; the row pitch of a copy can include additional padding.

@@ -181,7 +181,7 @@ namespace origo::rhi::d3d12
                                           .SampleDesc = {1, 0},
                                           .Flags = flags};
         const D3D12_CLEAR_VALUE depthClear{.Format = DXGI_FORMAT_D32_FLOAT,
-                                           .DepthStencil = {detail::kDepthClearValue, 0}};
+                                           .DepthStencil = {kReverseZClearDepth, 0}};
         auto result = allocator->CreateResource3(
             &allocation, &native, D3D12_BARRIER_LAYOUT_UNDEFINED, depth ? &depthClear : nullptr, 0,
             nullptr, &target->allocation, IID_PPV_ARGS(&target->ownedResource));
