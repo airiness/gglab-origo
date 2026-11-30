@@ -153,6 +153,8 @@ def capture_records(args, recipe, report, *, launch_from_path=False):
     command = [str(sandbox)]
     if recipe["fixture"] == TRIANGLE_FIXTURE:
         command.append("--capture-triangle")
+        if report["executionPath"] == "graph":
+            command.extend(["--execution", "graph"])
     else:
         command.append("--capture-clears")
         for step in recipe["steps"]:
@@ -230,6 +232,8 @@ def process_frames(args, recipe, report, records):
         if kind == "device" and "device" not in report:
             if record["backendKind"] != args.backend:
                 raise ValueError("Selected backend differs from the requested backend")
+            if record.get("executionPath", "manual") != report["executionPath"]:
+                raise ValueError("Sandbox used a different execution path")
             report["device"] = {k: v for k, v in record.items() if k not in ("build", "type")}
             report["build"]["configuration"] = record["build"]
             if args.adapter:
@@ -262,6 +266,10 @@ def process_frames(args, recipe, report, records):
         frame = {"id": name, "clear": step["clear"], "artifact": path.name,
                  "completion": {"queue": "graphics", "value": point},
                  "offsetBytes": record["offsetBytes"], "rowPitchBytes": record["rowPitchBytes"]}
+        if report["executionPath"] == "graph":
+            if not record.get("graphDump"):
+                raise ValueError("Graph capture omitted its execution plan")
+            frame["graphDump"] = record["graphDump"]
         report["frames"].append(frame)
         report["stage"] = f"{name}: export"
         with path.open("xb") as output:
@@ -308,11 +316,15 @@ def capture(args, *, launch_from_path=False):
     with manifest.open("x", encoding="utf-8") as stream:
         json.dump({"schemaVersion": SCHEMA_VERSION, "status": "running"}, stream)
     mode = validation_mode(args.backend) if args.strict_validation else "not-required"
+    execution = getattr(args, "execution", None) or "manual"
     report = {"schemaVersion": SCHEMA_VERSION, "status": "failed", "stage": "recipe",
+              "executionPath": execution,
               "requestedAdapter": str(args.adapter) if args.adapter else "auto", "frames": [],
               "validation": {"mode": mode, "status": "not-checked"}}
     try:
         recipe, digest = read_recipe(args.recipe)
+        if execution == "graph" and recipe["fixture"] != TRIANGLE_FIXTURE:
+            raise ValueError("The graph execution path requires the DrawTriangle recipe")
         report["recipe"] = {"version": recipe["recipeVersion"], "fixture": recipe["fixture"], "sha256": digest}
         report["setup"] = recipe["setup"]
         report["stage"] = "sandbox launch"
@@ -344,6 +356,11 @@ def capture(args, *, launch_from_path=False):
 def verify(args):
     recipe, digest = read_recipe(args.recipe)
     report = json.loads((args.verify / "manifest.json").read_text(encoding="utf-8"))
+    execution = report.get("executionPath", "manual")
+    requested = getattr(args, "execution", None)
+    if (execution not in ("manual", "graph") or (requested and requested != execution)
+            or report.get("device", {}).get("executionPath", "manual") != execution):
+        raise ValueError("Run has an unexpected execution path")
     if (report["schemaVersion"] not in VERIFIABLE_SCHEMA_VERSIONS or report["status"] != "passed"
             or report["recipe"]["sha256"] != digest
             or report["setup"] != recipe["setup"] or len(report["frames"]) != len(recipe["steps"])):
@@ -359,6 +376,8 @@ def verify(args):
     width, height = recipe["setup"]["resolution"]
     previous = 0
     for frame, step in zip(report["frames"], recipe["steps"]):
+        if execution == "graph" and not frame.get("graphDump"):
+            raise ValueError("Graph capture omitted its execution plan")
         name = step["id"]
         completion = frame["completion"]
         if (frame["id"] != name or frame["artifact"] != name + ".npy" or frame["clear"] != step["clear"]
@@ -383,6 +402,8 @@ def main():
     parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
     parser.add_argument("--adapter", type=read_adapter, help="adapter UUID or luid:<16 hex digits>")
     parser.add_argument("--backend", choices=("vulkan", "d3d12"), help="capture backend (default: Vulkan)")
+    parser.add_argument("--execution", choices=("manual", "graph"),
+                        help="select or verify the DrawTriangle execution path")
     parser.add_argument("--row-alignment", type=int, help="require this readback row alignment in bytes")
     parser.add_argument("--strict-validation", action="store_true",
                         help="require Vulkan synchronization validation or the D3D12 Debug Layer")

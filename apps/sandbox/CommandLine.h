@@ -27,6 +27,7 @@ namespace origo::sandbox
         std::optional<rhi::AdapterRequest> requestedAdapter;
         bool background = false;
         bool drawTriangle = false;
+        bool graphOverlay = false;
     };
 
     struct CaptureOptions
@@ -36,6 +37,7 @@ namespace origo::sandbox
         ClearPair colors{};
         uint32_t readbackRowAlignment = 1;
         bool drawTriangle = false;
+        CaptureExecution execution = CaptureExecution::Manual;
     };
 
     struct CommandLineError
@@ -43,8 +45,14 @@ namespace origo::sandbox
         std::string_view message;
     };
 
+    struct OverlayCheckOptions
+    {
+        rhi::BackendKind backend;
+        std::optional<rhi::AdapterRequest> requestedAdapter;
+    };
+
     using CommandLineResult = std::variant<HelpCommand, ListAdaptersCommand, CaptureOptions,
-                                           WindowOptions, CommandLineError>;
+                                           WindowOptions, OverlayCheckOptions, CommandLineError>;
 
     [[nodiscard]] CommandLineResult ParseCommandLine(int argc, const char* const* argv);
     void PrintCommandLineHelp(std::ostream& output);

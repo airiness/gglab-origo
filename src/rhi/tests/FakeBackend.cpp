@@ -195,6 +195,7 @@ namespace origo::rhi::fake
                 state = State::Initial;
                 SettleDescriptors();
                 resources.clear();
+                bufferCopies.clear();
                 windowClear.reset();
                 return {};
             }
@@ -221,9 +222,11 @@ namespace origo::rhi::fake
                 return {};
             }
 
-            void Barrier(detail::TextureBackend& texture, const TextureTransition&) override
+            void Barrier(detail::TextureBackend& texture, const TextureTransition& transition,
+                         TextureSubresourceRange range) override
             {
                 Use(static_cast<Texture&>(texture).id);
+                gpu.textureBarriers.push_back({transition, range});
             }
 
             void Barrier(detail::BufferBackend& buffer, AccessScope, AccessScope) override
@@ -231,23 +234,27 @@ namespace origo::rhi::fake
                 Use(static_cast<Buffer&>(buffer).resource.GetId());
             }
 
-            void BeginClear(detail::TextureBackend& texture, const TextureDesc&,
-                            const std::array<float, 4>& color,
-                            detail::TextureBackend* depth) override
+            void BeginRendering(detail::TextureBackend& texture, const TextureDesc&,
+                                const ColorAttachmentOps& color, TextureSubresource subresource,
+                                const std::optional<detail::DepthTarget>& depth) override
             {
                 const auto& target = static_cast<Texture&>(texture);
                 Use(target.id);
+                auto& recorded =
+                    gpu.renderings.emplace_back(RecordedRendering{color, subresource, {}});
                 if (depth)
                 {
-                    Use(static_cast<const Texture&>(*depth).id);
+                    Use(static_cast<const Texture&>(depth->texture).id);
+                    recorded.depth = RecordedDepthAttachment{depth->subresource, depth->load,
+                                                             depth->store, depth->clearDepth};
                 }
-                if (!target.owned)
+                if (!target.owned && color.load == AttachmentLoadOp::Clear)
                 {
-                    windowClear = WindowClear{target.id, color};
+                    windowClear = WindowClear{target.id, color.clearColor};
                 }
             }
 
-            void EndClear() override
+            void EndRendering() override
             {
                 Expect(State::Recording, "recorded outside recording");
                 static_cast<void>(gpu.Record(Operation::EndRendering));
@@ -267,21 +274,26 @@ namespace origo::rhi::fake
             }
 
             void Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
-                      BufferCopyRegion) override
+                      BufferCopyRegion region) override
             {
-                Use(static_cast<Buffer&>(source).resource.GetId());
-                Use(static_cast<Buffer&>(destination).resource.GetId());
+                auto& from = static_cast<Buffer&>(source);
+                auto& to = static_cast<Buffer&>(destination);
+                const auto sourceId = from.resource.GetId();
+                const auto destinationId = to.resource.GetId();
+                Use(sourceId);
+                Use(destinationId);
+                bufferCopies.push_back({&from, &to, sourceId, destinationId, region});
             }
 
             void Copy(detail::BufferBackend& buffer, detail::TextureBackend& texture,
-                      const TextureDesc&, BufferImageLayout) override
+                      const TextureDesc&, BufferImageLayout, TextureSubresource) override
             {
                 Use(static_cast<Buffer&>(buffer).resource.GetId());
                 Use(static_cast<Texture&>(texture).id);
             }
 
             void Copy(detail::TextureBackend& texture, const TextureDesc&,
-                      detail::BufferBackend& buffer, BufferImageLayout) override
+                      detail::BufferBackend& buffer, BufferImageLayout, TextureSubresource) override
             {
                 Use(static_cast<Texture&>(texture).id);
                 Use(static_cast<Buffer&>(buffer).resource.GetId());
@@ -345,10 +357,20 @@ namespace origo::rhi::fake
                 std::array<float, 4> color;
             };
 
+            struct BufferCopy
+            {
+                Buffer* source;
+                Buffer* destination;
+                uint64_t sourceId;
+                uint64_t destinationId;
+                BufferCopyRegion region;
+            };
+
             Gpu& gpu;
             State state = State::Initial;
             // The resources the recorded commands name, by id.
             std::vector<uint64_t> resources;
+            std::vector<BufferCopy> bufferCopies;
             std::vector<Gpu::DescriptorKey> descriptors;
             std::optional<WindowClear> windowClear;
             uint64_t lastUse = 0;
@@ -383,12 +405,21 @@ namespace origo::rhi::fake
 
         struct Pipeline final : detail::PipelineBackend
         {
-            explicit Pipeline(Gpu& gpu) : resource(gpu, &LiveObjects::pipelines, "pipeline") {}
+            Pipeline(Gpu& gpu, std::optional<ColorBlendMode> blend)
+                : resource(gpu, &LiveObjects::pipelines, "pipeline"), blend(blend)
+            {
+            }
             void Bind(detail::CommandStorage& storage) override
             {
-                static_cast<Commands&>(storage).Use(resource.GetId());
+                auto& commands = static_cast<Commands&>(storage);
+                commands.Use(resource.GetId());
+                if (blend)
+                {
+                    commands.gpu.boundColorBlends.push_back(*blend);
+                }
             }
             Resource resource;
+            std::optional<ColorBlendMode> blend;
         };
 
         struct Bindless final : detail::BindlessBackend
@@ -420,32 +451,32 @@ namespace origo::rhi::fake
             }
 
             BindlessInfo GetInfo() const override { return info; }
-            detail::PipelineResult CreatePipeline(const GraphicsPipelineDesc&) override
+            detail::PipelineResult CreatePipeline(const GraphicsPipelineDesc& desc) override
             {
-                return AllocatePipeline();
+                return AllocatePipeline(desc.colorBlend);
             }
             detail::PipelineResult CreatePipeline(const ComputePipelineDesc&) override
             {
                 return AllocatePipeline();
             }
-            detail::PipelineResult AllocatePipeline()
+            detail::PipelineResult AllocatePipeline(std::optional<ColorBlendMode> blend = {})
             {
                 if (auto planned = gpu.Record(Operation::CreatePipeline))
                 {
                     return TakeError(std::move(*planned));
                 }
-                return std::make_unique<Pipeline>(gpu);
+                return std::make_unique<Pipeline>(gpu, blend);
             }
 
-            WriteResult WriteTexture(uint32_t index, detail::TextureBackend& texture) override
+            WriteResult WriteTexture(uint32_t index, detail::TextureBackend& texture,
+                                     uint32_t) override
             {
                 return Write(index, DescriptorKind::SampledTexture,
                              static_cast<Texture&>(texture).id);
             }
 
             WriteResult WriteBuffer(uint32_t index, DescriptorKind kind,
-                                    detail::BufferBackend& buffer, BufferViewRange,
-                                    uint32_t) override
+                                    detail::BufferBackend& buffer, BufferRange, uint32_t) override
             {
                 return Write(index, kind, static_cast<Buffer&>(buffer).resource.GetId());
             }
@@ -615,6 +646,21 @@ namespace origo::rhi::fake
                     }
                     use->second = std::max(use->second, value);
                 }
+                for (const auto& copy : commands.bufferCopies)
+                {
+                    if (gpu.resourceUses.contains(copy.sourceId) &&
+                        gpu.resourceUses.contains(copy.destinationId))
+                    {
+                        const auto bytes =
+                            std::span(copy.source->memory)
+                                .subspan(static_cast<size_t>(copy.region.sourceOffsetBytes),
+                                         static_cast<size_t>(copy.region.sizeBytes));
+                        const auto target =
+                            std::span(copy.destination->memory)
+                                .subspan(static_cast<size_t>(copy.region.destinationOffsetBytes));
+                        std::ranges::copy(bytes, target.begin());
+                    }
+                }
                 commands.SettleDescriptors(value);
                 commands.lastUse = value;
                 gpu.submitted = std::max(gpu.submitted, value);
@@ -728,8 +774,8 @@ namespace origo::rhi::fake
                           const TextureDesc& desc)
                 {
                     constexpr std::array<float, 4> kReturnColor{0.0f, 0.0f, 0.0f, 1.0f};
-                    commands.BeginClear(texture, desc, kReturnColor);
-                    commands.EndClear();
+                    commands.BeginRendering(texture, desc, {.clearColor = kReturnColor});
+                    commands.EndRendering();
                 };
             }
 
@@ -865,8 +911,8 @@ namespace origo::rhi::fake
             detail::ComputeLimits GetComputeLimits() const override { return gpu.computeLimits; }
             Extent2D MaxColorExtent() const override { return kMaxColorExtent; }
             uint64_t MaxBufferSize() const override { return kMaxBufferSize; }
-            uint32_t CopyRowAlignment() const override { return detail::kRgba8BytesPerTexel; }
-            uint32_t CopyOffsetAlignment() const override { return detail::kRgba8BytesPerTexel; }
+            uint32_t CopyRowAlignment() const override { return kRgba8BytesPerTexel; }
+            uint32_t CopyOffsetAlignment() const override { return kRgba8BytesPerTexel; }
             uint32_t MaxCopyRowPitch() const override
             {
                 return std::numeric_limits<uint32_t>::max();

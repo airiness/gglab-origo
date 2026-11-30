@@ -101,8 +101,10 @@ namespace origo::rhi::tests
                                              .scissor = {0, 0, kSize, kSize}};
                 auto instance = fake::CreateInstance(gpu);
                 auto device = CreateBindlessDevice(instance, {4, 4});
-                auto pipeline = Take(device.CreateGraphicsPipeline(
-                    {FakeShader(ShaderStage::Vertex), FakeShader(ShaderStage::Fragment)}));
+                auto pipeline = Take(
+                    device.CreateGraphicsPipeline({.vertex = FakeShader(ShaderStage::Vertex),
+                                                   .fragment = FakeShader(ShaderStage::Fragment),
+                                                   .colorBlend = ColorBlendMode::Alpha}));
                 auto mismatched = Take(device.CreateGraphicsPipeline(
                     {FakeShader(ShaderStage::Vertex), FakeShader(ShaderStage::Fragment),
                      TextureFormat::Bgra8Unorm}));
@@ -131,6 +133,10 @@ namespace origo::rhi::tests
                             "rejected Draw reached native recording");
                 };
                 reject(handle, {}, draw);
+                Check(list.BeginRendering(RenderingDesc{TextureAttachment{color, {}},
+                                                        {.load = AttachmentLoadOp::Discard}}));
+                reject(handle, {}, draw);
+                Check(list.EndRendering());
                 Check(list.BeginRendering(color, {}));
                 reject({}, {}, draw);
                 reject(mismatched.GetHandle(), {}, draw);
@@ -419,11 +425,284 @@ namespace origo::rhi::tests
             RequireClean(gpu);
         }
 
+        void CheckTextureSubresourceLayouts()
+        {
+            fake::Gpu gpu;
+            {
+                constexpr auto color = ImageLayout::ColorAttachment;
+                constexpr auto copySource = ImageLayout::CopySource;
+                constexpr auto copyDestination = ImageLayout::CopyDestination;
+                constexpr AccessScope colorWrite{PipelineStage::ColorAttachmentOutput,
+                                                 Access::ColorAttachmentWrite};
+                constexpr AccessScope copyRead{PipelineStage::Copy, Access::CopyRead};
+                constexpr AccessScope copyWrite{PipelineStage::Copy, Access::CopyWrite};
+                constexpr TextureSubresourceRange firstLayer{0, 2, 0, 1};
+                constexpr TextureSubresourceRange lastMip{1, 1, 1, 1};
+                constexpr TextureSubresource selected{1, 1};
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateDevice(instance);
+                auto texture = Take(device.CreateTexture({.width = 4,
+                                                          .height = 4,
+                                                          .usage = TextureUsage::ColorAttachment |
+                                                                   TextureUsage::CopySource |
+                                                                   TextureUsage::CopyDestination,
+                                                          .mipCount = 2,
+                                                          .layerCount = 2}));
+                const auto target = texture.GetHandle();
+                const auto& slot = detail::RhiTestAccess::GetTextureSlot(device, target);
+                auto& queue = device.GetGraphicsQueue();
+                auto list = Take(queue.Begin());
+                Check(list.Barrier(target, firstLayer,
+                                   {ImageLayout::Undefined, color, {}, colorWrite}));
+                Check(list.Barrier(target, lastMip,
+                                   {ImageLayout::Undefined, copyDestination, {}, copyWrite}));
+
+                const auto before = detail::RhiTestAccess::GetRecordingState(queue);
+                const auto calls = gpu.calls.size();
+                RequireKind(list.Barrier(target, {color, copySource, colorWrite, copyRead}),
+                            RhiErrorKind::InvalidUsage);
+                Require(detail::RhiTestAccess::GetRecordingState(queue) == before &&
+                            gpu.calls.size() == calls && gpu.textureBarriers.size() == 2 &&
+                            slot.PendingLayout({0, 0}) == color &&
+                            slot.PendingLayout({1, 0}) == color && !slot.PendingLayout({0, 1}) &&
+                            slot.PendingLayout(selected) == copyDestination,
+                        "a conflicting range must leave every mip and layer unchanged");
+
+                const auto& recordedRange = gpu.textureBarriers.back().range;
+                Require(recordedRange.firstMip == selected.mip && recordedRange.mipCount == 1 &&
+                            recordedRange.firstLayer == selected.layer &&
+                            recordedRange.layerCount == 1,
+                        "the nonzero mip and layer range did not reach the backend");
+                Check(list.Barrier(target, firstLayer, {color, copySource, colorWrite, copyRead}));
+                const TextureAttachment attachment{target, selected};
+                RequireKind(list.BeginRendering(attachment, {}), RhiErrorKind::InvalidUsage);
+                Require(gpu.renderings.empty(), "the wrong attachment layout reached the backend");
+                Check(
+                    list.Barrier(target, lastMip, {copyDestination, color, copyWrite, colorWrite}));
+                Check(list.BeginRendering(attachment, {}));
+                Check(list.EndRendering());
+                Require(gpu.renderings.size() == 1 &&
+                            gpu.renderings[0].colorSubresource == selected &&
+                            slot.PendingLayout({0, 0}) == copySource &&
+                            slot.PendingLayout({1, 0}) == copySource &&
+                            !slot.PendingLayout({0, 1}) && slot.PendingLayout(selected) == color,
+                        "rendering one mip and layer must leave the sibling layouts alone");
+                Take(queue.Cancel(std::move(list)));
+                Require(!slot.pending && !slot.PendingLayout({0, 0}) &&
+                            !slot.PendingLayout({1, 0}) && !slot.PendingLayout({0, 1}) &&
+                            !slot.PendingLayout(selected),
+                        "cancelling the batch must release all pending subresource layouts");
+            }
+            RequireClean(gpu);
+        }
+
+        constexpr DrawArguments kDraw4x4{
+            .vertexCount = 3, .viewport = {0, 0, 4, 4}, .scissor = {0, 0, 4, 4}};
+
+        void CheckTextureSubresourceViews()
+        {
+            fake::Gpu gpu;
+            {
+                constexpr auto color = ImageLayout::ColorAttachment;
+                constexpr auto sampled = ImageLayout::ShaderReadOnly;
+                constexpr AccessScope colorWrite{PipelineStage::ColorAttachmentOutput,
+                                                 Access::ColorAttachmentWrite};
+                constexpr AccessScope shaderRead{PipelineStage::FragmentShader, Access::ShaderRead};
+                TextureDesc desc{.width = 4,
+                                 .height = 4,
+                                 .usage = TextureUsage::ColorAttachment | TextureUsage::Sampled,
+                                 .mipCount = 2};
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateBindlessDevice(instance, {4, 4});
+                auto pipeline = Take(device.CreateGraphicsPipeline(
+                    {FakeShader(ShaderStage::Vertex), FakeShader(ShaderStage::Fragment)}));
+                auto texture = Take(device.CreateTexture(desc));
+                const auto target = texture.GetHandle();
+                auto mip0 = Take(device.CreateSampledTextureView(target, 0, {}));
+                auto mip1 = Take(device.CreateSampledTextureView(target, 1, {}));
+                RequireKind(device.CreateSampledTextureView(target, desc.mipCount, {}),
+                            RhiErrorKind::InvalidUsage);
+                desc.layerCount = 2;
+                auto layered = Take(device.CreateTexture(desc));
+                RequireKind(device.CreateSampledTextureView(layered.GetHandle(), 1, {}),
+                            RhiErrorKind::InvalidUsage);
+
+                auto& queue = device.GetGraphicsQueue();
+                auto list = Take(queue.Begin());
+                Check(list.Barrier(target, {0, 1, 0, 1},
+                                   {ImageLayout::Undefined, color, {}, colorWrite}));
+                Check(list.Barrier(target, {1, 1, 0, 1},
+                                   {ImageLayout::Undefined, sampled, {}, shaderRead}));
+                Check(list.BeginRendering(TextureAttachment{target, {0, 0}}, {}));
+                const auto state = detail::RhiTestAccess::GetRecordingState(queue);
+                const auto calls = gpu.calls.size();
+                const std::array<DescriptorReference, 1> alias{mip0.GetHandle()};
+                const auto error =
+                    list.Draw(pipeline.GetHandle(), {.descriptors = alias}, kDraw4x4);
+                Require(
+                    error && error->kind == RhiErrorKind::InvalidUsage &&
+                        error->message ==
+                            "graphics bindings cannot use the active attachment or a UAV" &&
+                        detail::RhiTestAccess::GetRecordingState(queue) == state &&
+                        gpu.calls.size() == calls && gpu.draws.empty(),
+                    "sampling the active attachment mip must reject the alias before recording");
+                const std::array<DescriptorReference, 1> disjoint{mip1.GetHandle()};
+                Check(list.Draw(pipeline.GetHandle(), {.descriptors = disjoint}, kDraw4x4));
+                const auto index = Take(device.GetBindlessIndex(mip1.GetHandle())).GetValue();
+                const auto& slot = detail::RhiTestAccess::GetTextureSlot(device, target);
+                Require(
+                    gpu.draws.size() == 1 && gpu.bindings.size() == 1 &&
+                        gpu.bindings[0].descriptors.size() == 1 &&
+                        gpu.bindings[0].descriptors[0].index == index &&
+                        slot.PendingLayout({0, 0}) == color &&
+                        slot.PendingLayout({1, 0}) == sampled,
+                    "sampling a different mip must preserve both layouts and bind the chosen view");
+                Check(list.EndRendering());
+                Take(queue.Cancel(std::move(list)));
+            }
+            RequireClean(gpu);
+        }
+
+        void CheckAttachmentOperations()
+        {
+            fake::Gpu gpu;
+            {
+                constexpr auto color = ImageLayout::ColorAttachment;
+                constexpr auto depth = ImageLayout::DepthAttachment;
+                constexpr AccessScope colorWrite{PipelineStage::ColorAttachmentOutput,
+                                                 Access::ColorAttachmentWrite};
+                constexpr AccessScope colorReadWrite{PipelineStage::ColorAttachmentOutput,
+                                                     Access::ColorAttachmentReadWrite};
+                constexpr AccessScope depthReadWrite{PipelineStage::DepthTests,
+                                                     Access::DepthAttachmentReadWrite};
+                constexpr std::array<float, 4> clearColor{0.25f, 0.5f, 0.0f, 1.0f};
+                constexpr float clearDepth = 0.75f;
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateBindlessDevice(instance);
+                const auto pipeline = [&](ColorBlendMode blend)
+                {
+                    return Take(device.CreateGraphicsPipeline(
+                        {.vertex = FakeShader(ShaderStage::Vertex),
+                         .fragment = FakeShader(ShaderStage::Fragment),
+                         .depthFormat = TextureFormat::D32Float,
+                         .colorBlend = blend}));
+                };
+                const auto alpha = pipeline(ColorBlendMode::Alpha);
+                const auto opaque = pipeline(ColorBlendMode::Opaque);
+                auto texture = Take(device.CreateTexture({4, 4}));
+                auto depthTexture =
+                    Take(device.CreateTexture({.width = 8,
+                                               .height = 8,
+                                               .format = TextureFormat::D32Float,
+                                               .usage = TextureUsage::DepthAttachment,
+                                               .mipCount = 2,
+                                               .layerCount = 2}));
+                auto buffer = Take(
+                    device.CreateBuffer({16, MemoryUsage::GpuOnly, BufferUsage::CopyDestination}));
+                const TextureAttachment target{texture.GetHandle(), {}};
+                const TextureAttachment depthTarget{depthTexture.GetHandle(), {1, 1}};
+                constexpr TextureSubresourceRange depthRange{1, 1, 1, 1};
+                auto& queue = device.GetGraphicsQueue();
+                auto list = Take(queue.Begin());
+                RequireKind(list.Barrier(buffer.GetHandle(), {}, colorReadWrite),
+                            RhiErrorKind::InvalidUsage);
+                RequireKind(list.Barrier(target.texture,
+                                         {ImageLayout::Undefined,
+                                          color,
+                                          {},
+                                          {PipelineStage::Copy, Access::ColorAttachmentReadWrite}}),
+                            RhiErrorKind::InvalidUsage);
+                RequireKind(
+                    list.Barrier(
+                        target.texture,
+                        {ImageLayout::Undefined, ImageLayout::CopySource, {}, colorReadWrite}),
+                    RhiErrorKind::InvalidUsage);
+                Require(gpu.textureBarriers.empty() &&
+                            gpu.CountCalls(Operation::RecordResource) == 0,
+                        "invalid color read/write scopes reached the backend");
+
+                Check(
+                    list.Barrier(target.texture, {ImageLayout::Undefined, color, {}, colorWrite}));
+                Check(list.Barrier(depthTarget.texture, depthRange,
+                                   {ImageLayout::Undefined, depth, {}, depthReadWrite}));
+                Check(list.BeginRendering(
+                    {target,
+                     {.clearColor = clearColor},
+                     DepthAttachment{.target = depthTarget, .clearDepth = clearDepth}}));
+                Check(list.Draw(alpha.GetHandle(), {}, kDraw4x4));
+                Check(list.EndRendering());
+
+                Check(list.Barrier(target.texture, {color, color, colorWrite, colorReadWrite}));
+                Check(list.Barrier(depthTarget.texture, depthRange,
+                                   {depth, depth, depthReadWrite, depthReadWrite}));
+                Check(list.BeginRendering(
+                    {target,
+                     {.load = AttachmentLoadOp::Load, .store = AttachmentStoreOp::Discard},
+                     DepthAttachment{depthTarget, AttachmentLoadOp::Load}}));
+                Check(list.Draw(alpha.GetHandle(), {}, kDraw4x4));
+                Check(list.EndRendering());
+
+                Check(list.Barrier(target.texture, {color, color, colorReadWrite, colorWrite}));
+                Check(list.Barrier(depthTarget.texture, depthRange,
+                                   {depth, depth, depthReadWrite, depthReadWrite}));
+                Check(list.BeginRendering({target,
+                                           {.load = AttachmentLoadOp::Discard},
+                                           DepthAttachment{depthTarget, AttachmentLoadOp::Discard,
+                                                           AttachmentStoreOp::Discard}}));
+                const auto calls = gpu.calls.size();
+                RequireKind(list.Draw(alpha.GetHandle(), {}, kDraw4x4), RhiErrorKind::InvalidUsage);
+                Require(gpu.calls.size() == calls && gpu.draws.size() == 2,
+                        "alpha blending on a discarded target reached the backend");
+                Check(list.Draw(opaque.GetHandle(), {}, kDraw4x4));
+                Check(list.EndRendering());
+
+                const auto& transition = gpu.textureBarriers.at(2).transition;
+                Require(transition.before == color && transition.after == color &&
+                            transition.source == colorWrite &&
+                            transition.destination == colorReadWrite,
+                        "the same-layout color read/write barrier changed before native recording");
+                Require(gpu.renderings.size() == 3 && gpu.draws.size() == 3 &&
+                            gpu.boundColorBlends == std::vector{ColorBlendMode::Alpha,
+                                                                ColorBlendMode::Alpha,
+                                                                ColorBlendMode::Opaque},
+                        "Clear, Load and Discard did not bind the expected graphics pipelines");
+                const auto checkOps = [&](size_t index, AttachmentLoadOp load,
+                                          AttachmentStoreOp colorStore,
+                                          AttachmentStoreOp depthStore)
+                {
+                    const auto& rendering = gpu.renderings[index];
+                    Require(rendering.color.load == load && rendering.color.store == colorStore &&
+                                rendering.depth &&
+                                rendering.depth->subresource == depthTarget.subresource &&
+                                rendering.depth->load == load &&
+                                rendering.depth->store == depthStore,
+                            "the backend did not receive the declared color and depth operations");
+                };
+                checkOps(0, AttachmentLoadOp::Clear, AttachmentStoreOp::Store,
+                         AttachmentStoreOp::Store);
+                checkOps(1, AttachmentLoadOp::Load, AttachmentStoreOp::Discard,
+                         AttachmentStoreOp::Store);
+                checkOps(2, AttachmentLoadOp::Discard, AttachmentStoreOp::Store,
+                         AttachmentStoreOp::Discard);
+                Require(gpu.renderings[0].color.clearColor == clearColor &&
+                            gpu.renderings[0].depth->clearDepth == clearDepth,
+                        "the backend did not receive the declared clear values");
+                Take(queue.Cancel(std::move(list)));
+            }
+            RequireClean(gpu);
+        }
+
         void CheckShaderBarriers()
         {
             constexpr auto stages = PipelineStage::VertexShader | PipelineStage::FragmentShader;
             constexpr AccessScope sampled{stages, Access::ShaderRead};
             constexpr AccessScope constant{stages, Access::ConstantRead};
+            constexpr AccessScope ordered{PipelineStage::ColorAttachmentOutput, Access::None};
+            constexpr AccessScope colorWrite{PipelineStage::ColorAttachmentOutput,
+                                             Access::ColorAttachmentWrite};
+            constexpr AccessScope colorReadWrite{PipelineStage::ColorAttachmentOutput,
+                                                 Access::ColorAttachmentReadWrite};
+            constexpr AccessScope copyRead{PipelineStage::Copy, Access::CopyRead};
             constexpr AccessScope copy{PipelineStage::Copy, Access::CopyWrite};
             constexpr auto writable = ImageLayout::CopyDestination;
             constexpr auto readable = ImageLayout::ShaderReadOnly;
@@ -431,9 +710,10 @@ namespace origo::rhi::tests
             {
                 auto instance = fake::CreateInstance(gpu);
                 auto device = CreateBindlessDevice(instance);
-                auto texture = Take(
-                    device.CreateTexture({2, 2, TextureFormat::Rgba8Unorm,
-                                          TextureUsage::Sampled | TextureUsage::CopyDestination}));
+                auto texture = Take(device.CreateTexture(
+                    {2, 2, TextureFormat::Rgba8Unorm,
+                     TextureUsage::Sampled | TextureUsage::CopyDestination |
+                         TextureUsage::CopySource | TextureUsage::ColorAttachment}));
                 auto buffer = Take(device.CreateBuffer(
                     {256, MemoryUsage::GpuOnly,
                      kShaderData | BufferUsage::ShaderReadWrite | BufferUsage::CopyDestination}));
@@ -445,7 +725,7 @@ namespace origo::rhi::tests
                 const auto image = texture.GetHandle();
                 const auto data = buffer.GetHandle();
                 auto valid = Take(queue.Begin());
-                Check(valid.Barrier(image, {ImageLayout::Undefined, writable, {}, copy}));
+                Check(valid.Barrier(image, {ImageLayout::Undefined, writable, ordered, copy}));
                 Check(valid.Barrier(image, {writable, readable, copy, sampled}));
                 RequireKind(
                     valid.Barrier(image, {readable, writable, {stages, Access::None}, copy}),
@@ -460,6 +740,12 @@ namespace origo::rhi::tests
                 Take(queue.Cancel(std::move(valid)));
 
                 auto list = Take(queue.Begin());
+                for (const auto source : {colorWrite, colorReadWrite, copyRead, copy, sampled})
+                {
+                    RequireKind(
+                        list.Barrier(image, {ImageLayout::Undefined, writable, source, copy}),
+                        RhiErrorKind::InvalidUsage);
+                }
                 constexpr AccessScope invalid[] = {
                     {static_cast<PipelineStage>(1u << 31) | stages, Access::ShaderRead},
                     {PipelineStage::Copy | PipelineStage::FragmentShader, Access::ShaderRead},
@@ -629,6 +915,9 @@ namespace origo::rhi::tests
             {"dispatch-layouts", [] { CheckTextureLayouts(false); }},
             {"draw-layouts", [] { CheckTextureLayouts(true); }},
             {"draw-arguments", CheckDrawArguments},
+            {"texture-subresource-layouts", CheckTextureSubresourceLayouts},
+            {"texture-subresource-views", CheckTextureSubresourceViews},
+            {"attachment-operations", CheckAttachmentOperations},
             {"shader-barriers", CheckShaderBarriers},
             {"bindless-arguments", CheckBindingArguments},
         };

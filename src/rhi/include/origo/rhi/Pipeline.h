@@ -43,6 +43,14 @@ namespace origo::rhi
         uint32_t pushSizeBytes = 0;
     };
 
+    enum class ColorBlendMode
+    {
+        Opaque,
+        // Straight-alpha source-over. RGB uses SrcAlpha / OneMinusSrcAlpha,
+        // and alpha uses One / OneMinusSrcAlpha.
+        Alpha
+    };
+
     struct GraphicsPipelineDesc
     {
         PipelineShader vertex;
@@ -51,6 +59,7 @@ namespace origo::rhi
         CullMode cullMode = CullMode::None;
         // D32Float enables depth writes and a strict Greater comparison.
         std::optional<TextureFormat> depthFormat;
+        ColorBlendMode colorBlend = ColorBlendMode::Opaque;
     };
 
     struct ComputePipelineDesc

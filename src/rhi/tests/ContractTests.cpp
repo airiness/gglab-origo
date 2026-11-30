@@ -31,6 +31,26 @@ namespace
         return Take<rhi::SyncPoint>(queue.Submit(Take(queue.Begin())));
     }
 
+    void CheckQueueIdentity()
+    {
+        fake::Gpu firstGpu;
+        fake::Gpu secondGpu;
+        auto firstInstance = fake::CreateInstance(firstGpu);
+        auto secondInstance = fake::CreateInstance(secondGpu);
+        auto first = CreateDevice(firstInstance);
+        auto second = CreateDevice(secondInstance);
+        auto& firstQueue = first.GetGraphicsQueue();
+        auto& secondQueue = second.GetGraphicsQueue();
+        const auto firstPoint = SubmitEmpty(firstQueue);
+        const auto secondPoint = SubmitEmpty(secondQueue);
+        Require(firstPoint.GetValue() == secondPoint.GetValue() && firstQueue.Owns(firstPoint) &&
+                    secondQueue.Owns(secondPoint) && !firstQueue.Owns(secondPoint) &&
+                    !secondQueue.Owns(firstPoint),
+                "equal values from distinct queues do not establish ownership");
+        firstGpu.Complete(firstPoint.GetValue());
+        secondGpu.Complete(secondPoint.GetValue());
+    }
+
     // The public texture handle goes away when this function returns.
     std::variant<rhi::SyncPoint, rhi::NotEnqueued, rhi::RhiError> SubmitTexture(rhi::Device& device)
     {
@@ -252,6 +272,7 @@ namespace
 
     constexpr ContractCase kCases[] = {
         {"smoke", CheckSmoke},
+        {"queue-identity", CheckQueueIdentity},
         {"submit-not-enqueued", CheckSubmitRetry},
         {"cancel-rejected-submit", CheckCancelRejectedSubmit},
         {"wait-timeout", CheckWaitTimeout},

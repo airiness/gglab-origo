@@ -1,0 +1,36 @@
+name: RenderGraph consumer
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.mode }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - mode: Compiler-only consumer
+            os: ubuntu-24.04
+            d3d12: 'OFF'
+          - mode: D3D12 execution consumer
+            os: windows-2025
+            d3d12: 'ON'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configure external project
+        run: >-
+          cmake -S src/rendergraph/tests/consumer -B build/rendergraph-consumer
+          -DCMAKE_BUILD_TYPE=Release -DORIGO_ENABLE_VULKAN=OFF
+          -DORIGO_ENABLE_D3D12=${{ matrix.d3d12 }}
+
+      - name: Build external project
+        run: cmake --build build/rendergraph-consumer --config Release --parallel
+
+      - name: Test external project
+        run: ctest --test-dir build/rendergraph-consumer -C Release --output-on-failure --no-tests=error

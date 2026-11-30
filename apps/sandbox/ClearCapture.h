@@ -14,6 +14,12 @@ namespace origo::sandbox
     inline constexpr ClearColor kBlack{0, 0, 0, 1};
     inline constexpr rhi::TextureFormat kCaptureFormat = rhi::TextureFormat::Rgba8Unorm;
 
+    enum class CaptureExecution
+    {
+        Manual,
+        Graph
+    };
+
     struct ColorDraw
     {
         rhi::GraphicsPipelineHandle pipeline;
@@ -31,5 +37,6 @@ namespace origo::sandbox
     void ReportCaptureError(const rhi::RhiError& error, std::optional<size_t> frameIndex = {});
     ExitCode CaptureFrames(const rhi::Instance& instance, rhi::Device& device,
                            std::span<const ClearColor> colors, uint32_t rowAlignment,
-                           std::optional<rhi::GraphicsPipelineHandle> pipeline = {});
+                           std::optional<rhi::GraphicsPipelineHandle> pipeline = {},
+                           CaptureExecution execution = CaptureExecution::Manual);
 }

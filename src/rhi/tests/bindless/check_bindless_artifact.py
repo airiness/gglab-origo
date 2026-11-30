@@ -164,7 +164,7 @@ void main() {
 
 
 def check_rejections(options, scratch):
-    source_dir = Path(__file__).resolve().parent
+    source_dir = Path(__file__).resolve().parent / "shaders"
     manifest = json.loads((source_dir / "programs.json").read_text())
     source = (source_dir / "ReadBindings.slang").read_text() + """
 [shader("compute")]

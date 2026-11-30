@@ -53,6 +53,14 @@
       "bindlessStructuredTypes": ["BindlessProbeAbi::GeneratedVertex"]
     },
     {
+      "name": "ShiftGeneratedVertices",
+      "source": "GeneratedVertices.slang",
+      "binding": "bindless",
+      "entryPoints": ["shiftTriangle"],
+      "sharedHeaders": ["BindlessProbeShared.h"],
+      "bindlessStructuredTypes": ["BindlessProbeAbi::GeneratedVertex"]
+    },
+    {
       "name": "DrawGeneratedVertices",
       "source": "GeneratedVertices.slang",
       "binding": "bindless",
@@ -71,6 +79,27 @@
       "name": "DualStageSampling",
       "source": "DualStageSampling.slang",
       "binding": "bindless",
+      "entryPoints": ["position", "color"],
+      "sharedHeaders": ["BindlessProbeShared.h"]
+    },
+    {
+      "name": "VertexSampling",
+      "source": "DualStageSampling.slang",
+      "binding": "bindless",
+      "entryPoints": ["position", "cyan"],
+      "sharedHeaders": ["BindlessProbeShared.h"]
+    },
+    {
+      "name": "AttachmentBlend",
+      "source": "AttachmentBlend.slang",
+      "binding": "bindless",
+      "sharedHeaders": ["BindlessProbeShared.h"]
+    },
+    {
+      "name": "FragmentSampling",
+      "source": "DualStageSampling.slang",
+      "binding": "bindless",
+      "entryPoints": ["basePosition", "color"],
       "sharedHeaders": ["BindlessProbeShared.h"]
     }
   ]

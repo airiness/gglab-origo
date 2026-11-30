@@ -27,7 +27,7 @@ namespace origo::rhi::test
         using TableHandle = DescriptorHandle<DescriptorKind::StructuredBufferSrv>;
         constexpr uint32_t kTableOffset = 2 * kPassSize;
         constexpr uint32_t kTableSize = sizeof(uint32_t);
-        constexpr BufferViewRange kTableRange{kTableOffset, kTableSize};
+        constexpr BufferRange kTableRange{kTableOffset, kTableSize};
         constexpr uint32_t kPassMarker = 17;
         constexpr uint32_t kUpdatedPassMarker = 129;
         constexpr BindlessProbeAbi::PushData kPush{0, 0, 33, 0};

@@ -18,14 +18,6 @@ namespace origo::rhi
     struct ReleasedImage;
     struct CancelNotEnqueued;
 
-    struct Extent2D
-    {
-        uint32_t width = 0;
-        uint32_t height = 0;
-
-        bool operator==(const Extent2D&) const = default;
-    };
-
     enum class PresentMode
     {
         Fifo,
@@ -90,6 +82,9 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> Shutdown() &&;
 
         [[nodiscard]] SwapchainInfo GetInfo() const;
+        // Checks that the image is still acquired for this swapchain and queue.
+        [[nodiscard]] std::optional<RhiError>
+        ValidateAcquiredImage(const Queue& queue, const AcquiredImage& image) const;
         // At most one image is outstanding, from acquire until it is presented. Submit it with
         // the batch that writes it, or return it through CancelAcquired.
         [[nodiscard]] std::variant<AcquiredImage, AcquireStatus, RhiError>

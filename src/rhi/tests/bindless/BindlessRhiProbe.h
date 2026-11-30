@@ -43,6 +43,7 @@ namespace origo::rhi::test
     void CheckDualStageSampling(Device& device, std::span<const std::byte> bytes);
     void CheckDrawBindingReplacement(Device& device, Swapchain& swapchain,
                                      std::span<const std::byte> bytes);
+    void CheckAttachmentBlend(Device& device, std::span<const std::byte> bytes);
     void CheckDepthDraw(Device& device, std::span<const std::byte> bytes);
     void CheckDepthClear(Device& device);
     void CheckDepthAttachmentRollback(Device& device);

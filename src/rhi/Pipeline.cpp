@@ -79,6 +79,8 @@ namespace origo::rhi
             !Compatible(desc.vertex.pushSizeBytes, desc.fragment.pushSizeBytes) ||
             (desc.cullMode != CullMode::None && desc.cullMode != CullMode::Back) ||
             (desc.depthFormat && *desc.depthFormat != TextureFormat::D32Float) ||
+            (desc.colorBlend != ColorBlendMode::Opaque &&
+             desc.colorBlend != ColorBlendMode::Alpha) ||
             (desc.colorFormat != TextureFormat::Rgba8Unorm &&
              desc.colorFormat != TextureFormat::Rgba8Srgb &&
              desc.colorFormat != TextureFormat::Bgra8Unorm &&
@@ -90,6 +92,7 @@ namespace origo::rhi
         detail::GraphicsPipelineSlot slot;
         slot.colorFormat = desc.colorFormat;
         slot.depthFormat = desc.depthFormat;
+        slot.colorBlend = desc.colorBlend;
         slot.bindings = {std::max(desc.vertex.passSizeBytes, desc.fragment.passSizeBytes),
                          std::max(desc.vertex.pushSizeBytes, desc.fragment.pushSizeBytes)};
         auto result = Publish(m_Impl->resources.graphicsPipelines, std::move(slot),

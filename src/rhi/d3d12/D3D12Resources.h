@@ -11,6 +11,7 @@ namespace D3D12MA
 namespace origo::rhi::d3d12
 {
     struct Device;
+    [[nodiscard]] DXGI_FORMAT ColorFormat(TextureFormat format);
 
     // Native recording payload. The allocation and descriptor live in the owning texture or
     // swapchain generation.
@@ -19,7 +20,15 @@ namespace origo::rhi::d3d12
         ID3D12Resource* resource = nullptr;
         D3D12_CPU_DESCRIPTOR_HANDLE rtv{};
         D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
-        D3D12_SUBRESOURCE_FOOTPRINT footprint{};
+        uint32_t mipCount = 1;
+        uint32_t attachmentIncrement = 0;
+
+        [[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE
+        AttachmentView(D3D12_CPU_DESCRIPTOR_HANDLE base, TextureSubresource subresource) const
+        {
+            return {base.ptr +
+                    SIZE_T{attachmentIncrement} * detail::SubresourceIndex(mipCount, subresource)};
+        }
     };
 
     struct Buffer final : detail::BufferBackend

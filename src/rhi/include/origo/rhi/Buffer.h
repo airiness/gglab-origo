@@ -40,6 +40,14 @@ namespace origo::rhi
         std::string debugName;
     };
 
+    // A half-open byte range within a buffer.
+    struct BufferRange
+    {
+        uint64_t offsetBytes = 0;
+        uint64_t sizeBytes = 0;
+        bool operator==(const BufferRange&) const = default;
+    };
+
     struct BufferCopyRegion
     {
         uint64_t sourceOffsetBytes = 0;
@@ -57,6 +65,8 @@ namespace origo::rhi
     {
         TextureDesc texture;
         BufferImageLayout layout;
+        TextureSubresource subresource;
+        Extent2D extent;
     };
 
     class ReadbackRecord

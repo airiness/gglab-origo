@@ -3,15 +3,17 @@ option(ORIGO_BUILD_BINDLESS_ABI_PROBE "Build the Windows bindless ABI and Device
 set(commonSources BindlessAbiProbe.cpp BindlessAbiProbe.h BindlessAbiProbe.slang)
 set(vulkanSource VulkanBindlessAbiProbe.cpp)
 set(d3d12Source D3D12BindlessAbiProbe.cpp)
-set(rhiSources BindlessRhiProbe.cpp BindlessRhiProbe.h BindlessVersionProbe.cpp BindlessProbeShared.h
+set(shaderAbiHeaders shaders/BindlessProbeShared.h shaders/ReverseZShared.h)
+set(rhiSources BindlessRhiProbe.cpp BindlessRhiProbe.h BindlessVersionProbe.cpp
                PipelineCreationProbe.cpp PipelineBindingsProbe.cpp DrawProbe.cpp DepthAttachmentChecks.cpp
-               GeneratedVerticesProbe.cpp DrawProbeSupport.h ReverseZShared.h ReverseZProbe.cpp
-               DualStageSamplingProbe.cpp DrawBindingReplacementProbe.cpp check_bindless_artifact.py)
+               GeneratedVerticesProbe.cpp DrawProbeSupport.h ReverseZProbe.cpp
+               DualStageSamplingProbe.cpp DrawBindingReplacementProbe.cpp AttachmentBlendProbe.cpp
+               check_bindless_artifact.py)
 set(vulkanRhiSource VulkanBindlessRhiProbe.cpp VulkanPipelineChecks.cpp)
 set(d3d12RhiSource D3D12BindlessRhiProbe.cpp)
 if(NOT ORIGO_BUILD_BINDLESS_ABI_PROBE)
     origo_exclude_sources(${commonSources} ${vulkanSource} ${d3d12Source}
-                          ${rhiSources} ${vulkanRhiSource} ${d3d12RhiSource})
+                          ${rhiSources} ${vulkanRhiSource} ${d3d12RhiSource} ${shaderAbiHeaders})
     return()
 endif()
 
@@ -46,6 +48,7 @@ set(drawSystemValues "${shaderDeploy}/BindlessProbe/DrawSystemValues.orsc")
 set(drawGeneratedVertices "${shaderDeploy}/BindlessProbe/DrawGeneratedVertices.orsc")
 set(reverseZ "${shaderDeploy}/BindlessProbe/ReverseZ.orsc")
 set(dualStageSampling "${shaderDeploy}/BindlessProbe/DualStageSampling.orsc")
+set(attachmentBlend "${shaderDeploy}/BindlessProbe/AttachmentBlend.orsc")
 set(rhiProbes)
 
 function(add_bindless_probe target source bytecode)
@@ -82,13 +85,15 @@ function(add_bindless_probe target source bytecode)
                 "${dualStageSampling}" --dual-stage-sampling)
             add_test(NAME ${target}-draw-binding-replacement COMMAND ${target}
                 "${pipelineBindings}" --draw-binding-replacement)
+            add_test(NAME ${target}-attachment-blend COMMAND ${target}
+                "${attachmentBlend}" --attachment-blend)
             add_test(NAME ${target}-depth-attachments COMMAND ${target}
                 "${drawVertexCounts}" --depth-attachments)
             list(APPEND probeTests ${target}-pipeline-bindings ${target}-draw-vertex-counts
                 ${target}-color-attachment-lifetime ${target}-draw-system-values
                 ${target}-generated-vertices ${target}-vertex-pulling ${target}-reverse-z
                 ${target}-dual-stage-sampling ${target}-draw-binding-replacement
-                ${target}-depth-attachments)
+                ${target}-depth-attachments ${target}-attachment-blend)
         endif()
         set_tests_properties(${probeTests} PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45
             WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
@@ -121,6 +126,7 @@ if(ORIGO_ENABLE_VULKAN)
             ${rhiProbe}-draw-vertex-counts ${rhiProbe}-color-attachment-lifetime
             ${rhiProbe}-draw-system-values ${rhiProbe}-generated-vertices ${rhiProbe}-vertex-pulling
             ${rhiProbe}-reverse-z ${rhiProbe}-dual-stage-sampling ${rhiProbe}-depth-attachments
+            ${rhiProbe}-attachment-blend
             ${rhiProbe}-draw-binding-replacement ${rhiProbe}-depth-attachment-rollback PROPERTIES
             ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_LOADER_DEBUG=layer;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
             FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
@@ -154,6 +160,7 @@ if(ORIGO_ENABLE_D3D12)
             ${rhiProbe}-draw-vertex-counts ${rhiProbe}-color-attachment-lifetime
             ${rhiProbe}-draw-system-values ${rhiProbe}-generated-vertices ${rhiProbe}-vertex-pulling
             ${rhiProbe}-reverse-z ${rhiProbe}-dual-stage-sampling ${rhiProbe}-depth-attachments
+            ${rhiProbe}-attachment-blend
             ${rhiProbe}-draw-binding-replacement PROPERTIES
             FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
     endif()
@@ -164,7 +171,7 @@ if(ORIGO_ENABLE_D3D12)
             ${rhiProbe}-color-attachment-lifetime ${rhiProbe}-draw-system-values
             ${rhiProbe}-generated-vertices ${rhiProbe}-vertex-pulling ${rhiProbe}-reverse-z
             ${rhiProbe}-dual-stage-sampling ${rhiProbe}-depth-attachments
-            ${rhiProbe}-draw-binding-replacement PROPERTIES
+            ${rhiProbe}-attachment-blend ${rhiProbe}-draw-binding-replacement PROPERTIES
             ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1")
     endif()
 else()
@@ -172,8 +179,9 @@ else()
 endif()
 
 if(rhiProbes)
-    add_library(origo-rhi-bindless-shaders INTERFACE)
-    origo_add_shaders(origo-rhi-bindless-shaders MANIFEST programs.json DEPLOY_DIRECTORY "${shaderDeploy}")
+    add_library(origo-rhi-bindless-shaders INTERFACE ${shaderAbiHeaders})
+    origo_add_shaders(origo-rhi-bindless-shaders MANIFEST shaders/programs.json
+        DEPLOY_DIRECTORY "${shaderDeploy}")
     origo_source_tree(origo-rhi-bindless-shaders .)
     set_property(TARGET origo-rhi-bindless-shaders origo-rhi-bindless-shaders-shader-output-check
         origo-rhi-bindless-shaders-bytecode origo-rhi-bindless-shaders-deploy PROPERTY FOLDER "Tests")

@@ -6,6 +6,7 @@
 
 #include <deque>
 #include <limits>
+#include <vector>
 
 namespace origo::rhi::detail
 {
@@ -36,7 +37,27 @@ namespace origo::rhi::detail
         std::unique_ptr<TextureBackend> backend;
         // Declared by a barrier or a successful use and cleared when the batch is settled.
         std::optional<ImageLayout> pendingLayout;
+        std::vector<std::optional<ImageLayout>> otherPendingLayouts;
+
+        [[nodiscard]] const std::optional<ImageLayout>&
+        PendingLayout(TextureSubresource subresource) const
+        {
+            const auto index = SubresourceIndex(desc.mipCount, subresource);
+            return index ? otherPendingLayouts[index - 1] : pendingLayout;
+        }
+
+        [[nodiscard]] std::optional<ImageLayout>& PendingLayout(TextureSubresource subresource)
+        {
+            const auto index = SubresourceIndex(desc.mipCount, subresource);
+            return index ? otherPendingLayouts[index - 1] : pendingLayout;
+        }
         bool swapchainImage = false;
+    };
+
+    struct TextureUse
+    {
+        TextureSlot* texture;
+        TextureSubresource subresource;
     };
 
     struct PipelineSlot : ResourceUse
@@ -49,6 +70,7 @@ namespace origo::rhi::detail
     {
         TextureFormat colorFormat{};
         std::optional<TextureFormat> depthFormat;
+        ColorBlendMode colorBlend = ColorBlendMode::Opaque;
     };
 
     struct BufferSlot : ResourceUse

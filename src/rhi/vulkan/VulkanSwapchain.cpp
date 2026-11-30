@@ -45,8 +45,8 @@ namespace origo::rhi::vulkan
                                               Access::ColorAttachmentWrite};
             commands.Barrier(texture, {ImageLayout::Undefined, ImageLayout::ColorAttachment,
                                        kNoAccess, kColorWrite});
-            commands.BeginClear(texture, desc, kReturnColor, nullptr);
-            commands.EndClear();
+            commands.BeginRendering(texture, desc, {.clearColor = kReturnColor});
+            commands.EndRendering();
             commands.Barrier(texture, {ImageLayout::ColorAttachment, ImageLayout::Present,
                                        kColorWrite, kNoAccess});
         }
@@ -294,7 +294,7 @@ namespace origo::rhi::vulkan
         const auto& image = Current().native->GetImage(index);
         auto texture = std::make_unique<Image>(owner);
         texture->image = image.image;
-        texture->view = image.view;
+        texture->borrowedView = image.view;
         texture->borrowed = true;
         return texture;
     }

@@ -192,12 +192,14 @@ namespace origo::rhi::d3d12
         return {};
     }
 
-    Bindless::WriteResult Bindless::WriteTexture(uint32_t index, detail::TextureBackend& texture)
+    Bindless::WriteResult Bindless::WriteTexture(uint32_t index, detail::TextureBackend& texture,
+                                                 uint32_t mip)
     {
         D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
         desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        desc.Texture2D.MostDetailedMip = mip;
         desc.Texture2D.MipLevels = 1;
         m_Owner.device->CreateShaderResourceView(
             static_cast<Texture&>(texture).resource, &desc,
@@ -206,8 +208,8 @@ namespace origo::rhi::d3d12
     }
 
     Bindless::WriteResult Bindless::WriteBuffer(uint32_t index, DescriptorKind kind,
-                                                detail::BufferBackend& buffer,
-                                                BufferViewRange range, uint32_t strideBytes)
+                                                detail::BufferBackend& buffer, BufferRange range,
+                                                uint32_t strideBytes)
     {
         auto* resource = static_cast<Buffer&>(buffer).resource.Get();
         const auto slot = Slot(*m_Resources.Get(), index, m_ResourceIncrement);

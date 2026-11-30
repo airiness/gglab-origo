@@ -86,6 +86,26 @@ lifecycle. The runner checks pipeline reuse across size changes and, with
 A Vulkan `--api-dump` run verifies pipeline creation, viewport, scissor and
 draw arguments against the swapchain generation.
 
+### RenderGraph debug overlay
+
+On Windows, configure the Sandbox with `ORIGO_BUILD_RENDERGRAPH=ON`,
+`ORIGO_BUILD_SHADER_SAMPLE=ON` and `ORIGO_BUILD_SANDBOX_OVERLAY=ON`. Run
+`origo-sandbox --graph-overlay --backend vulkan` (or select `d3d12`).
+The window shows the previous output submission's passes and barrier reasons.
+Changing **Alternate background (next frame)** updates the next V1 clear.
+
+Run `origo-sandbox --verify-graph-overlay --backend vulkan` for the RGBA8
+pixel comparison with the overlay on and off. To verify native diagnostics
+and the window control from a Windows desktop session:
+
+```powershell
+python apps/sandbox/tests/run_graph_overlay.py --sandbox $sandbox --backend vulkan --window --strict-validation
+python apps/sandbox/tests/run_graph_overlay.py --sandbox $sandbox --backend d3d12 --window --strict-validation
+```
+
+Add `--desktop-pixels` in a visible desktop session to sample the menu and
+the background before and after the checkbox changes it.
+
 ## Offscreen red/cyan recipe
 
 From the repository root:

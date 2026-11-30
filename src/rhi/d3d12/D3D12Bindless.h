@@ -30,9 +30,10 @@ namespace origo::rhi::d3d12
         BindlessInfo GetInfo() const override { return m_Info; }
         detail::PipelineResult CreatePipeline(const ComputePipelineDesc& desc) override;
         detail::PipelineResult CreatePipeline(const GraphicsPipelineDesc& desc) override;
-        WriteResult WriteTexture(uint32_t index, detail::TextureBackend& texture) override;
+        WriteResult WriteTexture(uint32_t index, detail::TextureBackend& texture,
+                                 uint32_t mip) override;
         WriteResult WriteBuffer(uint32_t index, DescriptorKind kind, detail::BufferBackend& buffer,
-                                BufferViewRange range, uint32_t strideBytes) override;
+                                BufferRange range, uint32_t strideBytes) override;
         WriteResult WriteSampler(uint32_t index, const SamplerDesc& desc) override;
         void RecordBindings(detail::CommandStorage& storage,
                             const detail::PreparedBindings& bindings,

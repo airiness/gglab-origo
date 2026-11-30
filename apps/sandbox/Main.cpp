@@ -4,6 +4,10 @@
 #include "ExitCode.h"
 #include "WindowHost.h"
 
+#if ORIGO_SANDBOX_HAS_OVERLAY
+#include "GraphOverlay.h"
+#endif
+
 #include <origo/core/Platform.h>
 #include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Instance.h>
@@ -164,9 +168,9 @@ namespace
             {
                 return fail(*error);
             }
-            return CaptureFrames(instance, device, std::span(&kBlack, 1),
-                                 options.readbackRowAlignment,
-                                 std::get<rhi::OwnedGraphicsPipeline>(pipeline).GetHandle());
+            return CaptureFrames(
+                instance, device, std::span(&kBlack, 1), options.readbackRowAlignment,
+                std::get<rhi::OwnedGraphicsPipeline>(pipeline).GetHandle(), options.execution);
         }();
         if (auto error = std::move(device).Shutdown())
         {
@@ -202,6 +206,12 @@ namespace
             return ExitCode::Failure;
 #endif
         }
+#if ORIGO_SANDBOX_HAS_OVERLAY
+        if (const auto* check = std::get_if<origo::sandbox::OverlayCheckOptions>(&parsed))
+        {
+            return origo::sandbox::RunGraphOverlayCheck(*check);
+        }
+#endif
         return RunCapture(std::get<origo::sandbox::CaptureOptions>(parsed));
     }
 }

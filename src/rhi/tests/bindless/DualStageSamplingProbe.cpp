@@ -208,6 +208,201 @@ namespace origo::rhi::test
             VerifyImage(device, newResult, newRecord, split ? "Four batches D" : "Same list D",
                         Texel::New);
         }
+
+        constexpr AccessScope kCopyRead{PipelineStage::Copy, Access::CopyRead};
+        constexpr AccessScope kHostRead{PipelineStage::Host, Access::HostRead};
+        constexpr TextureTransition kToColor{
+            ImageLayout::Undefined, ImageLayout::ColorAttachment, {}, kColorWrite};
+        constexpr TextureTransition kColorToCopy{ImageLayout::ColorAttachment,
+                                                 ImageLayout::CopySource, kColorWrite, kCopyRead};
+
+        template <typename Result> void Reject(Result&& result, const char* message)
+        {
+            if constexpr (std::is_same_v<std::remove_cvref_t<Result>, std::optional<RhiError>>)
+            {
+                Require(result && result->kind == RhiErrorKind::InvalidUsage, message);
+            }
+            else
+            {
+                const auto* error = std::get_if<RhiError>(&result);
+                Require(error && error->kind == RhiErrorKind::InvalidUsage, message);
+            }
+        }
+
+        void CheckSubresourceTransfers(Device& device)
+        {
+            constexpr auto usage = TextureUsage::ColorAttachment | TextureUsage::CopySource |
+                                   TextureUsage::CopyDestination | TextureUsage::Sampled;
+            constexpr TextureDesc desc{5, 3, TextureFormat::Rgba8Unorm, usage, {}, 2, 2};
+            constexpr TextureDesc depthDesc{
+                5, 3, TextureFormat::D32Float, TextureUsage::DepthAttachment, {}, 2, 2};
+            constexpr std::array selections{TextureSubresource{0, 0}, TextureSubresource{1, 0},
+                                            TextureSubresource{0, 1}, TextureSubresource{1, 1}};
+            constexpr std::array clears{
+                std::array{1.0f, 0.0f, 0.0f, 1.0f}, std::array{0.0f, 1.0f, 0.0f, 1.0f},
+                std::array{0.0f, 0.0f, 1.0f, 1.0f}, std::array{1.0f, 1.0f, 0.0f, 1.0f}};
+            constexpr std::array expected{Pixel{255, 0, 0, 255}, Pixel{0, 255, 0, 255},
+                                          Pixel{0, 0, 255, 255}, Pixel{255, 0, 255, 255}};
+            constexpr auto replaced = selections.back();
+            constexpr TextureSubresourceRange replacedRange{1, 1, 1, 1};
+            constexpr TextureSubresource outOfBounds{2, 0};
+            auto invalid = desc;
+            invalid.mipCount = 4;
+            Reject(device.CreateTexture(invalid), "accepted a mip chain larger than its extent");
+            Reject(device.GetCopyFootprint(desc, outOfBounds), "accepted an invalid footprint mip");
+
+            const auto texture = Take(device.CreateTexture(desc));
+            const auto image = texture.GetHandle();
+            const auto depth = Take(device.CreateTexture(depthDesc));
+            Reject(device.CreateSampledTextureView(image, 0, {}), "sampled an array texture");
+
+            const auto stagingFootprint = Take(device.GetCopyFootprint(desc, replaced));
+            const auto staging = Take(device.CreateBuffer(
+                {stagingFootprint.sizeBytes, MemoryUsage::Upload, BufferUsage::CopySource}));
+            const std::array texels{expected.back(), expected.back()};
+            Check(device.WriteBuffer(staging.GetHandle(), 0, std::as_bytes(std::span{texels})));
+            const BufferImageLayout stagingLayout{0, stagingFootprint.rowPitchBytes};
+
+            auto& queue = device.GetGraphicsQueue();
+            auto list = Take(queue.Begin());
+            Reject(list.Barrier(image, {0, 2, 1, 2}, kToColor), "accepted an invalid layer range");
+            Reject(list.Barrier(image, {0, 0, 0, 1}, kToColor), "accepted an empty mip range");
+            Reject(list.BeginRendering(TextureAttachment{image, outOfBounds}, {}),
+                   "accepted an invalid attachment mip");
+            Check(list.Barrier(image, kToColor));
+            Check(list.Barrier(depth.GetHandle(), replacedRange,
+                               {ImageLayout::Undefined,
+                                ImageLayout::DepthAttachment,
+                                {},
+                                {PipelineStage::DepthTests, Access::DepthAttachmentReadWrite}}));
+            for (size_t i = 0; i < selections.size(); ++i)
+            {
+                const auto attachment = TextureAttachment{image, selections[i]};
+                if (selections[i] == replaced)
+                {
+                    Reject(list.BeginRendering(attachment, clears[i],
+                                               TextureAttachment{depth.GetHandle(), {0, 1}}),
+                           "accepted a depth attachment with a different mip extent");
+                    Check(list.BeginRendering(attachment, clears[i],
+                                              TextureAttachment{depth.GetHandle(), replaced}));
+                }
+                else
+                {
+                    Check(list.BeginRendering(attachment, clears[i]));
+                }
+                Check(list.EndRendering());
+            }
+            Check(list.Barrier(image, replacedRange,
+                               {ImageLayout::ColorAttachment, ImageLayout::CopyDestination,
+                                kColorWrite, kCopyWrite}));
+            Reject(list.Barrier(image, kColorToCopy),
+                   "accepted a whole barrier with mixed layouts");
+            Reject(list.CopyBufferToTexture(staging.GetHandle(), image, outOfBounds, stagingLayout),
+                   "accepted an invalid upload mip");
+            Reject(list.CopyBufferToTexture(staging.GetHandle(), image, {1, 0}, stagingLayout),
+                   "accepted a copy to a neighboring color attachment");
+            Check(list.CopyBufferToTexture(staging.GetHandle(), image, replaced, stagingLayout));
+            Check(list.Barrier(image, {0, 2, 0, 1}, kColorToCopy));
+            Check(list.Barrier(image, {0, 1, 1, 1}, kColorToCopy));
+            Check(list.Barrier(
+                image, replacedRange,
+                {ImageLayout::CopyDestination, ImageLayout::CopySource, kCopyWrite, kCopyRead}));
+
+            std::array<OwnedBuffer, selections.size()> readbacks;
+            std::vector<ReadbackRecord> records;
+            for (size_t i = 0; i < selections.size(); ++i)
+            {
+                const auto footprint = Take(device.GetCopyFootprint(desc, selections[i]));
+                readbacks[i] = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
+                const BufferImageLayout layout{0, footprint.rowPitchBytes};
+                const auto buffer = readbacks[i].GetHandle();
+                Reject(list.CopyTextureToBuffer(image, {0, 2}, buffer, layout),
+                       "accepted an invalid readback layer");
+                records.push_back(
+                    Take(list.CopyTextureToBuffer(image, selections[i], buffer, layout)));
+                Check(list.Barrier(buffer, kCopyWrite, kHostRead));
+            }
+            Require(Take(queue.Wait(Take(queue.Submit(std::move(list))),
+                                    detail::kGraphicsWaitTimeoutNs)) == CompletionStatus::Completed,
+                    "subresource transfer timed out");
+            for (size_t i = 0; i < selections.size(); ++i)
+            {
+                const auto pixels = Take(device.MapReadback(readbacks[i].GetHandle(), records[i]));
+                const auto copy = pixels.GetTextureCopy();
+                const auto extent = selections[i].mip ? Extent2D{2, 1} : Extent2D{5, 3};
+                Require(copy && copy->subresource == selections[i] && copy->extent == extent &&
+                            copy->texture.mipCount == 2 && copy->texture.layerCount == 2,
+                        "incorrect readback subresource metadata");
+                for (uint32_t y = 0; y < extent.height; ++y)
+                {
+                    for (uint32_t x = 0; x < extent.width; ++x)
+                    {
+                        Require(std::ranges::equal(ReadPixel(pixels, x, y),
+                                                   std::as_bytes(std::span{expected[i]})),
+                                "subresource readback had an unexpected pixel");
+                    }
+                }
+                std::cout << std::format("Isolated mip {}, layer {}: {} x {} verified\n",
+                                         selections[i].mip, selections[i].layer, extent.width,
+                                         extent.height);
+            }
+        }
+
+        void CheckSubresourceSampling(Device& device, GraphicsPipelineHandle pipeline)
+        {
+            auto desc = kColorTarget;
+            desc.usage = desc.usage | TextureUsage::Sampled;
+            desc.mipCount = 2;
+            const auto footprint = Take(device.GetCopyFootprint(desc));
+            const OffscreenResult result(device, desc, footprint);
+            const auto image = result.texture.GetHandle();
+            auto alias = Take(device.CreateSampledTextureView(image));
+            Reject(device.CreateSampledTextureView(image, 2, {}),
+                   "accepted an invalid sampled mip");
+            const auto sampler = Take(device.GetBuiltinSampler(BuiltinSampler::PointClamp));
+            const auto samplerIndex = Take(device.GetBindlessIndex(sampler)).GetValue();
+            const auto draw = [&](CommandList& list, auto view)
+            {
+                const SampledTextureIndices push{Take(device.GetBindlessIndex(view)).GetValue(),
+                                                 samplerIndex, 0, 0};
+                const std::array<DescriptorReference, 2> descriptors{view, sampler};
+                return list.Draw(pipeline, {{}, std::as_bytes(std::span{&push, 1}), descriptors},
+                                 {.vertexCount = 3,
+                                  .viewport = {0, 0, static_cast<float>(desc.width),
+                                               static_cast<float>(desc.height)},
+                                  .scissor = {0, 0, desc.width, desc.height}});
+            };
+
+            auto& queue = device.GetGraphicsQueue();
+            auto list = Take(queue.Begin());
+            constexpr TextureSubresourceRange sampledRange{1, 1, 0, 1};
+            Check(list.Barrier(image, sampledRange, kToColor));
+            Check(list.BeginRendering(TextureAttachment{image, {1, 0}}, {0, 1, 0, 1}));
+            Check(list.EndRendering());
+            Check(list.Barrier(image, sampledRange,
+                               {ImageLayout::ColorAttachment, ImageLayout::ShaderReadOnly,
+                                kColorWrite, kSampleRead}));
+            Check(list.Barrier(image, TextureSubresourceRange{}, kToColor));
+            Check(list.BeginRendering(TextureAttachment{image, {}}, {0, 0, 0, 1}));
+            Reject(draw(list, alias.GetHandle()), "draw accepted the active mip as a sampled view");
+            alias.Reset();
+            const auto input = Take(device.CreateSampledTextureView(image, 1, {}));
+            Check(draw(list, input.GetHandle()));
+            Check(list.EndRendering());
+
+            Check(list.Barrier(image, TextureSubresourceRange{}, kColorToCopy));
+            const auto buffer = result.readback.GetHandle();
+            const auto record = Take(list.CopyTextureToBuffer(image, TextureSubresource{}, buffer,
+                                                              {0, footprint.rowPitchBytes}));
+            Check(list.Barrier(buffer, kCopyWrite, kHostRead));
+            Require(Take(queue.Wait(Take(queue.Submit(std::move(list))),
+                                    detail::kGraphicsWaitTimeoutNs)) == CompletionStatus::Completed,
+                    "subresource draw timed out");
+            const auto pixels = Take(device.MapReadback(buffer, record));
+            CheckPixel(pixels, "Mip 1 sampled into mip 0", kSampleX.front(), kSampleY,
+                       {0, 255, 0, 255});
+            CheckPixel(pixels, "Mip 0 exterior", kSampleX.back(), kSampleY, kBackground);
+        }
     }
 
     void CheckDualStageSampling(Device& device, std::span<const std::byte> bytes)
@@ -215,5 +410,7 @@ namespace origo::rhi::test
         const auto pipeline = CreateSamplingPipeline(device, bytes);
         CheckSubmissions(device, pipeline.GetHandle(), SubmissionMode::SameList);
         CheckSubmissions(device, pipeline.GetHandle(), SubmissionMode::FourBatches);
+        CheckSubresourceTransfers(device);
+        CheckSubresourceSampling(device, pipeline.GetHandle());
     }
 }

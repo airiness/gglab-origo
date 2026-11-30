@@ -119,7 +119,7 @@ namespace origo::rhi::detail
         }
         else if (slot.texture)
         {
-            written = m_Backend->WriteTexture(slot.physicalIndex, *slot.texture->backend);
+            written = m_Backend->WriteTexture(slot.physicalIndex, *slot.texture->backend, slot.mip);
         }
         else
         {
@@ -142,19 +142,22 @@ namespace origo::rhi::detail
     }
 
     std::variant<DescriptorOwner, RhiError>
-    DeviceDescriptors::CreateView(TextureHandle handle, std::string_view debugName)
+    DeviceDescriptors::CreateView(TextureHandle handle, uint32_t mip, std::string_view debugName)
     {
         constexpr const char* operation = "create sampled texture view";
         auto* texture = m_Owner.resources.textures.Find(handle);
         if (!texture || texture->swapchainImage ||
-            texture->desc.format != TextureFormat::Rgba8Unorm ||
+            texture->desc.format != TextureFormat::Rgba8Unorm || texture->desc.layerCount != 1 ||
+            mip >= texture->desc.mipCount ||
             !core::HasAnyFlags(texture->desc.usage, TextureUsage::Sampled))
         {
-            return UsageError(operation, "expected a live sampled RGBA8 texture");
+            return UsageError(operation,
+                              "expected a mip of a live single-layer sampled RGBA8 texture");
         }
         DescriptorSlot slot;
         slot.kind = DescriptorKind::SampledTexture;
         slot.texture = texture;
+        slot.mip = mip;
         slot.debugName = debugName.empty() ? std::string_view(texture->desc.debugName) : debugName;
         auto result = Publish(std::move(slot), operation);
         if (auto* error = std::get_if<RhiError>(&result))
@@ -165,7 +168,7 @@ namespace origo::rhi::detail
     }
 
     std::variant<DescriptorOwner, RhiError>
-    DeviceDescriptors::CreateView(DescriptorKind kind, BufferHandle handle, BufferViewRange range,
+    DeviceDescriptors::CreateView(DescriptorKind kind, BufferHandle handle, BufferRange range,
                                   uint32_t strideBytes, std::string_view debugName)
     {
         constexpr const char* operation = "create buffer view";

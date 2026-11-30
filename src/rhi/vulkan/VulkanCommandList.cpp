@@ -36,11 +36,22 @@ namespace origo::rhi::vulkan
 
         std::optional<NativeScope> ToNative(AccessScope scope, bool sampled = false)
         {
-            if (scope.stage == (PipelineStage::VertexShader | PipelineStage::FragmentShader))
+            if (IsShaderReadStages(scope.stage))
             {
-                return ShaderScope(VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
-                                       VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                                   scope.access, sampled);
+                VkPipelineStageFlags2 stages = 0;
+                if (core::HasAnyFlags(scope.stage, PipelineStage::VertexShader))
+                {
+                    stages |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+                }
+                if (core::HasAnyFlags(scope.stage, PipelineStage::FragmentShader))
+                {
+                    stages |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                }
+                if (core::HasAnyFlags(scope.stage, PipelineStage::ComputeShader))
+                {
+                    stages |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                }
+                return ShaderScope(stages, scope.access, sampled);
             }
             switch (scope.stage)
             {
@@ -51,6 +62,12 @@ namespace origo::rhi::vulkan
                 }
                 break;
             case PipelineStage::ColorAttachmentOutput:
+                if (scope.access == Access::ColorAttachmentReadWrite)
+                {
+                    return NativeScope{VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                       VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT |
+                                           VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT};
+                }
                 if (scope.access == Access::ColorAttachmentWrite)
                 {
                     return NativeScope{VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -90,12 +107,8 @@ namespace origo::rhi::vulkan
                     return NativeScope{VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT};
                 }
                 break;
-            case PipelineStage::VertexShader:
-                return ShaderScope(VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, scope.access, sampled);
-            case PipelineStage::FragmentShader:
-                return ShaderScope(VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, scope.access, sampled);
-            case PipelineStage::ComputeShader:
-                return ShaderScope(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, scope.access, sampled);
+            default:
+                break;
             }
             return {};
         }
@@ -122,16 +135,38 @@ namespace origo::rhi::vulkan
             return VK_IMAGE_LAYOUT_MAX_ENUM;
         }
 
-        VkBufferImageCopy MakeTextureCopyRegion(const TextureDesc& desc, BufferImageLayout layout)
+        VkAttachmentLoadOp ToNative(AttachmentLoadOp load)
         {
-            constexpr auto texelBytes = detail::kRgba8BytesPerTexel;
-            const auto rowBytes = static_cast<uint64_t>(desc.width) * texelBytes;
+            switch (load)
+            {
+            case AttachmentLoadOp::Clear:
+                return VK_ATTACHMENT_LOAD_OP_CLEAR;
+            case AttachmentLoadOp::Load:
+                return VK_ATTACHMENT_LOAD_OP_LOAD;
+            case AttachmentLoadOp::Discard:
+                return VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            }
+            return VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        }
+
+        VkAttachmentStoreOp ToNative(AttachmentStoreOp store)
+        {
+            return store == AttachmentStoreOp::Store ? VK_ATTACHMENT_STORE_OP_STORE
+                                                     : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        }
+
+        VkBufferImageCopy MakeTextureCopyRegion(const TextureDesc& desc, BufferImageLayout layout,
+                                                TextureSubresource subresource)
+        {
+            const auto extent = GetMipExtent(desc, subresource.mip);
+            const auto rowBytes = GetRgba8RowBytes(extent.width);
             VkBufferImageCopy copy{};
             copy.bufferOffset = layout.offsetBytes;
             copy.bufferRowLength =
-                layout.rowPitchBytes == rowBytes ? 0 : layout.rowPitchBytes / texelBytes;
-            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            copy.imageExtent = {desc.width, desc.height, 1};
+                layout.rowPitchBytes == rowBytes ? 0 : layout.rowPitchBytes / kRgba8BytesPerTexel;
+            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, subresource.mip, subresource.layer,
+                                     1};
+            copy.imageExtent = {extent.width, extent.height, 1};
             return copy;
         }
     }
@@ -197,7 +232,8 @@ namespace origo::rhi::vulkan
     }
 
     void GraphicsCommands::Barrier(detail::TextureBackend& texture,
-                                   const TextureTransition& transition)
+                                   const TextureTransition& transition,
+                                   TextureSubresourceRange range)
     {
         auto source = ToNative(transition.source, true);
         const auto destination = ToNative(transition.destination, true);
@@ -218,7 +254,8 @@ namespace origo::rhi::vulkan
         barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.image = image.image;
-        barrier.subresourceRange = {image.aspect, 0, 1, 0, 1};
+        barrier.subresourceRange = {image.aspect, range.firstMip, range.mipCount, range.firstLayer,
+                                    range.layerCount};
         VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         dependency.imageMemoryBarrierCount = 1;
         dependency.pImageMemoryBarriers = &barrier;
@@ -245,29 +282,32 @@ namespace origo::rhi::vulkan
         vkCmdPipelineBarrier2(commands, &dependency);
     }
 
-    void GraphicsCommands::BeginClear(detail::TextureBackend& texture, const TextureDesc& desc,
-                                      const std::array<float, 4>& color,
-                                      detail::TextureBackend* depth)
+    void GraphicsCommands::BeginRendering(detail::TextureBackend& texture, const TextureDesc& desc,
+                                          const ColorAttachmentOps& color,
+                                          TextureSubresource target,
+                                          const std::optional<detail::DepthTarget>& depth)
     {
         VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-        attachment.imageView = static_cast<Image&>(texture).view;
+        attachment.imageView = static_cast<Image&>(texture).AttachmentView(target);
         attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        std::ranges::copy(color, attachment.clearValue.color.float32);
+        attachment.loadOp = ToNative(color.load);
+        attachment.storeOp = ToNative(color.store);
+        std::ranges::copy(color.clearColor, attachment.clearValue.color.float32);
         VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        rendering.renderArea.extent = {desc.width, desc.height};
+        const auto extent = GetMipExtent(desc, target.mip);
+        rendering.renderArea.extent = {extent.width, extent.height};
         rendering.layerCount = 1;
         rendering.colorAttachmentCount = 1;
         rendering.pColorAttachments = &attachment;
         VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         if (depth)
         {
-            depthAttachment.imageView = static_cast<const Image&>(*depth).view;
+            depthAttachment.imageView =
+                static_cast<const Image&>(depth->texture).AttachmentView(depth->subresource);
             depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-            depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            depthAttachment.clearValue.depthStencil = {detail::kDepthClearValue, 0};
+            depthAttachment.loadOp = ToNative(depth->load);
+            depthAttachment.storeOp = ToNative(depth->store);
+            depthAttachment.clearValue.depthStencil = {depth->clearDepth, 0};
             rendering.pDepthAttachment = &depthAttachment;
         }
         vkCmdBeginRendering(commands, &rendering);
@@ -291,7 +331,7 @@ namespace origo::rhi::vulkan
                   arguments.firstInstance);
     }
 
-    void GraphicsCommands::EndClear()
+    void GraphicsCommands::EndRendering()
     {
         vkCmdEndRendering(commands);
     }
@@ -306,18 +346,20 @@ namespace origo::rhi::vulkan
     }
 
     void GraphicsCommands::Copy(detail::BufferBackend& buffer, detail::TextureBackend& texture,
-                                const TextureDesc& desc, BufferImageLayout layout)
+                                const TextureDesc& desc, BufferImageLayout layout,
+                                TextureSubresource subresource)
     {
-        const auto copy = MakeTextureCopyRegion(desc, layout);
+        const auto copy = MakeTextureCopyRegion(desc, layout, subresource);
         vkCmdCopyBufferToImage(commands, static_cast<Buffer&>(buffer).buffer,
                                static_cast<Image&>(texture).image,
                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     }
 
     void GraphicsCommands::Copy(detail::TextureBackend& texture, const TextureDesc& desc,
-                                detail::BufferBackend& buffer, BufferImageLayout layout)
+                                detail::BufferBackend& buffer, BufferImageLayout layout,
+                                TextureSubresource subresource)
     {
-        const auto copy = MakeTextureCopyRegion(desc, layout);
+        const auto copy = MakeTextureCopyRegion(desc, layout, subresource);
         vkCmdCopyImageToBuffer(commands, static_cast<Image&>(texture).image,
                                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                static_cast<Buffer&>(buffer).buffer, 1, &copy);

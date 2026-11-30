@@ -52,11 +52,18 @@ namespace origo::rhi
     std::variant<OwnedDescriptor<DescriptorKind::SampledTexture>, RhiError>
     Device::CreateSampledTextureView(TextureHandle texture, std::string_view debugName)
     {
+        return CreateSampledTextureView(texture, 0, debugName);
+    }
+
+    std::variant<OwnedDescriptor<DescriptorKind::SampledTexture>, RhiError>
+    Device::CreateSampledTextureView(TextureHandle texture, uint32_t mip,
+                                     std::string_view debugName)
+    {
         if (auto error = CheckBindless("create sampled texture view"))
         {
             return std::move(*error);
         }
-        auto result = m_Impl->descriptors->CreateView(texture, debugName);
+        auto result = m_Impl->descriptors->CreateView(texture, mip, debugName);
         if (auto* error = std::get_if<RhiError>(&result))
         {
             return std::move(*error);
@@ -67,7 +74,7 @@ namespace origo::rhi
 
     template <DescriptorKind Kind>
     std::variant<OwnedDescriptor<Kind>, RhiError>
-    Device::CreateBufferView(BufferHandle buffer, BufferViewRange range, uint32_t strideBytes,
+    Device::CreateBufferView(BufferHandle buffer, BufferRange range, uint32_t strideBytes,
                              std::string_view debugName)
     {
         if (auto error = CheckBindless("create buffer view"))
@@ -83,23 +90,22 @@ namespace origo::rhi
     }
 
     std::variant<OwnedDescriptor<DescriptorKind::RawBufferSrv>, RhiError>
-    Device::CreateRawBufferSrv(BufferHandle buffer, BufferViewRange range,
-                               std::string_view debugName)
+    Device::CreateRawBufferSrv(BufferHandle buffer, BufferRange range, std::string_view debugName)
     {
         return CreateBufferView<DescriptorKind::RawBufferSrv>(buffer, range, 0, debugName);
     }
 
     std::variant<OwnedDescriptor<DescriptorKind::StructuredBufferSrv>, RhiError>
-    Device::CreateStructuredBufferSrv(BufferHandle buffer, BufferViewRange range,
-                                      uint32_t strideBytes, std::string_view debugName)
+    Device::CreateStructuredBufferSrv(BufferHandle buffer, BufferRange range, uint32_t strideBytes,
+                                      std::string_view debugName)
     {
         return CreateBufferView<DescriptorKind::StructuredBufferSrv>(buffer, range, strideBytes,
                                                                      debugName);
     }
 
     std::variant<OwnedDescriptor<DescriptorKind::StructuredBufferUav>, RhiError>
-    Device::CreateStructuredBufferUav(BufferHandle buffer, BufferViewRange range,
-                                      uint32_t strideBytes, std::string_view debugName)
+    Device::CreateStructuredBufferUav(BufferHandle buffer, BufferRange range, uint32_t strideBytes,
+                                      std::string_view debugName)
     {
         return CreateBufferView<DescriptorKind::StructuredBufferUav>(buffer, range, strideBytes,
                                                                      debugName);
@@ -161,7 +167,8 @@ namespace origo::rhi
     std::optional<RhiError> detail::BindingAccess::Prepare(
         DeviceResources& resources, DeviceDescriptors& registry, const BindingArguments& arguments,
         BindingRequirements requirements, const char* operation, BindingBatch& batch,
-        const TextureSlot* colorTarget, const TextureSlot* depthTarget)
+        const TextureSlot* colorTarget, const TextureSlot* depthTarget,
+        TextureSubresource colorSubresource, TextureSubresource depthSubresource)
     {
         if (arguments.push.size() > shader::bindless::kPushDataSizeBytes ||
             arguments.push.size() < requirements.pushSizeBytes ||
@@ -210,15 +217,18 @@ namespace origo::rhi
             {
                 continue;
             }
+            const TextureSubresource sampledSubresource{slot->mip, 0};
             if (colorTarget &&
-                (slot->texture == colorTarget || (depthTarget && slot->texture == depthTarget) ||
+                ((slot->texture == colorTarget && sampledSubresource == colorSubresource) ||
+                 (depthTarget && slot->texture == depthTarget &&
+                  sampledSubresource == depthSubresource) ||
                  slot->kind == DescriptorKind::StructuredBufferUav))
             {
                 return UsageError(operation,
                                   "graphics bindings cannot use the active attachment or a UAV");
             }
-            if (slot->texture && slot->texture->pendingLayout &&
-                *slot->texture->pendingLayout != ImageLayout::ShaderReadOnly)
+            if (slot->texture && slot->texture->PendingLayout(sampledSubresource) &&
+                slot->texture->PendingLayout(sampledSubresource) != ImageLayout::ShaderReadOnly)
             {
                 return UsageError(operation,
                                   "sampled texture has a different layout in this batch");
@@ -240,7 +250,7 @@ namespace origo::rhi
             }
             if (slot->texture)
             {
-                batch.sampledTextures.push_back(slot->texture);
+                batch.sampledTextures.push_back({slot->texture, sampledSubresource});
             }
             batch.native.push_back({slot->kind, slot->physicalIndex});
         }

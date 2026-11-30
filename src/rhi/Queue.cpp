@@ -29,17 +29,18 @@ namespace origo::rhi
         // Multiple views can name the same resource. Reserve before mutating either list.
         const auto additionalUses = std::ranges::count_if(batch.uses, [](const auto* resource)
                                                           { return !resource->pending; });
-        const auto additionalLayouts = std::ranges::count_if(
-            batch.sampledTextures, [](const auto* texture) { return !texture->pendingLayout; });
+        const auto additionalLayouts =
+            std::ranges::count_if(batch.sampledTextures, [](const auto& use)
+                                  { return !use.texture->PendingLayout(use.subresource); });
         ReserveUses(static_cast<size_t>(additionalUses));
         ReserveImageLayouts(static_cast<size_t>(additionalLayouts));
         for (auto* resource : batch.uses)
         {
             Use(*resource);
         }
-        for (auto* texture : batch.sampledTextures)
+        for (const auto& use : batch.sampledTextures)
         {
-            SetImageLayout(*texture, ImageLayout::ShaderReadOnly);
+            SetImageLayout(*use.texture, ImageLayout::ShaderReadOnly, use.subresource);
         }
     }
 
@@ -67,13 +68,15 @@ namespace origo::rhi
     }
 
     void Queue::Impl::BatchResourceUses::SetImageLayout(detail::TextureSlot& texture,
-                                                        ImageLayout layout)
+                                                        ImageLayout layout,
+                                                        TextureSubresource subresource)
     {
-        if (!texture.pendingLayout)
+        auto& pending = texture.PendingLayout(subresource);
+        if (!pending)
         {
-            m_TransitionedTextures.push_back(&texture);
+            m_TransitionedTextures.push_back({&texture, subresource});
         }
-        texture.pendingLayout = layout;
+        pending = layout;
     }
 
     void Queue::Impl::BatchResourceUses::MarkHostReadBarrier(detail::BufferSlot& buffer)
@@ -109,9 +112,9 @@ namespace origo::rhi
     void Queue::Impl::BatchResourceUses::ClearPending()
     {
         m_Readbacks.clear();
-        for (auto* texture : m_TransitionedTextures)
+        for (const auto& use : m_TransitionedTextures)
         {
-            texture->pendingLayout.reset();
+            use.texture->PendingLayout(use.subresource).reset();
         }
         m_TransitionedTextures.clear();
         for (auto* resource : m_Uses)
@@ -284,6 +287,11 @@ namespace origo::rhi
         return *m_Batch->colorAttachment;
     }
 
+    AttachmentLoadOp Queue::Impl::GetColorLoad() const
+    {
+        return m_Batch->colorLoad;
+    }
+
     const detail::TextureSlot* Queue::Impl::GetDepthAttachment() const
     {
         return m_Batch->depthAttachment;
@@ -327,15 +335,33 @@ namespace origo::rhi
         return *m_Storages[m_Batch->storage].backend;
     }
 
+    TextureSubresource Queue::Impl::GetColorSubresource() const
+    {
+        return m_Batch->colorSubresource;
+    }
+
+    TextureSubresource Queue::Impl::GetDepthSubresource() const
+    {
+        return m_Batch->depthSubresource;
+    }
+
     void Queue::Impl::RecordTextureBarrier(detail::TextureSlot& texture,
-                                           const TextureTransition& transition)
+                                           const TextureTransition& transition,
+                                           TextureSubresourceRange range)
     {
         // An acquired image still needs an initial transition before it can be rendered.
         if (!texture.swapchainImage || transition.before != transition.after)
         {
-            m_Batch->resourceUses.SetImageLayout(texture, transition.after);
+            auto& uses = m_Batch->resourceUses;
+            size_t missing = 0;
+            detail::ForEachSubresource(range, [&](TextureSubresource subresource)
+                                       { missing += !texture.PendingLayout(subresource); });
+            uses.ReserveImageLayouts(missing);
+            detail::ForEachSubresource(
+                range, [&](TextureSubresource subresource)
+                { uses.SetImageLayout(texture, transition.after, subresource); });
         }
-        Commands().Barrier(*texture.backend, transition);
+        Commands().Barrier(*texture.backend, transition, range);
     }
 
     void Queue::Impl::RecordBufferBarrier(detail::BufferSlot& buffer, AccessScope source,
@@ -350,13 +376,17 @@ namespace origo::rhi
         }
     }
 
-    std::optional<RhiError> Queue::Impl::RecordBeginRendering(detail::TextureSlot& texture,
-                                                              const std::array<float, 4>& color,
-                                                              detail::TextureSlot* depth,
-                                                              const char* operation)
+    std::optional<RhiError>
+    Queue::Impl::RecordBeginRendering(detail::TextureSlot& texture, TextureSubresource target,
+                                      const ColorAttachmentOps& color, detail::TextureSlot* depth,
+                                      const std::optional<DepthAttachment>& depthAttachment,
+                                      const char* operation)
     {
+        const auto depthSubresource =
+            depth ? depthAttachment->target.subresource : TextureSubresource{};
         auto& uses = m_Batch->resourceUses;
-        uses.ReserveImageLayouts(size_t{!texture.pendingLayout} + (depth && !depth->pendingLayout));
+        uses.ReserveImageLayouts(size_t{!texture.PendingLayout(target)} +
+                                 (depth && !depth->PendingLayout(depthSubresource)));
         uses.ReserveUses(size_t{!texture.pending} + (depth && !depth->pending));
         if (texture.swapchainImage)
         {
@@ -369,22 +399,29 @@ namespace origo::rhi
         {
             uses.Use(texture);
         }
-        uses.SetImageLayout(texture, ImageLayout::ColorAttachment);
+        uses.SetImageLayout(texture, ImageLayout::ColorAttachment, target);
         if (depth)
         {
             uses.Use(*depth);
-            uses.SetImageLayout(*depth, ImageLayout::DepthAttachment);
+            uses.SetImageLayout(*depth, ImageLayout::DepthAttachment, depthSubresource);
         }
-        Commands().BeginClear(*texture.backend, texture.desc, color,
-                              depth ? depth->backend.get() : nullptr);
+        const auto nativeDepth =
+            depth ? std::optional{detail::DepthTarget{*depth->backend, depthSubresource,
+                                                      depthAttachment->load, depthAttachment->store,
+                                                      depthAttachment->clearDepth}}
+                  : std::nullopt;
+        Commands().BeginRendering(*texture.backend, texture.desc, color, target, nativeDepth);
         m_Batch->colorAttachment = &texture;
+        m_Batch->colorSubresource = target;
+        m_Batch->colorLoad = color.load;
         m_Batch->depthAttachment = depth;
+        m_Batch->depthSubresource = depthSubresource;
         return {};
     }
 
     void Queue::Impl::RecordEndRendering()
     {
-        Commands().EndClear();
+        Commands().EndRendering();
         m_Batch->colorAttachment = nullptr;
         m_Batch->depthAttachment = nullptr;
     }
@@ -405,25 +442,28 @@ namespace origo::rhi
 
     void Queue::Impl::RecordTextureUpload(detail::BufferSlot& source,
                                           detail::TextureSlot& destination,
-                                          BufferImageLayout layout)
+                                          BufferImageLayout layout, TextureSubresource subresource)
     {
         auto& uses = m_Batch->resourceUses;
-        uses.ReserveImageLayouts(!destination.pendingLayout);
+        uses.ReserveImageLayouts(!destination.PendingLayout(subresource));
         uses.UseCopy(source, destination);
-        uses.SetImageLayout(destination, ImageLayout::CopyDestination);
-        Commands().Copy(*source.backend, *destination.backend, destination.desc, layout);
+        uses.SetImageLayout(destination, ImageLayout::CopyDestination, subresource);
+        Commands().Copy(*source.backend, *destination.backend, destination.desc, layout,
+                        subresource);
     }
 
     uint64_t Queue::Impl::RecordReadbackCopy(detail::TextureSlot& source,
                                              detail::BufferSlot& destination,
-                                             BufferImageLayout layout, size_t sizeBytes)
+                                             BufferImageLayout layout, size_t sizeBytes,
+                                             TextureSubresource subresource)
     {
-        TextureReadbackInfo textureCopy{source.desc, layout};
+        TextureReadbackInfo textureCopy{source.desc, layout, subresource,
+                                        GetMipExtent(source.desc, subresource.mip)};
         auto& uses = m_Batch->resourceUses;
-        uses.ReserveImageLayouts(!source.pendingLayout);
+        uses.ReserveImageLayouts(!source.PendingLayout(subresource));
         uses.UseCopy(source, destination, &destination);
-        uses.SetImageLayout(source, ImageLayout::CopySource);
-        Commands().Copy(*source.backend, source.desc, *destination.backend, layout);
+        uses.SetImageLayout(source, ImageLayout::CopySource, subresource);
+        Commands().Copy(*source.backend, source.desc, *destination.backend, layout, subresource);
         return destination.SetReadback(layout.offsetBytes, sizeBytes, std::move(textureCopy));
     }
 
@@ -449,9 +489,15 @@ namespace origo::rhi
         auto& storage = m_Storages[batch.storage].backend;
         if (!storage)
         {
-            return detail::UsageError("record swapchain return", "cancel the invalid list first");
+            // A failed reset discarded the native storage, not the pending batch or acquisition.
+            auto created = m_Backend.CreateStorage();
+            if (auto* error = std::get_if<RhiError>(&created))
+            {
+                return owner.RememberFault(std::move(*error));
+            }
+            storage = std::get<std::unique_ptr<detail::CommandStorage>>(std::move(created));
         }
-        if (auto error = storage->Reset())
+        else if (auto error = storage->Reset())
         {
             auto failure = owner.RememberFault(std::move(*error));
             storage.reset();
@@ -728,6 +774,12 @@ namespace origo::rhi
         // An abandoned list has no published point. Earlier submissions keep their own
         // completion requirements, so discarding the unsubmitted commands is safe even on the error path.
         m_Impl->DiscardPending();
+    }
+
+    bool Queue::Owns(SyncPoint point) const
+    {
+        m_Impl->owner.CheckThread();
+        return point.m_QueueId == m_Impl->GetId();
     }
 
     std::optional<RhiError> Queue::CheckPoint(SyncPoint point)

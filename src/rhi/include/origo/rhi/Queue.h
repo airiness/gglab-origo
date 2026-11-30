@@ -67,6 +67,8 @@ namespace origo::rhi
         [[nodiscard]] std::variant<std::optional<SyncPoint>, NotEnqueued, RhiError>
         Cancel(CommandList&& list);
 
+        // Checks the submitted point's queue identity without polling completion.
+        [[nodiscard]] bool Owns(SyncPoint point) const;
         [[nodiscard]] std::variant<CompletionStatus, RhiError> Query(SyncPoint point);
         [[nodiscard]] std::variant<CompletionStatus, RhiError> Wait(SyncPoint point,
                                                                     uint64_t timeoutNs);

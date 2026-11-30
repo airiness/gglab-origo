@@ -463,6 +463,25 @@ namespace origo::rhi
         return std::get<PresentStatus>(result);
     }
 
+    std::optional<RhiError> Swapchain::ValidateAcquiredImage(const Queue& queue,
+                                                             const AcquiredImage& image) const
+    {
+        constexpr auto operation = "validate acquired image";
+        const auto& impl = *m_Impl;
+        if (auto error = impl.CheckToken(image.m_Owner, image.m_AcquisitionId,
+                                         Impl::Stage::Acquired, operation))
+        {
+            return error;
+        }
+        if (&queue != &impl.presentQueue || image.GetGeneration() != impl.outstanding->generation ||
+            image.GetImageIndex() != impl.outstanding->imageIndex)
+        {
+            return detail::UsageError(operation,
+                                      "the queue or image generation differs from the acquire");
+        }
+        return {};
+    }
+
     std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
     Swapchain::CancelAcquired(AcquiredImage&& image)
     {

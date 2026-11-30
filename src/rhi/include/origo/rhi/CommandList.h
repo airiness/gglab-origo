@@ -4,9 +4,11 @@
 #include <origo/rhi/BindingArguments.h>
 #include <origo/rhi/Buffer.h>
 #include <origo/rhi/RhiError.h>
+#include <origo/rhi/Texture.h>
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <variant>
 
@@ -35,6 +37,13 @@ namespace origo::rhi
 
     ORIGO_DEFINE_ENUM_FLAG_OPERATORS(PipelineStage);
 
+    [[nodiscard]] constexpr bool IsShaderReadStages(PipelineStage stages)
+    {
+        constexpr auto shaderStages = PipelineStage::VertexShader | PipelineStage::FragmentShader |
+                                      PipelineStage::ComputeShader;
+        return stages != PipelineStage::None && (stages & shaderStages) == stages;
+    }
+
     enum class Access
     {
         None,
@@ -45,15 +54,17 @@ namespace origo::rhi
         ShaderRead,
         ShaderReadWrite,
         ConstantRead,
-        DepthAttachmentReadWrite
+        DepthAttachmentReadWrite,
+        ColorAttachmentReadWrite
     };
 
     struct AccessScope
     {
-        // VertexShader | FragmentShader supports ShaderRead and ConstantRead.
+        // Any nonempty subset of the shader stages supports ShaderRead and ConstantRead.
         // A single stage can order execution even when no memory access is specified.
         PipelineStage stage;
         Access access;
+        bool operator==(const AccessScope&) const = default;
     };
 
     enum class ImageLayout
@@ -106,6 +117,41 @@ namespace origo::rhi
         Scissor scissor{};
     };
 
+    enum class AttachmentLoadOp
+    {
+        Clear,
+        Load,
+        Discard
+    };
+
+    enum class AttachmentStoreOp
+    {
+        Store,
+        Discard
+    };
+
+    struct ColorAttachmentOps
+    {
+        AttachmentLoadOp load = AttachmentLoadOp::Clear;
+        AttachmentStoreOp store = AttachmentStoreOp::Store;
+        std::array<float, 4> clearColor{};
+    };
+
+    struct DepthAttachment
+    {
+        TextureAttachment target;
+        AttachmentLoadOp load = AttachmentLoadOp::Clear;
+        AttachmentStoreOp store = AttachmentStoreOp::Store;
+        float clearDepth = kReverseZClearDepth;
+    };
+
+    struct RenderingDesc
+    {
+        std::variant<TextureAttachment, std::reference_wrapper<const AcquiredImage>> color;
+        ColorAttachmentOps colorOps;
+        std::optional<DepthAttachment> depth;
+    };
+
     class CommandList
     {
     public:
@@ -113,22 +159,36 @@ namespace origo::rhi
         // Drops an unsubmitted list. Call Queue::Cancel to settle its reservation explicitly.
         ~CommandList();
 
-        // The caller supplies resource layouts and access scopes.
+        // The caller supplies resource layouts and access scopes. A texture source layout of
+        // Undefined requires Access::None and can still carry a stage for execution ordering.
         [[nodiscard]] std::optional<RhiError> Barrier(TextureHandle texture,
+                                                      const TextureTransition& transition);
+        [[nodiscard]] std::optional<RhiError> Barrier(TextureHandle texture,
+                                                      TextureSubresourceRange range,
                                                       const TextureTransition& transition);
         [[nodiscard]] std::optional<RhiError> Barrier(const AcquiredImage& image,
                                                       const TextureTransition& transition);
         [[nodiscard]] std::optional<RhiError> Barrier(BufferHandle buffer, AccessScope source,
                                                       AccessScope destination);
-        // An optional D32 attachment matches the color extent and is cleared to zero.
+        // Handle-only attachments select mip 0, layer 0.
+        // An optional D32 attachment matches the selected color extent and is cleared to zero.
         [[nodiscard]] std::optional<RhiError>
         BeginRendering(TextureHandle target, const std::array<float, 4>& color,
                        std::optional<TextureHandle> depth = {});
         [[nodiscard]] std::optional<RhiError>
         BeginRendering(const AcquiredImage& image, const std::array<float, 4>& color,
                        std::optional<TextureHandle> depth = {});
+        [[nodiscard]] std::optional<RhiError>
+        BeginRendering(TextureAttachment target, const std::array<float, 4>& color,
+                       std::optional<TextureAttachment> depth = {});
+        // The caller synchronizes color Load as ColorAttachmentReadWrite and supplies defined
+        // contents. Clear and Discard begin with ColorAttachmentWrite. Blending within the interval
+        // can read the color produced by Clear or preserved by Load. Discard leaves contents
+        // undefined at the respective load or store boundary.
+        [[nodiscard]] std::optional<RhiError> BeginRendering(const RenderingDesc& desc);
         [[nodiscard]] std::optional<RhiError> EndRendering();
-        // Records a non-indexed triangle list within a rendering interval.
+        // Records a non-indexed triangle list within a rendering interval. Alpha blending
+        // requires a color attachment initialized by Clear or Load.
         [[nodiscard]] std::optional<RhiError> Draw(GraphicsPipelineHandle pipeline,
                                                    const BindingArguments& bindings,
                                                    const DrawArguments& arguments);
@@ -141,13 +201,20 @@ namespace origo::rhi
         [[nodiscard]] std::variant<ReadbackRecord, RhiError>
         CopyBufferToReadback(BufferHandle source, BufferHandle destination,
                              BufferCopyRegion region);
-        // Copies the whole texture in CopyDestination or CopySource layout, respectively.
+        // Copies one complete subresource. Handle-only copies select mip 0, layer 0.
         [[nodiscard]] std::optional<RhiError> CopyBufferToTexture(BufferHandle source,
                                                                   TextureHandle destination,
                                                                   BufferImageLayout layout);
         [[nodiscard]] std::variant<ReadbackRecord, RhiError>
         CopyTextureToBuffer(TextureHandle source, BufferHandle destination,
                             BufferImageLayout layout);
+        [[nodiscard]] std::optional<RhiError> CopyBufferToTexture(BufferHandle source,
+                                                                  TextureHandle destination,
+                                                                  TextureSubresource subresource,
+                                                                  BufferImageLayout layout);
+        [[nodiscard]] std::variant<ReadbackRecord, RhiError>
+        CopyTextureToBuffer(TextureHandle source, TextureSubresource subresource,
+                            BufferHandle destination, BufferImageLayout layout);
 
     private:
         friend class Queue;
@@ -157,13 +224,14 @@ namespace origo::rhi
                                                              bool insideRendering) const;
         [[nodiscard]] detail::TextureSlot* ResolveTarget(TextureHandle texture,
                                                          const AcquiredImage* image) const;
-        [[nodiscard]] std::optional<RhiError> RecordBarrier(TextureHandle texture,
-                                                            const AcquiredImage* image,
-                                                            const TextureTransition& transition);
-        [[nodiscard]] std::optional<RhiError> RecordClear(TextureHandle texture,
-                                                          const AcquiredImage* image,
-                                                          const std::array<float, 4>& color,
-                                                          std::optional<TextureHandle> depth);
+        [[nodiscard]] std::optional<RhiError>
+        RecordBarrier(TextureHandle texture, const AcquiredImage* image,
+                      const TextureTransition& transition,
+                      std::optional<TextureSubresourceRange> range = {});
+        [[nodiscard]] std::optional<RhiError>
+        RecordRendering(TextureAttachment target, const AcquiredImage* image,
+                        const ColorAttachmentOps& color,
+                        const std::optional<DepthAttachment>& depth);
         [[nodiscard]] std::variant<uint64_t, RhiError>
         RecordBufferCopy(BufferHandle source, BufferHandle destination, BufferCopyRegion region,
                          MemoryUsage destinationMemory, const char* operation);

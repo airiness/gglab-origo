@@ -15,14 +15,26 @@ origo_set_msvc_options(origo-rhi-adapter-selection-tests)
 target_link_libraries(origo-rhi-adapter-selection-tests PRIVATE origo::rhi)
 set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY FOLDER "Tests")
 origo_source_tree(origo-rhi-adapter-selection-tests .)
+add_library(origo_rhi_test_support STATIC EXCLUDE_FROM_ALL
+    FakeBackend.cpp
+    FakeBackend.h
+    TestDevice.cpp
+)
+target_sources(origo_rhi_test_support PUBLIC FILE_SET HEADERS
+    BASE_DIRS support/include
+    FILES support/include/origo/rhi/test/TestDevice.h)
+target_link_libraries(origo_rhi_test_support PUBLIC origo::rhi)
+origo_include_rhi_internals(origo_rhi_test_support)
+origo_set_msvc_options(origo_rhi_test_support)
+set_property(TARGET origo_rhi_test_support PROPERTY FOLDER "Tests")
+origo_source_tree(origo_rhi_test_support .)
+
 add_executable(origo-rhi-contract-tests EXCLUDE_FROM_ALL
     BindlessContractSupport.h
     BindlessContractTests.cpp
     CommandRecordingContractTests.cpp
     ContractTestSupport.h
     ContractTests.cpp
-    FakeBackend.cpp
-    FakeBackend.h
     PipelineContractTests.cpp
     ResourceContractTests.cpp
     RhiTestAccess.h
@@ -32,7 +44,7 @@ if(WIN32)
 endif()
 origo_set_msvc_options(origo-rhi-contract-tests)
 origo_include_rhi_internals(origo-rhi-contract-tests)
-target_link_libraries(origo-rhi-contract-tests PRIVATE origo::core origo::rhi)
+target_link_libraries(origo-rhi-contract-tests PRIVATE origo_rhi_test_support)
 set_property(TARGET origo-rhi-contract-tests PROPERTY FOLDER "Tests")
 origo_source_tree(origo-rhi-contract-tests .)
 set(origo_vulkan_result_test VulkanResultTests.cpp)
@@ -83,7 +95,7 @@ if(BUILD_TESTING)
     set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY EXCLUDE_FROM_ALL OFF)
     add_test(NAME origo-rhi-adapter-selection COMMAND origo-rhi-adapter-selection-tests)
     set_property(TARGET origo-rhi-contract-tests PROPERTY EXCLUDE_FROM_ALL OFF)
-    foreach(scenario IN ITEMS smoke submit-not-enqueued cancel-rejected-submit wait-timeout
+    foreach(scenario IN ITEMS smoke queue-identity submit-not-enqueued cancel-rejected-submit wait-timeout
                               device-lost execution-unknown shutdown-timeout resource-identity
                               resource-retirement resource-registry-growth resource-readback
                               resource-descriptions linear-readback linear-readback-fault
@@ -92,7 +104,8 @@ if(BUILD_TESTING)
                               bindless-close-failure bindless-growth-submit bindless-growth-cancel
                               bindless-device-lost bindless-execution-unknown bindless-shutdown
                               bindless-shutdown-timeout pipeline-descriptions pipeline-submit-retry
-                              pipeline-cancel dispatch-arguments dispatch-layouts draw-arguments draw-layouts)
+                              pipeline-cancel dispatch-arguments dispatch-layouts draw-arguments draw-layouts
+                              texture-subresource-layouts texture-subresource-views attachment-operations)
         add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})
     endforeach()
     if(WIN32)

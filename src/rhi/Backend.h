@@ -7,15 +7,44 @@
 
 namespace origo::rhi::detail
 {
-    constexpr uint32_t kRgba8BytesPerTexel = 4;
-    constexpr float kDepthClearValue = 0.0f;
     constexpr uint64_t kGraphicsWaitTimeoutNs = 5'000'000'000;
 
     [[nodiscard]] uint64_t TakeObjectId();
     [[nodiscard]] uint64_t TakeDeviceId();
     [[nodiscard]] RhiError UsageError(const char* operation, const char* message);
     [[nodiscard]] bool IsColorTexture(const TextureDesc& desc);
-    [[nodiscard]] uint64_t GetCopySize(const TextureDesc& desc, uint32_t rowPitchBytes);
+    [[nodiscard]] bool IsTextureShape(const TextureDesc& desc);
+    [[nodiscard]] uint64_t GetCopySize(Extent2D extent, uint32_t rowPitchBytes);
+
+    inline bool Contains(const TextureDesc& desc, TextureSubresource subresource)
+    {
+        return subresource.mip < desc.mipCount && subresource.layer < desc.layerCount;
+    }
+
+    inline bool Contains(const TextureDesc& desc, TextureSubresourceRange range)
+    {
+        return range.mipCount && range.layerCount && range.firstMip < desc.mipCount &&
+               range.mipCount <= desc.mipCount - range.firstMip &&
+               range.firstLayer < desc.layerCount &&
+               range.layerCount <= desc.layerCount - range.firstLayer;
+    }
+
+    inline uint32_t SubresourceIndex(uint32_t mipCount, TextureSubresource subresource)
+    {
+        return subresource.mip + subresource.layer * mipCount;
+    }
+
+    template <typename Visit> void ForEachSubresource(TextureSubresourceRange range, Visit&& visit)
+    {
+        for (uint32_t layer = range.firstLayer; layer < range.firstLayer + range.layerCount;
+             ++layer)
+        {
+            for (uint32_t mip = range.firstMip; mip < range.firstMip + range.mipCount; ++mip)
+            {
+                visit(TextureSubresource{mip, layer});
+            }
+        }
+    }
 
     [[nodiscard]] inline bool IsBufferRange(uint64_t capacity, uint64_t offset, uint64_t size)
     {
@@ -50,6 +79,15 @@ namespace origo::rhi::detail
         Graphics
     };
 
+    struct DepthTarget
+    {
+        TextureBackend& texture;
+        TextureSubresource subresource;
+        AttachmentLoadOp load;
+        AttachmentStoreOp store;
+        float clearDepth;
+    };
+
     struct CommandStorage
     {
         virtual ~CommandStorage() = default;
@@ -58,21 +96,22 @@ namespace origo::rhi::detail
         virtual std::optional<RhiError> Reset() = 0;
         virtual std::optional<RhiError> Begin() = 0;
         virtual std::optional<RhiError> End() = 0;
-        virtual void Barrier(TextureBackend& texture, const TextureTransition& transition) = 0;
+        virtual void Barrier(TextureBackend& texture, const TextureTransition& transition,
+                             TextureSubresourceRange range = {}) = 0;
         virtual void Barrier(BufferBackend& buffer, AccessScope source,
                              AccessScope destination) = 0;
-        virtual void BeginClear(TextureBackend& texture, const TextureDesc& desc,
-                                const std::array<float, 4>& color,
-                                TextureBackend* depth = nullptr) = 0;
-        virtual void EndClear() = 0;
+        virtual void BeginRendering(TextureBackend& texture, const TextureDesc& desc,
+                                    const ColorAttachmentOps& color, TextureSubresource target = {},
+                                    const std::optional<DepthTarget>& depth = {}) = 0;
+        virtual void EndRendering() = 0;
         virtual void Dispatch(std::array<uint32_t, 3> groupCount) = 0;
         virtual void Draw(const DrawArguments& arguments) = 0;
         virtual void Copy(BufferBackend& source, BufferBackend& destination,
                           BufferCopyRegion region) = 0;
         virtual void Copy(BufferBackend& buffer, TextureBackend& texture, const TextureDesc& desc,
-                          BufferImageLayout layout) = 0;
+                          BufferImageLayout layout, TextureSubresource subresource) = 0;
         virtual void Copy(TextureBackend& texture, const TextureDesc& desc, BufferBackend& buffer,
-                          BufferImageLayout layout) = 0;
+                          BufferImageLayout layout, TextureSubresource subresource) = 0;
     };
 
     struct DescriptorBackend
@@ -89,7 +128,7 @@ namespace origo::rhi::detail
     struct BoundConstants
     {
         BufferBackend* buffer;
-        BufferViewRange range;
+        BufferRange range;
     };
 
     struct PreparedBindings
@@ -129,9 +168,9 @@ namespace origo::rhi::detail
         virtual PipelineResult CreatePipeline(const ComputePipelineDesc& desc) = 0;
         virtual PipelineResult CreatePipeline(const GraphicsPipelineDesc& desc) = 0;
         // A successful slot write can carry a native view or sampler that must outlive its use.
-        virtual WriteResult WriteTexture(uint32_t index, TextureBackend& texture) = 0;
+        virtual WriteResult WriteTexture(uint32_t index, TextureBackend& texture, uint32_t mip) = 0;
         virtual WriteResult WriteBuffer(uint32_t index, DescriptorKind kind, BufferBackend& buffer,
-                                        BufferViewRange range, uint32_t strideBytes) = 0;
+                                        BufferRange range, uint32_t strideBytes) = 0;
         virtual WriteResult WriteSampler(uint32_t index, const SamplerDesc& desc) = 0;
         // Consume arguments during recording. No span is retained by the native command storage.
         virtual void RecordBindings(CommandStorage& storage, const PreparedBindings& bindings,

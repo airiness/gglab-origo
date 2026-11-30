@@ -4,6 +4,8 @@
 #include "D3D12Queue.h"
 #include "D3D12Resources.h"
 
+#include <algorithm>
+
 namespace origo::rhi::d3d12
 {
     void GraphicsCommands::Dispatch(std::array<uint32_t, 3> groupCount)
@@ -30,9 +32,22 @@ namespace origo::rhi::d3d12
     {
         D3D12_BARRIER_SYNC Sync(PipelineStage stage)
         {
-            if (stage == (PipelineStage::VertexShader | PipelineStage::FragmentShader))
+            if (IsShaderReadStages(stage))
             {
-                return D3D12_BARRIER_SYNC_VERTEX_SHADING | D3D12_BARRIER_SYNC_PIXEL_SHADING;
+                auto sync = D3D12_BARRIER_SYNC_NONE;
+                if (core::HasAnyFlags(stage, PipelineStage::VertexShader))
+                {
+                    sync |= D3D12_BARRIER_SYNC_VERTEX_SHADING;
+                }
+                if (core::HasAnyFlags(stage, PipelineStage::FragmentShader))
+                {
+                    sync |= D3D12_BARRIER_SYNC_PIXEL_SHADING;
+                }
+                if (core::HasAnyFlags(stage, PipelineStage::ComputeShader))
+                {
+                    sync |= D3D12_BARRIER_SYNC_COMPUTE_SHADING;
+                }
+                return sync;
             }
             switch (stage)
             {
@@ -42,15 +57,11 @@ namespace origo::rhi::d3d12
                 return D3D12_BARRIER_SYNC_DEPTH_STENCIL;
             case PipelineStage::Copy:
                 return D3D12_BARRIER_SYNC_COPY;
-            case PipelineStage::VertexShader:
-                return D3D12_BARRIER_SYNC_VERTEX_SHADING;
-            case PipelineStage::FragmentShader:
-                return D3D12_BARRIER_SYNC_PIXEL_SHADING;
-            case PipelineStage::ComputeShader:
-                return D3D12_BARRIER_SYNC_COMPUTE_SHADING;
             case PipelineStage::None:
             case PipelineStage::Host:
                 return D3D12_BARRIER_SYNC_NONE;
+            default:
+                break;
             }
             return D3D12_BARRIER_SYNC_NONE;
         }
@@ -60,6 +71,7 @@ namespace origo::rhi::d3d12
             switch (access)
             {
             case Access::ColorAttachmentWrite:
+            case Access::ColorAttachmentReadWrite:
                 return D3D12_BARRIER_ACCESS_RENDER_TARGET;
             case Access::DepthAttachmentReadWrite:
                 return D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE;
@@ -102,18 +114,41 @@ namespace origo::rhi::d3d12
             return D3D12_BARRIER_LAYOUT_UNDEFINED;
         }
 
-        D3D12_TEXTURE_COPY_LOCATION TextureLocation(const Texture& texture)
+        D3D12_RENDER_PASS_BEGINNING_ACCESS BeginningAccess(AttachmentLoadOp load,
+                                                           const D3D12_CLEAR_VALUE& clear)
+        {
+            switch (load)
+            {
+            case AttachmentLoadOp::Clear:
+                return {.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR, .Clear = {clear}};
+            case AttachmentLoadOp::Load:
+                return {.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE};
+            case AttachmentLoadOp::Discard:
+                return {.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_DISCARD};
+            }
+            return {.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_DISCARD};
+        }
+
+        D3D12_RENDER_PASS_ENDING_ACCESS EndingAccess(AttachmentStoreOp store)
+        {
+            return {.Type = store == AttachmentStoreOp::Store
+                                ? D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE
+                                : D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_DISCARD};
+        }
+
+        D3D12_TEXTURE_COPY_LOCATION TextureLocation(const Texture& texture,
+                                                    TextureSubresource subresource)
         {
             return {.pResource = texture.resource,
                     .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    .SubresourceIndex = 0};
+                    .SubresourceIndex = detail::SubresourceIndex(texture.mipCount, subresource)};
         }
 
-        D3D12_TEXTURE_COPY_LOCATION BufferLocation(const Buffer& buffer, const Texture& texture,
+        D3D12_TEXTURE_COPY_LOCATION BufferLocation(const Buffer& buffer, Extent2D extent,
                                                    BufferImageLayout layout)
         {
-            auto footprint = texture.footprint;
-            footprint.RowPitch = layout.rowPitchBytes;
+            const D3D12_SUBRESOURCE_FOOTPRINT footprint{DXGI_FORMAT_R8G8B8A8_UNORM, extent.width,
+                                                        extent.height, 1, layout.rowPitchBytes};
             return {.pResource = buffer.resource.Get(),
                     .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                     .PlacedFootprint = {.Offset = layout.offsetBytes, .Footprint = footprint}};
@@ -153,6 +188,11 @@ namespace origo::rhi::d3d12
     std::optional<RhiError> GraphicsCommands::Reset()
     {
         // Neither the allocator nor the list can be reset while the list is recording.
+        if (rendering)
+        {
+            // Cancel can abandon an open interval. Close it before resetting the discarded list.
+            EndRendering();
+        }
         if (open)
         {
             // A failed Close leaves the command list permanently unusable.
@@ -195,7 +235,8 @@ namespace origo::rhi::d3d12
     }
 
     void GraphicsCommands::Barrier(detail::TextureBackend& texture,
-                                   const TextureTransition& transition)
+                                   const TextureTransition& transition,
+                                   TextureSubresourceRange range)
     {
         const bool discard = transition.before == ImageLayout::Undefined;
         // Discarded contents and empty access scopes can still need execution ordering.
@@ -208,7 +249,8 @@ namespace origo::rhi::d3d12
             .LayoutBefore = Layout(transition.before),
             .LayoutAfter = Layout(transition.after),
             .pResource = static_cast<Texture&>(texture).resource,
-            .Subresources = {.IndexOrFirstMipLevel = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES},
+            .Subresources = {range.firstMip, range.mipCount, range.firstLayer, range.layerCount, 0,
+                             1},
             .Flags =
                 discard ? D3D12_TEXTURE_BARRIER_FLAG_DISCARD : D3D12_TEXTURE_BARRIER_FLAG_NONE};
         const D3D12_BARRIER_GROUP group{
@@ -251,19 +293,40 @@ namespace origo::rhi::d3d12
         list->Barrier(1, &group);
     }
 
-    void GraphicsCommands::BeginClear(detail::TextureBackend& texture, const TextureDesc&,
-                                      const std::array<float, 4>& color,
-                                      detail::TextureBackend* depth)
+    void GraphicsCommands::BeginRendering(detail::TextureBackend& texture, const TextureDesc& desc,
+                                          const ColorAttachmentOps& color,
+                                          TextureSubresource target,
+                                          const std::optional<detail::DepthTarget>& depth)
     {
-        const auto& target = static_cast<Texture&>(texture);
-        const auto* dsv = depth ? &static_cast<const Texture&>(*depth).dsv : nullptr;
-        list->OMSetRenderTargets(1, &target.rtv, FALSE, dsv);
-        list->ClearRenderTargetView(target.rtv, color.data(), 0, nullptr);
-        if (dsv)
+        const auto& native = static_cast<Texture&>(texture);
+        D3D12_CLEAR_VALUE clearColor{.Format = ColorFormat(desc.format)};
+        std::ranges::copy(color.clearColor, clearColor.Color);
+        const D3D12_RENDER_PASS_RENDER_TARGET_DESC rtv{
+            .cpuDescriptor = native.AttachmentView(native.rtv, target),
+            .BeginningAccess = BeginningAccess(color.load, clearColor),
+            .EndingAccess = EndingAccess(color.store)};
+        D3D12_RENDER_PASS_DEPTH_STENCIL_DESC dsv{};
+        if (depth)
         {
-            list->ClearDepthStencilView(*dsv, D3D12_CLEAR_FLAG_DEPTH, detail::kDepthClearValue, 0,
-                                        0, nullptr);
+            const auto& nativeDepth = static_cast<const Texture&>(depth->texture);
+            const D3D12_CLEAR_VALUE clearDepth{.Format = DXGI_FORMAT_D32_FLOAT,
+                                               .DepthStencil = {depth->clearDepth, 0}};
+            dsv = {
+                .cpuDescriptor = nativeDepth.AttachmentView(nativeDepth.dsv, depth->subresource),
+                .DepthBeginningAccess = BeginningAccess(depth->load, clearDepth),
+                .StencilBeginningAccess = {.Type =
+                                               D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_NO_ACCESS},
+                .DepthEndingAccess = EndingAccess(depth->store),
+                .StencilEndingAccess = {.Type = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_NO_ACCESS}};
         }
+        list->BeginRenderPass(1, &rtv, depth ? &dsv : nullptr, D3D12_RENDER_PASS_FLAG_NONE);
+        rendering = true;
+    }
+
+    void GraphicsCommands::EndRendering()
+    {
+        list->EndRenderPass();
+        rendering = false;
     }
 
     void GraphicsCommands::Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
@@ -276,20 +339,24 @@ namespace origo::rhi::d3d12
     }
 
     void GraphicsCommands::Copy(detail::BufferBackend& buffer, detail::TextureBackend& texture,
-                                const TextureDesc&, BufferImageLayout layout)
+                                const TextureDesc& desc, BufferImageLayout layout,
+                                TextureSubresource subresource)
     {
         const auto& target = static_cast<Texture&>(texture);
-        const auto from = BufferLocation(static_cast<Buffer&>(buffer), target, layout);
-        const auto to = TextureLocation(target);
+        const auto from = BufferLocation(static_cast<Buffer&>(buffer),
+                                         GetMipExtent(desc, subresource.mip), layout);
+        const auto to = TextureLocation(target, subresource);
         list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     }
 
-    void GraphicsCommands::Copy(detail::TextureBackend& texture, const TextureDesc&,
-                                detail::BufferBackend& buffer, BufferImageLayout layout)
+    void GraphicsCommands::Copy(detail::TextureBackend& texture, const TextureDesc& desc,
+                                detail::BufferBackend& buffer, BufferImageLayout layout,
+                                TextureSubresource subresource)
     {
         const auto& source = static_cast<Texture&>(texture);
-        const auto from = TextureLocation(source);
-        const auto to = BufferLocation(static_cast<Buffer&>(buffer), source, layout);
+        const auto from = TextureLocation(source, subresource);
+        const auto to = BufferLocation(static_cast<Buffer&>(buffer),
+                                       GetMipExtent(desc, subresource.mip), layout);
         list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     }
 }

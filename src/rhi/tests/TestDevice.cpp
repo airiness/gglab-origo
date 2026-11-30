@@ -1,0 +1,117 @@
+#include <origo/rhi/test/TestDevice.h>
+
+#include "ContractTestSupport.h"
+
+namespace origo::rhi::test
+{
+    struct TestDevice::Impl
+    {
+        explicit Impl(std::optional<BindlessDesc> bindless, bool presentation)
+            : surface(presentation ? std::optional{tests::Take(Surface::Create(instance, {}))}
+                                   : std::nullopt),
+              device(tests::CreateDevice(instance, surface ? &*surface : nullptr, bindless))
+        {
+        }
+        fake::Gpu gpu;
+        Instance instance = fake::CreateInstance(gpu);
+        std::optional<Surface> surface;
+        Device device;
+    };
+
+    TestDevice::TestDevice(std::optional<BindlessDesc> bindless, bool presentation)
+        : m_Impl(std::make_unique<Impl>(bindless, presentation))
+    {
+    }
+    TestDevice::~TestDevice() = default;
+
+    Device& TestDevice::GetDevice()
+    {
+        return m_Impl->device;
+    }
+
+    Swapchain TestDevice::MakeSwapchain(Extent2D extent)
+    {
+        auto& impl = *m_Impl;
+        tests::Require(impl.surface.has_value(), "presentation is disabled on this test device");
+        return tests::Take(Swapchain::Create(impl.device, impl.device.GetGraphicsQueue(),
+                                             *impl.surface, {extent}));
+    }
+
+    void TestDevice::RejectNextPresent()
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::Present, GetPresentAttempts() + 1,
+                 detail::NativeNotEnqueued{RhiError{"fake present", "not enqueued"}});
+    }
+
+    size_t TestDevice::GetPresentAttempts() const
+    {
+        return m_Impl->gpu.CountCalls(fake::Operation::Present);
+    }
+
+    void TestDevice::RejectNextSubmit()
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::Submit, gpu.CountCalls(fake::Operation::Submit) + 1,
+                 detail::NativeNotEnqueued{RhiError{"fake submit", "not enqueued"}});
+    }
+
+    void TestDevice::FailNextEnd()
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::End, gpu.CountCalls(fake::Operation::End) + 1,
+                 RhiError{"fake end", "recording could not be finalized"});
+    }
+
+    void TestDevice::FailNextReset()
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::Reset, gpu.CountCalls(fake::Operation::Reset) + 1,
+                 RhiError{"fake reset", "command storage could not be reset"});
+    }
+
+    void TestDevice::FailNextSubmit(RhiErrorKind fault)
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::Submit, gpu.CountCalls(fake::Operation::Submit) + 1,
+                 RhiError{"fake submit", "terminal submission fault", {}, fault});
+    }
+
+    void TestDevice::Complete(SyncPoint point)
+    {
+        m_Impl->gpu.Complete(point.GetValue());
+    }
+
+    void TestDevice::FailNextWrite(RhiErrorKind fault)
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::WriteBuffer, gpu.CountCalls(fake::Operation::WriteBuffer) + 1,
+                 RhiError{"fake write", "host write failed", {}, fault});
+    }
+    uint64_t TestDevice::GetLastSubmittedValue() const
+    {
+        return m_Impl->gpu.submitted;
+    }
+    size_t TestDevice::GetSubmitAttempts() const
+    {
+        return m_Impl->gpu.CountCalls(fake::Operation::Submit);
+    }
+    std::vector<std::vector<uint32_t>> TestDevice::GetRecordedDescriptorIndices() const
+    {
+        std::vector<std::vector<uint32_t>> indices;
+        for (const auto& bindings : m_Impl->gpu.bindings)
+        {
+            auto& command = indices.emplace_back();
+            for (const auto& descriptor : bindings.descriptors)
+            {
+                command.push_back(descriptor.index);
+            }
+        }
+        return indices;
+    }
+
+    bool TestDevice::HasBackendViolations() const
+    {
+        return !m_Impl->gpu.violations.empty();
+    }
+}
