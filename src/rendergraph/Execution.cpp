@@ -1,6 +1,7 @@
 #include <origo/rendergraph/Execution.h>
 
 #include "ResourceRange.h"
+#include "ResourceSpec.h"
 
 #include <origo/rhi/Device.h>
 
@@ -19,52 +20,10 @@ namespace origo::rendergraph::detail
             return {"record graph", std::move(message), {}, rhi::RhiErrorKind::InvalidUsage};
         }
 
-        bool Bindable(const PlannedResource& resource, const rhi::TextureDesc& actual)
-        {
-            const auto* spec = std::get_if<rhi::TextureDesc>(&resource.spec);
-            return spec && spec->mipCount == actual.mipCount &&
-                   spec->layerCount == actual.layerCount && spec->width == actual.width &&
-                   spec->height == actual.height && spec->format == actual.format &&
-                   spec->usage == actual.usage;
-        }
-
-        bool Bindable(const PlannedResource& resource, const rhi::BufferDesc& actual)
-        {
-            const auto* spec = std::get_if<rhi::BufferDesc>(&resource.spec);
-            return spec && spec->sizeBytes == actual.sizeBytes && spec->usage == actual.usage &&
-                   spec->memoryUsage == actual.memoryUsage;
-        }
-
         rhi::TextureSubresource Select(const PlannedAccess& access)
         {
             const auto& range = std::get<TextureRange>(access.ranges.front());
             return {range.firstMip, range.firstLayer};
-        }
-
-        rhi::AttachmentLoadOp TranslateLoad(AttachmentLoad load)
-        {
-            switch (load)
-            {
-            case AttachmentLoad::Clear:
-                return rhi::AttachmentLoadOp::Clear;
-            case AttachmentLoad::Load:
-                return rhi::AttachmentLoadOp::Load;
-            case AttachmentLoad::Discard:
-                return rhi::AttachmentLoadOp::Discard;
-            }
-            return static_cast<rhi::AttachmentLoadOp>(-1);
-        }
-
-        rhi::AttachmentStoreOp TranslateStore(AttachmentStore store)
-        {
-            switch (store)
-            {
-            case AttachmentStore::Store:
-                return rhi::AttachmentStoreOp::Store;
-            case AttachmentStore::Discard:
-                return rhi::AttachmentStoreOp::Discard;
-            }
-            return static_cast<rhi::AttachmentStoreOp>(-1);
         }
 
         uint64_t End(BufferRange range)
@@ -394,7 +353,7 @@ namespace origo::rendergraph::detail
                     Invalid("texture upload requires a declared buffer and a fresh texture write"));
             }
             const auto subresource = Select(*write);
-            const auto extent = MipExtent(
+            const auto extent = rhi::GetMipExtent(
                 std::get<rhi::TextureDesc>(m_Plan.GetResources()[write->input.resource].spec),
                 subresource.mip);
             const auto rowBytes = rhi::GetRgba8RowBytes(extent.width);
@@ -441,7 +400,7 @@ namespace origo::rendergraph::detail
             }
 
             const auto subresource = Select(*read);
-            const auto extent = MipExtent(
+            const auto extent = rhi::GetMipExtent(
                 std::get<rhi::TextureDesc>(m_Plan.GetResources()[read->input.resource].spec),
                 subresource.mip);
             const auto rowBytes = rhi::GetRgba8RowBytes(extent.width);
@@ -688,7 +647,7 @@ namespace origo::rendergraph::detail
                     {
                         return std::move(*error);
                     }
-                    if (!Bindable(resource, std::get<0>(desc)))
+                    if (!MatchesResourceSpec(resource.spec, std::get<0>(desc)))
                     {
                         return Invalid("physical resource does not match the plan specification");
                     }
@@ -1032,15 +991,15 @@ namespace origo::rendergraph::detail
                             ? ColorTarget{std::cref(*m_Batch->m_Image)}
                             : ColorTarget{rhi::TextureAttachment{Texture(color->input.resource),
                                                                  Select(*color)}},
-                        {TranslateLoad(color->attachment->load),
-                         TranslateStore(color->attachment->store), color->attachment->clearColor},
+                        {color->attachment->load, color->attachment->store,
+                         color->attachment->clearColor},
                         {}};
                     if (depth != pass.accesses.end())
                     {
                         rendering.depth =
                             rhi::DepthAttachment{{Texture(depth->input.resource), Select(*depth)},
-                                                 TranslateLoad(depth->attachment->load),
-                                                 TranslateStore(depth->attachment->store),
+                                                 depth->attachment->load,
+                                                 depth->attachment->store,
                                                  depth->attachment->clearDepth};
                     }
                     if (auto error = List().BeginRendering(rendering))

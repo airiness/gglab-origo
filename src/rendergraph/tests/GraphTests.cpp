@@ -707,7 +707,7 @@ namespace
             const auto target = graph.CreateTexture("Color", Color());
             const auto pass = graph.AddPass("Blend", PassKind::Graphics);
             static_cast<void>(
-                graph.UseAttachment(pass, target, kMip0, {.load = AttachmentLoad::Load}));
+                graph.UseAttachment(pass, target, kMip0, {.load = rhi::AttachmentLoadOp::Load}));
             ExpectError(graph.Compile(),
                         {Layer::Semantic, Code::UndefinedRead, 0, VersionId{0, 0}, kMip0, {}});
         }
@@ -725,13 +725,15 @@ namespace
             constexpr TextureRange depthRange{TextureAspect::Depth};
             const auto depth1 = graph.UseAttachment(clear, depth, depthRange, {}).version;
             const auto blend = graph.AddPass("Blend", PassKind::Graphics);
-            const auto store = discard ? AttachmentStore::Discard : AttachmentStore::Store;
-            const auto color2 = graph
-                                    .UseAttachment(blend, color1, kMip0,
-                                                   {.load = AttachmentLoad::Load, .store = store})
-                                    .version;
-            static_cast<void>(
-                graph.UseAttachment(blend, depth1, depthRange, {.load = AttachmentLoad::Load}));
+            const auto store =
+                discard ? rhi::AttachmentStoreOp::Discard : rhi::AttachmentStoreOp::Store;
+            const auto color2 =
+                graph
+                    .UseAttachment(blend, color1, kMip0,
+                                   {.load = rhi::AttachmentLoadOp::Load, .store = store})
+                    .version;
+            static_cast<void>(graph.UseAttachment(blend, depth1, depthRange,
+                                                  {.load = rhi::AttachmentLoadOp::Load}));
             const auto read = graph.AddPass("Sample", PassKind::Graphics);
             static_cast<void>(graph.Read(read, color2, kSample, kMip0));
             const auto output = graph.CreateTexture("Sample output", Color());

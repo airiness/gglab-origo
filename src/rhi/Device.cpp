@@ -45,11 +45,6 @@ namespace origo::rhi
                desc.layerCount && desc.layerCount <= UINT16_MAX;
     }
 
-    Extent2D detail::GetMipExtent(const TextureDesc& desc, uint32_t mip)
-    {
-        return {std::max(1u, desc.width >> mip), std::max(1u, desc.height >> mip)};
-    }
-
     uint64_t detail::GetCopySize(Extent2D extent, uint32_t rowPitchBytes)
     {
         return static_cast<uint64_t>(extent.height - 1) * rowPitchBytes +
@@ -223,7 +218,7 @@ namespace origo::rhi
             return detail::UsageError(operation, "row alignment must be a nonzero power of two");
         }
         const uint32_t alignment = std::max(backend.CopyRowAlignment(), rowPitchAlignment);
-        const auto mipExtent = detail::GetMipExtent(desc, subresource.mip);
+        const auto mipExtent = GetMipExtent(desc, subresource.mip);
         const uint64_t rowBytes = GetRgba8RowBytes(mipExtent.width);
         const uint64_t rowPitch = (rowBytes + alignment - 1) & ~(uint64_t{alignment} - 1);
         if (rowPitch > backend.MaxCopyRowPitch())

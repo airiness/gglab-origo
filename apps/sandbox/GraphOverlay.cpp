@@ -611,7 +611,7 @@ namespace origo::sandbox
             const auto fontRead = frame.graph.Read(
                 pass, fontTexture, {rg::Usage::Sampled, Stage::FragmentShader}, rg::TextureRange{});
             const auto color =
-                frame.graph.UseAttachment(pass, target, {}, {.load = rg::AttachmentLoad::Load});
+                frame.graph.UseAttachment(pass, target, {}, {.load = rhi::AttachmentLoadOp::Load});
             frame.callbacks.push_back(
                 {pass, rg::GraphicsCallback{
                            [=, &stream, this](rg::GraphicsContext& commands)

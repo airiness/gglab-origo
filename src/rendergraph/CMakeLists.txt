@@ -5,6 +5,7 @@ add_library(origo_rendergraph STATIC
     GraphDump.cpp
     ResourceRange.cpp
     ResourceRange.h
+    ResourceSpec.h
     Synchronization.cpp
 )
 add_library(origo::rendergraph ALIAS origo_rendergraph)

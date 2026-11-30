@@ -458,7 +458,7 @@ namespace origo::rhi
                                              TextureSubresource subresource)
     {
         TextureReadbackInfo textureCopy{source.desc, layout, subresource,
-                                        detail::GetMipExtent(source.desc, subresource.mip)};
+                                        GetMipExtent(source.desc, subresource.mip)};
         auto& uses = m_Batch->resourceUses;
         uses.ReserveImageLayouts(!source.PendingLayout(subresource));
         uses.UseCopy(source, destination, &destination);

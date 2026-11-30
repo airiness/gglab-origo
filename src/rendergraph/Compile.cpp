@@ -577,8 +577,8 @@ namespace origo::rendergraph::detail
                 if (access.output)
                 {
                     auto& state = m_State[access.input.resource];
-                    const bool keep =
-                        !access.attachment || access.attachment->store == AttachmentStore::Store;
+                    const bool keep = !access.attachment ||
+                                      access.attachment->store == rhi::AttachmentStoreOp::Store;
                     const bool defined = keep && (access.mode == AccessMode::ReadWrite ||
                                                   access.coverage == WriteCoverage::FullOverwrite);
                     state.head = access.output->version;
@@ -671,8 +671,8 @@ namespace origo::rendergraph::detail
                 return error(Code::UnsupportedMemoryUsage);
             }
             if (access.attachment && !m_Capabilities.attachmentLoadStore &&
-                (access.attachment->load != AttachmentLoad::Clear ||
-                 access.attachment->store != AttachmentStore::Store))
+                (access.attachment->load != rhi::AttachmentLoadOp::Clear ||
+                 access.attachment->store != rhi::AttachmentStoreOp::Store))
             {
                 return error(Code::UnsupportedAttachmentOps);
             }
@@ -751,7 +751,8 @@ namespace origo::rendergraph::detail
             {
                 const auto& spec =
                     std::get<rhi::TextureDesc>(m_Plan.m_Resources[access.input.resource].spec);
-                return MipExtent(spec, std::get<TextureRange>(access.ranges.front()).firstMip);
+                return rhi::GetMipExtent(spec,
+                                         std::get<TextureRange>(access.ranges.front()).firstMip);
             };
             if (depth && extent(*depth) != extent(*color))
             {

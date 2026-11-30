@@ -1400,8 +1400,8 @@ namespace
         Fixture discard(device);
         const auto undefined = discard.Texture("Undefined color", kTarget);
         const auto pass = discard.graph.AddPass("Discard and blend", PassKind::Graphics);
-        const auto discarded =
-            discard.graph.UseAttachment(pass, undefined, {}, {.load = AttachmentLoad::Discard});
+        const auto discarded = discard.graph.UseAttachment(
+            pass, undefined, {}, {.load = rhi::AttachmentLoadOp::Discard});
         draw(discard, pass, discarded.token);
         const auto discardPlan =
             std::get<ExecutionPlan>(discard.graph.Compile({.attachmentLoadStore = true}));

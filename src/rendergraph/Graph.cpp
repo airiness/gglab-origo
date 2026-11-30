@@ -1,6 +1,7 @@
 #include <origo/rendergraph/Graph.h>
 
 #include "ResourceRange.h"
+#include "ResourceSpec.h"
 
 #include <algorithm>
 #include <atomic>
@@ -12,22 +13,6 @@ namespace origo::rendergraph
     namespace
     {
         std::atomic<uint64_t> g_NextGraphId{1};
-
-        bool SameSpec(const std::variant<rhi::TextureDesc, rhi::BufferDesc>& first,
-                      const std::variant<rhi::TextureDesc, rhi::BufferDesc>& second)
-        {
-            if (const auto* a = std::get_if<rhi::TextureDesc>(&first))
-            {
-                const auto* b = std::get_if<rhi::TextureDesc>(&second);
-                return b && a->mipCount == b->mipCount && a->layerCount == b->layerCount &&
-                       a->width == b->width && a->height == b->height && a->format == b->format &&
-                       a->usage == b->usage;
-            }
-            const auto& a = std::get<rhi::BufferDesc>(first);
-            const auto* b = std::get_if<rhi::BufferDesc>(&second);
-            return b && a.sizeBytes == b->sizeBytes && a.memoryUsage == b->memoryUsage &&
-                   a.usage == b->usage;
-        }
 
         std::vector<ResourceRange> ToRanges(std::span<const BufferRange> ranges)
         {
@@ -57,7 +42,7 @@ namespace origo::rendergraph
                 {
                     continue;
                 }
-                if (!SameSpec(prior.resource.spec, resource.spec) ||
+                if (!detail::MatchesResourceSpec(prior.resource.spec, resource.spec) ||
                     prior.resource.initial != resource.initial)
                 {
                     RecordError(m_Error, {DiagnosticLayer::Semantic,
@@ -181,9 +166,9 @@ namespace origo::rendergraph
         const auto usage =
             range.aspect == TextureAspect::Depth ? Usage::DepthAttachment : Usage::ColorAttachment;
         // Only Load consumes the input version. Blending after Clear reads this pass's color.
-        const auto mode =
-            attachment.load == AttachmentLoad::Load ? AccessMode::ReadWrite : AccessMode::Write;
-        const auto coverage = attachment.load == AttachmentLoad::Clear
+        const auto mode = attachment.load == rhi::AttachmentLoadOp::Load ? AccessMode::ReadWrite
+                                                                         : AccessMode::Write;
+        const auto coverage = attachment.load == rhi::AttachmentLoadOp::Clear
                                   ? WriteCoverage::FullOverwrite
                                   : WriteCoverage::PartialOrUnknown;
         auto access = MakeAccess(input.m_Id, {usage}, mode, coverage, {range});

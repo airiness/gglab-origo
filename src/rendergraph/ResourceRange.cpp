@@ -15,11 +15,6 @@ namespace origo::rendergraph::detail
         }
     }
 
-    rhi::Extent2D MipExtent(const rhi::TextureDesc& spec, uint32_t mip)
-    {
-        return {std::max(1u, spec.width >> mip), std::max(1u, spec.height >> mip)};
-    }
-
     ResourceRange WholeRange(const PlannedResource& resource)
     {
         if (const auto* texture = std::get_if<rhi::TextureDesc>(&resource.spec))

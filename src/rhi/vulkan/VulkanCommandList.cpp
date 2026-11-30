@@ -158,7 +158,7 @@ namespace origo::rhi::vulkan
         VkBufferImageCopy MakeTextureCopyRegion(const TextureDesc& desc, BufferImageLayout layout,
                                                 TextureSubresource subresource)
         {
-            const auto extent = detail::GetMipExtent(desc, subresource.mip);
+            const auto extent = GetMipExtent(desc, subresource.mip);
             const auto rowBytes = GetRgba8RowBytes(extent.width);
             VkBufferImageCopy copy{};
             copy.bufferOffset = layout.offsetBytes;
@@ -294,7 +294,7 @@ namespace origo::rhi::vulkan
         attachment.storeOp = ToNative(color.store);
         std::ranges::copy(color.clearColor, attachment.clearValue.color.float32);
         VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        const auto extent = detail::GetMipExtent(desc, target.mip);
+        const auto extent = GetMipExtent(desc, target.mip);
         rendering.renderArea.extent = {extent.width, extent.height};
         rendering.layerCount = 1;
         rendering.colorAttachmentCount = 1;

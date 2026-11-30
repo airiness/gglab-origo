@@ -83,10 +83,10 @@ namespace origo::rendergraph
             {
                 return error(CaptureErrorCode::InvalidRange);
             }
-            if (!before &&
-                ((access->attachment && access->attachment->store == AttachmentStore::Discard) ||
-                 (access->mode != AccessMode::ReadWrite &&
-                  access->coverage != WriteCoverage::FullOverwrite)))
+            if (!before && ((access->attachment &&
+                             access->attachment->store == rhi::AttachmentStoreOp::Discard) ||
+                            (access->mode != AccessMode::ReadWrite &&
+                             access->coverage != WriteCoverage::FullOverwrite)))
             {
                 return error(CaptureErrorCode::UndefinedContents);
             }

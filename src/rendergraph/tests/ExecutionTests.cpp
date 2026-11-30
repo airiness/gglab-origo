@@ -67,7 +67,9 @@ namespace
         ImportedResource color(texture.GetHandle());
         ImportedResource work(buffer.GetHandle());
         Graph graph;
-        const auto image = graph.ImportTexture("Color", texture.GetHandle(), kColor, {});
+        auto declaredDesc = kColor;
+        declaredDesc.debugName = "Imported color";
+        const auto image = graph.ImportTexture("Color", texture.GetHandle(), declaredDesc, {});
         const auto alias = graph.ImportTexture("Same color", texture.GetHandle(), kColor, {});
         const auto bytes = graph.ImportBuffer("Work", buffer.GetHandle(), kWork, {});
         const auto clear = graph.AddPass("Clear", PassKind::Graphics);
@@ -668,10 +670,10 @@ namespace
         auto& device = fixture.GetDevice();
         {
             TransientPool pool(device);
-            const auto record = [&](bool two)
+            const auto record = [&](bool two, const rhi::TextureDesc& desc)
             {
                 Graph graph;
-                const auto color = graph.CreateTexture("Color", kColor);
+                const auto color = graph.CreateTexture("Color", desc);
                 const auto pass = graph.AddPass("Clear", PassKind::Graphics);
                 static_cast<void>(graph.UseAttachment(pass, color, {}, {}));
                 if (two)
@@ -684,7 +686,7 @@ namespace
                 return Take(RecordOffscreen(plan, device, {}, {}, &pool));
             };
 
-            auto first = record(true);
+            auto first = record(true, kColor);
             const auto allocations = first.GetTransientAllocations();
             Check(allocations.size() == 2 && allocations[0].allocation != allocations[1].allocation,
                   "different transient resources in one batch must not alias");
@@ -694,19 +696,21 @@ namespace
             Check(releasedWhileRecording == 0 && Take(pool.Trim()) == 0,
                   "trim cannot release pending or in-flight objects");
 
-            auto second = record(false);
+            auto second = record(false, kColor);
             const auto secondId = second.GetTransientAllocations().front().allocation;
             Check(secondId != firstId && secondId != allocations[1].allocation && !second.Cancel(),
                   "an incomplete point cannot make an allocation available");
             fixture.Complete(submitted.point);
 
-            auto retry = record(false);
+            auto renamed = kColor;
+            renamed.debugName = "Reused color";
+            auto retry = record(false, renamed);
             const auto barrier = retry.GetSynchronization().barriers.front();
             const auto reused = retry.GetTransientAllocations().front().allocation;
             Check(!retry.Cancel(), "cancel did not release its lease");
             Check(reused == firstId && barrier.texture &&
                       barrier.texture->before == rhi::ImageLayout::ColorAttachment,
-                  "completed storage keeps its actual physical layout");
+                  "completed storage retains its layout when reused under a different debug name");
 
             Graph fresh;
             const auto contents = fresh.CreateTexture("Reused storage", kColor);

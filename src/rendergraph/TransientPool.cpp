@@ -1,5 +1,7 @@
 #include <origo/rendergraph/TransientPool.h>
 
+#include "ResourceSpec.h"
+
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
 
@@ -10,23 +12,6 @@ namespace origo::rendergraph
 {
     namespace
     {
-        bool Matches(const std::variant<rhi::TextureDesc, rhi::BufferDesc>& cached,
-                     const std::variant<rhi::TextureDesc, rhi::BufferDesc>& requested)
-        {
-            if (const auto* texture = std::get_if<rhi::TextureDesc>(&cached))
-            {
-                const auto* other = std::get_if<rhi::TextureDesc>(&requested);
-                return other && texture->mipCount == other->mipCount &&
-                       texture->layerCount == other->layerCount && texture->width == other->width &&
-                       texture->height == other->height && texture->format == other->format &&
-                       texture->usage == other->usage;
-            }
-            const auto& buffer = std::get<rhi::BufferDesc>(cached);
-            const auto* other = std::get_if<rhi::BufferDesc>(&requested);
-            return other && buffer.sizeBytes == other->sizeBytes && buffer.usage == other->usage &&
-                   buffer.memoryUsage == other->memoryUsage;
-        }
-
         rhi::RhiError Unavailable(const char* reason)
         {
             return {"transient pool", reason, {}, rhi::RhiErrorKind::InvalidUsage};
@@ -74,7 +59,7 @@ namespace origo::rendergraph
         }
         for (auto& candidate : m_Entries)
         {
-            if (!Matches(candidate->spec, resource.spec))
+            if (!detail::MatchesResourceSpec(candidate->spec, resource.spec))
             {
                 continue;
             }

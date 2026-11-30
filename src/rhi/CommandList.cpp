@@ -281,7 +281,7 @@ namespace origo::rhi
         }
         const auto& target = queue.GetColorAttachment();
         const auto colorSubresource = queue.GetColorSubresource();
-        const auto extent = detail::GetMipExtent(target.desc, colorSubresource.mip);
+        const auto extent = GetMipExtent(target.desc, colorSubresource.mip);
         if (pipeline->colorFormat != target.desc.format)
         {
             return detail::UsageError(operation,
@@ -553,8 +553,8 @@ namespace origo::rhi
             {
                 return detail::UsageError(operation, "depth target must be a live D32 attachment");
             }
-            if (detail::GetMipExtent(depth->desc, depthSubresource.mip) !=
-                detail::GetMipExtent(target->desc, attachment.subresource.mip))
+            if (GetMipExtent(depth->desc, depthSubresource.mip) !=
+                GetMipExtent(target->desc, attachment.subresource.mip))
             {
                 return detail::UsageError(operation, "color and depth attachment extents differ");
             }
@@ -690,9 +690,9 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "texture must be in the CopyDestination layout");
         }
-        auto size = GetTextureCopySize(*queue.owner.backend,
-                                       detail::GetMipExtent(texture->desc, subresource.mip),
-                                       buffer->desc, layout, operation);
+        auto size =
+            GetTextureCopySize(*queue.owner.backend, GetMipExtent(texture->desc, subresource.mip),
+                               buffer->desc, layout, operation);
         if (auto* error = std::get_if<RhiError>(&size))
         {
             return std::move(*error);
@@ -741,9 +741,9 @@ namespace origo::rhi
         {
             return std::move(*error);
         }
-        auto size = GetTextureCopySize(*queue.owner.backend,
-                                       detail::GetMipExtent(texture->desc, subresource.mip),
-                                       buffer->desc, layout, operation);
+        auto size =
+            GetTextureCopySize(*queue.owner.backend, GetMipExtent(texture->desc, subresource.mip),
+                               buffer->desc, layout, operation);
         if (auto* error = std::get_if<RhiError>(&size))
         {
             return std::move(*error);

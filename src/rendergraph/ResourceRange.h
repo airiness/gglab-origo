@@ -4,7 +4,6 @@
 
 namespace origo::rendergraph::detail
 {
-    [[nodiscard]] rhi::Extent2D MipExtent(const rhi::TextureDesc& spec, uint32_t mip);
     [[nodiscard]] ResourceRange WholeRange(const PlannedResource& resource);
     [[nodiscard]] bool Contains(const ResourceRange& outer, const ResourceRange& inner);
     [[nodiscard]] bool RangeLess(const ResourceRange& left, const ResourceRange& right);

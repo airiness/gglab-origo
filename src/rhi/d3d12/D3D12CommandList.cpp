@@ -344,7 +344,7 @@ namespace origo::rhi::d3d12
     {
         const auto& target = static_cast<Texture&>(texture);
         const auto from = BufferLocation(static_cast<Buffer&>(buffer),
-                                         detail::GetMipExtent(desc, subresource.mip), layout);
+                                         GetMipExtent(desc, subresource.mip), layout);
         const auto to = TextureLocation(target, subresource);
         list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     }
@@ -356,7 +356,7 @@ namespace origo::rhi::d3d12
         const auto& source = static_cast<Texture&>(texture);
         const auto from = TextureLocation(source, subresource);
         const auto to = BufferLocation(static_cast<Buffer&>(buffer),
-                                       detail::GetMipExtent(desc, subresource.mip), layout);
+                                       GetMipExtent(desc, subresource.mip), layout);
         list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     }
 }

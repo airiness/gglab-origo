@@ -16,7 +16,6 @@ namespace origo::rhi::detail
     [[nodiscard]] bool IsColorTexture(const TextureDesc& desc);
     [[nodiscard]] bool IsTextureShape(const TextureDesc& desc);
     [[nodiscard]] uint64_t GetCopySize(Extent2D extent, uint32_t rowPitchBytes);
-    [[nodiscard]] Extent2D GetMipExtent(const TextureDesc& desc, uint32_t mip);
 
     inline bool Contains(const TextureDesc& desc, TextureSubresource subresource)
     {

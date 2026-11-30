@@ -3,6 +3,7 @@
 #include <origo/core/EnumFlags.h>
 #include <origo/rhi/ResourceHandle.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 
@@ -61,6 +62,12 @@ namespace origo::rhi
         uint32_t mipCount = 1;
         uint32_t layerCount = 1;
     };
+
+    // Requires a valid mip index for the texture description.
+    [[nodiscard]] constexpr Extent2D GetMipExtent(const TextureDesc& desc, uint32_t mip)
+    {
+        return {std::max(1u, desc.width >> mip), std::max(1u, desc.height >> mip)};
+    }
 
     struct TextureSubresource
     {

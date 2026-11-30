@@ -158,23 +158,10 @@ namespace origo::rendergraph
         PartialOrUnknown
     };
 
-    enum class AttachmentLoad
-    {
-        Clear,
-        Load,
-        Discard
-    };
-
-    enum class AttachmentStore
-    {
-        Store,
-        Discard
-    };
-
     struct AttachmentOps
     {
-        AttachmentLoad load = AttachmentLoad::Clear;
-        AttachmentStore store = AttachmentStore::Store;
+        rhi::AttachmentLoadOp load = rhi::AttachmentLoadOp::Clear;
+        rhi::AttachmentStoreOp store = rhi::AttachmentStoreOp::Store;
         std::array<float, 4> clearColor{};
         float clearDepth = 0.0f;
     };
