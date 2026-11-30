@@ -5,6 +5,7 @@
 namespace origo::rendergraph::detail
 {
     [[nodiscard]] ResourceRange WholeRange(const PlannedResource& resource);
+    void NormalizeImportSnapshot(ImportSnapshot& snapshot, const PlannedResource& resource);
     [[nodiscard]] bool Contains(const ResourceRange& outer, const ResourceRange& inner);
     [[nodiscard]] bool RangeLess(const ResourceRange& left, const ResourceRange& right);
     // Intersect and Subtract require ranges that passed Contains against their resource.

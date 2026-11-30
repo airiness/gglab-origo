@@ -65,13 +65,21 @@ namespace
         auto texture = Take(device.CreateTexture(kColor));
         auto buffer = Take(device.CreateBuffer(kWork));
         ImportedResource color(texture.GetHandle());
-        ImportedResource work(buffer.GetHandle());
+        ImportedResource work(buffer.GetHandle(),
+                              {.ranges = {{rhi::BufferRange{8, 8}}, {rhi::BufferRange{0, 8}}}});
         Graph graph;
         auto declaredDesc = kColor;
         declaredDesc.debugName = "Imported color";
         const auto image = graph.ImportTexture("Color", texture.GetHandle(), declaredDesc, {});
         const auto alias = graph.ImportTexture("Same color", texture.GetHandle(), kColor, {});
-        const auto bytes = graph.ImportBuffer("Work", buffer.GetHandle(), kWork, {});
+        const auto bytes =
+            graph.ImportBuffer("Work", buffer.GetHandle(), kWork, work.GetSnapshot());
+        auto normalized = work.GetSnapshot();
+        normalized.borrowedRange = kBytes;
+        std::ranges::reverse(normalized.ranges);
+        const auto aliasBytes =
+            graph.ImportBuffer("Same work", buffer.GetHandle(), kWork, std::move(normalized));
+        Check(bytes == aliasBytes, "equivalent borrow ranges and range order share an import slot");
         const auto clear = graph.AddPass("Clear", PassKind::Graphics);
         const auto output = graph.UseAttachment(clear, alias, {}, {});
         const auto plan = Take(graph.Compile());
@@ -405,13 +413,13 @@ namespace
         const std::array requests{CaptureRequest{clear.token, PassBoundary::After, TextureRange{}}};
         auto observed =
             Take(RecordOffscreen(plan, device, {}, {}, &transients, captures, requests));
-        const bool distinct = observed.GetTransientAllocations().front().allocation !=
-                              plain.GetTransientAllocations().front().allocation;
-        const auto capturedUsage =
-            std::get<rhi::TextureDesc>(observed.GetRunRecord().allocatedResources.front().spec)
-                .usage;
+        const auto& allocation = observed.GetTransientAllocations().front();
+        const bool distinct =
+            allocation.allocation != plain.GetTransientAllocations().front().allocation;
+        const auto capturedUsage = std::get<rhi::TextureDesc>(allocation.spec).usage;
         const auto cancelled = observed.Cancel();
-        Check(distinct && !cancelled &&
+        Check(observed.GetRunRecord().schemaVersion == 3 && distinct && !cancelled &&
+                  allocation.resource == target.GetResourceIndex() && allocation.name == "Color" &&
                   capturedUsage == (desc.usage | rhi::TextureUsage::CopySource) &&
                   std::get<rhi::TextureDesc>(plan.GetResources().front().spec).usage == desc.usage,
               "captured transient must acquire storage with its augmented usage and matching key");

@@ -4,6 +4,7 @@
 #include <origo/rhi/Queue.h>
 
 #include <memory>
+#include <string>
 
 namespace origo::rhi
 {
@@ -50,5 +51,8 @@ namespace origo::rendergraph
     {
         ResourceIndex resource;
         uint64_t allocation;
+        std::string name;
+        // Effective creation spec, including any usage added for capture.
+        std::variant<rhi::TextureDesc, rhi::BufferDesc> spec;
     };
 }

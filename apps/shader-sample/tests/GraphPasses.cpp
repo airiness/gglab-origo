@@ -492,7 +492,7 @@ namespace
             expected[vertex * 4] += 1.0f;
         }
         Require(std::ranges::equal(after.bytes, Bytes(expected)) &&
-                    std::get<rhi::BufferDesc>(fixture.run.allocatedResources.front().spec).usage ==
+                    std::get<rhi::BufferDesc>(fixture.run.allocations.front().spec).usage ==
                         (BufferUsage::ShaderReadWrite | BufferUsage::CopySource) &&
                     sync.observations.size() == 2,
                 "in-place GPU update or observation allocation was incorrect");

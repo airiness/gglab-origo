@@ -20,6 +20,16 @@ namespace origo::rendergraph
         }
     }
 
+    const PlannedAccess* ExecutionPlan::FindAccess(AccessToken token) const
+    {
+        if (token.m_Graph != m_GraphId || token.m_Pass >= m_Passes.size())
+        {
+            return nullptr;
+        }
+        const auto& accesses = m_Passes[token.m_Pass].accesses;
+        return token.m_Access < accesses.size() ? &accesses[token.m_Access] : nullptr;
+    }
+
     Graph::Graph() : m_Id(g_NextGraphId.fetch_add(1, std::memory_order_relaxed))
     {
     }
@@ -28,12 +38,7 @@ namespace origo::rendergraph
     {
         if (resource.origin != ResourceOrigin::Transient)
         {
-            if (!resource.initial.borrowedRange)
-            {
-                resource.initial.borrowedRange = detail::WholeRange(resource);
-            }
-            std::ranges::stable_sort(resource.initial.ranges, detail::RangeLess,
-                                     &ImportedRange::range);
+            detail::NormalizeImportSnapshot(resource.initial, resource);
             for (ResourceIndex index = 0; index < m_Resources.size(); ++index)
             {
                 const auto& prior = m_Resources[index];

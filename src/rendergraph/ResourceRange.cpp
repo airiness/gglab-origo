@@ -27,6 +27,15 @@ namespace origo::rendergraph::detail
         return rhi::BufferRange{0, std::get<rhi::BufferDesc>(resource.spec).sizeBytes};
     }
 
+    void NormalizeImportSnapshot(ImportSnapshot& snapshot, const PlannedResource& resource)
+    {
+        if (!snapshot.borrowedRange)
+        {
+            snapshot.borrowedRange = WholeRange(resource);
+        }
+        std::ranges::stable_sort(snapshot.ranges, RangeLess, &ImportedRange::range);
+    }
+
     bool Contains(const ResourceRange& outer, const ResourceRange& inner)
     {
         if (const auto* texture = std::get_if<TextureRange>(&outer))

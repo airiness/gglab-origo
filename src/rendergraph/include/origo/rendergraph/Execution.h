@@ -241,10 +241,9 @@ namespace origo::rendergraph
 
     struct GraphRunRecord
     {
-        uint32_t schemaVersion = 2;
+        uint32_t schemaVersion = 3;
         std::vector<PassIndex> passes;
         std::vector<TransientAllocation> allocations;
-        std::vector<PlannedResource> allocatedResources;
         std::vector<RecordedBarrier> barriers;
         std::vector<PlannedCapture> captures;
         std::vector<RecordedReadbackBarrier> readbackBarriers;

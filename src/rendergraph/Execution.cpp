@@ -195,12 +195,9 @@ namespace origo::rendergraph::detail
                 }
             }
             auto& sync = std::get<SynchronizationPlan>(syncResult);
-            std::vector<TransientAllocation> allocations;
-            allocations.reserve(m_Leases.size());
             for (auto& lease : m_Leases)
             {
                 lease.final = sync.finalAccess[lease.resource];
-                allocations.push_back({lease.resource, lease.entry->id});
             }
             auto updates = PrepareUpdates(sync);
             if (auto* error = std::get_if<rhi::RhiError>(&updates))
@@ -223,8 +220,7 @@ namespace origo::rendergraph::detail
                 std::get<std::vector<ExecutionBatch::StateUpdate>>(std::move(updates));
             batch.m_Pool = m_Pool;
             batch.m_Leases = std::exchange(m_Leases, {});
-            batch.m_Run.allocations = std::move(allocations);
-            batch.m_Run.allocatedResources = std::move(m_AllocatedResources);
+            batch.m_Run.allocations = std::move(m_Allocations);
             batch.m_Captures = std::move(m_PreparedCaptures);
             m_Batch = &batch;
             try
@@ -655,11 +651,7 @@ namespace origo::rendergraph::detail
                     return error;
                 }
                 auto snapshot = owner.m_Snapshot;
-                if (!snapshot.borrowedRange)
-                {
-                    snapshot.borrowedRange = WholeRange(resource);
-                }
-                std::ranges::stable_sort(snapshot.ranges, RangeLess, &ImportedRange::range);
+                NormalizeImportSnapshot(snapshot, resource);
                 if (snapshot != resource.initial ||
                     (owner.m_LastUse && !queue.Owns(*owner.m_LastUse)))
                 {
@@ -823,7 +815,8 @@ namespace origo::rendergraph::detail
                 }
                 auto* entry = std::get<TransientPool::Entry*>(acquired);
                 m_Leases.push_back({index, entry, {}});
-                m_AllocatedResources.push_back(std::move(spec));
+                m_Allocations.push_back(
+                    {index, entry->id, std::move(spec.name), std::move(spec.spec)});
                 m_TransientAccess[index] = entry->access;
                 m_Handles[index] = std::visit([](const auto& owned) -> ImportedResource::Handle
                                               { return owned.GetHandle(); }, entry->physical);
@@ -1173,13 +1166,12 @@ namespace origo::rendergraph::detail
 
         const PlannedAccess* Resolve(AccessToken token, Usage usage) const
         {
-            const auto& accesses = m_Plan.GetPasses()[m_Pass].accesses;
-            if (token.m_Graph != m_Plan.m_GraphId || token.m_Pass != m_Pass ||
-                token.m_Access >= accesses.size() || accesses[token.m_Access].use.usage != usage)
+            if (token.m_Pass != m_Pass)
             {
                 return nullptr;
             }
-            return &accesses[token.m_Access];
+            const auto* access = m_Plan.FindAccess(token);
+            return access && access->use.usage == usage ? access : nullptr;
         }
 
         bool AddWrite(AccessToken destination, const PlannedAccess& access, rhi::BufferRange bytes)
@@ -1316,7 +1308,7 @@ namespace origo::rendergraph::detail
         CapturePool* m_CapturePool;
         std::vector<PlannedCapture> m_CapturePlan;
         std::vector<CaptureReadback> m_PreparedCaptures;
-        std::vector<PlannedResource> m_AllocatedResources;
+        std::vector<TransientAllocation> m_Allocations;
         rhi::Swapchain* m_Swapchain;
         rhi::AcquiredImage* m_Image;
         std::optional<ResourceIndex> m_AcquiredResource;

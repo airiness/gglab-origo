@@ -13,18 +13,11 @@ namespace origo::rendergraph
     {
         struct CapturePlanner
         {
-            static const PlannedAccess* Find(const ExecutionPlan& plan, AccessToken token)
+            static std::pair<PassIndex, const PlannedAccess*> Find(const ExecutionPlan& plan,
+                                                                   AccessToken token)
             {
-                const auto passes = plan.GetPasses();
-                if (token.m_Graph != plan.m_GraphId || token.m_Pass >= passes.size() ||
-                    token.m_Access >= passes[token.m_Pass].accesses.size())
-                {
-                    return nullptr;
-                }
-                return &passes[token.m_Pass].accesses[token.m_Access];
+                return {token.m_Pass, plan.FindAccess(token)};
             }
-
-            static PassIndex Pass(AccessToken token) { return token.m_Pass; }
         };
     }
 
@@ -61,14 +54,13 @@ namespace origo::rendergraph
         for (size_t index = 0; index < requests.size(); ++index)
         {
             const auto& request = requests[index];
-            const auto* access = detail::CapturePlanner::Find(plan, request.access);
+            const auto [pass, access] = detail::CapturePlanner::Find(plan, request.access);
             if (!access)
             {
                 return CaptureDiagnostic{
                     CaptureErrorCode::InvalidAccess, index, {}, {}, request.range};
             }
             const bool before = request.position == PassBoundary::Before;
-            const auto pass = detail::CapturePlanner::Pass(request.access);
             const auto version = before ? std::optional{access->input} : access->output;
             const auto error = [&](CaptureErrorCode code)
             { return CaptureDiagnostic{code, index, pass, version, request.range}; };

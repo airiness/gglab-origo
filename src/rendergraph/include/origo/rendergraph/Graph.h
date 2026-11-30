@@ -97,6 +97,7 @@ namespace origo::rendergraph
 
     private:
         friend class Graph;
+        friend class ExecutionPlan;
         friend class detail::Recorder;
         friend struct detail::CapturePlanner;
         AccessToken(uint64_t graph, PassIndex pass, size_t access)
@@ -354,6 +355,7 @@ namespace origo::rendergraph
         friend class detail::Recorder;
         friend struct detail::CapturePlanner;
         ExecutionPlan() = default;
+        [[nodiscard]] const PlannedAccess* FindAccess(AccessToken token) const;
 
         using ImportHandle = std::variant<std::monostate, rhi::TextureHandle, rhi::BufferHandle>;
 
