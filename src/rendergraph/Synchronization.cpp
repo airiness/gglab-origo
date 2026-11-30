@@ -15,11 +15,6 @@ namespace origo::rendergraph
 
         constexpr Scope kNone{Stage::None, Access::None};
 
-        bool SupportedShaderStages(Stage stage)
-        {
-            return rhi::IsShaderReadStages(stage);
-        }
-
         struct Use
         {
             Scope scope;
@@ -90,7 +85,7 @@ namespace origo::rendergraph
             return first.access == second.access &&
                    (first.stage == second.stage ||
                     ((first.access == Access::ShaderRead || first.access == Access::ConstantRead) &&
-                     SupportedShaderStages(first.stage | second.stage)));
+                     rhi::IsShaderReadStages(first.stage | second.stage)));
         }
 
         void AddScope(std::vector<Scope>& scopes, Scope scope)
@@ -227,7 +222,7 @@ namespace origo::rendergraph
                     return {};
                 }
                 if ((scope.access == Access::ShaderRead || scope.access == Access::ConstantRead) &&
-                    !SupportedShaderStages(scope.stage))
+                    !rhi::IsShaderReadStages(scope.stage))
                 {
                     return {};
                 }
@@ -640,7 +635,7 @@ namespace origo::rendergraph
                 };
                 if ((use.scope.access == Access::ShaderRead ||
                      use.scope.access == Access::ConstantRead) &&
-                    !SupportedShaderStages(use.scope.stage))
+                    !rhi::IsShaderReadStages(use.scope.stage))
                 {
                     return error();
                 }

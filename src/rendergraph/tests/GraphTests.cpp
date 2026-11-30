@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace origo::rendergraph::detail
 {
@@ -490,16 +491,22 @@ namespace
             ExpectError(graph.Compile(),
                         {Layer::Semantic, Code::UndefinedRead, 1, VersionId{0, 0}, kRest, {}});
         }
+        for (const auto kind : {PassKind::Graphics, PassKind::Compute})
         {
             Graph graph;
             const auto buffer = Import(graph, 4, Defined(kFirstPart));
-            graph.Export(buffer,
-                         {Usage::ShaderResource, Stage::VertexShader | Stage::ComputeShader},
-                         kFirstPart);
+            const auto pass = graph.AddPass("Read", kind);
+            if (kind == PassKind::Graphics)
+            {
+                const auto color = graph.CreateTexture("Color", Color());
+                static_cast<void>(graph.UseAttachment(pass, color, kMip0, {}));
+            }
+            static_cast<void>(graph.Read(
+                pass, buffer, {Usage::ShaderResource, Stage::VertexShader | Stage::ComputeShader},
+                kFirstPart));
             ExpectError(
                 graph.Compile(),
-                {Layer::Capability, Code::UnsupportedStages, {}, VersionId{0, 0}, kFirstPart, {}});
-            static_cast<void>(ExpectPlan(graph.Compile({.combinedShaderReadStages = true})));
+                {Layer::Capability, Code::UnsupportedStages, 0, VersionId{0, 0}, kFirstPart, {}});
         }
     }
 
@@ -542,8 +549,19 @@ namespace
             ExpectError(graph.Compile(),
                         {Layer::Capability, Code::InvalidAccess, {}, VersionId{0, 1}, range, {}});
         }
-        for (const auto use :
-             {kCopySource, kComputeRead, AccessUse{Usage::ConstantBuffer, Stage::VertexShader}})
+        constexpr auto vertexCompute = Stage::VertexShader | Stage::ComputeShader;
+        constexpr auto fragmentCompute = Stage::FragmentShader | Stage::ComputeShader;
+        using Scope = rhi::AccessScope;
+        using Access = rhi::Access;
+        for (const auto& [use, destination] :
+             {std::pair{kCopySource, Scope{Stage::Copy, Access::CopyRead}},
+              std::pair{kComputeRead, Scope{Stage::ComputeShader, Access::ShaderRead}},
+              std::pair{AccessUse{Usage::ConstantBuffer, Stage::VertexShader},
+                        Scope{Stage::VertexShader, Access::ConstantRead}},
+              std::pair{AccessUse{Usage::ShaderResource, vertexCompute},
+                        Scope{vertexCompute, Access::ShaderRead}},
+              std::pair{AccessUse{Usage::ConstantBuffer, fragmentCompute},
+                        Scope{fragmentCompute, Access::ConstantRead}}})
         {
             Graph graph;
             auto spec = Buffer();
@@ -557,6 +575,38 @@ namespace
             Check(exported.use == use && exported.mode == AccessMode::Read &&
                       exported.sources.size() == 1 && exported.sources.front().producer == 0,
                   "read-only exports must preserve the declared usage and source");
+            const auto sync = std::get<SynchronizationPlan>(PlanSynchronization(plan));
+            Check(sync.barriers.size() == 1 && !sync.barriers.front().beforePass &&
+                      sync.barriers.front().destination == destination,
+                  "buffer export barrier must use the declared read scope");
+        }
+        {
+            Graph graph;
+            const auto color = graph.CreateTexture("Color", Color());
+            const auto clear = graph.AddPass("Clear", PassKind::Graphics);
+            const auto initialized = graph.UseAttachment(clear, color, kMip0, {}).version;
+            constexpr auto stages = vertexCompute | Stage::FragmentShader;
+            graph.Export(initialized, {Usage::Sampled, stages}, kMip0);
+            const auto sync =
+                std::get<SynchronizationPlan>(PlanSynchronization(ExpectPlan(graph.Compile())));
+            Check(sync.barriers.size() == 2, "expected a clear barrier and one export barrier");
+            const auto& barrier = sync.barriers.back();
+            Check(!barrier.beforePass && barrier.texture &&
+                      barrier.texture->after == rhi::ImageLayout::ShaderReadOnly &&
+                      barrier.destination == Scope{stages, Access::ShaderRead},
+                  "sampled export must transition once and cover all declared shader stages");
+        }
+        for (const auto stages : {Stage::None, Stage::VertexShader | Stage::Copy})
+        {
+            Graph graph;
+            const auto buffer = Import(graph, 4, Defined(kWholeBuffer));
+            graph.Export(buffer, {Usage::ShaderResource, stages}, kWholeBuffer);
+            ExpectError(graph.Compile(), {Layer::Capability,
+                                          Code::UnsupportedStages,
+                                          {},
+                                          VersionId{0, 0},
+                                          kWholeBuffer,
+                                          {}});
         }
     }
 

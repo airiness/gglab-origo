@@ -13,7 +13,6 @@ namespace origo::rendergraph::detail
         using Code = DiagnosticCode;
 
         constexpr auto kGraphicsShaders = Stage::VertexShader | Stage::FragmentShader;
-        constexpr auto kAllShaders = kGraphicsShaders | Stage::ComputeShader;
 
         struct Content
         {
@@ -209,8 +208,7 @@ namespace origo::rendergraph::detail
             }
         }
 
-        bool SupportsStages(AccessUse use, std::optional<PassKind> kind,
-                            const ExecutionCapabilities& capabilities)
+        bool SupportsStages(AccessUse use, std::optional<PassKind> kind)
         {
             if (use.usage == Usage::StructuredUav)
             {
@@ -221,18 +219,16 @@ namespace origo::rendergraph::detail
                 return use.stages == Stage::None;
             }
 
-            auto mask = kAllShaders;
-            if (kind)
-            {
-                mask = *kind == PassKind::Compute ? Stage::ComputeShader : kGraphicsShaders;
-            }
-            if (use.stages == Stage::None || (use.stages & mask) != use.stages)
+            if (!rhi::IsShaderReadStages(use.stages))
             {
                 return false;
             }
-            return capabilities.combinedShaderReadStages ||
-                   (use.stages & kGraphicsShaders) == use.stages ||
-                   use.stages == Stage::ComputeShader;
+            if (!kind)
+            {
+                return true;
+            }
+            const auto mask = *kind == PassKind::Compute ? Stage::ComputeShader : kGraphicsShaders;
+            return (use.stages & mask) == use.stages;
         }
 
         std::optional<ResourceRange> FindOverlap(const PlannedAccess& first,
@@ -648,7 +644,7 @@ namespace origo::rendergraph::detail
             {
                 return error(Code::MissingUsage);
             }
-            if (!SupportsStages(access.use, kind, m_Capabilities))
+            if (!SupportsStages(access.use, kind))
             {
                 return error(Code::UnsupportedStages);
             }

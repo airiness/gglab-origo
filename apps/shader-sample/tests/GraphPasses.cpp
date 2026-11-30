@@ -241,8 +241,7 @@ namespace
         Run(CapturePool* captures = nullptr, std::span<const CaptureRequest> requests = {},
             bool wait = true)
         {
-            const auto plan = std::get<ExecutionPlan>(
-                graph.Compile({.textureSubresources = true, .combinedShaderReadStages = true}));
+            const auto plan = std::get<ExecutionPlan>(graph.Compile({.textureSubresources = true}));
             auto batch = captures ? Take(RecordOffscreen(plan, device, imports, callbacks, &pool,
                                                          *captures, requests))
                                   : Take(RecordOffscreen(plan, device, imports, callbacks, &pool));

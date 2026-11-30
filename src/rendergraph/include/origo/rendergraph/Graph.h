@@ -304,7 +304,6 @@ namespace origo::rendergraph
     {
         bool textureSubresources = false;
         bool attachmentLoadStore = false;
-        bool combinedShaderReadStages = false;
         bool bufferSelfCopy = false;
         bool sharedBufferUavBindings = false;
     };
