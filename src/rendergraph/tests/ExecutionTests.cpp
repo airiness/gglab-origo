@@ -305,6 +305,15 @@ namespace
               "cancel must not publish observations or external state");
 
         auto retry = Take<ExecutionBatch>(record(pool, 1));
+        const auto& recorded = retry.GetRunRecord().captures;
+        constexpr rhi::AccessScope copyWrite{rhi::PipelineStage::Copy, rhi::Access::CopyWrite};
+        constexpr rhi::AccessScope hostRead{rhi::PipelineStage::Host, rhi::Access::HostRead};
+        Check(recorded.size() == 1 && recorded.front().captureIndex == 0 &&
+                  recorded.front().capture.pass == 0 &&
+                  recorded.front().capture.position == PassBoundary::After &&
+                  recorded.front().readbackSource == copyWrite &&
+                  recorded.front().readbackDestination == hostRead,
+              "the capture record retains its observation index and recorded readback scopes");
         fixture.RejectNextSubmit();
         Check(std::holds_alternative<SubmitNotEnqueued>(retry.Submit()) &&
                   !retry.GetRunRecord().point,
@@ -418,7 +427,7 @@ namespace
             allocation.allocation != plain.GetTransientAllocations().front().allocation;
         const auto capturedUsage = std::get<rhi::TextureDesc>(allocation.spec).usage;
         const auto cancelled = observed.Cancel();
-        Check(observed.GetRunRecord().schemaVersion == 3 && distinct && !cancelled &&
+        Check(observed.GetRunRecord().schemaVersion == 4 && distinct && !cancelled &&
                   allocation.resource == target.GetResourceIndex() && allocation.name == "Color" &&
                   capturedUsage == (desc.usage | rhi::TextureUsage::CopySource) &&
                   std::get<rhi::TextureDesc>(plan.GetResources().front().spec).usage == desc.usage,

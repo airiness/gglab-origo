@@ -25,6 +25,10 @@ namespace origo::rendergraph
     {
         bool IsCovered(const PlannedAccess& access, const ResourceRange& range)
         {
+            if (const auto* bytes = std::get_if<rhi::BufferRange>(&range))
+            {
+                return detail::CoversBytes(access.ranges, *bytes);
+            }
             std::vector<ResourceRange> missing{range};
             for (const auto& declared : access.ranges)
             {

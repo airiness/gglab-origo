@@ -26,41 +26,28 @@ namespace origo::rendergraph::detail
             return {range.firstMip, range.firstLayer};
         }
 
-        uint64_t End(rhi::BufferRange range)
-        {
-            return range.offsetBytes + range.sizeBytes;
-        }
-
-        template <typename Range, typename Projection>
-        bool CoversBytes(const Range& ranges, rhi::BufferRange wanted, Projection bytes)
-        {
-            if (wanted.sizeBytes == 0 ||
-                wanted.offsetBytes > std::numeric_limits<uint64_t>::max() - wanted.sizeBytes)
-            {
-                return false;
-            }
-            auto cursor = wanted.offsetBytes;
-            for (const auto& range : ranges)
-            {
-                const auto current = bytes(range);
-                if (current.offsetBytes > cursor)
-                {
-                    return false;
-                }
-                cursor = std::max(cursor, End(current));
-                if (cursor >= End(wanted))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
         bool Declares(const PlannedAccess& access, rhi::BufferRange bytes)
         {
             return std::holds_alternative<rhi::BufferRange>(access.ranges.front()) &&
-                   CoversBytes(access.ranges, bytes, [](const ResourceRange& range)
-                               { return std::get<rhi::BufferRange>(range); });
+                   CoversBytes(access.ranges, bytes);
+        }
+
+        template <typename Visit>
+        bool ForEachTextureCopyRow(const rhi::TextureDesc& texture, uint32_t mip,
+                                   rhi::BufferImageLayout layout, Visit visit)
+        {
+            const auto extent = rhi::GetMipExtent(texture, mip);
+            const auto rowBytes = rhi::GetRgba8RowBytes(extent.width);
+            for (uint64_t row = 0; row < extent.height; ++row)
+            {
+                const auto offset = row * layout.rowPitchBytes;
+                if (offset > std::numeric_limits<uint64_t>::max() - layout.offsetBytes ||
+                    !visit(rhi::BufferRange{layout.offsetBytes + offset, rowBytes}))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         struct ReadViewKey
@@ -346,18 +333,12 @@ namespace origo::rendergraph::detail
                     Invalid("texture upload requires a declared buffer and a fresh texture write"));
             }
             const auto subresource = Select(*write);
-            const auto extent = rhi::GetMipExtent(
-                std::get<rhi::TextureDesc>(m_Plan.GetResources()[write->input.resource].spec),
-                subresource.mip);
-            const auto rowBytes = rhi::GetRgba8RowBytes(extent.width);
-            for (uint64_t row = 0; row < extent.height; ++row)
+            const auto& texture =
+                std::get<rhi::TextureDesc>(m_Plan.GetResources()[write->input.resource].spec);
+            if (!ForEachTextureCopyRow(texture, subresource.mip, layout,
+                                       [&](rhi::BufferRange row) { return Declares(*read, row); }))
             {
-                const auto offset = row * layout.rowPitchBytes;
-                if (offset > std::numeric_limits<uint64_t>::max() - layout.offsetBytes ||
-                    !Declares(*read, {layout.offsetBytes + offset, rowBytes}))
-                {
-                    return Fail(Invalid("texture upload rows exceed their declared source"));
-                }
+                return Fail(Invalid("texture upload rows exceed their declared source"));
             }
             if (auto error =
                     List().CopyBufferToTexture(Buffer(read->input.resource),
@@ -393,18 +374,12 @@ namespace origo::rendergraph::detail
             }
 
             const auto subresource = Select(*read);
-            const auto extent = rhi::GetMipExtent(
-                std::get<rhi::TextureDesc>(m_Plan.GetResources()[read->input.resource].spec),
-                subresource.mip);
-            const auto rowBytes = rhi::GetRgba8RowBytes(extent.width);
-            for (uint64_t row = 0; row < extent.height; ++row)
+            const auto& texture =
+                std::get<rhi::TextureDesc>(m_Plan.GetResources()[read->input.resource].spec);
+            if (!ForEachTextureCopyRow(texture, subresource.mip, layout, [&](rhi::BufferRange row)
+                                       { return AddWrite(destination, *write, row); }))
             {
-                const auto offset = row * layout.rowPitchBytes;
-                if (offset > std::numeric_limits<uint64_t>::max() - layout.offsetBytes ||
-                    !AddWrite(destination, *write, {layout.offsetBytes + offset, rowBytes}))
-                {
-                    return Fail(Invalid("texture readback rows exceed their declared destination"));
-                }
+                return Fail(Invalid("texture readback rows exceed their declared destination"));
             }
             auto result = List().CopyTextureToBuffer(Texture(read->input.resource), subresource,
                                                      Buffer(write->input.resource), layout);
@@ -1100,8 +1075,7 @@ namespace origo::rendergraph::detail
                 {
                     return error;
                 }
-                m_Batch->m_Run.captures.push_back(capture);
-                m_Batch->m_Run.readbackBarriers.push_back({index, copyWrite, hostRead});
+                m_Batch->m_Run.captures.push_back({index, capture, copyWrite, hostRead});
                 for (const auto& barrier : barriers.afterCopy)
                 {
                     if (auto error = RecordBarrier(barrier, index, true))
@@ -1183,8 +1157,9 @@ namespace origo::rendergraph::detail
             auto& recorded = m_Written[destination.m_Access];
             const auto after = std::ranges::lower_bound(recorded, bytes.offsetBytes, {},
                                                         &rhi::BufferRange::offsetBytes);
-            if ((after != recorded.end() && End(bytes) > after->offsetBytes) ||
-                (after != recorded.begin() && End(*std::prev(after)) > bytes.offsetBytes))
+            if ((after != recorded.end() && BufferRangeEnd(bytes) > after->offsetBytes) ||
+                (after != recorded.begin() &&
+                 BufferRangeEnd(*std::prev(after)) > bytes.offsetBytes))
             {
                 return false;
             }
@@ -1227,7 +1202,7 @@ namespace origo::rendergraph::detail
                     for (const auto& range : access.ranges)
                     {
                         const auto declared = std::get<rhi::BufferRange>(range);
-                        if (!CoversBytes(writes, declared, std::identity{}))
+                        if (!CoversBytes(writes, declared))
                         {
                             return Invalid("pass did not cover its full-overwrite declaration");
                         }

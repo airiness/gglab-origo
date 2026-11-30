@@ -398,7 +398,9 @@ namespace
         if (observe)
         {
             Require(output.captures.size() == 3 && fixture.run.captures.size() == 3 &&
-                        output.captures.front().GetCapture().requests.size() == 2,
+                        fixture.run.captures.front().capture.requests.size() == 2 &&
+                        fixture.run.captures.front().capture.requests ==
+                            output.captures.front().GetCapture().requests,
                     "capture requests did not share only the identical copy");
             const auto producedA = Take(output.captures[0].Read());
             const auto drawnA = Take(output.captures[1].Read());

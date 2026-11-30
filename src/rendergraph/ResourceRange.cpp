@@ -1,6 +1,8 @@
 #include "ResourceRange.h"
 
 #include <algorithm>
+#include <functional>
+#include <limits>
 #include <tuple>
 
 namespace origo::rendergraph::detail
@@ -13,6 +15,44 @@ namespace origo::rendergraph::detail
             return innerFirst >= first && innerCount != 0 && innerCount <= count &&
                    innerFirst - first <= count - innerCount;
         }
+
+        template <typename Range, typename Projection>
+        bool CoversProjectedBytes(std::span<const Range> ranges, rhi::BufferRange wanted,
+                                  Projection bytes)
+        {
+            if (wanted.sizeBytes == 0 ||
+                wanted.offsetBytes > std::numeric_limits<uint64_t>::max() - wanted.sizeBytes)
+            {
+                return false;
+            }
+            const auto wantedEnd = BufferRangeEnd(wanted);
+            auto cursor = wanted.offsetBytes;
+            for (const auto& range : ranges)
+            {
+                const auto current = bytes(range);
+                if (current.offsetBytes > cursor)
+                {
+                    return false;
+                }
+                cursor = std::max(cursor, BufferRangeEnd(current));
+                if (cursor >= wantedEnd)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    bool CoversBytes(std::span<const rhi::BufferRange> ranges, rhi::BufferRange wanted)
+    {
+        return CoversProjectedBytes(ranges, wanted, std::identity{});
+    }
+
+    bool CoversBytes(std::span<const ResourceRange> ranges, rhi::BufferRange wanted)
+    {
+        return CoversProjectedBytes(ranges, wanted, [](const ResourceRange& range)
+                                    { return std::get<rhi::BufferRange>(range); });
     }
 
     ResourceRange WholeRange(const PlannedResource& resource)
@@ -96,7 +136,7 @@ namespace origo::rendergraph::detail
         if (b)
         {
             const auto begin = std::max(a.offsetBytes, b->offsetBytes);
-            const auto end = std::min(a.offsetBytes + a.sizeBytes, b->offsetBytes + b->sizeBytes);
+            const auto end = std::min(BufferRangeEnd(a), BufferRangeEnd(*b));
             if (begin < end)
             {
                 return rhi::BufferRange{begin, end - begin};
@@ -133,8 +173,8 @@ namespace origo::rendergraph::detail
         {
             const auto& buffer = std::get<rhi::BufferRange>(range);
             const auto& inside = std::get<rhi::BufferRange>(hole);
-            const auto end = buffer.offsetBytes + buffer.sizeBytes;
-            const auto holeEnd = inside.offsetBytes + inside.sizeBytes;
+            const auto end = BufferRangeEnd(buffer);
+            const auto holeEnd = BufferRangeEnd(inside);
             if (buffer.offsetBytes < inside.offsetBytes)
             {
                 result.emplace_back(

@@ -1077,22 +1077,35 @@ namespace
                   "unsupported capture targets carry a structured diagnostic");
         }
 
-        Graph external;
-        auto spec = Buffer();
-        spec.usage = rhi::BufferUsage::ShaderReadWrite;
-        const auto imported =
-            detail::GraphTestAccess::ImportBuffer(external, 1, "Imported", spec, {});
-        const auto compute = external.AddPass("Write", PassKind::Compute);
-        const auto output = external.Write(compute, imported, kUav, kWholeBuffer, kFull);
-        const auto externalPlan = ExpectPlan(external.Compile());
-        const auto request = CaptureRequest{output.token, PassBoundary::After, kWholeBuffer};
-        Check(
-            std::get<CaptureDiagnostic>(PlanCaptures(externalPlan, std::span{&request, 1})).code ==
-                CaptureErrorCode::MissingCopySource,
-            "capture cannot amend the usage of an imported buffer");
-        Check(std::get<CaptureDiagnostic>(PlanCaptures(externalPlan, requests)).code ==
-                  CaptureErrorCode::InvalidAccess,
-              "a foreign graph's token cannot resolve a capture");
+        for (const auto second : {kRest, rhi::BufferRange{17, 31}})
+        {
+            Graph external;
+            auto spec = Buffer();
+            spec.usage = rhi::BufferUsage::ShaderReadWrite;
+            const auto imported =
+                detail::GraphTestAccess::ImportBuffer(external, 1, "Imported", spec, {});
+            const auto compute = external.AddPass("Write", PassKind::Compute);
+            const std::array ranges{second, kFirstPart};
+            const auto output = external.Write(compute, imported, kUav, ranges, kFull);
+            const auto externalPlan = ExpectPlan(external.Compile());
+            const auto request = CaptureRequest{output.token, PassBoundary::After, kWholeBuffer};
+            const auto error =
+                std::get<CaptureDiagnostic>(PlanCaptures(externalPlan, std::span{&request, 1}));
+            if (second == kRest)
+            {
+                Check(
+                    error.code == CaptureErrorCode::MissingCopySource,
+                    "adjacent ranges cover the capture but cannot add usage to an imported buffer");
+            }
+            else
+            {
+                Check(error.code == CaptureErrorCode::InvalidRange,
+                      "a capture cannot span an undeclared gap");
+            }
+            Check(std::get<CaptureDiagnostic>(PlanCaptures(externalPlan, requests)).code ==
+                      CaptureErrorCode::InvalidAccess,
+                  "a foreign graph's token cannot resolve a capture");
+        }
     }
 
     void TestSynchronizationDump()

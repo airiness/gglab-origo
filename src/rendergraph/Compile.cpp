@@ -27,11 +27,6 @@ namespace origo::rendergraph::detail
             std::vector<Content> contents;
         };
 
-        uint64_t End(rhi::BufferRange range)
-        {
-            return range.offsetBytes + range.sizeBytes;
-        }
-
         // Split only the pieces that intersect the update, independent of resource size.
         void SetContents(ResourceState& state, Content update)
         {
@@ -67,8 +62,8 @@ namespace origo::rendergraph::detail
             for (const auto& range : ranges)
             {
                 const auto bytes = std::get<rhi::BufferRange>(range);
-                while (current != end &&
-                       End(std::get<rhi::BufferRange>(current->source.range)) <= bytes.offsetBytes)
+                while (current != end && BufferRangeEnd(std::get<rhi::BufferRange>(
+                                             current->source.range)) <= bytes.offsetBytes)
                 {
                     next.push_back(*current++);
                 }
@@ -84,17 +79,18 @@ namespace origo::rendergraph::detail
                     }
                 }
                 next.push_back({{range, version, producer, {}}, defined});
-                while (current != end &&
-                       End(std::get<rhi::BufferRange>(current->source.range)) <= End(bytes))
+                while (current != end && BufferRangeEnd(std::get<rhi::BufferRange>(
+                                             current->source.range)) <= BufferRangeEnd(bytes))
                 {
                     ++current;
                 }
                 if (current != end)
                 {
                     auto& tail = std::get<rhi::BufferRange>(current->source.range);
-                    if (tail.offsetBytes < End(bytes))
+                    if (tail.offsetBytes < BufferRangeEnd(bytes))
                     {
-                        tail = {End(bytes), End(tail) - End(bytes)};
+                        tail = {BufferRangeEnd(bytes),
+                                BufferRangeEnd(tail) - BufferRangeEnd(bytes)};
                     }
                 }
             }
@@ -457,7 +453,7 @@ namespace origo::rendergraph::detail
                 if (bytes)
                 {
                     while (first != state.contents.end() &&
-                           End(std::get<rhi::BufferRange>(first->source.range)) <=
+                           BufferRangeEnd(std::get<rhi::BufferRange>(first->source.range)) <=
                                bytes->offsetBytes)
                     {
                         ++first;
@@ -466,8 +462,8 @@ namespace origo::rendergraph::detail
                 for (auto current = first; current != state.contents.end(); ++current)
                 {
                     const auto& piece = *current;
-                    if (bytes &&
-                        std::get<rhi::BufferRange>(piece.source.range).offsetBytes >= End(*bytes))
+                    if (bytes && std::get<rhi::BufferRange>(piece.source.range).offsetBytes >=
+                                     BufferRangeEnd(*bytes))
                     {
                         break;
                     }

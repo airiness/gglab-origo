@@ -232,21 +232,21 @@ namespace origo::rendergraph
         bool afterCopy = false;
     };
 
-    struct RecordedReadbackBarrier
+    struct RecordedCapture
     {
-        size_t capture;
-        rhi::AccessScope source;
-        rhi::AccessScope destination;
+        size_t captureIndex; // Index used by the associated observation barriers.
+        PlannedCapture capture;
+        rhi::AccessScope readbackSource;
+        rhi::AccessScope readbackDestination;
     };
 
     struct GraphRunRecord
     {
-        uint32_t schemaVersion = 3;
+        uint32_t schemaVersion = 4;
         std::vector<PassIndex> passes;
         std::vector<TransientAllocation> allocations;
         std::vector<RecordedBarrier> barriers;
-        std::vector<PlannedCapture> captures;
-        std::vector<RecordedReadbackBarrier> readbackBarriers;
+        std::vector<RecordedCapture> captures;
         std::vector<RecordedCommand> commands;
         std::optional<rhi::SyncPoint> point;
     };
