@@ -55,13 +55,12 @@ namespace origo::rhi
         [[nodiscard]] std::variant<OwnedDescriptor<DescriptorKind::SampledTexture>, RhiError>
         CreateSampledTextureView(TextureHandle texture, uint32_t mip, std::string_view debugName);
         [[nodiscard]] std::variant<OwnedDescriptor<DescriptorKind::RawBufferSrv>, RhiError>
-        CreateRawBufferSrv(BufferHandle buffer, BufferViewRange range,
-                           std::string_view debugName = {});
+        CreateRawBufferSrv(BufferHandle buffer, BufferRange range, std::string_view debugName = {});
         [[nodiscard]] std::variant<OwnedDescriptor<DescriptorKind::StructuredBufferSrv>, RhiError>
-        CreateStructuredBufferSrv(BufferHandle buffer, BufferViewRange range, uint32_t strideBytes,
+        CreateStructuredBufferSrv(BufferHandle buffer, BufferRange range, uint32_t strideBytes,
                                   std::string_view debugName = {});
         [[nodiscard]] std::variant<OwnedDescriptor<DescriptorKind::StructuredBufferUav>, RhiError>
-        CreateStructuredBufferUav(BufferHandle buffer, BufferViewRange range, uint32_t strideBytes,
+        CreateStructuredBufferUav(BufferHandle buffer, BufferRange range, uint32_t strideBytes,
                                   std::string_view debugName = {});
         [[nodiscard]] std::variant<SamplerLease, RhiError> AcquireSampler(const SamplerDesc& desc);
         [[nodiscard]] std::variant<SamplerHandle, RhiError>
@@ -112,7 +111,7 @@ namespace origo::rhi
         ResolveBindlessIndex(DescriptorKind kind, detail::DescriptorIdentity identity) const;
         template <DescriptorKind Kind>
         [[nodiscard]] std::variant<OwnedDescriptor<Kind>, RhiError>
-        CreateBufferView(BufferHandle buffer, BufferViewRange range, uint32_t strideBytes,
+        CreateBufferView(BufferHandle buffer, BufferRange range, uint32_t strideBytes,
                          std::string_view debugName);
 
         struct Impl;

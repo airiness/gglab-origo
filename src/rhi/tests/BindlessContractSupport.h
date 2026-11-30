@@ -12,7 +12,7 @@ namespace origo::rhi::tests
     inline constexpr rhi::BufferUsage kShaderData =
         rhi::BufferUsage::ShaderRead | rhi::BufferUsage::ConstantBuffer;
     inline constexpr std::array kBytes{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
-    inline constexpr rhi::BufferViewRange kView{64, 64};
+    inline constexpr rhi::BufferRange kView{64, 64};
 
     using RawHandle = rhi::DescriptorHandle<rhi::DescriptorKind::RawBufferSrv>;
 

@@ -168,7 +168,7 @@ namespace origo::rhi::detail
     }
 
     std::variant<DescriptorOwner, RhiError>
-    DeviceDescriptors::CreateView(DescriptorKind kind, BufferHandle handle, BufferViewRange range,
+    DeviceDescriptors::CreateView(DescriptorKind kind, BufferHandle handle, BufferRange range,
                                   uint32_t strideBytes, std::string_view debugName)
     {
         constexpr const char* operation = "create buffer view";

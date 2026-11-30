@@ -167,14 +167,14 @@ namespace
             "Nested", {nested.size(), rhi::MemoryUsage::GpuOnly, CopyDestination | ShaderRead});
         const auto copy = graph.AddPass("Upload", PassKind::Copy);
         const auto recordsIn =
-            graph.Read(copy, source, {Usage::CopySource}, BufferRange{0, records.size()});
+            graph.Read(copy, source, {Usage::CopySource}, rhi::BufferRange{0, records.size()});
         const auto nestedIn = graph.Read(copy, source, {Usage::CopySource},
-                                         BufferRange{records.size(), nested.size()});
+                                         rhi::BufferRange{records.size(), nested.size()});
         const auto recordsOut =
-            graph.Write(copy, inputA, {Usage::CopyDestination}, BufferRange{0, records.size()},
+            graph.Write(copy, inputA, {Usage::CopyDestination}, rhi::BufferRange{0, records.size()},
                         WriteCoverage::FullOverwrite);
         const auto nestedOut =
-            graph.Write(copy, inputB, {Usage::CopyDestination}, BufferRange{0, nested.size()},
+            graph.Write(copy, inputB, {Usage::CopyDestination}, rhi::BufferRange{0, nested.size()},
                         WriteCoverage::FullOverwrite);
         std::vector<PassCallback> callbacks{
             {copy, CopyCallback{[&](CopyContext& context)
@@ -184,8 +184,8 @@ namespace
                                     Check(context.CopyBuffer(nestedIn, nestedOut.token,
                                                              {records.size(), 0, nested.size()}));
                                 }}}};
-        constexpr BufferRange resultBytes{0, kOutputBytes};
-        constexpr BufferRange constantBytes{0, kPassRangeBytes};
+        constexpr rhi::BufferRange resultBytes{0, kOutputBytes};
+        constexpr rhi::BufferRange constantBytes{0, kPassRangeBytes};
         const auto addVariant = [&](BufferVersion host, size_t variant)
         {
             const auto output =
@@ -195,10 +195,10 @@ namespace
                 graph.AddPass(variant == 0 ? "Default" : "Boosted", PassKind::Compute);
             const auto readRecords = graph.Read(shaderPass, recordsOut.version,
                                                 {Usage::ShaderResource, Stage::ComputeShader},
-                                                BufferRange{0, records.size()});
+                                                rhi::BufferRange{0, records.size()});
             const auto readNested = graph.Read(shaderPass, nestedOut.version,
                                                {Usage::ShaderResource, Stage::ComputeShader},
-                                               BufferRange{0, nested.size()});
+                                               rhi::BufferRange{0, nested.size()});
             const auto cb = graph.Read(
                 shaderPass, passData, {Usage::ConstantBuffer, Stage::ComputeShader}, constantBytes);
             const auto written =

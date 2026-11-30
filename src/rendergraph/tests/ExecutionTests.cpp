@@ -14,7 +14,7 @@ namespace
     namespace rhi = origo::rhi;
 
     constexpr rhi::TextureDesc kColor{7, 5};
-    constexpr BufferRange kBytes{0, 16};
+    constexpr rhi::BufferRange kBytes{0, 16};
     constexpr rhi::BufferDesc kUpload{16, rhi::MemoryUsage::Upload, rhi::BufferUsage::CopySource};
     constexpr rhi::BufferDesc kWork{16, rhi::MemoryUsage::GpuOnly,
                                     rhi::BufferUsage::CopySource |
@@ -272,8 +272,8 @@ namespace
             const auto second = graph.AddPass("Clear cyan", PassKind::Graphics);
             const auto cyan =
                 graph.UseAttachment(second, red.version, color, {.clearColor = {0, 1, 1, 1}});
-            const std::array requests{CaptureRequest{red.token, CapturePosition::After, color},
-                                      CaptureRequest{cyan.token, CapturePosition::After, color}};
+            const std::array requests{CaptureRequest{red.token, PassBoundary::After, color},
+                                      CaptureRequest{cyan.token, PassBoundary::After, color}};
             return std::pair{Take(graph.Compile()), requests};
         };
         const auto record = [&](CapturePool& captures, size_t count)
@@ -356,7 +356,7 @@ namespace
                 const auto pass = graph.AddPass("Clear", PassKind::Graphics);
                 const auto clear = graph.UseAttachment(pass, image, {}, {});
                 image = clear.version;
-                requests.push_back({clear.token, CapturePosition::After, TextureRange{}});
+                requests.push_back({clear.token, PassBoundary::After, TextureRange{}});
             }
             const auto plan = Take(graph.Compile());
             const std::array imports{ImportBinding{image.GetResourceIndex(), state}};
@@ -402,8 +402,7 @@ namespace
         const auto plan = Take(graph.Compile());
         auto plain = Take(RecordOffscreen(plan, device, {}, {}, &transients));
         fixture.Complete(Take(plain.Submit()).point);
-        const std::array requests{
-            CaptureRequest{clear.token, CapturePosition::After, TextureRange{}}};
+        const std::array requests{CaptureRequest{clear.token, PassBoundary::After, TextureRange{}}};
         auto observed =
             Take(RecordOffscreen(plan, device, {}, {}, &transients, captures, requests));
         const bool distinct = observed.GetTransientAllocations().front().allocation !=
@@ -451,8 +450,8 @@ namespace
             }
             return std::pair{
                 Take(graph.Compile()),
-                std::array{CaptureRequest{updated.token, CapturePosition::After, TextureRange{}},
-                           CaptureRequest{color.token, CapturePosition::After, TextureRange{}}}};
+                std::array{CaptureRequest{updated.token, PassBoundary::After, TextureRange{}},
+                           CaptureRequest{color.token, PassBoundary::After, TextureRange{}}}};
         };
         const auto build = [&](rhi::AcquiredImage&& image, bool exportPresent, CapturePool& pool,
                                bool captureAcquired = false)
@@ -590,7 +589,7 @@ namespace
         const auto uploadPass = graph.AddPass("Upload", PassKind::Copy);
         const auto src = graph.Read(uploadPass, input, {Usage::CopySource}, kBytes);
         constexpr uint64_t half = kBytes.sizeBytes / 2;
-        const std::array halves{BufferRange{0, half}, BufferRange{half, half}};
+        const std::array halves{rhi::BufferRange{0, half}, rhi::BufferRange{half, half}};
         const auto dst = recording == CopyRecording::Adjacent
                              ? graph.Write(uploadPass, temporary, {Usage::CopyDestination}, halves,
                                            WriteCoverage::FullOverwrite)
@@ -654,9 +653,12 @@ namespace
         Check(std::ranges::equal(expected, mapping.GetBytes()) &&
                   host.GetSnapshot().ranges.size() == 1,
               "two disjoint copies establish the complete expected range");
-        Check(source.GetSnapshot().ranges[0].contentRevision == 1 &&
-                  source.GetSnapshot().stateRevision > 1,
-              "a read advances state but preserves the content revision");
+        constexpr rhi::AccessScope copyRead{rhi::PipelineStage::Copy, rhi::Access::CopyRead};
+        Check(
+            source.GetSnapshot().ranges[0].contentRevision == 1 &&
+                source.GetSnapshot().ranges[0].lastAccess == copyRead &&
+                source.GetSnapshot().stateRevision > 1,
+            "a read publishes its scope and advances state while preserving the content revision");
         Check(!fixture.HasBackendViolations(), "the fake backend observed no lifetime violation");
 
         const auto stale = RecordOffscreen(plan, device, imports, callbacks);
@@ -729,7 +731,7 @@ namespace
     {
         constexpr rhi::BufferDesc uploadDesc{48, rhi::MemoryUsage::Upload,
                                              rhi::BufferUsage::CopySource};
-        constexpr BufferRange consumed{8, 16};
+        constexpr rhi::BufferRange consumed{8, 16};
         rhi::test::TestDevice fixture;
         auto& device = fixture.GetDevice();
         auto buffer = Take(device.CreateBuffer(uploadDesc));
@@ -759,7 +761,7 @@ namespace
         static_cast<void>(compile(incomplete, owner.GetSnapshot()));
         const auto gap = std::get<GraphDiagnostic>(incomplete.Compile());
         Check(gap.code == DiagnosticCode::UndefinedRead &&
-                  gap.range == ResourceRange{BufferRange{16, 8}},
+                  gap.range == ResourceRange{rhi::BufferRange{16, 8}},
               "CPU byte validity must be exact");
         Check(!owner.WriteBuffer(device, 16, data), "publish remaining CPU data");
 
@@ -1005,9 +1007,9 @@ namespace
               rhi::BindlessStrategy::VulkanMutableV1, "main", fakeShader, 0, sizeof(push)},
              {1, 1, 1}}));
         Graph graph;
-        constexpr BufferRange full{0, 512};
-        constexpr BufferRange first{0, 256};
-        constexpr BufferRange second{256, 256};
+        constexpr rhi::BufferRange full{0, 512};
+        constexpr rhi::BufferRange first{0, 256};
+        constexpr rhi::BufferRange second{256, 256};
         constexpr auto stage = rhi::PipelineStage::ComputeShader;
         const auto buffer = graph.CreateBuffer(
             "UAV", {full.sizeBytes, rhi::MemoryUsage::GpuOnly,
@@ -1066,7 +1068,7 @@ namespace
                 {pass, ComputeCallback{
                            [=](ComputeContext& context)
                            {
-                               const auto dispatch = [&](BufferRange range)
+                               const auto dispatch = [&](rhi::BufferRange range)
                                {
                                    const std::array views{ViewBinding{
                                        write.token, rhi::DescriptorKind::StructuredBufferUav, 0,

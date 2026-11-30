@@ -476,8 +476,7 @@ namespace origo::rhi::fake
             }
 
             WriteResult WriteBuffer(uint32_t index, DescriptorKind kind,
-                                    detail::BufferBackend& buffer, BufferViewRange,
-                                    uint32_t) override
+                                    detail::BufferBackend& buffer, BufferRange, uint32_t) override
             {
                 return Write(index, kind, static_cast<Buffer&>(buffer).resource.GetId());
             }

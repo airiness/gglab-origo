@@ -24,7 +24,7 @@ namespace origo::rendergraph::detail
                                     : TextureAspect::Color;
             return TextureRange{aspect, 0, texture->mipCount, 0, texture->layerCount};
         }
-        return BufferRange{0, std::get<rhi::BufferDesc>(resource.spec).sizeBytes};
+        return rhi::BufferRange{0, std::get<rhi::BufferDesc>(resource.spec).sizeBytes};
     }
 
     bool Contains(const ResourceRange& outer, const ResourceRange& inner)
@@ -38,8 +38,8 @@ namespace origo::rendergraph::detail
                    ContainsInterval(texture->firstLayer, texture->layerCount, range->firstLayer,
                                     range->layerCount);
         }
-        const auto& buffer = std::get<BufferRange>(outer);
-        const auto* range = std::get_if<BufferRange>(&inner);
+        const auto& buffer = std::get<rhi::BufferRange>(outer);
+        const auto* range = std::get_if<rhi::BufferRange>(&inner);
         return range && ContainsInterval(buffer.offsetBytes, buffer.sizeBytes, range->offsetBytes,
                                          range->sizeBytes);
     }
@@ -56,8 +56,8 @@ namespace origo::rendergraph::detail
             return std::tie(a->aspect, a->firstMip, a->firstLayer, a->mipCount, a->layerCount) <
                    std::tie(b.aspect, b.firstMip, b.firstLayer, b.mipCount, b.layerCount);
         }
-        const auto& a = std::get<BufferRange>(left);
-        const auto& b = std::get<BufferRange>(right);
+        const auto& a = std::get<rhi::BufferRange>(left);
+        const auto& b = std::get<rhi::BufferRange>(right);
         return std::tie(a.offsetBytes, a.sizeBytes) < std::tie(b.offsetBytes, b.sizeBytes);
     }
 
@@ -82,15 +82,15 @@ namespace origo::rendergraph::detail
             }
             return {};
         }
-        const auto& a = std::get<BufferRange>(left);
-        const auto* b = std::get_if<BufferRange>(&right);
+        const auto& a = std::get<rhi::BufferRange>(left);
+        const auto* b = std::get_if<rhi::BufferRange>(&right);
         if (b)
         {
             const auto begin = std::max(a.offsetBytes, b->offsetBytes);
             const auto end = std::min(a.offsetBytes + a.sizeBytes, b->offsetBytes + b->sizeBytes);
             if (begin < end)
             {
-                return BufferRange{begin, end - begin};
+                return rhi::BufferRange{begin, end - begin};
             }
         }
         return {};
@@ -122,18 +122,18 @@ namespace origo::rendergraph::detail
         }
         else
         {
-            const auto& buffer = std::get<BufferRange>(range);
-            const auto& inside = std::get<BufferRange>(hole);
+            const auto& buffer = std::get<rhi::BufferRange>(range);
+            const auto& inside = std::get<rhi::BufferRange>(hole);
             const auto end = buffer.offsetBytes + buffer.sizeBytes;
             const auto holeEnd = inside.offsetBytes + inside.sizeBytes;
             if (buffer.offsetBytes < inside.offsetBytes)
             {
                 result.emplace_back(
-                    BufferRange{buffer.offsetBytes, inside.offsetBytes - buffer.offsetBytes});
+                    rhi::BufferRange{buffer.offsetBytes, inside.offsetBytes - buffer.offsetBytes});
             }
             if (holeEnd < end)
             {
-                result.emplace_back(BufferRange{holeEnd, end - holeEnd});
+                result.emplace_back(rhi::BufferRange{holeEnd, end - holeEnd});
             }
         }
         return result;

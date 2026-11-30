@@ -157,12 +157,6 @@ namespace origo::rhi
         detail::DescriptorOwner m_Owner;
     };
 
-    struct BufferViewRange
-    {
-        uint64_t offsetBytes = 0;
-        uint64_t sizeBytes = 0;
-    };
-
     enum class SamplerFilter
     {
         Point,

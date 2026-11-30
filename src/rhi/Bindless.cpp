@@ -74,7 +74,7 @@ namespace origo::rhi
 
     template <DescriptorKind Kind>
     std::variant<OwnedDescriptor<Kind>, RhiError>
-    Device::CreateBufferView(BufferHandle buffer, BufferViewRange range, uint32_t strideBytes,
+    Device::CreateBufferView(BufferHandle buffer, BufferRange range, uint32_t strideBytes,
                              std::string_view debugName)
     {
         if (auto error = CheckBindless("create buffer view"))
@@ -90,23 +90,22 @@ namespace origo::rhi
     }
 
     std::variant<OwnedDescriptor<DescriptorKind::RawBufferSrv>, RhiError>
-    Device::CreateRawBufferSrv(BufferHandle buffer, BufferViewRange range,
-                               std::string_view debugName)
+    Device::CreateRawBufferSrv(BufferHandle buffer, BufferRange range, std::string_view debugName)
     {
         return CreateBufferView<DescriptorKind::RawBufferSrv>(buffer, range, 0, debugName);
     }
 
     std::variant<OwnedDescriptor<DescriptorKind::StructuredBufferSrv>, RhiError>
-    Device::CreateStructuredBufferSrv(BufferHandle buffer, BufferViewRange range,
-                                      uint32_t strideBytes, std::string_view debugName)
+    Device::CreateStructuredBufferSrv(BufferHandle buffer, BufferRange range, uint32_t strideBytes,
+                                      std::string_view debugName)
     {
         return CreateBufferView<DescriptorKind::StructuredBufferSrv>(buffer, range, strideBytes,
                                                                      debugName);
     }
 
     std::variant<OwnedDescriptor<DescriptorKind::StructuredBufferUav>, RhiError>
-    Device::CreateStructuredBufferUav(BufferHandle buffer, BufferViewRange range,
-                                      uint32_t strideBytes, std::string_view debugName)
+    Device::CreateStructuredBufferUav(BufferHandle buffer, BufferRange range, uint32_t strideBytes,
+                                      std::string_view debugName)
     {
         return CreateBufferView<DescriptorKind::StructuredBufferUav>(buffer, range, strideBytes,
                                                                      debugName);

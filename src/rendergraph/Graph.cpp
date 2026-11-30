@@ -14,7 +14,7 @@ namespace origo::rendergraph
     {
         std::atomic<uint64_t> g_NextGraphId{1};
 
-        std::vector<ResourceRange> ToRanges(std::span<const BufferRange> ranges)
+        std::vector<ResourceRange> ToRanges(std::span<const rhi::BufferRange> ranges)
         {
             return {ranges.begin(), ranges.end()};
         }
@@ -153,9 +153,9 @@ namespace origo::rendergraph
         return AccessToken(m_Id, pass.m_Index, index);
     }
 
-    WriteResult<BufferRange> Graph::Write(PassHandle pass, BufferVersion input, AccessUse use,
-                                          std::span<const BufferRange> ranges,
-                                          WriteCoverage coverage)
+    WriteResult<rhi::BufferRange> Graph::Write(PassHandle pass, BufferVersion input, AccessUse use,
+                                               std::span<const rhi::BufferRange> ranges,
+                                               WriteCoverage coverage)
     {
         return AddWrite(pass, input, use, AccessMode::Write, coverage, ToRanges(ranges));
     }
@@ -253,7 +253,7 @@ namespace origo::rendergraph
                                std::move(ranges))});
     }
 
-    void Graph::Export(BufferVersion input, AccessUse use, std::span<const BufferRange> ranges)
+    void Graph::Export(BufferVersion input, AccessUse use, std::span<const rhi::BufferRange> ranges)
     {
         AddExport(input.m_Graph, input.m_Id, use, ToRanges(ranges));
     }

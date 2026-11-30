@@ -4,16 +4,10 @@
 
 namespace origo::rendergraph
 {
-    enum class CapturePosition
-    {
-        Before,
-        After
-    };
-
     struct CaptureRequest
     {
         AccessToken access;
-        CapturePosition position;
+        PassBoundary position;
         ResourceRange range;
     };
 
@@ -40,7 +34,7 @@ namespace origo::rendergraph
     struct PlannedCapture
     {
         PassIndex pass;
-        CapturePosition position;
+        PassBoundary position;
         VersionId version;
         ResourceRange range;
         std::vector<ContentSource> contents;

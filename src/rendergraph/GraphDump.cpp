@@ -47,7 +47,7 @@ namespace origo::rendergraph
 
         void WriteRange(std::ostream& out, const ResourceRange& range)
         {
-            if (const auto* bytes = std::get_if<BufferRange>(&range))
+            if (const auto* bytes = std::get_if<rhi::BufferRange>(&range))
             {
                 out << "bytes[" << bytes->offsetBytes << ','
                     << bytes->offsetBytes + bytes->sizeBytes << ')';

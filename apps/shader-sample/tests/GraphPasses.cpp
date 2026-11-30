@@ -195,7 +195,7 @@ namespace
             return version;
         }
 
-        void CopyBuffer(BufferVersion source, BufferVersion& destination, BufferRange range)
+        void CopyBuffer(BufferVersion source, BufferVersion& destination, rhi::BufferRange range)
         {
             const auto pass = graph.AddPass("Upload buffer", PassKind::Copy);
             const auto read = graph.Read(pass, source, {Usage::CopySource}, range);
@@ -221,7 +221,7 @@ namespace
             const auto pass = graph.AddPass("Read color", PassKind::Copy);
             const auto source = graph.Read(pass, texture, {Usage::CopySource}, range);
             const auto width = std::max(1u, desc.width >> range.firstMip);
-            std::vector<BufferRange> rows(std::max(1u, desc.height >> range.firstMip));
+            std::vector<rhi::BufferRange> rows(std::max(1u, desc.height >> range.firstMip));
             for (size_t row = 0; row < rows.size(); ++row)
             {
                 rows[row] = {row * footprint.rowPitchBytes, width * sizeof(Pixel)};
@@ -301,7 +301,7 @@ namespace
         namespace gs = shader::ids::BindlessProbe::DrawGeneratedVertices;
         using Push = BindlessProbeAbi::GeneratedVerticesPush;
         constexpr uint32_t stride = sizeof(BindlessProbeAbi::GeneratedVertex);
-        constexpr BufferRange range{0, 3 * stride};
+        constexpr rhi::BufferRange range{0, 3 * stride};
         static_assert(range.sizeBytes == 48);
         const Program producer(device, shaders / "GenerateVertices.orsc",
                                {cs::kProgramId, cs::kLayoutSignature}, cs::kDefaultVariantId);
@@ -330,7 +330,7 @@ namespace
                 graph.Write(generate, vertices, {Usage::StructuredUav, Stage::ComputeShader}, range,
                             WriteCoverage::FullOverwrite);
             vertices = write.version;
-            requests.push_back({write.token, CapturePosition::After, range});
+            requests.push_back({write.token, PassBoundary::After, range});
             const auto computeHandle = compute.GetHandle();
             fixture.callbacks.push_back(
                 {generate,
@@ -351,7 +351,7 @@ namespace
                 graph.Read(draw, vertices, {Usage::ShaderResource, Stage::VertexShader}, range);
             if (index == 0)
             {
-                requests.push_back({read, CapturePosition::Before, range});
+                requests.push_back({read, PassBoundary::Before, range});
             }
             const auto color = graph.UseAttachment(draw, target, {}, {.clearColor = {0, 0, 0, 1}});
             const auto graphicsHandle = graphics.GetHandle();
@@ -431,7 +431,7 @@ namespace
         namespace shift = shader::ids::BindlessProbe::ShiftGeneratedVertices;
         using Push = BindlessProbeAbi::GeneratedVerticesPush;
         constexpr auto stride = sizeof(BindlessProbeAbi::GeneratedVertex);
-        constexpr BufferRange range{0, 3 * stride};
+        constexpr rhi::BufferRange range{0, 3 * stride};
         const auto pipeline =
             [&](const char* file, shader::ShaderIdentity identity, uint64_t variant)
         {
@@ -474,8 +474,8 @@ namespace
         };
         record(initial, written.token, populate.GetHandle());
         record(update, shifted.token, modify.GetHandle());
-        const std::array requests{CaptureRequest{shifted.token, CapturePosition::Before, range},
-                                  CaptureRequest{shifted.token, CapturePosition::After, range}};
+        const std::array requests{CaptureRequest{shifted.token, PassBoundary::Before, range},
+                                  CaptureRequest{shifted.token, PassBoundary::After, range}};
         CapturePool captures(device, {2, 2 * range.sizeBytes});
         auto [output, sync] = fixture.Run(&captures, requests);
         const auto before = Take(output.captures.at(0).Read());
@@ -531,8 +531,8 @@ namespace
         {
             const auto offset = index * slot;
             const auto pass = graph.AddPass("Overwrite texel", PassKind::Copy);
-            const auto read =
-                graph.Read(pass, staging, {Usage::CopySource}, BufferRange{offset, sizeof(Pixel)});
+            const auto read = graph.Read(pass, staging, {Usage::CopySource},
+                                         rhi::BufferRange{offset, sizeof(Pixel)});
             const auto write = graph.Write(pass, image, {Usage::CopyDestination}, TextureRange{},
                                            WriteCoverage::FullOverwrite);
             fixture.callbacks.push_back(
@@ -639,8 +639,7 @@ namespace
                                       {.push = Bytes(push), .views = views, .samplers = samplers}));
                               }}});
         fixture.Capture(color.version, desc, targetMip);
-        const std::array observations{
-            CaptureRequest{color.token, CapturePosition::After, targetMip}};
+        const std::array observations{CaptureRequest{color.token, PassBoundary::After, targetMip}};
         CapturePool captures(device, {1, Take(device.GetCopyFootprint(desc)).sizeBytes});
 
         auto [output, sync] = fixture.Run(&captures, observations);
@@ -713,7 +712,7 @@ namespace
             std::as_bytes(std::span{texels}));
         const auto copy = graph.AddPass("Overwrite mip 1, layer 1", PassKind::Copy);
         const auto input =
-            graph.Read(copy, upload, {Usage::CopySource}, BufferRange{0, sizeof(texels)});
+            graph.Read(copy, upload, {Usage::CopySource}, rhi::BufferRange{0, sizeof(texels)});
         const auto written = graph.Write(copy, cleared.version, {Usage::CopyDestination}, second,
                                          WriteCoverage::FullOverwrite);
         produce.callbacks.push_back(
@@ -871,7 +870,7 @@ namespace
         CapturePool captures(device, {1, Take(device.GetCopyFootprint(kIntermediate)).sizeBytes});
         Fixture a(device);
         const auto written = Produce(a, image.GetHandle(), state, kGreenClear);
-        CaptureRequest request{written.token, CapturePosition::After, TextureRange{}};
+        CaptureRequest request{written.token, PassBoundary::After, TextureRange{}};
         auto layout = Layout::ColorAttachment;
         auto scope = colorWrite;
         std::optional<rhi::OwnedGraphicsPipeline> vertex;
@@ -879,7 +878,7 @@ namespace
         if (source == CaptureSource::CopySource)
         {
             a.Capture(written.version, kIntermediate);
-            request = {a.Capture(written.version, kIntermediate), CapturePosition::Before,
+            request = {a.Capture(written.version, kIntermediate), PassBoundary::Before,
                        TextureRange{}};
             layout = Layout::CopySource;
             scope = copyRead;
@@ -898,7 +897,7 @@ namespace
                                       Stage::VertexShader);
             const auto anchor =
                 source == CaptureSource::BetweenShaderReads ? second.input : third.input;
-            request = {anchor, CapturePosition::Before, TextureRange{}};
+            request = {anchor, PassBoundary::Before, TextureRange{}};
             layout = Layout::ShaderReadOnly;
             scope = {kGraphicsReaders, Access::ShaderRead};
         }
@@ -1213,8 +1212,8 @@ namespace
                 Sample(fixture, input, output, pipeline, Stage::FragmentShader, info.extent);
             graph.Export(sampled.color.version, {Usage::Present}, TextureRange{});
             const std::array requests{
-                CaptureRequest{cleared.token, CapturePosition::After, TextureRange{}},
-                CaptureRequest{sampled.input, CapturePosition::Before, TextureRange{}}};
+                CaptureRequest{cleared.token, PassBoundary::After, TextureRange{}},
+                CaptureRequest{sampled.input, PassBoundary::Before, TextureRange{}}};
             const auto plan = std::get<ExecutionPlan>(graph.Compile());
             auto recorded =
                 RecordWindowed(plan, device, swapchain, std::move(image), fixture.imports,
@@ -1268,11 +1267,11 @@ namespace
             const auto after = Take(submitted.graph.captures[0].Read());
             const auto before = Take(submitted.graph.captures[1].Read());
             Require(after.point.GetValue() == point.GetValue() &&
-                        after.capture.position == CapturePosition::After &&
+                        after.capture.position == PassBoundary::After &&
                         after.capture.requests == std::vector<size_t>{0} &&
                         std::ranges::equal(after.bytes, Bytes(kCyan)) &&
                         before.point.GetValue() == point.GetValue() &&
-                        before.capture.position == CapturePosition::Before &&
+                        before.capture.position == PassBoundary::Before &&
                         before.capture.requests == std::vector<size_t>{1} &&
                         std::ranges::equal(before.bytes, Bytes(green)),
                     "V2 captures must contain the transient clear and original imported texel");
@@ -1283,7 +1282,7 @@ namespace
                 Produce(frame, texture.GetHandle(), state, kGreenClear, Stage::FragmentShader);
             CapturePool captures(device, {1, footprint.sizeBytes});
             const std::array requests{
-                CaptureRequest{intermediate.token, CapturePosition::After, TextureRange{}}};
+                CaptureRequest{intermediate.token, PassBoundary::After, TextureRange{}}};
             auto [v1, sync] = frame.Run(&captures, requests, false);
             presentV2(v1.point);
             Require(std::ranges::equal(Take(v1.captures.front().Read()).bytes, Bytes(green)) &&
@@ -1454,8 +1453,8 @@ namespace
         auto gpuVertices = fixture.Buffer("Depth vertices",
                                           {sizeof(vertices), MemoryUsage::GpuOnly,
                                            BufferUsage::CopyDestination | BufferUsage::ShaderRead});
-        constexpr BufferRange vertexBytes{0, sizeof(vertices)};
-        constexpr BufferRange constantBytes{0, kConstantBytes};
+        constexpr rhi::BufferRange vertexBytes{0, sizeof(vertices)};
+        constexpr rhi::BufferRange constantBytes{0, kConstantBytes};
         fixture.CopyBuffer(input, gpuVertices, vertexBytes);
         for (const bool nearFirst : {true, false})
         {

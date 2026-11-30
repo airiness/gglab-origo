@@ -49,8 +49,8 @@ namespace origo::rendergraph
             return std::move(*error);
         }
         const ResourceRange whole =
-            BufferRange{0, std::get<rhi::BufferDesc>(description).sizeBytes};
-        const ResourceRange requested = BufferRange{offsetBytes, bytes.size()};
+            rhi::BufferRange{0, std::get<rhi::BufferDesc>(description).sizeBytes};
+        const ResourceRange requested = rhi::BufferRange{offsetBytes, bytes.size()};
         const auto bound = m_Snapshot.borrowedRange.value_or(whole);
         if (!detail::Contains(whole, bound) || !detail::Contains(bound, requested))
         {

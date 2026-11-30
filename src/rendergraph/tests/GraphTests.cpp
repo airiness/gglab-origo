@@ -60,9 +60,9 @@ namespace
     constexpr AccessUse kUav{Usage::StructuredUav, Stage::ComputeShader};
     constexpr TextureRange kMip0{};
     constexpr TextureRange kMip1{.firstMip = 1};
-    constexpr BufferRange kWholeBuffer{0, 48};
-    constexpr BufferRange kFirstPart{0, 16};
-    constexpr BufferRange kRest{16, 32};
+    constexpr rhi::BufferRange kWholeBuffer{0, 48};
+    constexpr rhi::BufferRange kFirstPart{0, 16};
+    constexpr rhi::BufferRange kRest{16, 32};
     constexpr auto kBufferUsage = rhi::BufferUsage::CopySource | rhi::BufferUsage::CopyDestination |
                                   rhi::BufferUsage::ShaderRead | rhi::BufferUsage::ShaderReadWrite;
 
@@ -117,7 +117,7 @@ namespace
         return {.sizeBytes = kWholeBuffer.sizeBytes, .usage = kBufferUsage};
     }
 
-    ImportSnapshot Defined(BufferRange range, uint64_t revision = 0)
+    ImportSnapshot Defined(rhi::BufferRange range, uint64_t revision = 0)
     {
         return {.stateRevision = 2, .ranges = {{range, revision}}};
     }
@@ -267,16 +267,16 @@ namespace
                 input = graph.Write(pass, buffer, kUav, kRest, kFull).version;
             }
             const auto read = graph.AddPass("Read", PassKind::Compute);
-            const BufferRange request{8, 16};
+            const rhi::BufferRange request{8, 16};
             static_cast<void>(graph.Read(read, input, kComputeRead, request));
             if (fillRest)
             {
                 const auto plan = ExpectPlan(graph.Compile());
                 const auto& sources = plan.GetPasses().back().accesses[0].sources;
                 Check(plan.GetResources().size() == 1 && sources.size() == 2 &&
-                          sources[0].range == ResourceRange{BufferRange{8, 8}} &&
+                          sources[0].range == ResourceRange{rhi::BufferRange{8, 8}} &&
                           sources[0].importedRevision == 0 &&
-                          sources[1].range == ResourceRange{BufferRange{16, 8}} &&
+                          sources[1].range == ResourceRange{rhi::BufferRange{16, 8}} &&
                           sources[1].producer == 0,
                       "merged content preserves per-range sources, including import revision zero");
             }
@@ -286,7 +286,7 @@ namespace
                                               Code::UndefinedRead,
                                               0,
                                               VersionId{0, 0},
-                                              BufferRange{16, 8},
+                                              rhi::BufferRange{16, 8},
                                               {}});
             }
         }
@@ -385,9 +385,9 @@ namespace
             const auto buffer = Import(graph, 4, Defined(kWholeBuffer));
             const auto pass = graph.AddPass("Overlapping writes", PassKind::Compute);
             const auto first = graph.Write(pass, buffer, kUav, kFirstPart, kFull);
-            static_cast<void>(graph.ReadWrite(pass, first.version, kUav, BufferRange{8, 16}));
+            static_cast<void>(graph.ReadWrite(pass, first.version, kUav, rhi::BufferRange{8, 16}));
             ExpectError(graph.Compile(capabilities), {Layer::Semantic, Code::OverlappingAccess, 0,
-                                                      VersionId{0, 1}, BufferRange{8, 8}, 0});
+                                                      VersionId{0, 1}, rhi::BufferRange{8, 8}, 0});
         }
         {
             Graph graph;
@@ -652,13 +652,13 @@ namespace
             Check(rejected.token != valid.token && owner.ValidateAccessToken(pass, rejected.token),
                   "a rejected declaration cannot name access zero in the pass owner's graph");
             const std::array requests{
-                CaptureRequest{rejected.token, CapturePosition::After, TextureRange{}}};
+                CaptureRequest{rejected.token, PassBoundary::After, TextureRange{}}};
             const auto captures = PlanCaptures(ExpectPlan(owner.Compile()), requests);
             Check(std::get<CaptureDiagnostic>(captures).code == CaptureErrorCode::InvalidAccess,
                   "a rejected declaration cannot capture the other graph's attachment");
         }
-        for (const auto range :
-             {BufferRange{0, 0}, BufferRange{std::numeric_limits<uint64_t>::max() - 1, 4}})
+        for (const auto range : {rhi::BufferRange{0, 0},
+                                 rhi::BufferRange{std::numeric_limits<uint64_t>::max() - 1, 4}})
         {
             Graph graph;
             const auto buffer =
@@ -864,8 +864,7 @@ namespace
                 {.ranges = {{.range = kMip0,
                              .contentRevision = 7,
                              .layout = layout,
-                             .stages = Stage::Copy,
-                             .access = rhi::Access::CopyRead}}});
+                             .lastAccess = {Stage::Copy, rhi::Access::CopyRead}}}});
             const auto pass = graph.AddPass("Read", PassKind::Copy);
             static_cast<void>(graph.Read(pass, texture, kCopySource, kMip0));
             auto compiled = graph.Compile();
@@ -966,18 +965,21 @@ namespace
                                                    .usage = rhi::BufferUsage::CopyDestination},
                                                   {});
         const auto pass = graph.AddPass("Copy", PassKind::Copy);
-        const std::array rows{BufferRange{24, 8}, BufferRange{8, 8}};
+        const std::array rows{rhi::BufferRange{24, 8}, rhi::BufferRange{8, 8}};
         const auto output = graph.Write(pass, buffer, kCopyDestination, rows, kFull).version;
         graph.Export(output, {Usage::HostRead}, rows);
         const auto plan = ExpectPlan(graph.Compile());
         const auto& exported = plan.GetExports()[0];
-        Check(exported.sources[0].range == ResourceRange{BufferRange{8, 8}} &&
-                  exported.sources[1].range == ResourceRange{BufferRange{24, 8}},
+        Check(exported.sources[0].range == ResourceRange{rhi::BufferRange{8, 8}} &&
+                  exported.sources[1].range == ResourceRange{rhi::BufferRange{24, 8}},
               "row ranges stay exact and deterministically sorted");
-        graph.Export(output, {Usage::HostRead}, BufferRange{8, 24});
-        ExpectError(
-            graph.Compile(),
-            {Layer::Semantic, Code::UndefinedRead, {}, VersionId{0, 1}, BufferRange{16, 8}, {}});
+        graph.Export(output, {Usage::HostRead}, rhi::BufferRange{8, 24});
+        ExpectError(graph.Compile(), {Layer::Semantic,
+                                      Code::UndefinedRead,
+                                      {},
+                                      VersionId{0, 1},
+                                      rhi::BufferRange{16, 8},
+                                      {}});
 
         Graph window;
         const auto image = window.ImportAcquiredTexture("Window", Color(), {});
@@ -994,16 +996,17 @@ namespace
         Graph graph;
         const auto buffer = Import(graph, 1, Defined(kWholeBuffer, 12));
         const auto first = graph.AddPass("First", PassKind::Compute);
-        const std::array firstRanges{BufferRange{2, 5}, BufferRange{10, 4}};
+        const std::array firstRanges{rhi::BufferRange{2, 5}, rhi::BufferRange{10, 4}};
         const auto v1 = graph.Write(first, buffer, kUav, firstRanges, kFull).version;
         const auto second = graph.AddPass("Second", PassKind::Compute);
-        const auto v2 = graph.Write(second, v1, kUav, BufferRange{4, 8}, kFull).version;
+        const auto v2 = graph.Write(second, v1, kUav, rhi::BufferRange{4, 8}, kFull).version;
         const auto last = graph.AddPass("Read", PassKind::Compute);
         static_cast<void>(graph.Read(last, v2, kComputeRead, kWholeBuffer));
         const auto plan = ExpectPlan(graph.Compile());
         const auto& sources = plan.GetPasses().back().accesses[0].sources;
-        const std::array ranges{BufferRange{0, 2}, BufferRange{2, 2}, BufferRange{4, 8},
-                                BufferRange{12, 2}, BufferRange{14, 34}};
+        const std::array ranges{rhi::BufferRange{0, 2}, rhi::BufferRange{2, 2},
+                                rhi::BufferRange{4, 8}, rhi::BufferRange{12, 2},
+                                rhi::BufferRange{14, 34}};
         const std::array<size_t, 5> versions{0, 1, 2, 1, 0};
         Check(sources.size() == ranges.size(), "crossing a partition preserves both tails");
         for (size_t index = 0; index < ranges.size(); ++index)
@@ -1040,14 +1043,14 @@ namespace
         graph.Export(color.version, kCopySource, kMip0);
         const auto plan = ExpectPlan(graph.Compile());
         const auto snapshot = std::get<GraphSnapshot>(SnapshotGraph(plan));
-        Check(snapshot.schemaVersion == 2 && snapshot.lifetimes[0]->first == 0 &&
+        Check(snapshot.schemaVersion == 3 && snapshot.lifetimes[0]->first == 0 &&
                   snapshot.lifetimes[0]->last == 1 && snapshot.finalContents[0][0].version == 1 &&
                   snapshot.synchronization.finalAccess[0][0].layout == rhi::ImageLayout::CopySource,
               "structured snapshot carries planned lifetimes, terminal content and layout");
 
-        const std::array requests{CaptureRequest{read, CapturePosition::Before, kMip0},
-                                  CaptureRequest{color.token, CapturePosition::After, kMip0},
-                                  CaptureRequest{read, CapturePosition::Before, kMip0}};
+        const std::array requests{CaptureRequest{read, PassBoundary::Before, kMip0},
+                                  CaptureRequest{color.token, PassBoundary::After, kMip0},
+                                  CaptureRequest{read, PassBoundary::Before, kMip0}};
         const auto resolved = std::get<std::vector<PlannedCapture>>(PlanCaptures(plan, requests));
         Check(
             resolved.size() == 2 && resolved[0].pass == 0 && resolved[1].pass == 1 &&
@@ -1064,9 +1067,8 @@ namespace
         const auto acquired = unsupported.ImportAcquiredTexture("Window", Color(), {});
         const auto window = unsupported.UseAttachment(clear, acquired, kMip0, {});
         const auto unsupportedPlan = ExpectPlan(unsupported.Compile());
-        for (const auto request :
-             {CaptureRequest{written.token, CapturePosition::After, depthRange},
-              CaptureRequest{window.token, CapturePosition::After, kMip0}})
+        for (const auto request : {CaptureRequest{written.token, PassBoundary::After, depthRange},
+                                   CaptureRequest{window.token, PassBoundary::After, kMip0}})
         {
             const auto error =
                 std::get<CaptureDiagnostic>(PlanCaptures(unsupportedPlan, std::span{&request, 1}));
@@ -1083,7 +1085,7 @@ namespace
         const auto compute = external.AddPass("Write", PassKind::Compute);
         const auto output = external.Write(compute, imported, kUav, kWholeBuffer, kFull);
         const auto externalPlan = ExpectPlan(external.Compile());
-        const auto request = CaptureRequest{output.token, CapturePosition::After, kWholeBuffer};
+        const auto request = CaptureRequest{output.token, PassBoundary::After, kWholeBuffer};
         Check(
             std::get<CaptureDiagnostic>(PlanCaptures(externalPlan, std::span{&request, 1})).code ==
                 CaptureErrorCode::MissingCopySource,
@@ -1098,16 +1100,15 @@ namespace
         const rhi::AccessScope source{Stage::None, static_cast<rhi::Access>(-1)};
         const rhi::AccessScope destination{Stage::ColorAttachmentOutput,
                                            rhi::Access::ColorAttachmentReadWrite};
-        const rhi::TextureTransition transition{static_cast<rhi::ImageLayout>(-1),
-                                                rhi::ImageLayout::ColorAttachment, source,
-                                                destination};
+        const TextureBarrierLayouts layouts{static_cast<rhi::ImageLayout>(-1),
+                                            rhi::ImageLayout::ColorAttachment};
         const SynchronizationPlan plan{
             .hazards = {{static_cast<HazardKind>(-1),
                          0,
                          {static_cast<Boundary>(-1), 3},
                          {Boundary::Pass, 1, 2},
                          kMip0}},
-            .barriers = {{0, 1, kMip0, source, destination, transition, {0}}}};
+            .barriers = {{0, 1, kMip0, source, destination, layouts, {0}}}};
         const auto dump = DumpSynchronization(plan);
         Check(dump.starts_with("h0 unknown r0") &&
                   dump.find("unknown 3 -> pass 1.2") != std::string::npos &&
@@ -1146,7 +1147,7 @@ namespace
         rejectPrior(0, {TextureRange{.firstMip = 2}, Layout::Undefined, {}, {}});
         rejectPrior(0, {TextureRange{.firstLayer = 2}, Layout::Undefined, {}, {}});
         rejectPrior(0, {kFirstPart, Layout::Undefined, {}, {}});
-        rejectPrior(1, {BufferRange{kWholeBuffer.sizeBytes - 1, 2}, {}, {}, {}});
+        rejectPrior(1, {rhi::BufferRange{kWholeBuffer.sizeBytes - 1, 2}, {}, {}, {}});
         rejectPrior(0, {kMip0, {}, {}, {}});
         rejectPrior(1, {kWholeBuffer, Layout::CopyDestination, {}, {}});
         rejectPrior(1, {kWholeBuffer, {}, kNoAccess, {.writer = kCopyWrite}});
@@ -1188,10 +1189,8 @@ namespace
         const auto planRead = [&](std::optional<GpuAccessHistory> history)
         {
             Graph graph;
-            const auto buffer = Import(
-                graph, 1,
-                {.ranges = {
-                     {kWholeBuffer, 1, {}, kWriter.stage, kWriter.access, std::move(history)}}});
+            const auto buffer =
+                Import(graph, 1, {.ranges = {{kWholeBuffer, 1, {}, kWriter, std::move(history)}}});
             const auto pass = graph.AddPass("Consume copied data", PassKind::Compute);
             static_cast<void>(graph.Read(pass, buffer, kComputeRead, kWholeBuffer));
             return PlanSynchronization(ExpectPlan(graph.Compile()));
@@ -1240,8 +1239,8 @@ namespace
         constexpr PassIndex overwriteIndex = 4;
         const VersionId version{color.GetResourceIndex(), 1};
         const std::array observations{
-            CopyObservation{vertexIndex, ObservationPosition::Before, version, kMip0},
-            CopyObservation{fragmentIndex, ObservationPosition::Before, version, kMip0}};
+            CopyObservation{vertexIndex, PassBoundary::Before, version, kMip0},
+            CopyObservation{fragmentIndex, PassBoundary::Before, version, kMip0}};
         const auto sync = std::get<SynchronizationPlan>(
             PlanSynchronization(ExpectPlan(graph.Compile()), {}, observations));
         const auto barrierAt = [&](PassIndex pass) -> const PlannedBarrier&

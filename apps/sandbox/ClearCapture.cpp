@@ -175,7 +175,7 @@ namespace origo::sandbox
             const auto copyPass = graph.AddPass("ReadColor", PassKind::Copy);
             const auto source =
                 graph.Read(copyPass, color1.version, {Usage::CopySource}, TextureRange{});
-            std::array<BufferRange, kCaptureTarget.height> rows{};
+            std::array<rhi::BufferRange, kCaptureTarget.height> rows{};
             constexpr auto rowBytes = rhi::GetRgba8RowBytes(kCaptureTarget.width);
             for (size_t row = 0; row < rows.size(); ++row)
             {

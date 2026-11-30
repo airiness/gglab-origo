@@ -39,6 +39,12 @@ namespace origo::rendergraph
         ResourceRange physicalRange;
     };
 
+    struct TextureBarrierLayouts
+    {
+        rhi::ImageLayout before;
+        rhi::ImageLayout after;
+    };
+
     struct PlannedBarrier
     {
         ResourceIndex resource;
@@ -46,7 +52,8 @@ namespace origo::rendergraph
         ResourceRange physicalRange;
         rhi::AccessScope source;
         rhi::AccessScope destination;
-        std::optional<rhi::TextureTransition> texture;
+        // Present for texture barriers, including same-layout dependencies.
+        std::optional<TextureBarrierLayouts> texture;
         std::vector<size_t> hazards;
     };
 
@@ -58,17 +65,11 @@ namespace origo::rendergraph
         GpuAccessHistory gpu;
     };
 
-    enum class ObservationPosition
-    {
-        Before,
-        After
-    };
-
     // A temporary copy read at a pass boundary that preserves the graph's access state.
     struct CopyObservation
     {
         PassIndex pass;
-        ObservationPosition position;
+        PassBoundary position;
         VersionId version;
         ResourceRange range;
     };
@@ -103,7 +104,7 @@ namespace origo::rendergraph
 
     struct GraphSnapshot
     {
-        uint32_t schemaVersion = 2;
+        uint32_t schemaVersion = 3;
         std::vector<PlannedResource> resources;
         std::vector<PlannedPass> passes;
         std::vector<PlannedAccess> exports;

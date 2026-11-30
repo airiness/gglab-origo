@@ -27,7 +27,7 @@ namespace origo::rendergraph::detail
             std::vector<Content> contents;
         };
 
-        uint64_t End(BufferRange range)
+        uint64_t End(rhi::BufferRange range)
         {
             return range.offsetBytes + range.sizeBytes;
         }
@@ -66,31 +66,32 @@ namespace origo::rendergraph::detail
             const auto end = state.contents.end();
             for (const auto& range : ranges)
             {
-                const auto bytes = std::get<BufferRange>(range);
+                const auto bytes = std::get<rhi::BufferRange>(range);
                 while (current != end &&
-                       End(std::get<BufferRange>(current->source.range)) <= bytes.offsetBytes)
+                       End(std::get<rhi::BufferRange>(current->source.range)) <= bytes.offsetBytes)
                 {
                     next.push_back(*current++);
                 }
                 if (current != end)
                 {
-                    const auto first = std::get<BufferRange>(current->source.range).offsetBytes;
+                    const auto first =
+                        std::get<rhi::BufferRange>(current->source.range).offsetBytes;
                     if (first < bytes.offsetBytes)
                     {
                         auto prefix = *current;
-                        prefix.source.range = BufferRange{first, bytes.offsetBytes - first};
+                        prefix.source.range = rhi::BufferRange{first, bytes.offsetBytes - first};
                         next.push_back(prefix);
                     }
                 }
                 next.push_back({{range, version, producer, {}}, defined});
                 while (current != end &&
-                       End(std::get<BufferRange>(current->source.range)) <= End(bytes))
+                       End(std::get<rhi::BufferRange>(current->source.range)) <= End(bytes))
                 {
                     ++current;
                 }
                 if (current != end)
                 {
-                    auto& tail = std::get<BufferRange>(current->source.range);
+                    auto& tail = std::get<rhi::BufferRange>(current->source.range);
                     if (tail.offsetBytes < End(bytes))
                     {
                         tail = {End(bytes), End(tail) - End(bytes)};
@@ -452,11 +453,12 @@ namespace origo::rendergraph::detail
             for (const auto& range : access.ranges)
             {
                 // Texel rows are ordered and disjoint. Reuse the cursor across rows.
-                const auto* bytes = std::get_if<BufferRange>(&range);
+                const auto* bytes = std::get_if<rhi::BufferRange>(&range);
                 if (bytes)
                 {
                     while (first != state.contents.end() &&
-                           End(std::get<BufferRange>(first->source.range)) <= bytes->offsetBytes)
+                           End(std::get<rhi::BufferRange>(first->source.range)) <=
+                               bytes->offsetBytes)
                     {
                         ++first;
                     }
@@ -465,7 +467,7 @@ namespace origo::rendergraph::detail
                 {
                     const auto& piece = *current;
                     if (bytes &&
-                        std::get<BufferRange>(piece.source.range).offsetBytes >= End(*bytes))
+                        std::get<rhi::BufferRange>(piece.source.range).offsetBytes >= End(*bytes))
                     {
                         break;
                     }
@@ -583,7 +585,7 @@ namespace origo::rendergraph::detail
                                                   access.coverage == WriteCoverage::FullOverwrite);
                     state.head = access.output->version;
                     state.lastWriter = pass;
-                    if (std::holds_alternative<BufferRange>(access.ranges.front()))
+                    if (std::holds_alternative<rhi::BufferRange>(access.ranges.front()))
                     {
                         SetBufferContents(state, access.ranges, state.head, pass, defined);
                     }
@@ -691,7 +693,7 @@ namespace origo::rendergraph::detail
                     {
                         return error;
                     }
-                    if (std::holds_alternative<BufferRange>(current->ranges.front()))
+                    if (std::holds_alternative<rhi::BufferRange>(current->ranges.front()))
                     {
                         if (auto error =
                                 ValidateBufferBindings(pass, {accesses.begin(), current}, *current))

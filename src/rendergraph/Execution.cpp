@@ -26,13 +26,13 @@ namespace origo::rendergraph::detail
             return {range.firstMip, range.firstLayer};
         }
 
-        uint64_t End(BufferRange range)
+        uint64_t End(rhi::BufferRange range)
         {
             return range.offsetBytes + range.sizeBytes;
         }
 
         template <typename Range, typename Projection>
-        bool CoversBytes(const Range& ranges, BufferRange wanted, Projection bytes)
+        bool CoversBytes(const Range& ranges, rhi::BufferRange wanted, Projection bytes)
         {
             if (wanted.sizeBytes == 0 ||
                 wanted.offsetBytes > std::numeric_limits<uint64_t>::max() - wanted.sizeBytes)
@@ -56,18 +56,18 @@ namespace origo::rendergraph::detail
             return false;
         }
 
-        bool Declares(const PlannedAccess& access, BufferRange bytes)
+        bool Declares(const PlannedAccess& access, rhi::BufferRange bytes)
         {
-            return std::holds_alternative<BufferRange>(access.ranges.front()) &&
+            return std::holds_alternative<rhi::BufferRange>(access.ranges.front()) &&
                    CoversBytes(access.ranges, bytes, [](const ResourceRange& range)
-                               { return std::get<BufferRange>(range); });
+                               { return std::get<rhi::BufferRange>(range); });
         }
 
         struct ReadViewKey
         {
             AccessToken access;
             rhi::DescriptorKind kind;
-            BufferRange bytes;
+            rhi::BufferRange bytes;
             uint32_t strideBytes;
 
             bool operator==(const ReadViewKey&) const = default;
@@ -142,11 +142,8 @@ namespace origo::rendergraph::detail
                 observations.reserve(m_CapturePlan.size());
                 for (const auto& capture : m_CapturePlan)
                 {
-                    const auto position = capture.position == CapturePosition::Before
-                                              ? ObservationPosition::Before
-                                              : ObservationPosition::After;
                     observations.push_back(
-                        {capture.pass, position, capture.version, capture.range});
+                        {capture.pass, capture.position, capture.version, capture.range});
                 }
             }
             auto& queue = m_Device.GetGraphicsQueue();
@@ -305,8 +302,8 @@ namespace origo::rendergraph::detail
             }
             const auto* read = Resolve(source, Usage::CopySource);
             const auto* write = Resolve(destination, Usage::CopyDestination);
-            const BufferRange input{region.sourceOffsetBytes, region.sizeBytes};
-            const BufferRange output{region.destinationOffsetBytes, region.sizeBytes};
+            const rhi::BufferRange input{region.sourceOffsetBytes, region.sizeBytes};
+            const rhi::BufferRange output{region.destinationOffsetBytes, region.sizeBytes};
             if (!read || !write || !Declares(*read, input) || !Declares(*write, output) ||
                 !AddWrite(destination, *write, output))
             {
@@ -388,7 +385,7 @@ namespace origo::rendergraph::detail
             const auto* read = Resolve(source, Usage::CopySource);
             const auto* write = Resolve(destination, Usage::CopyDestination);
             if (!read || !write || !std::holds_alternative<TextureRange>(read->ranges.front()) ||
-                !std::holds_alternative<BufferRange>(write->ranges.front()) ||
+                !std::holds_alternative<rhi::BufferRange>(write->ranges.front()) ||
                 !IsReadback(write->input.resource))
             {
                 return Fail(Invalid(
@@ -470,7 +467,7 @@ namespace origo::rendergraph::detail
             if (view.kind == Kind::SampledTexture)
             {
                 const auto* access = Resolve(view.access, Usage::Sampled);
-                if (!access || view.bytes != BufferRange{} || view.strideBytes != 0)
+                if (!access || view.bytes != rhi::BufferRange{} || view.strideBytes != 0)
                 {
                     return Invalid("sampled view requires a declared texture access");
                 }
@@ -491,14 +488,14 @@ namespace origo::rendergraph::detail
                 return Invalid("buffer view exceeds its declared access");
             }
             const auto buffer = Buffer(access->input.resource);
-            const rhi::BufferViewRange bytes{view.bytes.offsetBytes, view.bytes.sizeBytes};
             if (writes)
             {
                 if (!AddWrite(view.access, *access, view.bytes))
                 {
                     return Invalid("unordered view overlaps an earlier write in this pass");
                 }
-                auto result = m_Device.CreateStructuredBufferUav(buffer, bytes, view.strideBytes);
+                auto result =
+                    m_Device.CreateStructuredBufferUav(buffer, view.bytes, view.strideBytes);
                 if (auto* error = std::get_if<rhi::RhiError>(&result))
                 {
                     return std::move(*error);
@@ -512,14 +509,14 @@ namespace origo::rendergraph::detail
                 return BindReadView(view, prepared,
                                     [&]
                                     {
-                                        return m_Device.CreateStructuredBufferSrv(buffer, bytes,
-                                                                                  view.strideBytes);
+                                        return m_Device.CreateStructuredBufferSrv(
+                                            buffer, view.bytes, view.strideBytes);
                                     });
             }
             if (view.kind == Kind::RawBufferSrv && view.strideBytes == 0)
             {
-                return BindReadView(view, prepared,
-                                    [&] { return m_Device.CreateRawBufferSrv(buffer, bytes); });
+                return BindReadView(view, prepared, [&]
+                                    { return m_Device.CreateRawBufferSrv(buffer, view.bytes); });
             }
             return Invalid("unsupported buffer view kind or stride");
         }
@@ -693,7 +690,7 @@ namespace origo::rendergraph::detail
             for (const auto& capture : m_CapturePlan)
             {
                 Storage required;
-                if (const auto* buffer = std::get_if<BufferRange>(&capture.range))
+                if (const auto* buffer = std::get_if<rhi::BufferRange>(&capture.range))
                 {
                     required.bytes = buffer->sizeBytes;
                 }
@@ -919,7 +916,7 @@ namespace origo::rendergraph::detail
                         }
                         snapshot.ranges.push_back(
                             {*overlap, content.importedRevision.value_or(snapshot.stateRevision),
-                             access.layout, scope.stage, scope.access, access.gpu});
+                             access.layout, scope, access.gpu});
                         if (!access.layout)
                         {
                             continue;
@@ -945,7 +942,7 @@ namespace origo::rendergraph::detail
                         for (const auto& piece : undefined)
                         {
                             snapshot.ranges.push_back(
-                                {piece, {}, access.layout, scope.stage, scope.access, access.gpu});
+                                {piece, {}, access.layout, scope, access.gpu});
                         }
                     }
                 }
@@ -960,7 +957,7 @@ namespace origo::rendergraph::detail
             const auto passes = m_Plan.GetPasses();
             for (m_Pass = 0; m_Pass < passes.size(); ++m_Pass)
             {
-                if (auto error = RecordCaptures(CapturePosition::Before))
+                if (auto error = RecordCaptures(PassBoundary::Before))
                 {
                     static_cast<void>(Fail(std::move(error)));
                     return;
@@ -1041,7 +1038,7 @@ namespace origo::rendergraph::detail
                     return;
                 }
                 m_Batch->m_Run.passes.push_back(m_Pass);
-                if (auto error = RecordCaptures(CapturePosition::After))
+                if (auto error = RecordCaptures(PassBoundary::After))
                 {
                     static_cast<void>(Fail(std::move(error)));
                     return;
@@ -1062,7 +1059,7 @@ namespace origo::rendergraph::detail
             }
         }
 
-        std::optional<rhi::RhiError> RecordCaptures(CapturePosition position)
+        std::optional<rhi::RhiError> RecordCaptures(PassBoundary position)
         {
             constexpr rhi::AccessScope copyWrite{rhi::PipelineStage::Copy, rhi::Access::CopyWrite};
             constexpr rhi::AccessScope hostRead{rhi::PipelineStage::Host, rhi::Access::HostRead};
@@ -1087,7 +1084,8 @@ namespace origo::rendergraph::detail
                 auto copied = std::visit(
                     [&](const auto& range) -> std::variant<rhi::ReadbackRecord, rhi::RhiError>
                     {
-                        if constexpr (std::is_same_v<std::decay_t<decltype(range)>, BufferRange>)
+                        if constexpr (std::is_same_v<std::decay_t<decltype(range)>,
+                                                     rhi::BufferRange>)
                         {
                             return List().CopyBufferToReadback(
                                 Buffer(resource), target, {range.offsetBytes, 0, range.sizeBytes});
@@ -1127,17 +1125,23 @@ namespace origo::rendergraph::detail
                                                    bool afterCopy = false)
         {
             std::optional<rhi::RhiError> error;
-            if (m_AcquiredResource == barrier.resource)
+            if (barrier.texture)
             {
-                error = List().Barrier(*m_Batch->m_Image, *barrier.texture);
-            }
-            else if (barrier.texture)
-            {
-                const auto& range = std::get<TextureRange>(barrier.physicalRange);
-                error = List().Barrier(
-                    Texture(barrier.resource),
-                    {range.firstMip, range.mipCount, range.firstLayer, range.layerCount},
-                    *barrier.texture);
+                const rhi::TextureTransition transition{barrier.texture->before,
+                                                        barrier.texture->after, barrier.source,
+                                                        barrier.destination};
+                if (m_AcquiredResource == barrier.resource)
+                {
+                    error = List().Barrier(*m_Batch->m_Image, transition);
+                }
+                else
+                {
+                    const auto& range = std::get<TextureRange>(barrier.physicalRange);
+                    error = List().Barrier(
+                        Texture(barrier.resource),
+                        {range.firstMip, range.mipCount, range.firstLayer, range.layerCount},
+                        transition);
+                }
             }
             else
             {
@@ -1178,7 +1182,7 @@ namespace origo::rendergraph::detail
             return &accesses[token.m_Access];
         }
 
-        bool AddWrite(AccessToken destination, const PlannedAccess& access, BufferRange bytes)
+        bool AddWrite(AccessToken destination, const PlannedAccess& access, rhi::BufferRange bytes)
         {
             if (!Declares(access, bytes))
             {
@@ -1186,7 +1190,7 @@ namespace origo::rendergraph::detail
             }
             auto& recorded = m_Written[destination.m_Access];
             const auto after = std::ranges::lower_bound(recorded, bytes.offsetBytes, {},
-                                                        &BufferRange::offsetBytes);
+                                                        &rhi::BufferRange::offsetBytes);
             if ((after != recorded.end() && End(bytes) > after->offsetBytes) ||
                 (after != recorded.begin() && End(*std::prev(after)) > bytes.offsetBytes))
             {
@@ -1230,7 +1234,7 @@ namespace origo::rendergraph::detail
                 {
                     for (const auto& range : access.ranges)
                     {
-                        const auto declared = std::get<BufferRange>(range);
+                        const auto declared = std::get<rhi::BufferRange>(range);
                         if (!CoversBytes(writes, declared, std::identity{}))
                         {
                             return Invalid("pass did not cover its full-overwrite declaration");
@@ -1319,7 +1323,7 @@ namespace origo::rendergraph::detail
         ExecutionBatch* m_Batch = nullptr;
         PassIndex m_Pass = 0;
         std::vector<ReadView> m_ReadViews;
-        std::vector<std::vector<BufferRange>> m_Written;
+        std::vector<std::vector<rhi::BufferRange>> m_Written;
         std::vector<bool> m_TextureWritten;
         std::vector<bool> m_Read;
     };

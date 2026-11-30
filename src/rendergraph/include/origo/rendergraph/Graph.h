@@ -26,6 +26,12 @@ namespace origo::rendergraph
     using PassIndex = size_t;
     using ResourceIndex = size_t;
 
+    enum class PassBoundary
+    {
+        Before,
+        After
+    };
+
     enum class TextureAspect
     {
         Color,
@@ -42,14 +48,7 @@ namespace origo::rendergraph
         bool operator==(const TextureRange&) const = default;
     };
 
-    struct BufferRange
-    {
-        uint64_t offsetBytes = 0;
-        uint64_t sizeBytes = 0;
-        bool operator==(const BufferRange&) const = default;
-    };
-
-    using ResourceRange = std::variant<TextureRange, BufferRange>;
+    using ResourceRange = std::variant<TextureRange, rhi::BufferRange>;
 
     struct VersionId
     {
@@ -75,7 +74,7 @@ namespace origo::rendergraph
     };
 
     using TextureVersion = ResourceVersion<TextureRange>;
-    using BufferVersion = ResourceVersion<BufferRange>;
+    using BufferVersion = ResourceVersion<rhi::BufferRange>;
 
     class PassHandle
     {
@@ -187,9 +186,8 @@ namespace origo::rendergraph
         ResourceRange range;
         std::optional<uint64_t> contentRevision;
         std::optional<rhi::ImageLayout> layout;
-        rhi::PipelineStage stages = rhi::PipelineStage::None;
-        rhi::Access access = rhi::Access::None;
-        // An explicit history must account for stages/access as a writer, transition or reader.
+        rhi::AccessScope lastAccess{rhi::PipelineStage::None, rhi::Access::None};
+        // An explicit history must account for the last access as a writer, transition or reader.
         // Visibility alone does not record an access. Omit gpu to infer history from the last use.
         std::optional<GpuAccessHistory> gpu;
         bool operator==(const ImportedRange&) const = default;
@@ -403,10 +401,10 @@ namespace origo::rendergraph
         }
 
         // Disjoint buffer ranges can share one version, for example the texel rows of a readback.
-        [[nodiscard]] WriteResult<BufferRange> Write(PassHandle pass, BufferVersion input,
-                                                     AccessUse use,
-                                                     std::span<const BufferRange> ranges,
-                                                     WriteCoverage coverage);
+        [[nodiscard]] WriteResult<rhi::BufferRange> Write(PassHandle pass, BufferVersion input,
+                                                          AccessUse use,
+                                                          std::span<const rhi::BufferRange> ranges,
+                                                          WriteCoverage coverage);
 
         template <typename Range>
         [[nodiscard]] WriteResult<Range> ReadWrite(PassHandle pass, ResourceVersion<Range> input,
@@ -430,7 +428,7 @@ namespace origo::rendergraph
             AddExport(input.m_Graph, input.m_Id, use, {range});
         }
 
-        void Export(BufferVersion input, AccessUse use, std::span<const BufferRange> ranges);
+        void Export(BufferVersion input, AccessUse use, std::span<const rhi::BufferRange> ranges);
         [[nodiscard]] std::optional<GraphDiagnostic> ValidateAccessToken(PassHandle pass,
                                                                          AccessToken token) const;
         [[nodiscard]] std::variant<ExecutionPlan, GraphDiagnostic>

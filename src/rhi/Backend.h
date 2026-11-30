@@ -129,7 +129,7 @@ namespace origo::rhi::detail
     struct BoundConstants
     {
         BufferBackend* buffer;
-        BufferViewRange range;
+        BufferRange range;
     };
 
     struct PreparedBindings
@@ -171,7 +171,7 @@ namespace origo::rhi::detail
         // A successful slot write can carry a native view or sampler that must outlive its use.
         virtual WriteResult WriteTexture(uint32_t index, TextureBackend& texture, uint32_t mip) = 0;
         virtual WriteResult WriteBuffer(uint32_t index, DescriptorKind kind, BufferBackend& buffer,
-                                        BufferViewRange range, uint32_t strideBytes) = 0;
+                                        BufferRange range, uint32_t strideBytes) = 0;
         virtual WriteResult WriteSampler(uint32_t index, const SamplerDesc& desc) = 0;
         // Consume arguments during recording. No span is retained by the native command storage.
         virtual void RecordBindings(CommandStorage& storage, const PreparedBindings& bindings,

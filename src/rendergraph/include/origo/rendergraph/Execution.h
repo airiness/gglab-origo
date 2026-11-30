@@ -53,14 +53,14 @@ namespace origo::rendergraph
         AccessToken access;
         rhi::DescriptorKind kind;
         uint32_t pushOffsetBytes;
-        BufferRange bytes{};
+        rhi::BufferRange bytes{};
         uint32_t strideBytes = 0;
     };
 
     struct ConstantBinding
     {
         AccessToken access;
-        BufferRange bytes;
+        rhi::BufferRange bytes;
     };
 
     struct SamplerBinding
@@ -241,7 +241,7 @@ namespace origo::rendergraph
 
     struct GraphRunRecord
     {
-        uint32_t schemaVersion = 1;
+        uint32_t schemaVersion = 2;
         std::vector<PassIndex> passes;
         std::vector<TransientAllocation> allocations;
         std::vector<PlannedResource> allocatedResources;

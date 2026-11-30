@@ -456,7 +456,7 @@ namespace origo::sandbox
             const auto to = frame.Import(*font);
             const auto pass = frame.graph.AddPass("Upload overlay font", rg::PassKind::Copy);
             const auto source = frame.graph.Read(pass, from, {rg::Usage::CopySource},
-                                                 rg::BufferRange{0, bytes.size()});
+                                                 rhi::BufferRange{0, bytes.size()});
             const auto target =
                 frame.graph.Write(pass, to, {rg::Usage::CopyDestination}, rg::TextureRange{},
                                   rg::WriteCoverage::FullOverwrite);
@@ -605,7 +605,7 @@ namespace origo::sandbox
             const auto vertexBuffer = frame.Import(vertices);
             const auto fontTexture = frame.Import(*font);
             const auto pass = frame.graph.AddPass("Debug overlay", rg::PassKind::Graphics);
-            const rg::BufferRange range{0, vertices.desc.sizeBytes};
+            const rhi::BufferRange range{0, vertices.desc.sizeBytes};
             const auto vertexRead = frame.graph.Read(
                 pass, vertexBuffer, {rg::Usage::ShaderResource, Stage::VertexShader}, range);
             const auto fontRead = frame.graph.Read(
@@ -680,7 +680,7 @@ namespace origo::sandbox
             const auto footprint = Take(device.GetCopyFootprint({extent.width, extent.height}));
             rg::CapturePool captures(device, {1, footprint.sizeBytes});
             const std::array requests{
-                rg::CaptureRequest{output.token, rg::CapturePosition::After, rg::TextureRange{}}};
+                rg::CaptureRequest{output.token, rg::PassBoundary::After, rg::TextureRange{}}};
             auto batch = Take(rg::RecordOffscreen(plan, device, frame.imports, frame.callbacks,
                                                   &pool, captures, requests));
             auto submitted = Submit(batch);

@@ -67,7 +67,7 @@ namespace origo::rendergraph
                 return CaptureDiagnostic{
                     CaptureErrorCode::InvalidAccess, index, {}, {}, request.range};
             }
-            const bool before = request.position == CapturePosition::Before;
+            const bool before = request.position == PassBoundary::Before;
             const auto pass = detail::CapturePlanner::Pass(request.access);
             const auto version = before ? std::optional{access->input} : access->output;
             const auto error = [&](CaptureErrorCode code)

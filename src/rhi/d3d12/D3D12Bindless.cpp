@@ -208,8 +208,8 @@ namespace origo::rhi::d3d12
     }
 
     Bindless::WriteResult Bindless::WriteBuffer(uint32_t index, DescriptorKind kind,
-                                                detail::BufferBackend& buffer,
-                                                BufferViewRange range, uint32_t strideBytes)
+                                                detail::BufferBackend& buffer, BufferRange range,
+                                                uint32_t strideBytes)
     {
         auto* resource = static_cast<Buffer&>(buffer).resource.Get();
         const auto slot = Slot(*m_Resources.Get(), index, m_ResourceIncrement);

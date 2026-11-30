@@ -204,7 +204,7 @@ namespace origo::rendergraph
             std::optional<GpuAccessHistory> history;
             for (const auto& initial : resource.initial.ranges)
             {
-                const Scope scope{initial.stages, initial.access};
+                const auto scope = initial.lastAccess;
                 if (texture)
                 {
                     if (!detail::Contains(initial.range, range))
@@ -258,7 +258,7 @@ namespace origo::rendergraph
                 }
                 const PriorAccess previous{{Boundary::Import, index}, scope};
                 state.last = previous;
-                if (IsWriter(initial.access))
+                if (IsWriter(scope.access))
                 {
                     state.writer = previous;
                 }
@@ -337,7 +337,7 @@ namespace origo::rendergraph
                 m_Result.observations.resize(m_Observations.size());
                 for (PassIndex pass = 0; pass < passes.size(); ++pass)
                 {
-                    if (auto error = Observe(pass, ObservationPosition::Before))
+                    if (auto error = Observe(pass, PassBoundary::Before))
                     {
                         return *error;
                     }
@@ -349,7 +349,7 @@ namespace origo::rendergraph
                             return *error;
                         }
                     }
-                    if (auto error = Observe(pass, ObservationPosition::After))
+                    if (auto error = Observe(pass, PassBoundary::After))
                     {
                         return *error;
                     }
@@ -384,7 +384,7 @@ namespace origo::rendergraph
             }
 
         private:
-            std::optional<GraphDiagnostic> Observe(PassIndex pass, ObservationPosition position)
+            std::optional<GraphDiagnostic> Observe(PassIndex pass, PassBoundary position)
             {
                 constexpr Scope copyRead{Stage::Copy, Access::CopyRead};
                 for (size_t index = 0; index < m_Observations.size(); ++index)
@@ -498,8 +498,8 @@ namespace origo::rendergraph
                                                    copyRead, {},   hazards};
                             if (state.layout)
                             {
-                                barrier.texture = rhi::TextureTransition{
-                                    *state.layout, Layout::CopySource, scope, copyRead};
+                                barrier.texture =
+                                    TextureBarrierLayouts{*state.layout, Layout::CopySource};
                             }
                             barriers.beforeCopy.push_back(std::move(barrier));
                         }
@@ -517,8 +517,8 @@ namespace origo::rendergraph
                                                    scope,    {},   {restoreHazard}};
                             if (state.layout)
                             {
-                                barrier.texture = rhi::TextureTransition{
-                                    Layout::CopySource, *state.layout, copyRead, scope};
+                                barrier.texture =
+                                    TextureBarrierLayouts{Layout::CopySource, *state.layout};
                                 state.lastTextureBarrier = PriorAccess{restored, scope};
                             }
                             barriers.afterCopy.push_back(std::move(barrier));
@@ -814,8 +814,7 @@ namespace origo::rendergraph
                         index, GetPass(location), range, source, destination, {}, hazards};
                     if (use.layout)
                     {
-                        barrier.texture =
-                            rhi::TextureTransition{*state.layout, *use.layout, source, destination};
+                        barrier.texture = TextureBarrierLayouts{*state.layout, *use.layout};
                         state.lastTextureBarrier = PriorAccess{location, destination};
                         state.copySourceBarrier = use.layout == Layout::CopySource
                                                       ? std::optional{m_Result.barriers.size()}

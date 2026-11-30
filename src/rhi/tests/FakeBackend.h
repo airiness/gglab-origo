@@ -94,7 +94,7 @@ namespace origo::rhi::fake
     struct RecordedConstants
     {
         uint64_t resource;
-        BufferViewRange range;
+        BufferRange range;
     };
 
     struct RecordedBindings

@@ -414,8 +414,8 @@ namespace origo::rhi::vulkan
     }
 
     Bindless::WriteResult Bindless::WriteBuffer(uint32_t index, DescriptorKind,
-                                                detail::BufferBackend& buffer,
-                                                BufferViewRange range, uint32_t)
+                                                detail::BufferBackend& buffer, BufferRange range,
+                                                uint32_t)
     {
         const VkDescriptorBufferInfo bufferInfo{static_cast<const Buffer&>(buffer).buffer,
                                                 range.offsetBytes, range.sizeBytes};
