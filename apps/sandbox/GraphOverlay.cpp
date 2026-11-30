@@ -205,7 +205,7 @@ namespace origo::sandbox
             {
                 const auto version =
                     graph.ImportTexture(texture.desc.debugName, texture.owner.GetHandle(),
-                                        {texture.desc}, texture.state.GetSnapshot());
+                                        texture.desc, texture.state.GetSnapshot());
                 rg::AddImportBinding(imports, {version.GetResourceIndex(), texture.state});
                 return version;
             }
@@ -221,8 +221,8 @@ namespace origo::sandbox
 
             rg::TextureVersion Target(rhi::TextureDesc desc, bool windowed)
             {
-                return windowed ? graph.ImportAcquiredTexture("Swapchain", {desc}, {})
-                                : graph.CreateTexture("Offscreen output", {desc});
+                return windowed ? graph.ImportAcquiredTexture("Swapchain", desc, {})
+                                : graph.CreateTexture("Offscreen output", desc);
             }
 
             rg::Graph graph;

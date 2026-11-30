@@ -21,11 +21,11 @@ namespace origo::rendergraph::detail
 
         bool Bindable(const PlannedResource& resource, const rhi::TextureDesc& actual)
         {
-            const auto* spec = std::get_if<TextureSpec>(&resource.spec);
-            return spec && spec->texture.mipCount == actual.mipCount &&
-                   spec->texture.layerCount == actual.layerCount &&
-                   spec->texture.width == actual.width && spec->texture.height == actual.height &&
-                   spec->texture.format == actual.format && spec->texture.usage == actual.usage;
+            const auto* spec = std::get_if<rhi::TextureDesc>(&resource.spec);
+            return spec && spec->mipCount == actual.mipCount &&
+                   spec->layerCount == actual.layerCount && spec->width == actual.width &&
+                   spec->height == actual.height && spec->format == actual.format &&
+                   spec->usage == actual.usage;
         }
 
         bool Bindable(const PlannedResource& resource, const rhi::BufferDesc& actual)
@@ -394,9 +394,9 @@ namespace origo::rendergraph::detail
                     Invalid("texture upload requires a declared buffer and a fresh texture write"));
             }
             const auto subresource = Select(*write);
-            const auto extent =
-                MipExtent(std::get<TextureSpec>(m_Plan.GetResources()[write->input.resource].spec),
-                          subresource.mip);
+            const auto extent = MipExtent(
+                std::get<rhi::TextureDesc>(m_Plan.GetResources()[write->input.resource].spec),
+                subresource.mip);
             const auto rowBytes = rhi::GetRgba8RowBytes(extent.width);
             for (uint64_t row = 0; row < extent.height; ++row)
             {
@@ -441,9 +441,9 @@ namespace origo::rendergraph::detail
             }
 
             const auto subresource = Select(*read);
-            const auto extent =
-                MipExtent(std::get<TextureSpec>(m_Plan.GetResources()[read->input.resource].spec),
-                          subresource.mip);
+            const auto extent = MipExtent(
+                std::get<rhi::TextureDesc>(m_Plan.GetResources()[read->input.resource].spec),
+                subresource.mip);
             const auto rowBytes = rhi::GetRgba8RowBytes(extent.width);
             for (uint64_t row = 0; row < extent.height; ++row)
             {
@@ -740,9 +740,8 @@ namespace origo::rendergraph::detail
                 }
                 else
                 {
-                    const auto& texture =
-                        std::get<TextureSpec>(m_Plan.GetResources()[capture.version.resource].spec)
-                            .texture;
+                    const auto& texture = std::get<rhi::TextureDesc>(
+                        m_Plan.GetResources()[capture.version.resource].spec);
                     const auto& range = std::get<TextureRange>(capture.range);
                     auto footprint = m_Device.GetCopyFootprint(
                         texture, rhi::TextureSubresource{range.firstMip, range.firstLayer});
@@ -805,7 +804,7 @@ namespace origo::rendergraph::detail
                     return error;
                 }
                 const auto info = m_Swapchain->GetInfo();
-                const auto& texture = std::get<TextureSpec>(resource.spec).texture;
+                const auto& texture = std::get<rhi::TextureDesc>(resource.spec);
                 if (texture.mipCount != 1 || texture.layerCount != 1 ||
                     texture.width != info.extent.width || texture.height != info.extent.height ||
                     texture.format != info.format ||
@@ -851,10 +850,9 @@ namespace origo::rendergraph::detail
                 if (std::ranges::any_of(m_CapturePlan, [index](const PlannedCapture& capture)
                                         { return capture.version.resource == index; }))
                 {
-                    if (auto* texture = std::get_if<TextureSpec>(&spec.spec))
+                    if (auto* texture = std::get_if<rhi::TextureDesc>(&spec.spec))
                     {
-                        texture->texture.usage =
-                            texture->texture.usage | rhi::TextureUsage::CopySource;
+                        texture->usage = texture->usage | rhi::TextureUsage::CopySource;
                     }
                     else
                     {

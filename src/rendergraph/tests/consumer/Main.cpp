@@ -42,7 +42,7 @@ int main()
     using namespace origo::rendergraph;
 
     Graph graph;
-    const auto target = graph.CreateTexture("Color", {{.width = 7, .height = 5}});
+    const auto target = graph.CreateTexture("Color", {.width = 7, .height = 5});
     const auto pass = graph.AddPass("Clear", PassKind::Graphics);
     const auto clear = graph.UseAttachment(pass, target, {}, {});
     graph.Export(clear.version, {Usage::CopySource}, TextureRange{});

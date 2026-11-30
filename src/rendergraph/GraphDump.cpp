@@ -238,7 +238,8 @@ namespace origo::rendergraph
             const auto& resource = resources[index];
             out << 'r' << index << ' ';
             WriteName(out, resource.name);
-            out << (std::holds_alternative<TextureSpec>(resource.spec) ? " texture" : " buffer");
+            out << (std::holds_alternative<rhi::TextureDesc>(resource.spec) ? " texture"
+                                                                            : " buffer");
             switch (resource.origin)
             {
             case ResourceOrigin::Transient:

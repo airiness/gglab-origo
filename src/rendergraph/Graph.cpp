@@ -13,18 +13,15 @@ namespace origo::rendergraph
     {
         std::atomic<uint64_t> g_NextGraphId{1};
 
-        bool SameSpec(const std::variant<TextureSpec, rhi::BufferDesc>& first,
-                      const std::variant<TextureSpec, rhi::BufferDesc>& second)
+        bool SameSpec(const std::variant<rhi::TextureDesc, rhi::BufferDesc>& first,
+                      const std::variant<rhi::TextureDesc, rhi::BufferDesc>& second)
         {
-            if (const auto* a = std::get_if<TextureSpec>(&first))
+            if (const auto* a = std::get_if<rhi::TextureDesc>(&first))
             {
-                const auto* b = std::get_if<TextureSpec>(&second);
-                return b && a->texture.mipCount == b->texture.mipCount &&
-                       a->texture.layerCount == b->texture.layerCount &&
-                       a->texture.width == b->texture.width &&
-                       a->texture.height == b->texture.height &&
-                       a->texture.format == b->texture.format &&
-                       a->texture.usage == b->texture.usage;
+                const auto* b = std::get_if<rhi::TextureDesc>(&second);
+                return b && a->mipCount == b->mipCount && a->layerCount == b->layerCount &&
+                       a->width == b->width && a->height == b->height && a->format == b->format &&
+                       a->usage == b->usage;
             }
             const auto& a = std::get<rhi::BufferDesc>(first);
             const auto* b = std::get_if<rhi::BufferDesc>(&second);
@@ -78,7 +75,7 @@ namespace origo::rendergraph
         return index;
     }
 
-    TextureVersion Graph::CreateTexture(std::string name, TextureSpec spec)
+    TextureVersion Graph::CreateTexture(std::string name, rhi::TextureDesc spec)
     {
         const auto index =
             AddResource({std::move(name), std::move(spec), ResourceOrigin::Transient, {}}, {});
@@ -93,7 +90,7 @@ namespace origo::rendergraph
     }
 
     TextureVersion Graph::ImportTexture(std::string name, rhi::TextureHandle handle,
-                                        TextureSpec spec, ImportSnapshot initial)
+                                        rhi::TextureDesc spec, ImportSnapshot initial)
     {
         const auto index = AddResource(
             {std::move(name), std::move(spec), ResourceOrigin::Imported, std::move(initial)},
@@ -110,7 +107,7 @@ namespace origo::rendergraph
         return BufferVersion(m_Id, {index, 0});
     }
 
-    TextureVersion Graph::ImportAcquiredTexture(std::string name, TextureSpec spec,
+    TextureVersion Graph::ImportAcquiredTexture(std::string name, rhi::TextureDesc spec,
                                                 ImportSnapshot initial)
     {
         const auto index = AddResource(

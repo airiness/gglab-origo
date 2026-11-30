@@ -164,14 +164,14 @@ namespace
 
         TextureVersion Texture(std::string name, rhi::TextureDesc desc)
         {
-            return graph.CreateTexture(std::move(name), {std::move(desc)});
+            return graph.CreateTexture(std::move(name), std::move(desc));
         }
 
         TextureVersion Import(std::string name, rhi::TextureHandle handle,
                               const rhi::TextureDesc& desc, ImportedResource& state)
         {
             const auto version =
-                graph.ImportTexture(std::move(name), handle, {desc}, state.GetSnapshot());
+                graph.ImportTexture(std::move(name), handle, desc, state.GetSnapshot());
             AddImportBinding(imports, {version.GetResourceIndex(), state});
             return version;
         }
@@ -760,7 +760,7 @@ namespace
 
         Graph negative;
         const auto sparse =
-            negative.ImportTexture("Sparse", physical.GetHandle(), {desc}, state.GetSnapshot());
+            negative.ImportTexture("Sparse", physical.GetHandle(), desc, state.GetSnapshot());
         const auto read = negative.AddPass("Read an unwritten mip", PassKind::Copy);
         static_cast<void>(negative.Read(read, sparse, {Usage::CopySource}, unwritten));
         const auto failure =
@@ -1205,11 +1205,10 @@ namespace
             const auto clear = graph.AddPass("Clear V2 transient", PassKind::Graphics);
             const auto cleared =
                 graph.UseAttachment(clear, scratch, {}, {.clearColor = {0, 1, 1, 1}});
-            const auto output =
-                graph.ImportAcquiredTexture("Swapchain",
-                                            {{info.extent.width, info.extent.height, info.format,
-                                              TextureUsage::ColorAttachment}},
-                                            {});
+            const auto output = graph.ImportAcquiredTexture(
+                "Swapchain",
+                {info.extent.width, info.extent.height, info.format, TextureUsage::ColorAttachment},
+                {});
             const auto sampled =
                 Sample(fixture, input, output, pipeline, Stage::FragmentShader, info.extent);
             graph.Export(sampled.color.version, {Usage::Present}, TextureRange{});

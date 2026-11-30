@@ -10,18 +10,16 @@ namespace origo::rendergraph
 {
     namespace
     {
-        bool Matches(const std::variant<TextureSpec, rhi::BufferDesc>& cached,
-                     const std::variant<TextureSpec, rhi::BufferDesc>& requested)
+        bool Matches(const std::variant<rhi::TextureDesc, rhi::BufferDesc>& cached,
+                     const std::variant<rhi::TextureDesc, rhi::BufferDesc>& requested)
         {
-            if (const auto* texture = std::get_if<TextureSpec>(&cached))
+            if (const auto* texture = std::get_if<rhi::TextureDesc>(&cached))
             {
-                const auto* other = std::get_if<TextureSpec>(&requested);
-                return other && texture->texture.mipCount == other->texture.mipCount &&
-                       texture->texture.layerCount == other->texture.layerCount &&
-                       texture->texture.width == other->texture.width &&
-                       texture->texture.height == other->texture.height &&
-                       texture->texture.format == other->texture.format &&
-                       texture->texture.usage == other->texture.usage;
+                const auto* other = std::get_if<rhi::TextureDesc>(&requested);
+                return other && texture->mipCount == other->mipCount &&
+                       texture->layerCount == other->layerCount && texture->width == other->width &&
+                       texture->height == other->height && texture->format == other->format &&
+                       texture->usage == other->usage;
             }
             const auto& buffer = std::get<rhi::BufferDesc>(cached);
             const auto* other = std::get_if<rhi::BufferDesc>(&requested);
@@ -100,9 +98,9 @@ namespace origo::rendergraph
         entry->id = m_NextId++;
         entry->spec = resource.spec;
         entry->leased = true;
-        if (const auto* texture = std::get_if<TextureSpec>(&resource.spec))
+        if (const auto* texture = std::get_if<rhi::TextureDesc>(&resource.spec))
         {
-            auto made = m_Device->CreateTexture(texture->texture);
+            auto made = m_Device->CreateTexture(*texture);
             if (auto* error = std::get_if<rhi::RhiError>(&made))
             {
                 return std::move(*error);

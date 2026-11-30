@@ -31,7 +31,7 @@ namespace origo::rendergraph
         struct Entry
         {
             uint64_t id;
-            std::variant<TextureSpec, rhi::BufferDesc> spec;
+            std::variant<rhi::TextureDesc, rhi::BufferDesc> spec;
             std::variant<rhi::OwnedTexture, rhi::OwnedBuffer> physical;
             std::vector<FinalAccess> access;
             std::optional<rhi::SyncPoint> lastUse;

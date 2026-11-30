@@ -50,7 +50,7 @@ namespace
                                ImportedResource& owner)
     {
         Graph graph;
-        const auto color = graph.ImportTexture("Color", texture, {kColor}, owner.GetSnapshot());
+        const auto color = graph.ImportTexture("Color", texture, kColor, owner.GetSnapshot());
         const auto pass = graph.AddPass("Clear", PassKind::Graphics);
         static_cast<void>(graph.UseAttachment(pass, color, {}, {}));
         const auto plan = Take(graph.Compile());
@@ -67,8 +67,8 @@ namespace
         ImportedResource color(texture.GetHandle());
         ImportedResource work(buffer.GetHandle());
         Graph graph;
-        const auto image = graph.ImportTexture("Color", texture.GetHandle(), {kColor}, {});
-        const auto alias = graph.ImportTexture("Same color", texture.GetHandle(), {kColor}, {});
+        const auto image = graph.ImportTexture("Color", texture.GetHandle(), kColor, {});
+        const auto alias = graph.ImportTexture("Same color", texture.GetHandle(), kColor, {});
         const auto bytes = graph.ImportBuffer("Work", buffer.GetHandle(), kWork, {});
         const auto clear = graph.AddPass("Clear", PassKind::Graphics);
         const auto output = graph.UseAttachment(clear, alias, {}, {});
@@ -105,8 +105,7 @@ namespace
         const auto [plan, pass] = [&]
         {
             Graph graph;
-            const auto color =
-                graph.ImportTexture("Color", declared, {kColor}, owner.GetSnapshot());
+            const auto color = graph.ImportTexture("Color", declared, kColor, owner.GetSnapshot());
             const auto clear = graph.AddPass("Clear", PassKind::Graphics);
             static_cast<void>(graph.UseAttachment(clear, color, {}, {}));
             return std::pair{Take(graph.Compile()), clear};
@@ -264,7 +263,7 @@ namespace
         {
             Graph graph;
             const auto imported =
-                graph.ImportTexture("Color", texture.GetHandle(), {kColor}, state.GetSnapshot());
+                graph.ImportTexture("Color", texture.GetHandle(), kColor, state.GetSnapshot());
             const auto first = graph.AddPass("Clear red", PassKind::Graphics);
             const auto red =
                 graph.UseAttachment(first, imported, color, {.clearColor = {1, 0, 0, 1}});
@@ -348,7 +347,7 @@ namespace
                                 ImportedResource& state, size_t count)
         {
             Graph graph;
-            auto image = graph.ImportTexture("Color", handle, {desc}, state.GetSnapshot());
+            auto image = graph.ImportTexture("Color", handle, desc, state.GetSnapshot());
             std::vector<CaptureRequest> requests;
             for (size_t index = 0; index < count; ++index)
             {
@@ -395,7 +394,7 @@ namespace
         const auto footprint = Take(device.GetCopyFootprint(desc));
         CapturePool captures(device, {1, footprint.sizeBytes});
         Graph graph;
-        const auto target = graph.CreateTexture("Color", {desc});
+        const auto target = graph.CreateTexture("Color", desc);
         const auto pass = graph.AddPass("Clear", PassKind::Graphics);
         const auto clear = graph.UseAttachment(pass, target, {}, {});
         const auto plan = Take(graph.Compile());
@@ -408,13 +407,12 @@ namespace
         const bool distinct = observed.GetTransientAllocations().front().allocation !=
                               plain.GetTransientAllocations().front().allocation;
         const auto capturedUsage =
-            std::get<TextureSpec>(observed.GetRunRecord().allocatedResources.front().spec)
-                .texture.usage;
+            std::get<rhi::TextureDesc>(observed.GetRunRecord().allocatedResources.front().spec)
+                .usage;
         const auto cancelled = observed.Cancel();
         Check(distinct && !cancelled &&
                   capturedUsage == (desc.usage | rhi::TextureUsage::CopySource) &&
-                  std::get<TextureSpec>(plan.GetResources().front().spec).texture.usage ==
-                      desc.usage,
+                  std::get<rhi::TextureDesc>(plan.GetResources().front().spec).usage == desc.usage,
               "captured transient must acquire storage with its augmented usage and matching key");
     }
 
@@ -434,14 +432,14 @@ namespace
         {
             const auto info = swapchain.GetInfo();
             Graph graph;
-            const auto imported = graph.ImportTexture("Intermediate", texture.GetHandle(), {kColor},
+            const auto imported = graph.ImportTexture("Intermediate", texture.GetHandle(), kColor,
                                                       intermediate.GetSnapshot());
             const auto change = graph.AddPass("Update imported content", PassKind::Graphics);
             const auto updated = graph.UseAttachment(change, imported, {}, {});
             const auto output =
                 graph.ImportAcquiredTexture("Window",
-                                            {{info.extent.width, info.extent.height, info.format,
-                                              rhi::TextureUsage::ColorAttachment}},
+                                            {info.extent.width, info.extent.height, info.format,
+                                             rhi::TextureUsage::ColorAttachment},
                                             {});
             const auto draw = graph.AddPass("Window color", PassKind::Graphics);
             const auto color = graph.UseAttachment(draw, output, {}, {.clearColor = {0, 1, 1, 1}});
@@ -673,12 +671,12 @@ namespace
             const auto record = [&](bool two)
             {
                 Graph graph;
-                const auto color = graph.CreateTexture("Color", {kColor});
+                const auto color = graph.CreateTexture("Color", kColor);
                 const auto pass = graph.AddPass("Clear", PassKind::Graphics);
                 static_cast<void>(graph.UseAttachment(pass, color, {}, {}));
                 if (two)
                 {
-                    const auto other = graph.CreateTexture("Other", {kColor});
+                    const auto other = graph.CreateTexture("Other", kColor);
                     const auto next = graph.AddPass("Clear other", PassKind::Graphics);
                     static_cast<void>(graph.UseAttachment(next, other, {}, {}));
                 }
@@ -711,7 +709,7 @@ namespace
                   "completed storage keeps its actual physical layout");
 
             Graph fresh;
-            const auto contents = fresh.CreateTexture("Reused storage", {kColor});
+            const auto contents = fresh.CreateTexture("Reused storage", kColor);
             const auto read = fresh.AddPass("Copy old data", PassKind::Copy);
             static_cast<void>(fresh.Read(read, contents, {Usage::CopySource}, TextureRange{}));
             const auto invalid = std::get<GraphDiagnostic>(fresh.Compile());
@@ -872,11 +870,11 @@ namespace
             Graph graph;
             const auto values =
                 graph.ImportBuffer("Values", input.GetHandle(), inputDesc, owner.GetSnapshot());
-            const auto sampled = graph.CreateTexture("Sampled", {sampledDesc});
+            const auto sampled = graph.CreateTexture("Sampled", sampledDesc);
             const auto clear = graph.AddPass("Initialize sampled texture", PassKind::Graphics);
             const auto initialized = graph.UseAttachment(clear, sampled, {}, {});
             const auto draw = graph.AddPass("Read in draws", PassKind::Graphics);
-            const auto target = graph.CreateTexture("Color", {kColor});
+            const auto target = graph.CreateTexture("Color", kColor);
             const auto color = graph.UseAttachment(draw, target, {}, {});
             const auto drawInput =
                 graph.Read(draw, values, {Usage::ShaderResource, Stage::VertexShader}, kBytes);

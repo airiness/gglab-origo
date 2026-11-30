@@ -165,7 +165,7 @@ namespace origo::sandbox
         {
             using namespace rendergraph;
             Graph graph;
-            const auto color0 = graph.CreateTexture("Color", {kCaptureTarget});
+            const auto color0 = graph.CreateTexture("Color", kCaptureTarget);
             const auto buffer0 = graph.ImportBuffer(
                 "Readback", buffer,
                 {bufferSize, rhi::MemoryUsage::Readback, rhi::BufferUsage::CopyDestination},

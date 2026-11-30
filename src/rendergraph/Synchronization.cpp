@@ -195,7 +195,7 @@ namespace origo::rendergraph
         std::optional<State> StartState(const PlannedResource& resource, ResourceIndex index,
                                         const ResourceRange& range)
         {
-            const bool texture = std::holds_alternative<TextureSpec>(resource.spec);
+            const bool texture = std::holds_alternative<rhi::TextureDesc>(resource.spec);
             State state;
             if (texture)
             {
@@ -551,7 +551,7 @@ namespace origo::rendergraph
                 {
                     auto& pieces = partitions.emplace_back();
                     pieces.push_back(detail::WholeRange(resource));
-                    if (std::holds_alternative<TextureSpec>(resource.spec))
+                    if (std::holds_alternative<rhi::TextureDesc>(resource.spec))
                     {
                         for (const auto& initial : resource.initial.ranges)
                         {
@@ -607,7 +607,7 @@ namespace origo::rendergraph
                 {
                     const auto& resource = resources[index];
                     const auto whole = detail::WholeRange(resource);
-                    const bool texture = std::holds_alternative<TextureSpec>(resource.spec);
+                    const bool texture = std::holds_alternative<rhi::TextureDesc>(resource.spec);
                     auto& pieces = partitions[index];
                     const auto pooled = index < m_TransientAccess.size() &&
                                                 resource.origin == ResourceOrigin::Transient

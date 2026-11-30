@@ -16,7 +16,7 @@ namespace origo::rendergraph::detail
     struct GraphTestAccess
     {
         static TextureVersion ImportTexture(Graph& graph, uint64_t id, std::string name,
-                                            TextureSpec spec, ImportSnapshot initial)
+                                            rhi::TextureDesc spec, ImportSnapshot initial)
         {
             const auto index = graph.AddResource(
                 {std::move(name), std::move(spec), ResourceOrigin::Imported, std::move(initial)},
@@ -102,14 +102,14 @@ namespace
         Check(error->producer == expected.producer, "diagnostic producer", where);
     }
 
-    TextureSpec Color(uint32_t mips = 1, uint32_t layers = 1)
+    rhi::TextureDesc Color(uint32_t mips = 1, uint32_t layers = 1)
     {
-        return {{.width = 16,
-                 .height = 16,
-                 .usage = rhi::TextureUsage::ColorAttachment | rhi::TextureUsage::Sampled |
-                          rhi::TextureUsage::CopySource,
-                 .mipCount = mips,
-                 .layerCount = layers}};
+        return {.width = 16,
+                .height = 16,
+                .usage = rhi::TextureUsage::ColorAttachment | rhi::TextureUsage::Sampled |
+                         rhi::TextureUsage::CopySource,
+                .mipCount = mips,
+                .layerCount = layers};
     }
 
     rhi::BufferDesc Buffer()
@@ -161,7 +161,7 @@ namespace
         {
             Graph graph;
             const auto unused = graph.CreateTexture("Oversized mip chain",
-                                                    {{.width = 4, .height = 1, .mipCount = 4}});
+                                                    {.width = 4, .height = 1, .mipCount = 4});
             static_cast<void>(unused);
             ExpectError(graph.Compile(subresources), {Layer::Semantic,
                                                       Code::InvalidResource,
@@ -525,7 +525,7 @@ namespace
         {
             Graph graph;
             auto spec = Color();
-            spec.texture.usage = spec.texture.usage | rhi::TextureUsage::CopyDestination;
+            spec.usage = spec.usage | rhi::TextureUsage::CopyDestination;
             const auto color = graph.CreateTexture("Color", spec);
             const auto clear = graph.AddPass("Clear", PassKind::Graphics);
             const auto initialized = graph.UseAttachment(clear, color, kMip0, {}).version;
@@ -536,10 +536,10 @@ namespace
         {
             Graph graph;
             const auto depth =
-                graph.CreateTexture("Depth", {{.width = 16,
-                                               .height = 16,
-                                               .format = rhi::TextureFormat::D32Float,
-                                               .usage = rhi::TextureUsage::DepthAttachment}});
+                graph.CreateTexture("Depth", {.width = 16,
+                                              .height = 16,
+                                              .format = rhi::TextureFormat::D32Float,
+                                              .usage = rhi::TextureUsage::DepthAttachment});
             constexpr TextureRange range{TextureAspect::Depth};
             const auto color = graph.CreateTexture("Color", Color());
             const auto clear = graph.AddPass("Clear color and depth", PassKind::Graphics);
@@ -716,10 +716,10 @@ namespace
             Graph graph;
             const auto target = graph.CreateTexture("Color", Color());
             const auto depth =
-                graph.CreateTexture("Depth", {{.width = 16,
-                                               .height = 16,
-                                               .format = rhi::TextureFormat::D32Float,
-                                               .usage = rhi::TextureUsage::DepthAttachment}});
+                graph.CreateTexture("Depth", {.width = 16,
+                                              .height = 16,
+                                              .format = rhi::TextureFormat::D32Float,
+                                              .usage = rhi::TextureUsage::DepthAttachment});
             const auto clear = graph.AddPass("Clear", PassKind::Graphics);
             const auto color1 = graph.UseAttachment(clear, target, kMip0, {}).version;
             constexpr TextureRange depthRange{TextureAspect::Depth};
@@ -780,10 +780,10 @@ namespace
         constexpr TextureRange depthRange{TextureAspect::Depth};
         const auto depthSpec = [](rhi::Extent2D extent)
         {
-            return TextureSpec{{.width = extent.width,
-                                .height = extent.height,
-                                .format = rhi::TextureFormat::D32Float,
-                                .usage = rhi::TextureUsage::DepthAttachment}};
+            return rhi::TextureDesc{.width = extent.width,
+                                    .height = extent.height,
+                                    .format = rhi::TextureFormat::D32Float,
+                                    .usage = rhi::TextureUsage::DepthAttachment};
         };
         {
             Graph graph;
@@ -1056,7 +1056,7 @@ namespace
         Graph unsupported;
         const auto clear = unsupported.AddPass("Unsupported", PassKind::Graphics);
         const auto depth = unsupported.CreateTexture(
-            "Depth", {{16, 16, rhi::TextureFormat::D32Float, rhi::TextureUsage::DepthAttachment}});
+            "Depth", {16, 16, rhi::TextureFormat::D32Float, rhi::TextureUsage::DepthAttachment});
         const TextureRange depthRange{TextureAspect::Depth};
         const auto written = unsupported.UseAttachment(clear, depth, depthRange, {});
         const auto acquired = unsupported.ImportAcquiredTexture("Window", Color(), {});

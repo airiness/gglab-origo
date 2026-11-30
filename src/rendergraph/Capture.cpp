@@ -95,18 +95,17 @@ namespace origo::rendergraph
                 return error(CaptureErrorCode::UnsupportedTarget);
             }
 
-            const auto* texture = std::get_if<TextureSpec>(&resource.spec);
+            const auto* texture = std::get_if<rhi::TextureDesc>(&resource.spec);
             bool copySource;
             if (texture)
             {
                 const auto& range = std::get<TextureRange>(request.range);
-                if (texture->texture.format != rhi::TextureFormat::Rgba8Unorm ||
-                    range.mipCount != 1 || range.layerCount != 1)
+                if (texture->format != rhi::TextureFormat::Rgba8Unorm || range.mipCount != 1 ||
+                    range.layerCount != 1)
                 {
                     return error(CaptureErrorCode::UnsupportedTarget);
                 }
-                copySource =
-                    core::HasAnyFlags(texture->texture.usage, rhi::TextureUsage::CopySource);
+                copySource = core::HasAnyFlags(texture->usage, rhi::TextureUsage::CopySource);
             }
             else
             {

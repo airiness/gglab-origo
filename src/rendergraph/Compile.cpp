@@ -125,21 +125,21 @@ namespace origo::rendergraph::detail
             {
                 return false;
             }
-            if (const auto* texture = std::get_if<TextureSpec>(&resource.spec))
+            if (const auto* texture = std::get_if<rhi::TextureDesc>(&resource.spec))
             {
                 using Flag = rhi::TextureUsage;
                 switch (usage)
                 {
                 case Usage::ColorAttachment:
-                    return core::HasAnyFlags(texture->texture.usage, Flag::ColorAttachment);
+                    return core::HasAnyFlags(texture->usage, Flag::ColorAttachment);
                 case Usage::DepthAttachment:
-                    return core::HasAnyFlags(texture->texture.usage, Flag::DepthAttachment);
+                    return core::HasAnyFlags(texture->usage, Flag::DepthAttachment);
                 case Usage::Sampled:
-                    return core::HasAnyFlags(texture->texture.usage, Flag::Sampled);
+                    return core::HasAnyFlags(texture->usage, Flag::Sampled);
                 case Usage::CopySource:
-                    return core::HasAnyFlags(texture->texture.usage, Flag::CopySource);
+                    return core::HasAnyFlags(texture->usage, Flag::CopySource);
                 case Usage::CopyDestination:
-                    return core::HasAnyFlags(texture->texture.usage, Flag::CopyDestination);
+                    return core::HasAnyFlags(texture->usage, Flag::CopyDestination);
                 case Usage::Present:
                     return resource.origin == ResourceOrigin::Acquired;
                 default:
@@ -324,17 +324,16 @@ namespace origo::rendergraph::detail
                 const auto& declaration = m_Graph.m_Resources[index];
                 const auto& resource = declaration.resource;
                 const auto whole = WholeRange(resource);
-                const auto* texture = std::get_if<TextureSpec>(&resource.spec);
+                const auto* texture = std::get_if<rhi::TextureDesc>(&resource.spec);
                 const auto error = [&](Code code, ResourceRange range)
                 {
                     return GraphDiagnostic{DiagnosticLayer::Semantic, code, {}, VersionId{index, 0},
                                            std::move(range),          {}};
                 };
                 if (!Contains(whole, whole) ||
-                    (texture && (!texture->texture.width || !texture->texture.height ||
-                                 texture->texture.mipCount >
-                                     static_cast<uint32_t>(std::bit_width(std::max(
-                                         texture->texture.width, texture->texture.height))))))
+                    (texture && (!texture->width || !texture->height ||
+                                 texture->mipCount > static_cast<uint32_t>(std::bit_width(std::max(
+                                                         texture->width, texture->height))))))
                 {
                     return error(Code::InvalidResource, whole);
                 }
@@ -648,20 +647,19 @@ namespace origo::rendergraph::detail
             {
                 return error(Code::UnsupportedStages);
             }
-            if (const auto* texture = std::get_if<TextureSpec>(&resource.spec))
+            if (const auto* texture = std::get_if<rhi::TextureDesc>(&resource.spec))
             {
                 const auto& range = std::get<TextureRange>(access.ranges.front());
                 if ((!m_Capabilities.textureSubresources &&
-                     (texture->texture.mipCount != 1 || texture->texture.layerCount != 1)) ||
+                     (texture->mipCount != 1 || texture->layerCount != 1)) ||
                     ((access.attachment || (kind && IsCopy(usage))) &&
                      (range.mipCount != 1 || range.layerCount != 1)) ||
-                    (usage == Usage::Sampled &&
-                     (texture->texture.layerCount != 1 || range.mipCount != 1)))
+                    (usage == Usage::Sampled && (texture->layerCount != 1 || range.mipCount != 1)))
                 {
                     return error(Code::UnsupportedSubresources);
                 }
                 if (IsCopy(usage) && (resource.origin == ResourceOrigin::Acquired ||
-                                      texture->texture.format != rhi::TextureFormat::Rgba8Unorm))
+                                      texture->format != rhi::TextureFormat::Rgba8Unorm))
                 {
                     return error(Code::UnsupportedCopy);
                 }
@@ -752,7 +750,7 @@ namespace origo::rendergraph::detail
             const auto extent = [&](const PlannedAccess& access)
             {
                 const auto& spec =
-                    std::get<TextureSpec>(m_Plan.m_Resources[access.input.resource].spec);
+                    std::get<rhi::TextureDesc>(m_Plan.m_Resources[access.input.resource].spec);
                 return MipExtent(spec, std::get<TextureRange>(access.ranges.front()).firstMip);
             };
             if (depth && extent(*depth) != extent(*color))

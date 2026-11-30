@@ -15,20 +15,19 @@ namespace origo::rendergraph::detail
         }
     }
 
-    rhi::Extent2D MipExtent(const TextureSpec& spec, uint32_t mip)
+    rhi::Extent2D MipExtent(const rhi::TextureDesc& spec, uint32_t mip)
     {
-        return {std::max(1u, spec.texture.width >> mip), std::max(1u, spec.texture.height >> mip)};
+        return {std::max(1u, spec.width >> mip), std::max(1u, spec.height >> mip)};
     }
 
     ResourceRange WholeRange(const PlannedResource& resource)
     {
-        if (const auto* texture = std::get_if<TextureSpec>(&resource.spec))
+        if (const auto* texture = std::get_if<rhi::TextureDesc>(&resource.spec))
         {
-            const auto aspect = texture->texture.format == rhi::TextureFormat::D32Float
+            const auto aspect = texture->format == rhi::TextureFormat::D32Float
                                     ? TextureAspect::Depth
                                     : TextureAspect::Color;
-            return TextureRange{aspect, 0, texture->texture.mipCount, 0,
-                                texture->texture.layerCount};
+            return TextureRange{aspect, 0, texture->mipCount, 0, texture->layerCount};
         }
         return BufferRange{0, std::get<rhi::BufferDesc>(resource.spec).sizeBytes};
     }

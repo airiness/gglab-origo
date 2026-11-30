@@ -51,11 +51,6 @@ namespace origo::rendergraph
 
     using ResourceRange = std::variant<TextureRange, BufferRange>;
 
-    struct TextureSpec
-    {
-        rhi::TextureDesc texture;
-    };
-
     struct VersionId
     {
         ResourceIndex resource;
@@ -311,7 +306,7 @@ namespace origo::rendergraph
     struct PlannedResource
     {
         std::string name;
-        std::variant<TextureSpec, rhi::BufferDesc> spec;
+        std::variant<rhi::TextureDesc, rhi::BufferDesc> spec;
         ResourceOrigin origin;
         ImportSnapshot initial;
     };
@@ -393,14 +388,14 @@ namespace origo::rendergraph
         Graph(const Graph&) = delete;
         Graph& operator=(const Graph&) = delete;
 
-        [[nodiscard]] TextureVersion CreateTexture(std::string name, TextureSpec spec);
+        [[nodiscard]] TextureVersion CreateTexture(std::string name, rhi::TextureDesc spec);
         [[nodiscard]] BufferVersion CreateBuffer(std::string name, rhi::BufferDesc spec);
         [[nodiscard]] TextureVersion ImportTexture(std::string name, rhi::TextureHandle handle,
-                                                   TextureSpec spec, ImportSnapshot initial);
+                                                   rhi::TextureDesc spec, ImportSnapshot initial);
         [[nodiscard]] BufferVersion ImportBuffer(std::string name, rhi::BufferHandle handle,
                                                  rhi::BufferDesc spec, ImportSnapshot initial);
         // Declares the swapchain slot for this graph. Acquisition is bound when recording.
-        [[nodiscard]] TextureVersion ImportAcquiredTexture(std::string name, TextureSpec spec,
+        [[nodiscard]] TextureVersion ImportAcquiredTexture(std::string name, rhi::TextureDesc spec,
                                                            ImportSnapshot initial);
         [[nodiscard]] PassHandle AddPass(std::string name, PassKind kind);
 
