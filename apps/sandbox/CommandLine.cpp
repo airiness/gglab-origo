@@ -14,7 +14,7 @@ namespace origo::sandbox
     {
         constexpr std::string_view kUsage =
             "Usage:\n"
-            "  origo-sandbox [--window] [--background] [--backend <backend>] [--adapter <id>]\n"
+            "  origo-sandbox [--background] [--backend <backend>] [--adapter <id>]\n"
             "  origo-sandbox --list-adapters [--backend <backend>]\n"
             "  origo-sandbox --capture-clears R G B A R G B A [--readback-row-alignment <bytes>]\n"
             "                [--backend <backend>] [--adapter <id>]\n"
@@ -27,7 +27,6 @@ namespace origo::sandbox
 
         enum class Action
         {
-            Window,
             ListAdapters,
             Capture,
             WindowTriangle,
@@ -82,7 +81,6 @@ namespace origo::sandbox
                "Options:\n"
                "  -h, --help                 Show this help and exit.\n"
                "  --list-adapters            List adapters and capabilities.\n"
-               "  --window                   Explicitly open the window.\n"
                "  --background               Open the window without activating it.\n"
                "  --capture-clears           Read back two clears with RGBA channels in [0, 1].\n"
                "  --readback-row-alignment   Request power-of-two row alignment for captures.\n"
@@ -151,10 +149,6 @@ namespace origo::sandbox
                 }
                 backend = *found;
                 backendSet = true;
-            }
-            else if (arg == "--window" && !action)
-            {
-                action = Action::Window;
             }
             else if (kHasDrawTriangleShaders && arg == "--draw-triangle" && !action)
             {

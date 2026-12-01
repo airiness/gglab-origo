@@ -15,7 +15,7 @@ without the debugger.
 |---|---|
 | `--help` or `-h` | Use on its own to show the command-line options and the backends in this build. |
 | `--list-adapters` | List the selected runtime, GPU identities, backend capabilities and adapter rejection reasons. |
-| none or `--window` | On Windows, render red for about one second, then cyan until the window is closed. |
+| No action argument | On Windows, render red for about one second, then cyan until the window is closed. |
 | `--background` | Open the window without activating it. |
 | `--capture-clears R G B A R G B A` | Clear the 7×5 RGBA8 target to two colors in turn and print both readbacks for the recipe runner. Channels are in [0, 1]. |
 | `--draw-triangle` | Present the shader sample in a window. |

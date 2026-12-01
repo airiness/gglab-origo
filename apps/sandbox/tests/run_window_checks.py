@@ -383,8 +383,8 @@ def run_checks(args):
     adapter = ["--adapter", str(args.adapter)] if args.adapter else []
     backend = ["--backend", "d3d12"] if args.backend == "d3d12" else []
     layer_environments = {D3D12_VALIDATION: {D3D12_DEBUG_ENV: "1"}} if backend else None
-    scene = "--draw-triangle" if args.draw_triangle else "--window"
-    cases = {name: {"arguments": [scene, "--background", *backend, *adapter],
+    scene = ["--draw-triangle"] if args.draw_triangle else []
+    cases = {name: {"arguments": [*scene, "--background", *backend, *adapter],
                     "expectedSandboxExitCode": 0}
              for name in LIFECYCLE_CASES}
     return run_suite(args, args.sandbox, "window-checks", cases, run_case, "sandboxExitCode",

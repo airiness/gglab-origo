@@ -147,10 +147,6 @@ namespace
         {
             std::cout << "DrawTriangle: bindless enabled\n";
         }
-        else
-        {
-            std::cout << "Renderer features (mesh/task, bindless, AS, RayQuery): not checked\n";
-        }
         const auto exitCode = [&]
         {
             using namespace origo::sandbox;
