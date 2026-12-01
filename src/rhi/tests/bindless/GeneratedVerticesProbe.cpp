@@ -31,7 +31,7 @@ namespace origo::rhi::test
         constexpr uint32_t kVertexCount = 3;
         constexpr uint32_t kWidth = 32;
         constexpr uint32_t kHeight = 16;
-        constexpr TextureDesc kTarget{kWidth, kHeight};
+        const TextureDesc kTarget{kWidth, kHeight};
         constexpr DrawArguments kDraw{.vertexCount = kVertexCount,
                                       .viewport = {0, 0, kWidth, kHeight},
                                       .scissor = {0, 0, kWidth, kHeight}};
@@ -149,7 +149,7 @@ namespace origo::rhi::test
     void CheckVertexPulling(Device& device, std::span<const std::byte> bytes)
     {
         constexpr uint32_t kExtent = 32;
-        constexpr TextureDesc kColorTarget{kExtent, kExtent};
+        const TextureDesc kColorTarget{kExtent, kExtent};
         constexpr Scissor kFullScissor{0, 0, kExtent, kExtent};
         constexpr Scissor kLocalScissor{8, 4, 8, 12};
         constexpr std::array forward{GeneratedVertex{{{-0.75f, 0.75f, 1, 0}}},

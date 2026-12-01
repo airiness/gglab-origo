@@ -42,8 +42,8 @@ namespace
     constexpr Pixel kRed{255, 0, 0, 255};
     constexpr Pixel kCyan{0, 255, 255, 255};
     constexpr Pixel kBlue{0, 0, 255, 255};
-    constexpr rhi::TextureDesc kTarget{32, 16};
-    constexpr rhi::DrawArguments kDraw{
+    const rhi::TextureDesc kTarget{32, 16};
+    const rhi::DrawArguments kDraw{
         .vertexCount = 3,
         .viewport = {0, 0, static_cast<float>(kTarget.width), static_cast<float>(kTarget.height)},
         .scissor = {0, 0, kTarget.width, kTarget.height}};
@@ -514,8 +514,8 @@ namespace
                           ids::kDefaultFragmentPushSizeBytes);
         Fixture fixture(device);
         auto& graph = fixture.graph;
-        constexpr rhi::TextureDesc texel{1, 1, Format::Rgba8Unorm,
-                                         TextureUsage::CopyDestination | TextureUsage::Sampled};
+        const rhi::TextureDesc texel{1, 1, Format::Rgba8Unorm,
+                                     TextureUsage::CopyDestination | TextureUsage::Sampled};
         const auto footprint = Take(device.GetCopyFootprint(texel));
         constexpr std::array pixels{Pixel{0, 255, 0, 255}, Pixel{0, 0, 0, 255},
                                     Pixel{255, 64, 0, 255}};
@@ -684,14 +684,14 @@ namespace
 
     void CheckSubresourceLayers(rhi::Device& device)
     {
-        constexpr rhi::TextureDesc desc{5,
-                                        3,
-                                        Format::Rgba8Unorm,
-                                        TextureUsage::ColorAttachment | TextureUsage::CopySource |
-                                            TextureUsage::CopyDestination,
-                                        {},
-                                        2,
-                                        2};
+        const rhi::TextureDesc desc{5,
+                                    3,
+                                    Format::Rgba8Unorm,
+                                    TextureUsage::ColorAttachment | TextureUsage::CopySource |
+                                        TextureUsage::CopyDestination,
+                                    {},
+                                    2,
+                                    2};
         constexpr TextureRange first{};
         constexpr TextureRange second{.firstMip = 1, .firstLayer = 1};
         constexpr TextureRange unwritten{.firstMip = 1};
@@ -773,9 +773,9 @@ namespace
     }
 
     constexpr Stage kGraphicsReaders = Stage::VertexShader | Stage::FragmentShader;
-    constexpr rhi::TextureDesc kIntermediate{1, 1, Format::Rgba8Unorm,
-                                             TextureUsage::ColorAttachment | TextureUsage::Sampled |
-                                                 TextureUsage::CopySource};
+    const rhi::TextureDesc kIntermediate{1, 1, Format::Rgba8Unorm,
+                                         TextureUsage::ColorAttachment | TextureUsage::Sampled |
+                                             TextureUsage::CopySource};
     constexpr std::array kGreenClear{0.0f, 1.0f, 0.0f, 1.0f};
 
     rhi::OwnedGraphicsPipeline MakeSamplingPipeline(rhi::Device& device,
@@ -1053,8 +1053,8 @@ namespace
 
     void CheckExternalReplacement(rhi::Device& device, const std::filesystem::path& shaders)
     {
-        constexpr rhi::TextureDesc desc{1, 1, Format::Rgba8Unorm,
-                                        TextureUsage::CopyDestination | TextureUsage::Sampled};
+        const rhi::TextureDesc desc{1, 1, Format::Rgba8Unorm,
+                                    TextureUsage::CopyDestination | TextureUsage::Sampled};
         constexpr rhi::AccessScope write{Stage::Copy, rhi::Access::CopyWrite};
         constexpr rhi::AccessScope read{Stage::FragmentShader, rhi::Access::ShaderRead};
         constexpr auto sampled = rhi::ImageLayout::ShaderReadOnly;
@@ -1190,8 +1190,7 @@ namespace
         auto texture = Take(device.CreateTexture(kIntermediate));
         ImportedResource state(texture.GetHandle());
         constexpr Pixel green{0, 255, 0, 255};
-        constexpr rhi::TextureDesc scratchDesc{1, 1, Format::Rgba8Unorm,
-                                               TextureUsage::ColorAttachment};
+        const rhi::TextureDesc scratchDesc{1, 1, Format::Rgba8Unorm, TextureUsage::ColorAttachment};
         const auto footprint = Take(device.GetCopyFootprint(kIntermediate));
         TransientPool transients(device);
         CapturePool windowCaptures(device, {2, 2 * footprint.sizeBytes});
@@ -1428,8 +1427,8 @@ namespace
         namespace ids = shader::ids::BindlessProbe::ReverseZ;
         using Push = BindlessProbeAbi::ReverseZDraw;
         using Vertex = BindlessProbeAbi::ReverseZVertex;
-        constexpr rhi::TextureDesc depth{kTarget.width, kTarget.height, Format::D32Float,
-                                         TextureUsage::DepthAttachment};
+        const rhi::TextureDesc depth{kTarget.width, kTarget.height, Format::D32Float,
+                                     TextureUsage::DepthAttachment};
         constexpr uint64_t kConstantBytes = 256;
         const auto graphics =
             Program(device, shaders / "ReverseZ.orsc", {ids::kProgramId, ids::kLayoutSignature},

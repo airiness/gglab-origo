@@ -10,7 +10,7 @@ namespace
     using namespace origo::rhi::tests;
     namespace fake = origo::rhi::fake;
 
-    constexpr rhi::TextureDesc kTarget{4, 4};
+    const rhi::TextureDesc kTarget{4, 4};
     constexpr rhi::TextureTransition kToColorTarget{
         rhi::ImageLayout::Undefined,
         rhi::ImageLayout::ColorAttachment,

@@ -209,10 +209,10 @@ namespace origo::rhi::tests
                                              Access::ShaderRead};
                 constexpr AccessScope copyWrite{PipelineStage::Copy, Access::CopyWrite};
                 constexpr AccessScope copyRead{PipelineStage::Copy, Access::CopyRead};
-                constexpr TextureDesc desc{4, 4, TextureFormat::Rgba8Unorm,
-                                           TextureUsage::ColorAttachment | TextureUsage::Sampled |
-                                               TextureUsage::CopySource |
-                                               TextureUsage::CopyDestination};
+                const TextureDesc desc{4, 4, TextureFormat::Rgba8Unorm,
+                                       TextureUsage::ColorAttachment | TextureUsage::Sampled |
+                                           TextureUsage::CopySource |
+                                           TextureUsage::CopyDestination};
                 auto instance = fake::CreateInstance(gpu);
                 auto device = CreateBindlessDevice(instance, {4, 4});
                 auto compute = Take(

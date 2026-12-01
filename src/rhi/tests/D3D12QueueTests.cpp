@@ -147,7 +147,7 @@ namespace
     {
         auto& native = GetNativeDevice(device);
         auto storage = Take(native.graphics.CreateStorage());
-        constexpr rhi::TextureDesc target{2, 2};
+        const rhi::TextureDesc target{2, 2};
         constexpr rhi::AccessScope color{rhi::PipelineStage::ColorAttachmentOutput,
                                          rhi::Access::ColorAttachmentWrite};
         for (int round = 0; round < 2; ++round)
@@ -225,7 +225,7 @@ namespace
     void CheckWaits(rhi::Device& device)
     {
         auto& queue = device.GetGraphicsQueue();
-        constexpr rhi::TextureDesc target{2, 2};
+        const rhi::TextureDesc target{2, 2};
         const auto footprint = Take(device.GetCopyFootprint(target));
         auto texture = Take(device.CreateTexture(target));
         auto buffer = Take(device.CreateReadbackBuffer(footprint.sizeBytes));

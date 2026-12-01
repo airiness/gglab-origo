@@ -13,14 +13,13 @@ namespace
     using namespace origo::rendergraph;
     namespace rhi = origo::rhi;
 
-    constexpr rhi::TextureDesc kColor{7, 5};
+    const rhi::TextureDesc kColor{7, 5};
     constexpr rhi::BufferRange kBytes{0, 16};
-    constexpr rhi::BufferDesc kUpload{16, rhi::MemoryUsage::Upload, rhi::BufferUsage::CopySource};
-    constexpr rhi::BufferDesc kWork{16, rhi::MemoryUsage::GpuOnly,
-                                    rhi::BufferUsage::CopySource |
-                                        rhi::BufferUsage::CopyDestination};
-    constexpr rhi::BufferDesc kReadback{16, rhi::MemoryUsage::Readback,
-                                        rhi::BufferUsage::CopyDestination};
+    const rhi::BufferDesc kUpload{16, rhi::MemoryUsage::Upload, rhi::BufferUsage::CopySource};
+    const rhi::BufferDesc kWork{16, rhi::MemoryUsage::GpuOnly,
+                                rhi::BufferUsage::CopySource | rhi::BufferUsage::CopyDestination};
+    const rhi::BufferDesc kReadback{16, rhi::MemoryUsage::Readback,
+                                    rhi::BufferUsage::CopyDestination};
 
     void Check(bool condition, std::string_view label)
     {
@@ -780,8 +779,8 @@ namespace
 
     void TestCpuWritePublication()
     {
-        constexpr rhi::BufferDesc uploadDesc{48, rhi::MemoryUsage::Upload,
-                                             rhi::BufferUsage::CopySource};
+        const rhi::BufferDesc uploadDesc{48, rhi::MemoryUsage::Upload,
+                                         rhi::BufferUsage::CopySource};
         constexpr rhi::BufferRange consumed{8, 16};
         rhi::test::TestDevice fixture;
         auto& device = fixture.GetDevice();
@@ -884,12 +883,12 @@ namespace
         constexpr uint32_t kSamplerCapacity = 3;
         constexpr size_t kDrawCount = 5;
         constexpr size_t kDispatchCount = 7;
-        constexpr rhi::TextureDesc sampledDesc{kColor.width, kColor.height, kColor.format,
-                                               rhi::TextureUsage::ColorAttachment |
-                                                   rhi::TextureUsage::Sampled};
-        constexpr rhi::BufferDesc inputDesc{kBytes.sizeBytes, rhi::MemoryUsage::Dynamic,
-                                            rhi::BufferUsage::ShaderRead};
-        constexpr rhi::DrawArguments drawArgs{
+        const rhi::TextureDesc sampledDesc{kColor.width, kColor.height, kColor.format,
+                                           rhi::TextureUsage::ColorAttachment |
+                                               rhi::TextureUsage::Sampled};
+        const rhi::BufferDesc inputDesc{kBytes.sizeBytes, rhi::MemoryUsage::Dynamic,
+                                        rhi::BufferUsage::ShaderRead};
+        const rhi::DrawArguments drawArgs{
             .vertexCount = 3,
             .viewport = {0, 0, static_cast<float>(kColor.width), static_cast<float>(kColor.height)},
             .scissor = {0, 0, kColor.width, kColor.height}};

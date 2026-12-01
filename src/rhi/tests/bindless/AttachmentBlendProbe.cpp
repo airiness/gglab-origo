@@ -15,14 +15,14 @@ namespace origo::rhi::test
         using tests::Require;
         using tests::Take;
 
-        constexpr TextureDesc kTarget{8, 6};
+        const TextureDesc kTarget{8, 6};
         using BindlessProbeAbi::AttachmentBlendDraw;
         constexpr AttachmentBlendDraw kRedDraw{{{1.0f, 0.0f, 0.0f, 0.75f}}};
         constexpr AttachmentBlendDraw kGreenDraw{{{0.0f, 1.0f, 0.0f, 0.25f}}};
         constexpr Pixel kBackground{0, 0, 255, 51};
         constexpr Scissor kRedArea{1, 1, 5, 4};
         constexpr Scissor kGreenArea{3, 2, 4, 3};
-        constexpr Scissor kWhole{0, 0, kTarget.width, kTarget.height};
+        const Scissor kWhole{0, 0, kTarget.width, kTarget.height};
         constexpr AccessScope kColorWrite{PipelineStage::ColorAttachmentOutput,
                                           Access::ColorAttachmentWrite};
         constexpr AccessScope kColorReadWrite{PipelineStage::ColorAttachmentOutput,

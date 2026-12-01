@@ -29,7 +29,7 @@ namespace origo::rhi::tests
         static_assert(std::is_move_assignable_v<OwnedTexture> &&
                       !std::is_copy_constructible_v<OwnedTexture>);
 
-        constexpr TextureDesc kTarget{4, 4};
+        const TextureDesc kTarget{4, 4};
         constexpr AccessScope kCopyRead{PipelineStage::Copy, Access::CopyRead};
         constexpr AccessScope kCopyWrite{PipelineStage::Copy, Access::CopyWrite};
         constexpr AccessScope kHostRead{PipelineStage::Host, Access::HostRead};
@@ -459,7 +459,7 @@ namespace origo::rhi::tests
             gpu.Plan(Operation::WriteBuffer, 1, writeFailed);
             gpu.Plan(Operation::Submit, 1, detail::NativeNotEnqueued{notEnqueued});
             {
-                constexpr BufferDesc uploadDesc{64, MemoryUsage::Upload, BufferUsage::CopySource};
+                const BufferDesc uploadDesc{64, MemoryUsage::Upload, BufferUsage::CopySource};
                 constexpr BufferCopyRegion region{3, 5, 11};
                 constexpr std::array data{std::byte{0x12}, std::byte{0x34}};
                 constexpr AccessScope kCopyNone{PipelineStage::Copy, Access::None};

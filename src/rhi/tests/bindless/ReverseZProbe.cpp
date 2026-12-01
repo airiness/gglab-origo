@@ -36,9 +36,9 @@ namespace origo::rhi::test
 
         constexpr uint32_t kExtent = 32;
         constexpr uint32_t kVertexCount = 3;
-        constexpr TextureDesc kColorTarget{kExtent, kExtent};
-        constexpr TextureDesc kDepthTarget{kExtent, kExtent, TextureFormat::D32Float,
-                                           TextureUsage::DepthAttachment};
+        const TextureDesc kColorTarget{kExtent, kExtent};
+        const TextureDesc kDepthTarget{kExtent, kExtent, TextureFormat::D32Float,
+                                       TextureUsage::DepthAttachment};
         constexpr Scissor kFullScissor{0, 0, kExtent, kExtent};
         constexpr Scissor kLocalScissor{0, 0, 25, 24};
         constexpr float kNear = 0.5f;
