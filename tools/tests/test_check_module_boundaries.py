@@ -24,8 +24,8 @@ class TestHeaderBoundaries(unittest.TestCase):
             (graph, "nested/tests/Execution.cpp", "origo/rhi/test/TestDevice.h", "test-only"),
             (sample, "Main.cpp", "BindlessProbeShared.h", "test-only"),
             (graph, "tests/ExecutionTests.cpp", "origo/rhi/test/TestDevice.h", None),
-            (sample, "tests/GraphPasses.cpp", "BindlessProbeShared.h", None),
-            (sample, "tests/GraphPasses.cpp", "DrawProbeSupport.h", "private"),
+            (graph, "tests/GraphPasses.cpp", "BindlessProbeShared.h", None),
+            (graph, "tests/GraphPasses.cpp", "DrawProbeSupport.h", "private"),
             (graph, "Execution.cpp", "origo/rhi/Device.h", None),
         )
         with TemporaryDirectory() as directory:
