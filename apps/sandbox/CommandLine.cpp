@@ -32,8 +32,7 @@ namespace origo::sandbox
             Capture,
             WindowTriangle,
             CaptureTriangle,
-            WindowOverlay,
-            CheckOverlay
+            WindowOverlay
         };
 
         std::string_view GetTriangleBackendError(rhi::BackendKind backend)
@@ -99,9 +98,7 @@ namespace origo::sandbox
         output << "  --execution <manual|graph> Choose the offscreen triangle execution path.\n";
 #endif
 #if ORIGO_SANDBOX_HAS_OVERLAY
-        output
-            << "  --graph-overlay            Open the RenderGraph debug overlay in a window.\n"
-               "  --verify-graph-overlay     Compare offscreen pixels with and without the menu.\n";
+        output << "  --graph-overlay            Open the RenderGraph debug overlay in a window.\n";
 #endif
         output << "\nBackends in this build: " << availableBackends
                << " (default: " << defaultBackend << ")\n";
@@ -172,10 +169,6 @@ namespace origo::sandbox
             {
                 action = Action::WindowOverlay;
             }
-            else if (arg == "--verify-graph-overlay" && !action)
-            {
-                action = Action::CheckOverlay;
-            }
 #endif
             else if (arg == "--execution" && !execution && i + 1 < argc)
             {
@@ -245,7 +238,7 @@ namespace origo::sandbox
             }
         }
         if (action == Action::WindowTriangle || action == Action::CaptureTriangle ||
-            action == Action::WindowOverlay || action == Action::CheckOverlay)
+            action == Action::WindowOverlay)
         {
             if (const auto error = GetTriangleBackendError(backend); !error.empty())
             {
@@ -280,14 +273,6 @@ namespace origo::sandbox
                 return CommandLineError{kUsage};
             }
             return ListAdaptersCommand{backend};
-        }
-        if (action == Action::CheckOverlay)
-        {
-            if (background)
-            {
-                return CommandLineError{kUsage};
-            }
-            return OverlayCheckOptions{backend, requestedAdapter};
         }
         return WindowOptions{backend, requestedAdapter, background,
                              action == Action::WindowTriangle, action == Action::WindowOverlay};

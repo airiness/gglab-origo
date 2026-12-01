@@ -45,14 +45,8 @@ namespace origo::sandbox
         std::string_view message;
     };
 
-    struct OverlayCheckOptions
-    {
-        rhi::BackendKind backend;
-        std::optional<rhi::AdapterRequest> requestedAdapter;
-    };
-
     using CommandLineResult = std::variant<HelpCommand, ListAdaptersCommand, CaptureOptions,
-                                           WindowOptions, OverlayCheckOptions, CommandLineError>;
+                                           WindowOptions, CommandLineError>;
 
     [[nodiscard]] CommandLineResult ParseCommandLine(int argc, const char* const* argv);
     void PrintCommandLineHelp(std::ostream& output);

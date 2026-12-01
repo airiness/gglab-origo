@@ -72,11 +72,10 @@ def check_window(child, log, desktop_pixels):
     window.close()
 
 
-def run(sandbox, backend, windowed, desktop_pixels, strict, output):
-    mode = "--graph-overlay" if windowed else "--verify-graph-overlay"
-    args = [str(sandbox.resolve()), mode, "--backend", backend]
+def run(executable, backend, windowed, desktop_pixels, strict, output):
+    args = [str(executable.resolve()), "--backend", backend]
     if windowed:
-        args.append("--background")
+        args.extend(["--graph-overlay", "--background"])
     with tempfile.TemporaryDirectory(prefix="origo-overlay-") as directory:
         log = Path(directory) / "overlay.log"
         try:
@@ -97,10 +96,10 @@ def run(sandbox, backend, windowed, desktop_pixels, strict, output):
             print(text, end="")
             if output is not None:
                 output.write_bytes(data)
-    if not windowed and code == 1 and "No adapter meets the graph overlay requirements." in text:
+    if not windowed and code == 77:
         return 77
     if code != 0:
-        raise ValueError(f"Sandbox exited with {code}")
+        raise ValueError(f"{executable.name} exited with {code}")
     if strict and backend == "vulkan":
         check_layers(text, "sync")
     if strict and backend == "d3d12":
@@ -112,7 +111,9 @@ def run(sandbox, backend, windowed, desktop_pixels, strict, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sandbox", required=True, type=Path)
+    executables = parser.add_mutually_exclusive_group(required=True)
+    executables.add_argument("--sandbox", type=Path, help="sandbox executable for the window check")
+    executables.add_argument("--overlay-test", type=Path, help="test executable for the offscreen check")
     parser.add_argument("--backend", required=True, choices=("vulkan", "d3d12"))
     parser.add_argument("--window", action="store_true")
     parser.add_argument("--desktop-pixels", action="store_true",
@@ -120,10 +121,13 @@ def main():
     parser.add_argument("--strict-validation", action="store_true")
     parser.add_argument("--log", type=Path)
     args = parser.parse_args()
+    if args.window != (args.sandbox is not None):
+        parser.error("--sandbox and --window must be used together")
     if args.desktop_pixels and not args.window:
         parser.error("--desktop-pixels requires --window")
     try:
-        return run(args.sandbox, args.backend, args.window, args.desktop_pixels,
+        return run(args.sandbox if args.window else args.overlay_test,
+                   args.backend, args.window, args.desktop_pixels,
                    args.strict_validation, args.log)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(f"Graph overlay check failed: {error}", file=sys.stderr)

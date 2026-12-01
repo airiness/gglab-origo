@@ -94,11 +94,21 @@ On Windows, configure the Sandbox with `ORIGO_BUILD_RENDERGRAPH=ON`,
 The window shows the previous output submission's passes and barrier reasons.
 Changing **Alternate background (next frame)** updates the next V1 clear.
 
-Run `origo-sandbox --verify-graph-overlay --backend vulkan` for the RGBA8
-pixel comparison with the overlay on and off. To verify native diagnostics
-and the window control from a Windows desktop session:
+With `BUILD_TESTING=ON`, CTest runs the RGBA8 pixel comparison using the
+`origo-sandbox-overlay-tests` executable on each configured backend.
 
 ```powershell
+ctest --test-dir build/windows-vs2026-x64 -C Develop -R '^origo-sandbox-graph-overlay-' --output-on-failure
+```
+
+For strict native diagnostics, use the offscreen test executable and the
+interactive Sandbox. Run the window checks from a Windows desktop session.
+
+```powershell
+$overlayTest = './build/windows-vs2026-x64/Develop/origo-sandbox-overlay-tests.exe'
+$sandbox = './build/windows-vs2026-x64/Develop/origo-sandbox.exe'
+python apps/sandbox/tests/run_graph_overlay.py --overlay-test $overlayTest --backend vulkan --strict-validation
+python apps/sandbox/tests/run_graph_overlay.py --overlay-test $overlayTest --backend d3d12 --strict-validation
 python apps/sandbox/tests/run_graph_overlay.py --sandbox $sandbox --backend vulkan --window --strict-validation
 python apps/sandbox/tests/run_graph_overlay.py --sandbox $sandbox --backend d3d12 --window --strict-validation
 ```
