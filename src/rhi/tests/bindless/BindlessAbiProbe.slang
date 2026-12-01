@@ -41,16 +41,17 @@ void main(uint lane : SV_GroupIndex)
     let work = DescriptorHandle<StructuredBuffer<uint>>(uint2(passData.workTable, 0));
     let materials = DescriptorHandle<StructuredBuffer<Material>>(uint2(passData.materialTable, 0));
     let material = (*materials)[(*work)[pushData.firstWork + lane]];
-    let texture = DescriptorHandle<Texture2D<float4>>(uint2(NonUniformResourceIndex(material.textureIndex), 0));
-    let sampler = DescriptorHandle<SamplerState>(uint2(NonUniformResourceIndex(material.samplerIndex), 0));
-    let raw = DescriptorHandle<ByteAddressBuffer>(uint2(NonUniformResourceIndex(material.rawIndex), 0));
-    let structured = DescriptorHandle<StructuredBuffer<uint4>>(uint2(NonUniformResourceIndex(material.structuredIndex), 0));
+    let texture = *nonuniform(DescriptorHandle<Texture2D<float4>>(uint2(material.textureIndex, 0)));
+    let sampler = *nonuniform(DescriptorHandle<SamplerState>(uint2(material.samplerIndex, 0)));
+    let raw = *nonuniform(DescriptorHandle<ByteAddressBuffer>(uint2(material.rawIndex, 0)));
+    let structured =
+        *nonuniform(DescriptorHandle<StructuredBuffer<uint4>>(uint2(material.structuredIndex, 0)));
     let output = DescriptorHandle<RWStructuredBuffer<Record>>(uint2(pushData.output, 0));
 
     Record result;
-    result.rgba = uint4(round((*texture).SampleLevel(*sampler, float2(0.375, 0.5), 0) * 255.0));
-    result.raw = (*raw).Load(4);
-    result.structured = (*structured)[1].x;
+    result.rgba = uint4(round(texture.SampleLevel(sampler, float2(0.375, 0.5), 0) * 255.0));
+    result.raw = raw.Load(4);
+    result.structured = structured[1].x;
     result.pass = passData.value;
     result.push = pushData.value;
     (*output)[lane] = result;

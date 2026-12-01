@@ -5,27 +5,27 @@ namespace OrigoBindless
 {
     Texture2D<float4> ResolveTexture2D(uint index)
     {
-        return *DescriptorHandle<Texture2D<float4>>(uint2(NonUniformResourceIndex(index), 0));
+        return *nonuniform(DescriptorHandle<Texture2D<float4>>(uint2(index, 0)));
     }
 
     SamplerState ResolveSampler(uint index)
     {
-        return *DescriptorHandle<SamplerState>(uint2(NonUniformResourceIndex(index), 0));
+        return *nonuniform(DescriptorHandle<SamplerState>(uint2(index, 0)));
     }
 
     ByteAddressBuffer ResolveRawBuffer(uint index)
     {
-        return *DescriptorHandle<ByteAddressBuffer>(uint2(NonUniformResourceIndex(index), 0));
+        return *nonuniform(DescriptorHandle<ByteAddressBuffer>(uint2(index, 0)));
     }
 
     StructuredBuffer<T> ResolveStructuredBuffer<T>(uint index)
     {
-        return *DescriptorHandle<StructuredBuffer<T>>(uint2(NonUniformResourceIndex(index), 0));
+        return *nonuniform(DescriptorHandle<StructuredBuffer<T>>(uint2(index, 0)));
     }
 
     RWStructuredBuffer<T> ResolveStructuredUav<T>(uint index)
     {
-        return *DescriptorHandle<RWStructuredBuffer<T>>(uint2(NonUniformResourceIndex(index), 0));
+        return *nonuniform(DescriptorHandle<RWStructuredBuffer<T>>(uint2(index, 0)));
     }
 
     // Uniform variants require the index to be the same for the invocation group.
