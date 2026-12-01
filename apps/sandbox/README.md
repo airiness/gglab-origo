@@ -113,8 +113,9 @@ python apps/sandbox/tests/run_graph_overlay.py --sandbox $sandbox --backend vulk
 python apps/sandbox/tests/run_graph_overlay.py --sandbox $sandbox --backend d3d12 --window --strict-validation
 ```
 
-Add `--desktop-pixels` in a visible desktop session to sample the menu and
-the background before and after the checkbox changes it.
+The window checks compare V1 and V2 from the same presentation record at startup
+and after the checkbox changes the background. Add `--desktop-pixels` in a
+visible desktop session to also sample the menu and background on the desktop.
 
 ## Offscreen red/cyan recipe
 

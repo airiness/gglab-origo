@@ -18,6 +18,9 @@ from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, d3d12_evidence
 from tools.vulkan_layers import check_layers, layer_environment, layer_settings
 
 
+PRESENTED_FRAME = re.compile(r"^Graph overlay presented V2 (\d+) after V1 (\d+) with ", re.MULTILINE)
+
+
 def environment(backend, strict):
     if strict and backend == "vulkan":
         return layer_environment(layer_settings("sync"))
@@ -38,13 +41,24 @@ def wait_for(child, condition):
     raise ValueError("Timed out waiting for the graph overlay")
 
 
+def check_presented_frame(log_text, first_v1=0):
+    for match in PRESENTED_FRAME.finditer(log_text):
+        v2, v1 = map(int, match.groups())
+        if v1 >= first_v1:
+            if v2 != v1 + 1:
+                raise ValueError(f"Expected consecutive submissions for one overlay frame, got V1 {v1} and V2 {v2}")
+            return True
+    return False
+
+
 def check_window(child, log, desktop_pixels):
     window = SandboxWindow(child.pid)
 
     def text():
         return log.read_text(encoding="utf-8", errors="replace")
 
-    wait_for(child, lambda: window.find() and "Graph overlay presented V2 " in text())
+    wait_for(child, lambda: window.find() and check_presented_frame(text()))
+
     def check_pixels(alternate):
         samples = window.desktop_pixels(extra_points=((30, 24),))
         if not samples:
@@ -67,6 +81,7 @@ def check_window(child, log, desktop_pixels):
     applied = re.search(r"background alternate at V1 (\d+)", text())
     if requested is None or int(applied[1]) != int(requested[1]) + 2:
         raise ValueError("The checkbox did not apply to V1 of the frame after its V2")
+    wait_for(child, lambda: check_presented_frame(text(), first_v1=int(applied[1])))
     if desktop_pixels:
         wait_for(child, lambda: check_pixels(True))
     window.close()

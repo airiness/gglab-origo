@@ -614,17 +614,17 @@ namespace origo::sandbox
             CancelWindow(swapchain, batch);
         }
         auto submitted = Take(std::move(submission));
-        lastWindowUse = submitted.graph.point;
+        const auto v2 = submitted.graph.point;
+        lastWindowUse = v2;
         const auto result = Present(swapchain, std::move(submitted.image));
-        Require(lastWindowUse->GetValue() == v1.GetValue() + 1,
-                "presentation must settle the next graphics submission after V1");
         snapshot = std::move(planned);
-        if (!reportedWindow && !stream.draws.empty() && result != rhi::PresentStatus::OutOfDate)
+        if (reportedWindowBackground != appliedBackground && !stream.draws.empty() &&
+            result != rhi::PresentStatus::OutOfDate)
         {
-            std::cout << "Graph overlay presented V2 " << lastWindowUse->GetValue() << " with "
-                      << stream.draws.size() << " draws and "
+            std::cout << "Graph overlay presented V2 " << v2.GetValue() << " after V1 "
+                      << v1.GetValue() << " with " << stream.draws.size() << " draws and "
                       << snapshot->synchronization.barriers.size() << " barriers" << std::endl;
-            reportedWindow = true;
+            reportedWindowBackground = appliedBackground;
         }
         return suboptimal && result == rhi::PresentStatus::Presented
                    ? rhi::PresentStatus::Suboptimal

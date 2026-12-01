@@ -157,7 +157,7 @@ namespace origo::sandbox
         std::optional<rendergraph::GraphSnapshot> snapshot;
         std::optional<rhi::SyncPoint> lastWindowUse;
         std::optional<bool> appliedBackground;
+        std::optional<bool> reportedWindowBackground;
         bool alternate = false;
-        bool reportedWindow = false;
     };
 }
