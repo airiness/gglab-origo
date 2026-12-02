@@ -50,6 +50,5 @@ namespace origo::sandbox
 
     [[nodiscard]] CommandLineResult ParseCommandLine(int argc, const char* const* argv);
     void PrintCommandLineHelp(std::ostream& output);
-    // The spelling --backend accepts: "vulkan" or "d3d12".
     [[nodiscard]] std::string_view FormatBackend(rhi::BackendKind backend);
 }

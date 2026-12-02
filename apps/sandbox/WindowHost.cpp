@@ -59,7 +59,6 @@ namespace origo::sandbox
             Rebuild
         };
 
-        // What the log reports about an image after its token has been presented.
         struct ImageRecord
         {
             uint64_t acquisition;
@@ -387,7 +386,7 @@ namespace origo::sandbox
         }
 #endif
 
-        // Renders continuously. The frame slots and the FIFO acquire pace the loop.
+        // Frame slots and FIFO acquire pace the loop.
         ExitCode RunWindowLoop(HWND window, WindowEvents& events, rhi::Device& device,
                                rhi::Swapchain& swapchain, rhi::Extent2D lastClientExtent,
                                bool drawTriangle)

@@ -21,7 +21,6 @@ namespace origo::rhi
             return adapter.deviceLuid == std::get<AdapterLuid>(request);
         }
 
-        // A dash precedes each byte that starts a new group.
         template <size_t Size, size_t Dashes>
         std::optional<std::array<uint8_t, Size>>
         ParseBytes(std::string_view text, const std::array<size_t, Dashes>& groupStarts)
