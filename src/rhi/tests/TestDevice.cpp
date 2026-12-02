@@ -37,6 +37,27 @@ namespace origo::rhi::test
                                              *impl.surface, {extent}));
     }
 
+    void TestDevice::SkipNextAcquire(AcquireStatus status)
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::Acquire, gpu.CountCalls(fake::Operation::Acquire) + 1, status);
+    }
+
+    void TestDevice::InvalidateNextPresent()
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::Present, GetPresentAttempts() + 1, PresentStatus::OutOfDate);
+    }
+
+    std::vector<AdapterCandidate>
+    TestDevice::QueryWindowAdapters(BindlessDesc limits, std::optional<BindlessDesc> request)
+    {
+        auto& impl = *m_Impl;
+        impl.gpu.bindlessLimits = limits;
+        return tests::Take(impl.instance.EnumerateAdapters(
+            {.surface = &impl.surface.value(), .bindless = request}));
+    }
+
     void TestDevice::RejectNextPresent()
     {
         auto& gpu = m_Impl->gpu;
@@ -54,6 +75,19 @@ namespace origo::rhi::test
         auto& gpu = m_Impl->gpu;
         gpu.Plan(fake::Operation::Submit, gpu.CountCalls(fake::Operation::Submit) + 1,
                  detail::NativeNotEnqueued{RhiError{"fake submit", "not enqueued"}});
+    }
+
+    void TestDevice::FailNextPipeline()
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::CreatePipeline,
+                 gpu.CountCalls(fake::Operation::CreatePipeline) + 1,
+                 RhiError{"fake create pipeline", "pipeline creation failed"});
+    }
+
+    const std::vector<DrawArguments>& TestDevice::GetRecordedDraws() const
+    {
+        return m_Impl->gpu.draws;
     }
 
     void TestDevice::FailNextEnd()

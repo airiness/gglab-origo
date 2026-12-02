@@ -11,6 +11,7 @@
     {
       "name": "Composite",
       "source": "GraphComposite.slang",
+      "variants": {"Quadrants": {"ORIGO_DIAGNOSTIC_QUADRANTS": "1"}},
       "binding": "bindless",
       "entryPoints": ["fullscreen", "shadeBackground"],
       "sharedHeaders": ["GraphOverlayAbi.h"]

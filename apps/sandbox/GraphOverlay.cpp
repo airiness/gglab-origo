@@ -1,6 +1,6 @@
 #include "GraphOverlayImpl.h"
 
-#include "ExecutableDirectory.h"
+#include "SandboxShader.h"
 
 #include <SandboxOverlay/Composite.h>
 #include <SandboxOverlay/Overlay.h>
@@ -9,9 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <limits>
 
 namespace origo::sandbox
@@ -103,7 +101,6 @@ namespace origo::sandbox
         using SandboxOverlayAbi::OverlayPush;
         using SandboxOverlayAbi::PackedOverlayVertex;
         constexpr uint64_t kAcquireNs = 50'000'000;
-        constexpr std::array<uint8_t, 4> kAlternateBackground{96, 32, 64, 255};
 
         rhi::PresentStatus Present(rhi::Swapchain& swapchain, rhi::PresentableImage image)
         {
@@ -167,59 +164,6 @@ namespace origo::sandbox
             }
         }
 
-        struct ShaderProgram
-        {
-            const char* filename;
-            shader::ShaderIdentity identity;
-            uint64_t variant;
-            uint32_t vertexPush;
-            uint32_t fragmentPush;
-        };
-
-        rhi::OwnedGraphicsPipeline CreatePipeline(rhi::Device& device, Format format,
-                                                  ShaderProgram program, rhi::ColorBlendMode blend)
-        {
-            const auto binding = device.GetBindlessInfo().value().strategy;
-            const bool vulkan = binding == rhi::BindlessStrategy::VulkanMutableV1;
-            std::error_code pathError;
-            const auto directory = GetExecutableDirectory(pathError);
-            Require(!pathError, "could not locate the sandbox executable");
-            const auto path = directory / "shaders" / "SandboxOverlay" / program.filename;
-            std::ifstream stream(path, std::ios::binary);
-            Require(static_cast<bool>(stream), "could not open the graph overlay shader");
-            const std::string bytes{std::istreambuf_iterator<char>{stream}, {}};
-            const auto code = std::get<shader::ShaderContainer>(
-                shader::ShaderContainer::Open(std::as_bytes(std::span(bytes))));
-            const auto entry = [&](shader::ShaderStage stage)
-            {
-                return std::get<shader::ShaderEntry>(code.FindEntry(
-                    program.identity, {vulkan ? shader::TargetProfile::VulkanSpirv16
-                                              : shader::TargetProfile::D3d12Sm66,
-                                       vulkan ? shader::BindingStrategy::VulkanMutableV1
-                                              : shader::BindingStrategy::D3d12DirectV1,
-                                       program.variant, stage}));
-            };
-            const auto describe =
-                [&](const shader::ShaderEntry& shader, rhi::ShaderStage stage, uint32_t push)
-            {
-                return rhi::PipelineShader{stage,
-                                           vulkan ? rhi::ShaderProfile::VulkanSpirv16
-                                                  : rhi::ShaderProfile::D3d12Sm66,
-                                           binding,
-                                           shader.entryPoint,
-                                           shader.bytecode,
-                                           0,
-                                           push};
-            };
-            return Take(device.CreateGraphicsPipeline(
-                {.vertex = describe(entry(shader::ShaderStage::Vertex), rhi::ShaderStage::Vertex,
-                                    program.vertexPush),
-                 .fragment = describe(entry(shader::ShaderStage::Fragment),
-                                      rhi::ShaderStage::Fragment, program.fragmentPush),
-                 .colorFormat = format,
-                 .colorBlend = blend}));
-        }
-
         rhi::DrawArguments Draw(uint32_t count, rhi::Extent2D extent, rhi::Scissor scissor)
         {
             return {.vertexCount = count,
@@ -266,11 +210,8 @@ namespace origo::sandbox
 
     GraphOverlay::Impl::Impl(rhi::Device& device)
         : device(device), context(ImGui::CreateContext(), ImGui::DestroyContext),
-          background(device, {1, 1, Format::Rgba8Unorm,
-                              rhi::TextureUsage::ColorAttachment | rhi::TextureUsage::Sampled,
-                              "Frame background"}),
-          pointSampler(Take(device.GetBuiltinSampler(rhi::BuiltinSampler::PointClamp))),
-          fontSampler(Take(device.GetBuiltinSampler(rhi::BuiltinSampler::LinearClamp)))
+          fontSampler(Take(device.GetBuiltinSampler(rhi::BuiltinSampler::LinearClamp))),
+          triangleShader(LoadDrawTriangle(device, kGraphOverlayBindings))
     {
         ImGui::SetCurrentContext(context.get());
         auto& io = ImGui::GetIO();
@@ -279,6 +220,11 @@ namespace origo::sandbox
         io.BackendRendererName = "Origo RHI";
         io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
         ImGui::StyleColorsDark();
+        if (const auto* error = std::get_if<rhi::RhiError>(&triangleShader))
+        {
+            std::cout << "Triangle unavailable: " << error->operation << ": " << error->message
+                      << std::endl;
+        }
         UploadFont();
     }
 
@@ -339,45 +285,27 @@ namespace origo::sandbox
         }
         namespace scene = shader::ids::SandboxOverlay::Composite;
         namespace ui = shader::ids::SandboxOverlay::Overlay;
-        compositePipeline = CreatePipeline(device, next,
-                                           {"Composite.orsc",
-                                            {scene::kProgramId, scene::kLayoutSignature},
-                                            scene::kDefaultVariantId,
-                                            scene::kDefaultVertexPushSizeBytes,
-                                            scene::kDefaultFragmentPushSizeBytes},
-                                           rhi::ColorBlendMode::Opaque);
-        overlayPipeline = CreatePipeline(device, next,
-                                         {"Overlay.orsc",
-                                          {ui::kProgramId, ui::kLayoutSignature},
-                                          ui::kDefaultVariantId,
-                                          ui::kDefaultVertexPushSizeBytes,
-                                          ui::kDefaultFragmentPushSizeBytes},
-                                         rhi::ColorBlendMode::Alpha);
+        const auto binding = device.GetBindlessInfo()->strategy;
+        const auto composite =
+            Take(LoadGraphicsShader({"SandboxOverlay/Composite.orsc",
+                                     {scene::kProgramId, scene::kLayoutSignature},
+                                     scene::kDefaultVariantId,
+                                     0,
+                                     scene::kDefaultVertexPushSizeBytes,
+                                     0,
+                                     scene::kDefaultFragmentPushSizeBytes},
+                                    binding));
+        compositePipeline = Take(composite.Create(device, next));
+        const auto overlay = Take(LoadGraphicsShader({"SandboxOverlay/Overlay.orsc",
+                                                      {ui::kProgramId, ui::kLayoutSignature},
+                                                      ui::kDefaultVariantId,
+                                                      0,
+                                                      ui::kDefaultVertexPushSizeBytes,
+                                                      0,
+                                                      ui::kDefaultFragmentPushSizeBytes},
+                                                     binding));
+        overlayPipeline = Take(overlay.Create(device, next, rhi::ColorBlendMode::Alpha));
         format = next;
-    }
-
-    rhi::SyncPoint GraphOverlay::Impl::RenderBackground()
-    {
-        Composition frame;
-        const auto target = frame.Import(background);
-        const auto clear = frame.graph.AddPass("Clear frame background", rg::PassKind::Graphics);
-        const auto& rgba = alternate ? kAlternateBackground : kBackground;
-        rg::AttachmentOps ops;
-        std::ranges::transform(rgba, ops.clearColor.begin(),
-                               [](uint8_t value) { return value / 255.0f; });
-        const auto color = frame.graph.UseAttachment(clear, target, {}, ops);
-        frame.graph.Export(color.version, {rg::Usage::Sampled, Stage::FragmentShader},
-                           rg::TextureRange{});
-        auto batch = Take(rg::RecordOffscreen(Take(frame.graph.Compile()), device, frame.imports,
-                                              frame.callbacks));
-        const auto submitted = Submit(batch);
-        if (appliedBackground != alternate)
-        {
-            std::cout << "Graph overlay background " << (alternate ? "alternate" : "default")
-                      << " at V1 " << submitted.point.GetValue() << std::endl;
-            appliedBackground = alternate;
-        }
-        return submitted.point;
     }
 
     DrawStream GraphOverlay::Impl::BuildMenu(rhi::Extent2D extent, rhi::SyncPoint v1)
@@ -391,17 +319,12 @@ namespace origo::sandbox
                                 ImGuiCond_Always);
         ImGui::SetNextWindowSize(
             {static_cast<float>(kMenu.width), static_cast<float>(kMenu.height)}, ImGuiCond_Always);
-        if (ImGui::Begin("RenderGraph", nullptr,
+        if (ImGui::Begin("Sandbox", nullptr,
                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
                              ImGuiWindowFlags_NoCollapse))
         {
-            if (ImGui::Checkbox("Alternate background (next frame)", &alternate))
-            {
-                std::cout << "Graph overlay background change queued after V1 " << v1.GetValue()
-                          << std::endl;
-            }
-            ImGui::Checkbox("Show graph inspector", &showInspector);
-            if (showInspector)
+            DrawMenuControls(v1);
+            if (menu.showInspector)
             {
                 ImGui::Separator();
                 DrawGraphInspector(lastSubmission ? std::optional{lastSubmission->Inspect()}
@@ -417,26 +340,24 @@ namespace origo::sandbox
                                                                        rg::TextureVersion out,
                                                                        rhi::Extent2D extent)
     {
-        const auto input = frame.Import(background);
+        const auto input = frame.Import(*background);
         const auto pass = frame.graph.AddPass("Composite", rg::PassKind::Graphics);
         const auto sampled = frame.graph.Read(
             pass, input, {rg::Usage::Sampled, Stage::FragmentShader}, rg::TextureRange{});
         const auto color = frame.graph.UseAttachment(pass, out, {}, {});
         frame.callbacks.push_back(
             {pass,
-             rg::GraphicsCallback{
-                 [=, this](rg::GraphicsContext& commands)
-                 {
-                     const CompositePush push{};
-                     const std::array views{rg::ViewBinding{sampled, Kind::SampledTexture,
-                                                            offsetof(CompositePush, textureIndex)}};
-                     const std::array samplers{
-                         rg::SamplerBinding{pointSampler, offsetof(CompositePush, samplerIndex)}};
-                     static_cast<void>(
-                         commands.Draw(color.token, compositePipeline.GetHandle(),
-                                       Draw(3, extent, {0, 0, extent.width, extent.height}),
-                                       {{}, Bytes(push), views, samplers}, "Composite background"));
-                 }}});
+             rg::GraphicsCallback{[=, this](rg::GraphicsContext& commands)
+                                  {
+                                      const CompositePush push{};
+                                      const std::array views{
+                                          rg::ViewBinding{sampled, Kind::SampledTexture,
+                                                          offsetof(CompositePush, textureIndex)}};
+                                      static_cast<void>(commands.Draw(
+                                          color.token, compositePipeline.GetHandle(),
+                                          Draw(3, extent, {0, 0, extent.width, extent.height}),
+                                          {{}, Bytes(push), views, {}}, "Composite background"));
+                                  }}});
         return color;
     }
 
@@ -512,7 +433,7 @@ namespace origo::sandbox
         }
         const auto info = swapchain.GetInfo();
         SetFormat(info.format);
-        const auto v1 = RenderBackground();
+        const auto v1 = RenderCase(info.extent);
         lastWindowUse = v1;
         const auto stream = BuildMenu(info.extent, v1);
         Composition frame;
@@ -564,16 +485,34 @@ namespace origo::sandbox
         auto submitted = Take(std::move(submission));
         const auto v2 = submitted.graph.point;
         lastWindowUse = v2;
-        lastSubmission = SubmittedOutput{"Graph diagnostics", v1, v2, std::move(planned)};
+        lastSubmission =
+            SubmittedOutput{CaseName(CaseOf(menu.active.value())), v1, v2, std::move(planned)};
         const auto result = Present(swapchain, std::move(submitted.image));
-        if (reportedWindowBackground != appliedBackground && !stream.draws.empty() &&
-            result != rhi::PresentStatus::OutOfDate)
+        const auto presentedAt = SandboxMenu::Clock::now();
+        if (result == rhi::PresentStatus::OutOfDate)
         {
+            return result;
+        }
+        menu.Presented(menu.active.value(), presentedAt);
+        if (reportedColor != menu.active || reportedGeneration != info.generation ||
+            reportedInspector != menu.showInspector)
+        {
+            const bool srgb = info.format == Format::Rgba8Srgb || info.format == Format::Bgra8Srgb;
             std::cout << "Graph overlay presented V2 " << v2.GetValue() << " after V1 "
                       << v1.GetValue() << " with " << stream.draws.size() << " draws and "
-                      << lastSubmission->graph.synchronization.barriers.size() << " barriers"
+                      << lastSubmission->graph.synchronization.barriers.size()
+                      << " barriers; case=" << lastSubmission->caseName
+                      << " color=" << ColorName(*menu.active) << " extent=" << info.extent.width
+                      << 'x' << info.extent.height << " generation=" << info.generation
+                      << " encoding=" << (srgb ? "sRGB" : "UNORM")
+                      << " inspector=" << menu.showInspector << " timeMs="
+                      << std::chrono::duration_cast<std::chrono::milliseconds>(
+                             presentedAt.time_since_epoch())
+                             .count()
                       << std::endl;
-            reportedWindowBackground = appliedBackground;
+            reportedColor = menu.active;
+            reportedGeneration = info.generation;
+            reportedInspector = menu.showInspector;
         }
         return suboptimal && result == rhi::PresentStatus::Presented
                    ? rhi::PresentStatus::Suboptimal

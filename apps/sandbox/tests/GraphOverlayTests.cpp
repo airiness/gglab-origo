@@ -3,6 +3,7 @@
 
 #include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Instance.h>
+#include <origo/rhi/test/TestDevice.h>
 
 #include <algorithm>
 #include <iostream>
@@ -22,7 +23,7 @@ namespace origo::sandbox::tests
         {
             constexpr auto format = rhi::TextureFormat::Rgba8Unorm;
             overlay.SetFormat(format);
-            const auto v1 = overlay.RenderBackground();
+            const auto v1 = overlay.RenderCase(extent);
             const auto stream = showMenu ? overlay.BuildMenu(extent, v1) : DrawStream{};
             Composition frame;
             std::optional<ExternalBuffer> vertices;
@@ -71,6 +72,118 @@ namespace origo::sandbox::tests
             return Take(submitted.captures.front().Read()).bytes;
         }
 
+        static void CheckCaseDrawExtent(GraphOverlay& overlay, rhi::Swapchain& swapchain,
+                                        const rhi::test::TestDevice& fixture)
+        {
+            auto& host = *overlay.m_Impl;
+            const auto& draws = fixture.GetRecordedDraws();
+            const auto firstDraw = draws.size();
+            Require(overlay.RenderWindow(swapchain) == rhi::PresentStatus::Presented &&
+                        draws.size() > firstDraw,
+                    "expected a presented case draw");
+            const auto extent = swapchain.GetInfo().extent;
+            const auto& draw = draws[firstDraw];
+            Require(host.background->desc.width == extent.width &&
+                        host.background->desc.height == extent.height && draw.viewport.x == 0 &&
+                        draw.viewport.y == 0 && draw.viewport.width == extent.width &&
+                        draw.viewport.height == extent.height && draw.scissor.x == 0 &&
+                        draw.scissor.y == 0 && draw.scissor.width == extent.width &&
+                        draw.scissor.height == extent.height,
+                    "V1 texture, recorded viewport and scissor must cover the drawable extent");
+        }
+
+        static int MenuContracts()
+        {
+            constexpr rhi::Extent2D extent{544, 336};
+            rhi::test::TestDevice fixture(kGraphOverlayBindings, true);
+            auto& device = fixture.GetDevice();
+            const auto optional = CheckCaseBindings("Triangle", kDrawTriangleBindings, {1, 1},
+                                                    device.GetBindlessInfo());
+            const auto disabled = CheckCaseBindings("Triangle", kDrawTriangleBindings,
+                                                    kGraphOverlayBindings, std::nullopt);
+            Require(optional && optional->message.find("does not support") != std::string::npos &&
+                        disabled && disabled->message.find("not enabled") != std::string::npos,
+                    "optional case availability must report unsupported and disabled separately");
+            const auto base =
+                rhi::SelectAdapters(fixture.QueryWindowAdapters({8, 3}, std::nullopt));
+            const auto menu =
+                rhi::SelectAdapters(fixture.QueryWindowAdapters({8, 3}, kGraphOverlayBindings));
+            Require(base.attempts.size() == 1 && menu.attempts.empty() &&
+                        menu.candidates.front().rejectionReasons.front().find(
+                            "descriptor capacity") != std::string::npos,
+                    "menu adapter selection must reject insufficient bindless capacity even with "
+                    "presentation");
+            auto swapchain = fixture.MakeSwapchain(extent);
+            {
+                GraphOverlay overlay(device);
+                auto& host = *overlay.m_Impl;
+                Require(!host.lastSubmission &&
+                            overlay.RenderWindow(swapchain) == rhi::PresentStatus::Presented,
+                        "first menu output was not submitted");
+                const auto previous = host.lastSubmission.value();
+                host.menu.requested = SandboxCase::Clear;
+                for (const auto status :
+                     {rhi::AcquireStatus::Timeout, rhi::AcquireStatus::OutOfDate})
+                {
+                    fixture.SkipNextAcquire(status);
+                    const auto result = overlay.RenderWindow(swapchain);
+                    const auto& record = host.lastSubmission.value();
+                    Require(
+                        result == (status == rhi::AcquireStatus::Timeout
+                                       ? std::nullopt
+                                       : std::optional{rhi::PresentStatus::OutOfDate}) &&
+                            host.menu.active == CaseColor::Red && !host.menu.firstRed &&
+                            host.background->state.GetLastUse()->GetValue() ==
+                                fixture.GetLastSubmittedValue() &&
+                            host.lastWindowUse->GetValue() == fixture.GetLastSubmittedValue() &&
+                            record.colorPoint.GetValue() == previous.colorPoint.GetValue() &&
+                            record.outputPoint.GetValue() == previous.outputPoint.GetValue() &&
+                            std::string_view(record.caseName) == "Graph diagnostics",
+                        "a skipped acquisition must keep the prior V2 record and only advance V1");
+                }
+                const auto skipped = fixture.GetLastSubmittedValue();
+                fixture.InvalidateNextPresent();
+                Require(overlay.RenderWindow(swapchain) == rhi::PresentStatus::OutOfDate,
+                        "expected an out-of-date present");
+                const auto& record = host.lastSubmission.value();
+                Require(std::string_view(record.caseName) == "Clear" &&
+                            record.colorPoint.GetValue() == skipped + 1 &&
+                            record.outputPoint.GetValue() == fixture.GetLastSubmittedValue() &&
+                            record.outputPoint.GetValue() == skipped + 2 &&
+                            record.graph.passes.size() == 2 &&
+                            record.graph.passes[0].name == "Composite" &&
+                            record.graph.passes[1].name == "Debug overlay" &&
+                            !record.graph.synchronization.barriers.empty() && !host.menu.firstRed,
+                        "present failure must retain the new output record without starting the "
+                        "red timer");
+                Require(overlay.RenderWindow(swapchain) == rhi::PresentStatus::Presented &&
+                            host.menu.firstRed.has_value(),
+                        "first presented red frame must start the timer");
+                const auto start = *host.menu.firstRed;
+                Require(host.menu.NextColor(start + std::chrono::milliseconds(999)) ==
+                                CaseColor::Red &&
+                            host.menu.NextColor(start + std::chrono::seconds(1)) == CaseColor::Cyan,
+                        "clear transitions at one second from the first presented red");
+                host.menu.requested = SandboxCase::Triangle;
+                fixture.FailNextPipeline();
+                Require(overlay.RenderWindow(swapchain) == rhi::PresentStatus::Presented &&
+                            host.trianglePipelineError &&
+                            std::holds_alternative<GraphicsShader>(host.triangleShader) &&
+                            std::string_view(host.lastSubmission->caseName) == "Clear" &&
+                            host.menu.firstRed == start,
+                        "pipeline failure must preserve the current case and timer");
+                host.menu.requested = SandboxCase::Diagnostics;
+                host.menu.quadrants = true;
+                CheckCaseDrawExtent(overlay, swapchain, fixture);
+                Require(Take(swapchain.Rebuild({624, 368})) == rhi::RebuildStatus::Rebuilt,
+                        "fixture swapchain was not resized");
+                CheckCaseDrawExtent(overlay, swapchain, fixture);
+            }
+            Check(std::move(swapchain).Shutdown());
+            Require(!fixture.HasBackendViolations(), "fake backend reported a lifetime violation");
+            return 0;
+        }
+
         static int Run(rhi::BackendKind backend, const std::optional<rhi::AdapterRequest>& adapter)
         {
             auto instance = Take(rhi::Instance::Create({.backend = backend}));
@@ -101,9 +214,9 @@ namespace origo::sandbox::tests
                         clipped->height == 12,
                     "empty and offscreen clip rectangles must be skipped and partial ones clamped");
                 const auto without = ReadOutput(*overlay.m_Impl, pool, extent, false);
-                overlay.m_Impl->showInspector = false;
+                overlay.m_Impl->menu.showInspector = false;
                 const auto hidden = ReadOutput(*overlay.m_Impl, pool, extent, true);
-                overlay.m_Impl->showInspector = true;
+                overlay.m_Impl->menu.showInspector = true;
                 const auto with = ReadOutput(*overlay.m_Impl, pool, extent, true);
                 const auto expected = Bytes(kBackground);
                 Require(without.size() == size_t{extent.width} * extent.height * expected.size() &&
@@ -134,7 +247,7 @@ namespace origo::sandbox::tests
                         {
                             ++titleText;
                         }
-                        if (x >= kMenu.x + 32 && x < kMenu.x + kMenu.width && y >= kMenu.y + 100 &&
+                        if (x >= kMenu.x + 32 && x < kMenu.x + kMenu.width && y >= kMenu.y + 122 &&
                             y < kMenu.y + kMenu.height)
                         {
                             graphText += std::to_integer<uint8_t>(actual[0]) > 180;
@@ -158,6 +271,10 @@ int main(int argc, char** argv)
 try
 {
     using namespace origo;
+    if (argc == 2 && std::string_view(argv[1]) == "--menu-contracts")
+    {
+        return sandbox::tests::GraphOverlayTestAccess::MenuContracts();
+    }
     const std::string_view backend = argc >= 3 ? argv[2] : "";
     if ((argc != 3 && argc != 5) || std::string_view(argv[1]) != "--backend" ||
         (backend != "vulkan" && backend != "d3d12"))

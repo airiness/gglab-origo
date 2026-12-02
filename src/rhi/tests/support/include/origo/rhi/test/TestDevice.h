@@ -18,7 +18,13 @@ namespace origo::rhi::test
         [[nodiscard]] Swapchain MakeSwapchain(Extent2D extent);
         void RejectNextSubmit();
         void RejectNextPresent();
+        void SkipNextAcquire(AcquireStatus status);
+        void InvalidateNextPresent();
+        [[nodiscard]] std::vector<AdapterCandidate>
+        QueryWindowAdapters(BindlessDesc limits, std::optional<BindlessDesc> request);
         [[nodiscard]] size_t GetPresentAttempts() const;
+        void FailNextPipeline();
+        [[nodiscard]] const std::vector<DrawArguments>& GetRecordedDraws() const;
         void FailNextEnd();
         void FailNextReset();
         void FailNextSubmit(RhiErrorKind fault);

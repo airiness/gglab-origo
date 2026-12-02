@@ -1,0 +1,36 @@
+#pragma once
+
+#include <origo/rhi/Device.h>
+#if ORIGO_SANDBOX_HAS_TRIANGLE
+#include <origo/shader/ShaderContainer.h>
+#endif
+
+#include <filesystem>
+#include <memory>
+
+namespace origo::sandbox
+{
+    struct GraphicsShader
+    {
+        // Stage names and bytecode refer into this immutable container.
+        std::shared_ptr<const std::string> bytes;
+        rhi::PipelineShader vertex, fragment;
+
+        std::variant<rhi::OwnedGraphicsPipeline, rhi::RhiError>
+        Create(rhi::Device& device, rhi::TextureFormat format,
+               rhi::ColorBlendMode blend = rhi::ColorBlendMode::Opaque) const;
+    };
+
+#if ORIGO_SANDBOX_HAS_TRIANGLE
+    struct ShaderProgram
+    {
+        std::filesystem::path artifact;
+        shader::ShaderIdentity identity;
+        uint64_t variant;
+        uint32_t vertexPass, vertexPush, fragmentPass, fragmentPush;
+    };
+
+    std::variant<GraphicsShader, rhi::RhiError> LoadGraphicsShader(const ShaderProgram& program,
+                                                                   rhi::BindlessStrategy binding);
+#endif
+}

@@ -231,8 +231,7 @@ namespace origo::sandbox
                 return CommandLineError{kUsage};
             }
         }
-        if (action == Action::WindowTriangle || action == Action::CaptureTriangle ||
-            action == Action::WindowOverlay)
+        if (action == Action::WindowTriangle || action == Action::CaptureTriangle)
         {
             if (const auto error = GetTriangleBackendError(backend); !error.empty())
             {
