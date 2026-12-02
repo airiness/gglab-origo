@@ -66,7 +66,8 @@ if(ORIGO_BUILD_SANDBOX_OVERLAY)
     set_property(TARGET origo-sandbox-imgui PROPERTY FOLDER "Apps")
     add_library(origo-sandbox-overlay STATIC)
     target_sources(origo-sandbox-overlay PRIVATE
-        GraphOverlay.cpp GraphOverlay.h GraphOverlayImpl.h shaders/GraphOverlayAbi.h)
+        GraphInspector.cpp GraphInspector.h GraphOverlay.cpp GraphOverlay.h GraphOverlayImpl.h
+        shaders/GraphOverlayAbi.h)
     origo_set_msvc_options(origo-sandbox-overlay)
     target_link_libraries(origo-sandbox-overlay
         PUBLIC origo::rendergraph origo-sandbox-imgui PRIVATE origo::shader)
@@ -90,7 +91,8 @@ if(ORIGO_BUILD_SANDBOX_OVERLAY)
     set_property(TARGET origo-sandbox-overlay origo-sandbox-overlay-runtime origo-sandbox-overlay-deploy
         origo-sandbox-overlay-bytecode origo-sandbox-overlay-shader-output-check PROPERTY FOLDER "Apps")
 else()
-    origo_exclude_sources(GraphOverlay.cpp GraphOverlay.h GraphOverlayImpl.h shaders/GraphOverlayAbi.h)
+    origo_exclude_sources(GraphInspector.cpp GraphInspector.h GraphOverlay.cpp GraphOverlay.h
+        GraphOverlayImpl.h shaders/GraphOverlayAbi.h)
 endif()
 target_compile_definitions(origo-sandbox PRIVATE
     ORIGO_SANDBOX_HAS_OVERLAY=$<BOOL:${ORIGO_BUILD_SANDBOX_OVERLAY}>)
@@ -109,6 +111,14 @@ endif()
 origo_source_tree(origo-sandbox .)
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO_BUILD_SANDBOX_OVERLAY)
+    add_executable(origo-sandbox-graph-inspector-tests tests/GraphInspectorTests.cpp)
+    target_include_directories(origo-sandbox-graph-inspector-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(origo-sandbox-graph-inspector-tests PRIVATE origo-sandbox-overlay)
+    origo_set_msvc_options(origo-sandbox-graph-inspector-tests)
+    set_property(TARGET origo-sandbox-graph-inspector-tests PROPERTY FOLDER "Tests")
+    origo_source_tree(origo-sandbox-graph-inspector-tests .)
+    add_test(NAME origo-sandbox-graph-inspector COMMAND origo-sandbox-graph-inspector-tests)
+
     add_executable(origo-sandbox-overlay-tests)
     target_sources(origo-sandbox-overlay-tests PRIVATE
         tests/GraphOverlayTests.cpp Win32ExecutableDirectory.cpp)
@@ -122,7 +132,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO
     set_property(TARGET origo-sandbox-overlay-tests PROPERTY FOLDER "Tests")
     origo_source_tree(origo-sandbox-overlay-tests .)
 else()
-    origo_exclude_sources(tests/GraphOverlayTests.cpp)
+    origo_exclude_sources(tests/GraphInspectorTests.cpp tests/GraphOverlayTests.cpp)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND

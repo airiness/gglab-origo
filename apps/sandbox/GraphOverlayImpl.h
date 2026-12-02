@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GraphInspector.h"
 #include "GraphOverlay.h"
 #include "shaders/GraphOverlayAbi.h"
 
@@ -123,6 +124,19 @@ namespace origo::sandbox
             std::vector<SandboxOverlayAbi::PackedOverlayVertex> vertices;
             std::vector<OverlayDraw> draws;
         };
+
+        struct SubmittedOutput
+        {
+            const char* caseName; // Static Sandbox case label.
+            rhi::SyncPoint colorPoint;
+            rhi::SyncPoint outputPoint;
+            rg::GraphSnapshot graph;
+
+            [[nodiscard]] GraphInspection Inspect() const
+            {
+                return {caseName, colorPoint.GetValue(), outputPoint.GetValue(), graph};
+            }
+        };
     }
 
     struct GraphOverlay::Impl
@@ -154,7 +168,8 @@ namespace origo::sandbox
         std::optional<rhi::TextureFormat> format;
         rhi::OwnedGraphicsPipeline compositePipeline;
         rhi::OwnedGraphicsPipeline overlayPipeline;
-        std::optional<rendergraph::GraphSnapshot> snapshot;
+        std::optional<overlay::SubmittedOutput> lastSubmission;
+        bool showInspector = true;
         std::optional<rhi::SyncPoint> lastWindowUse;
         std::optional<bool> appliedBackground;
         std::optional<bool> reportedWindowBackground;

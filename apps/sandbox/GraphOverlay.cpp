@@ -262,45 +262,6 @@ namespace origo::sandbox
             return stream;
         }
 
-        constexpr const char* HazardName(rg::HazardKind kind)
-        {
-            switch (kind)
-            {
-            case rg::HazardKind::ReadAfterWrite:
-                return "read after write";
-            case rg::HazardKind::WriteAfterRead:
-                return "write after read";
-            case rg::HazardKind::WriteAfterWrite:
-                return "write after write";
-            case rg::HazardKind::LayoutTransition:
-                return "layout transition";
-            case rg::HazardKind::Visibility:
-                return "visibility";
-            }
-            return "unknown";
-        }
-
-        void ShowBarriers(const rg::GraphSnapshot& snapshot, std::optional<rg::PassIndex> pass)
-        {
-            for (const auto& barrier : snapshot.synchronization.barriers)
-            {
-                if (barrier.beforePass != pass)
-                {
-                    continue;
-                }
-                std::string reasons;
-                for (const auto index : barrier.hazards)
-                {
-                    if (!reasons.empty())
-                    {
-                        reasons += ", ";
-                    }
-                    reasons += HazardName(snapshot.synchronization.hazards[index].kind);
-                }
-                ImGui::BulletText("%s - %s", snapshot.resources[barrier.resource].name.c_str(),
-                                  reasons.c_str());
-            }
-        }
     }
 
     GraphOverlay::Impl::Impl(rhi::Device& device)
@@ -439,25 +400,12 @@ namespace origo::sandbox
                 std::cout << "Graph overlay background change queued after V1 " << v1.GetValue()
                           << std::endl;
             }
-            ImGui::Separator();
-            if (snapshot)
+            ImGui::Checkbox("Show graph inspector", &showInspector);
+            if (showInspector)
             {
-                for (rg::PassIndex pass = 0; pass < snapshot->passes.size(); ++pass)
-                {
-                    ImGui::PushID(static_cast<int>(pass));
-                    if (ImGui::TreeNodeEx(snapshot->passes[pass].name.c_str(),
-                                          ImGuiTreeNodeFlags_DefaultOpen))
-                    {
-                        ShowBarriers(*snapshot, pass);
-                        ImGui::TreePop();
-                    }
-                    ImGui::PopID();
-                }
-                if (ImGui::TreeNodeEx("Final target state", ImGuiTreeNodeFlags_DefaultOpen))
-                {
-                    ShowBarriers(*snapshot, std::nullopt);
-                    ImGui::TreePop();
-                }
+                ImGui::Separator();
+                DrawGraphInspector(lastSubmission ? std::optional{lastSubmission->Inspect()}
+                                                  : std::nullopt);
             }
         }
         ImGui::End();
@@ -616,14 +564,15 @@ namespace origo::sandbox
         auto submitted = Take(std::move(submission));
         const auto v2 = submitted.graph.point;
         lastWindowUse = v2;
+        lastSubmission = SubmittedOutput{"Graph diagnostics", v1, v2, std::move(planned)};
         const auto result = Present(swapchain, std::move(submitted.image));
-        snapshot = std::move(planned);
         if (reportedWindowBackground != appliedBackground && !stream.draws.empty() &&
             result != rhi::PresentStatus::OutOfDate)
         {
             std::cout << "Graph overlay presented V2 " << v2.GetValue() << " after V1 "
                       << v1.GetValue() << " with " << stream.draws.size() << " draws and "
-                      << snapshot->synchronization.barriers.size() << " barriers" << std::endl;
+                      << lastSubmission->graph.synchronization.barriers.size() << " barriers"
+                      << std::endl;
             reportedWindowBackground = appliedBackground;
         }
         return suboptimal && result == rhi::PresentStatus::Presented

@@ -91,14 +91,15 @@ draw arguments against the swapchain generation.
 On Windows, configure the Sandbox with `ORIGO_BUILD_RENDERGRAPH=ON`,
 `ORIGO_BUILD_SHADER_SAMPLE=ON` and `ORIGO_BUILD_SANDBOX_OVERLAY=ON`. Run
 `origo-sandbox --graph-overlay --backend vulkan` (or select `d3d12`).
-The window shows the previous output submission's passes and barrier reasons.
+**Show graph inspector** displays the latest submitted output's case, color submission (V1),
+output submission (V2), passes and barrier reasons. Hiding the inspector keeps the menu open.
 Changing **Alternate background (next frame)** updates the next V1 clear.
 
-With `BUILD_TESTING=ON`, CTest runs the RGBA8 pixel comparison using the
-`origo-sandbox-overlay-tests` executable on each configured backend.
+With `BUILD_TESTING=ON`, CTest checks the inspector's displayed text in a standalone ImGui
+context and runs the RGBA8 pixel comparison on each configured backend.
 
 ```powershell
-ctest --test-dir build/windows-vs2026-x64 -C Develop -R '^origo-sandbox-graph-overlay-' --output-on-failure
+ctest --test-dir build/windows-vs2026-x64 -C Develop -R '^origo-sandbox-graph-(inspector|overlay-)' --output-on-failure
 ```
 
 For strict native diagnostics, use the offscreen test executable and the
@@ -115,7 +116,8 @@ python apps/sandbox/tests/run_graph_overlay.py --sandbox $sandbox --backend d3d1
 
 The window checks compare V1 and V2 from the same presentation record at startup
 and after the checkbox changes the background. Add `--desktop-pixels` in a
-visible desktop session to also sample the menu and background on the desktop.
+visible desktop session to hide the inspector, change the background with the menu still open,
+and verify that the inspector text reappears when shown again.
 
 ## Offscreen red/cyan recipe
 

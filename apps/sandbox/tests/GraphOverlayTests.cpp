@@ -64,7 +64,8 @@ namespace origo::sandbox::tests
                                             }),
                     "the overlay must use distinct draw offsets and a same-layout color barrier");
             }
-            overlay.snapshot = std::move(planned);
+            overlay.lastSubmission =
+                SubmittedOutput{"Offscreen overlay", v1, submitted.point, std::move(planned)};
             Wait(overlay.device, submitted.point);
             Require(submitted.captures.size() == 1, "the output color capture was not submitted");
             return Take(submitted.captures.front().Read()).bytes;
@@ -100,16 +101,18 @@ namespace origo::sandbox::tests
                         clipped->height == 12,
                     "empty and offscreen clip rectangles must be skipped and partial ones clamped");
                 const auto without = ReadOutput(*overlay.m_Impl, pool, extent, false);
-                // Seed the snapshot shown by the next menu with a real overlay pass.
-                static_cast<void>(ReadOutput(*overlay.m_Impl, pool, extent, true));
+                overlay.m_Impl->showInspector = false;
+                const auto hidden = ReadOutput(*overlay.m_Impl, pool, extent, true);
+                overlay.m_Impl->showInspector = true;
                 const auto with = ReadOutput(*overlay.m_Impl, pool, extent, true);
                 const auto expected = Bytes(kBackground);
                 Require(without.size() == size_t{extent.width} * extent.height * expected.size() &&
-                            with.size() == without.size(),
-                        "both overlay fixtures must produce tightly packed RGBA8 targets");
+                            hidden.size() == without.size() && with.size() == without.size(),
+                        "overlay fixtures must produce tightly packed RGBA8 targets");
                 size_t changed = 0;
                 size_t titleText = 0;
                 size_t graphText = 0;
+                size_t hiddenGraphText = 0;
                 for (uint32_t y = 0; y < extent.height; ++y)
                 {
                     for (uint32_t x = 0; x < extent.width; ++x)
@@ -131,15 +134,16 @@ namespace origo::sandbox::tests
                         {
                             ++titleText;
                         }
-                        if (x >= kMenu.x + 32 && x < kMenu.x + kMenu.width && y >= kMenu.y + 64 &&
-                            y < kMenu.y + kMenu.height && std::to_integer<uint8_t>(actual[0]) > 180)
+                        if (x >= kMenu.x + 32 && x < kMenu.x + kMenu.width && y >= kMenu.y + 100 &&
+                            y < kMenu.y + kMenu.height)
                         {
-                            ++graphText;
+                            graphText += std::to_integer<uint8_t>(actual[0]) > 180;
+                            hiddenGraphText += std::to_integer<uint8_t>(hidden[offset]) > 180;
                         }
                     }
                 }
-                Require(changed > 0 && titleText > 0 && graphText > 0,
-                        "the menu, title or graph diagnostics were not drawn");
+                Require(changed > 0 && titleText > 0 && graphText > 0 && hiddenGraphText == 0,
+                        "the menu must draw inspector text only when the panel is visible");
                 std::cout << "Graph overlay RGBA8 " << extent.width << 'x' << extent.height << ": "
                           << changed
                           << " menu pixels changed, all pixels outside the menu preserved\n";

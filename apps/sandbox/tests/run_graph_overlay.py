@@ -71,9 +71,20 @@ def check_window(child, log, desktop_pixels):
         print(f"Window background {background}, menu title band {title}")
         return True
 
+    def inspector_visible(expected):
+        # Sample the text rows below the two fixed menu controls.
+        points = [(x, y) for y in range(94, 125, 4) for x in range(28, 144, 5)]
+        samples = window.desktop_pixels(extra_points=points)
+        if not samples:
+            return False
+        visible = any(min(sample["rgb"]) > 180 for sample in samples[-len(points):])
+        return visible == expected
+
     if desktop_pixels:
         window.expose_for_sampling()
-        wait_for(child, lambda: check_pixels(False))
+        wait_for(child, lambda: check_pixels(False) and inspector_visible(True))
+        window.click(32, 72)
+        wait_for(child, lambda: inspector_visible(False))
     # The menu is fixed at (16, 16) and its first control is the background checkbox.
     window.click(32, 48)
     wait_for(child, lambda: "Graph overlay background alternate at V1 " in text())
@@ -84,6 +95,9 @@ def check_window(child, log, desktop_pixels):
     wait_for(child, lambda: check_presented_frame(text(), first_v1=int(applied[1])))
     if desktop_pixels:
         wait_for(child, lambda: check_pixels(True))
+        window.click(32, 72)
+        wait_for(child, lambda: inspector_visible(True))
+        print("Inspector text hidden during background change and visible again after reopening")
     window.close()
 
 
