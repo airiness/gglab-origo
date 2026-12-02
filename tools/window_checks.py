@@ -19,7 +19,6 @@ CLEANUP = (r"cleanup: " + _IMAGE_ID + r", graphics timeline (?P<timeline_value>\
 _PRESENTATION_FIELDS = (r"image (?P<index>\d+), graphics timeline (?P<timeline_value>\d+), "
                         r"generation (?P<generation>\d+), acquisition (?P<acquisition>\d+)")
 PRESENTED = r"Presented (?P<batch>red|cyan|triangle): " + _PRESENTATION_FIELDS
-# The presentation engine took the image back without showing it.
 OUT_OF_DATE = r"Present out of date \((?P<batch>red|cyan|triangle)\): " + _PRESENTATION_FIELDS
 SWAPCHAIN = (r"Swapchain generation (?P<generation>\d+): (?P<width>\d+)x(?P<height>\d+), "
              r"(?P<format>[^,]+), (?P<image_count>\d+) images, (?P<mode>FIFO|MAILBOX)")

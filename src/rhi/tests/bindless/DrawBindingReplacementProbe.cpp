@@ -34,7 +34,7 @@ namespace origo::rhi::test
         constexpr Pixel kFirstColor{17, 33, 65, 255};
         constexpr Pixel kSecondColor{17, 33, 113, 255};
         constexpr Pixel kSwizzledColor{113, 129, 33, 255};
-        constexpr TextureDesc kTarget{8, 8};
+        const TextureDesc kTarget{8, 8};
         constexpr std::array<float, 4> kClear{0, 0, 0, 1};
         constexpr AccessScope kColorWrite{PipelineStage::ColorAttachmentOutput,
                                           Access::ColorAttachmentWrite};
@@ -153,7 +153,7 @@ namespace origo::rhi::test
                     .scissor = {0, 0, extent.width, extent.height}};
         }
 
-        constexpr auto kOffscreenDraw = FullDraw({kTarget.width, kTarget.height});
+        const auto kOffscreenDraw = FullDraw({kTarget.width, kTarget.height});
 
         void BeginOffscreen(CommandList& list, const OffscreenResult& result)
         {

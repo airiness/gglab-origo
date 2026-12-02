@@ -1,7 +1,5 @@
 #pragma once
 
-#include "ExitCode.h"
-
 #include <origo/rhi/Bindless.h>
 #include <origo/rhi/Swapchain.h>
 
@@ -9,7 +7,11 @@
 
 namespace origo::sandbox
 {
-    struct OverlayCheckOptions;
+    namespace tests
+    {
+        struct GraphOverlayTestAccess;
+    }
+
     inline constexpr rhi::BindlessDesc kGraphOverlayBindings{128, 4};
 
     class GraphOverlay
@@ -26,10 +28,8 @@ namespace origo::sandbox
         std::optional<rhi::PresentStatus> RenderWindow(rhi::Swapchain& swapchain);
 
     private:
-        friend ExitCode RunGraphOverlayCheck(const OverlayCheckOptions& options);
+        friend struct tests::GraphOverlayTestAccess;
         struct Impl;
         std::unique_ptr<Impl> m_Impl;
     };
-
-    ExitCode RunGraphOverlayCheck(const OverlayCheckOptions& options);
 }

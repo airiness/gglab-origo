@@ -158,7 +158,6 @@ namespace origo::rhi::fake
         bool supportsBindless = true;
         BindlessDesc bindlessLimits;
 
-        // Used by the fake objects.
         struct Planned
         {
             Operation operation;

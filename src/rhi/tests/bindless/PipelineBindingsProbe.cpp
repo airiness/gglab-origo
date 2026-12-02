@@ -23,7 +23,7 @@ namespace origo::rhi::test
                       ids::kDefaultComputePushSizeBytes == sizeof(BindlessProbeAbi::PushData));
 
         constexpr uint64_t kWordBytes = sizeof(uint32_t);
-        constexpr TextureDesc kColorTarget{8, 8};
+        const TextureDesc kColorTarget{8, 8};
         constexpr AccessScope kShaderWrite{PipelineStage::ComputeShader, Access::ShaderReadWrite};
         constexpr AccessScope kColorWrite{PipelineStage::ColorAttachmentOutput,
                                           Access::ColorAttachmentWrite};
@@ -144,7 +144,7 @@ namespace origo::rhi::test
 
             ReadbackRecord Record(CommandList& list, GraphicsPipelineHandle pipeline) const
             {
-                constexpr DrawArguments arguments{
+                const DrawArguments arguments{
                     .vertexCount = 3,
                     .viewport = {0, 0, static_cast<float>(kColorTarget.width),
                                  static_cast<float>(kColorTarget.height)},

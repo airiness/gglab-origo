@@ -26,9 +26,9 @@ namespace origo::rhi::test
         static_assert(ids::kDefaultVertexPushSizeBytes == sizeof(SampledTextureIndices) &&
                       ids::kDefaultFragmentPushSizeBytes == sizeof(SampledTextureIndices));
 
-        constexpr TextureDesc kSampledTexture{
-            1, 1, TextureFormat::Rgba8Unorm, TextureUsage::Sampled | TextureUsage::CopyDestination};
-        constexpr TextureDesc kColorTarget{32, 16};
+        const TextureDesc kSampledTexture{1, 1, TextureFormat::Rgba8Unorm,
+                                          TextureUsage::Sampled | TextureUsage::CopyDestination};
+        const TextureDesc kColorTarget{32, 16};
         constexpr Pixel kBackground{0, 0, 0, 255};
         constexpr std::array kTexels{Pixel{0, 51, 0, 255}, Pixel{128, 102, 0, 255},
                                      Pixel{255, 204, 0, 255}};
@@ -233,8 +233,8 @@ namespace origo::rhi::test
         {
             constexpr auto usage = TextureUsage::ColorAttachment | TextureUsage::CopySource |
                                    TextureUsage::CopyDestination | TextureUsage::Sampled;
-            constexpr TextureDesc desc{5, 3, TextureFormat::Rgba8Unorm, usage, {}, 2, 2};
-            constexpr TextureDesc depthDesc{
+            const TextureDesc desc{5, 3, TextureFormat::Rgba8Unorm, usage, {}, 2, 2};
+            const TextureDesc depthDesc{
                 5, 3, TextureFormat::D32Float, TextureUsage::DepthAttachment, {}, 2, 2};
             constexpr std::array selections{TextureSubresource{0, 0}, TextureSubresource{1, 0},
                                             TextureSubresource{0, 1}, TextureSubresource{1, 1}};

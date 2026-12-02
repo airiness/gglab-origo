@@ -14,7 +14,7 @@ namespace origo::sandbox
     {
         constexpr std::string_view kUsage =
             "Usage:\n"
-            "  origo-sandbox [--window] [--background] [--backend <backend>] [--adapter <id>]\n"
+            "  origo-sandbox [--background] [--backend <backend>] [--adapter <id>]\n"
             "  origo-sandbox --list-adapters [--backend <backend>]\n"
             "  origo-sandbox --capture-clears R G B A R G B A [--readback-row-alignment <bytes>]\n"
             "                [--backend <backend>] [--adapter <id>]\n"
@@ -27,13 +27,11 @@ namespace origo::sandbox
 
         enum class Action
         {
-            Window,
             ListAdapters,
             Capture,
             WindowTriangle,
             CaptureTriangle,
-            WindowOverlay,
-            CheckOverlay
+            WindowOverlay
         };
 
         std::string_view GetTriangleBackendError(rhi::BackendKind backend)
@@ -83,7 +81,6 @@ namespace origo::sandbox
                "Options:\n"
                "  -h, --help                 Show this help and exit.\n"
                "  --list-adapters            List adapters and capabilities.\n"
-               "  --window                   Explicitly open the window.\n"
                "  --background               Open the window without activating it.\n"
                "  --capture-clears           Read back two clears with RGBA channels in [0, 1].\n"
                "  --readback-row-alignment   Request power-of-two row alignment for captures.\n"
@@ -99,9 +96,7 @@ namespace origo::sandbox
         output << "  --execution <manual|graph> Choose the offscreen triangle execution path.\n";
 #endif
 #if ORIGO_SANDBOX_HAS_OVERLAY
-        output
-            << "  --graph-overlay            Open the RenderGraph debug overlay in a window.\n"
-               "  --verify-graph-overlay     Compare offscreen pixels with and without the menu.\n";
+        output << "  --graph-overlay            Open the RenderGraph debug overlay in a window.\n";
 #endif
         output << "\nBackends in this build: " << availableBackends
                << " (default: " << defaultBackend << ")\n";
@@ -155,10 +150,6 @@ namespace origo::sandbox
                 backend = *found;
                 backendSet = true;
             }
-            else if (arg == "--window" && !action)
-            {
-                action = Action::Window;
-            }
             else if (kHasDrawTriangleShaders && arg == "--draw-triangle" && !action)
             {
                 action = Action::WindowTriangle;
@@ -171,10 +162,6 @@ namespace origo::sandbox
             else if (arg == "--graph-overlay" && !action)
             {
                 action = Action::WindowOverlay;
-            }
-            else if (arg == "--verify-graph-overlay" && !action)
-            {
-                action = Action::CheckOverlay;
             }
 #endif
             else if (arg == "--execution" && !execution && i + 1 < argc)
@@ -245,7 +232,7 @@ namespace origo::sandbox
             }
         }
         if (action == Action::WindowTriangle || action == Action::CaptureTriangle ||
-            action == Action::WindowOverlay || action == Action::CheckOverlay)
+            action == Action::WindowOverlay)
         {
             if (const auto error = GetTriangleBackendError(backend); !error.empty())
             {
@@ -280,14 +267,6 @@ namespace origo::sandbox
                 return CommandLineError{kUsage};
             }
             return ListAdaptersCommand{backend};
-        }
-        if (action == Action::CheckOverlay)
-        {
-            if (background)
-            {
-                return CommandLineError{kUsage};
-            }
-            return OverlayCheckOptions{backend, requestedAdapter};
         }
         return WindowOptions{backend, requestedAdapter, background,
                              action == Action::WindowTriangle, action == Action::WindowOverlay};

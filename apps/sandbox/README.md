@@ -15,7 +15,7 @@ without the debugger.
 |---|---|
 | `--help` or `-h` | Use on its own to show the command-line options and the backends in this build. |
 | `--list-adapters` | List the selected runtime, GPU identities, backend capabilities and adapter rejection reasons. |
-| none or `--window` | On Windows, render red for about one second, then cyan until the window is closed. |
+| No action argument | On Windows, render red for about one second, then cyan until the window is closed. |
 | `--background` | Open the window without activating it. |
 | `--capture-clears R G B A R G B A` | Clear the 7×5 RGBA8 target to two colors in turn and print both readbacks for the recipe runner. Channels are in [0, 1]. |
 | `--draw-triangle` | Present the shader sample in a window. |
@@ -94,17 +94,28 @@ On Windows, configure the Sandbox with `ORIGO_BUILD_RENDERGRAPH=ON`,
 The window shows the previous output submission's passes and barrier reasons.
 Changing **Alternate background (next frame)** updates the next V1 clear.
 
-Run `origo-sandbox --verify-graph-overlay --backend vulkan` for the RGBA8
-pixel comparison with the overlay on and off. To verify native diagnostics
-and the window control from a Windows desktop session:
+With `BUILD_TESTING=ON`, CTest runs the RGBA8 pixel comparison using the
+`origo-sandbox-overlay-tests` executable on each configured backend.
 
 ```powershell
+ctest --test-dir build/windows-vs2026-x64 -C Develop -R '^origo-sandbox-graph-overlay-' --output-on-failure
+```
+
+For strict native diagnostics, use the offscreen test executable and the
+interactive Sandbox. Run the window checks from a Windows desktop session.
+
+```powershell
+$overlayTest = './build/windows-vs2026-x64/Develop/origo-sandbox-overlay-tests.exe'
+$sandbox = './build/windows-vs2026-x64/Develop/origo-sandbox.exe'
+python apps/sandbox/tests/run_graph_overlay.py --overlay-test $overlayTest --backend vulkan --strict-validation
+python apps/sandbox/tests/run_graph_overlay.py --overlay-test $overlayTest --backend d3d12 --strict-validation
 python apps/sandbox/tests/run_graph_overlay.py --sandbox $sandbox --backend vulkan --window --strict-validation
 python apps/sandbox/tests/run_graph_overlay.py --sandbox $sandbox --backend d3d12 --window --strict-validation
 ```
 
-Add `--desktop-pixels` in a visible desktop session to sample the menu and
-the background before and after the checkbox changes it.
+The window checks compare V1 and V2 from the same presentation record at startup
+and after the checkbox changes the background. Add `--desktop-pixels` in a
+visible desktop session to also sample the menu and background on the desktop.
 
 ## Offscreen red/cyan recipe
 

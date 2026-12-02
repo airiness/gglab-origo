@@ -18,7 +18,9 @@ namespace origo::sandbox
     {
         using Json = nlohmann::json;
 
-        constexpr rhi::TextureDesc kCaptureTarget{7, 5, kCaptureFormat};
+        constexpr rhi::Extent2D kCaptureExtent{7, 5};
+        const rhi::TextureDesc kCaptureTarget{kCaptureExtent.width, kCaptureExtent.height,
+                                              kCaptureFormat};
         constexpr rhi::AccessScope kNoAccess{rhi::PipelineStage::None, rhi::Access::None};
         // Discarded contents need no access, but the first write still follows the swapchain
         // acquire wait at color attachment output.
@@ -175,8 +177,8 @@ namespace origo::sandbox
             const auto copyPass = graph.AddPass("ReadColor", PassKind::Copy);
             const auto source =
                 graph.Read(copyPass, color1.version, {Usage::CopySource}, TextureRange{});
-            std::array<rhi::BufferRange, kCaptureTarget.height> rows{};
-            constexpr auto rowBytes = rhi::GetRgba8RowBytes(kCaptureTarget.width);
+            std::array<rhi::BufferRange, kCaptureExtent.height> rows{};
+            constexpr auto rowBytes = rhi::GetRgba8RowBytes(kCaptureExtent.width);
             for (size_t row = 0; row < rows.size(); ++row)
             {
                 rows[row] = {layout.offsetBytes + row * layout.rowPitchBytes, rowBytes};
@@ -391,9 +393,7 @@ namespace origo::sandbox
         rendergraph::ImportedResource readbackState(buffer);
 #endif
         const auto draw =
-            pipeline
-                ? std::optional{ColorDraw{*pipeline, {kCaptureTarget.width, kCaptureTarget.height}}}
-                : std::nullopt;
+            pipeline ? std::optional{ColorDraw{*pipeline, kCaptureExtent}} : std::nullopt;
         auto before = rhi::ImageLayout::Undefined;
         for (size_t i = 0; i < colors.size(); ++i)
         {

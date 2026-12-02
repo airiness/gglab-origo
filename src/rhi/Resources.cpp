@@ -370,7 +370,7 @@ namespace origo::rhi
         {
             return std::move(*error);
         }
-        // Copy the metadata before acquiring the native mapping.
+        // Copy before Map so a failed allocation cannot leave the native buffer mapped.
         auto textureCopy = copy->textureCopy;
         auto mapped = buffer->backend->Map(copy->offsetBytes, copy->sizeBytes);
         if (auto* error = std::get_if<RhiError>(&mapped))

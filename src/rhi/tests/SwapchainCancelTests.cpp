@@ -166,7 +166,6 @@ namespace origo::rhi::tests
                 // A recorded list keeps its reservation; otherwise the return reserves the next
                 // value. Either way it follows the last completed point.
                 const auto record = DescribeImage(returned->image, returned->point);
-                // The moved-from token no longer names the image.
                 const auto repeated = swapchain.CancelAcquired(std::move(image));
                 if (record.timelineValue != lastValue + 1 ||
                     !IsUsageError(std::get_if<RhiError>(&repeated)))

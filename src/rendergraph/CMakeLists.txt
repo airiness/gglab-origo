@@ -53,6 +53,12 @@ else()
     origo_exclude_sources(tests/ExecutionTests.cpp)
 endif()
 
+if(PROJECT_IS_TOP_LEVEL AND WIN32 AND BUILD_TESTING AND TARGET origo-rhi-bindless-shaders)
+    add_subdirectory(tests)
+else()
+    origo_exclude_sources(tests/GraphPasses.cpp)
+endif()
+
 if(PROJECT_IS_TOP_LEVEL)
     get_target_property(origo_graph_public_headers origo_rendergraph HEADER_SET)
     foreach(header IN LISTS origo_graph_public_headers)

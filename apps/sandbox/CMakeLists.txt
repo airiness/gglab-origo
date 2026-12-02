@@ -64,12 +64,18 @@ if(ORIGO_BUILD_SANDBOX_OVERLAY)
         "${origo_imgui_SOURCE_DIR}/imgui_widgets.cpp")
     target_include_directories(origo-sandbox-imgui SYSTEM PUBLIC "${origo_imgui_SOURCE_DIR}")
     set_property(TARGET origo-sandbox-imgui PROPERTY FOLDER "Apps")
-    target_link_libraries(origo-sandbox PRIVATE origo-sandbox-imgui)
-    target_sources(origo-sandbox PRIVATE GraphOverlay.cpp GraphOverlay.h shaders/GraphOverlayAbi.h)
-    origo_add_shaders(origo-sandbox MANIFEST shaders/programs.json
+    add_library(origo-sandbox-overlay STATIC)
+    target_sources(origo-sandbox-overlay PRIVATE
+        GraphOverlay.cpp GraphOverlay.h GraphOverlayImpl.h shaders/GraphOverlayAbi.h)
+    origo_set_msvc_options(origo-sandbox-overlay)
+    target_link_libraries(origo-sandbox-overlay
+        PUBLIC origo::rendergraph origo-sandbox-imgui PRIVATE origo::shader)
+    target_link_libraries(origo-sandbox PRIVATE origo-sandbox-overlay)
+    origo_add_shaders(origo-sandbox-overlay MANIFEST shaders/programs.json
         DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/overlay/$<CONFIG>")
-    get_target_property(overlayShaders origo-sandbox ORIGO_SHADER_DEPLOY_DIRECTORY)
-    add_custom_target(origo-sandbox-overlay-deploy
+    get_target_property(overlayShaders origo-sandbox-overlay ORIGO_SHADER_DEPLOY_DIRECTORY)
+    origo_source_tree(origo-sandbox-overlay .)
+    add_custom_target(origo-sandbox-overlay-runtime
         COMMAND "${CMAKE_COMMAND}"
             "-DINPUT=${overlayShaders}/SandboxOverlay/Overlay.orsc"
             "-DOUTPUT=$<TARGET_FILE_DIR:origo-sandbox>/shaders/SandboxOverlay/Overlay.orsc"
@@ -79,12 +85,12 @@ if(ORIGO_BUILD_SANDBOX_OVERLAY)
             "-DOUTPUT=$<TARGET_FILE_DIR:origo-sandbox>/shaders/SandboxOverlay/Composite.orsc"
             -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake"
         VERBATIM)
-    add_dependencies(origo-sandbox-overlay-deploy origo-sandbox-deploy)
-    add_dependencies(origo-sandbox origo-sandbox-overlay-deploy)
-    set_property(TARGET origo-sandbox-overlay-deploy origo-sandbox-deploy
-        origo-sandbox-bytecode origo-sandbox-shader-output-check PROPERTY FOLDER "Apps")
+    add_dependencies(origo-sandbox-overlay-runtime origo-sandbox-overlay-deploy)
+    add_dependencies(origo-sandbox origo-sandbox-overlay-runtime)
+    set_property(TARGET origo-sandbox-overlay origo-sandbox-overlay-runtime origo-sandbox-overlay-deploy
+        origo-sandbox-overlay-bytecode origo-sandbox-overlay-shader-output-check PROPERTY FOLDER "Apps")
 else()
-    origo_exclude_sources(GraphOverlay.cpp GraphOverlay.h shaders/GraphOverlayAbi.h)
+    origo_exclude_sources(GraphOverlay.cpp GraphOverlay.h GraphOverlayImpl.h shaders/GraphOverlayAbi.h)
 endif()
 target_compile_definitions(origo-sandbox PRIVATE
     ORIGO_SANDBOX_HAS_OVERLAY=$<BOOL:${ORIGO_BUILD_SANDBOX_OVERLAY}>)
@@ -101,6 +107,23 @@ if(ORIGO_ENABLE_D3D12)
     origo_deploy_agility_sdk(origo-sandbox)
 endif()
 origo_source_tree(origo-sandbox .)
+
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO_BUILD_SANDBOX_OVERLAY)
+    add_executable(origo-sandbox-overlay-tests)
+    target_sources(origo-sandbox-overlay-tests PRIVATE
+        tests/GraphOverlayTests.cpp Win32ExecutableDirectory.cpp)
+    target_include_directories(origo-sandbox-overlay-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(origo-sandbox-overlay-tests PRIVATE origo-sandbox-overlay)
+    origo_set_msvc_options(origo-sandbox-overlay-tests)
+    if(ORIGO_ENABLE_D3D12)
+        origo_deploy_agility_sdk(origo-sandbox-overlay-tests)
+    endif()
+    add_dependencies(origo-sandbox-overlay-tests origo-sandbox-overlay-runtime)
+    set_property(TARGET origo-sandbox-overlay-tests PROPERTY FOLDER "Tests")
+    origo_source_tree(origo-sandbox-overlay-tests .)
+else()
+    origo_exclude_sources(tests/GraphOverlayTests.cpp)
+endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND
    (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
@@ -127,11 +150,11 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND
                         --sandbox "$<TARGET_FILE:origo-sandbox>" --backend "${backend}" --compare-graph)
             set_tests_properties(${testName} PROPERTIES LABELS "gpu;sandbox" SKIP_RETURN_CODE 77 TIMEOUT 75)
         endif()
-        if(ORIGO_BUILD_SANDBOX_OVERLAY)
+        if(TARGET origo-sandbox-overlay-tests)
             set(testName "origo-sandbox-graph-overlay-${backend}")
             add_test(NAME ${testName}
                 COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_graph_overlay.py"
-                    --sandbox "$<TARGET_FILE:origo-sandbox>" --backend "${backend}")
+                    --overlay-test "$<TARGET_FILE:origo-sandbox-overlay-tests>" --backend "${backend}")
             set_tests_properties(${testName} PROPERTIES LABELS "gpu;sandbox" SKIP_RETURN_CODE 77 TIMEOUT 30)
         endif()
     endforeach()

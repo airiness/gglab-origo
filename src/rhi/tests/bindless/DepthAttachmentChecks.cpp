@@ -14,9 +14,9 @@ namespace origo::rhi::test
         using tests::Take;
 
         constexpr uint32_t kExtent = 8;
-        constexpr TextureDesc kColor{kExtent, kExtent};
-        constexpr TextureDesc kDepth{kExtent, kExtent, TextureFormat::D32Float,
-                                     TextureUsage::DepthAttachment};
+        const TextureDesc kColor{kExtent, kExtent};
+        const TextureDesc kDepth{kExtent, kExtent, TextureFormat::D32Float,
+                                 TextureUsage::DepthAttachment};
         constexpr AccessScope kColorWrite{PipelineStage::ColorAttachmentOutput,
                                           Access::ColorAttachmentWrite};
         constexpr AccessScope kDepthReadWrite{PipelineStage::DepthTests,

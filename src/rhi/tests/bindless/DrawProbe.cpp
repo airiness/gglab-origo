@@ -48,7 +48,7 @@ namespace origo::rhi::test
         constexpr uint32_t kExtent = 16;
         constexpr uint32_t kVertexCounts = 5;
         constexpr uint32_t kVerticesPerTriangle = 3;
-        constexpr TextureDesc kTarget{kExtent, kExtent};
+        const TextureDesc kTarget{kExtent, kExtent};
         constexpr std::array<uint8_t, 4> kBackground{0, 0, 0, 255};
         constexpr std::array<uint8_t, 4> kTriangle{0, 255, 0, 255};
         constexpr AccessScope kColorWrite{PipelineStage::ColorAttachmentOutput,
@@ -398,7 +398,7 @@ namespace origo::rhi::test
     {
         constexpr uint32_t kWidth = 32;
         constexpr uint32_t kHeight = 16;
-        constexpr TextureDesc target{kWidth, kHeight};
+        const TextureDesc target{kWidth, kHeight};
         constexpr DrawArguments control{.vertexCount = kVerticesPerTriangle,
                                         .instanceCount = 2,
                                         .viewport = {0, 0, kWidth, kHeight},

@@ -10,7 +10,7 @@ namespace origo::rendergraph::detail
     void NormalizeImportSnapshot(ImportSnapshot& snapshot, const PlannedResource& resource);
     [[nodiscard]] bool Contains(const ResourceRange& outer, const ResourceRange& inner);
     [[nodiscard]] bool RangeLess(const ResourceRange& left, const ResourceRange& right);
-    // Compute the exclusive end of a checked byte range.
+    // Requires a validated byte range.
     [[nodiscard]] constexpr uint64_t BufferRangeEnd(rhi::BufferRange range)
     {
         return range.offsetBytes + range.sizeBytes;
