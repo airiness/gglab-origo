@@ -15,8 +15,9 @@ Executables linked to the Vulkan backend need the system `vulkan-1.dll` at
 startup, even when you select D3D12. To run Vulkan, use a loader and graphics
 driver that support Vulkan 1.4.
 
-Open the solution with [open-vs.bat](open-vs.bat). The launcher looks for VS 2026
-first and falls back to VS 2022 if no installation has the required tools.
+Run [open-vs.bat](open-vs.bat) without arguments to choose **All**, **Sandbox**,
+**RHI**, or **RenderGraph**. The launcher looks for VS 2026 first and falls back
+to VS 2022 if no installation has the required tools.
 Pass `windows-vs2026-x64` for VS 2026 or `windows-x64` for VS 2022 to select
 that version explicitly. The launcher refreshes the solution on each run.
 Use `open-vs.bat sandbox` to open the Sandbox and its project dependencies.

@@ -1,9 +1,31 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
+set "workspace=%~1"
+if not defined workspace (
+    if not "%~2"=="" goto usage
+    echo Origo Development Workspace
+    echo.
+    echo 1. All
+    echo 2. Sandbox
+    echo 3. RHI
+    echo 4. RenderGraph
+    echo.
+    "%SystemRoot%\System32\choice.exe" /C 1234 /N /M "Select a workspace [1-4] "
+    if errorlevel 5 exit /b 1
+    if not errorlevel 1 exit /b 0
+    if errorlevel 4 (
+        set "workspace=rendergraph"
+    ) else if errorlevel 3 (
+        set "workspace=rhi"
+    ) else if errorlevel 2 (
+        set "workspace=sandbox"
+    )
+)
+
 set "filterName="
-if "%~1"=="sandbox" set "filterName=Sandbox"
-if "%~1"=="rhi" set "filterName=RHI"
-if "%~1"=="rendergraph" set "filterName=RenderGraph"
+if "%workspace%"=="sandbox" set "filterName=Sandbox"
+if "%workspace%"=="rhi" set "filterName=RHI"
+if "%workspace%"=="rendergraph" set "filterName=RenderGraph"
 set "preset=%~1"
 if defined filterName (
     set "preset="
@@ -61,7 +83,7 @@ if errorlevel 1 (
     echo Install Python 3.8 or newer to generate the solution filter. 1>&2
     goto failed
 )
-%pythonCommand% "%~dp0tools\generate_vs_filter.py" "%solution%" "%~1"
+%pythonCommand% "%~dp0tools\generate_vs_filter.py" "%solution%" "%workspace%"
 if errorlevel 1 goto failed
 set "openPath=%buildDir%\Origo.%filterName%.slnf"
 
