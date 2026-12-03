@@ -16,10 +16,13 @@ startup, even when you select D3D12. To run Vulkan, use a loader and graphics
 driver that support Vulkan 1.4.
 
 Run [open-vs.bat](open-vs.bat) without arguments to choose **All**, **Sandbox**,
-**RHI**, or **RenderGraph**. The launcher looks for VS 2026 first and falls back
-to VS 2022 if no installation has the required tools.
+**RHI**, or **RenderGraph**. If both Visual Studio versions are available, the
+next menu offers **Auto** (prefers VS 2026), **VS 2026**, and **VS 2022**. If one
+version is available, the launcher uses it directly. It prints the selected
+CMake preset before configuring the build tree.
 Pass `windows-vs2026-x64` for VS 2026 or `windows-x64` for VS 2022 to select
-that version explicitly. The launcher refreshes the solution on each run.
+that version explicitly. With arguments, the launcher opens directly and
+prefers VS 2026 when no preset is specified. It refreshes the solution on each run.
 Use `open-vs.bat sandbox` to open the Sandbox and its project dependencies.
 `open-vs.bat rhi` and `open-vs.bat rendergraph` open the respective modules,
 their test projects, and their dependencies. Each workspace uses the same

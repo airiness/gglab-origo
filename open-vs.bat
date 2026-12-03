@@ -1,8 +1,10 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 set "workspace=%~1"
+set "interactive="
 if not defined workspace (
     if not "%~2"=="" goto usage
+    set "interactive=1"
     echo Origo Development Workspace
     echo.
     echo 1. All
@@ -26,43 +28,56 @@ set "filterName="
 if "%workspace%"=="sandbox" set "filterName=Sandbox"
 if "%workspace%"=="rhi" set "filterName=RHI"
 if "%workspace%"=="rendergraph" set "filterName=RenderGraph"
-set "preset=%~1"
+set "requestedPreset=%~1"
 if defined filterName (
-    set "preset="
+    set "requestedPreset="
     if not "%~2"=="" (
         if not "%~2"=="--preset" goto usage
         if "%~3"=="" goto usage
         if not "%~4"=="" goto usage
-        set "preset=%~3"
+        set "requestedPreset=%~3"
     ) else if not "%~3"=="" goto usage
 ) else if not "%~2"=="" goto usage
-set "requestedPreset=%preset%"
-if not defined preset set "preset=windows-vs2026-x64"
-
-:findStudio
-if "%preset%"=="windows-vs2026-x64" (
-    set "vsRange=[18.0,19.0)"
-    set "solutionName=Origo.slnx"
-) else if "%preset%"=="windows-x64" (
-    set "vsRange=[17.0,18.0)"
-    set "solutionName=Origo.sln"
-) else (
-    goto usage
+if defined requestedPreset (
+    if not "%requestedPreset%"=="windows-vs2026-x64" if not "%requestedPreset%"=="windows-x64" goto usage
 )
 
-set "vsDir="
-pushd "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer" >nul 2>&1
-if errorlevel 1 goto missingStudio
-for /f "delims=" %%I in ('.\vswhere.exe -latest -version "%vsRange%" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.VC.CMake.Project -property installationPath') do set "vsDir=%%I"
-popd
-if defined vsDir goto configure
-if defined requestedPreset goto missingStudio
-if "%preset%"=="windows-x64" goto missingStudio
+set "vs2026Dir="
+set "vs2022Dir="
+if not "%requestedPreset%"=="windows-x64" call :detectStudio "[18.0,19.0)" vs2026Dir
+if not defined interactive if defined vs2026Dir goto useVS2026
+if not "%requestedPreset%"=="windows-vs2026-x64" call :detectStudio "[17.0,18.0)" vs2022Dir
+if not defined vs2026Dir (
+    if defined vs2022Dir goto useVS2022
+    goto missingStudio
+)
+if not defined vs2022Dir goto useVS2026
+
+echo.
+echo Visual Studio version
+echo.
+echo 1. Auto (prefer VS 2026)
+echo 2. VS 2026
+echo 3. VS 2022
+echo.
+"%SystemRoot%\System32\choice.exe" /C 123 /N /M "Select a Visual Studio version [1-3] "
+if errorlevel 4 exit /b 1
+if not errorlevel 1 exit /b 0
+if errorlevel 3 goto useVS2022
+
+:useVS2026
+set "vsDir=%vs2026Dir%"
+set "preset=windows-vs2026-x64"
+set "solutionName=Origo.slnx"
+goto configure
+
+:useVS2022
+set "vsDir=%vs2022Dir%"
 set "preset=windows-x64"
-goto findStudio
+set "solutionName=Origo.sln"
 
 :configure
-echo Configuring %preset%
+echo Using CMake preset %preset%
 set "cmake=%vsDir%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
 "%cmake%" --preset "%preset%" -S "%~dp0."
 if errorlevel 1 goto failed
@@ -93,6 +108,17 @@ start "" "%vsDir%\Common7\IDE\devenv.exe" "%openPath%"
 if errorlevel 1 goto failed
 exit /b 0
 
+:detectStudio
+pushd "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer" >nul 2>&1
+if errorlevel 1 exit /b 0
+if exist ".\vswhere.exe" (
+    for /f "delims=" %%I in ('.\vswhere.exe -latest -version "%~1" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.VC.CMake.Project -property installationPath') do (
+        if exist "%%I\Common7\IDE\devenv.exe" if exist "%%I\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" set "%~2=%%I"
+    )
+)
+popd
+exit /b 0
+
 :usage
 echo Usage: open-vs.bat [windows-vs2026-x64 ^| windows-x64] 1>&2
 echo        open-vs.bat ^<sandbox ^| rhi ^| rendergraph^> [--preset windows-vs2026-x64 ^| windows-x64] 1>&2
@@ -102,7 +128,7 @@ exit /b 2
 if not defined requestedPreset (
     echo Install Visual Studio 2026 or 2022 with x64 C++ tools and C++ CMake tools. 1>&2
 ) else (
-    echo Install Visual Studio with x64 C++ tools and C++ CMake tools for %preset%. 1>&2
+    echo Install Visual Studio with x64 C++ tools and C++ CMake tools for %requestedPreset%. 1>&2
 )
 
 :failed
