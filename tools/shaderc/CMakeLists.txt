@@ -56,7 +56,7 @@ add_custom_target(origo-shaderc-components
     VERBATIM
 )
 add_dependencies(origo-shaderc origo-shaderc-components)
-set_property(TARGET origo-shaderc-components PROPERTY FOLDER "Tools")
+set_property(TARGET origo-shaderc-components PROPERTY FOLDER "Build Infrastructure/Shaders")
 set_property(TARGET origo-shaderc PROPERTY ORIGO_SHADERC_COMPONENTS "${compilerComponents}")
 
 get_property(origoTopLevel TARGET origo_shader PROPERTY ORIGO_IS_TOP_LEVEL)
@@ -66,7 +66,7 @@ if(origoTopLevel AND BUILD_TESTING)
     target_link_libraries(origo-shader-manifest-tests PRIVATE origo_shader_manifest)
     origo_set_msvc_options(origo-shader-manifest-tests)
     origo_source_tree(origo-shader-manifest-tests tests)
-    set_property(TARGET origo-shader-manifest-tests PROPERTY FOLDER "Tests")
+    set_property(TARGET origo-shader-manifest-tests PROPERTY FOLDER "Tests/Shader")
     add_test(NAME origo-shader-manifest COMMAND origo-shader-manifest-tests)
 else()
     origo_exclude_sources(tests/ManifestTests.cpp)

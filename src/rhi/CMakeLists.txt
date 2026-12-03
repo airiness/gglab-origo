@@ -141,7 +141,7 @@ if(ORIGO_ENABLE_D3D12)
     )
     target_sources(origo_rhi PRIVATE $<TARGET_OBJECTS:origo_d3d12ma>)
     if(PROJECT_IS_TOP_LEVEL)
-        set_property(TARGET origo_d3d12ma PROPERTY FOLDER "Libs")
+        set_property(TARGET origo_d3d12ma PROPERTY FOLDER "ThirdParty")
     endif()
 
     add_library(origo_rhi_d3d12 OBJECT ${origo_d3d12_sources})
@@ -177,7 +177,7 @@ if(PROJECT_IS_TOP_LEVEL)
     add_library(origo_rhi_public_headers OBJECT ${origo_rhi_header_checks})
     origo_set_msvc_options(origo_rhi_public_headers)
     target_link_libraries(origo_rhi_public_headers PRIVATE origo::rhi)
-    set_property(TARGET origo_rhi_public_headers PROPERTY FOLDER "Checks")
+    set_property(TARGET origo_rhi_public_headers PROPERTY FOLDER "Build Infrastructure/Checks")
 endif()
 
 # Reject undefined names in the backend preprocessor checks.

@@ -56,7 +56,7 @@ add_custom_command(
     VERBATIM
 )
 add_custom_target(origo_vulkan_import_library DEPENDS "${origoVulkanImportLibrary}")
-set_property(TARGET origo_vulkan_import_library PROPERTY FOLDER "Libs")
+set_property(TARGET origo_vulkan_import_library PROPERTY FOLDER "Build Infrastructure/Dependencies")
 add_library(origo_vulkan_loader UNKNOWN IMPORTED)
 set_target_properties(origo_vulkan_loader PROPERTIES
     IMPORTED_LOCATION "${origoVulkanImportLibrary}"

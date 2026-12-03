@@ -20,10 +20,11 @@ first and falls back to VS 2022 if no installation has the required tools.
 Pass `windows-vs2026-x64` for VS 2026 or `windows-x64` for VS 2022 to select
 that version explicitly. The launcher refreshes the solution on each run.
 Both presets include the sandbox, RenderGraph, shader compiler, and shader
-sample. In Solution Explorer, find `origo_rendergraph` under **Libs** and
-`origo-rendergraph-tests`, `origo-rendergraph-execution-tests`, and
-`origo-graph-pass-tests` under **Tests**. The native pass tests use the
-bindless probe shaders.
+sample. In Solution Explorer, find `origo_rendergraph` under **Engine → RenderGraph**
+and its compile, execution, and pass tests under **Tests → RenderGraph**.
+Shader compilation, output checks, and deployment projects are under
+**Build Infrastructure → Shaders**, including the bindless shaders used by
+the native pass tests.
 
 To build and run from PowerShell:
 
