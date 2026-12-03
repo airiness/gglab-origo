@@ -1,4 +1,4 @@
-name: RenderGraph consumer
+name: Consumer builds
 
 on: pull_request
 
@@ -6,16 +6,27 @@ permissions:
   contents: read
 
 jobs:
-  build-and-test:
+  shader-reader:
+    name: Shader reader-only
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check reader-only builds
+        run: python3 tools/check_reader_only.py
+
+  rendergraph-consumer:
     name: ${{ matrix.mode }}
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
         include:
-          - mode: Compiler-only consumer
+          - mode: RenderGraph compiler-only
             os: ubuntu-24.04
             d3d12: 'OFF'
-          - mode: D3D12 execution consumer
+          - mode: RenderGraph D3D12 link
             os: windows-2025
             d3d12: 'ON'
     steps:
