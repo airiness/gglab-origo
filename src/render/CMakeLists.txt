@@ -7,6 +7,9 @@ add_library(origo_render STATIC
     RenderSceneGeometry.cpp
     RenderSceneImpl.h
     RenderSceneInstances.cpp
+    RenderScenePublication.cpp
+    SceneObjectSlots.h
+    ScenePublication.h
 )
 add_library(origo::render ALIAS origo_render)
 target_link_libraries(origo_render PUBLIC origo::core origo::math)
@@ -21,7 +24,8 @@ origo_source_tree(origo_render .)
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     add_subdirectory(tests)
 else()
-    origo_exclude_sources(tests/consumer/Main.cpp tests/consumer/SceneEditing.cpp)
+    origo_exclude_sources(tests/consumer/Main.cpp tests/consumer/SceneEditing.cpp
+        tests/consumer/ScenePublicationTests.cpp tests/consumer/SceneTestSupport.h)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)

@@ -54,7 +54,7 @@ namespace origo::render
         {
             return SceneError{SceneErrorKind::InvalidGeometry, operation, "sections"};
         }
-        if (m_Impl->geometries.size() == m_Impl->desc.geometryCapacity)
+        if (!m_Impl->geometries.CanInsert(m_Impl->desc.geometryCapacity))
         {
             return SceneError{SceneErrorKind::OutOfCapacity, operation, "geometryCapacity"};
         }
@@ -69,18 +69,18 @@ namespace origo::render
         {
             return SceneError{SceneErrorKind::OutOfCapacity, operation, "sections"};
         }
-        const auto slot = static_cast<uint32_t>(m_Impl->geometries.size());
         const auto revision = m_Impl->acceptedRevision + 1;
+        uint32_t slot;
         try
         {
             geometry.sections.assign(desc.sections.begin(), desc.sections.end());
-            m_Impl->geometries.push_back({std::move(geometry), revision});
+            slot = m_Impl->geometries.Insert(std::move(geometry), revision);
         }
         catch (const std::bad_alloc&)
         {
             return SceneError{SceneErrorKind::OutOfMemory, operation, "geometry"};
         }
-        const auto& entry = m_Impl->geometries.back();
+        const auto& entry = m_Impl->geometries[slot];
         for (const auto& section : entry.value->sections)
         {
             ++m_Impl->materials[section.defaultMaterial.GetSlot()].value->references;
@@ -109,8 +109,7 @@ namespace origo::render
         {
             --m_Impl->materials[section.defaultMaterial.GetSlot()].value->references;
         }
-        entry.value.reset();
-        entry.dirtyRevision = ++m_Impl->acceptedRevision;
+        m_Impl->geometries.Delete(id.GetSlot(), ++m_Impl->acceptedRevision);
         return std::nullopt;
     }
 }

@@ -76,7 +76,8 @@ namespace origo::render
         InvalidTransform,
         InvalidSection,
         DuplicateOverride,
-        InUse
+        InUse,
+        ExecutionUnknown
     };
 
     struct MaterialMapCapacityError

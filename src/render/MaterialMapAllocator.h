@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -18,6 +19,7 @@ namespace origo::render::detail
     struct MaterialMapStats
     {
         uint32_t live = 0;
+        uint32_t retiring = 0;
         uint32_t free = 0;
         uint32_t largestFreeRange = 0;
         uint32_t highWater = 0;
@@ -33,21 +35,34 @@ namespace origo::render::detail
                                                                  uint32_t length) const;
         [[nodiscard]] MaterialMapStats GetStats() const;
 
-        // Reserve before giving back a range, so accepting the edit cannot allocate.
-        [[nodiscard]] bool ReserveRelease();
+        // An allocation or resize can split one segment at a new boundary.
+        [[nodiscard]] bool ReserveEdit();
         void Allocate(MaterialMapRange range) noexcept;
         void Resize(MaterialMapRange current, MaterialMapRange resized) noexcept;
         void Release(MaterialMapRange range) noexcept;
+        void Retain(MaterialMapRange range) noexcept;
+        void ReleaseReference(MaterialMapRange range) noexcept;
 
         bool operator==(const MaterialMapAllocator&) const = default;
 
     private:
-        void Take(MaterialMapRange range) noexcept;
-        void GiveBack(MaterialMapRange range) noexcept;
-        void UpdateLive(uint32_t removed, uint32_t added) noexcept;
+        struct Segment
+        {
+            MaterialMapRange range;
+            uint64_t references = 0;
+            bool live = false;
 
-        std::vector<MaterialMapRange> m_Free;
-        uint32_t m_Live = 0;
+            [[nodiscard]] bool IsFree() const { return !live && references == 0; }
+            bool operator==(const Segment&) const = default;
+        };
+
+        [[nodiscard]] std::size_t FindBoundary(uint64_t base) const noexcept;
+        void Split(uint64_t position) noexcept;
+        void SetLive(MaterialMapRange range, bool live) noexcept;
+        void MergeFree() noexcept;
+        void FinishEdit() noexcept;
+
+        std::vector<Segment> m_Segments;
         uint32_t m_HighWater = 0;
     };
 }

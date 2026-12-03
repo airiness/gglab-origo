@@ -92,7 +92,7 @@ namespace origo::render
         {
             return SceneError{SceneErrorKind::NonFiniteColor, operation, "linearRgba"};
         }
-        if (m_Impl->materials.size() == m_Impl->desc.materialCapacity)
+        if (!m_Impl->materials.CanInsert(m_Impl->desc.materialCapacity))
         {
             return SceneError{SceneErrorKind::OutOfCapacity, operation, "materialCapacity"};
         }
@@ -101,18 +101,18 @@ namespace origo::render
             return *error;
         }
 
-        const auto slot = static_cast<uint32_t>(m_Impl->materials.size());
         const auto revision = m_Impl->acceptedRevision + 1;
+        uint32_t slot;
         try
         {
-            m_Impl->materials.push_back({Impl::Material{desc.linearRgba}, revision});
+            slot = m_Impl->materials.Insert({desc.linearRgba}, revision);
         }
         catch (const std::bad_alloc&)
         {
             return SceneError{SceneErrorKind::OutOfMemory, operation, "materialCapacity"};
         }
         m_Impl->acceptedRevision = revision;
-        return MaterialId(m_Impl->id, slot, m_Impl->materials.back().generation);
+        return MaterialId(m_Impl->id, slot, m_Impl->materials[slot].generation);
     }
 
     std::optional<SceneError> RenderScene::SetMaterialColor(MaterialId id,
@@ -157,9 +157,7 @@ namespace origo::render
         {
             return error;
         }
-        // Preserve the generation and record the pending deletion for this slot.
-        slot.value.reset();
-        slot.dirtyRevision = ++m_Impl->acceptedRevision;
+        m_Impl->materials.Delete(id.GetSlot(), ++m_Impl->acceptedRevision);
         return std::nullopt;
     }
 }

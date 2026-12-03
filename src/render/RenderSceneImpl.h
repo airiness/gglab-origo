@@ -1,25 +1,21 @@
 #pragma once
 
 #include "MaterialMapAllocator.h"
+#include "SceneObjectSlots.h"
+#include "ScenePublication.h"
 
 #include <origo/render/RenderScene.h>
 
+#include <functional>
 #include <limits>
+#include <list>
+#include <utility>
 #include <vector>
 
 namespace origo::render
 {
     struct RenderScene::Impl
     {
-        template <typename Record> struct ObjectSlot
-        {
-            std::optional<Record> value;
-            uint64_t dirtyRevision = 0;
-            uint32_t generation = 1;
-
-            bool operator==(const ObjectSlot&) const = default;
-        };
-
         struct Material
         {
             glm::vec4 linearRgba;
@@ -67,9 +63,27 @@ namespace origo::render
         {
         }
 
+        class SceneCandidate
+        {
+        public:
+            SceneCandidate(SceneCandidate&&) noexcept = default;
+            SceneCandidate& operator=(SceneCandidate&&) noexcept = default;
+
+            [[nodiscard]] const detail::FrozenSceneUpdate& Get() const { return *m_Update; }
+
+        private:
+            friend struct Impl;
+            explicit SceneCandidate(std::shared_ptr<const detail::FrozenSceneUpdate> update)
+                : m_Update(std::move(update))
+            {
+            }
+
+            std::shared_ptr<const detail::FrozenSceneUpdate> m_Update;
+        };
+
         template <typename Id, typename Record>
         [[nodiscard]] static std::optional<SceneError>
-        ValidateId(const Impl* scene, Id id, std::vector<ObjectSlot<Record>> Impl::* slots,
+        ValidateId(const Impl* scene, Id id, detail::SceneObjectSlots<Record> Impl::* slots,
                    std::string_view operation, std::string_view field = "id")
         {
             if (!scene)
@@ -99,6 +113,10 @@ namespace origo::render
 
         [[nodiscard]] std::optional<SceneError> CheckRevision(std::string_view operation) const
         {
+            if (executionUnknown)
+            {
+                return SceneError{SceneErrorKind::ExecutionUnknown, operation, "publication"};
+            }
             if (acceptedRevision == std::numeric_limits<uint64_t>::max())
             {
                 return SceneError{SceneErrorKind::OutOfCapacity, operation, "acceptedRevision"};
@@ -123,12 +141,59 @@ namespace origo::render
                       std::string_view operation, decltype(SceneError::object) object,
                       std::vector<InstanceSection>& result) const;
 
+        [[nodiscard]] std::variant<SceneCandidate, SceneError> Freeze();
+        [[nodiscard]] std::optional<SceneError> Settle(const SceneCandidate& candidate,
+                                                       detail::SceneSubmitResult result);
+        [[nodiscard]] std::variant<detail::SceneReadToken, SceneError> BorrowPublished();
+        [[nodiscard]] std::optional<SceneError> SettleRead(detail::SceneReadToken read,
+                                                           detail::SceneSubmitResult result);
+        [[nodiscard]] std::optional<SceneError> CollectCompleted(
+            const std::function<detail::SceneCompletionStatus(detail::SceneCompletionPoint)>&
+                query);
+
         SceneDesc desc;
         uint64_t id = 0;
         uint64_t acceptedRevision = 0;
-        std::vector<ObjectSlot<Material>> materials;
-        std::vector<ObjectSlot<Geometry>> geometries;
-        std::vector<ObjectSlot<Instance>> instances;
+        detail::SceneObjectSlots<Material> materials;
+        detail::SceneObjectSlots<Geometry> geometries;
+        detail::SceneObjectSlots<Instance> instances;
         detail::MaterialMapAllocator materialMaps;
+        uint64_t v1Sequence = 0;
+        std::optional<detail::PublishedScene> published;
+
+    private:
+        using SceneUses = std::list<detail::SceneUse>;
+
+        [[nodiscard]] std::optional<SceneError>
+        BuildSceneUpdate(detail::FrozenSceneUpdate& update, detail::SceneReferences& references,
+                         std::vector<detail::SceneObjectSlot>& tombstones) const;
+        void Publish(detail::SceneUse& use, const detail::FrozenSceneUpdate& update) noexcept;
+        [[nodiscard]] std::optional<SceneError> SettleUse(SceneUses::iterator use,
+                                                          detail::SceneSubmitResult result);
+        void RetainReferences(const detail::SceneReferences& references) noexcept;
+        void ReleaseReferences(const detail::SceneReferences& references) noexcept;
+
+        template <typename Operation>
+        void VisitSlot(detail::SceneObjectSlot object, Operation apply)
+        {
+            switch (object.kind)
+            {
+            case detail::SceneObjectKind::Instance:
+                apply(instances, object.slot);
+                break;
+            case detail::SceneObjectKind::Geometry:
+                apply(geometries, object.slot);
+                break;
+            case detail::SceneObjectKind::Material:
+                apply(materials, object.slot);
+                break;
+            }
+        }
+
+        SceneUses pendingUses;
+        SceneUses::iterator candidateUse;
+        std::shared_ptr<const detail::FrozenSceneUpdate> frozen;
+        uint64_t nextUseId = 1;
+        bool executionUnknown = false;
     };
 }

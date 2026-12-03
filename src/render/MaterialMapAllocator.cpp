@@ -3,21 +3,20 @@
 #include <origo/core/DevAssert.h>
 
 #include <algorithm>
-#include <iterator>
 
 namespace origo::render::detail
 {
-    MaterialMapAllocator::MaterialMapAllocator(uint32_t capacity) : m_Free{{0, capacity}}
+    MaterialMapAllocator::MaterialMapAllocator(uint32_t capacity) : m_Segments{{{0, capacity}}}
     {
     }
 
     std::optional<MaterialMapRange> MaterialMapAllocator::Find(uint32_t length) const
     {
-        for (const auto& range : m_Free)
+        for (const auto& segment : m_Segments)
         {
-            if (length <= range.length)
+            if (segment.IsFree() && length <= segment.range.length)
             {
-                return MaterialMapRange{range.base, length};
+                return MaterialMapRange{segment.range.base, length};
             }
         }
         return std::nullopt;
@@ -30,10 +29,9 @@ namespace origo::render::detail
         {
             return MaterialMapRange{current.base, length};
         }
-        const auto right =
-            std::ranges::lower_bound(m_Free, current.End(), {}, &MaterialMapRange::base);
-        if (right != m_Free.end() && right->base == current.End() &&
-            length - current.length <= right->length)
+        const auto right = FindBoundary(current.End());
+        if (right < m_Segments.size() && m_Segments[right].IsFree() &&
+            length - current.length <= m_Segments[right].range.length)
         {
             return MaterialMapRange{current.base, length};
         }
@@ -42,108 +40,154 @@ namespace origo::render::detail
 
     MaterialMapStats MaterialMapAllocator::GetStats() const
     {
-        MaterialMapStats stats{.live = m_Live, .highWater = m_HighWater};
-        for (const auto& range : m_Free)
+        MaterialMapStats stats{.highWater = m_HighWater};
+        for (const auto& segment : m_Segments)
         {
-            stats.free += range.length;
-            stats.largestFreeRange = std::max(stats.largestFreeRange, range.length);
+            if (segment.live)
+            {
+                stats.live += segment.range.length;
+            }
+            else if (segment.IsFree())
+            {
+                stats.free += segment.range.length;
+                stats.largestFreeRange = std::max(stats.largestFreeRange, segment.range.length);
+            }
+            else
+            {
+                stats.retiring += segment.range.length;
+            }
         }
         return stats;
     }
 
-    bool MaterialMapAllocator::ReserveRelease()
+    bool MaterialMapAllocator::ReserveEdit()
     {
-        if (m_Free.size() == m_Free.max_size())
+        if (m_Segments.size() == m_Segments.max_size())
         {
             return false;
         }
-        if (m_Free.size() == m_Free.capacity())
+        if (m_Segments.size() == m_Segments.capacity())
         {
-            const auto growth = std::min(m_Free.size() + 1, m_Free.max_size() - m_Free.size());
-            m_Free.reserve(m_Free.size() + growth);
+            const auto growth =
+                std::min(m_Segments.size(), m_Segments.max_size() - m_Segments.size());
+            m_Segments.reserve(m_Segments.size() + growth);
         }
         return true;
     }
 
-    void MaterialMapAllocator::Take(MaterialMapRange range) noexcept
+    std::size_t MaterialMapAllocator::FindBoundary(uint64_t base) const noexcept
     {
-        const auto free = std::ranges::lower_bound(m_Free, range.base, {}, &MaterialMapRange::base);
-        ORIGO_DEV_ASSERT(free != m_Free.end() && free->base == range.base &&
-                         free->length >= range.length);
-        if (free->length == range.length)
+        const auto it = std::ranges::lower_bound(m_Segments, base, {}, [](const Segment& segment)
+                                                 { return segment.range.base; });
+        return static_cast<std::size_t>(it - m_Segments.begin());
+    }
+
+    void MaterialMapAllocator::Split(uint64_t position) noexcept
+    {
+        const auto right = FindBoundary(position);
+        if ((right < m_Segments.size() && m_Segments[right].range.base == position) ||
+            position == m_Segments.back().range.End())
         {
-            m_Free.erase(free);
+            return;
         }
-        else
+        ORIGO_DEV_ASSERT(right != 0 && position < m_Segments[right - 1].range.End() &&
+                         m_Segments.size() < m_Segments.capacity());
+        auto& left = m_Segments[right - 1];
+        Segment split = left;
+        split.range = {static_cast<uint32_t>(position),
+                       static_cast<uint32_t>(left.range.End() - position)};
+        left.range.length -= split.range.length;
+        m_Segments.insert(m_Segments.begin() + static_cast<std::ptrdiff_t>(right), split);
+    }
+
+    void MaterialMapAllocator::SetLive(MaterialMapRange range, bool live) noexcept
+    {
+        Split(range.base);
+        Split(range.End());
+        const auto end = FindBoundary(range.End());
+        for (auto index = FindBoundary(range.base); index < end; ++index)
         {
-            free->base = static_cast<uint32_t>(range.End());
-            free->length -= range.length;
+            auto& segment = m_Segments[index];
+            ORIGO_DEV_ASSERT(segment.live != live && (!live || segment.IsFree()));
+            segment.live = live;
         }
     }
 
-    void MaterialMapAllocator::GiveBack(MaterialMapRange range) noexcept
+    void MaterialMapAllocator::MergeFree() noexcept
     {
-        const auto right =
-            std::ranges::lower_bound(m_Free, range.base, {}, &MaterialMapRange::base);
-        ORIGO_DEV_ASSERT(right == m_Free.end() || range.End() <= right->base);
-        if (right != m_Free.begin())
+        // Only free boundaries can disappear. All referenced range endpoints remain addressable.
+        std::size_t count = 0;
+        for (const auto segment : m_Segments)
         {
-            const auto left = std::prev(right);
-            ORIGO_DEV_ASSERT(left->End() <= range.base);
-            if (left->End() == range.base)
+            if (count != 0 && segment.IsFree() && m_Segments[count - 1].IsFree())
             {
-                left->length += range.length;
-                if (right != m_Free.end() && left->End() == right->base)
-                {
-                    left->length += right->length;
-                    m_Free.erase(right);
-                }
-                return;
+                m_Segments[count - 1].range.length += segment.range.length;
+            }
+            else
+            {
+                m_Segments[count++] = segment;
             }
         }
-        if (right != m_Free.end() && range.End() == right->base)
-        {
-            right->base = range.base;
-            right->length += range.length;
-            return;
-        }
-        ORIGO_DEV_ASSERT(m_Free.size() < m_Free.capacity());
-        m_Free.insert(right, range);
+        m_Segments.resize(count);
+    }
+
+    void MaterialMapAllocator::FinishEdit() noexcept
+    {
+        MergeFree();
+        const auto stats = GetStats();
+        m_HighWater = std::max(m_HighWater, stats.live + stats.retiring);
     }
 
     void MaterialMapAllocator::Allocate(MaterialMapRange range) noexcept
     {
-        Take(range);
-        UpdateLive(0, range.length);
+        SetLive(range, true);
+        FinishEdit();
     }
 
     void MaterialMapAllocator::Resize(MaterialMapRange current, MaterialMapRange resized) noexcept
     {
-        if (resized.base != current.base)
+        if (current.base != resized.base)
         {
-            Take(resized);
-            GiveBack(current);
+            SetLive(resized, true);
+            SetLive(current, false);
         }
         else if (resized.length > current.length)
         {
-            Take({static_cast<uint32_t>(current.End()), resized.length - current.length});
+            SetLive({static_cast<uint32_t>(current.End()), resized.length - current.length}, true);
         }
         else if (resized.length < current.length)
         {
-            GiveBack({static_cast<uint32_t>(resized.End()), current.length - resized.length});
+            SetLive({static_cast<uint32_t>(resized.End()), current.length - resized.length}, false);
         }
-        UpdateLive(current.length, resized.length);
+        FinishEdit();
     }
 
     void MaterialMapAllocator::Release(MaterialMapRange range) noexcept
     {
-        GiveBack(range);
-        UpdateLive(range.length, 0);
+        SetLive(range, false);
+        FinishEdit();
     }
 
-    void MaterialMapAllocator::UpdateLive(uint32_t removed, uint32_t added) noexcept
+    void MaterialMapAllocator::Retain(MaterialMapRange range) noexcept
     {
-        m_Live = m_Live - removed + added;
-        m_HighWater = std::max(m_HighWater, m_Live);
+        const auto end = FindBoundary(range.End());
+        for (auto index = FindBoundary(range.base); index < end; ++index)
+        {
+            auto& segment = m_Segments[index];
+            ORIGO_DEV_ASSERT(!segment.IsFree());
+            ++segment.references;
+        }
+    }
+
+    void MaterialMapAllocator::ReleaseReference(MaterialMapRange range) noexcept
+    {
+        const auto end = FindBoundary(range.End());
+        for (auto index = FindBoundary(range.base); index < end; ++index)
+        {
+            auto& segment = m_Segments[index];
+            ORIGO_DEV_ASSERT(segment.references != 0);
+            --segment.references;
+        }
+        MergeFree();
     }
 }

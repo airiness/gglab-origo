@@ -1,45 +1,17 @@
-#include <origo/render/RenderScene.h>
-
-#include "RenderSceneImpl.h"
+#include "SceneTestSupport.h"
 
 #include <array>
-#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
-#include <string>
 #include <string_view>
 #include <tuple>
-#include <utility>
-#include <variant>
-#include <vector>
-
-namespace origo::render::detail
-{
-    struct RenderSceneTestAccess
-    {
-        static const auto& Read(const RenderScene& scene) { return *scene.m_Impl; }
-    };
-}
 
 namespace
 {
     using namespace origo::render;
+    using namespace origo::render::test;
     using detail::RenderSceneTestAccess;
-
-    void Require(bool condition, std::string_view message)
-    {
-        if (!condition)
-        {
-            throw std::runtime_error(std::string(message));
-        }
-    }
-
-    template <typename T> T Take(std::variant<T, SceneError> result, std::string_view message)
-    {
-        Require(std::holds_alternative<T>(result), message);
-        return std::get<T>(std::move(result));
-    }
 
     auto Snapshot(const RenderScene& scene)
     {
@@ -55,25 +27,6 @@ namespace
                                          .materialCapacity = 3,
                                          .materialMapCapacity = materialMapCapacity}),
                     "Scene creation failed");
-    }
-
-    GeometryId MakeGeometry(RenderScene& scene, std::initializer_list<MaterialId> materials)
-    {
-        std::vector<GeometrySection> sections;
-        for (MaterialId material : materials)
-        {
-            sections.push_back({static_cast<uint32_t>(sections.size()), 1, material});
-        }
-        return Take(scene.CreateGeometry({.vertexCount = 3,
-                                          .triangleCount = static_cast<uint32_t>(sections.size()),
-                                          .boundsMax = {1, 1, 0},
-                                          .sections = sections}),
-                    "Geometry creation failed");
-    }
-
-    InstanceId MakeInstance(RenderScene& scene, GeometryId geometry)
-    {
-        return Take(scene.CreateInstance({.geometry = geometry}), "Instance creation failed");
     }
 
     void CheckSharedEdits()
@@ -337,9 +290,21 @@ int main(int argc, char** argv)
         {
             CheckMigrationRollback();
         }
+        else if (test == "freeze")
+        {
+            CheckFrozenEdits();
+        }
+        else if (test == "ranges")
+        {
+            CheckRangeRetirement();
+        }
+        else if (test == "slots")
+        {
+            CheckSlotRetirement();
+        }
         else
         {
-            throw std::runtime_error("Select the shared or rollback test");
+            throw std::runtime_error("Unknown RenderScene test");
         }
         return 0;
     }

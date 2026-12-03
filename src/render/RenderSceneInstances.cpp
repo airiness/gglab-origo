@@ -61,7 +61,7 @@ namespace origo::render
         {
             return SceneError{SceneErrorKind::InvalidTransform, operation, "objectToWorld"};
         }
-        if (m_Impl->instances.size() == m_Impl->desc.instanceCapacity)
+        if (!m_Impl->instances.CanInsert(m_Impl->desc.instanceCapacity))
         {
             return SceneError{SceneErrorKind::OutOfCapacity, operation, "instanceCapacity"};
         }
@@ -77,10 +77,10 @@ namespace origo::render
         {
             return m_Impl->MapCapacityError(operation, length, desc.geometry);
         }
-        const auto slot = static_cast<uint32_t>(m_Impl->instances.size());
         const auto revision = m_Impl->acceptedRevision + 1;
         Impl::Instance instance{desc.geometry, desc.objectToWorld, desc.rasterEnabled,
                                 *range,        revision,           {}};
+        uint32_t slot;
         try
         {
             if (auto error = m_Impl->BuildSections(geometry, desc.materialOverrides, operation,
@@ -92,7 +92,11 @@ namespace origo::render
             {
                 section.dirtyRevision = revision;
             }
-            m_Impl->instances.push_back({std::move(instance), revision});
+            if (!m_Impl->materialMaps.ReserveEdit())
+            {
+                return m_Impl->MapCapacityError(operation, length, desc.geometry);
+            }
+            slot = m_Impl->instances.Insert(std::move(instance), revision);
         }
         catch (const std::bad_alloc&)
         {
@@ -100,7 +104,7 @@ namespace origo::render
         }
         m_Impl->materialMaps.Allocate(*range);
         ++geometry.references;
-        const auto& entry = m_Impl->instances.back();
+        const auto& entry = m_Impl->instances[slot];
         for (const auto& section : entry.value->sections)
         {
             ++m_Impl->materials[section.material.GetSlot()].value->references;
@@ -120,18 +124,6 @@ namespace origo::render
         {
             return error;
         }
-        try
-        {
-            if (!m_Impl->materialMaps.ReserveRelease())
-            {
-                return SceneError{SceneErrorKind::OutOfCapacity, operation, "materialMap", id};
-            }
-        }
-        catch (const std::bad_alloc&)
-        {
-            return SceneError{SceneErrorKind::OutOfMemory, operation, "materialMap", id};
-        }
-
         auto& entry = m_Impl->instances[id.GetSlot()];
         const auto& instance = *entry.value;
         --m_Impl->geometries[instance.geometry.GetSlot()].value->references;
@@ -140,8 +132,7 @@ namespace origo::render
             --m_Impl->materials[section.material.GetSlot()].value->references;
         }
         m_Impl->materialMaps.Release(instance.materialMap);
-        entry.value.reset();
-        entry.dirtyRevision = ++m_Impl->acceptedRevision;
+        m_Impl->instances.Delete(id.GetSlot(), ++m_Impl->acceptedRevision);
         return std::nullopt;
     }
 
@@ -292,8 +283,7 @@ namespace origo::render
             {
                 ++referenceChanges[section.material.GetSlot()];
             }
-            if ((relocated || length < instance.materialMap.length) &&
-                !m_Impl->materialMaps.ReserveRelease())
+            if (resized && !m_Impl->materialMaps.ReserveEdit())
             {
                 return SceneError{SceneErrorKind::OutOfCapacity, operation, "materialMap", id};
             }
