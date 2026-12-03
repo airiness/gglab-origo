@@ -34,7 +34,7 @@ echo 2. Sandbox
 echo 3. RHI
 echo 4. RenderGraph
 echo.
-"%SystemRoot%\System32\choice.exe" /C 1234 /N /M "Select a workspace [1-4] "
+call :readMenuChoice 1234 "Select a workspace [1-4, Enter for All]"
 if errorlevel 5 exit /b 1
 if not errorlevel 1 exit /b 0
 if errorlevel 4 (
@@ -73,7 +73,7 @@ echo 1. Auto (prefer VS 2026)
 echo 2. VS 2026
 echo 3. VS 2022
 echo.
-"%SystemRoot%\System32\choice.exe" /C 123 /N /M "Select a Visual Studio version [1-3] "
+call :readMenuChoice 123 "Select a Visual Studio version [1-3, Enter for Auto]"
 if errorlevel 4 exit /b 1
 if not errorlevel 1 exit /b 0
 if errorlevel 3 goto useVS2022
@@ -120,6 +120,26 @@ echo Opening "%openPath%"
 start "" "%vsDir%\Common7\IDE\devenv.exe" "%openPath%"
 if errorlevel 1 goto failed
 exit /b 0
+
+:readMenuChoice
+rem Read redirected input one byte at a time so each menu leaves the next answer available.
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command ^
+    "$ErrorActionPreference = 'Stop'; trap { [Console]::Error.WriteLine($_.Exception.Message); exit 255 };" ^
+    "[Console]::Write('%~2 ');" ^
+    "if ([Console]::IsInputRedirected) { $stream = [Console]::OpenStandardInput() };" ^
+    "while ($true) {" ^
+    "    if ($null -ne $stream) {" ^
+    "        $byte = $stream.ReadByte();" ^
+    "        if ($byte -eq 13) { continue };" ^
+    "        if ($byte -lt 0) { [Console]::WriteLine(); exit 0 };" ^
+    "        $key = [char]$byte;" ^
+    "    } else { $key = $Host.UI.RawUI.ReadKey('IncludeKeyDown,NoEcho,AllowCtrlC').Character };" ^
+    "    if ($key -eq [char]3) { [Console]::WriteLine(); exit 0 };" ^
+    "    if ($key -eq [char]13 -or $key -eq [char]10) { $key = [char]'1' };" ^
+    "    $selection = '%~1'.IndexOf($key) + 1;" ^
+    "    if ($selection -gt 0) { [Console]::WriteLine($key); exit $selection }" ^
+    "}"
+exit /b %errorlevel%
 
 :detectStudio
 pushd "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer" >nul 2>&1
