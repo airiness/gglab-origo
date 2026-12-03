@@ -119,7 +119,7 @@ class SandboxWindow:
         check(self._move(self._handle(), HWND_TOPMOST, 0, 0, 0, 0, flags),
               "SetWindowPos (desktop sampling)")
 
-    def desktop_pixels(self, extra_points=()):
+    def desktop_pixels(self, extra_points=(), *, points=None):
         """Read visible client points from the composed desktop."""
         hwnd = self._handle()
         width, height = self.client_extent()
@@ -127,8 +127,9 @@ class SandboxWindow:
         check(dc, "GetDC (desktop)")
         try:
             samples = []
-            points = [(x * width // 4, y * height // 4)
-                      for x, y in ((1, 1), (1, 3), (2, 2), (3, 1), (3, 3))]
+            if points is None:
+                points = [(x * width // 4, y * height // 4)
+                          for x, y in ((1, 1), (1, 3), (2, 2), (3, 1), (3, 3))]
             for x, y in [*points, *extra_points]:
                 point = w.POINT(x, y)
                 check(self._client_to_screen(hwnd, c.byref(point)), "ClientToScreen")

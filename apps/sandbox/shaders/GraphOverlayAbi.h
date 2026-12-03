@@ -45,9 +45,9 @@ namespace SandboxOverlayAbi
     ORIGO_OVERLAY_SHARED(CompositePush, "SandboxOverlayAbi::CompositePush")
     {
         Uint textureIndex;
-        Uint samplerIndex;
-        Uint padding0;
-        Uint padding1;
+        Uint halfWidth;
+        Uint halfHeight;
+        Uint padding;
     };
 
 #ifdef __cplusplus

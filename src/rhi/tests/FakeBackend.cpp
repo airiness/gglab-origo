@@ -734,6 +734,10 @@ namespace origo::rhi::fake
             {
                 if (auto planned = m_Gpu.Record(Operation::Acquire))
                 {
+                    if (const auto* status = std::get_if<AcquireStatus>(&*planned))
+                    {
+                        return *status;
+                    }
                     return TakeError(std::move(*planned));
                 }
                 if (m_Acquired)
@@ -795,6 +799,11 @@ namespace origo::rhi::fake
                     if (auto* rejected = std::get_if<detail::NativeNotEnqueued>(&*planned))
                     {
                         return std::move(*rejected);
+                    }
+                    if (const auto* status = std::get_if<PresentStatus>(&*planned))
+                    {
+                        QueuePresent(point);
+                        return *status;
                     }
                     if (auto* failed = std::get_if<detail::NativePresentError>(&*planned))
                     {
@@ -1069,6 +1078,9 @@ namespace origo::rhi::fake
              std::holds_alternative<detail::NativeNotEnqueued>(outcome)) ||
             (operation == Operation::Present &&
              std::holds_alternative<detail::NativePresentError>(outcome)) ||
+            (operation == Operation::Acquire && std::holds_alternative<AcquireStatus>(outcome)) ||
+            (operation == Operation::Present && std::get_if<PresentStatus>(&outcome) &&
+             std::get<PresentStatus>(outcome) == PresentStatus::OutOfDate) ||
             (wait && status && *status == CompletionStatus::Timeout);
         if (!call || !accepted)
         {

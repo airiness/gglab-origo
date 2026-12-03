@@ -6,8 +6,7 @@ Build it as described in the
 branch notes of the [Origo design documents](https://github.com/airiness/gglab-origo-docs).
 
 In Visual Studio, **origo-sandbox** is the default startup project. F5 launches
-it without arguments and opens the clear-color window. Press Ctrl+F5 to run
-without the debugger.
+the menu in overlay-enabled builds and the clear-color window in minimal builds.
 
 ## Command line
 
@@ -18,6 +17,7 @@ without the debugger.
 | No action argument | On Windows, render red for about one second, then cyan until the window is closed. |
 | `--background` | Open the window without activating it. |
 | `--capture-clears R G B A R G B A` | Clear the 7×5 RGBA8 target to two colors in turn and print both readbacks for the recipe runner. Channels are in [0, 1]. |
+| `--graph-overlay` | Open the interactive case menu in overlay-enabled Windows builds. |
 | `--draw-triangle` | Present the shader sample in a window. |
 | `--capture-triangle` | Draw the shader sample to the 7×5 RGBA8 target and print the readback. |
 
@@ -86,19 +86,24 @@ lifecycle. The runner checks pipeline reuse across size changes and, with
 A Vulkan `--api-dump` run verifies pipeline creation, viewport, scissor and
 draw arguments against the swapchain generation.
 
-### RenderGraph debug overlay
+### Sandbox menu and graph inspector
 
 On Windows, configure the Sandbox with `ORIGO_BUILD_RENDERGRAPH=ON`,
 `ORIGO_BUILD_SHADER_SAMPLE=ON` and `ORIGO_BUILD_SANDBOX_OVERLAY=ON`. Run
 `origo-sandbox --graph-overlay --backend vulkan` (or select `d3d12`).
-The window shows the previous output submission's passes and barrier reasons.
-Changing **Alternate background (next frame)** updates the next V1 clear.
+**Inspector** displays the latest submitted output's case, color submission (V1),
+output submission (V2), passes and barrier reasons. Hiding the inspector keeps the menu open.
+Select **Clear**, **Triangle** or **Graph diagnostics** in the same window. Clear holds red
+for one second from its first presented red frame on each entry. Graph diagnostics offers
+**Alternate** and an orientation check (**Quadrants**). Selections take effect on the next
+submitted color frame. A missing triangle shader disables that choice and displays its reason.
 
-With `BUILD_TESTING=ON`, CTest runs the RGBA8 pixel comparison using the
-`origo-sandbox-overlay-tests` executable on each configured backend.
+With `BUILD_TESTING=ON`, CTest checks the inspector's displayed text in a standalone ImGui
+context, exercises acquire/present outcomes with the scripted RHI, and runs the RGBA8 pixel
+comparison on each configured backend.
 
 ```powershell
-ctest --test-dir build/windows-vs2026-x64 -C Develop -R '^origo-sandbox-graph-overlay-' --output-on-failure
+ctest --test-dir build/windows-vs2026-x64 -C Develop -R '^origo-sandbox-' --output-on-failure
 ```
 
 For strict native diagnostics, use the offscreen test executable and the
@@ -113,9 +118,15 @@ python apps/sandbox/tests/run_graph_overlay.py --sandbox $sandbox --backend vulk
 python apps/sandbox/tests/run_graph_overlay.py --sandbox $sandbox --backend d3d12 --window --strict-validation
 ```
 
-The window checks compare V1 and V2 from the same presentation record at startup
-and after the checkbox changes the background. Add `--desktop-pixels` in a
-visible desktop session to also sample the menu and background on the desktop.
+Add `--desktop-pixels` to sample the presented case and inspector. The runner checks
+orientation before and after resize, two red-to-cyan transitions, and triangle color across
+inspector toggles, minimize and restore. The window, device and graphics timeline survive
+the entire sequence.
+
+Use `tests/run_menu_deployment.py --sandbox <exe> --backend <backend> --other-profile <artifact>
+--output <directory>` from the Sandbox directory to test incomplete deployments. Supply a
+DrawTriangle container built only for the opposite backend. The runner copies the runtime
+into a temporary directory and checks both menu availability and explicit CLI errors.
 
 ## Offscreen red/cyan recipe
 

@@ -10,8 +10,6 @@ add_executable(origo-sandbox
     ClearCapture.h
     CommandLine.cpp
     CommandLine.h
-    DrawTriangle.cpp
-    DrawTriangle.h
     ExecutableDirectory.h
     ExitCode.h
     WindowHost.h
@@ -25,6 +23,11 @@ if(TARGET origo_rendergraph AND TARGET origo-toolchain-sample-shaders)
 else()
     target_compile_definitions(origo-sandbox PRIVATE ORIGO_SANDBOX_HAS_RENDERGRAPH=0)
 endif()
+add_library(origo-sandbox-cases STATIC DrawTriangle.cpp DrawTriangle.h SandboxShader.cpp SandboxShader.h)
+origo_set_msvc_options(origo-sandbox-cases)
+target_link_libraries(origo-sandbox-cases PUBLIC origo::rhi)
+target_link_libraries(origo-sandbox PRIVATE origo-sandbox-cases)
+set_property(TARGET origo-sandbox-cases PROPERTY FOLDER "Apps")
 set(triangleProfiles "")
 if(TARGET origo-toolchain-sample-shaders)
     get_property(triangleProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
@@ -38,20 +41,22 @@ if(TARGET origo-toolchain-sample-shaders)
     set_property(TARGET origo-sandbox-triangle-deploy PROPERTY FOLDER "Apps")
     add_dependencies(origo-sandbox-triangle-deploy origo-toolchain-sample-shaders)
     add_dependencies(origo-sandbox origo-sandbox-triangle-deploy)
-    target_compile_definitions(origo-sandbox PRIVATE ORIGO_SANDBOX_HAS_TRIANGLE=1)
-    target_link_libraries(origo-sandbox PRIVATE origo::shader origo-toolchain-sample-shaders)
+    target_compile_definitions(origo-sandbox-cases PUBLIC ORIGO_SANDBOX_HAS_TRIANGLE=1)
+    target_link_libraries(origo-sandbox-cases PUBLIC origo::shader PRIVATE origo-toolchain-sample-shaders)
 else()
-    target_compile_definitions(origo-sandbox PRIVATE ORIGO_SANDBOX_HAS_TRIANGLE=0)
+    target_compile_definitions(origo-sandbox-cases PUBLIC ORIGO_SANDBOX_HAS_TRIANGLE=0)
 endif()
 target_compile_definitions(origo-sandbox PRIVATE
     "ORIGO_SANDBOX_HAS_TRIANGLE_SPIRV=$<IN_LIST:spirv_1_6,${triangleProfiles}>"
     "ORIGO_SANDBOX_HAS_TRIANGLE_DXIL=$<IN_LIST:sm_6_6,${triangleProfiles}>"
 )
+origo_source_tree(origo-sandbox-cases .)
 option(ORIGO_BUILD_SANDBOX_OVERLAY "Build the sandbox RenderGraph debug overlay" OFF)
 if(ORIGO_BUILD_SANDBOX_OVERLAY)
     if(NOT WIN32 OR NOT TARGET origo_rendergraph OR NOT TARGET origo-toolchain-sample-shaders)
         message(FATAL_ERROR "The sandbox overlay requires Windows, RenderGraph and the shader sample")
     endif()
+    set_property(TARGET origo-sandbox PROPERTY VS_DEBUGGER_COMMAND_ARGUMENTS "--graph-overlay")
     include(FetchContent)
     FetchContent_Declare(origo_imgui
         URL https://codeload.github.com/ocornut/imgui/tar.gz/refs/tags/v1.91.9b
@@ -66,10 +71,11 @@ if(ORIGO_BUILD_SANDBOX_OVERLAY)
     set_property(TARGET origo-sandbox-imgui PROPERTY FOLDER "Apps")
     add_library(origo-sandbox-overlay STATIC)
     target_sources(origo-sandbox-overlay PRIVATE
-        GraphOverlay.cpp GraphOverlay.h GraphOverlayImpl.h shaders/GraphOverlayAbi.h)
+        SandboxMenu.cpp SandboxMenu.h GraphInspector.cpp GraphInspector.h GraphOverlay.cpp GraphOverlay.h GraphOverlayImpl.h
+        shaders/GraphOverlayAbi.h)
     origo_set_msvc_options(origo-sandbox-overlay)
     target_link_libraries(origo-sandbox-overlay
-        PUBLIC origo::rendergraph origo-sandbox-imgui PRIVATE origo::shader)
+        PUBLIC origo::rendergraph origo-sandbox-imgui origo-sandbox-cases PRIVATE origo::shader)
     target_link_libraries(origo-sandbox PRIVATE origo-sandbox-overlay)
     origo_add_shaders(origo-sandbox-overlay MANIFEST shaders/programs.json
         DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/overlay/$<CONFIG>")
@@ -90,7 +96,8 @@ if(ORIGO_BUILD_SANDBOX_OVERLAY)
     set_property(TARGET origo-sandbox-overlay origo-sandbox-overlay-runtime origo-sandbox-overlay-deploy
         origo-sandbox-overlay-bytecode origo-sandbox-overlay-shader-output-check PROPERTY FOLDER "Apps")
 else()
-    origo_exclude_sources(GraphOverlay.cpp GraphOverlay.h GraphOverlayImpl.h shaders/GraphOverlayAbi.h)
+    origo_exclude_sources(SandboxMenu.cpp SandboxMenu.h GraphInspector.cpp GraphInspector.h GraphOverlay.cpp GraphOverlay.h
+        GraphOverlayImpl.h shaders/GraphOverlayAbi.h)
 endif()
 target_compile_definitions(origo-sandbox PRIVATE
     ORIGO_SANDBOX_HAS_OVERLAY=$<BOOL:${ORIGO_BUILD_SANDBOX_OVERLAY}>)
@@ -109,20 +116,31 @@ endif()
 origo_source_tree(origo-sandbox .)
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO_BUILD_SANDBOX_OVERLAY)
+    add_executable(origo-sandbox-graph-inspector-tests tests/GraphInspectorTests.cpp)
+    target_include_directories(origo-sandbox-graph-inspector-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(origo-sandbox-graph-inspector-tests PRIVATE origo-sandbox-overlay)
+    origo_set_msvc_options(origo-sandbox-graph-inspector-tests)
+    set_property(TARGET origo-sandbox-graph-inspector-tests PROPERTY FOLDER "Tests")
+    origo_source_tree(origo-sandbox-graph-inspector-tests .)
+    add_test(NAME origo-sandbox-graph-inspector COMMAND origo-sandbox-graph-inspector-tests)
+
     add_executable(origo-sandbox-overlay-tests)
     target_sources(origo-sandbox-overlay-tests PRIVATE
         tests/GraphOverlayTests.cpp Win32ExecutableDirectory.cpp)
     target_include_directories(origo-sandbox-overlay-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_link_libraries(origo-sandbox-overlay-tests PRIVATE origo-sandbox-overlay)
+    target_link_libraries(origo-sandbox-overlay-tests PRIVATE origo-sandbox-overlay origo_rhi_test_support)
+    if("spirv_1_6" IN_LIST triangleProfiles)
+        add_test(NAME origo-sandbox-menu-submissions COMMAND origo-sandbox-overlay-tests --menu-contracts)
+    endif()
     origo_set_msvc_options(origo-sandbox-overlay-tests)
     if(ORIGO_ENABLE_D3D12)
         origo_deploy_agility_sdk(origo-sandbox-overlay-tests)
     endif()
-    add_dependencies(origo-sandbox-overlay-tests origo-sandbox-overlay-runtime)
+    add_dependencies(origo-sandbox-overlay-tests origo-sandbox-overlay-runtime origo-sandbox-triangle-deploy)
     set_property(TARGET origo-sandbox-overlay-tests PROPERTY FOLDER "Tests")
     origo_source_tree(origo-sandbox-overlay-tests .)
 else()
-    origo_exclude_sources(tests/GraphOverlayTests.cpp)
+    origo_exclude_sources(tests/GraphInspectorTests.cpp tests/GraphOverlayTests.cpp)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND

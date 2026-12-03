@@ -397,6 +397,16 @@ namespace origo::sandbox
             uint64_t pipelineCreations = 0;
             uint64_t drawGeneration = 0;
             std::optional<ColorDraw> draw;
+            std::optional<GraphicsShader> triangle;
+            if (drawTriangle)
+            {
+                auto loaded = LoadDrawTriangle(device, kDrawTriangleBindings);
+                if (const auto* error = std::get_if<rhi::RhiError>(&loaded))
+                {
+                    return PrintWindowError(*error);
+                }
+                triangle = std::get<GraphicsShader>(std::move(loaded));
+            }
             FrameSlots slots;
             bool paused = false;
             bool rebuild = false;
@@ -468,7 +478,7 @@ namespace origo::sandbox
                     {
                         if (pipelineFormat != info.format)
                         {
-                            auto created = CreateDrawTrianglePipeline(device, info.format);
+                            auto created = triangle->Create(device, info.format);
                             if (const auto* error = std::get_if<rhi::RhiError>(&created))
                             {
                                 return PrintWindowError(*error);
@@ -646,7 +656,8 @@ namespace origo::sandbox
         auto selection = rhi::SelectAdapters(
             std::get<std::vector<rhi::AdapterCandidate>>(std::move(enumerated)), requestedAdapter);
         auto result = rhi::CreateOnSelectedAdapter<rhi::Device>(
-            selection, "window device",
+            selection,
+            options.graphOverlay ? "Sandbox menu (presentation and bindless)" : "window device",
             [&](const rhi::AdapterId& adapter)
             {
                 return rhiInstance.CreateDevice(adapter,

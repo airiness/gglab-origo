@@ -3,6 +3,7 @@
 import unittest
 
 from apps.sandbox.tests import run_window_checks as runner
+from apps.sandbox.tests.run_graph_overlay import QUADRANTS, check_samples
 from tools.vulkan_layers import VALIDATION_LAYER
 from tools.window_checks import check_releases
 
@@ -25,6 +26,12 @@ Released swapchain generation 2: shutdown
 
 
 class WindowChecksTests(unittest.TestCase):
+    def test_quadrants_report_inverted_row(self):
+        points = [(136, 8), (408, 8), (136, 320), (408, 320)]
+        samples = [{"client": xy, "rgb": rgb} for xy, rgb in zip(points, QUADRANTS[2:] + QUADRANTS[:2])]
+        with self.assertRaisesRegex(ValueError, r"136, 8.*expected \(255, 0, 0\).*got \(0, 0, 255\)"):
+            check_samples(samples, QUADRANTS)
+
     def test_close_minimized_requires_no_dispatch_and_no_pending_generation(self):
         events = [{"event": "open", "clientExtent": [640, 360], "generation": 1},
                   {"event": "resize", "requestedClientExtent": [752, 448],

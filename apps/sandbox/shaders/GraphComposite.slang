@@ -14,8 +14,17 @@ float4 fullscreen(uint vertex : SV_VertexID) : SV_Position
 }
 
 [shader("fragment")]
-float4 shadeBackground() : SV_Target
+float4 shadeBackground(float4 position : SV_Position) : SV_Target
 {
-    return ResolveTexture2D(composite.textureIndex)
-        .SampleLevel(ResolveSampler(composite.samplerIndex), float2(0.5, 0.5), 0);
+    uint2 pixel = uint2(position.xy);
+#ifdef ORIGO_DIAGNOSTIC_QUADRANTS
+    bool right = pixel.x >= composite.halfWidth;
+    if (pixel.y < composite.halfHeight)
+    {
+        return right ? float4(0, 1, 0, 1) : float4(1, 0, 0, 1);
+    }
+    return right ? float4(1, 1, 0, 1) : float4(0, 0, 1, 1);
+#else
+    return ResolveTexture2D(composite.textureIndex).Load(int3(pixel, 0));
+#endif
 }

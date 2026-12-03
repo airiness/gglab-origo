@@ -56,7 +56,7 @@ namespace origo::rhi::fake
     // accepts an error that says whether the image was returned, the waits can time out, and all
     // operations can report an error.
     using Outcome = std::variant<RhiError, detail::NativeNotEnqueued, detail::NativePresentError,
-                                 CompletionStatus>;
+                                 CompletionStatus, AcquireStatus, PresentStatus>;
 
     struct Call
     {

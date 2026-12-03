@@ -1,5 +1,8 @@
 #pragma once
 
+#include "DrawTriangle.h"
+#include "SandboxMenu.h"
+#include "GraphInspector.h"
 #include "GraphOverlay.h"
 #include "shaders/GraphOverlayAbi.h"
 
@@ -123,6 +126,19 @@ namespace origo::sandbox
             std::vector<SandboxOverlayAbi::PackedOverlayVertex> vertices;
             std::vector<OverlayDraw> draws;
         };
+
+        struct SubmittedOutput
+        {
+            const char* caseName; // Static Sandbox case label.
+            rhi::SyncPoint colorPoint;
+            rhi::SyncPoint outputPoint;
+            rg::GraphSnapshot graph;
+
+            [[nodiscard]] GraphInspection Inspect() const
+            {
+                return {caseName, colorPoint.GetValue(), outputPoint.GetValue(), graph};
+            }
+        };
     }
 
     struct GraphOverlay::Impl
@@ -130,7 +146,8 @@ namespace origo::sandbox
         explicit Impl(rhi::Device& device);
         void UploadFont();
         void SetFormat(rhi::TextureFormat next);
-        rhi::SyncPoint RenderBackground();
+        rhi::SyncPoint RenderCase(rhi::Extent2D extent);
+        void DrawMenuControls(rhi::SyncPoint v1);
         overlay::DrawStream BuildMenu(rhi::Extent2D extent, rhi::SyncPoint v1);
         rendergraph::WriteResult<rendergraph::TextureRange>
         AddComposite(overlay::Composition& frame, rendergraph::TextureVersion out,
@@ -147,17 +164,21 @@ namespace origo::sandbox
 
         rhi::Device& device;
         std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context;
-        overlay::ExternalTexture background;
+        std::optional<overlay::ExternalTexture> background;
         std::unique_ptr<overlay::ExternalTexture> font;
-        rhi::SamplerHandle pointSampler;
         rhi::SamplerHandle fontSampler;
         std::optional<rhi::TextureFormat> format;
         rhi::OwnedGraphicsPipeline compositePipeline;
         rhi::OwnedGraphicsPipeline overlayPipeline;
-        std::optional<rendergraph::GraphSnapshot> snapshot;
+        std::optional<overlay::SubmittedOutput> lastSubmission;
+        SandboxMenu menu;
+        std::variant<GraphicsShader, rhi::RhiError> triangleShader;
+        std::optional<rhi::OwnedGraphicsPipeline> trianglePipeline;
+        std::optional<rhi::OwnedGraphicsPipeline> quadrantPipeline;
+        std::optional<rhi::RhiError> trianglePipelineError;
         std::optional<rhi::SyncPoint> lastWindowUse;
-        std::optional<bool> appliedBackground;
-        std::optional<bool> reportedWindowBackground;
-        bool alternate = false;
+        std::optional<CaseColor> reportedColor;
+        uint64_t reportedGeneration = 0;
+        bool reportedInspector = false;
     };
 }
