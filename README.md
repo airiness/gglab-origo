@@ -19,6 +19,9 @@ Open the solution with [open-vs.bat](open-vs.bat). The launcher looks for VS 202
 first and falls back to VS 2022 if no installation has the required tools.
 Pass `windows-vs2026-x64` for VS 2026 or `windows-x64` for VS 2022 to select
 that version explicitly. The launcher refreshes the solution on each run.
+Use `open-vs.bat sandbox` to open the Sandbox and its project dependencies in
+the same preset's build tree. To select a version explicitly, append
+`--preset windows-vs2026-x64` or `--preset windows-x64` to the Sandbox command.
 Both presets include the sandbox, RenderGraph, shader compiler, and shader
 sample. In Solution Explorer, find `origo_rendergraph` under **Engine → RenderGraph**
 and its compile, execution, and pass tests under **Tests → RenderGraph**.

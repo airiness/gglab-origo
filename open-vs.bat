@@ -1,7 +1,18 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
+set "workspace=all"
 set "preset=%~1"
-if not "%~2"=="" goto usage
+if "%~1"=="sandbox" (
+    set "workspace=sandbox"
+    set "preset="
+    if not "%~2"=="" (
+        if not "%~2"=="--preset" goto usage
+        if "%~3"=="" goto usage
+        if not "%~4"=="" goto usage
+        set "preset=%~3"
+    ) else if not "%~3"=="" goto usage
+) else if not "%~2"=="" goto usage
+set "requestedPreset=%preset%"
 if not defined preset set "preset=windows-vs2026-x64"
 
 :findStudio
@@ -21,7 +32,7 @@ if errorlevel 1 goto missingStudio
 for /f "delims=" %%I in ('.\vswhere.exe -latest -version "%vsRange%" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.VC.CMake.Project -property installationPath') do set "vsDir=%%I"
 popd
 if defined vsDir goto configure
-if not "%~1"=="" goto missingStudio
+if defined requestedPreset goto missingStudio
 if "%preset%"=="windows-x64" goto missingStudio
 set "preset=windows-x64"
 goto findStudio
@@ -31,22 +42,40 @@ echo Configuring %preset%
 set "cmake=%vsDir%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
 "%cmake%" --preset "%preset%" -S "%~dp0."
 if errorlevel 1 goto failed
-set "solution=%~dp0build\%preset%\%solutionName%"
+set "buildDir=%~dp0build\%preset%"
+set "solution=%buildDir%\%solutionName%"
 if not exist "%solution%" (
     echo CMake did not generate "%solution%". 1>&2
     goto failed
 )
-echo Opening "%solution%"
-start "" "%vsDir%\Common7\IDE\devenv.exe" "%solution%"
+set "openPath=%solution%"
+if not "%workspace%"=="sandbox" goto open
+
+set "pythonCommand=python"
+py -3 -c "import sys; sys.exit(sys.version_info < (3, 8))" >nul 2>&1
+if not errorlevel 1 set "pythonCommand=py -3"
+%pythonCommand% -c "import sys; sys.exit(sys.version_info < (3, 8))" >nul 2>&1
+if errorlevel 1 (
+    echo Install Python 3.8 or newer to generate the Sandbox solution filter. 1>&2
+    goto failed
+)
+%pythonCommand% "%~dp0tools\generate_vs_filter.py" "%solution%"
+if errorlevel 1 goto failed
+set "openPath=%buildDir%\Origo.Sandbox.slnf"
+
+:open
+echo Opening "%openPath%"
+start "" "%vsDir%\Common7\IDE\devenv.exe" "%openPath%"
 if errorlevel 1 goto failed
 exit /b 0
 
 :usage
 echo Usage: open-vs.bat [windows-vs2026-x64 ^| windows-x64] 1>&2
+echo        open-vs.bat sandbox [--preset windows-vs2026-x64 ^| windows-x64] 1>&2
 exit /b 2
 
 :missingStudio
-if "%~1"=="" (
+if not defined requestedPreset (
     echo Install Visual Studio 2026 or 2022 with x64 C++ tools and C++ CMake tools. 1>&2
 ) else (
     echo Install Visual Studio with x64 C++ tools and C++ CMake tools for %preset%. 1>&2
