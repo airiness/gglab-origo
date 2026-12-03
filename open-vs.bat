@@ -1,9 +1,11 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-set "workspace=all"
+set "filterName="
+if "%~1"=="sandbox" set "filterName=Sandbox"
+if "%~1"=="rhi" set "filterName=RHI"
+if "%~1"=="rendergraph" set "filterName=RenderGraph"
 set "preset=%~1"
-if "%~1"=="sandbox" (
-    set "workspace=sandbox"
+if defined filterName (
     set "preset="
     if not "%~2"=="" (
         if not "%~2"=="--preset" goto usage
@@ -49,19 +51,19 @@ if not exist "%solution%" (
     goto failed
 )
 set "openPath=%solution%"
-if not "%workspace%"=="sandbox" goto open
+if not defined filterName goto open
 
 set "pythonCommand=python"
 py -3 -c "import sys; sys.exit(sys.version_info < (3, 8))" >nul 2>&1
 if not errorlevel 1 set "pythonCommand=py -3"
 %pythonCommand% -c "import sys; sys.exit(sys.version_info < (3, 8))" >nul 2>&1
 if errorlevel 1 (
-    echo Install Python 3.8 or newer to generate the Sandbox solution filter. 1>&2
+    echo Install Python 3.8 or newer to generate the solution filter. 1>&2
     goto failed
 )
-%pythonCommand% "%~dp0tools\generate_vs_filter.py" "%solution%"
+%pythonCommand% "%~dp0tools\generate_vs_filter.py" "%solution%" "%~1"
 if errorlevel 1 goto failed
-set "openPath=%buildDir%\Origo.Sandbox.slnf"
+set "openPath=%buildDir%\Origo.%filterName%.slnf"
 
 :open
 echo Opening "%openPath%"
@@ -71,7 +73,7 @@ exit /b 0
 
 :usage
 echo Usage: open-vs.bat [windows-vs2026-x64 ^| windows-x64] 1>&2
-echo        open-vs.bat sandbox [--preset windows-vs2026-x64 ^| windows-x64] 1>&2
+echo        open-vs.bat ^<sandbox ^| rhi ^| rendergraph^> [--preset windows-vs2026-x64 ^| windows-x64] 1>&2
 exit /b 2
 
 :missingStudio
