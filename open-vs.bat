@@ -1,43 +1,56 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-set "workspace=%~1"
+set "workspace=all"
+set "requestedPreset="
 set "interactive="
-if not defined workspace (
-    if not "%~2"=="" goto usage
-    set "interactive=1"
-    echo Origo Development Workspace
-    echo.
-    echo 1. All
-    echo 2. Sandbox
-    echo 3. RHI
-    echo 4. RenderGraph
-    echo.
-    "%SystemRoot%\System32\choice.exe" /C 1234 /N /M "Select a workspace [1-4] "
-    if errorlevel 5 exit /b 1
-    if not errorlevel 1 exit /b 0
-    if errorlevel 4 (
-        set "workspace=rendergraph"
-    ) else if errorlevel 3 (
-        set "workspace=rhi"
-    ) else if errorlevel 2 (
-        set "workspace=sandbox"
-    )
+if "%~1"=="" goto selectWorkspace
+if "%~1"=="windows-x64" goto readPreset
+if "%~1"=="windows-vs2026-x64" goto readPreset
+if not "%~1"=="--preset" (
+    set "workspace=%~1"
+    shift /1
+)
+if "%~1"=="" goto checkArguments
+if not "%~1"=="--preset" goto usage
+if "%~2"=="" goto usage
+shift /1
+
+:readPreset
+set "requestedPreset=%~1"
+shift /1
+
+:checkArguments
+if not "%~1"=="" goto usage
+if not [%1]==[] goto usage
+goto selectStudio
+
+:selectWorkspace
+if not [%1]==[] goto usage
+set "interactive=1"
+echo Origo Development Workspace
+echo.
+echo 1. All
+echo 2. Sandbox
+echo 3. RHI
+echo 4. RenderGraph
+echo.
+"%SystemRoot%\System32\choice.exe" /C 1234 /N /M "Select a workspace [1-4] "
+if errorlevel 5 exit /b 1
+if not errorlevel 1 exit /b 0
+if errorlevel 4 (
+    set "workspace=rendergraph"
+) else if errorlevel 3 (
+    set "workspace=rhi"
+) else if errorlevel 2 (
+    set "workspace=sandbox"
 )
 
+:selectStudio
 set "filterName="
 if "%workspace%"=="sandbox" set "filterName=Sandbox"
 if "%workspace%"=="rhi" set "filterName=RHI"
 if "%workspace%"=="rendergraph" set "filterName=RenderGraph"
-set "requestedPreset=%~1"
-if defined filterName (
-    set "requestedPreset="
-    if not "%~2"=="" (
-        if not "%~2"=="--preset" goto usage
-        if "%~3"=="" goto usage
-        if not "%~4"=="" goto usage
-        set "requestedPreset=%~3"
-    ) else if not "%~3"=="" goto usage
-) else if not "%~2"=="" goto usage
+if not "%workspace%"=="all" if not defined filterName goto usage
 if defined requestedPreset (
     if not "%requestedPreset%"=="windows-vs2026-x64" if not "%requestedPreset%"=="windows-x64" goto usage
 )
@@ -120,8 +133,9 @@ popd
 exit /b 0
 
 :usage
-echo Usage: open-vs.bat [windows-vs2026-x64 ^| windows-x64] 1>&2
-echo        open-vs.bat ^<sandbox ^| rhi ^| rendergraph^> [--preset windows-vs2026-x64 ^| windows-x64] 1>&2
+echo Usage: open-vs.bat [all ^| sandbox ^| rhi ^| rendergraph] [--preset ^<preset^>] 1>&2
+echo        open-vs.bat ^<preset^> 1>&2
+echo Presets: windows-vs2026-x64, windows-x64 1>&2
 exit /b 2
 
 :missingStudio
@@ -132,5 +146,5 @@ if not defined requestedPreset (
 )
 
 :failed
-pause
+if defined interactive pause
 exit /b 1
