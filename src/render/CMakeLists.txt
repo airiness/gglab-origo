@@ -1,6 +1,15 @@
-add_library(origo_render STATIC RenderScene.cpp)
+origo_enable_math()
+
+add_library(origo_render STATIC
+    MaterialMapAllocator.cpp
+    MaterialMapAllocator.h
+    RenderScene.cpp
+    RenderSceneGeometry.cpp
+    RenderSceneImpl.h
+    RenderSceneInstances.cpp
+)
 add_library(origo::render ALIAS origo_render)
-target_link_libraries(origo_render PUBLIC origo::core)
+target_link_libraries(origo_render PUBLIC origo::core origo::math)
 origo_set_msvc_options(origo_render)
 target_sources(origo_render PUBLIC
     FILE_SET HEADERS BASE_DIRS include FILES
@@ -9,7 +18,12 @@ target_sources(origo_render PUBLIC
 )
 origo_source_tree(origo_render .)
 
-origo_exclude_sources(tests/consumer/Main.cpp)
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
+    add_subdirectory(tests)
+else()
+    origo_exclude_sources(tests/consumer/Main.cpp tests/consumer/SceneEditing.cpp)
+endif()
+
 if(PROJECT_IS_TOP_LEVEL)
     get_target_property(origo_render_public_headers origo_render HEADER_SET)
     foreach(header IN LISTS origo_render_public_headers)

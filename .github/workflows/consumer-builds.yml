@@ -60,7 +60,9 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release -DORIGO_ENABLE_VULKAN=OFF -DORIGO_ENABLE_D3D12=OFF
 
       - name: Build external project
-        run: cmake --build build/render-consumer --config Release --target render-consumer --parallel
+        run: >-
+          cmake --build build/render-consumer --config Release
+          --target render-consumer render-scene-editing --parallel
 
       - name: Test external project
         run: ctest --test-dir build/render-consumer -C Release --output-on-failure --no-tests=error

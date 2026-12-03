@@ -1,12 +1,9 @@
-#include <origo/render/RenderScene.h>
+#include "RenderSceneImpl.h"
 
-#include <algorithm>
 #include <atomic>
-#include <cmath>
 #include <limits>
 #include <new>
 #include <utility>
-#include <vector>
 
 namespace origo::render
 {
@@ -26,27 +23,7 @@ namespace origo::render
             }
             return 0;
         }
-
-        bool IsFinite(const std::array<float, 4>& color)
-        {
-            return std::ranges::all_of(color, [](float value) { return std::isfinite(value); });
-        }
     }
-
-    struct RenderScene::Impl
-    {
-        struct MaterialSlot
-        {
-            uint32_t generation = 1;
-            std::optional<MaterialDesc> material;
-        };
-
-        explicit Impl(const SceneDesc& value) : desc(value) {}
-
-        SceneDesc desc;
-        uint64_t id = 0;
-        std::vector<MaterialSlot> materials;
-    };
 
     RenderScene::RenderScene(std::unique_ptr<Impl> impl) : m_Impl(std::move(impl))
     {
@@ -88,6 +65,14 @@ namespace origo::render
         {
             return SceneError{SceneErrorKind::InvalidCapacity, operation, "materialCapacity"};
         }
+        if (desc.geometryCapacity > impl->geometries.max_size())
+        {
+            return SceneError{SceneErrorKind::InvalidCapacity, operation, "geometryCapacity"};
+        }
+        if (desc.instanceCapacity > impl->instances.max_size())
+        {
+            return SceneError{SceneErrorKind::InvalidCapacity, operation, "instanceCapacity"};
+        }
         impl->id = AllocateSceneId();
         if (impl->id == 0)
         {
@@ -103,7 +88,7 @@ namespace origo::render
         {
             return SceneError{SceneErrorKind::InvalidScene, operation, {}};
         }
-        if (!IsFinite(desc.linearRgba))
+        if (!math::IsFinite(desc.linearRgba))
         {
             return SceneError{SceneErrorKind::NonFiniteColor, operation, "linearRgba"};
         }
@@ -111,70 +96,70 @@ namespace origo::render
         {
             return SceneError{SceneErrorKind::OutOfCapacity, operation, "materialCapacity"};
         }
+        if (auto error = m_Impl->CheckRevision(operation))
+        {
+            return *error;
+        }
 
         const auto slot = static_cast<uint32_t>(m_Impl->materials.size());
+        const auto revision = m_Impl->acceptedRevision + 1;
         try
         {
-            m_Impl->materials.push_back(Impl::MaterialSlot{.material = desc});
+            m_Impl->materials.push_back({Impl::Material{desc.linearRgba}, revision});
         }
         catch (const std::bad_alloc&)
         {
             return SceneError{SceneErrorKind::OutOfMemory, operation, "materialCapacity"};
         }
+        m_Impl->acceptedRevision = revision;
         return MaterialId(m_Impl->id, slot, m_Impl->materials.back().generation);
     }
 
-    std::optional<SceneError> RenderScene::ValidateMaterialId(MaterialId id,
-                                                              std::string_view operation) const
-    {
-        if (!m_Impl)
-        {
-            return SceneError{SceneErrorKind::InvalidScene, operation, "id", id};
-        }
-        if (id.GetGeneration() == 0)
-        {
-            return SceneError{SceneErrorKind::InvalidId, operation, "id", id};
-        }
-        if (id.GetSceneId() != m_Impl->id)
-        {
-            return SceneError{SceneErrorKind::ForeignScene, operation, "id", id};
-        }
-        if (id.GetSlot() >= m_Impl->materials.size())
-        {
-            return SceneError{SceneErrorKind::InvalidId, operation, "id", id};
-        }
-        const auto& entry = m_Impl->materials[id.GetSlot()];
-        if (!entry.material || entry.generation != id.GetGeneration())
-        {
-            return SceneError{SceneErrorKind::StaleId, operation, "id", id};
-        }
-        return std::nullopt;
-    }
-
     std::optional<SceneError> RenderScene::SetMaterialColor(MaterialId id,
-                                                            const std::array<float, 4>& linearRgba)
+                                                            const glm::vec4& linearRgba)
     {
         constexpr std::string_view operation = "SetMaterialColor";
-        if (auto error = ValidateMaterialId(id, operation))
+        if (auto error = Impl::ValidateId(m_Impl.get(), id, &Impl::materials, operation))
         {
             return error;
         }
-        if (!IsFinite(linearRgba))
+        if (!math::IsFinite(linearRgba))
         {
             return SceneError{SceneErrorKind::NonFiniteColor, operation, "linearRgba", id};
         }
-        m_Impl->materials[id.GetSlot()].material->linearRgba = linearRgba;
+        auto& slot = m_Impl->materials[id.GetSlot()];
+        if (slot.value->linearRgba == linearRgba)
+        {
+            return std::nullopt;
+        }
+        if (auto error = m_Impl->CheckRevision(operation))
+        {
+            return error;
+        }
+        slot.value->linearRgba = linearRgba;
+        slot.dirtyRevision = ++m_Impl->acceptedRevision;
         return std::nullopt;
     }
 
     std::optional<SceneError> RenderScene::DestroyMaterial(MaterialId id)
     {
-        if (auto error = ValidateMaterialId(id, "DestroyMaterial"))
+        constexpr std::string_view operation = "DestroyMaterial";
+        if (auto error = Impl::ValidateId(m_Impl.get(), id, &Impl::materials, operation))
         {
             return error;
         }
-        // Preserve the slot and its generation after discarding the material.
-        m_Impl->materials[id.GetSlot()].material.reset();
+        auto& slot = m_Impl->materials[id.GetSlot()];
+        if (slot.value->references != 0)
+        {
+            return SceneError{SceneErrorKind::InUse, operation, "id", id};
+        }
+        if (auto error = m_Impl->CheckRevision(operation))
+        {
+            return error;
+        }
+        // Preserve the generation and record the pending deletion for this slot.
+        slot.value.reset();
+        slot.dirtyRevision = ++m_Impl->acceptedRevision;
         return std::nullopt;
     }
 }
