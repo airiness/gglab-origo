@@ -1,6 +1,7 @@
 # Working on Origo
 
-- Consult the relevant decision and acceptance criteria in the [Origo design documents](https://github.com/airiness/gglab-origo-docs). Use the notes for background and examples.
+- Consult the relevant decision and acceptance criteria in the private Origo design documents. Use the notes for background and examples.
+- Edit the root README only when explicitly requested or when a change would otherwise leave the project overview or getting-started instructions inaccurate.
 - The host owns the main loop, device and presentation. Keep native GPU types inside their backend. Reuse GPU storage only after its last use completes on every queue that accessed it.
 - Follow [CODING_STYLE.md](CODING_STYLE.md) for naming, layout and folders. For C++ changes, run `python tools/check_format.py` from the repository root.
 - Create files in the source tree and list each one in its target in `CMakeLists.txt`; never add files through Visual Studio. Put public headers in the target's `FILE_SET HEADERS`, private headers next to its sources, and platform-only files inside the platform condition. Call `origo_source_tree()` after the last `target_sources()` of a new target.
