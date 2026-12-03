@@ -9,8 +9,7 @@ add_library(origo-toolchain-sample-shaders INTERFACE
 origo_add_shaders(origo-toolchain-sample-shaders MANIFEST shaders/programs.json
     DEPLOY_DIRECTORY "${runDirectory}/shaders")
 origo_source_tree(origo-toolchain-sample-shaders .)
-set_property(TARGET origo-toolchain-sample-shaders origo-toolchain-sample-shaders-shader-output-check
-    origo-toolchain-sample-shaders-bytecode origo-toolchain-sample-shaders-deploy PROPERTY FOLDER "Apps")
+set_property(TARGET origo-toolchain-sample-shaders PROPERTY FOLDER "Build Infrastructure/Shaders")
 
 add_executable(origo-shader-sample Main.cpp)
 target_compile_features(origo-shader-sample PRIVATE cxx_std_20)
@@ -22,7 +21,7 @@ target_compile_definitions(origo-shader-sample PRIVATE
 target_link_libraries(origo-shader-sample PRIVATE origo::shader origo-toolchain-sample-shaders)
 origo_set_msvc_options(origo-shader-sample)
 set_target_properties(origo-shader-sample PROPERTIES
-    FOLDER "Apps"
+    FOLDER "Apps/Shader Sample"
     RUNTIME_OUTPUT_DIRECTORY "${runDirectory}"
 )
 foreach(config IN LISTS CMAKE_CONFIGURATION_TYPES)
@@ -74,7 +73,7 @@ if(WIN32 AND BUILD_TESTING AND
         target_link_libraries(origo-write-buffer-readback PRIVATE origo::rendergraph)
     endif()
     origo_set_msvc_options(origo-write-buffer-readback)
-    set_property(TARGET origo-write-buffer-readback PROPERTY FOLDER "Tests")
+    set_property(TARGET origo-write-buffer-readback PROPERTY FOLDER "Tests/Shader")
     if(ORIGO_ENABLE_D3D12 AND "sm_6_6" IN_LIST shaderProfiles)
         origo_deploy_agility_sdk(origo-write-buffer-readback)
     endif()
