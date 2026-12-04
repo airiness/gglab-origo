@@ -1,0 +1,223 @@
+#include "SceneFrameStorage.h"
+
+#include <origo/rhi/Device.h>
+#include <origo/rhi/Queue.h>
+
+#include <limits>
+
+namespace origo::render::detail
+{
+    namespace
+    {
+        bool RequiresQuarantine(const rhi::RhiError& error)
+        {
+            return error.kind == rhi::RhiErrorKind::DeviceLost ||
+                   error.kind == rhi::RhiErrorKind::ExecutionUnknown;
+        }
+    }
+
+    SceneFrameStorage::Buffer::Buffer(rhi::OwnedBuffer buffer, uint64_t bytes)
+        : owner(std::move(buffer)), imported(owner.GetHandle()), sizeBytes(bytes)
+    {
+    }
+
+    SceneFrameBuffer SceneFrameStorage::Buffer::View()
+    {
+        return {owner.GetHandle(), imported, sizeBytes};
+    }
+
+    SceneFrameStorage::SceneFrameStorage(rhi::Device& device, SceneStorageLimits limits,
+                                         SceneTableAllocations tables, uint64_t rootBytes,
+                                         uint32_t slotCount)
+        : m_Device(device), m_Limits(limits), m_Tables(tables), m_RootBytes(rootBytes),
+          m_Slots(slotCount)
+    {
+    }
+
+    std::variant<std::unique_ptr<SceneFrameStorage>, SceneStorageError, SceneError, rhi::RhiError>
+    SceneFrameStorage::Create(rhi::Device& device, const SceneDesc& desc, uint32_t slotCount)
+    {
+        constexpr auto operation = "create scene frame storage";
+        if (slotCount == 0)
+        {
+            return SceneError{SceneErrorKind::InvalidCapacity, operation, "frameSlotCount"};
+        }
+        const auto bindless = device.GetBindlessInfo();
+        if (!bindless)
+        {
+            return rhi::RhiError{operation,
+                                 "scene tables require a bindless device",
+                                 {},
+                                 rhi::RhiErrorKind::InvalidUsage};
+        }
+        const SceneStorageLimits limits{
+            .maxStorageRangeBytes = bindless->maxStorageRangeBytes,
+            .storageOffsetAlignmentBytes = bindless->storageOffsetAlignmentBytes,
+            .maxConstantRangeBytes = bindless->maxConstantRangeBytes,
+            .constantOffsetAlignmentBytes = bindless->constantOffsetAlignmentBytes};
+        const auto tables = PlanSceneTables(desc, limits);
+        if (const auto* error = std::get_if<SceneStorageError>(&tables))
+        {
+            return *error;
+        }
+        const auto rootBytes = PlanSceneRootSlice(limits);
+        if (!rootBytes || *rootBytes > std::numeric_limits<std::size_t>::max())
+        {
+            return SceneError{SceneErrorKind::InvalidCapacity, operation, "sceneRootSlice"};
+        }
+        return std::unique_ptr<SceneFrameStorage>(new SceneFrameStorage(
+            device, limits, std::get<SceneTableAllocations>(tables), *rootBytes, slotCount));
+    }
+
+    std::variant<std::size_t, SceneError, rhi::RhiError> SceneFrameStorage::FindAvailableSlot()
+    {
+        for (std::size_t i = 0; i < m_Slots.size(); ++i)
+        {
+            auto& slot = m_Slots[i];
+            if (slot.phase == Phase::Submitted)
+            {
+                auto completion = m_Device.GetGraphicsQueue().Query(*slot.point);
+                if (auto* error = std::get_if<rhi::RhiError>(&completion))
+                {
+                    if (RequiresQuarantine(*error))
+                    {
+                        slot.phase = Phase::Quarantined;
+                    }
+                    return std::move(*error);
+                }
+                if (std::get<rhi::CompletionStatus>(completion) == rhi::CompletionStatus::Completed)
+                {
+                    slot.phase = Phase::Free;
+                    slot.point.reset();
+                }
+            }
+            if (slot.phase == Phase::Free && slot.generation < std::numeric_limits<uint64_t>::max())
+            {
+                return i;
+            }
+        }
+        return SceneError{SceneErrorKind::InUse, "prepare scene frame", "frameSlots"};
+    }
+
+    std::optional<rhi::RhiError> SceneFrameStorage::EnsureBuffer(std::unique_ptr<Buffer>& buffer,
+                                                                 uint64_t sizeBytes,
+                                                                 rhi::BufferUsage usage,
+                                                                 const char* name)
+    {
+        if (sizeBytes == 0 || (buffer && buffer->sizeBytes >= sizeBytes))
+        {
+            return {};
+        }
+        auto created = m_Device.CreateBuffer({sizeBytes, rhi::MemoryUsage::Dynamic, usage, name});
+        if (auto* error = std::get_if<rhi::RhiError>(&created))
+        {
+            return std::move(*error);
+        }
+        buffer =
+            std::make_unique<Buffer>(std::get<rhi::OwnedBuffer>(std::move(created)), sizeBytes);
+        return {};
+    }
+
+    std::variant<PreparedSceneFrame, SceneStorageError, SceneError, rhi::RhiError>
+    SceneFrameStorage::Prepare(const FrozenSceneUpdate& update,
+                               const std::array<uint32_t, kSceneTables.size()>& descriptors,
+                               uint64_t serial)
+    {
+        auto available = FindAvailableSlot();
+        if (auto* error = std::get_if<rhi::RhiError>(&available))
+        {
+            return std::move(*error);
+        }
+        if (const auto* error = std::get_if<SceneError>(&available))
+        {
+            return *error;
+        }
+        const auto index = std::get<std::size_t>(available);
+        auto& slot = m_Slots[index];
+        auto plan = PlanSceneScatter(CountSceneUpdates(update), m_Limits);
+        if (const auto* error = std::get_if<SceneStorageError>(&plan))
+        {
+            return *error;
+        }
+        auto& scatter = std::get<SceneScatterPlan>(plan);
+        const auto failed = [&slot](rhi::RhiError error)
+        {
+            if (RequiresQuarantine(error))
+            {
+                slot.phase = Phase::Quarantined;
+            }
+            return error;
+        };
+        if (auto error = EnsureBuffer(slot.root, m_RootBytes, rhi::BufferUsage::ConstantBuffer,
+                                      "Scene root"))
+        {
+            return failed(std::move(*error));
+        }
+        if (auto error = EnsureBuffer(slot.updates, scatter.bufferBytes,
+                                      rhi::BufferUsage::ShaderRead, "Scene scatter input"))
+        {
+            return failed(std::move(*error));
+        }
+
+        const auto root = EncodeSceneRoot(m_Tables, descriptors, update.revision, serial);
+        const auto rootBytes = EncodeSceneRootSlice(root, static_cast<std::size_t>(m_RootBytes));
+        if (auto error = slot.root->imported.WriteBuffer(m_Device, 0, rootBytes))
+        {
+            return failed(std::move(*error));
+        }
+        for (const auto& batch : scatter.batches)
+        {
+            const auto bytes = EncodeSceneScatterBatch(update, batch);
+            if (auto error = slot.updates->imported.WriteBuffer(m_Device, batch.offsetBytes, bytes))
+            {
+                return failed(std::move(*error));
+            }
+        }
+
+        slot.phase = Phase::Prepared;
+        std::optional<SceneFrameBuffer> updates;
+        if (!scatter.batches.empty())
+        {
+            updates = slot.updates->View();
+        }
+        // The caller can now use one final import snapshot for every scatter batch.
+        return PreparedSceneFrame{
+            {this, index, ++slot.generation}, slot.root->View(), updates, std::move(scatter)};
+    }
+
+    bool SceneFrameStorage::Settle(SceneFrameToken token, SceneSubmitStatus status,
+                                   std::optional<rhi::SyncPoint> point)
+    {
+        if (token.m_Storage != this)
+        {
+            return false;
+        }
+        auto& slot = m_Slots[token.m_Slot];
+        if (slot.phase != Phase::Prepared || slot.generation != token.m_Generation)
+        {
+            return false;
+        }
+        switch (status)
+        {
+        case SceneSubmitStatus::Submitted:
+            if (!point || !m_Device.GetGraphicsQueue().Owns(*point))
+            {
+                return false;
+            }
+            slot.phase = Phase::Submitted;
+            slot.point = point;
+            break;
+        case SceneSubmitStatus::Cancelled:
+            slot.phase = Phase::Free;
+            break;
+        case SceneSubmitStatus::ExecutionUnknown:
+            slot.phase = Phase::Quarantined;
+            break;
+        case SceneSubmitStatus::NotEnqueued:
+        case SceneSubmitStatus::CancelOnly:
+        case SceneSubmitStatus::CancelPending:
+            break;
+        }
+        return true;
+    }
+}

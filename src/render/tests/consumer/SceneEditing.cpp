@@ -302,6 +302,10 @@ int main(int argc, char** argv)
         {
             CheckSlotRetirement();
         }
+        else if (test == "storage")
+        {
+            CheckSceneStoragePlan();
+        }
         else
         {
             throw std::runtime_error("Unknown RenderScene test");

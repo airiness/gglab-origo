@@ -1,0 +1,47 @@
+{
+  "namespace": "SceneShaders",
+  "programs": [
+    {
+      "name": "ClearSceneTable",
+      "source": "ClearSceneTable.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord",
+        "SceneAbi::MaterialRecord", "SceneAbi::MaterialMapRecord"
+      ],
+      "sharedHeaders": ["SceneLayout.h"],
+      "variants": {
+        "Geometry": {"ORIGO_SCENE_GEOMETRY": "1"},
+        "Material": {"ORIGO_SCENE_MATERIAL": "1"},
+        "MaterialMap": {"ORIGO_SCENE_MATERIAL_MAP": "1"}
+      }
+    },
+    {
+      "name": "ScatterSceneTable",
+      "source": "ScatterSceneTable.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord",
+        "SceneAbi::MaterialRecord", "SceneAbi::MaterialMapRecord",
+        "SceneAbi::InstanceUpdate", "SceneAbi::GeometryUpdate",
+        "SceneAbi::MaterialUpdate", "SceneAbi::MaterialMapUpdate"
+      ],
+      "sharedHeaders": ["SceneLayout.h"],
+      "variants": {
+        "Geometry": {"ORIGO_SCENE_GEOMETRY": "1"},
+        "Material": {"ORIGO_SCENE_MATERIAL": "1"},
+        "MaterialMap": {"ORIGO_SCENE_MATERIAL_MAP": "1"}
+      }
+    },
+    {
+      "name": "ProbeScene",
+      "source": "ProbeScene.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord",
+        "SceneAbi::MaterialRecord", "SceneAbi::MaterialMapRecord", "SceneAbi::ProbeResult"
+      ],
+      "sharedHeaders": ["SceneLayout.h"]
+    }
+  ]
+}
