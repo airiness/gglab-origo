@@ -160,6 +160,7 @@ namespace origo::render
         detail::MaterialMapAllocator materialMaps;
         uint64_t v1Sequence = 0;
         std::optional<detail::PublishedScene> published;
+        bool gpuAttached = false;
 
     private:
         using SceneUses = std::list<detail::SceneUse>;

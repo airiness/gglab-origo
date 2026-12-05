@@ -38,6 +38,13 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
     target_sources(origo_render PRIVATE shaders/SceneTable.slangh)
     origo_add_shaders(origo_render MANIFEST shaders/programs.json)
     target_compile_definitions(origo_render PRIVATE ORIGO_RENDER_SCENE_SHADERS)
+    if(TARGET origo_rhi AND TARGET origo_rendergraph)
+        target_sources(origo_render PRIVATE SceneGpu.cpp SceneGpu.h SceneGpuPrograms.cpp)
+    endif()
+endif()
+if(NOT (sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE)
+        AND TARGET origo_rhi AND TARGET origo_rendergraph))
+    origo_exclude_sources(SceneGpu.cpp SceneGpu.h SceneGpuPrograms.cpp)
 endif()
 
 origo_source_tree(origo_render .)
@@ -47,7 +54,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
 else()
     origo_exclude_sources(tests/consumer/Main.cpp tests/consumer/SceneEditing.cpp
         tests/consumer/ScenePublicationTests.cpp tests/consumer/SceneStorageTests.cpp
-        tests/consumer/SceneTestSupport.h tests/SceneShaderTests.cpp tests/SceneFrameStorageTests.cpp)
+        tests/consumer/SceneTestSupport.h tests/SceneShaderTests.cpp tests/SceneFrameStorageTests.cpp
+        tests/SceneGpuTests.cpp)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)

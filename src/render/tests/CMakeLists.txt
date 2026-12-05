@@ -43,6 +43,39 @@ else()
     origo_exclude_sources(SceneShaderTests.cpp)
 endif()
 
+if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergraph)
+    add_executable(render-scene-gpu SceneGpuTests.cpp)
+    target_include_directories(render-scene-gpu PRIVATE ..)
+    target_link_libraries(render-scene-gpu PRIVATE origo::render origo::rendergraph origo::shader)
+    add_dependencies(render-scene-gpu origo_render-deploy)
+    origo_set_msvc_options(render-scene-gpu)
+    set_property(TARGET render-scene-gpu PROPERTY FOLDER "Tests/Render")
+    if(ORIGO_ENABLE_D3D12)
+        origo_deploy_agility_sdk(render-scene-gpu)
+    endif()
+    origo_source_tree(render-scene-gpu .)
+
+    if(ORIGO_ENABLE_VULKAN AND "spirv_1_6" IN_LIST sceneShaderProfiles)
+        add_test(NAME publish-render-scene-vulkan COMMAND render-scene-gpu vulkan
+            "${sceneShaderDeploy}/SceneShaders")
+        set_tests_properties(publish-render-scene-vulkan PROPERTIES TIMEOUT 45
+            ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
+            FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
+    endif()
+    if(ORIGO_ENABLE_D3D12 AND "sm_6_6" IN_LIST sceneShaderProfiles)
+        add_test(NAME publish-render-scene-d3d12 COMMAND render-scene-gpu d3d12
+            "${sceneShaderDeploy}/SceneShaders")
+        set_tests_properties(publish-render-scene-d3d12 PROPERTIES TIMEOUT 45)
+        if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+            set_tests_properties(publish-render-scene-d3d12 PROPERTIES
+                ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
+                FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
+        endif()
+    endif()
+else()
+    origo_exclude_sources(SceneGpuTests.cpp)
+endif()
+
 if(TARGET origo_rendergraph AND TARGET origo_rhi_test_support)
     add_executable(render-scene-frame-storage SceneFrameStorageTests.cpp)
     target_include_directories(render-scene-frame-storage PRIVATE ..)

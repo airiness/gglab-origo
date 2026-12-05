@@ -14,6 +14,7 @@ namespace origo::render
 {
     namespace detail
     {
+        class SceneGpu;
         struct RenderSceneTestAccess;
     }
 
@@ -133,6 +134,7 @@ namespace origo::render
                             std::span<const MaterialOverride> overrides = {});
 
     private:
+        friend class detail::SceneGpu;
         friend struct detail::RenderSceneTestAccess;
         struct Impl;
 
