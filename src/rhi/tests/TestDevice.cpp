@@ -134,6 +134,18 @@ namespace origo::rhi::test
     {
         return m_Impl->gpu.CountCalls(fake::Operation::Dispatch);
     }
+    size_t TestDevice::GetBeginAttempts() const
+    {
+        return m_Impl->gpu.CountCalls(fake::Operation::Begin);
+    }
+    size_t TestDevice::GetWriteAttempts() const
+    {
+        return m_Impl->gpu.CountCalls(fake::Operation::WriteBuffer);
+    }
+    size_t TestDevice::GetWaitAttempts() const
+    {
+        return m_Impl->gpu.CountCalls(fake::Operation::Wait);
+    }
     std::span<const std::byte> TestDevice::GetRecordedConstantBytes(size_t command) const
     {
         const auto& constants = m_Impl->gpu.bindings.at(command).constants;

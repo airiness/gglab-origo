@@ -38,6 +38,10 @@ namespace origo::rendergraph
                                                                uint64_t offsetBytes,
                                                                std::span<const std::byte> bytes)
     {
+        if (const auto frozen = m_Frozen.lock(); frozen && frozen->IsActive())
+        {
+            return Unavailable("write frozen imported buffer");
+        }
         const auto* buffer = std::get_if<rhi::BufferHandle>(&m_Handle);
         if (!buffer || (m_LastUse && !device.GetGraphicsQueue().Owns(*m_LastUse)))
         {

@@ -23,31 +23,38 @@ namespace origo::render::detail
     class SceneRootCommand
     {
     public:
-        [[nodiscard]] rendergraph::ShaderBindings
-        GetBindings(std::span<const std::byte> push = {},
-                    std::span<const rendergraph::ViewBinding> pushViews = {}) const&;
-        rendergraph::ShaderBindings
-            GetBindings(std::span<const std::byte> = {},
-                        std::span<const rendergraph::ViewBinding> = {}) const&& = delete;
+        [[nodiscard]] std::optional<rhi::RhiError>
+        Dispatch(rendergraph::ComputeContext& context, rhi::ComputePipelineHandle pipeline,
+                 std::array<uint32_t, 3> groups, std::span<const std::byte> push,
+                 std::span<const rendergraph::ViewBinding> pushViews, std::string_view name) const;
 
     private:
         friend class SceneRootBinding;
+        friend struct SceneRootCommandTestAccess;
+        [[nodiscard]] rendergraph::ShaderBindings
+        GetBindings(std::span<const std::byte> push,
+                    std::span<const rendergraph::ViewBinding> pushViews) const;
         SceneRootCommand(rendergraph::ConstantBinding constants,
-                         const rendergraph::FrozenConstants& frozen, const SceneTableReads& reads);
+                         std::shared_ptr<const rendergraph::FrozenConstants> frozen,
+                         const SceneTableReads& reads);
 
         rendergraph::ConstantBinding m_Constants;
-        std::reference_wrapper<const rendergraph::FrozenConstants> m_Frozen;
+        std::shared_ptr<const rendergraph::FrozenConstants> m_Frozen;
         std::array<rendergraph::ImportedViewBinding, kSceneTables.size()> m_Views;
     };
 
     class SceneRootBinding
     {
     public:
+        SceneRootBinding(SceneRootBinding&&) noexcept = default;
+        SceneRootBinding(const SceneRootBinding&) = delete;
+        SceneRootBinding& operator=(const SceneRootBinding&) = delete;
+
         [[nodiscard]] rhi::BufferHandle GetBuffer() const { return m_Buffer.handle; }
-        [[nodiscard]] rhi::BufferRange GetSlice() const { return m_Frozen.GetSlice(); }
+        [[nodiscard]] rhi::BufferRange GetSlice() const { return m_Frozen->GetSlice(); }
         [[nodiscard]] const rendergraph::ImportSnapshot& GetSnapshot() const
         {
-            return m_Frozen.GetSnapshot();
+            return m_Frozen->GetSnapshot();
         }
         [[nodiscard]] rendergraph::BufferVersion
         Import(rendergraph::Graph& graph, std::vector<rendergraph::ImportBinding>& imports) const;
@@ -59,7 +66,7 @@ namespace origo::render::detail
         SceneRootBinding(SceneFrameBuffer buffer, const SceneTableViews& views);
 
         SceneFrameBuffer m_Buffer;
-        rendergraph::FrozenConstants m_Frozen;
+        std::shared_ptr<rendergraph::FrozenConstants> m_Frozen;
     };
 
     class SceneFrameStorage;
@@ -111,6 +118,8 @@ namespace origo::render::detail
         // A retry or pending cancellation preserves the prepared data and its import snapshots.
         [[nodiscard]] bool Settle(SceneFrameToken token, SceneSubmitStatus status,
                                   std::optional<rhi::SyncPoint> point = {});
+        [[nodiscard]] bool CanSubmit(SceneFrameToken token) const;
+        void CommitSubmitted(SceneFrameToken token, rhi::SyncPoint point) noexcept;
 
     private:
         struct Buffer
@@ -127,6 +136,7 @@ namespace origo::render::detail
         {
             Free,
             Prepared,
+            CancelOnly,
             Submitted,
             Quarantined
         };
@@ -138,6 +148,7 @@ namespace origo::render::detail
             Phase phase = Phase::Free;
             uint64_t generation = 0;
             std::optional<rhi::SyncPoint> point;
+            std::shared_ptr<rendergraph::FrozenConstants> frozen;
         };
 
         SceneFrameStorage(rhi::Device& device, SceneStorageLimits limits,

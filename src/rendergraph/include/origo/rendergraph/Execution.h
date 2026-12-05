@@ -15,6 +15,8 @@ namespace origo::rhi
 
 namespace origo::rendergraph
 {
+    class FrozenConstants;
+
     // The host keeps the state object and physical owner alive until the batch settles.
     class ImportedResource
     {
@@ -37,6 +39,8 @@ namespace origo::rendergraph
         Handle m_Handle;
         ImportSnapshot m_Snapshot;
         std::optional<rhi::SyncPoint> m_LastUse;
+        std::weak_ptr<const FrozenConstants> m_Frozen;
+        bool m_RequiresFrozenConstants = false;
     };
 
     struct ImportBinding
@@ -101,19 +105,27 @@ namespace origo::rendergraph
     class FrozenConstants
     {
     public:
-        FrozenConstants(const ImportedResource& owner, rhi::BufferRange slice,
-                        std::span<const ImportedStructuredView> views);
+        [[nodiscard]] static std::shared_ptr<FrozenConstants>
+        Freeze(ImportedResource& owner, rhi::BufferRange slice,
+               std::span<const ImportedStructuredView> views);
+        FrozenConstants(const FrozenConstants&) = delete;
+        FrozenConstants& operator=(const FrozenConstants&) = delete;
+        void Release() noexcept { m_Active = false; }
+        [[nodiscard]] bool IsActive() const { return m_Active; }
         [[nodiscard]] rhi::BufferRange GetSlice() const { return m_Slice; }
         [[nodiscard]] const ImportSnapshot& GetSnapshot() const { return m_Snapshot; }
         [[nodiscard]] std::span<const ImportedStructuredView> GetViews() const { return m_Views; }
 
     private:
         friend class detail::Recorder;
+        FrozenConstants(const ImportedResource& owner, rhi::BufferRange slice,
+                        std::span<const ImportedStructuredView> views);
         const ImportedResource* m_Owner;
         ImportedResource::Handle m_Handle;
         rhi::BufferRange m_Slice;
         ImportSnapshot m_Snapshot;
         std::vector<ImportedStructuredView> m_Views;
+        bool m_Active = true;
     };
 
     struct ImportedViewBinding
@@ -353,6 +365,7 @@ namespace origo::rendergraph
             return m_Run.allocations;
         }
         [[nodiscard]] const GraphRunRecord& GetRunRecord() const { return m_Run; }
+        [[nodiscard]] bool HasPendingList() const { return m_List.has_value(); }
         [[nodiscard]] std::variant<SubmittedGraph, SubmitNotEnqueued, rhi::RhiError> Submit();
         [[nodiscard]] std::optional<rhi::RhiError> Cancel();
         [[nodiscard]] std::variant<SubmittedWindowGraph, SubmitNotEnqueued, rhi::RhiError>
@@ -399,10 +412,12 @@ namespace origo::rendergraph
 
     // The plan holds the declared import identities and can be recorded after its Graph is destroyed.
     // Preflight failures return an error. Once a list is acquired, failures return a cancel-only batch.
+    // The preamble runs with the acquired list before the first command or pass callback.
+    using RecordPreamble = std::function<std::optional<rhi::RhiError>()>;
     [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError>
     RecordOffscreen(const ExecutionPlan& plan, rhi::Device& device,
                     std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
-                    TransientPool* pool = nullptr);
+                    TransientPool* pool = nullptr, const RecordPreamble& preamble = {});
 
     [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic>
     RecordOffscreen(const ExecutionPlan& plan, rhi::Device& device,

@@ -55,6 +55,13 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
     endif()
     origo_source_tree(render-scene-gpu .)
 
+    if(TARGET origo_rhi_test_support AND "spirv_1_6" IN_LIST sceneShaderProfiles)
+        target_link_libraries(render-scene-gpu PRIVATE origo_rhi_test_support)
+        target_compile_definitions(render-scene-gpu PRIVATE ORIGO_SCENE_FAKE_TESTS=1)
+        add_test(NAME settle-render-scene-work COMMAND render-scene-gpu fake
+            "${sceneShaderDeploy}/SceneShaders")
+    endif()
+
     if(ORIGO_ENABLE_VULKAN AND "spirv_1_6" IN_LIST sceneShaderProfiles)
         add_test(NAME publish-render-scene-vulkan COMMAND render-scene-gpu vulkan
             "${sceneShaderDeploy}/SceneShaders")

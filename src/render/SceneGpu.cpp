@@ -43,13 +43,16 @@ namespace origo::render::detail
     SceneGpu::SceneGpu(RenderScene::Impl& scene, rhi::Device& device, SceneGpuPrograms programs,
                        std::unique_ptr<SceneFrameStorage> frames, Tables tables)
         : m_Scene(scene), m_Device(device), m_Programs(std::move(programs)),
-          m_Frames(std::move(frames)), m_Tables(std::move(tables)), m_Transients(device)
+          m_Frames(std::move(frames)), m_Tables(std::move(tables)),
+          m_Transients(std::make_unique<rg::TransientPool>(device))
     {
         m_Scene.gpuAttached = true;
     }
 
     SceneGpu::~SceneGpu()
     {
+        [[maybe_unused]] const auto error = Close();
+        ORIGO_DEV_ASSERT(!error);
         m_Scene.gpuAttached = false;
     }
 
@@ -65,7 +68,7 @@ namespace origo::render::detail
                      rhi::BufferUsage tableUsage)
     {
         constexpr auto operation = "create GPU scene";
-        if (!scene.m_Impl || scene.m_Impl->published)
+        if (!scene.m_Impl || scene.m_Impl->v1Sequence || scene.m_Impl->IsPublicationUnknown())
         {
             return SceneError{SceneErrorKind::InvalidScene, operation, "scene"};
         }
@@ -74,7 +77,7 @@ namespace origo::render::detail
         {
             return SceneError{SceneErrorKind::InUse, operation, "gpuScene"};
         }
-        auto storage = SceneFrameStorage::Create(device, state.desc, 1);
+        auto storage = SceneFrameStorage::Create(device, state.desc, 2);
         if (const auto* error = std::get_if<SceneStorageError>(&storage))
         {
             return *error;
@@ -143,6 +146,7 @@ namespace origo::render::detail
         std::vector<rg::CaptureRequest> captures;
         std::vector<rhi::OwnedBuffer> readbackBuffers;
         std::deque<rg::ImportedResource> readbackOwners;
+        SceneUpdateCounts uploads{};
     };
 
     void SceneGpu::AddClears(FrameGraph& frameGraph, TableVersions& versions, bool capture)
@@ -292,24 +296,456 @@ namespace origo::render::detail
             graph.Export(target.version, {rg::Usage::HostRead}, kProbeBytes);
         }
         frameGraph.callbacks.push_back(
-            {probe, rg::ComputeCallback{
-                        [pipeline = m_Programs.probe.GetHandle(), command, queries,
-                         outputs = std::move(outputs)](rg::ComputeContext& context)
-                        {
-                            for (size_t i = 0; i < queries.size(); ++i)
-                            {
-                                const SceneAbi::ProbeIndices push{
-                                    .instanceSlot = queries[i].instanceSlot,
-                                    .sectionIndex = queries[i].sectionIndex};
-                                if (context.Dispatch(
-                                        pipeline, {1, 1, 1},
-                                        command.GetBindings(Bytes(push), std::span{&outputs[i], 1}),
-                                        "Probe scene"))
-                                {
-                                    return;
-                                }
-                            }
-                        }}});
+            {probe, rg::ComputeCallback{[pipeline = m_Programs.probe.GetHandle(), command, queries,
+                                         outputs = std::move(outputs)](rg::ComputeContext& context)
+                                        {
+                                            for (size_t i = 0; i < queries.size(); ++i)
+                                            {
+                                                const SceneAbi::ProbeIndices push{
+                                                    .instanceSlot = queries[i].instanceSlot,
+                                                    .sectionIndex = queries[i].sectionIndex};
+                                                if (command.Dispatch(
+                                                        context, pipeline, {1, 1, 1}, Bytes(push),
+                                                        std::span{&outputs[i], 1}, "Probe scene"))
+                                                {
+                                                    return;
+                                                }
+                                            }
+                                        }}});
+        return {};
+    }
+
+    SceneGpu::Work::Work(SceneGpu& gpu, std::span<const SceneProbeQuery> queries,
+                         rg::CapturePool* capture)
+        : m_Gpu(gpu), m_Queries(queries.begin(), queries.end()), m_Capture(capture)
+    {
+        ++m_Gpu.m_Outstanding;
+    }
+
+    SceneGpu::Work::~Work()
+    {
+        ORIGO_DEV_ASSERT(!m_Batch);
+        if (!m_Settled && !m_Batch)
+        {
+            static_cast<void>(Cancel());
+        }
+    }
+
+    bool SceneGpu::Work::SelectsCurrentPublication() const
+    {
+        const auto& scene = m_Gpu.m_Scene;
+        return scene.published && scene.published->revision == m_Revision &&
+               scene.v1Sequence == m_Sequence;
+    }
+
+    SceneGpuStatus SceneGpu::CollectCompleted()
+    {
+        while (!m_Points.empty())
+        {
+            const auto point = *m_Points.front();
+            auto completion = m_Device.GetGraphicsQueue().Query(point);
+            if (auto* error = std::get_if<rhi::RhiError>(&completion))
+            {
+                if (ExecutionUnknown(*error))
+                {
+                    m_Scene.QuarantinePublication();
+                }
+                return std::move(*error);
+            }
+            if (std::get<rhi::CompletionStatus>(completion) != rhi::CompletionStatus::Completed)
+            {
+                break;
+            }
+            m_Completed = point.GetValue();
+            m_Points.pop_front();
+        }
+        if (auto error = m_Scene.CollectCompleted(
+                [this](SceneCompletionPoint point)
+                {
+                    return point.queue == kSceneGraphicsQueue && point.value <= m_Completed
+                               ? SceneCompletionStatus::Completed
+                               : SceneCompletionStatus::Pending;
+                }))
+        {
+            return *error;
+        }
+        return std::monostate{};
+    }
+
+    std::optional<SceneError> SceneGpu::Close()
+    {
+        if (m_Outstanding)
+        {
+            return SceneError{SceneErrorKind::InUse, "close GPU scene", "sceneWork"};
+        }
+        if (!m_Closed)
+        {
+            m_Closed = true;
+            m_Scene.ClosePublication();
+            m_Transients.reset();
+            m_Frames.reset();
+            m_Tables = {};
+            m_Programs = {};
+        }
+        return {};
+    }
+
+    SceneGpuResult<std::unique_ptr<SceneGpu::Work>>
+    SceneGpu::PrepareV1(std::span<const SceneProbeQuery> queries)
+    {
+        return PrepareV1(queries, nullptr);
+    }
+
+    SceneGpuResult<std::unique_ptr<SceneGpu::Work>>
+    SceneGpu::PrepareV1(std::span<const SceneProbeQuery> queries, rg::CapturePool* clearCapture)
+    {
+        if (m_Closed)
+        {
+            return SceneError{SceneErrorKind::InvalidScene, "prepare V1", "closed"};
+        }
+        auto work = std::unique_ptr<Work>(new Work(*this, queries, clearCapture));
+        auto frozen = m_Scene.Freeze();
+        if (const auto* error = std::get_if<SceneError>(&frozen))
+        {
+            return *error;
+        }
+        work->m_Candidate.emplace(std::get<RenderScene::Impl::SceneCandidate>(std::move(frozen)));
+        work->m_Revision = work->m_Candidate->Get().revision;
+        work->m_Sequence = m_Scene.v1Sequence + 1;
+        return work;
+    }
+
+    SceneGpuResult<std::unique_ptr<SceneGpu::Work>>
+    SceneGpu::PrepareRead(std::span<const SceneProbeQuery> queries)
+    {
+        if (m_Scene.IsPublicationUnknown())
+        {
+            return SceneError{SceneErrorKind::ExecutionUnknown, "prepare scene read",
+                              "publication"};
+        }
+        if (m_Closed || !m_Scene.published)
+        {
+            return SceneError{SceneErrorKind::InvalidScene, "prepare scene read", "published"};
+        }
+        auto work = std::unique_ptr<Work>(new Work(*this, queries, nullptr));
+        work->m_Revision = m_Scene.published->revision;
+        work->m_Sequence = m_Scene.v1Sequence;
+        return std::visit(
+            [&](auto&& result) -> SceneGpuResult<std::unique_ptr<Work>>
+            {
+                if constexpr (std::is_same_v<std::decay_t<decltype(result)>, std::monostate>)
+                {
+                    return std::move(work);
+                }
+                else
+                {
+                    return std::move(result);
+                }
+            },
+            work->Build());
+    }
+
+    SceneGpuStatus SceneGpu::Work::Build()
+    {
+        if (m_Settled || m_Batch)
+        {
+            return SceneError{SceneErrorKind::InUse, "build scene work", "batch"};
+        }
+        if (!m_Candidate && !SelectsCurrentPublication())
+        {
+            return SceneError{SceneErrorKind::StaleId, "build scene read", "published"};
+        }
+        if (m_Plan)
+        {
+            return std::monostate{};
+        }
+        const auto handleFailure = [this](SceneGpuStatus failure)
+        {
+            const auto* error = std::get_if<rhi::RhiError>(&failure);
+            if (m_Gpu.m_Scene.IsPublicationUnknown() || (error && ExecutionUnknown(*error)))
+            {
+                Mark(SceneSubmitStatus::ExecutionUnknown);
+                Release();
+            }
+            return failure;
+        };
+        auto completion = m_Gpu.CollectCompleted();
+        if (!std::holds_alternative<std::monostate>(completion))
+        {
+            return handleFailure(std::move(completion));
+        }
+        const SceneTableViews views{m_Gpu.m_Tables[0]->srv, m_Gpu.m_Tables[1]->srv,
+                                    m_Gpu.m_Tables[2]->srv, m_Gpu.m_Tables[3]->srv};
+        if (!m_Frame)
+        {
+            const FrozenSceneUpdate readOnly{.revision = m_Revision};
+            auto prepared = m_Gpu.m_Frames->Prepare(m_Candidate ? m_Candidate->Get() : readOnly,
+                                                    views, m_Sequence);
+            auto status = std::visit(
+                [this](auto&& result) -> SceneGpuStatus
+                {
+                    if constexpr (std::is_same_v<std::decay_t<decltype(result)>,
+                                                 PreparedSceneFrame>)
+                    {
+                        m_Frame.emplace(std::move(result));
+                        return std::monostate{};
+                    }
+                    else
+                    {
+                        return std::move(result);
+                    }
+                },
+                std::move(prepared));
+            if (!std::holds_alternative<std::monostate>(status))
+            {
+                return handleFailure(std::move(status));
+            }
+        }
+
+        auto working = std::make_unique<FrameGraph>();
+        auto& graph = working->graph;
+        auto versions = m_Gpu.ImportTables(graph, working->imports);
+        if (m_Candidate)
+        {
+            if (!m_Gpu.m_Initialized)
+            {
+                m_Gpu.AddClears(*working, versions, m_Capture != nullptr);
+            }
+            working->uploads = m_Gpu.AddScatter(*working, versions, *m_Frame);
+        }
+        if (auto error = m_Gpu.AddProbes(*working, versions, m_Frame->root, m_Queries))
+        {
+            return handleFailure(std::move(*error));
+        }
+        for (size_t i = 0; i < versions.size(); ++i)
+        {
+            graph.Export(versions[i], kSrv, views[i].GetRange());
+        }
+        auto compiled = graph.Compile();
+        if (const auto* error = std::get_if<rg::GraphDiagnostic>(&compiled))
+        {
+            return *error;
+        }
+        m_Plan.emplace(std::get<rg::ExecutionPlan>(std::move(compiled)));
+        m_Graph = std::move(working);
+        return std::monostate{};
+    }
+
+    SceneGpuStatus SceneGpu::Work::Record()
+    {
+        if (m_Settled || m_Batch || m_Gpu.m_Active)
+        {
+            return SceneError{SceneErrorKind::InUse, "record scene work", "batch"};
+        }
+        auto built = Build();
+        if (!std::holds_alternative<std::monostate>(built))
+        {
+            return built;
+        }
+        if (m_Gpu.m_Scene.IsPublicationUnknown())
+        {
+            return SceneError{SceneErrorKind::ExecutionUnknown, "record scene work", "publication"};
+        }
+
+        std::optional<SceneError> rejectedBorrow;
+        rg::RecordPreamble borrow;
+        if (!m_Candidate)
+        {
+            borrow = [this, &rejectedBorrow]() -> std::optional<rhi::RhiError>
+            {
+                auto borrowed = m_Gpu.m_Scene.BorrowPublished();
+                if (const auto* error = std::get_if<SceneError>(&borrowed))
+                {
+                    rejectedBorrow = *error;
+                    return rhi::RhiError{"record scene read",
+                                         "could not borrow the publication",
+                                         {},
+                                         rhi::RhiErrorKind::InvalidUsage};
+                }
+                m_Read = std::get<SceneReadToken>(borrowed);
+                return {};
+            };
+        }
+        using Recorded = std::variant<rg::ExecutionBatch, rhi::RhiError, rg::CaptureDiagnostic>;
+        auto recorded =
+            m_Capture
+                ? rg::RecordOffscreen(*m_Plan, m_Gpu.m_Device, m_Graph->imports, m_Graph->callbacks,
+                                      m_Gpu.m_Transients.get(), *m_Capture, m_Graph->captures)
+                : std::visit([](auto&& value) -> Recorded { return std::move(value); },
+                             rg::RecordOffscreen(*m_Plan, m_Gpu.m_Device, m_Graph->imports,
+                                                 m_Graph->callbacks, m_Gpu.m_Transients.get(),
+                                                 borrow));
+        if (auto* batch = std::get_if<rg::ExecutionBatch>(&recorded))
+        {
+            m_Batch.emplace(std::move(*batch));
+            m_Gpu.m_Active = this;
+            if (const auto& error = m_Batch->GetRecordingError())
+            {
+                Mark(SceneSubmitStatus::CancelOnly);
+                if (rejectedBorrow)
+                {
+                    return *rejectedBorrow;
+                }
+                return *error;
+            }
+            return std::monostate{};
+        }
+
+        auto* error = std::get_if<rhi::RhiError>(&recorded);
+        if (error && ExecutionUnknown(*error))
+        {
+            Mark(SceneSubmitStatus::ExecutionUnknown);
+            Release();
+        }
+        else if (m_Candidate)
+        {
+            // Keep the candidate and its frame data. The next Build uses current imports.
+            m_Plan.reset();
+            m_Graph.reset();
+        }
+        if (error)
+        {
+            return std::move(*error);
+        }
+        return std::get<rg::CaptureDiagnostic>(recorded);
+    }
+
+    const rg::SynchronizationPlan* SceneGpu::Work::GetSynchronization() const
+    {
+        return m_Batch ? &m_Batch->GetSynchronization() : nullptr;
+    }
+
+    void SceneGpu::Work::Mark(SceneSubmitStatus status)
+    {
+        if (status == SceneSubmitStatus::CancelOnly || status == SceneSubmitStatus::CancelPending)
+        {
+            m_CancelOnly = true;
+        }
+        if (m_Frame)
+        {
+            [[maybe_unused]] const auto settled = m_Gpu.m_Frames->Settle(m_Frame->token, status);
+            ORIGO_DEV_ASSERT(settled);
+        }
+
+        auto& scene = m_Gpu.m_Scene;
+        if (m_Candidate)
+        {
+            [[maybe_unused]] const auto error = scene.Settle(*m_Candidate, {status});
+            ORIGO_DEV_ASSERT(!error || status == SceneSubmitStatus::ExecutionUnknown);
+        }
+        else if (m_Read)
+        {
+            [[maybe_unused]] const auto error = scene.SettleRead(*m_Read, {status});
+            ORIGO_DEV_ASSERT(!error || status == SceneSubmitStatus::ExecutionUnknown);
+        }
+        else if (status == SceneSubmitStatus::ExecutionUnknown)
+        {
+            scene.QuarantinePublication();
+        }
+    }
+
+    void SceneGpu::Work::Release() noexcept
+    {
+        if (m_Gpu.m_Active == this)
+        {
+            m_Gpu.m_Active = nullptr;
+        }
+        m_Batch.reset();
+        m_Plan.reset();
+        m_Graph.reset();
+        m_Frame.reset();
+        m_Candidate.reset();
+        m_Read.reset();
+        m_Settled = true;
+        --m_Gpu.m_Outstanding;
+    }
+
+    SceneGpuSubmission SceneGpu::Work::Submit()
+    {
+        if (m_Settled || !m_Batch || m_Gpu.m_Active != this || m_CancelOnly ||
+            !m_Gpu.m_Frames->CanSubmit(m_Frame->token))
+        {
+            return SceneError{SceneErrorKind::InvalidScene, "submit scene work", "batch"};
+        }
+        auto& scene = m_Gpu.m_Scene;
+        auto admitted = m_Candidate ? scene.Admit(*m_Candidate) : scene.Admit(*m_Read);
+        if (const auto* error = std::get_if<SceneError>(&admitted))
+        {
+            return *error;
+        }
+        const auto& commands = m_Batch->GetRunRecord().commands;
+        const auto clears = std::ranges::count(commands, kClear, &rg::RecordedCommand::name);
+        const auto scatters = std::ranges::count(commands, kScatter, &rg::RecordedCommand::name);
+        auto submitted = m_Batch->Submit();
+        if (auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&submitted))
+        {
+            Mark(SceneSubmitStatus::NotEnqueued);
+            return std::move(*rejected);
+        }
+        if (auto* error = std::get_if<rhi::RhiError>(&submitted))
+        {
+            if (m_Batch->HasPendingList())
+            {
+                Mark(SceneSubmitStatus::CancelOnly);
+            }
+            else
+            {
+                Mark(SceneSubmitStatus::ExecutionUnknown);
+                Release();
+            }
+            return std::move(*error);
+        }
+
+        auto& graph = std::get<rg::SubmittedGraph>(submitted);
+        const auto point = graph.point;
+        m_Gpu.m_Frames->CommitSubmitted(m_Frame->token, point);
+        scene.CommitSubmitted(std::get<RenderScene::Impl::SubmitPermit>(std::move(admitted)),
+                              {kSceneGraphicsQueue, point.GetValue()});
+        if (m_Candidate)
+        {
+            m_Gpu.m_Initialized = true;
+        }
+        m_Point.front() = point;
+        m_Gpu.m_Points.splice(m_Gpu.m_Points.end(), m_Point);
+        SceneV1 output{point,
+                       m_Revision,
+                       m_Sequence,
+                       m_Graph->uploads,
+                       m_Frame->scatter.uploadBytes,
+                       static_cast<size_t>(clears),
+                       static_cast<size_t>(scatters),
+                       std::move(m_Graph->readbackBuffers),
+                       std::move(graph.readbacks),
+                       std::move(graph.captures)};
+        Release();
+        return output;
+    }
+
+    std::optional<rhi::RhiError> SceneGpu::Work::Cancel()
+    {
+        if (m_Settled)
+        {
+            return {};
+        }
+        if (m_Batch)
+        {
+            if (auto error = m_Batch->Cancel())
+            {
+                if (m_Batch->HasPendingList())
+                {
+                    Mark(SceneSubmitStatus::CancelPending);
+                }
+                else
+                {
+                    Mark(SceneSubmitStatus::ExecutionUnknown);
+                    Release();
+                }
+                return error;
+            }
+        }
+        Mark(m_Gpu.m_Scene.IsPublicationUnknown() ? SceneSubmitStatus::ExecutionUnknown
+                                                  : SceneSubmitStatus::Cancelled);
+        Release();
         return {};
     }
 
@@ -321,170 +757,71 @@ namespace origo::render::detail
     SceneGpuResult<SceneV1> SceneGpu::Publish(std::span<const SceneProbeQuery> queries,
                                               rg::CapturePool* clearCapture)
     {
-        if (m_LastPublication)
+        if (m_Automatic)
         {
-            auto completion = m_Device.GetGraphicsQueue().Query(*m_LastPublication);
-            if (auto* error = std::get_if<rhi::RhiError>(&completion))
+            if (auto error = m_Automatic->Cancel())
             {
                 return std::move(*error);
             }
-            if (std::get<rhi::CompletionStatus>(completion) != rhi::CompletionStatus::Completed)
-            {
-                return SceneError{SceneErrorKind::InUse, "publish scene", "previousV1"};
-            }
-            const auto complete = m_LastPublication->GetValue();
-            if (auto error = m_Scene.CollectCompleted(
-                    [complete](SceneCompletionPoint point)
-                    {
-                        return point.queue == kSceneGraphicsQueue && point.value <= complete
-                                   ? SceneCompletionStatus::Completed
-                                   : SceneCompletionStatus::Pending;
-                    }))
-            {
-                return *error;
-            }
-            m_LastPublication.reset();
+            m_Automatic.reset();
         }
-
-        auto frozen = m_Scene.Freeze();
-        if (const auto* error = std::get_if<SceneError>(&frozen))
-        {
-            return *error;
-        }
-        const auto& candidate = std::get<RenderScene::Impl::SceneCandidate>(frozen);
-        struct Publication
-        {
-            RenderScene::Impl& scene;
-            const RenderScene::Impl::SceneCandidate& candidate;
-            SceneFrameStorage& frames;
-            std::optional<SceneFrameToken> frame;
-            SceneSubmitStatus status = SceneSubmitStatus::Cancelled;
-            std::optional<rhi::SyncPoint> point;
-
-            ~Publication()
+        return std::visit(
+            [&](auto&& prepared) -> SceneGpuResult<SceneV1>
             {
-                if (frame)
+                if constexpr (std::is_same_v<std::decay_t<decltype(prepared)>,
+                                             std::unique_ptr<Work>>)
                 {
-                    [[maybe_unused]] const auto released = frames.Settle(*frame, status, point);
-                    ORIGO_DEV_ASSERT(released);
+                    auto& work = *prepared;
+                    const auto cancel = [&]() -> std::optional<rhi::RhiError>
+                    {
+                        auto error = work.Cancel();
+                        if (!work.m_Settled)
+                        {
+                            m_Automatic = std::move(prepared);
+                        }
+                        return error;
+                    };
+                    return std::visit(
+                        [&](auto&& result) -> SceneGpuResult<SceneV1>
+                        {
+                            if constexpr (std::is_same_v<std::decay_t<decltype(result)>,
+                                                         std::monostate>)
+                            {
+                                auto submitted = work.Submit();
+                                if (auto* output = std::get_if<SceneV1>(&submitted))
+                                {
+                                    return std::move(*output);
+                                }
+                                if (auto error = cancel())
+                                {
+                                    return std::move(*error);
+                                }
+                                if (auto* retry = std::get_if<rg::SubmitNotEnqueued>(&submitted))
+                                {
+                                    return std::move(retry->error);
+                                }
+                                if (auto* error = std::get_if<SceneError>(&submitted))
+                                {
+                                    return *error;
+                                }
+                                return std::get<rhi::RhiError>(std::move(submitted));
+                            }
+                            else
+                            {
+                                if (auto error = cancel())
+                                {
+                                    return std::move(*error);
+                                }
+                                return std::move(result);
+                            }
+                        },
+                        work.Record());
                 }
-                const SceneCompletionPoint use{kSceneGraphicsQueue, point ? point->GetValue() : 0};
-                [[maybe_unused]] const auto error = scene.Settle(candidate, {status, use});
-                ORIGO_DEV_ASSERT(!error || status == SceneSubmitStatus::ExecutionUnknown);
-            }
-        } publication{m_Scene, candidate, *m_Frames};
-
-        const auto& update = candidate.Get();
-        const auto sequence = m_Scene.v1Sequence + 1;
-        const SceneTableViews views{m_Tables[0]->srv, m_Tables[1]->srv, m_Tables[2]->srv,
-                                    m_Tables[3]->srv};
-        auto prepared = m_Frames->Prepare(update, views, sequence);
-        if (const auto* error = std::get_if<SceneStorageError>(&prepared))
-        {
-            return *error;
-        }
-        if (const auto* error = std::get_if<SceneError>(&prepared))
-        {
-            return *error;
-        }
-        if (auto* error = std::get_if<rhi::RhiError>(&prepared))
-        {
-            publication.status = ExecutionUnknown(*error) ? SceneSubmitStatus::ExecutionUnknown
-                                                          : SceneSubmitStatus::Cancelled;
-            return std::move(*error);
-        }
-        const auto& frame = std::get<PreparedSceneFrame>(prepared);
-        publication.frame = frame.token;
-
-        FrameGraph frameGraph;
-        auto& graph = frameGraph.graph;
-        auto versions = ImportTables(graph, frameGraph.imports);
-        if (!m_Initialized)
-        {
-            AddClears(frameGraph, versions, clearCapture != nullptr);
-        }
-        const auto uploads = AddScatter(frameGraph, versions, frame);
-        if (auto error = AddProbes(frameGraph, versions, frame.root, queries))
-        {
-            publication.status = ExecutionUnknown(*error) ? SceneSubmitStatus::ExecutionUnknown
-                                                          : SceneSubmitStatus::Cancelled;
-            return std::move(*error);
-        }
-        for (size_t i = 0; i < versions.size(); ++i)
-        {
-            graph.Export(versions[i], kSrv, views[i].GetRange());
-        }
-
-        auto compiled = graph.Compile();
-        if (const auto* error = std::get_if<rg::GraphDiagnostic>(&compiled))
-        {
-            return *error;
-        }
-        const auto& plan = std::get<rg::ExecutionPlan>(compiled);
-        using Recorded = std::variant<rg::ExecutionBatch, rhi::RhiError, rg::CaptureDiagnostic>;
-        auto recorded =
-            clearCapture
-                ? rg::RecordOffscreen(plan, m_Device, frameGraph.imports, frameGraph.callbacks,
-                                      &m_Transients, *clearCapture, frameGraph.captures)
-                : std::visit([](auto&& value) -> Recorded { return std::move(value); },
-                             rg::RecordOffscreen(plan, m_Device, frameGraph.imports,
-                                                 frameGraph.callbacks, &m_Transients));
-        if (const auto* error = std::get_if<rg::CaptureDiagnostic>(&recorded))
-        {
-            return *error;
-        }
-        if (auto* error = std::get_if<rhi::RhiError>(&recorded))
-        {
-            publication.status = ExecutionUnknown(*error) ? SceneSubmitStatus::ExecutionUnknown
-                                                          : SceneSubmitStatus::Cancelled;
-            return std::move(*error);
-        }
-        auto& batch = std::get<rg::ExecutionBatch>(recorded);
-        const auto cancel = [&](const rhi::RhiError& cause) -> SceneGpuResult<SceneV1>
-        {
-            if (auto error = batch.Cancel())
-            {
-                publication.status = SceneSubmitStatus::ExecutionUnknown;
-                return std::move(*error);
-            }
-            return cause;
-        };
-        if (const auto& error = batch.GetRecordingError())
-        {
-            return cancel(*error);
-        }
-        const auto& commands = batch.GetRunRecord().commands;
-        const auto clearCount = std::ranges::count(commands, kClear, &rg::RecordedCommand::name);
-        const auto scatterCount =
-            std::ranges::count(commands, kScatter, &rg::RecordedCommand::name);
-        auto submitted = batch.Submit();
-        if (const auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&submitted))
-        {
-            return cancel(rejected->error);
-        }
-        if (auto* error = std::get_if<rhi::RhiError>(&submitted))
-        {
-            if (ExecutionUnknown(*error))
-            {
-                publication.status = SceneSubmitStatus::ExecutionUnknown;
-                return std::move(*error);
-            }
-            return cancel(*error);
-        }
-        auto& result = std::get<rg::SubmittedGraph>(submitted);
-        publication.status = SceneSubmitStatus::Submitted;
-        publication.point = result.point;
-        m_LastPublication = result.point;
-        m_Initialized = true;
-        return SceneV1{result.point,
-                       update.revision,
-                       sequence,
-                       uploads,
-                       frame.scatter.uploadBytes,
-                       static_cast<size_t>(clearCount),
-                       static_cast<size_t>(scatterCount),
-                       std::move(frameGraph.readbackBuffers),
-                       std::move(result.readbacks),
-                       std::move(result.captures)};
+                else
+                {
+                    return std::move(prepared);
+                }
+            },
+            PrepareV1(queries, clearCapture));
     }
 }

@@ -3,6 +3,7 @@
 #include "ResourceRange.h"
 #include "ResourceSpec.h"
 
+#include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
 
 #include <algorithm>
@@ -67,6 +68,18 @@ namespace origo::rendergraph
         : m_Owner(&owner), m_Handle(owner.m_Handle), m_Slice(slice),
           m_Snapshot(owner.GetSnapshot()), m_Views(views.begin(), views.end())
     {
+    }
+
+    std::shared_ptr<FrozenConstants>
+    FrozenConstants::Freeze(ImportedResource& owner, rhi::BufferRange slice,
+                            std::span<const ImportedStructuredView> views)
+    {
+        const auto previous = owner.m_Frozen.lock();
+        ORIGO_DEV_ASSERT(!previous || !previous->IsActive());
+        auto frozen = std::shared_ptr<FrozenConstants>(new FrozenConstants(owner, slice, views));
+        owner.m_Frozen = frozen;
+        owner.m_RequiresFrozenConstants = true;
+        return frozen;
     }
 }
 
@@ -174,7 +187,7 @@ namespace origo::rendergraph::detail
 
         std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic>
         Record(std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
-               std::span<const CaptureRequest> requests = {})
+               std::span<const CaptureRequest> requests = {}, const RecordPreamble& preamble = {})
         {
             std::vector<CopyObservation> observations;
             if (m_CapturePool)
@@ -280,6 +293,10 @@ namespace origo::rendergraph::detail
             m_Batch = &batch;
             try
             {
+                if (preamble && Fail(preamble()))
+                {
+                    return batch;
+                }
                 Execute();
             }
             catch (const std::exception& error)
@@ -568,7 +585,8 @@ namespace origo::rendergraph::detail
             const auto& frozen = use.frozen.get();
             const auto resource = access.input.resource;
             const auto* owner = m_Imports[resource];
-            if (constants.bytes != frozen.m_Slice || !owner || owner != frozen.m_Owner ||
+            if (!frozen.IsActive() || !owner || owner->m_Frozen.lock().get() != &frozen ||
+                constants.bytes != frozen.m_Slice || owner != frozen.m_Owner ||
                 m_Handles[resource] != frozen.m_Handle ||
                 owner->GetSnapshot() != frozen.m_Snapshot ||
                 std::ranges::any_of(access.sources,
@@ -628,6 +646,11 @@ namespace origo::rendergraph::detail
                     return Invalid(bindings.frozenConstants
                                        ? "frozen constant slice exceeds its declared access"
                                        : "constant range exceeds its declared access");
+                }
+                const auto* owner = m_Imports[access->input.resource];
+                if (owner && owner->m_RequiresFrozenConstants && !bindings.frozenConstants)
+                {
+                    return Invalid("frozen constant slice requires its view manifest");
                 }
                 if (bindings.frozenConstants)
                 {
@@ -1495,9 +1518,9 @@ namespace origo::rendergraph
     std::variant<ExecutionBatch, rhi::RhiError>
     RecordOffscreen(const ExecutionPlan& plan, rhi::Device& device,
                     std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
-                    TransientPool* pool)
+                    TransientPool* pool, const RecordPreamble& preamble)
     {
-        auto result = detail::Recorder(plan, device, pool).Record(imports, callbacks);
+        auto result = detail::Recorder(plan, device, pool).Record(imports, callbacks, {}, preamble);
         if (auto* error = std::get_if<rhi::RhiError>(&result))
         {
             return std::move(*error);

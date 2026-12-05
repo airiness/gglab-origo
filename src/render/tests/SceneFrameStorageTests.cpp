@@ -6,6 +6,18 @@
 #include <cstring>
 #include <iostream>
 
+namespace origo::render::detail
+{
+    struct SceneRootCommandTestAccess
+    {
+        static auto Bindings(const SceneRootCommand& command, std::span<const std::byte> push,
+                             std::span<const rendergraph::ViewBinding> views)
+        {
+            return command.GetBindings(push, views);
+        }
+    };
+}
+
 namespace
 {
     using namespace origo::render;
@@ -131,13 +143,21 @@ namespace
         Require(storage->Settle(first.token, SceneSubmitStatus::NotEnqueued),
                 "A retryable submission must keep the frame lease");
         checkInUse();
-        Require(storage->Settle(first.token, SceneSubmitStatus::CancelPending),
-                "Pending cancellation must keep the frame lease");
+        Require(storage->Settle(second.token, SceneSubmitStatus::CancelOnly) &&
+                    storage->Settle(second.token, SceneSubmitStatus::CancelPending),
+                "Cancel-only and pending cancellation must keep the frame lease");
+        const std::array<std::byte, 4> overwrite{};
+        Require(rootImports.front().state.get().WriteBuffer(device, 0, overwrite).has_value(),
+                "A frozen root cannot be overwritten through its import owner");
         checkInUse();
 
         auto& queue = device.GetGraphicsQueue();
         auto list = std::get<rhi::CommandList>(queue.Begin());
         const auto point = std::get<rhi::SyncPoint>(queue.Submit(std::move(list)));
+        Require(!storage->CanSubmit(second.token) &&
+                    !storage->Settle(second.token, SceneSubmitStatus::Submitted, point) &&
+                    !storage->Settle(second.token, SceneSubmitStatus::NotEnqueued),
+                "A cancel-only frame cannot accept a point or return to submit retry");
         Require(storage->Settle(first.token, SceneSubmitStatus::Submitted, point),
                 "A successful submission must record its completion point");
         checkInUse();
@@ -179,6 +199,8 @@ namespace
     {
         Complete,
         MissingView,
+        MissingManifest,
+        ReleasedRoot,
         OtherRoot,
         StaleRoot,
         WrongOffset,
@@ -222,6 +244,11 @@ namespace
         const auto revision = update.revision;
         const auto a = Take(storage->Prepare(update, views, 1));
         const auto b = Take(storage->Prepare(update, otherViews, 1));
+        if (recording == ReleasedRoot)
+        {
+            Require(storage->Settle(a.token, SceneSubmitStatus::Cancelled),
+                    "Confirm cancellation before attempting to reuse the root binding");
+        }
         std::optional<PreparedSceneFrame> rewritten;
         if (recording == StaleRoot)
         {
@@ -281,8 +308,8 @@ namespace
                               const std::array pushViews{
                                   rg::ViewBinding{output, rhi::DescriptorKind::StructuredBufferUav,
                                                   0, outputBytes, sizeof(uint32_t)}};
-                              auto bindings = command.GetBindings(
-                                  std::as_bytes(std::span{&push, 1}), pushViews);
+                              auto bindings = SceneRootCommandTestAccess::Bindings(
+                                  command, std::as_bytes(std::span{&push, 1}), pushViews);
                               auto registered = std::array{bindings.frozenConstants->views[0],
                                                            bindings.frozenConstants->views[1],
                                                            bindings.frozenConstants->views[2],
@@ -315,10 +342,15 @@ namespace
                               {
                                   bindings.frozenConstants->views = registered;
                               }
+                              if (fault == MissingManifest)
+                              {
+                                  bindings.frozenConstants.reset();
+                              }
                               static_cast<void>(context.Dispatch(pipeline.GetHandle(), {1, 1, 1},
                                                                  bindings, name));
                           };
-                          if (recording == Complete || recording == MissingView)
+                          if (recording == Complete || recording == MissingView ||
+                              recording == MissingManifest)
                           {
                               dispatch(firstOutput, "first", Complete);
                           }
@@ -375,14 +407,16 @@ namespace
             Require(error && error->operation == "record graph" &&
                         error->message.find(diagnostic) != std::string::npos,
                     error ? error->message : "The recording error must identify the mismatch");
-            const size_t expected = recording == MissingView ? 1 : 0;
+            const size_t expected =
+                recording == MissingView || recording == MissingManifest ? 1 : 0;
             Require(std::holds_alternative<rhi::RhiError>(submitted) &&
                         fixture.GetSubmitAttempts() == 0 && nativeDispatches == expected &&
                         commands.size() == expected && nativeBindings.size() == expected &&
                         (commands.empty() || commands.front().name == "first"),
                     "Only successfully bound commands may reach the backend or graph run record");
             const auto token = rewritten ? rewritten->token : frame.token;
-            Require(storage->Settle(token, SceneSubmitStatus::Cancelled),
+            Require(recording == ReleasedRoot ||
+                        storage->Settle(token, SceneSubmitStatus::Cancelled),
                     "Confirmed cancellation releases the frame");
             Require(
                 !state.Settle(candidate, {SceneSubmitStatus::Cancelled}) && !state.published &&
@@ -410,12 +444,15 @@ int main(int argc, char** argv)
         {
             CheckSceneCommands(Recording::Complete);
             CheckSceneCommands(Recording::MissingView, "frozen view item 3 is missing");
+            CheckSceneCommands(Recording::MissingManifest,
+                               "frozen constant slice requires its view manifest");
         }
         else if (test == "slice")
         {
             CheckSceneCommands(Recording::Complete, {}, true);
             CheckSceneCommands(Recording::OtherRoot, "frozen constant slice does not match");
             CheckSceneCommands(Recording::StaleRoot, "frozen constant slice does not match");
+            CheckSceneCommands(Recording::ReleasedRoot, "frozen constant slice does not match");
             CheckSceneCommands(Recording::WrongOffset, "frozen constant slice does not match");
             CheckSceneCommands(Recording::WrongSize, "frozen constant slice does not match");
         }

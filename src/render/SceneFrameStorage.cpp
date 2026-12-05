@@ -1,5 +1,6 @@
 #include "SceneFrameStorage.h"
 
+#include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Queue.h>
 
@@ -28,27 +29,37 @@ namespace origo::render::detail
     }
 
     SceneRootCommand::SceneRootCommand(rendergraph::ConstantBinding constants,
-                                       const rendergraph::FrozenConstants& frozen,
+                                       std::shared_ptr<const rendergraph::FrozenConstants> frozen,
                                        const SceneTableReads& reads)
-        : m_Constants(constants), m_Frozen(frozen), m_Views{{{reads[0], frozen.GetViews()[0]},
-                                                             {reads[1], frozen.GetViews()[1]},
-                                                             {reads[2], frozen.GetViews()[2]},
-                                                             {reads[3], frozen.GetViews()[3]}}}
+        : m_Constants(constants), m_Frozen(std::move(frozen)),
+          m_Views{{{reads[0], m_Frozen->GetViews()[0]},
+                   {reads[1], m_Frozen->GetViews()[1]},
+                   {reads[2], m_Frozen->GetViews()[2]},
+                   {reads[3], m_Frozen->GetViews()[3]}}}
     {
     }
 
     rendergraph::ShaderBindings
     SceneRootCommand::GetBindings(std::span<const std::byte> push,
-                                  std::span<const rendergraph::ViewBinding> pushViews) const&
+                                  std::span<const rendergraph::ViewBinding> pushViews) const
     {
         return {.constants = m_Constants,
                 .push = push,
                 .views = pushViews,
-                .frozenConstants = rendergraph::FrozenConstantUse{m_Frozen, m_Views}};
+                .frozenConstants = rendergraph::FrozenConstantUse{*m_Frozen, m_Views}};
+    }
+
+    std::optional<rhi::RhiError> SceneRootCommand::Dispatch(
+        rendergraph::ComputeContext& context, rhi::ComputePipelineHandle pipeline,
+        std::array<uint32_t, 3> groups, std::span<const std::byte> push,
+        std::span<const rendergraph::ViewBinding> pushViews, std::string_view name) const
+    {
+        return context.Dispatch(pipeline, groups, GetBindings(push, pushViews), name);
     }
 
     SceneRootBinding::SceneRootBinding(SceneFrameBuffer buffer, const SceneTableViews& views)
-        : m_Buffer(buffer), m_Frozen(buffer.imported.get(), {0, buffer.sizeBytes}, views)
+        : m_Buffer(buffer), m_Frozen(rendergraph::FrozenConstants::Freeze(
+                                buffer.imported.get(), {0, buffer.sizeBytes}, views))
     {
     }
 
@@ -233,6 +244,7 @@ namespace origo::render::detail
         }
 
         SceneRootBinding rootBinding(slot.root->View(), views);
+        slot.frozen = rootBinding.m_Frozen;
         std::optional<SceneFrameBuffer> updates;
         if (!scatter.batches.empty())
         {
@@ -252,31 +264,53 @@ namespace origo::render::detail
             return false;
         }
         auto& slot = m_Slots[token.m_Slot];
-        if (slot.phase != Phase::Prepared || slot.generation != token.m_Generation)
+        if ((slot.phase != Phase::Prepared && slot.phase != Phase::CancelOnly) ||
+            slot.generation != token.m_Generation)
         {
             return false;
         }
         switch (status)
         {
         case SceneSubmitStatus::Submitted:
-            if (!point || !m_Device.GetGraphicsQueue().Owns(*point))
+            if (!point || !CanSubmit(token) || !m_Device.GetGraphicsQueue().Owns(*point))
             {
                 return false;
             }
-            slot.phase = Phase::Submitted;
-            slot.point = point;
+            CommitSubmitted(token, *point);
             break;
         case SceneSubmitStatus::Cancelled:
+            slot.frozen->Release();
+            slot.frozen.reset();
             slot.phase = Phase::Free;
             break;
         case SceneSubmitStatus::ExecutionUnknown:
+            slot.frozen->Release();
+            slot.frozen.reset();
             slot.phase = Phase::Quarantined;
             break;
         case SceneSubmitStatus::NotEnqueued:
+            return slot.phase == Phase::Prepared;
         case SceneSubmitStatus::CancelOnly:
         case SceneSubmitStatus::CancelPending:
+            slot.phase = Phase::CancelOnly;
             break;
         }
         return true;
+    }
+
+    bool SceneFrameStorage::CanSubmit(SceneFrameToken token) const
+    {
+        return token.m_Storage == this && m_Slots[token.m_Slot].phase == Phase::Prepared &&
+               m_Slots[token.m_Slot].generation == token.m_Generation;
+    }
+
+    void SceneFrameStorage::CommitSubmitted(SceneFrameToken token, rhi::SyncPoint point) noexcept
+    {
+        ORIGO_DEV_ASSERT(CanSubmit(token) && m_Device.GetGraphicsQueue().Owns(point));
+        auto& slot = m_Slots[token.m_Slot];
+        slot.frozen->Release();
+        slot.frozen.reset();
+        slot.phase = Phase::Submitted;
+        slot.point = point;
     }
 }

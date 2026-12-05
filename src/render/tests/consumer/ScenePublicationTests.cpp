@@ -197,10 +197,10 @@ namespace origo::render::test
                         candidate.Get().materialMaps.front().slot == b.base,
                     "B must freeze the range [2, 4)");
             const auto oldRead = Take(state.BorrowPublished(), "Published A must be readable");
-            const auto blocked = state.Settle(candidate, {Status::Submitted, {kGraphics, 2}});
-            Require(blocked && blocked->kind == SceneErrorKind::InUse &&
+            const auto blocked = state.Admit(candidate);
+            Require(HasError(blocked, SceneErrorKind::InUse) &&
                         state.published->revision == initialRevision,
-                    "An unsettled old reader must prevent publication replacement");
+                    "An unsettled old reader must prevent submitting the replacement");
             Require(!state.SettleRead(oldRead, {Status::Submitted, {kCopy, 2}}),
                     "Reader of A must submit before B");
             Require(!scene.SetInstanceGeometry(setup.instance, setup.triple),

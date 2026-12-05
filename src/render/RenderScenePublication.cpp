@@ -218,6 +218,82 @@ namespace origo::render
         return SettleUse(use, result);
     }
 
+    std::variant<RenderScene::Impl::SubmitPermit, SceneError>
+    RenderScene::Impl::Admit(const SceneCandidate& candidate) const
+    {
+        if (!frozen || candidate.m_Update != frozen)
+        {
+            return SceneError{SceneErrorKind::InvalidId, "admit scene", "candidate"};
+        }
+        if (auto error = CheckSubmission(*candidateUse))
+        {
+            return *error;
+        }
+        return SubmitPermit(*candidateUse);
+    }
+
+    std::variant<RenderScene::Impl::SubmitPermit, SceneError>
+    RenderScene::Impl::Admit(SceneReadToken read)
+    {
+        if (read.sceneId != id)
+        {
+            return SceneError{SceneErrorKind::ForeignScene, "admit scene read", "read"};
+        }
+        const auto use = std::ranges::find(pendingUses, read.useId, &SceneUse::id);
+        if (use == pendingUses.end() || use->publishesScene || use->point)
+        {
+            return SceneError{SceneErrorKind::InvalidId, "admit scene read", "read"};
+        }
+        if (auto error = CheckSubmission(*use))
+        {
+            return *error;
+        }
+        return SubmitPermit(*use);
+    }
+
+    std::optional<SceneError> RenderScene::Impl::CheckSubmission(const SceneUse& use) const
+    {
+        constexpr auto operation = "admit scene submission";
+        if (executionUnknown)
+        {
+            return SceneError{SceneErrorKind::ExecutionUnknown, operation, "publication"};
+        }
+        if (use.phase == SceneUse::Phase::CancelOnly)
+        {
+            return SceneError{SceneErrorKind::InvalidScene, operation, "cancelOnly"};
+        }
+        if (use.publishesScene &&
+            std::ranges::any_of(pendingUses, [](const SceneUse& read)
+                                { return !read.publishesScene && !read.point; }))
+        {
+            return SceneError{SceneErrorKind::InUse, operation, "publishedRead"};
+        }
+        return {};
+    }
+
+    void RenderScene::Impl::CommitSubmitted(SubmitPermit permit,
+                                            SceneCompletionPoint point) noexcept
+    {
+        ORIGO_DEV_ASSERT(permit.m_Use);
+        auto& use = *permit.m_Use;
+        ORIGO_DEV_ASSERT(!use.point && point.queue && point.value);
+        use.point = point;
+        if (use.publishesScene)
+        {
+            Publish(use, *frozen);
+            frozen.reset();
+        }
+    }
+
+    void RenderScene::Impl::ClosePublication() noexcept
+    {
+        if (published)
+        {
+            ReleaseReferences(*published->references);
+            published.reset();
+        }
+    }
+
     std::optional<SceneError> RenderScene::Impl::SettleUse(SceneUses::iterator use,
                                                            SceneSubmitResult result)
     {
@@ -251,26 +327,15 @@ namespace origo::render
             use->phase = SceneUse::Phase::Retry;
             return std::nullopt;
         case SceneSubmitStatus::Submitted:
-            if (use->phase == SceneUse::Phase::CancelOnly)
+            if (auto error = CheckSubmission(*use))
             {
-                return SceneError{SceneErrorKind::InvalidScene, operation, "cancelOnly"};
+                return error;
             }
             if (result.point.queue == 0 || result.point.value == 0)
             {
                 return SceneError{SceneErrorKind::InvalidId, operation, "completionPoint"};
             }
-            if (use->publishesScene &&
-                std::ranges::any_of(pendingUses, [](const SceneUse& read)
-                                    { return !read.publishesScene && !read.point; }))
-            {
-                return SceneError{SceneErrorKind::InUse, operation, "publishedRead"};
-            }
-            use->point = result.point;
-            if (use->publishesScene)
-            {
-                Publish(*use, *frozen);
-                frozen.reset();
-            }
+            CommitSubmitted(SubmitPermit(*use), result.point);
             return std::nullopt;
         }
         return SceneError{SceneErrorKind::InvalidScene, operation, "submissionResult"};

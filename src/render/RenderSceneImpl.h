@@ -142,6 +142,28 @@ namespace origo::render
                       std::vector<InstanceSection>& result) const;
 
         [[nodiscard]] std::variant<SceneCandidate, SceneError> Freeze();
+        class SubmitPermit
+        {
+        public:
+            SubmitPermit(SubmitPermit&& other) noexcept : m_Use(std::exchange(other.m_Use, nullptr))
+            {
+            }
+            SubmitPermit(const SubmitPermit&) = delete;
+            SubmitPermit& operator=(const SubmitPermit&) = delete;
+
+        private:
+            friend struct Impl;
+            explicit SubmitPermit(detail::SceneUse& use) : m_Use(&use) {}
+            detail::SceneUse* m_Use;
+        };
+
+        [[nodiscard]] std::variant<SubmitPermit, SceneError>
+        Admit(const SceneCandidate& candidate) const;
+        [[nodiscard]] std::variant<SubmitPermit, SceneError> Admit(detail::SceneReadToken read);
+        void CommitSubmitted(SubmitPermit permit, detail::SceneCompletionPoint point) noexcept;
+        void ClosePublication() noexcept;
+        void QuarantinePublication() noexcept { executionUnknown = true; }
+        [[nodiscard]] bool IsPublicationUnknown() const { return executionUnknown; }
         [[nodiscard]] std::optional<SceneError> Settle(const SceneCandidate& candidate,
                                                        detail::SceneSubmitResult result);
         [[nodiscard]] std::variant<detail::SceneReadToken, SceneError> BorrowPublished();
@@ -169,6 +191,7 @@ namespace origo::render
         BuildSceneUpdate(detail::FrozenSceneUpdate& update, detail::SceneReferences& references,
                          std::vector<detail::SceneObjectSlot>& tombstones) const;
         void Publish(detail::SceneUse& use, const detail::FrozenSceneUpdate& update) noexcept;
+        [[nodiscard]] std::optional<SceneError> CheckSubmission(const detail::SceneUse& use) const;
         [[nodiscard]] std::optional<SceneError> SettleUse(SceneUses::iterator use,
                                                           detail::SceneSubmitResult result);
         void RetainReferences(const detail::SceneReferences& references) noexcept;
