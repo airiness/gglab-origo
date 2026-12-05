@@ -42,6 +42,8 @@ namespace origo::render::detail
         std::vector<rhi::OwnedBuffer> readbackBuffers;
         std::vector<rendergraph::RecordedReadback> readbacks;
         std::vector<rendergraph::CaptureReadback> clearedTables;
+        std::array<std::vector<uint32_t>, kSceneTables.size()> uploadSlots;
+        std::vector<SceneScatterBatch> scatterBatches;
     };
 
     template <typename T>
@@ -78,6 +80,7 @@ namespace origo::render::detail
 
         private:
             friend class SceneGpu;
+            friend struct SceneGpuTestAccess;
             Work(SceneGpu& gpu, std::span<const SceneProbeQuery> queries,
                  rendergraph::CapturePool* capture);
             void Mark(SceneSubmitStatus status);

@@ -716,7 +716,9 @@ namespace origo::render::detail
                        static_cast<size_t>(scatters),
                        std::move(m_Graph->readbackBuffers),
                        std::move(graph.readbacks),
-                       std::move(graph.captures)};
+                       std::move(graph.captures),
+                       std::move(m_Frame->uploadSlots),
+                       std::move(m_Frame->scatter.batches)};
         Release();
         return output;
     }

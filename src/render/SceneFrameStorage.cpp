@@ -4,6 +4,7 @@
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Queue.h>
 
+#include <cstring>
 #include <format>
 #include <limits>
 
@@ -234,12 +235,25 @@ namespace origo::render::detail
         {
             return failed(std::move(*error));
         }
+        std::array<std::vector<uint32_t>, kSceneTables.size()> uploadSlots;
         for (const auto& batch : scatter.batches)
         {
             const auto bytes = EncodeSceneScatterBatch(update, batch);
             if (auto error = slot.updates->imported.WriteBuffer(m_Device, batch.offsetBytes, bytes))
             {
                 return failed(std::move(*error));
+            }
+            if (m_RecordUploadSlots)
+            {
+                auto& slots = uploadSlots[static_cast<size_t>(batch.table)];
+                const auto stride = DescribeSceneTable(batch.table).updateStride;
+                slots.reserve(slots.size() + batch.count);
+                for (size_t i = 0; i < batch.count; ++i)
+                {
+                    uint32_t target;
+                    std::memcpy(&target, bytes.data() + i * stride, sizeof(target));
+                    slots.push_back(target);
+                }
             }
         }
 
@@ -252,8 +266,11 @@ namespace origo::render::detail
         }
         slot.phase = Phase::Prepared;
         // The caller can now use one final import snapshot for every scatter batch.
-        return PreparedSceneFrame{
-            {this, index, ++slot.generation}, std::move(rootBinding), updates, std::move(scatter)};
+        return PreparedSceneFrame{{this, index, ++slot.generation},
+                                  std::move(rootBinding),
+                                  updates,
+                                  std::move(scatter),
+                                  std::move(uploadSlots)};
     }
 
     bool SceneFrameStorage::Settle(SceneFrameToken token, SceneSubmitStatus status,

@@ -44,10 +44,12 @@ else()
 endif()
 
 if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergraph)
-    add_executable(render-scene-gpu SceneGpuTests.cpp)
+    add_executable(render-scene-gpu SceneGpuTests.cpp shaders/TableReadbackLayout.h)
     target_include_directories(render-scene-gpu PRIVATE ..)
     target_link_libraries(render-scene-gpu PRIVATE origo::render origo::rendergraph origo::shader)
     add_dependencies(render-scene-gpu origo_render-deploy)
+    origo_add_shaders(render-scene-gpu MANIFEST shaders/programs.json)
+    get_target_property(sceneTestShaderDeploy render-scene-gpu ORIGO_SHADER_DEPLOY_DIRECTORY)
     origo_set_msvc_options(render-scene-gpu)
     set_property(TARGET render-scene-gpu PROPERTY FOLDER "Tests/Render")
     if(ORIGO_ENABLE_D3D12)
@@ -64,14 +66,14 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
 
     if(ORIGO_ENABLE_VULKAN AND "spirv_1_6" IN_LIST sceneShaderProfiles)
         add_test(NAME publish-render-scene-vulkan COMMAND render-scene-gpu vulkan
-            "${sceneShaderDeploy}/SceneShaders")
+            "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
         set_tests_properties(publish-render-scene-vulkan PROPERTIES TIMEOUT 45
             ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
             FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
     endif()
     if(ORIGO_ENABLE_D3D12 AND "sm_6_6" IN_LIST sceneShaderProfiles)
         add_test(NAME publish-render-scene-d3d12 COMMAND render-scene-gpu d3d12
-            "${sceneShaderDeploy}/SceneShaders")
+            "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
         set_tests_properties(publish-render-scene-d3d12 PROPERTIES TIMEOUT 45)
         if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
             set_tests_properties(publish-render-scene-d3d12 PROPERTIES
@@ -80,7 +82,8 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
         endif()
     endif()
 else()
-    origo_exclude_sources(SceneGpuTests.cpp)
+    origo_exclude_sources(SceneGpuTests.cpp shaders/programs.json shaders/ReadSceneTableWords.slang
+        shaders/TableReadbackLayout.h)
 endif()
 
 if(TARGET origo_rendergraph AND TARGET origo_rhi_test_support)

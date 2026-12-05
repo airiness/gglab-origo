@@ -1,8 +1,11 @@
 #include "SceneGpu.h"
 #include "consumer/SceneTestSupport.h"
+#include "shaders/TableReadbackLayout.h"
 
+#include <SceneTestShaders/ReadSceneTableWords.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
+#include <origo/shader/ShaderContainerWriter.h>
 
 #ifdef ORIGO_SCENE_FAKE_TESTS
 #include <origo/rhi/test/TestDevice.h>
@@ -15,11 +18,14 @@
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <numeric>
 
 namespace
 {
     namespace rg = origo::rendergraph;
     namespace rhi = origo::rhi;
+    namespace shader = origo::shader;
     using namespace origo::render;
     using namespace origo::render::detail;
     using test::Require;
@@ -108,6 +114,32 @@ namespace
         return bytes;
     }
 
+    using SceneTestAbi::TableWords;
+
+    rhi::OwnedComputePipeline CreateTableReader(rhi::Device& device,
+                                                std::span<const std::byte> bytes, bool vulkan)
+    {
+        namespace ids = shader::ids::SceneTestShaders::ReadSceneTableWords;
+        const auto opened = shader::ShaderContainer::Open(bytes);
+        Require(std::holds_alternative<shader::ShaderContainer>(opened),
+                "Invalid test table reader shader container");
+        const auto entry = std::get<shader::ShaderContainer>(opened).FindEntry(
+            {ids::kProgramId, ids::kLayoutSignature},
+            {vulkan ? shader::TargetProfile::VulkanSpirv16 : shader::TargetProfile::D3d12Sm66,
+             vulkan ? shader::BindingStrategy::VulkanMutableV1
+                    : shader::BindingStrategy::D3d12DirectV1,
+             ids::kDefaultVariantId, shader::ShaderStage::Compute});
+        const auto* program = std::get_if<shader::ShaderEntry>(&entry);
+        Require(program && MatchesSceneTableGroup(program->threadGroupSize),
+                "Invalid test table reader shader entry");
+        return Take(device.CreateComputePipeline(
+            {{rhi::ShaderStage::Compute,
+              vulkan ? rhi::ShaderProfile::VulkanSpirv16 : rhi::ShaderProfile::D3d12Sm66,
+              device.GetBindlessInfo()->strategy, program->entryPoint, program->bytecode, 0,
+              sizeof(TableWords)},
+             program->threadGroupSize}));
+    }
+
     SceneAbi::ProbeResult ReadProbe(rhi::Device& device, const SceneV1& v1, size_t probe)
     {
         const auto& read = v1.readbacks.at(probe);
@@ -155,6 +187,15 @@ namespace
                                  v1.clearDispatches, v1.scatterDispatches, v1.uploads[0],
                                  v1.uploads[1], v1.uploads[2], v1.uploads[3], v1.uploadBytes,
                                  v1.readbacks.size());
+        for (size_t table = 0; table < kSceneTables.size(); ++table)
+        {
+            std::cout << "  " << DescribeSceneTable(kSceneTables[table]).name << " targets:";
+            for (const auto slot : v1.uploadSlots[table])
+            {
+                std::cout << ' ' << slot;
+            }
+            std::cout << '\n';
+        }
     }
 }
 
@@ -172,9 +213,10 @@ namespace origo::render::detail
 
         // Verify every byte of the actual resident tables, including shader ABI padding and
         // the last record of the partial initialization group.
-        static void SeedTables(SceneGpu& gpu)
+        static void CheckTableBytes(SceneGpu& gpu, rhi::ComputePipelineHandle reader,
+                                    std::string_view label, std::byte expected, bool seed = false,
+                                    size_t tableCount = kSceneTables.size())
         {
-            constexpr auto expected = std::byte{0xa5};
             auto& device = gpu.m_Device;
             rg::Graph graph;
             std::vector<rg::ImportBinding> imports;
@@ -217,24 +259,59 @@ namespace origo::render::detail
                                             }}});
                 return write.version;
             };
-            for (size_t i = 0; i < versions.size(); ++i)
+            constexpr rg::AccessUse srv{rg::Usage::ShaderResource,
+                                        rhi::PipelineStage::ComputeShader};
+            constexpr rg::AccessUse uav{rg::Usage::StructuredUav,
+                                        rhi::PipelineStage::ComputeShader};
+            for (size_t i = 0; i < tableCount; ++i)
             {
                 const auto range = gpu.m_Tables[i]->srv.GetRange();
-                const std::vector<std::byte> pattern(static_cast<size_t>(range.sizeBytes),
-                                                     expected);
-                const auto upload = import({range.sizeBytes, rhi::MemoryUsage::Dynamic,
-                                            rhi::BufferUsage::CopySource, "Seed pattern"},
-                                           pattern);
-                versions[i] = copy("Seed resident scene table", upload, versions[i], range);
+                if (seed)
+                {
+                    const std::vector<std::byte> pattern(static_cast<size_t>(range.sizeBytes),
+                                                         expected);
+                    const auto upload = import({range.sizeBytes, rhi::MemoryUsage::Dynamic,
+                                                rhi::BufferUsage::CopySource, "Seed pattern"},
+                                               pattern);
+                    versions[i] = copy("Seed resident scene table", upload, versions[i], range);
+                }
 
+                const auto pass = graph.AddPass("Read scene table words", rg::PassKind::Compute);
+                const auto output =
+                    graph.Write(pass,
+                                graph.CreateBuffer("Scene table word output",
+                                                   {range.sizeBytes, rhi::MemoryUsage::GpuOnly,
+                                                    rhi::BufferUsage::ShaderReadWrite |
+                                                        rhi::BufferUsage::CopySource}),
+                                uav, range, rg::WriteCoverage::FullOverwrite);
+                const std::array bindings{
+                    rg::ViewBinding{graph.Read(pass, versions[i], srv, range),
+                                    rhi::DescriptorKind::StructuredBufferSrv,
+                                    offsetof(TableWords, source), range, sizeof(uint32_t)},
+                    rg::ViewBinding{output.token, rhi::DescriptorKind::StructuredBufferUav,
+                                    offsetof(TableWords, destination), range, sizeof(uint32_t)}};
+                callbacks.push_back(
+                    {pass,
+                     rg::ComputeCallback{
+                         [reader, bindings,
+                          words = static_cast<uint32_t>(range.sizeBytes / sizeof(uint32_t))](
+                             rg::ComputeContext& context)
+                         {
+                             const TableWords push{.wordCount = words};
+                             static_cast<void>(context.Dispatch(
+                                 reader, {PlanSceneDispatch(words).groupsX, 1, 1},
+                                 {.push = std::as_bytes(std::span{&push, 1}), .views = bindings},
+                                 "Read scene table words"));
+                         }}});
                 const auto host = import({range.sizeBytes, rhi::MemoryUsage::Readback,
                                           rhi::BufferUsage::CopyDestination, "Table readback"},
                                          {});
-                graph.Export(copy("Read resident scene table", versions[i], host, range),
+                graph.Export(copy("Copy scene table words", output.version, host, range),
                              {rg::Usage::HostRead}, range);
             }
             const auto plan = Take(graph.Compile());
-            auto batch = Take(rg::RecordOffscreen(plan, device, imports, callbacks));
+            auto batch =
+                Take(rg::RecordOffscreen(plan, device, imports, callbacks, gpu.m_Transients.get()));
             if (const auto error = batch.GetRecordingError())
             {
                 Check(batch.Cancel());
@@ -257,8 +334,7 @@ namespace origo::render::detail
             }
             const auto& result = std::get<rg::SubmittedGraph>(submission);
             Wait(device, result.point);
-            Require(result.readbacks.size() == versions.size(),
-                    "Expected a readback for all four tables");
+            Require(result.readbacks.size() == tableCount, "Expected a readback per table");
             for (size_t i = 0; i < result.readbacks.size(); ++i)
             {
                 const auto& read = result.readbacks[i];
@@ -268,35 +344,93 @@ namespace origo::render::detail
                 Require(bytes.size() == gpu.m_Tables[i]->desc.sizeBytes,
                         "Table readback size differs");
                 const auto mismatch =
-                    std::ranges::find_if(bytes, [](std::byte b) { return b != expected; });
-                Require(mismatch == bytes.end(), std::format("Prefill: {} differs at byte {}", name,
-                                                             mismatch - bytes.begin()));
-                std::cout << std::format("Prefill: {} all {} bytes, entries 0 through 64\n", name,
-                                         bytes.size());
+                    std::ranges::find_if(bytes, [expected](std::byte b) { return b != expected; });
+                Require(mismatch == bytes.end(), std::format("Table pattern: {} differs at byte {}",
+                                                             name, mismatch - bytes.begin()));
+                std::cout << std::format("{}: {} all {} bytes = {:02X}\n", label, name,
+                                         bytes.size(), std::to_integer<unsigned>(expected));
             }
         }
 
-        static auto PublishWithClearCapture(SceneGpu& gpu, std::span<const SceneProbeQuery> queries,
-                                            rg::CapturePool& pool)
+        static auto PrepareClearCapture(SceneGpu& gpu, std::span<const SceneProbeQuery> queries,
+                                        rg::CapturePool& pool)
         {
-            return gpu.Publish(queries, &pool);
+            return gpu.PrepareV1(queries, &pool);
+        }
+
+        static void Dump(const SceneGpu::Work& work)
+        {
+            std::cout << rg::DumpGraph(work.m_Plan.value()) << '\n';
+        }
+
+        static void RecordUploadSlots(SceneGpu& gpu) { gpu.m_Frames->m_RecordUploadSlots = true; }
+
+        static const FrozenSceneUpdate& Frozen(const SceneGpu::Work& work)
+        {
+            return work.m_Candidate->Get();
+        }
+
+        static auto StateRevisions(const SceneGpu& gpu)
+        {
+            std::array<uint64_t, kSceneTables.size()> revisions{};
+            for (size_t i = 0; i < revisions.size(); ++i)
+            {
+                revisions[i] = gpu.m_Tables[i]->imported.GetSnapshot().stateRevision;
+            }
+            return revisions;
+        }
+
+        static void ReportTableDescriptors(const SceneGpu& gpu)
+        {
+            std::cout << "  resident SRV indices:";
+            for (const auto& table : gpu.m_Tables)
+            {
+                std::cout << ' ' << table->srv.GetIndex().GetValue();
+            }
+            std::cout << '\n';
+        }
+
+        static void LimitScatter(SceneGpu& gpu, uint64_t alignment, uint64_t range, uint32_t groups)
+        {
+            auto& limits = gpu.m_Frames->m_Limits;
+            limits.storageOffsetAlignmentBytes =
+                std::max(limits.storageOffsetAlignmentBytes, alignment);
+            limits.maxStorageRangeBytes = std::min(limits.maxStorageRangeBytes, range);
+            limits.maxDispatchGroupsX = std::min(limits.maxDispatchGroupsX, groups);
+        }
+
+        static uint64_t GetAlignment(const SceneGpu& gpu)
+        {
+            return gpu.m_Frames->m_Limits.storageOffsetAlignmentBytes;
         }
     };
 }
 
 namespace
 {
-    void CheckFirstClear(rhi::Device& device, const SceneShaderArtifacts& artifacts)
+    void CheckFirstClear(rhi::Device& device, const SceneShaderArtifacts& artifacts,
+                         rhi::ComputePipelineHandle reader)
     {
         auto scene = Take(RenderScene::Create({65, 65, 65, 65}));
         const auto gpu = Take(SceneGpuTestAccess::CreateCopyable(scene, device, artifacts));
-        SceneGpuTestAccess::SeedTables(*gpu);
+        SceneGpuTestAccess::CheckTableBytes(*gpu, reader, "Prefill", std::byte{0xa5}, true);
         const std::array queries{SceneProbeQuery{0, 0}, SceneProbeQuery{64, 0}};
         constexpr std::array sizes{
             65 * sizeof(SceneAbi::InstanceRecord), 65 * sizeof(SceneAbi::GeometryRecord),
             65 * sizeof(SceneAbi::MaterialRecord), 65 * sizeof(SceneAbi::MaterialMapRecord)};
         rg::CapturePool pool(device, {sizes.size(), sizes[0] + sizes[1] + sizes[2] + sizes[3]});
-        auto first = Take(SceneGpuTestAccess::PublishWithClearCapture(*gpu, queries, pool));
+        Require(HasSceneError(gpu->PrepareRead(queries), SceneErrorKind::InvalidScene),
+                "Uninitialized scene must have no readable publication");
+        auto cancelled = Take(SceneGpuTestAccess::PrepareClearCapture(*gpu, queries, pool));
+        CheckWork(cancelled->Record());
+        Check(cancelled->Cancel());
+        Require(HasSceneError(gpu->PrepareRead(queries), SceneErrorKind::InvalidScene),
+                "Cancelling first V1 must leave the scene unpublished");
+        SceneGpuTestAccess::CheckTableBytes(*gpu, reader, "After cancelled first V1",
+                                            std::byte{0xa5});
+        auto rebuilt = Take(SceneGpuTestAccess::PrepareClearCapture(*gpu, queries, pool));
+        CheckWork(rebuilt->Record());
+        auto first = Take(rebuilt->Submit());
         Wait(device, first.point);
         Require(first.sequence == 1 && first.revision == 0 && first.clearDispatches == 4 &&
                     first.scatterDispatches == 0 && first.uploadBytes == 0,
@@ -320,6 +454,578 @@ namespace
                                      captured.bytes.size());
         }
         Report("Empty first V1", first);
+        SceneGpuTestAccess::CheckTableBytes(*gpu, reader, "First clear compute read", std::byte{0});
+        const auto unchanged = Take(gpu->Publish(queries));
+        Wait(device, unchanged.point);
+        Require(unchanged.clearDispatches == 0 && unchanged.scatterDispatches == 0 &&
+                    unchanged.revision == first.revision && unchanged.sequence == 2,
+                "Empty published tables must not be cleared again");
+        CheckProbe(ReadProbe(device, unchanged, 1), EmptyProbe(unchanged));
+    }
+
+    using Float4 = decltype(SceneAbi::ProbeResult::baseColor);
+    constexpr Float4 kRed{{1, 0, 0, 1}};
+    constexpr Float4 kGreen{{0, 1, 0, 1}};
+    constexpr Float4 kBlue{{0, 0, 1, 1}};
+    constexpr Float4 kYellow{{1, 1, 0, 1}};
+    constexpr Float4 kPoint{{1, 2, 3, 1}};
+
+    void CheckEdit(const std::optional<SceneError>& error)
+    {
+        if (error)
+        {
+            throw std::runtime_error(std::format("{}: {} ({})", error->operation, error->field,
+                                                 static_cast<int>(error->kind)));
+        }
+    }
+
+    glm::mat4 TranslateX(float x)
+    {
+        glm::mat4 transform{1.0f};
+        transform[3][0] = x;
+        return transform;
+    }
+
+    struct SharedScene
+    {
+        RenderScene scene;
+        MaterialId red = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        MaterialId green = Take(scene.CreateMaterial({{0, 1, 0, 1}}));
+        MaterialId blue = Take(scene.CreateMaterial({{0, 0, 1, 1}}));
+        std::array<GeometrySection, 2> quadSections{GeometrySection{0, 1, red},
+                                                    GeometrySection{1, 1, green}};
+        std::array<GeometrySection, 1> triangleSections{GeometrySection{0, 1, green}};
+        GeometryId quad = Take(scene.CreateGeometry({.vertexCount = 4,
+                                                     .triangleCount = 2,
+                                                     .boundsMax = {1, 1, 0},
+                                                     .sections = quadSections}));
+        GeometryId triangle = Take(scene.CreateGeometry({.vertexCount = 3,
+                                                         .triangleCount = 1,
+                                                         .boundsMax = {2, 1, 0},
+                                                         .sections = triangleSections}));
+        InstanceId left = Take(scene.CreateInstance({.geometry = quad}));
+        InstanceId right = Take(scene.CreateInstance({.geometry = quad}));
+        std::array<SceneProbeQuery, 4> queries{
+            SceneProbeQuery{left.GetSlot(), 0}, SceneProbeQuery{left.GetSlot(), 1},
+            SceneProbeQuery{right.GetSlot(), 0}, SceneProbeQuery{right.GetSlot(), 1}};
+
+        explicit SharedScene(uint32_t mapCapacity = 4)
+            : scene(Take(RenderScene::Create({2, 2, 3, mapCapacity})))
+        {
+            CheckEdit(scene.SetMaterialOverride(right, 1, blue));
+        }
+    };
+
+    SceneAbi::ProbeResult ExpectedProbe(const SceneV1& v1, InstanceId instance, GeometryId geometry,
+                                        MaterialId material, Float4 color, uint32_t base,
+                                        Float4 point, bool quad)
+    {
+        auto expected = EmptyProbe(v1);
+        expected.valid = 1;
+        expected.instanceSlot = instance.GetSlot();
+        expected.instanceGeneration = instance.GetGeneration();
+        expected.geometrySlot = geometry.GetSlot();
+        expected.geometryGeneration = geometry.GetGeneration();
+        expected.materialSlot = material.GetSlot();
+        expected.materialGeneration = material.GetGeneration();
+        expected.flags = SceneAbi::kRasterEnabled;
+        expected.vertexCount = quad ? 4u : 3u;
+        expected.triangleCount = quad ? 2u : 1u;
+        expected.sectionCount = expected.triangleCount;
+        expected.materialMapBase = base;
+        expected.baseColor = color;
+        expected.boundsMax = {{quad ? 1.0f : 2.0f, 1, 0, 0}};
+        expected.transformedPoint = point;
+        return expected;
+    }
+
+    void VerifyProbe(rhi::Device& device, const SceneV1& v1, size_t query,
+                     const SceneAbi::ProbeResult& expected)
+    {
+        const auto actual = ReadProbe(device, v1, query);
+        CheckProbe(actual, expected);
+        const auto print = [](const auto& v)
+        {
+            const auto& c = v.components;
+            return std::format("({},{},{},{})", c[0], c[1], c[2], c[3]);
+        };
+        std::cout << std::format(
+            "  probe {} exact: valid={} instance={}:{} geometry={}:{} material={}:{} "
+            "map={} flags={} vertices={} triangles={} sections={} color={} bounds={}/{} point={}\n",
+            query, actual.valid, actual.instanceSlot, actual.instanceGeneration,
+            actual.geometrySlot, actual.geometryGeneration, actual.materialSlot,
+            actual.materialGeneration, actual.materialMapBase, actual.flags, actual.vertexCount,
+            actual.triangleCount, actual.sectionCount, print(actual.baseColor),
+            print(actual.boundsMin), print(actual.boundsMax), print(actual.transformedPoint));
+    }
+
+    void CheckSharedLeft(rhi::Device& device, const SceneV1& v1, const SharedScene& setup,
+                         Float4 color = kRed, uint32_t base = 0)
+    {
+        VerifyProbe(
+            device, v1, 0,
+            ExpectedProbe(v1, setup.left, setup.quad, setup.red, color, base, kPoint, true));
+        VerifyProbe(
+            device, v1, 1,
+            ExpectedProbe(v1, setup.left, setup.quad, setup.green, kGreen, base, kPoint, true));
+    }
+
+    SceneV1 PublishChecked(rhi::Device& device, SceneGpu& gpu,
+                           std::span<const SceneProbeQuery> queries, std::string_view label,
+                           bool dump = false)
+    {
+        SceneGpuTestAccess::RecordUploadSlots(gpu);
+        auto work = Take(gpu.PrepareV1(queries));
+        CheckWork(work->Record());
+        if (dump)
+        {
+            std::cout << label << " execution plan\n";
+            SceneGpuTestAccess::ReportTableDescriptors(gpu);
+            SceneGpuTestAccess::Dump(*work);
+        }
+        auto v1 = Take(work->Submit());
+        Wait(device, v1.point);
+        Report(label, v1);
+        return v1;
+    }
+
+    using UploadSlots = decltype(SceneV1::uploadSlots);
+
+    void CheckUploads(const SceneV1& v1, const UploadSlots& slots, uint64_t bytes, size_t scatters,
+                      size_t clears = 0)
+    {
+        SceneUpdateCounts counts{};
+        for (size_t table = 0; table < counts.size(); ++table)
+        {
+            counts[table] = slots[table].size();
+        }
+        Require(v1.uploads == counts && v1.uploadSlots == slots && v1.uploadBytes == bytes &&
+                    v1.scatterDispatches == scatters && v1.clearDispatches == clears,
+                "Unexpected physical upload slots, bytes or dispatch counts");
+    }
+
+    void CancelOutput(rhi::Device& device)
+    {
+        rg::Graph output;
+        const auto pass = output.AddPass("Cancelled output", rg::PassKind::Graphics);
+        const auto color = output.CreateTexture("Cancelled output color", {1, 1});
+        static_cast<void>(output.UseAttachment(pass, color, {}, {}));
+        rg::TransientPool pool(device);
+        auto batch = Take(rg::RecordOffscreen(Take(output.Compile()), device, {}, {}, &pool));
+        Require(!batch.GetRecordingError(), "Record independent output before cancelling");
+        Check(batch.Cancel());
+    }
+
+    void CheckPublicPublication(rhi::Device& device, const SceneShaderArtifacts& artifacts)
+    {
+        SharedScene setup;
+        auto& scene = setup.scene;
+        const auto gpu = Take(SceneGpu::Create(scene, device, artifacts));
+        const auto first =
+            PublishChecked(device, *gpu, setup.queries, "Public 1: first publication", true);
+        Require(first.sequence == 1 && first.revision == 8, "Wrong first publication identity");
+        CheckUploads(first, {{{0, 1}, {0, 1}, {0, 1, 2}, {0, 1, 2, 3}}}, 624, 4, 4);
+        CheckSharedLeft(device, first, setup);
+        const auto oldRight0 =
+            ExpectedProbe(first, setup.right, setup.quad, setup.red, kRed, 2, kPoint, true);
+        const auto oldRight1 =
+            ExpectedProbe(first, setup.right, setup.quad, setup.blue, kBlue, 2, kPoint, true);
+        VerifyProbe(device, first, 2, oldRight0);
+        VerifyProbe(device, first, 3, oldRight1);
+
+        CheckEdit(scene.SetTransform(setup.right, TranslateX(5)));
+        CheckEdit(scene.SetInstanceGeometry(setup.right, setup.triangle));
+        const auto rebound =
+            PublishChecked(device, *gpu, setup.queries, "Public 2: move and rebind right", true);
+        Require(rebound.sequence == 2 && rebound.revision == 10, "Wrong rebinding identity");
+        CheckUploads(rebound, {{{1}, {}, {}, {2}}}, 144, 2);
+        CheckSharedLeft(device, rebound, setup);
+        VerifyProbe(device, rebound, 2,
+                    ExpectedProbe(rebound, setup.right, setup.triangle, setup.green, kGreen, 2,
+                                  {{6, 2, 3, 1}}, false));
+        VerifyProbe(device, rebound, 3, EmptyProbe(rebound));
+
+        CheckEdit(scene.DestroyInstance(setup.right));
+        auto cancelled = Take(gpu->PrepareV1(setup.queries));
+        CheckWork(cancelled->Record());
+        Check(cancelled->Cancel());
+        Require(HasSceneError(scene.CreateInstance({.geometry = setup.quad}),
+                              SceneErrorKind::OutOfCapacity),
+                "Cancelling the tombstone must not free its instance slot");
+        const auto deleted =
+            PublishChecked(device, *gpu, setup.queries, "Public 3: delete right", true);
+        Require(deleted.sequence == 3 && deleted.revision == 11, "Wrong deletion identity");
+        CheckUploads(deleted, {{{1}, {}, {}, {}}}, 112, 1);
+        CheckSharedLeft(device, deleted, setup);
+        VerifyProbe(device, deleted, 2, EmptyProbe(deleted));
+        VerifyProbe(device, deleted, 3, EmptyProbe(deleted));
+
+        CheckWork(gpu->CollectCompleted());
+        const auto replacement = Take(scene.CreateInstance({.geometry = setup.quad}));
+        Require(replacement.GetSlot() == setup.right.GetSlot() &&
+                    replacement.GetGeneration() == setup.right.GetGeneration() + 1,
+                "Retired instance slot must be reused with a new generation");
+        const auto stale = scene.SetRasterEnabled(setup.right, false);
+        Require(stale && stale->kind == SceneErrorKind::StaleId,
+                "Old handle must be rejected after same-slot reuse");
+        const auto reused =
+            PublishChecked(device, *gpu, setup.queries, "Public 4: reuse retired slot", true);
+        Require(reused.sequence == 4 && reused.revision == 12, "Wrong reuse identity");
+        CheckUploads(reused, {{{1}, {}, {}, {2, 3}}}, 176, 2);
+        CheckSharedLeft(device, reused, setup);
+        VerifyProbe(
+            device, reused, 2,
+            ExpectedProbe(reused, replacement, setup.quad, setup.red, kRed, 2, kPoint, true));
+        VerifyProbe(
+            device, reused, 3,
+            ExpectedProbe(reused, replacement, setup.quad, setup.green, kGreen, 2, kPoint, true));
+        std::cout << "Deferred first-publication readback after same-slot reuse\n";
+        VerifyProbe(device, first, 2, oldRight0);
+        VerifyProbe(device, first, 3, oldRight1);
+    }
+
+    void CheckEditBoundaries(rhi::Device& device, const SceneShaderArtifacts& artifacts)
+    {
+        SharedScene setup;
+        auto& scene = setup.scene;
+        const auto gpu = Take(SceneGpu::Create(scene, device, artifacts));
+        const auto first = PublishChecked(device, *gpu, setup.queries, "Edit fixture first");
+        CheckEdit(scene.SetMaterialOverride(setup.right, 1, std::nullopt));
+        const auto map = PublishChecked(device, *gpu, setup.queries, "Mapping-only override reset");
+        CheckUploads(map, {{{}, {}, {}, {3}}}, 32, 1);
+        CheckSharedLeft(device, map, setup);
+        VerifyProbe(device, map, 2,
+                    ExpectedProbe(map, setup.right, setup.quad, setup.red, kRed, 2, kPoint, true));
+        VerifyProbe(
+            device, map, 3,
+            ExpectedProbe(map, setup.right, setup.quad, setup.green, kGreen, 2, kPoint, true));
+        CheckEdit(scene.SetTransform(setup.right, TranslateX(2)));
+        CheckEdit(scene.SetTransform(setup.right, TranslateX(5)));
+        CheckEdit(scene.SetMaterialColor(setup.red, {1, 1, 0, 1}));
+        const auto shared = PublishChecked(device, *gpu, setup.queries, "Coalesced move and color");
+        Require(shared.revision == first.revision + 4, "All accepted edits must advance revision");
+        CheckUploads(shared, {{{1}, {}, {0}, {}}}, 160, 2);
+        CheckSharedLeft(device, shared, setup, kYellow);
+        VerifyProbe(device, shared, 2,
+                    ExpectedProbe(shared, setup.right, setup.quad, setup.red, kYellow, 2,
+                                  {{6, 2, 3, 1}}, true));
+        VerifyProbe(device, shared, 3,
+                    ExpectedProbe(shared, setup.right, setup.quad, setup.green, kGreen, 2,
+                                  {{6, 2, 3, 1}}, true));
+        const auto unchanged = PublishChecked(device, *gpu, setup.queries, "No accepted edit");
+        CheckUploads(unchanged, {}, 0, 0);
+        Require(unchanged.revision == shared.revision && unchanged.sequence == shared.sequence + 1,
+                "No-edit V1 advances sequence only");
+        CheckSharedLeft(device, unchanged, setup, kYellow);
+        VerifyProbe(device, unchanged, 2,
+                    ExpectedProbe(unchanged, setup.right, setup.quad, setup.red, kYellow, 2,
+                                  {{6, 2, 3, 1}}, true));
+        CheckEdit(scene.SetMaterialOverride(setup.right, 1, setup.blue));
+        const auto blue = PublishChecked(device, *gpu, setup.queries, "Restore blue override");
+        CheckEdit(scene.SetInstanceGeometry(setup.right, setup.triangle));
+        auto work = Take(gpu->PrepareV1(setup.queries));
+        CheckWork(work->Record());
+        Check(work->Cancel());
+        auto old = Take(gpu->PrepareRead(setup.queries));
+        CheckWork(old->Record());
+        const auto kept = Take(old->Submit());
+        Wait(device, kept.point);
+        Require(kept.revision == blue.revision && kept.sequence == blue.sequence,
+                "Cancelled rebind changed publication identity");
+        CheckSharedLeft(device, kept, setup, kYellow);
+        VerifyProbe(device, kept, 3,
+                    ExpectedProbe(kept, setup.right, setup.quad, setup.blue, kBlue, 2,
+                                  {{6, 2, 3, 1}}, true));
+        CheckEdit(scene.SetTransform(setup.right, TranslateX(7)));
+        const std::array queries{setup.queries[0], setup.queries[1], setup.queries[2],
+                                 setup.queries[3], SceneProbeQuery{setup.right.GetSlot(), 2}};
+        const auto retried = PublishChecked(device, *gpu, queries, "Rebuild cancelled rebind");
+        CheckUploads(retried, {{{1}, {}, {}, {2}}}, 144, 2);
+        Require(retried.revision == kept.revision + 2 && retried.sequence == kept.sequence + 1,
+                "Retry must publish both accepted edits once");
+        CheckSharedLeft(device, retried, setup, kYellow);
+        VerifyProbe(device, retried, 2,
+                    ExpectedProbe(retried, setup.right, setup.triangle, setup.green, kGreen, 2,
+                                  {{8, 2, 3, 1}}, false));
+        VerifyProbe(device, retried, 3, EmptyProbe(retried));
+        VerifyProbe(device, retried, 4, EmptyProbe(retried));
+        CancelOutput(device);
+        auto read = Take(gpu->PrepareRead(queries));
+        CheckWork(read->Record());
+        const auto afterOutput = Take(read->Submit());
+        Wait(device, afterOutput.point);
+        Require(afterOutput.sequence == retried.sequence &&
+                    afterOutput.revision == retried.revision,
+                "Cancelled output must retain the rebind publication");
+        Report("Read J after cancelling output", afterOutput);
+        VerifyProbe(device, afterOutput, 2,
+                    ExpectedProbe(afterOutput, setup.right, setup.triangle, setup.green, kGreen, 2,
+                                  {{8, 2, 3, 1}}, false));
+    }
+
+    void CheckFixedMapBases(rhi::Device& device, const SceneShaderArtifacts& artifacts)
+    {
+        SharedScene setup(5);
+        auto& state = RenderSceneTestAccess::Edit(setup.scene);
+        auto& left = *state.instances[setup.left.GetSlot()].value;
+        auto& right = *state.instances[setup.right.GetSlot()].value;
+        // Both ranges are freshly allocated, equally sized and still unreferenced by any V1.
+        std::swap(left.materialMap, right.materialMap);
+        Require(left.materialMap == MaterialMapRange{2, 2} &&
+                    right.materialMap == MaterialMapRange{0, 2},
+                "Could not install the fixed map ranges");
+        const auto gpu = Take(SceneGpu::Create(setup.scene, device, artifacts));
+        const std::array queries{setup.queries[0], setup.queries[1], setup.queries[2],
+                                 setup.queries[3], SceneProbeQuery{setup.right.GetSlot(), 2}};
+        const auto first = PublishChecked(device, *gpu, queries, "Fixed bases L=2 R=0");
+        CheckSharedLeft(device, first, setup, kRed, 2);
+        VerifyProbe(
+            device, first, 2,
+            ExpectedProbe(first, setup.right, setup.quad, setup.red, kRed, 0, kPoint, true));
+        VerifyProbe(
+            device, first, 3,
+            ExpectedProbe(first, setup.right, setup.quad, setup.blue, kBlue, 0, kPoint, true));
+        // R's section 2 would alias L's first map entry without the section bounds check.
+        VerifyProbe(device, first, 4, EmptyProbe(first));
+        CheckEdit(setup.scene.SetInstanceGeometry(setup.right, setup.triangle));
+        // The fixture deliberately chooses the last physical map entry for the relocated instance.
+        constexpr MaterialMapRange last{4, 1};
+        Require(state.materialMaps.Find(1) == last && state.materialMaps.ReserveEdit(),
+                "Last map slot must be free");
+        state.materialMaps.Resize(right.materialMap, last);
+        right.materialMap = last;
+        auto cancelled = Take(gpu->PrepareV1(setup.queries));
+        CheckWork(cancelled->Record());
+        Check(cancelled->Cancel());
+        auto oldRead = Take(gpu->PrepareRead(setup.queries));
+        CheckWork(oldRead->Record());
+        const auto old = Take(oldRead->Submit());
+        Wait(device, old.point);
+        VerifyProbe(device, old, 2,
+                    ExpectedProbe(old, setup.right, setup.quad, setup.red, kRed, 0, kPoint, true));
+        VerifyProbe(
+            device, old, 3,
+            ExpectedProbe(old, setup.right, setup.quad, setup.blue, kBlue, 0, kPoint, true));
+        const auto moved = PublishChecked(device, *gpu, queries, "Fixed last map entry R=4");
+        CheckUploads(moved, {{{1}, {}, {}, {4}}}, 144, 2);
+        CheckSharedLeft(device, moved, setup, kRed, 2);
+        VerifyProbe(device, moved, 2,
+                    ExpectedProbe(moved, setup.right, setup.triangle, setup.green, kGreen, 4,
+                                  kPoint, false));
+        VerifyProbe(device, moved, 3, EmptyProbe(moved));
+        VerifyProbe(device, moved, 4, EmptyProbe(moved));
+    }
+
+    void CheckMatrixAndScatterSplits(rhi::Device& device, const SceneShaderArtifacts& artifacts,
+                                     bool rangeLimit)
+    {
+        const uint32_t count = rangeLimit ? 5u : 66u;
+        const uint32_t edits = rangeLimit ? count : 65u;
+        auto scene = Take(RenderScene::Create({count, 1, 1, count}));
+        const auto red = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const std::array sections{GeometrySection{0, 1, red}};
+        const auto geometry = Take(scene.CreateGeometry(
+            {.vertexCount = 3, .triangleCount = 1, .boundsMax = {2, 1, 0}, .sections = sections}));
+        std::vector<InstanceId> instances;
+        std::vector<SceneProbeQuery> queries;
+        for (uint32_t slot = 0; slot < count; ++slot)
+        {
+            instances.push_back(Take(scene.CreateInstance({.geometry = geometry})));
+            queries.push_back({slot, 0});
+            Require(instances.back().GetSlot() == slot, "Unexpected instance slot");
+        }
+        const auto gpu = Take(SceneGpu::Create(scene, device, artifacts));
+        static_cast<void>(PublishChecked(device, *gpu, {}, "Scatter split fixture first"));
+        SceneGpuTestAccess::LimitScatter(*gpu, rangeLimit ? uint64_t{256} : uint64_t{1},
+                                         rangeLimit ? uint64_t{512}
+                                                    : std::numeric_limits<uint64_t>::max(),
+                                         rangeLimit ? kSceneMaxDispatchGroupsX : 1u);
+        UploadSlots slots;
+        for (uint32_t slot = 0; slot < edits; ++slot)
+        {
+            CheckEdit(
+                scene.SetTransform(instances[slot], TranslateX(static_cast<float>(slot + 2))));
+            slots[0].push_back(slot);
+        }
+        // GLM constructor vectors are columns; the expected mul(M,v) is written independently.
+        const glm::mat4 asymmetric{{0, 2, 0, 0}, {-3, 0, 0, 0}, {0, 0, 4, 0}, {5, 7, 11, 1}};
+        CheckEdit(scene.SetTransform(instances.front(), asymmetric));
+        const auto split = PublishChecked(device, *gpu, queries,
+                                          rangeLimit ? "512 B scatter range split"
+                                                     : "One group per scatter split");
+        using Update = SceneAbi::InstanceUpdate;
+        CheckUploads(split, slots, edits * sizeof(Update), 2);
+        const auto firstCount = rangeLimit ? 4u : 64u;
+        const auto firstSize = firstCount * sizeof(Update);
+        const auto step =
+            std::lcm(SceneGpuTestAccess::GetAlignment(*gpu), uint64_t{sizeof(Update)});
+        const auto nextOffset = ((firstSize + step - 1) / step) * step;
+        for (size_t i = 0; i < split.scatterBatches.size(); ++i)
+        {
+            const auto& batch = split.scatterBatches[i];
+            std::cout << std::format("  scatter {}: offset={} size={} count={} groups={} tail={}\n",
+                                     i, batch.offsetBytes, batch.sizeBytes, batch.count,
+                                     batch.dispatch.groupsX, batch.dispatch.tailThreads);
+        }
+        Require(split.scatterBatches.size() == 2, "Expected exactly two scatter input views");
+        const auto& first = split.scatterBatches[0];
+        const auto& last = split.scatterBatches[1];
+        Require(first.table == SceneTable::Instance && first.firstUpdate == 0 &&
+                    first.count == firstCount && first.offsetBytes == 0 &&
+                    first.sizeBytes == firstSize && first.dispatch.groupsX == 1 &&
+                    first.dispatch.tailThreads == firstCount &&
+                    last.table == SceneTable::Instance && last.firstUpdate == firstCount &&
+                    last.count == 1 && last.offsetBytes == nextOffset &&
+                    last.sizeBytes == sizeof(Update) && last.dispatch.groupsX == 1 &&
+                    last.dispatch.tailThreads == 1,
+                "Scatter dispatches must use the largest legal batch and aligned input slices");
+        if (rangeLimit && SceneGpuTestAccess::GetAlignment(*gpu) == 256)
+        {
+            Require(nextOffset == 1792, "Unexpected offset at 256 B alignment");
+        }
+        for (uint32_t slot = 0; slot < count; ++slot)
+        {
+            Float4 point = kPoint;
+            if (slot == 0)
+            {
+                point = {{-1, 9, 23, 1}};
+            }
+            else if (slot < edits)
+            {
+                point.components[0] += static_cast<float>(slot + 2);
+            }
+            VerifyProbe(
+                device, split, slot,
+                ExpectedProbe(split, instances[slot], geometry, red, kRed, slot, point, false));
+        }
+    }
+
+    void CheckSameAddressScatter(rhi::Device& device, const SceneShaderArtifacts& artifacts)
+    {
+        auto scene = Take(RenderScene::Create({4, 4, 2, 8}));
+        const auto red = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto blue = Take(scene.CreateMaterial({{0, 0, 1, 1}}));
+        const auto single = test::MakeGeometry(scene, {red});
+        const auto pair = test::MakeGeometry(scene, {blue, blue});
+        const auto triple = test::MakeGeometry(scene, {red, red, red});
+        const auto replacementPair = test::MakeGeometry(scene, {red, red});
+        const auto moved = test::MakeInstance(scene, single); // [0,1)
+        test::MakeInstance(scene, single);                    // [1,2)
+        const auto hole = test::MakeInstance(scene, pair);    // [2,4)
+        test::MakeInstance(scene, single);                    // [4,5)
+        CheckEdit(scene.DestroyInstance(hole));
+        const auto gpu = Take(SceneGpu::Create(scene, device, artifacts));
+        static_cast<void>(PublishChecked(device, *gpu, {}, "Same-address fixture first"));
+        CheckWork(gpu->CollectCompleted());
+
+        CheckEdit(scene.SetInstanceGeometry(moved, pair));
+        const auto& state = RenderSceneTestAccess::Read(scene);
+        const auto& mapping = state.instances[moved.GetSlot()].value->materialMap;
+        Require(mapping == MaterialMapRange{2, 2}, "Intermediate B must occupy [2,4)");
+        CheckEdit(scene.SetInstanceGeometry(moved, triple));
+        const auto replacement = test::MakeInstance(scene, replacementPair);
+        Require(mapping == MaterialMapRange{5, 3} &&
+                    state.instances[replacement.GetSlot()].value->materialMap ==
+                        MaterialMapRange{2, 2},
+                "Final candidate must use C and give B's address to its new owner");
+        const std::array queries{
+            SceneProbeQuery{moved.GetSlot(), 0}, SceneProbeQuery{moved.GetSlot(), 1},
+            SceneProbeQuery{moved.GetSlot(), 2}, SceneProbeQuery{replacement.GetSlot(), 0},
+            SceneProbeQuery{replacement.GetSlot(), 1}};
+        const auto v1 = PublishChecked(device, *gpu, queries, "Same physical map, new owner");
+        CheckUploads(v1, {{{moved.GetSlot(), replacement.GetSlot()}, {}, {}, {2, 3, 5, 6, 7}}}, 384,
+                     2);
+        for (size_t i = 0; i < queries.size(); ++i)
+        {
+            const bool relocated = i < 3;
+            auto expected = ExpectedProbe(v1, relocated ? moved : replacement,
+                                          relocated ? triple : replacementPair, red, kRed,
+                                          relocated ? 5u : 2u, kPoint, false);
+            expected.boundsMax = {{1, 1, 0, 0}};
+            expected.triangleCount = expected.sectionCount = relocated ? 3u : 2u;
+            VerifyProbe(device, v1, i, expected);
+        }
+    }
+
+    void CheckSharedMaterialRetirement(rhi::Device& device, const SceneShaderArtifacts& artifacts,
+                                       rhi::ComputePipelineHandle reader)
+    {
+        auto scene = Take(RenderScene::Create({2, 2, 2, 2}));
+        const auto shared = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto green = Take(scene.CreateMaterial({{0, 1, 0, 1}}));
+        const auto leftGeometry = test::MakeGeometry(scene, {shared});
+        const auto rightGeometry = test::MakeGeometry(scene, {green});
+        const auto left = test::MakeInstance(scene, leftGeometry);
+        const auto right = test::MakeInstance(scene, rightGeometry);
+        CheckEdit(scene.SetMaterialOverride(right, 0, shared));
+        const std::array queries{SceneProbeQuery{left.GetSlot(), 0},
+                                 SceneProbeQuery{right.GetSlot(), 0}};
+        const auto gpu = Take(SceneGpu::Create(scene, device, artifacts));
+        static_cast<void>(PublishChecked(device, *gpu, queries, "Shared default and override"));
+        CheckEdit(scene.SetMaterialColor(shared, {1, 1, 0, 1}));
+        const auto recolored = PublishChecked(device, *gpu, queries, "Update shared material");
+        const auto expected = [](const SceneV1& v1, InstanceId instance, GeometryId geometry,
+                                 MaterialId material, Float4 color, uint32_t base)
+        {
+            auto probe =
+                ExpectedProbe(v1, instance, geometry, material, color, base, kPoint, false);
+            probe.boundsMax = {{1, 1, 0, 0}};
+            return probe;
+        };
+        CheckUploads(recolored, {{{}, {}, {0}, {}}}, 48, 1);
+        VerifyProbe(device, recolored, 0,
+                    expected(recolored, left, leftGeometry, shared, kYellow, 0));
+        VerifyProbe(device, recolored, 1,
+                    expected(recolored, right, rightGeometry, shared, kYellow, 1));
+
+        CheckEdit(scene.SetMaterialOverride(right, 0, std::nullopt));
+        CheckEdit(scene.DestroyInstance(left));
+        const auto stillDefault = scene.DestroyMaterial(shared);
+        Require(stillDefault && stillDefault->kind == SceneErrorKind::InUse,
+                "An unused geometry still references its default material");
+        CheckEdit(scene.DestroyGeometry(leftGeometry));
+        CheckEdit(scene.DestroyMaterial(shared));
+        const auto deleted = PublishChecked(device, *gpu, queries, "Delete shared material");
+        CheckUploads(deleted, {{{0}, {0}, {0}, {1}}}, 256, 4);
+        VerifyProbe(device, deleted, 0, EmptyProbe(deleted));
+        VerifyProbe(device, deleted, 1, expected(deleted, right, rightGeometry, green, kGreen, 1));
+        Require(HasSceneError(scene.CreateMaterial({}), SceneErrorKind::OutOfCapacity),
+                "The tombstone must be collected before allocation");
+        CheckWork(gpu->CollectCompleted());
+        const auto blue = Take(scene.CreateMaterial({{0, 0, 1, 1}}));
+        Require(blue.GetSlot() == shared.GetSlot() &&
+                    blue.GetGeneration() == shared.GetGeneration() + 1,
+                "Reused material must advance generation");
+        const auto stale = scene.SetMaterialColor(shared, {1, 0, 0, 1});
+        Require(stale && stale->kind == SceneErrorKind::StaleId, "Old material handle survived");
+        CheckEdit(scene.SetMaterialOverride(right, 0, blue));
+        const auto reused = PublishChecked(device, *gpu, queries, "Reuse shared material slot");
+        CheckUploads(reused, {{{}, {}, {0}, {1}}}, 80, 2);
+        VerifyProbe(device, reused, 1, expected(reused, right, rightGeometry, blue, kBlue, 1));
+
+        CheckEdit(scene.DestroyInstance(right));
+        CheckEdit(scene.DestroyGeometry(rightGeometry));
+        CheckEdit(scene.DestroyMaterial(blue));
+        CheckEdit(scene.DestroyMaterial(green));
+        const auto empty = PublishChecked(device, *gpu, queries, "Delete all scene objects");
+        CheckUploads(empty, {{{1}, {1}, {0, 1}, {}}}, 272, 3);
+        VerifyProbe(device, empty, 0, EmptyProbe(empty));
+        VerifyProbe(device, empty, 1, EmptyProbe(empty));
+        SceneGpuTestAccess::CheckTableBytes(*gpu, reader, "Object tombstones", std::byte{0}, false,
+                                            3);
+        const auto read = PublishChecked(device, *gpu, queries, "Read empty scene again");
+        CheckUploads(read, {}, 0, 0);
+        Require(read.sequence == empty.sequence + 1 && read.revision == empty.revision,
+                "Empty V1 must still advance the sequence");
+        VerifyProbe(device, read, 0, EmptyProbe(read));
+        VerifyProbe(device, read, 1, EmptyProbe(read));
+        CheckWork(gpu->CollectCompleted());
+        const auto& state = RenderSceneTestAccess::Read(scene);
+        Require(state.instances.CanInsert(2) && state.geometries.CanInsert(2) &&
+                    state.materials.CanInsert(2) &&
+                    state.materialMaps.Find(2) == MaterialMapRange{0, 2},
+                "All object slots and one coalesced map range must be available");
+        std::cout << "All object slots reusable and map free range=[0,2)\n";
     }
 
     void CheckIncremental(rhi::Device& device, const SceneShaderArtifacts& artifacts)
@@ -346,16 +1052,14 @@ namespace
         const std::array queries{
             SceneProbeQuery{left.GetSlot(), 0}, SceneProbeQuery{left.GetSlot(), 1},
             SceneProbeQuery{right.GetSlot(), 0}, SceneProbeQuery{right.GetSlot(), 1}};
-        const auto check = [&](const SceneV1& v1, float x)
+        const auto check = [&](const SceneV1& v1, float x, Float4 sharedColor = kRed)
         {
             Wait(device, v1.point);
             Require(v1.readbacks.size() == queries.size(),
                     "Expected one output for each probe query");
             const std::array ids{left, left, right, right};
             const std::array materials{red, green, red, blue};
-            using Float4 = decltype(SceneAbi::ProbeResult::baseColor);
-            const std::array colors{Float4{{1, 0, 0, 1}}, Float4{{0, 1, 0, 1}},
-                                    Float4{{1, 0, 0, 1}}, Float4{{0, 0, 1, 1}}};
+            const std::array colors{sharedColor, kGreen, sharedColor, kBlue};
             for (size_t i = 0; i < queries.size(); ++i)
             {
                 const bool isRight = i >= 2;
@@ -413,13 +1117,22 @@ namespace
 
         transform[3][0] = 7.0f;
         Require(!scene.SetTransform(right, transform), "Could not stage the next right transform");
+        CheckEdit(scene.SetMaterialColor(red, {1, 1, 0, 1}));
         const auto next = Take(gpu->PrepareV1(queries));
         CheckWork(next->Build());
+        const auto oldStates = SceneGpuTestAccess::StateRevisions(*gpu);
         const auto oldReader = Take(gpu->PrepareRead(queries));
         CheckWork(oldReader->Record());
         Require(HasSceneError(next->Record(), SceneErrorKind::InUse),
                 "A recorded old reader must hold the graphics list");
         const auto old = Take(oldReader->Submit());
+        const auto readStates = SceneGpuTestAccess::StateRevisions(*gpu);
+        for (size_t i = 0; i < oldStates.size(); ++i)
+        {
+            Require(readStates[i] > oldStates[i], "A reader must advance each table snapshot");
+            std::cout << std::format("  old reader table {} state revision {} -> {}\n", i,
+                                     oldStates[i], readStates[i]);
+        }
         const auto stale = next->Record();
         const auto* staleError = std::get_if<rhi::RhiError>(&stale);
         Require(staleError && staleError->message.find("stale") != std::string::npos,
@@ -460,14 +1173,15 @@ namespace
                                                        rhi::PipelineStage::Host;
                                         }),
                 "Expected old reader to scatter, scatter to probe, and copy to host barriers");
+        SceneGpuTestAccess::Dump(*next);
         const auto latest = Take(next->Submit());
         Require(old.point.GetValue() < latest.point.GetValue() &&
                     old.sequence == unchanged.sequence && old.revision == unchanged.revision &&
                     old.uploadBytes == 0 && latest.sequence == old.sequence + 1 &&
-                    latest.revision == old.revision + 1 && latest.uploadBytes == 112,
+                    latest.revision == old.revision + 2 && latest.uploadBytes == 160,
                 "A read must preserve the publication and its replacement must strictly follow it");
         check(old, 6.0f);
-        check(latest, 8.0f);
+        check(latest, 8.0f, kYellow);
         Report("Read A without waiting before B (right x=6)", old);
         Report("Publish B after A and rebuild its stale plan (right x=8)", latest);
 
@@ -480,29 +1194,138 @@ namespace
                 "An unrecorded read from the previous V1 must become stale");
         Require(gpu->Close().has_value(), "A stale but borrowed root must block Close");
         Check(staleRead->Cancel());
-        rg::Graph output;
-        const auto outputPass = output.AddPass("Cancelled output", rg::PassKind::Graphics);
-        const auto color = output.CreateTexture("Cancelled output color", {1, 1});
-        static_cast<void>(output.UseAttachment(outputPass, color, {}, {}));
-        rg::TransientPool outputPool(device);
-        auto outputBatch =
-            Take(rg::RecordOffscreen(Take(output.Compile()), device, {}, {}, &outputPool));
-        Require(!outputBatch.GetRecordingError(),
-                "Record the independent output before cancelling it");
-        Check(outputBatch.Cancel());
-        check(sameRevision, 8.0f);
+        CancelOutput(device);
+        check(sameRevision, 8.0f, kYellow);
         const auto afterV2 = Take(gpu->PrepareRead(queries));
         CheckWork(afterV2->Record());
         const auto stillPublished = Take(afterV2->Submit());
         Require(stillPublished.revision == sameRevision.revision &&
                     stillPublished.sequence == sameRevision.sequence,
                 "Cancelling the output must leave the successful V1 published");
-        check(stillPublished, 8.0f);
+        check(stillPublished, 8.0f, kYellow);
         Report("Read latest V1 after cancelling output", stillPublished);
         Require(!gpu->Close(), "Close should succeed once holds are settled");
     }
 
 #ifdef ORIGO_SCENE_FAKE_TESTS
+    void CheckThreadGroupRejection(const SceneShaderArtifacts& artifacts)
+    {
+        const auto opened = shader::ShaderContainer::Open(artifacts.clear);
+        Require(std::holds_alternative<shader::ShaderContainer>(opened),
+                "Clear shader container could not be decoded");
+        const auto& container = std::get<shader::ShaderContainer>(opened);
+        std::vector<shader::ShaderEntry> entries;
+        for (size_t i = 0; i < container.GetEntryCount(); ++i)
+        {
+            auto entry = container.GetEntry(i).value();
+            entry.threadGroupSize = {32, 1, 1};
+            entries.push_back(entry);
+        }
+        const auto encoded = shader::EncodeShaderContainer(container.GetIdentity(),
+                                                           container.GetProvenance(), entries);
+        Require(std::holds_alternative<std::vector<std::byte>>(encoded),
+                "Invalid test fixture container");
+        rhi::test::TestDevice fixture(rhi::BindlessDesc{64, 8});
+        fixture.FailNextPipeline();
+        const auto rejected = SceneGpuPrograms::Create(
+            fixture.GetDevice(),
+            {std::get<std::vector<std::byte>>(encoded), artifacts.scatter, artifacts.probe});
+        const auto* error = std::get_if<rhi::RhiError>(&rejected);
+        Require(error && error->kind == rhi::RhiErrorKind::InvalidUsage &&
+                    error->message.find("unexpected compute thread-group size") !=
+                        std::string::npos,
+                "Mismatched reflected group must be rejected");
+        const auto next = SceneGpuPrograms::Create(fixture.GetDevice(), artifacts);
+        Require(std::holds_alternative<rhi::RhiError>(next) &&
+                    std::holds_alternative<SceneGpuPrograms>(
+                        SceneGpuPrograms::Create(fixture.GetDevice(), artifacts)),
+                "Bad reflection must leave the next native pipeline call untouched");
+        std::cout << "Reflected (32,1,1) group rejected before first pipeline call\n";
+    }
+
+    void CheckControlledRetirement(const SceneShaderArtifacts& artifacts)
+    {
+        rhi::test::TestDevice fixture(rhi::BindlessDesc{64, 8});
+        SharedScene setup;
+        const auto gpu = Take(SceneGpu::Create(setup.scene, fixture.GetDevice(), artifacts));
+        const auto first = Take(gpu->Publish(setup.queries));
+        CheckEdit(setup.scene.DestroyInstance(setup.right));
+        CheckEdit(setup.scene.DestroyMaterial(setup.blue));
+        const auto tombstone = Take(gpu->Publish(setup.queries));
+        const auto& state = RenderSceneTestAccess::Read(setup.scene);
+        const auto requireOccupied = [&]
+        {
+            Require(
+                HasSceneError(setup.scene.CreateInstance({.geometry = setup.quad}),
+                              SceneErrorKind::OutOfCapacity) &&
+                    HasSceneError(setup.scene.CreateMaterial({}), SceneErrorKind::OutOfCapacity),
+                "In-flight tombstones must retain both object slots");
+        };
+        CheckWork(gpu->CollectCompleted());
+        requireOccupied();
+        Require(!state.materialMaps.Find(2) && state.materialMaps.GetStats().retiring == 2,
+                "The in-flight original read must hold the retired range");
+        fixture.Complete(first.point);
+        CheckWork(gpu->CollectCompleted());
+        requireOccupied();
+        Require(state.materialMaps.Find(2) == MaterialMapRange{2, 2},
+                "The last old read has completed and released its range");
+        fixture.Complete(tombstone.point);
+        CheckWork(gpu->CollectCompleted());
+        const auto right = Take(setup.scene.CreateInstance({.geometry = setup.quad}));
+        const auto blue = Take(setup.scene.CreateMaterial({{0, 0, 1, 1}}));
+        Require(right.GetSlot() == setup.right.GetSlot() &&
+                    right.GetGeneration() == setup.right.GetGeneration() + 1 &&
+                    blue.GetSlot() == setup.blue.GetSlot() &&
+                    blue.GetGeneration() == setup.blue.GetGeneration() + 1,
+                "Completion must release both tombstoned slots with new generations");
+        std::cout << "Controlled completion: old map read and both tombstone slots respected\n";
+    }
+
+    void CheckReboundEndFailure(const SceneShaderArtifacts& artifacts)
+    {
+        rhi::test::TestDevice fixture(rhi::BindlessDesc{64, 8});
+        SharedScene setup;
+        auto& scene = setup.scene;
+        const auto gpu = Take(SceneGpu::Create(scene, fixture.GetDevice(), artifacts));
+        const auto first = Take(gpu->Publish(setup.queries));
+        const auto& state = RenderSceneTestAccess::Read(scene);
+        CheckEdit(scene.SetInstanceGeometry(setup.right, setup.triangle));
+        const auto work = Take(gpu->PrepareV1(setup.queries));
+        CheckWork(work->Record());
+        fixture.FailNextEnd();
+        const auto attempts = fixture.GetSubmitAttempts();
+        Require(std::holds_alternative<rhi::RhiError>(work->Submit()) &&
+                    HasSceneError(work->Submit(), SceneErrorKind::InvalidScene) &&
+                    fixture.GetSubmitAttempts() == attempts &&
+                    HasSceneError(gpu->PrepareRead(setup.queries), SceneErrorKind::InUse),
+                "End failure must retain its lease without attempting native submit");
+        CheckEdit(scene.SetTransform(setup.right, TranslateX(7)));
+        Check(work->Cancel());
+        const auto& right = state.instances[setup.right.GetSlot()];
+        Require(state.published->revision == first.revision && state.v1Sequence == first.sequence &&
+                    right.dirtyRevision == state.acceptedRevision &&
+                    right.value->sections.front().dirtyRevision != 0,
+                "Both accepted edits must survive confirmed cancellation");
+        auto rebuilt = Take(gpu->PrepareV1(setup.queries));
+        const auto& frozen = SceneGpuTestAccess::Frozen(*rebuilt);
+        Require(frozen.instances.size() == 1 && frozen.materialMaps.size() == 1 &&
+                    frozen.instances.front().record.geometrySlot == setup.triangle.GetSlot() &&
+                    frozen.instances.front().record.objectToWorld[3][0] == 7 &&
+                    frozen.materialMaps.front().materialSlot == setup.green.GetSlot(),
+                "Refrozen payload must use J, x=7 and the default green material");
+        CheckWork(rebuilt->Record());
+        const auto latest = Take(rebuilt->Submit());
+        Require(latest.sequence == first.sequence + 1 &&
+                    latest.revision == state.acceptedRevision &&
+                    fixture.GetSubmitAttempts() == attempts + 1,
+                "Recovered submission must publish latest revision exactly once");
+        fixture.Complete(latest.point);
+        CheckWork(gpu->CollectCompleted());
+        std::cout
+            << "End failure on rebind: zero native submits, latest J and x=7 published once\n";
+    }
+
     void CheckSettlement(const SceneShaderArtifacts& artifacts)
     {
         rhi::test::TestDevice fixture(rhi::BindlessDesc{64, 8});
@@ -640,7 +1463,8 @@ namespace
 int wmain(int argc, wchar_t** argv)
 try
 {
-    Require(argc == 3, "usage: render-scene-gpu vulkan|d3d12|fake <shader directory>");
+    Require(argc == 3 || argc == 4,
+            "usage: render-scene-gpu vulkan|d3d12|fake <shader directory> [test shader directory]");
     const std::wstring_view backend = argv[1];
     const std::filesystem::path directory(argv[2]);
     const auto clear = Load(directory / "ClearSceneTable.orsc");
@@ -650,6 +1474,9 @@ try
 #ifdef ORIGO_SCENE_FAKE_TESTS
     if (backend == L"fake")
     {
+        CheckThreadGroupRejection(artifacts);
+        CheckControlledRetirement(artifacts);
+        CheckReboundEndFailure(artifacts);
         CheckSettlement(artifacts);
         CheckUnknownExecution(artifacts);
         return 0;
@@ -658,7 +1485,7 @@ try
     Require(backend == L"vulkan" || backend == L"d3d12", "Unknown backend");
     auto instance = Take(rhi::Instance::Create(
         {backend == L"vulkan" ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12}));
-    const rhi::BindlessDesc bindless{64, 8};
+    const rhi::BindlessDesc bindless{256, 8};
     auto selection = rhi::SelectAdapters(Take(instance.EnumerateAdapters({.bindless = bindless})));
     auto device = Take(rhi::CreateOnSelectedAdapter<rhi::Device>(
         selection, "scene GPU test", [&](const rhi::AdapterId& adapter)
@@ -674,7 +1501,19 @@ try
         std::cout << detail.label << ": " << detail.value << '\n';
     }
 
-    CheckFirstClear(device, artifacts);
+    Require(argc == 4, "Native tests require the test shader directory");
+    const auto readWords = Load(std::filesystem::path(argv[3]) / "ReadSceneTableWords.orsc");
+    {
+        const auto tableReader = CreateTableReader(device, readWords, backend == L"vulkan");
+        CheckFirstClear(device, artifacts, tableReader.GetHandle());
+        CheckSharedMaterialRetirement(device, artifacts, tableReader.GetHandle());
+    }
+    CheckPublicPublication(device, artifacts);
+    CheckEditBoundaries(device, artifacts);
+    CheckFixedMapBases(device, artifacts);
+    CheckMatrixAndScatterSplits(device, artifacts, true);
+    CheckMatrixAndScatterSplits(device, artifacts, false);
+    CheckSameAddressScatter(device, artifacts);
     CheckIncremental(device, artifacts);
     Check(std::move(device).Shutdown());
     return 0;
