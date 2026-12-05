@@ -96,6 +96,13 @@ namespace
     {
         glm::mat4 singular{1.0f};
         singular[1][1] = 0.0f;
+        // The third row is exactly the sum of the first two. A rounded double determinant
+        // can leave a nonzero residual after cancellation of the large triple products.
+        const glm::mat4 dependentRows{glm::vec4{1000000, 1, 1000001, 0},
+                                      glm::vec4{1000001, 1000000, 2000001, 0},
+                                      glm::vec4{2, 999999, 1000001, 0}, glm::vec4{0, 0, 0, 1}};
+        auto independentRows = dependentRows;
+        independentRows[2][2] += 1.0f;
         glm::mat4 nonAffine{1.0f};
         nonAffine[0][3] = 0.25f;
         glm::mat4 mirror{1.0f};
@@ -110,6 +117,8 @@ namespace
             const char* label;
         };
         const std::array cases{AffineCase{singular, false, "singular matrix"},
+                               AffineCase{dependentRows, false, "non-diagonal singular matrix"},
+                               AffineCase{independentRows, true, "perturbed dependent rows"},
                                AffineCase{nonAffine, false, "non-affine matrix"},
                                AffineCase{mirror, true, "invertible mirror"},
                                AffineCase{tinyScale, true, "invertible tiny scale"}};

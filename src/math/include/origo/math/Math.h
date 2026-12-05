@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <numbers>
 #include <span>
 
@@ -59,7 +60,8 @@ namespace origo::math
         return true;
     }
 
-    // Check finite affine form and a nonzero determinant of the linear part.
+    // Check mathematical invertibility of the stored float values. Consumers that form an
+    // inverse must separately check its conditioning and representability in their precision.
     [[nodiscard]] inline bool IsInvertibleAffine(const glm::mat4& matrix) noexcept
     {
         if (matrix[0][3] != 0 || matrix[1][3] != 0 || matrix[2][3] != 0 || matrix[3][3] != 1 ||
@@ -68,8 +70,51 @@ namespace origo::math
             return false;
         }
 
-        // Double intermediates keep the determinant in range for finite float inputs.
-        return glm::determinant(glm::dmat3{glm::dmat4{matrix}}) != 0.0;
+        static_assert(
+            std::numeric_limits<float>::is_iec559 && std::numeric_limits<float>::digits == 24 &&
+            std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits == 53);
+        // In round-to-nearest mode, a pair of binary32 values multiplies exactly in binary64.
+        // Each triple product is represented by its rounded value and FMA residual, both within
+        // binary64's range.
+        // TwoSum grows a nonoverlapping expansion, preserving exact cancellation of the six
+        // signed products even when their magnitudes differ greatly.
+        std::array<double, 12> expansion{};
+        std::size_t count = 0;
+        const auto add = [&](double value)
+        {
+            std::size_t kept = 0;
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const double term = expansion[i];
+                const double sum = value + term;
+                const double roundedTerm = sum - value;
+                const double error = (value - (sum - roundedTerm)) + (term - roundedTerm);
+                if (error != 0.0)
+                {
+                    expansion[kept++] = error;
+                }
+                value = sum;
+            }
+            if (value != 0.0)
+            {
+                expansion[kept++] = value;
+            }
+            count = kept;
+        };
+        const auto product = [&](double a, double b, double c)
+        {
+            const double pair = a * b;
+            const double high = pair * c;
+            add(std::fma(pair, c, -high));
+            add(high);
+        };
+        product(matrix[0][0], matrix[1][1], matrix[2][2]);
+        product(matrix[1][0], matrix[2][1], matrix[0][2]);
+        product(matrix[2][0], matrix[0][1], matrix[1][2]);
+        product(-matrix[0][0], matrix[2][1], matrix[1][2]);
+        product(-matrix[1][0], matrix[0][1], matrix[2][2]);
+        product(-matrix[2][0], matrix[1][1], matrix[0][2]);
+        return count != 0;
     }
 
     // Right-handed, Y up, w = -z. Near maps to 1 and infinite distance tends to 0.
