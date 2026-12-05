@@ -17,6 +17,51 @@ namespace origo::render::detail
         uint64_t sizeBytes;
     };
 
+    using SceneTableViews = std::array<rendergraph::ImportedStructuredView, kSceneTables.size()>;
+    using SceneTableReads = std::array<rendergraph::AccessToken, kSceneTables.size()>;
+
+    class SceneRootCommand
+    {
+    public:
+        [[nodiscard]] rendergraph::ShaderBindings
+        GetBindings(std::span<const std::byte> push = {},
+                    std::span<const rendergraph::ViewBinding> pushViews = {}) const&;
+        rendergraph::ShaderBindings
+            GetBindings(std::span<const std::byte> = {},
+                        std::span<const rendergraph::ViewBinding> = {}) const&& = delete;
+
+    private:
+        friend class SceneRootBinding;
+        SceneRootCommand(rendergraph::ConstantBinding constants,
+                         const rendergraph::FrozenConstants& frozen, const SceneTableReads& reads);
+
+        rendergraph::ConstantBinding m_Constants;
+        std::reference_wrapper<const rendergraph::FrozenConstants> m_Frozen;
+        std::array<rendergraph::ImportedViewBinding, kSceneTables.size()> m_Views;
+    };
+
+    class SceneRootBinding
+    {
+    public:
+        [[nodiscard]] rhi::BufferHandle GetBuffer() const { return m_Buffer.handle; }
+        [[nodiscard]] rhi::BufferRange GetSlice() const { return m_Frozen.GetSlice(); }
+        [[nodiscard]] const rendergraph::ImportSnapshot& GetSnapshot() const
+        {
+            return m_Frozen.GetSnapshot();
+        }
+        [[nodiscard]] rendergraph::BufferVersion
+        Import(rendergraph::Graph& graph, std::vector<rendergraph::ImportBinding>& imports) const;
+        [[nodiscard]] SceneRootCommand Bind(rendergraph::AccessToken constant,
+                                            const SceneTableReads& reads) const;
+
+    private:
+        friend class SceneFrameStorage;
+        SceneRootBinding(SceneFrameBuffer buffer, const SceneTableViews& views);
+
+        SceneFrameBuffer m_Buffer;
+        rendergraph::FrozenConstants m_Frozen;
+    };
+
     class SceneFrameStorage;
 
     class SceneFrameToken
@@ -40,7 +85,7 @@ namespace origo::render::detail
     struct PreparedSceneFrame
     {
         SceneFrameToken token;
-        SceneFrameBuffer root;
+        SceneRootBinding root;
         std::optional<SceneFrameBuffer> updates;
         SceneScatterPlan scatter;
     };
@@ -61,8 +106,7 @@ namespace origo::render::detail
 
         // The caller keeps the frame and its import owners together through recording and settlement.
         [[nodiscard]] std::variant<PreparedSceneFrame, SceneStorageError, SceneError, rhi::RhiError>
-        Prepare(const FrozenSceneUpdate& update,
-                const std::array<uint32_t, kSceneTables.size()>& descriptors, uint64_t serial);
+        Prepare(const FrozenSceneUpdate& update, const SceneTableViews& views, uint64_t serial);
 
         // A retry or pending cancellation preserves the prepared data and its import snapshots.
         [[nodiscard]] bool Settle(SceneFrameToken token, SceneSubmitStatus status,

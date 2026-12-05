@@ -32,6 +32,8 @@ namespace origo::rhi::test
         void Complete(SyncPoint point);
         [[nodiscard]] uint64_t GetLastSubmittedValue() const;
         [[nodiscard]] size_t GetSubmitAttempts() const;
+        [[nodiscard]] size_t GetDispatchAttempts() const;
+        [[nodiscard]] std::span<const std::byte> GetRecordedConstantBytes(size_t command) const;
         [[nodiscard]] std::vector<std::vector<uint32_t>> GetRecordedDescriptorIndices() const;
         [[nodiscard]] bool HasBackendViolations() const;
 

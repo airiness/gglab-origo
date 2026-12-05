@@ -3,6 +3,7 @@
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Queue.h>
 
+#include <format>
 #include <limits>
 
 namespace origo::render::detail
@@ -24,6 +25,49 @@ namespace origo::render::detail
     SceneFrameBuffer SceneFrameStorage::Buffer::View()
     {
         return {owner.GetHandle(), imported, sizeBytes};
+    }
+
+    SceneRootCommand::SceneRootCommand(rendergraph::ConstantBinding constants,
+                                       const rendergraph::FrozenConstants& frozen,
+                                       const SceneTableReads& reads)
+        : m_Constants(constants), m_Frozen(frozen), m_Views{{{reads[0], frozen.GetViews()[0]},
+                                                             {reads[1], frozen.GetViews()[1]},
+                                                             {reads[2], frozen.GetViews()[2]},
+                                                             {reads[3], frozen.GetViews()[3]}}}
+    {
+    }
+
+    rendergraph::ShaderBindings
+    SceneRootCommand::GetBindings(std::span<const std::byte> push,
+                                  std::span<const rendergraph::ViewBinding> pushViews) const&
+    {
+        return {.constants = m_Constants,
+                .push = push,
+                .views = pushViews,
+                .frozenConstants = rendergraph::FrozenConstantUse{m_Frozen, m_Views}};
+    }
+
+    SceneRootBinding::SceneRootBinding(SceneFrameBuffer buffer, const SceneTableViews& views)
+        : m_Buffer(buffer), m_Frozen(buffer.imported.get(), {0, buffer.sizeBytes}, views)
+    {
+    }
+
+    rendergraph::BufferVersion
+    SceneRootBinding::Import(rendergraph::Graph& graph,
+                             std::vector<rendergraph::ImportBinding>& imports) const
+    {
+        const auto version = graph.ImportBuffer(
+            "Scene root", GetBuffer(),
+            {m_Buffer.sizeBytes, rhi::MemoryUsage::Dynamic, rhi::BufferUsage::ConstantBuffer},
+            GetSnapshot());
+        rendergraph::AddImportBinding(imports, {version.GetResourceIndex(), m_Buffer.imported});
+        return version;
+    }
+
+    SceneRootCommand SceneRootBinding::Bind(rendergraph::AccessToken constant,
+                                            const SceneTableReads& reads) const
+    {
+        return {{constant, GetSlice()}, m_Frozen, reads};
     }
 
     SceneFrameStorage::SceneFrameStorage(rhi::Device& device, SceneStorageLimits limits,
@@ -119,8 +163,7 @@ namespace origo::render::detail
     }
 
     std::variant<PreparedSceneFrame, SceneStorageError, SceneError, rhi::RhiError>
-    SceneFrameStorage::Prepare(const FrozenSceneUpdate& update,
-                               const std::array<uint32_t, kSceneTables.size()>& descriptors,
+    SceneFrameStorage::Prepare(const FrozenSceneUpdate& update, const SceneTableViews& views,
                                uint64_t serial)
     {
         auto available = FindAvailableSlot();
@@ -134,6 +177,21 @@ namespace origo::render::detail
         }
         const auto index = std::get<std::size_t>(available);
         auto& slot = m_Slots[index];
+        std::array<uint32_t, kSceneTables.size()> descriptors;
+        for (std::size_t i = 0; i < views.size(); ++i)
+        {
+            const auto& view = views[i];
+            const auto& table = DescribeSceneTable(kSceneTables[i]);
+            if (!view.IsFrom(m_Device) || view.GetStrideBytes() != table.recordStride ||
+                view.GetRange() != rhi::BufferRange{0, m_Tables[i].sizeBytes})
+            {
+                return rhi::RhiError{"prepare scene frame",
+                                     std::format("invalid structured view for {}", table.name),
+                                     {},
+                                     rhi::RhiErrorKind::InvalidUsage};
+            }
+            descriptors[i] = view.GetIndex().GetValue();
+        }
         auto plan = PlanSceneScatter(CountSceneUpdates(update), m_Limits);
         if (const auto* error = std::get_if<SceneStorageError>(&plan))
         {
@@ -174,15 +232,16 @@ namespace origo::render::detail
             }
         }
 
-        slot.phase = Phase::Prepared;
+        SceneRootBinding rootBinding(slot.root->View(), views);
         std::optional<SceneFrameBuffer> updates;
         if (!scatter.batches.empty())
         {
             updates = slot.updates->View();
         }
+        slot.phase = Phase::Prepared;
         // The caller can now use one final import snapshot for every scatter batch.
         return PreparedSceneFrame{
-            {this, index, ++slot.generation}, slot.root->View(), updates, std::move(scatter)};
+            {this, index, ++slot.generation}, std::move(rootBinding), updates, std::move(scatter)};
     }
 
     bool SceneFrameStorage::Settle(SceneFrameToken token, SceneSubmitStatus status,

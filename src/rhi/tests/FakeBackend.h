@@ -95,6 +95,7 @@ namespace origo::rhi::fake
     {
         uint64_t resource;
         BufferRange range;
+        std::vector<std::byte> bytes;
     };
 
     struct RecordedBindings

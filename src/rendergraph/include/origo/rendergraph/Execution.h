@@ -33,6 +33,7 @@ namespace origo::rendergraph
     private:
         friend class detail::Recorder;
         friend class ExecutionBatch;
+        friend class FrozenConstants;
         Handle m_Handle;
         ImportSnapshot m_Snapshot;
         std::optional<rhi::SyncPoint> m_LastUse;
@@ -69,14 +70,73 @@ namespace origo::rendergraph
         uint32_t pushOffsetBytes;
     };
 
-    // Recording resolves each view, patches its index in the copied push bytes, and registers
-    // the corresponding descriptor for the same command.
+    // A device-created view whose index can be written into constants before recording.
+    // Copies share ownership of the original descriptor. The device must outlive them.
+    class ImportedStructuredView
+    {
+    public:
+        using Index = rhi::BindlessIndex<rhi::DescriptorKind::StructuredBufferSrv>;
+
+        [[nodiscard]] static std::variant<ImportedStructuredView, rhi::RhiError>
+        Create(rhi::Device& device, rhi::BufferHandle buffer, rhi::BufferRange range,
+               uint32_t strideBytes);
+        [[nodiscard]] Index GetIndex() const;
+        [[nodiscard]] rhi::BufferRange GetRange() const;
+        [[nodiscard]] uint32_t GetStrideBytes() const;
+        [[nodiscard]] bool IsFrom(const rhi::Device& device) const;
+
+    private:
+        friend class detail::Recorder;
+        struct State;
+        explicit ImportedStructuredView(std::shared_ptr<const State> state)
+            : m_State(std::move(state))
+        {
+        }
+
+        std::shared_ptr<const State> m_State;
+    };
+
+    // Capture the snapshot after writing the slice and keep its storage unchanged through
+    // batch settlement. The manifest lists the original descriptors in the constants' order.
+    class FrozenConstants
+    {
+    public:
+        FrozenConstants(const ImportedResource& owner, rhi::BufferRange slice,
+                        std::span<const ImportedStructuredView> views);
+        [[nodiscard]] rhi::BufferRange GetSlice() const { return m_Slice; }
+        [[nodiscard]] const ImportSnapshot& GetSnapshot() const { return m_Snapshot; }
+        [[nodiscard]] std::span<const ImportedStructuredView> GetViews() const { return m_Views; }
+
+    private:
+        friend class detail::Recorder;
+        const ImportedResource* m_Owner;
+        ImportedResource::Handle m_Handle;
+        rhi::BufferRange m_Slice;
+        ImportSnapshot m_Snapshot;
+        std::vector<ImportedStructuredView> m_Views;
+    };
+
+    struct ImportedViewBinding
+    {
+        AccessToken access;
+        std::reference_wrapper<const ImportedStructuredView> view;
+    };
+
+    struct FrozenConstantUse
+    {
+        std::reference_wrapper<const FrozenConstants> frozen;
+        std::span<const ImportedViewBinding> views;
+    };
+
+    // Push views patch indices in the command's push bytes. Frozen constant views register the
+    // original descriptors already encoded in the supplied constant slice, in manifest order.
     struct ShaderBindings
     {
         std::optional<ConstantBinding> constants;
         std::span<const std::byte> push;
         std::span<const ViewBinding> views;
         std::span<const SamplerBinding> samplers;
+        std::optional<FrozenConstantUse> frozenConstants;
     };
 
     class GraphicsContext

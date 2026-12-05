@@ -11,6 +11,65 @@
 #include <format>
 #include <limits>
 
+namespace origo::rendergraph
+{
+    struct ImportedStructuredView::State
+    {
+        const rhi::Device* device;
+        rhi::BufferHandle buffer;
+        rhi::BufferRange range;
+        uint32_t strideBytes;
+        rhi::OwnedDescriptor<rhi::DescriptorKind::StructuredBufferSrv> owner;
+        Index index;
+    };
+
+    std::variant<ImportedStructuredView, rhi::RhiError>
+    ImportedStructuredView::Create(rhi::Device& device, rhi::BufferHandle buffer,
+                                   rhi::BufferRange range, uint32_t strideBytes)
+    {
+        auto created = device.CreateStructuredBufferSrv(buffer, range, strideBytes);
+        if (auto* error = std::get_if<rhi::RhiError>(&created))
+        {
+            return std::move(*error);
+        }
+        auto& owner = std::get<0>(created);
+        auto index = device.GetBindlessIndex(owner.GetHandle());
+        if (auto* error = std::get_if<rhi::RhiError>(&index))
+        {
+            return std::move(*error);
+        }
+        return ImportedStructuredView(std::make_shared<const State>(
+            State{&device, buffer, range, strideBytes, std::move(owner), std::get<Index>(index)}));
+    }
+
+    ImportedStructuredView::Index ImportedStructuredView::GetIndex() const
+    {
+        return m_State->index;
+    }
+
+    rhi::BufferRange ImportedStructuredView::GetRange() const
+    {
+        return m_State->range;
+    }
+
+    uint32_t ImportedStructuredView::GetStrideBytes() const
+    {
+        return m_State->strideBytes;
+    }
+
+    bool ImportedStructuredView::IsFrom(const rhi::Device& device) const
+    {
+        return m_State && m_State->device == &device;
+    }
+
+    FrozenConstants::FrozenConstants(const ImportedResource& owner, rhi::BufferRange slice,
+                                     std::span<const ImportedStructuredView> views)
+        : m_Owner(&owner), m_Handle(owner.m_Handle), m_Slice(slice),
+          m_Snapshot(owner.GetSnapshot()), m_Views(views.begin(), views.end())
+    {
+    }
+}
+
 namespace origo::rendergraph::detail
 {
     namespace
@@ -501,17 +560,82 @@ namespace origo::rendergraph::detail
             return Invalid("unsupported buffer view kind or stride");
         }
 
+        std::optional<rhi::RhiError> PrepareFrozenViews(const FrozenConstantUse& use,
+                                                        const ConstantBinding& constants,
+                                                        const PlannedAccess& access,
+                                                        PreparedBindings& prepared)
+        {
+            const auto& frozen = use.frozen.get();
+            const auto resource = access.input.resource;
+            const auto* owner = m_Imports[resource];
+            if (constants.bytes != frozen.m_Slice || !owner || owner != frozen.m_Owner ||
+                m_Handles[resource] != frozen.m_Handle ||
+                owner->GetSnapshot() != frozen.m_Snapshot ||
+                std::ranges::any_of(access.sources,
+                                    [](const auto& source) { return source.producer.has_value(); }))
+            {
+                return Invalid(
+                    "frozen constant slice does not match its imported buffer and snapshot");
+            }
+
+            const auto count = std::min(use.views.size(), frozen.m_Views.size());
+            for (size_t item = 0; item < count; ++item)
+            {
+                const auto& entry = use.views[item];
+                const auto& view = entry.view.get();
+                if (view.m_State != frozen.m_Views[item].m_State || !view.IsFrom(m_Device))
+                {
+                    return Invalid(std::format(
+                        "frozen view item {} has a different descriptor or device", item));
+                }
+                const auto* read = Resolve(entry.access, Usage::ShaderResource);
+                if (!read || !m_Imports[read->input.resource] ||
+                    !Declares(*read, view.GetRange()) ||
+                    Buffer(read->input.resource) != view.m_State->buffer)
+                {
+                    return Invalid(std::format("frozen view item {} does not match its imported "
+                                               "shader-resource token and range",
+                                               item));
+                }
+                // Identity also fixes the structured stride. Keep the original handle rather
+                // than creating a new descriptor whose index would differ from the constants.
+                prepared.descriptors.emplace_back(view.m_State->owner.GetHandle());
+                m_Read[entry.access.m_Access] = true;
+            }
+            if (use.views.size() != frozen.m_Views.size())
+            {
+                return Invalid(std::format(
+                    "frozen view item {} is {}", count,
+                    use.views.size() < frozen.m_Views.size() ? "missing" : "unexpected"));
+            }
+            return {};
+        }
+
         std::optional<rhi::RhiError> PrepareBindings(const ShaderBindings& bindings,
                                                      PreparedBindings& prepared)
         {
             prepared.push.assign(bindings.push.begin(), bindings.push.end());
+            if (bindings.frozenConstants && !bindings.constants)
+            {
+                return Invalid("frozen constant slice requires a constant-buffer token");
+            }
             if (bindings.constants)
             {
                 const auto& constants = *bindings.constants;
                 const auto* access = Resolve(constants.access, Usage::ConstantBuffer);
                 if (!access || !Declares(*access, constants.bytes))
                 {
-                    return Invalid("constant range exceeds its declared access");
+                    return Invalid(bindings.frozenConstants
+                                       ? "frozen constant slice exceeds its declared access"
+                                       : "constant range exceeds its declared access");
+                }
+                if (bindings.frozenConstants)
+                {
+                    if (auto error = PrepareFrozenViews(*bindings.frozenConstants, constants,
+                                                        *access, prepared))
+                    {
+                        return error;
+                    }
                 }
                 prepared.constants =
                     rhi::PassConstants{Buffer(access->input.resource), constants.bytes.offsetBytes,
@@ -1025,6 +1149,13 @@ namespace origo::rendergraph::detail
             if (bindings.constants)
             {
                 command.accesses.push_back(bindings.constants->access.m_Access);
+            }
+            if (bindings.frozenConstants)
+            {
+                for (const auto& view : bindings.frozenConstants->views)
+                {
+                    command.accesses.push_back(view.access.m_Access);
+                }
             }
             for (const auto& view : bindings.views)
             {
