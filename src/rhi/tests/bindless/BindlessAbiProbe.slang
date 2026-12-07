@@ -31,12 +31,14 @@ struct Record
     uint push;
 };
 
-[[vk::binding(0, 1)]] ConstantBuffer<PassData> passData : register(b0, space1);
-[[vk::push_constant]] ConstantBuffer<PushData> pushData : register(b1, space1);
+[[vk::binding(0, 1)]]
+ConstantBuffer<PassData> passData : register(b0, space1);
+[[vk::push_constant]]
+ConstantBuffer<PushData> pushData : register(b1, space1);
 
 [shader("compute")]
 [numthreads(4, 1, 1)]
-void main(uint lane : SV_GroupIndex)
+void main(uint lane: SV_GroupIndex)
 {
     let work = DescriptorHandle<StructuredBuffer<uint>>(uint2(passData.workTable, 0));
     let materials = DescriptorHandle<StructuredBuffer<Material>>(uint2(passData.materialTable, 0));

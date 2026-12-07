@@ -6,7 +6,7 @@ ConstantBuffer<SceneAbi::ClearIndices> indices : register(b1, space1);
 
 [shader("compute")]
 [numthreads(SceneAbi::kTableGroupSize, 1, 1)]
-void clearSceneTable(uint3 thread : SV_DispatchThreadID)
+void clearSceneTable(uint3 thread: SV_DispatchThreadID)
 {
     if (thread.x >= indices.capacity)
     {

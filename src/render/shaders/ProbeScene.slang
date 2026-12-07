@@ -18,15 +18,15 @@ SceneAbi::ProbeResult ReadScene()
     {
         return result;
     }
-    let instances = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::InstanceRecord>(
-        scene.instances);
+    let instances =
+        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::InstanceRecord>(scene.instances);
     let instance = instances[indices.instanceSlot];
     if (instance.generation == 0 || instance.geometrySlot >= scene.geometryCapacity)
     {
         return result;
     }
-    let geometries = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::GeometryRecord>(
-        scene.geometries);
+    let geometries =
+        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::GeometryRecord>(scene.geometries);
     let geometry = geometries[instance.geometrySlot];
     if (geometry.generation == 0 || geometry.generation != instance.geometryGeneration ||
         indices.sectionIndex >= geometry.sectionCount ||
@@ -45,8 +45,8 @@ SceneAbi::ProbeResult ReadScene()
     {
         return result;
     }
-    let materials = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::MaterialRecord>(
-        scene.materials);
+    let materials =
+        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::MaterialRecord>(scene.materials);
     let material = materials[mapping.materialSlot];
     if (material.generation == 0 || material.generation != mapping.materialGeneration)
     {

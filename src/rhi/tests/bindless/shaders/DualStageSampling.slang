@@ -4,7 +4,8 @@
 using namespace BindlessProbeAbi;
 using namespace OrigoBindless;
 
-[[vk::push_constant]] ConstantBuffer<SampledTextureIndices> drawData : register(b1, space1);
+[[vk::push_constant]]
+ConstantBuffer<SampledTextureIndices> drawData : register(b1, space1);
 
 float4 ReadTexel()
 {
@@ -15,14 +16,13 @@ float4 ReadTexel()
 
 float2 Corner(uint vertex)
 {
-    static const float2 corners[3] = {
-        float2(-0.875, 0.75), float2(-0.875, -0.25), float2(-0.375, 0.75)
-    };
+    static const float2 corners[3] = { float2(-0.875, 0.75), float2(-0.875, -0.25),
+                                       float2(-0.375, 0.75) };
     return corners[vertex];
 }
 
 [shader("vertex")]
-float4 position(uint vertex : SV_VertexID) : SV_Position
+float4 position(uint vertex: SV_VertexID) : SV_Position
 {
     float2 clip = Corner(vertex);
     clip.x += ReadTexel().r;
@@ -36,7 +36,7 @@ float4 color() : SV_Target
 }
 
 [shader("vertex")]
-float4 basePosition(uint vertex : SV_VertexID) : SV_Position
+float4 basePosition(uint vertex: SV_VertexID) : SV_Position
 {
     return float4(Corner(vertex), 0.0, 1.0);
 }

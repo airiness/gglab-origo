@@ -4,7 +4,7 @@ struct VertexOutput
 };
 
 [shader("vertex")]
-VertexOutput drawTriangle(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+VertexOutput drawTriangle(uint vertex: SV_VertexID, uint instance: SV_InstanceID)
 {
     VertexOutput output;
     float2 xy = float2((vertex << 1) & 2, vertex & 2);

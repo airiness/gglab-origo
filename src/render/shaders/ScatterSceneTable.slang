@@ -6,7 +6,7 @@ ConstantBuffer<SceneAbi::ScatterIndices> indices : register(b1, space1);
 
 [shader("compute")]
 [numthreads(SceneAbi::kTableGroupSize, 1, 1)]
-void scatterSceneTable(uint3 thread : SV_DispatchThreadID)
+void scatterSceneTable(uint3 thread: SV_DispatchThreadID)
 {
     if (thread.x >= indices.count)
     {

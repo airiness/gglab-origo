@@ -15,7 +15,7 @@ static const uint kThreadsPerGroup = kGroupSizeX * kGroupSizeY * kGroupSizeZ;
 
 [shader("compute")]
 [numthreads(kGroupSizeX, kGroupSizeY, kGroupSizeZ)]
-void writeBuffer(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
+void writeBuffer(uint3 group: SV_GroupID, uint thread: SV_GroupIndex)
 {
     // Dispatch along X, with one workgroup in Y and Z.
     uint index = group.x * kThreadsPerGroup + thread;

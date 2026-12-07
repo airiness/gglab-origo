@@ -6,7 +6,7 @@ ConstantBuffer<SceneTestAbi::TableWords> indices : register(b1, space1);
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void readSceneTableWords(uint3 id : SV_DispatchThreadID)
+void readSceneTableWords(uint3 id: SV_DispatchThreadID)
 {
     if (id.x < indices.wordCount)
     {

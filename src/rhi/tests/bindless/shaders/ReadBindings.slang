@@ -4,12 +4,14 @@
 using namespace BindlessProbeAbi;
 using namespace OrigoBindless;
 
-[[vk::binding(0, 1)]] ConstantBuffer<PassData> passData : register(b0, space1);
-[[vk::push_constant]] ConstantBuffer<PushData> pushData : register(b1, space1);
+[[vk::binding(0, 1)]]
+ConstantBuffer<PassData> passData : register(b0, space1);
+[[vk::push_constant]]
+ConstantBuffer<PushData> pushData : register(b1, space1);
 
 [shader("compute")]
 [numthreads(4, 1, 1)]
-void main(uint lane : SV_GroupIndex)
+void main(uint lane: SV_GroupIndex)
 {
     let work = ResolveStructuredBufferUniform<uint>(passData.workTable);
     let materials = ResolveStructuredBufferUniform<Material>(passData.materialTable);
