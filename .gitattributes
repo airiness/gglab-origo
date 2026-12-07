@@ -9,6 +9,8 @@
 *.cc  text origo-format
 *.cpp text origo-format
 *.cxx text origo-format
+*.slang  text origo-format
+*.slangh text origo-format
 
 *.bat text eol=crlf
 *.cmd text eol=crlf

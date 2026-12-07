@@ -1,0 +1,12 @@
+{
+  "namespace": "SceneTestShaders",
+  "programs": [
+    {
+      "name": "ReadSceneTableWords",
+      "source": "ReadSceneTableWords.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": ["uint"],
+      "sharedHeaders": ["TableReadbackLayout.h"]
+    }
+  ]
+}

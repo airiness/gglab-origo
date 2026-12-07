@@ -1,0 +1,15 @@
+#include "SceneLayout.h"
+
+#if defined(ORIGO_SCENE_GEOMETRY)
+typedef SceneAbi::GeometryRecord TableRecord;
+typedef SceneAbi::GeometryUpdate TableUpdate;
+#elif defined(ORIGO_SCENE_MATERIAL)
+typedef SceneAbi::MaterialRecord TableRecord;
+typedef SceneAbi::MaterialUpdate TableUpdate;
+#elif defined(ORIGO_SCENE_MATERIAL_MAP)
+typedef SceneAbi::MaterialMapRecord TableRecord;
+typedef SceneAbi::MaterialMapUpdate TableUpdate;
+#else
+typedef SceneAbi::InstanceRecord TableRecord;
+typedef SceneAbi::InstanceUpdate TableUpdate;
+#endif

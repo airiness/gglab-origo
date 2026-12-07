@@ -1,7 +1,7 @@
 #include "origo/shader/Bindless.slangh"
 
 [shader("vertex")]
-float4 makeVertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID) : SV_Position
+float4 makeVertex(uint vertex: SV_VertexID, uint instance: SV_InstanceID) : SV_Position
 {
     float2 xy = float2((vertex << 1) & 2, vertex & 2);
     return float4(xy * 2.0 - 1.0 + float2(2.0 * instance, 0), 0, 1);

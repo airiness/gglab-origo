@@ -496,9 +496,15 @@ namespace origo::rhi::fake
                 if (bindings.constants)
                 {
                     const auto& constants = *bindings.constants;
-                    const auto id = static_cast<Buffer&>(*constants.buffer).resource.GetId();
+                    const auto& buffer = static_cast<const Buffer&>(*constants.buffer);
+                    const auto id = buffer.resource.GetId();
+                    const auto bytes =
+                        std::span(buffer.memory)
+                            .subspan(static_cast<size_t>(constants.range.offsetBytes),
+                                     static_cast<size_t>(constants.range.sizeBytes));
                     commands.Use(id);
-                    recorded.constants = RecordedConstants{id, constants.range};
+                    recorded.constants =
+                        RecordedConstants{id, constants.range, {bytes.begin(), bytes.end()}};
                 }
                 for (auto bound : bindings.descriptors)
                 {

@@ -15,6 +15,8 @@ namespace origo::rhi
 
 namespace origo::rendergraph
 {
+    class FrozenConstants;
+
     // The host keeps the state object and physical owner alive until the batch settles.
     class ImportedResource
     {
@@ -33,9 +35,12 @@ namespace origo::rendergraph
     private:
         friend class detail::Recorder;
         friend class ExecutionBatch;
+        friend class FrozenConstants;
         Handle m_Handle;
         ImportSnapshot m_Snapshot;
         std::optional<rhi::SyncPoint> m_LastUse;
+        std::weak_ptr<const FrozenConstants> m_Frozen;
+        bool m_RequiresFrozenConstants = false;
     };
 
     struct ImportBinding
@@ -69,14 +74,81 @@ namespace origo::rendergraph
         uint32_t pushOffsetBytes;
     };
 
-    // Recording resolves each view, patches its index in the copied push bytes, and registers
-    // the corresponding descriptor for the same command.
+    // A device-created view whose index can be written into constants before recording.
+    // Copies share ownership of the original descriptor. The device must outlive them.
+    class ImportedStructuredView
+    {
+    public:
+        using Index = rhi::BindlessIndex<rhi::DescriptorKind::StructuredBufferSrv>;
+
+        [[nodiscard]] static std::variant<ImportedStructuredView, rhi::RhiError>
+        Create(rhi::Device& device, rhi::BufferHandle buffer, rhi::BufferRange range,
+               uint32_t strideBytes);
+        [[nodiscard]] Index GetIndex() const;
+        [[nodiscard]] rhi::BufferRange GetRange() const;
+        [[nodiscard]] uint32_t GetStrideBytes() const;
+        [[nodiscard]] bool IsFrom(const rhi::Device& device) const;
+
+    private:
+        friend class detail::Recorder;
+        struct State;
+        explicit ImportedStructuredView(std::shared_ptr<const State> state)
+            : m_State(std::move(state))
+        {
+        }
+
+        std::shared_ptr<const State> m_State;
+    };
+
+    // Capture the snapshot after writing the slice and keep its storage unchanged through
+    // batch settlement. The manifest lists the original descriptors in the constants' order.
+    class FrozenConstants
+    {
+    public:
+        [[nodiscard]] static std::shared_ptr<FrozenConstants>
+        Freeze(ImportedResource& owner, rhi::BufferRange slice,
+               std::span<const ImportedStructuredView> views);
+        FrozenConstants(const FrozenConstants&) = delete;
+        FrozenConstants& operator=(const FrozenConstants&) = delete;
+        void Release() noexcept { m_Active = false; }
+        [[nodiscard]] bool IsActive() const { return m_Active; }
+        [[nodiscard]] rhi::BufferRange GetSlice() const { return m_Slice; }
+        [[nodiscard]] const ImportSnapshot& GetSnapshot() const { return m_Snapshot; }
+        [[nodiscard]] std::span<const ImportedStructuredView> GetViews() const { return m_Views; }
+
+    private:
+        friend class detail::Recorder;
+        FrozenConstants(const ImportedResource& owner, rhi::BufferRange slice,
+                        std::span<const ImportedStructuredView> views);
+        const ImportedResource* m_Owner;
+        ImportedResource::Handle m_Handle;
+        rhi::BufferRange m_Slice;
+        ImportSnapshot m_Snapshot;
+        std::vector<ImportedStructuredView> m_Views;
+        bool m_Active = true;
+    };
+
+    struct ImportedViewBinding
+    {
+        AccessToken access;
+        std::reference_wrapper<const ImportedStructuredView> view;
+    };
+
+    struct FrozenConstantUse
+    {
+        std::reference_wrapper<const FrozenConstants> frozen;
+        std::span<const ImportedViewBinding> views;
+    };
+
+    // Push views patch indices in the command's push bytes. Frozen constant views register the
+    // original descriptors already encoded in the supplied constant slice, in manifest order.
     struct ShaderBindings
     {
         std::optional<ConstantBinding> constants;
         std::span<const std::byte> push;
         std::span<const ViewBinding> views;
         std::span<const SamplerBinding> samplers;
+        std::optional<FrozenConstantUse> frozenConstants;
     };
 
     class GraphicsContext
@@ -293,6 +365,7 @@ namespace origo::rendergraph
             return m_Run.allocations;
         }
         [[nodiscard]] const GraphRunRecord& GetRunRecord() const { return m_Run; }
+        [[nodiscard]] bool HasPendingList() const { return m_List.has_value(); }
         [[nodiscard]] std::variant<SubmittedGraph, SubmitNotEnqueued, rhi::RhiError> Submit();
         [[nodiscard]] std::optional<rhi::RhiError> Cancel();
         [[nodiscard]] std::variant<SubmittedWindowGraph, SubmitNotEnqueued, rhi::RhiError>
@@ -339,10 +412,12 @@ namespace origo::rendergraph
 
     // The plan holds the declared import identities and can be recorded after its Graph is destroyed.
     // Preflight failures return an error. Once a list is acquired, failures return a cancel-only batch.
+    // The preamble runs with the acquired list before the first command or pass callback.
+    using RecordPreamble = std::function<std::optional<rhi::RhiError>()>;
     [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError>
     RecordOffscreen(const ExecutionPlan& plan, rhi::Device& device,
                     std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
-                    TransientPool* pool = nullptr);
+                    TransientPool* pool = nullptr, const RecordPreamble& preamble = {});
 
     [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic>
     RecordOffscreen(const ExecutionPlan& plan, rhi::Device& device,

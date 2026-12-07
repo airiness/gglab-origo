@@ -4,8 +4,10 @@
 using namespace BindlessProbeAbi;
 using namespace OrigoBindless;
 
-[[vk::binding(0, 1)]] ConstantBuffer<PassData> passData : register(b0, space1);
-[[vk::push_constant]] ConstantBuffer<PushData> pushData : register(b1, space1);
+[[vk::binding(0, 1)]]
+ConstantBuffer<PassData> passData : register(b0, space1);
+[[vk::push_constant]]
+ConstantBuffer<PushData> pushData : register(b1, space1);
 
 uint3 ReadMarkers()
 {
@@ -14,7 +16,7 @@ uint3 ReadMarkers()
 }
 
 [shader("vertex")]
-float4 fullScreenTriangle(uint vertex : SV_VertexID) : SV_Position
+float4 fullScreenTriangle(uint vertex: SV_VertexID) : SV_Position
 {
     float2 xy = float2((vertex << 1) & 2, vertex & 2);
     return float4(xy * 2.0 - 1.0, 0, 1);

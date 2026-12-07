@@ -1,0 +1,74 @@
+origo_enable_math()
+
+add_library(origo_render STATIC
+    MaterialMapAllocator.cpp
+    MaterialMapAllocator.h
+    RenderScene.cpp
+    RenderSceneGeometry.cpp
+    RenderSceneImpl.h
+    RenderSceneInstances.cpp
+    RenderScenePublication.cpp
+    SceneGpuEncoding.cpp
+    SceneGpuEncoding.h
+    SceneObjectSlots.h
+    ScenePublication.h
+    SceneTablePlan.cpp
+    SceneTablePlan.h
+    shaders/SceneLayout.h
+)
+add_library(origo::render ALIAS origo_render)
+target_link_libraries(origo_render PUBLIC origo::core origo::math)
+target_link_libraries(origo_render PRIVATE origo::shader)
+origo_set_msvc_options(origo_render)
+target_sources(origo_render PUBLIC
+    FILE_SET HEADERS BASE_DIRS include FILES
+        include/origo/render/RenderScene.h
+        include/origo/render/SceneObjectId.h
+)
+
+if(TARGET origo_rhi AND TARGET origo_rendergraph)
+    target_sources(origo_render PRIVATE SceneFrameStorage.cpp SceneFrameStorage.h)
+    target_link_libraries(origo_render PRIVATE origo::rendergraph)
+else()
+    origo_exclude_sources(SceneFrameStorage.cpp SceneFrameStorage.h)
+endif()
+
+get_target_property(sceneShaderProfiles origo_shader ORIGO_SHADER_PROFILES)
+if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
+    target_sources(origo_render PRIVATE shaders/SceneTable.slangh)
+    origo_add_shaders(origo_render MANIFEST shaders/programs.json)
+    target_compile_definitions(origo_render PRIVATE ORIGO_RENDER_SCENE_SHADERS)
+    if(TARGET origo_rhi AND TARGET origo_rendergraph)
+        target_sources(origo_render PRIVATE SceneGpu.cpp SceneGpu.h SceneGpuPrograms.cpp)
+    endif()
+endif()
+if(NOT (sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE)
+        AND TARGET origo_rhi AND TARGET origo_rendergraph))
+    origo_exclude_sources(SceneGpu.cpp SceneGpu.h SceneGpuPrograms.cpp)
+endif()
+
+origo_source_tree(origo_render .)
+
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
+    add_subdirectory(tests)
+else()
+    origo_exclude_sources(tests/consumer/Main.cpp tests/consumer/SceneEditing.cpp
+        tests/consumer/ScenePublicationTests.cpp tests/consumer/SceneStorageTests.cpp
+        tests/consumer/SceneTestSupport.h tests/SceneShaderTests.cpp tests/SceneFrameStorageTests.cpp
+        tests/SceneGpuTests.cpp tests/shaders/programs.json tests/shaders/ReadSceneTableWords.slang
+        tests/shaders/TableReadbackLayout.h)
+endif()
+
+if(PROJECT_IS_TOP_LEVEL)
+    get_target_property(origo_render_public_headers origo_render HEADER_SET)
+    foreach(header IN LISTS origo_render_public_headers)
+        cmake_path(GET header STEM name)
+        set(check "${CMAKE_CURRENT_BINARY_DIR}/public_headers/${name}.cpp")
+        file(CONFIGURE OUTPUT "${check}" CONTENT "#include <origo/render/${name}.h>\n")
+        list(APPEND origo_render_header_checks "${check}")
+    endforeach()
+    add_library(origo_render_public_headers OBJECT ${origo_render_header_checks})
+    target_link_libraries(origo_render_public_headers PRIVATE origo::render)
+    origo_set_msvc_options(origo_render_public_headers)
+    set_property(TARGET origo_render_public_headers PROPERTY FOLDER "Build Infrastructure/Checks")
+endif()

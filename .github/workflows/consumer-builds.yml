@@ -45,3 +45,24 @@ jobs:
 
       - name: Test external project
         run: ctest --test-dir build/rendergraph-consumer -C Release --output-on-failure --no-tests=error
+
+  render-consumer:
+    name: RenderScene without GPU backends
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configure external project
+        run: >-
+          cmake -S src/render/tests/consumer -B build/render-consumer
+          -DCMAKE_BUILD_TYPE=Release -DORIGO_ENABLE_VULKAN=OFF -DORIGO_ENABLE_D3D12=OFF
+
+      - name: Build external project
+        run: >-
+          cmake --build build/render-consumer --config Release
+          --target render-consumer render-scene-editing --parallel
+
+      - name: Test external project
+        run: ctest --test-dir build/render-consumer -C Release --output-on-failure --no-tests=error

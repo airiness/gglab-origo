@@ -6,7 +6,7 @@ struct VertexOutput
 };
 
 [shader("vertex")]
-VertexOutput makeVertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+VertexOutput makeVertex(uint vertex: SV_VertexID, uint instance: SV_InstanceID)
 {
     VertexOutput output;
     output.instance = instance;
@@ -17,7 +17,7 @@ VertexOutput makeVertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID
         return output;
     }
 
-    static const float2 corners[3] = {float2(2, 2), float2(14, 2), float2(2, 14)};
+    static const float2 corners[3] = { float2(2, 2), float2(14, 2), float2(2, 14) };
     const float2 pixel = corners[vertex] + float2(16 * instance, 0);
     const float2 clip = pixel * float2(2.0 / 32.0, -2.0 / 16.0) + float2(-1, 1);
     output.position = float4(clip, 0, 1);

@@ -1,0 +1,158 @@
+#pragma once
+
+#ifdef __cplusplus
+#include <origo/shader/SharedTypes.h>
+
+#include <cstdint>
+#define ORIGO_SCENE_UINT std::uint32_t
+#define ORIGO_SCENE_FLOAT4 ::origo::shader::SharedVector<float, 4>
+#define ORIGO_SCENE_MATRIX ::origo::shader::ColumnMajorFloat4x4
+#define ORIGO_SCENE_SHARED(Name) struct alignas(16) Name
+#else
+// clang-format off
+[__AttributeUsage(_AttributeTargets.Struct)]
+struct OrigoSharedAttribute
+{
+    string cppType;
+};
+// clang-format on
+#define ORIGO_SCENE_UINT uint
+#define ORIGO_SCENE_FLOAT4 float4
+#define ORIGO_SCENE_MATRIX column_major float4x4
+#define ORIGO_SCENE_TYPE(Name) "SceneAbi::" #Name
+#define ORIGO_SCENE_SHARED(Name) [OrigoShared(ORIGO_SCENE_TYPE(Name))] struct Name
+#endif
+
+namespace SceneAbi
+{
+    static const ORIGO_SCENE_UINT kTableGroupSize = 64;
+    static const ORIGO_SCENE_UINT kRasterEnabled = 1;
+
+    ORIGO_SCENE_SHARED(InstanceRecord)
+    {
+        ORIGO_SCENE_UINT generation;
+        ORIGO_SCENE_UINT geometrySlot;
+        ORIGO_SCENE_UINT geometryGeneration;
+        ORIGO_SCENE_UINT flags;
+        ORIGO_SCENE_MATRIX objectToWorld;
+        ORIGO_SCENE_UINT materialMapBase;
+        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT padding1;
+        ORIGO_SCENE_UINT padding2;
+    };
+
+    ORIGO_SCENE_SHARED(GeometryRecord)
+    {
+        ORIGO_SCENE_UINT generation;
+        ORIGO_SCENE_UINT vertexCount;
+        ORIGO_SCENE_UINT triangleCount;
+        ORIGO_SCENE_UINT sectionCount;
+        ORIGO_SCENE_FLOAT4 boundsMin;
+        ORIGO_SCENE_FLOAT4 boundsMax;
+    };
+
+    ORIGO_SCENE_SHARED(MaterialRecord)
+    {
+        ORIGO_SCENE_UINT generation;
+        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT padding1;
+        ORIGO_SCENE_UINT padding2;
+        ORIGO_SCENE_FLOAT4 baseColor;
+    };
+
+    ORIGO_SCENE_SHARED(MaterialMapRecord)
+    {
+        ORIGO_SCENE_UINT materialSlot;
+        ORIGO_SCENE_UINT materialGeneration;
+        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT padding1;
+    };
+
+#define ORIGO_SCENE_UPDATE(Name, Record)                                                           \
+    ORIGO_SCENE_SHARED(Name)                                                                       \
+    {                                                                                              \
+        ORIGO_SCENE_UINT slot;                                                                     \
+        ORIGO_SCENE_UINT padding0;                                                                 \
+        ORIGO_SCENE_UINT padding1;                                                                 \
+        ORIGO_SCENE_UINT padding2;                                                                 \
+        Record record;                                                                             \
+    }
+
+    ORIGO_SCENE_UPDATE(InstanceUpdate, InstanceRecord);
+    ORIGO_SCENE_UPDATE(GeometryUpdate, GeometryRecord);
+    ORIGO_SCENE_UPDATE(MaterialUpdate, MaterialRecord);
+    ORIGO_SCENE_UPDATE(MaterialMapUpdate, MaterialMapRecord);
+#undef ORIGO_SCENE_UPDATE
+
+    ORIGO_SCENE_SHARED(SceneRoot)
+    {
+        ORIGO_SCENE_UINT instances;
+        ORIGO_SCENE_UINT geometries;
+        ORIGO_SCENE_UINT materials;
+        ORIGO_SCENE_UINT materialMaps;
+        ORIGO_SCENE_UINT instanceCapacity;
+        ORIGO_SCENE_UINT geometryCapacity;
+        ORIGO_SCENE_UINT materialCapacity;
+        ORIGO_SCENE_UINT materialMapCapacity;
+        ORIGO_SCENE_UINT revisionLow;
+        ORIGO_SCENE_UINT revisionHigh;
+        ORIGO_SCENE_UINT serialLow;
+        ORIGO_SCENE_UINT serialHigh;
+    };
+
+    ORIGO_SCENE_SHARED(ClearIndices)
+    {
+        ORIGO_SCENE_UINT table;
+        ORIGO_SCENE_UINT capacity;
+        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT padding1;
+    };
+
+    ORIGO_SCENE_SHARED(ScatterIndices)
+    {
+        ORIGO_SCENE_UINT input;
+        ORIGO_SCENE_UINT table;
+        ORIGO_SCENE_UINT count;
+        ORIGO_SCENE_UINT padding;
+    };
+
+    ORIGO_SCENE_SHARED(ProbeIndices)
+    {
+        ORIGO_SCENE_UINT output;
+        ORIGO_SCENE_UINT instanceSlot;
+        ORIGO_SCENE_UINT sectionIndex;
+        ORIGO_SCENE_UINT padding;
+    };
+
+    ORIGO_SCENE_SHARED(ProbeResult)
+    {
+        ORIGO_SCENE_UINT valid;
+        ORIGO_SCENE_UINT revisionLow;
+        ORIGO_SCENE_UINT revisionHigh;
+        ORIGO_SCENE_UINT serialLow;
+        ORIGO_SCENE_UINT serialHigh;
+        ORIGO_SCENE_UINT instanceSlot;
+        ORIGO_SCENE_UINT instanceGeneration;
+        ORIGO_SCENE_UINT geometrySlot;
+        ORIGO_SCENE_UINT geometryGeneration;
+        ORIGO_SCENE_UINT materialSlot;
+        ORIGO_SCENE_UINT materialGeneration;
+        ORIGO_SCENE_UINT flags;
+        ORIGO_SCENE_UINT vertexCount;
+        ORIGO_SCENE_UINT triangleCount;
+        ORIGO_SCENE_UINT sectionCount;
+        ORIGO_SCENE_UINT materialMapBase;
+        ORIGO_SCENE_FLOAT4 baseColor;
+        ORIGO_SCENE_FLOAT4 boundsMin;
+        ORIGO_SCENE_FLOAT4 boundsMax;
+        ORIGO_SCENE_FLOAT4 transformedPoint;
+    };
+}
+
+#undef ORIGO_SCENE_UINT
+#undef ORIGO_SCENE_FLOAT4
+#undef ORIGO_SCENE_MATRIX
+#undef ORIGO_SCENE_SHARED
+#ifndef __cplusplus
+#undef ORIGO_SCENE_TYPE
+#endif

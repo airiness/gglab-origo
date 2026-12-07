@@ -1,0 +1,103 @@
+add_executable(render-consumer consumer/Main.cpp)
+target_link_libraries(render-consumer PRIVATE origo::render)
+origo_set_msvc_options(render-consumer)
+set_property(TARGET render-consumer PROPERTY FOLDER "Tests/Render")
+origo_source_tree(render-consumer .)
+add_test(NAME use-render-scene COMMAND render-consumer)
+
+add_executable(render-scene-editing
+    consumer/SceneEditing.cpp
+    consumer/ScenePublicationTests.cpp
+    consumer/SceneStorageTests.cpp
+    consumer/SceneTestSupport.h
+)
+target_include_directories(render-scene-editing PRIVATE ..)
+target_link_libraries(render-scene-editing PRIVATE origo::render origo::shader)
+origo_set_msvc_options(render-scene-editing)
+set_property(TARGET render-scene-editing PROPERTY FOLDER "Tests/Render")
+origo_source_tree(render-scene-editing .)
+add_test(NAME edit-shared-render-scene COMMAND render-scene-editing shared)
+add_test(NAME roll-back-render-scene-edit COMMAND render-scene-editing rollback)
+add_test(NAME freeze-render-scene-edits COMMAND render-scene-editing freeze)
+add_test(NAME retire-render-scene-ranges COMMAND render-scene-editing ranges)
+add_test(NAME recycle-render-scene-slots COMMAND render-scene-editing slots)
+add_test(NAME plan-render-scene-storage COMMAND render-scene-editing storage)
+
+get_target_property(sceneShaderHeaders origo_render ORIGO_SHADER_GENERATED_DIRECTORY)
+if(sceneShaderHeaders)
+    get_target_property(sceneShaderDeploy origo_render ORIGO_SHADER_DEPLOY_DIRECTORY)
+    get_target_property(sceneShaderProfiles origo_shader ORIGO_SHADER_PROFILES)
+    add_executable(render-scene-shaders SceneShaderTests.cpp)
+    target_include_directories(render-scene-shaders PRIVATE .. "${sceneShaderHeaders}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../shaders")
+    target_link_libraries(render-scene-shaders PRIVATE origo::render origo::shader)
+    add_dependencies(render-scene-shaders origo_render-deploy)
+    origo_set_msvc_options(render-scene-shaders)
+    set_property(TARGET render-scene-shaders PROPERTY FOLDER "Tests/Render")
+    origo_source_tree(render-scene-shaders .)
+    foreach(profile IN LISTS sceneShaderProfiles)
+        add_test(NAME reflect-render-scene-${profile} COMMAND render-scene-shaders
+            "${sceneShaderDeploy}/SceneShaders" "${profile}")
+    endforeach()
+else()
+    origo_exclude_sources(SceneShaderTests.cpp)
+endif()
+
+if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergraph)
+    add_executable(render-scene-gpu SceneGpuTests.cpp shaders/TableReadbackLayout.h)
+    target_include_directories(render-scene-gpu PRIVATE ..)
+    target_link_libraries(render-scene-gpu PRIVATE origo::render origo::rendergraph origo::shader)
+    add_dependencies(render-scene-gpu origo_render-deploy)
+    origo_add_shaders(render-scene-gpu MANIFEST shaders/programs.json)
+    get_target_property(sceneTestShaderDeploy render-scene-gpu ORIGO_SHADER_DEPLOY_DIRECTORY)
+    origo_set_msvc_options(render-scene-gpu)
+    set_property(TARGET render-scene-gpu PROPERTY FOLDER "Tests/Render")
+    if(ORIGO_ENABLE_D3D12)
+        origo_deploy_agility_sdk(render-scene-gpu)
+    endif()
+    origo_source_tree(render-scene-gpu .)
+
+    if(TARGET origo_rhi_test_support AND "spirv_1_6" IN_LIST sceneShaderProfiles)
+        target_link_libraries(render-scene-gpu PRIVATE origo_rhi_test_support)
+        target_compile_definitions(render-scene-gpu PRIVATE ORIGO_SCENE_FAKE_TESTS=1)
+        add_test(NAME settle-render-scene-work COMMAND render-scene-gpu fake
+            "${sceneShaderDeploy}/SceneShaders")
+    endif()
+
+    if(ORIGO_ENABLE_VULKAN AND "spirv_1_6" IN_LIST sceneShaderProfiles)
+        add_test(NAME publish-render-scene-vulkan COMMAND render-scene-gpu vulkan
+            "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
+        set_tests_properties(publish-render-scene-vulkan PROPERTIES TIMEOUT 45
+            ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
+            FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
+    endif()
+    if(ORIGO_ENABLE_D3D12 AND "sm_6_6" IN_LIST sceneShaderProfiles)
+        add_test(NAME publish-render-scene-d3d12 COMMAND render-scene-gpu d3d12
+            "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
+        set_tests_properties(publish-render-scene-d3d12 PROPERTIES TIMEOUT 45)
+        if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+            set_tests_properties(publish-render-scene-d3d12 PROPERTIES
+                ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
+                FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
+        endif()
+    endif()
+else()
+    origo_exclude_sources(SceneGpuTests.cpp shaders/programs.json shaders/ReadSceneTableWords.slang
+        shaders/TableReadbackLayout.h)
+endif()
+
+if(TARGET origo_rendergraph AND TARGET origo_rhi_test_support)
+    add_executable(render-scene-frame-storage SceneFrameStorageTests.cpp)
+    target_include_directories(render-scene-frame-storage PRIVATE ..)
+    target_link_libraries(render-scene-frame-storage PRIVATE origo::render origo::shader
+        origo::rendergraph origo_rhi_test_support)
+    origo_set_msvc_options(render-scene-frame-storage)
+    set_property(TARGET render-scene-frame-storage PROPERTY FOLDER "Tests/Render")
+    origo_source_tree(render-scene-frame-storage .)
+    add_test(NAME lease-render-scene-frame-storage COMMAND render-scene-frame-storage)
+    add_test(NAME bind-render-scene-per-dispatch COMMAND render-scene-frame-storage dispatches)
+    add_test(NAME validate-render-scene-root-slice COMMAND render-scene-frame-storage slice)
+    add_test(NAME validate-render-scene-imported-views COMMAND render-scene-frame-storage views)
+else()
+    origo_exclude_sources(SceneFrameStorageTests.cpp)
+endif()
