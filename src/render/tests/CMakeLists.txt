@@ -72,7 +72,9 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
             FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
     endif()
     if(ORIGO_ENABLE_D3D12 AND "sm_6_6" IN_LIST sceneShaderProfiles)
-        add_test(NAME publish-render-scene-d3d12 COMMAND render-scene-gpu d3d12
+        # Preserve native separators in argv[0] through CTest for NVIDIA D3D12 device creation.
+        add_test(NAME publish-render-scene-d3d12 COMMAND "${CMAKE_COMMAND}" -E env
+            "$<SHELL_PATH:$<TARGET_FILE:render-scene-gpu>>" d3d12
             "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
         set_tests_properties(publish-render-scene-d3d12 PROPERTIES TIMEOUT 45)
         if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)

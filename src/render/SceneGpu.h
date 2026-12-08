@@ -1,7 +1,7 @@
 #pragma once
 
 #include "RenderSceneImpl.h"
-#include "SceneFrameStorage.h"
+#include "SceneProbe.h"
 
 #include <origo/rhi/Pipeline.h>
 
@@ -24,12 +24,6 @@ namespace origo::render::detail
         Create(rhi::Device& device, const SceneShaderArtifacts& artifacts);
     };
 
-    struct SceneProbeQuery
-    {
-        uint32_t instanceSlot;
-        uint32_t sectionIndex;
-    };
-
     struct SceneV1
     {
         rhi::SyncPoint point;
@@ -39,8 +33,7 @@ namespace origo::render::detail
         uint64_t uploadBytes;
         size_t clearDispatches;
         size_t scatterDispatches;
-        std::vector<rhi::OwnedBuffer> readbackBuffers;
-        std::vector<rendergraph::RecordedReadback> readbacks;
+        SceneProbeReadbacks probes;
         std::vector<rendergraph::CaptureReadback> clearedTables;
         std::array<std::vector<uint32_t>, kSceneTables.size()> uploadSlots;
         std::vector<SceneScatterBatch> scatterBatches;
@@ -148,9 +141,6 @@ namespace origo::render::detail
         void AddClears(FrameGraph& frameGraph, TableVersions& versions, bool capture);
         [[nodiscard]] SceneUpdateCounts AddScatter(FrameGraph& frameGraph, TableVersions& versions,
                                                    const PreparedSceneFrame& frame);
-        [[nodiscard]] std::optional<rhi::RhiError>
-        AddProbes(FrameGraph& frameGraph, const TableVersions& versions,
-                  const SceneRootBinding& root, std::span<const SceneProbeQuery> queries);
         [[nodiscard]] SceneGpuResult<SceneV1> Publish(std::span<const SceneProbeQuery> queries,
                                                       rendergraph::CapturePool* clearCapture);
         [[nodiscard]] SceneGpuResult<std::unique_ptr<Work>>

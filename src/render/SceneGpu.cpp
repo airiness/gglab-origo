@@ -4,7 +4,6 @@
 #include <origo/rhi/Device.h>
 
 #include <algorithm>
-#include <deque>
 #include <format>
 
 namespace origo::render::detail
@@ -19,7 +18,6 @@ namespace origo::render::detail
         constexpr uint64_t kSceneGraphicsQueue = 1;
         constexpr auto kClear = "Clear scene table";
         constexpr auto kScatter = "Scatter scene table";
-        constexpr rhi::BufferRange kProbeBytes{0, sizeof(SceneAbi::ProbeResult)};
 
         template <typename T> auto Bytes(const T& data)
         {
@@ -144,8 +142,7 @@ namespace origo::render::detail
         std::vector<rg::ImportBinding> imports;
         std::vector<rg::PassCallback> callbacks;
         std::vector<rg::CaptureRequest> captures;
-        std::vector<rhi::OwnedBuffer> readbackBuffers;
-        std::deque<rg::ImportedResource> readbackOwners;
+        SceneProbe probe;
         SceneUpdateCounts uploads{};
     };
 
@@ -229,90 +226,6 @@ namespace origo::render::detail
             }
         }
         return uploads;
-    }
-
-    std::optional<rhi::RhiError> SceneGpu::AddProbes(FrameGraph& frameGraph,
-                                                     const TableVersions& versions,
-                                                     const SceneRootBinding& binding,
-                                                     std::span<const SceneProbeQuery> queries)
-    {
-        if (queries.empty())
-        {
-            return {};
-        }
-        auto& graph = frameGraph.graph;
-        const auto root = binding.Import(graph, frameGraph.imports);
-        const auto probe = graph.AddPass("Probe scene", rg::PassKind::Compute);
-        const auto constant =
-            graph.Read(probe, root, {rg::Usage::ConstantBuffer, kCompute}, binding.GetSlice());
-        const SceneTableReads reads{
-            graph.Read(probe, versions[0], kSrv, m_Tables[0]->srv.GetRange()),
-            graph.Read(probe, versions[1], kSrv, m_Tables[1]->srv.GetRange()),
-            graph.Read(probe, versions[2], kSrv, m_Tables[2]->srv.GetRange()),
-            graph.Read(probe, versions[3], kSrv, m_Tables[3]->srv.GetRange())};
-        const auto command = binding.Bind(constant, reads);
-        std::vector<rg::ViewBinding> outputs;
-        outputs.reserve(queries.size());
-        frameGraph.readbackBuffers.reserve(queries.size());
-        for (size_t i = 0; i < queries.size(); ++i)
-        {
-            const auto output =
-                graph.Write(probe,
-                            graph.CreateBuffer(
-                                "Scene probe result",
-                                {kProbeBytes.sizeBytes, rhi::MemoryUsage::GpuOnly,
-                                 rhi::BufferUsage::ShaderReadWrite | rhi::BufferUsage::CopySource}),
-                            kUav, kProbeBytes, kFull);
-            outputs.push_back({output.token, rhi::DescriptorKind::StructuredBufferUav,
-                               offsetof(SceneAbi::ProbeIndices, output), kProbeBytes,
-                               sizeof(SceneAbi::ProbeResult)});
-
-            auto created = m_Device.CreateReadbackBuffer(kProbeBytes.sizeBytes);
-            if (auto* error = std::get_if<rhi::RhiError>(&created))
-            {
-                return std::move(*error);
-            }
-            const auto handle = frameGraph.readbackBuffers
-                                    .emplace_back(std::get<rhi::OwnedBuffer>(std::move(created)))
-                                    .GetHandle();
-            auto& owner = frameGraph.readbackOwners.emplace_back(handle);
-            const auto host = graph.ImportBuffer("Scene probe readback", handle,
-                                                 {kProbeBytes.sizeBytes, rhi::MemoryUsage::Readback,
-                                                  rhi::BufferUsage::CopyDestination},
-                                                 owner.GetSnapshot());
-            rg::AddImportBinding(frameGraph.imports, {host.GetResourceIndex(), owner});
-            const auto copy = graph.AddPass("Copy scene probe result", rg::PassKind::Copy);
-            const auto source =
-                graph.Read(copy, output.version, {rg::Usage::CopySource}, kProbeBytes);
-            const auto target =
-                graph.Write(copy, host, {rg::Usage::CopyDestination}, kProbeBytes, kFull);
-            frameGraph.callbacks.push_back(
-                {copy,
-                 rg::CopyCallback{[source, destination = target.token](rg::CopyContext& context)
-                                  {
-                                      static_cast<void>(context.CopyBuffer(
-                                          source, destination, {0, 0, kProbeBytes.sizeBytes}));
-                                  }}});
-            graph.Export(target.version, {rg::Usage::HostRead}, kProbeBytes);
-        }
-        frameGraph.callbacks.push_back(
-            {probe, rg::ComputeCallback{[pipeline = m_Programs.probe.GetHandle(), command, queries,
-                                         outputs = std::move(outputs)](rg::ComputeContext& context)
-                                        {
-                                            for (size_t i = 0; i < queries.size(); ++i)
-                                            {
-                                                const SceneAbi::ProbeIndices push{
-                                                    .instanceSlot = queries[i].instanceSlot,
-                                                    .sectionIndex = queries[i].sectionIndex};
-                                                if (command.Dispatch(
-                                                        context, pipeline, {1, 1, 1}, Bytes(push),
-                                                        std::span{&outputs[i], 1}, "Probe scene"))
-                                                {
-                                                    return;
-                                                }
-                                            }
-                                        }}});
-        return {};
     }
 
     SceneGpu::Work::Work(SceneGpu& gpu, std::span<const SceneProbeQuery> queries,
@@ -513,7 +426,9 @@ namespace origo::render::detail
             }
             working->uploads = m_Gpu.AddScatter(*working, versions, *m_Frame);
         }
-        if (auto error = m_Gpu.AddProbes(*working, versions, m_Frame->root, m_Queries))
+        if (auto error = working->probe.AddPasses(
+                graph, working->imports, working->callbacks, m_Gpu.m_Device,
+                m_Gpu.m_Programs.probe.GetHandle(), m_Frame->root, versions, views, m_Queries))
         {
             return handleFailure(std::move(*error));
         }
@@ -714,8 +629,7 @@ namespace origo::render::detail
                        m_Frame->scatter.uploadBytes,
                        static_cast<size_t>(clears),
                        static_cast<size_t>(scatters),
-                       std::move(m_Graph->readbackBuffers),
-                       std::move(graph.readbacks),
+                       m_Graph->probe.TakeReadbacks(std::move(graph.readbacks)),
                        std::move(graph.captures),
                        std::move(m_Frame->uploadSlots),
                        std::move(m_Frame->scatter.batches)};
