@@ -1,7 +1,7 @@
 #pragma once
 
 #include "RenderSceneImpl.h"
-#include "SceneFrameStorage.h"
+#include "SceneProbe.h"
 
 #include <origo/rhi/Pipeline.h>
 
@@ -24,12 +24,6 @@ namespace origo::render::detail
         Create(rhi::Device& device, const SceneShaderArtifacts& artifacts);
     };
 
-    struct SceneProbeQuery
-    {
-        uint32_t instanceSlot;
-        uint32_t sectionIndex;
-    };
-
     struct SceneV1
     {
         rhi::SyncPoint point;
@@ -39,8 +33,7 @@ namespace origo::render::detail
         uint64_t uploadBytes;
         size_t clearDispatches;
         size_t scatterDispatches;
-        std::vector<rhi::OwnedBuffer> readbackBuffers;
-        std::vector<rendergraph::RecordedReadback> readbacks;
+        SceneProbeReadbacks probes;
         std::vector<rendergraph::CaptureReadback> clearedTables;
         std::array<std::vector<uint32_t>, kSceneTables.size()> uploadSlots;
         std::vector<SceneScatterBatch> scatterBatches;
@@ -81,10 +74,19 @@ namespace origo::render::detail
         private:
             friend class SceneGpu;
             friend struct SceneGpuTestAccess;
+
+            enum class Phase
+            {
+                Unrecorded,
+                Recorded,
+                CancelOnly,
+                Settled
+            };
+
             Work(SceneGpu& gpu, std::span<const SceneProbeQuery> queries,
                  rendergraph::CapturePool* capture);
-            void Mark(SceneSubmitStatus status);
-            void Release() noexcept;
+            void SettleWithoutPoint(SceneSubmitStatus status);
+            void ReleaseSettled() noexcept;
             [[nodiscard]] bool SelectsCurrentPublication() const;
 
             SceneGpu& m_Gpu;
@@ -99,8 +101,7 @@ namespace origo::render::detail
             std::optional<rendergraph::ExecutionPlan> m_Plan;
             std::optional<rendergraph::ExecutionBatch> m_Batch;
             std::list<std::optional<rhi::SyncPoint>> m_Point{1};
-            bool m_CancelOnly = false;
-            bool m_Settled = false;
+            Phase m_Phase = Phase::Unrecorded;
         };
 
         [[nodiscard]] static SceneGpuResult<std::unique_ptr<SceneGpu>>
@@ -148,13 +149,11 @@ namespace origo::render::detail
         void AddClears(FrameGraph& frameGraph, TableVersions& versions, bool capture);
         [[nodiscard]] SceneUpdateCounts AddScatter(FrameGraph& frameGraph, TableVersions& versions,
                                                    const PreparedSceneFrame& frame);
-        [[nodiscard]] std::optional<rhi::RhiError>
-        AddProbes(FrameGraph& frameGraph, const TableVersions& versions,
-                  const SceneRootBinding& root, std::span<const SceneProbeQuery> queries);
         [[nodiscard]] SceneGpuResult<SceneV1> Publish(std::span<const SceneProbeQuery> queries,
                                                       rendergraph::CapturePool* clearCapture);
         [[nodiscard]] SceneGpuResult<std::unique_ptr<Work>>
         PrepareV1(std::span<const SceneProbeQuery> queries, rendergraph::CapturePool* clearCapture);
+        [[nodiscard]] std::optional<rhi::RhiError> CancelPublishWork(std::unique_ptr<Work> work);
 
         RenderScene::Impl& m_Scene;
         rhi::Device& m_Device;
@@ -166,7 +165,7 @@ namespace origo::render::detail
         uint64_t m_Completed = 0;
         size_t m_Outstanding = 0;
         Work* m_Active = nullptr;
-        std::unique_ptr<Work> m_Automatic;
+        std::unique_ptr<Work> m_PendingPublishCancellation;
         bool m_Initialized = false;
         bool m_Closed = false;
     };

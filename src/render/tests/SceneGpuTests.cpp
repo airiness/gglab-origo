@@ -142,9 +142,9 @@ namespace
 
     SceneAbi::ProbeResult ReadProbe(rhi::Device& device, const SceneV1& v1, size_t probe)
     {
-        const auto& read = v1.readbacks.at(probe);
+        const auto& read = v1.probes.records.at(probe);
         // The copied output itself is the authoritative source for this query's result.
-        Require(read.buffer == v1.readbackBuffers.at(probe).GetHandle(),
+        Require(read.buffer == v1.probes.buffers.at(probe).GetHandle(),
                 "Unexpected readback order");
         const auto mapping = Take(device.MapReadback(read.buffer, read.record));
         const auto bytes = mapping.GetBytes();
@@ -186,7 +186,7 @@ namespace
                                  label, v1.sequence, v1.point.GetValue(), v1.revision,
                                  v1.clearDispatches, v1.scatterDispatches, v1.uploads[0],
                                  v1.uploads[1], v1.uploads[2], v1.uploads[3], v1.uploadBytes,
-                                 v1.readbacks.size());
+                                 v1.probes.records.size());
         for (size_t table = 0; table < kSceneTables.size(); ++table)
         {
             std::cout << "  " << DescribeSceneTable(kSceneTables[table]).name << " targets:";
@@ -1055,7 +1055,7 @@ namespace
         const auto check = [&](const SceneV1& v1, float x, Float4 sharedColor = kRed)
         {
             Wait(device, v1.point);
-            Require(v1.readbacks.size() == queries.size(),
+            Require(v1.probes.records.size() == queries.size(),
                     "Expected one output for each probe query");
             const std::array ids{left, left, right, right};
             const std::array materials{red, green, red, blue};
@@ -1110,8 +1110,8 @@ namespace
             "An unchanged V1 must keep the revision, advance the sequence and upload zero bytes");
         check(unchanged, 6.0f);
         check(first, 1.0f);
-        Require(first.readbacks.front().buffer != moved.readbacks.front().buffer &&
-                    moved.readbacks.front().buffer != unchanged.readbacks.front().buffer,
+        Require(first.probes.records.front().buffer != moved.probes.records.front().buffer &&
+                    moved.probes.records.front().buffer != unchanged.probes.records.front().buffer,
                 "Each V1 must hold independent readback storage");
         Report("No scene edits (left x=1, right x=6)", unchanged);
 
@@ -1438,6 +1438,42 @@ namespace
                      "End failure and delayed retirement passed\n";
     }
 
+    void CheckPublishFailureRecovery(const SceneShaderArtifacts& artifacts)
+    {
+        rhi::test::TestDevice fixture(rhi::BindlessDesc{64, 8});
+        auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
+        const auto gpu = Take(SceneGpu::Create(scene, fixture.GetDevice(), artifacts));
+        const auto& state = RenderSceneTestAccess::Read(scene);
+        const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+
+        fixture.RejectNextSubmit();
+        const auto rejected = gpu->Publish({});
+        const auto* rejection = std::get_if<rhi::RhiError>(&rejected);
+        Require(rejection && rejection->operation == "fake submit" && !state.published &&
+                    state.v1Sequence == 0 && fixture.GetSubmitAttempts() == 1,
+                "Publish must report the rejection and cancel the unsubmitted first V1");
+
+        CheckEdit(scene.SetMaterialColor(material, {0, 1, 0, 1}));
+        fixture.FailNextEnd();
+        const auto unfinished = gpu->Publish({});
+        const auto* endError = std::get_if<rhi::RhiError>(&unfinished);
+        Require(endError && endError->operation == "fake end" && !state.published &&
+                    state.v1Sequence == 0 && fixture.GetSubmitAttempts() == 1,
+                "Publish must cancel after End fails without attempting native submission");
+
+        CheckEdit(scene.SetMaterialColor(material, {0, 0, 1, 1}));
+        const auto published = Take(gpu->Publish({}));
+        Require(published.sequence == 1 && published.revision == state.acceptedRevision &&
+                    published.clearDispatches == 4 &&
+                    published.uploads == SceneUpdateCounts{0, 0, 1, 0} &&
+                    fixture.GetSubmitAttempts() == 2,
+                "Publish must rebuild from the latest edit and still initialize the tables");
+        fixture.Complete(published.point);
+        CheckWork(gpu->CollectCompleted());
+        Require(!fixture.HasBackendViolations(), "Publish must release its cancelled work");
+        std::cout << "Publish cancelled rejected and unfinished batches before rebuilding V1\n";
+    }
+
     void CheckUnknownExecution(const SceneShaderArtifacts& artifacts)
     {
         rhi::test::TestDevice fixture(rhi::BindlessDesc{64, 8});
@@ -1478,6 +1514,7 @@ try
         CheckControlledRetirement(artifacts);
         CheckReboundEndFailure(artifacts);
         CheckSettlement(artifacts);
+        CheckPublishFailureRecovery(artifacts);
         CheckUnknownExecution(artifacts);
         return 0;
     }
