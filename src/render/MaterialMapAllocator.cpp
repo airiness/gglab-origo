@@ -181,13 +181,18 @@ namespace origo::render::detail
 
     void MaterialMapAllocator::ReleaseReference(MaterialMapRange range) noexcept
     {
+        bool becameFree = false;
         const auto end = FindBoundary(range.End());
         for (auto index = FindBoundary(range.base); index < end; ++index)
         {
             auto& segment = m_Segments[index];
             ORIGO_DEV_ASSERT(segment.references != 0);
             --segment.references;
+            becameFree |= segment.IsFree();
         }
-        MergeFree();
+        if (becameFree)
+        {
+            MergeFree();
+        }
     }
 }
