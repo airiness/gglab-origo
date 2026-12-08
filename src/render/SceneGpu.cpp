@@ -29,6 +29,36 @@ namespace origo::render::detail
             return error.kind == rhi::RhiErrorKind::ExecutionUnknown ||
                    error.kind == rhi::RhiErrorKind::DeviceLost;
         }
+
+        SceneGpuResult<SceneV1> RecordAndSubmit(SceneGpu::Work& work)
+        {
+            return std::visit(
+                [&work](auto&& recorded) -> SceneGpuResult<SceneV1>
+                {
+                    if constexpr (std::is_same_v<std::decay_t<decltype(recorded)>, std::monostate>)
+                    {
+                        return std::visit(
+                            [](auto&& submitted) -> SceneGpuResult<SceneV1>
+                            {
+                                if constexpr (std::is_same_v<std::decay_t<decltype(submitted)>,
+                                                             rg::SubmitNotEnqueued>)
+                                {
+                                    return std::move(submitted.error);
+                                }
+                                else
+                                {
+                                    return std::move(submitted);
+                                }
+                            },
+                            work.Submit());
+                    }
+                    else
+                    {
+                        return std::move(recorded);
+                    }
+                },
+                work.Record());
+        }
     }
 
     SceneGpu::Table::Table(rhi::BufferDesc description, rhi::OwnedBuffer owned,
@@ -238,7 +268,7 @@ namespace origo::render::detail
     SceneGpu::Work::~Work()
     {
         ORIGO_DEV_ASSERT(!m_Batch);
-        if (!m_Settled && !m_Batch)
+        if (m_Phase == Phase::Unrecorded && !m_Batch)
         {
             static_cast<void>(Cancel());
         }
@@ -360,7 +390,7 @@ namespace origo::render::detail
 
     SceneGpuStatus SceneGpu::Work::Build()
     {
-        if (m_Settled || m_Batch)
+        if (m_Phase != Phase::Unrecorded)
         {
             return SceneError{SceneErrorKind::InUse, "build scene work", "batch"};
         }
@@ -377,8 +407,7 @@ namespace origo::render::detail
             const auto* error = std::get_if<rhi::RhiError>(&failure);
             if (m_Gpu.m_Scene.IsPublicationUnknown() || (error && ExecutionUnknown(*error)))
             {
-                Mark(SceneSubmitStatus::ExecutionUnknown);
-                Release();
+                SettleWithoutPoint(SceneSubmitStatus::ExecutionUnknown);
             }
             return failure;
         };
@@ -448,7 +477,7 @@ namespace origo::render::detail
 
     SceneGpuStatus SceneGpu::Work::Record()
     {
-        if (m_Settled || m_Batch || m_Gpu.m_Active)
+        if (m_Phase != Phase::Unrecorded || m_Gpu.m_Active)
         {
             return SceneError{SceneErrorKind::InUse, "record scene work", "batch"};
         }
@@ -496,21 +525,21 @@ namespace origo::render::detail
             m_Gpu.m_Active = this;
             if (const auto& error = m_Batch->GetRecordingError())
             {
-                Mark(SceneSubmitStatus::CancelOnly);
+                SettleWithoutPoint(SceneSubmitStatus::CancelOnly);
                 if (rejectedBorrow)
                 {
                     return *rejectedBorrow;
                 }
                 return *error;
             }
+            m_Phase = Phase::Recorded;
             return std::monostate{};
         }
 
         auto* error = std::get_if<rhi::RhiError>(&recorded);
         if (error && ExecutionUnknown(*error))
         {
-            Mark(SceneSubmitStatus::ExecutionUnknown);
-            Release();
+            SettleWithoutPoint(SceneSubmitStatus::ExecutionUnknown);
         }
         else if (m_Candidate)
         {
@@ -530,12 +559,9 @@ namespace origo::render::detail
         return m_Batch ? &m_Batch->GetSynchronization() : nullptr;
     }
 
-    void SceneGpu::Work::Mark(SceneSubmitStatus status)
+    void SceneGpu::Work::SettleWithoutPoint(SceneSubmitStatus status)
     {
-        if (status == SceneSubmitStatus::CancelOnly || status == SceneSubmitStatus::CancelPending)
-        {
-            m_CancelOnly = true;
-        }
+        ORIGO_DEV_ASSERT(m_Phase != Phase::Settled && status != SceneSubmitStatus::Submitted);
         if (m_Frame)
         {
             [[maybe_unused]] const auto settled = m_Gpu.m_Frames->Settle(m_Frame->token, status);
@@ -557,10 +583,28 @@ namespace origo::render::detail
         {
             scene.QuarantinePublication();
         }
+
+        switch (status)
+        {
+        case SceneSubmitStatus::NotEnqueued:
+            // The same recorded list, frame and scene use remain eligible for submission.
+            break;
+        case SceneSubmitStatus::CancelOnly:
+        case SceneSubmitStatus::CancelPending:
+            m_Phase = Phase::CancelOnly;
+            break;
+        case SceneSubmitStatus::Cancelled:
+        case SceneSubmitStatus::ExecutionUnknown:
+            ReleaseSettled();
+            break;
+        case SceneSubmitStatus::Submitted:
+            break;
+        }
     }
 
-    void SceneGpu::Work::Release() noexcept
+    void SceneGpu::Work::ReleaseSettled() noexcept
     {
+        ORIGO_DEV_ASSERT(m_Phase != Phase::Settled && (!m_Batch || !m_Batch->HasPendingList()));
         if (m_Gpu.m_Active == this)
         {
             m_Gpu.m_Active = nullptr;
@@ -571,13 +615,13 @@ namespace origo::render::detail
         m_Frame.reset();
         m_Candidate.reset();
         m_Read.reset();
-        m_Settled = true;
+        m_Phase = Phase::Settled;
         --m_Gpu.m_Outstanding;
     }
 
     SceneGpuSubmission SceneGpu::Work::Submit()
     {
-        if (m_Settled || !m_Batch || m_Gpu.m_Active != this || m_CancelOnly ||
+        if (m_Phase != Phase::Recorded || m_Gpu.m_Active != this ||
             !m_Gpu.m_Frames->CanSubmit(m_Frame->token))
         {
             return SceneError{SceneErrorKind::InvalidScene, "submit scene work", "batch"};
@@ -594,20 +638,13 @@ namespace origo::render::detail
         auto submitted = m_Batch->Submit();
         if (auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&submitted))
         {
-            Mark(SceneSubmitStatus::NotEnqueued);
+            SettleWithoutPoint(SceneSubmitStatus::NotEnqueued);
             return std::move(*rejected);
         }
         if (auto* error = std::get_if<rhi::RhiError>(&submitted))
         {
-            if (m_Batch->HasPendingList())
-            {
-                Mark(SceneSubmitStatus::CancelOnly);
-            }
-            else
-            {
-                Mark(SceneSubmitStatus::ExecutionUnknown);
-                Release();
-            }
+            SettleWithoutPoint(m_Batch->HasPendingList() ? SceneSubmitStatus::CancelOnly
+                                                         : SceneSubmitStatus::ExecutionUnknown);
             return std::move(*error);
         }
 
@@ -633,13 +670,13 @@ namespace origo::render::detail
                        std::move(graph.captures),
                        std::move(m_Frame->uploadSlots),
                        std::move(m_Frame->scatter.batches)};
-        Release();
+        ReleaseSettled();
         return output;
     }
 
     std::optional<rhi::RhiError> SceneGpu::Work::Cancel()
     {
-        if (m_Settled)
+        if (m_Phase == Phase::Settled)
         {
             return {};
         }
@@ -647,21 +684,14 @@ namespace origo::render::detail
         {
             if (auto error = m_Batch->Cancel())
             {
-                if (m_Batch->HasPendingList())
-                {
-                    Mark(SceneSubmitStatus::CancelPending);
-                }
-                else
-                {
-                    Mark(SceneSubmitStatus::ExecutionUnknown);
-                    Release();
-                }
+                SettleWithoutPoint(m_Batch->HasPendingList() ? SceneSubmitStatus::CancelPending
+                                                             : SceneSubmitStatus::ExecutionUnknown);
                 return error;
             }
         }
-        Mark(m_Gpu.m_Scene.IsPublicationUnknown() ? SceneSubmitStatus::ExecutionUnknown
-                                                  : SceneSubmitStatus::Cancelled);
-        Release();
+        SettleWithoutPoint(m_Gpu.m_Scene.IsPublicationUnknown()
+                               ? SceneSubmitStatus::ExecutionUnknown
+                               : SceneSubmitStatus::Cancelled);
         return {};
     }
 
@@ -673,13 +703,12 @@ namespace origo::render::detail
     SceneGpuResult<SceneV1> SceneGpu::Publish(std::span<const SceneProbeQuery> queries,
                                               rg::CapturePool* clearCapture)
     {
-        if (m_Automatic)
+        if (m_PendingPublishCancellation)
         {
-            if (auto error = m_Automatic->Cancel())
+            if (auto error = CancelPublishWork(std::move(m_PendingPublishCancellation)))
             {
                 return std::move(*error);
             }
-            m_Automatic.reset();
         }
         return std::visit(
             [&](auto&& prepared) -> SceneGpuResult<SceneV1>
@@ -687,51 +716,16 @@ namespace origo::render::detail
                 if constexpr (std::is_same_v<std::decay_t<decltype(prepared)>,
                                              std::unique_ptr<Work>>)
                 {
-                    auto& work = *prepared;
-                    const auto cancel = [&]() -> std::optional<rhi::RhiError>
+                    auto result = RecordAndSubmit(*prepared);
+                    if (std::holds_alternative<SceneV1>(result))
                     {
-                        auto error = work.Cancel();
-                        if (!work.m_Settled)
-                        {
-                            m_Automatic = std::move(prepared);
-                        }
-                        return error;
-                    };
-                    return std::visit(
-                        [&](auto&& result) -> SceneGpuResult<SceneV1>
-                        {
-                            if constexpr (std::is_same_v<std::decay_t<decltype(result)>,
-                                                         std::monostate>)
-                            {
-                                auto submitted = work.Submit();
-                                if (auto* output = std::get_if<SceneV1>(&submitted))
-                                {
-                                    return std::move(*output);
-                                }
-                                if (auto error = cancel())
-                                {
-                                    return std::move(*error);
-                                }
-                                if (auto* retry = std::get_if<rg::SubmitNotEnqueued>(&submitted))
-                                {
-                                    return std::move(retry->error);
-                                }
-                                if (auto* error = std::get_if<SceneError>(&submitted))
-                                {
-                                    return *error;
-                                }
-                                return std::get<rhi::RhiError>(std::move(submitted));
-                            }
-                            else
-                            {
-                                if (auto error = cancel())
-                                {
-                                    return std::move(*error);
-                                }
-                                return std::move(result);
-                            }
-                        },
-                        work.Record());
+                        return result;
+                    }
+                    if (auto error = CancelPublishWork(std::move(prepared)))
+                    {
+                        return std::move(*error);
+                    }
+                    return result;
                 }
                 else
                 {
@@ -739,5 +733,15 @@ namespace origo::render::detail
                 }
             },
             PrepareV1(queries, clearCapture));
+    }
+
+    std::optional<rhi::RhiError> SceneGpu::CancelPublishWork(std::unique_ptr<Work> work)
+    {
+        auto error = work->Cancel();
+        if (work->m_Phase != Work::Phase::Settled)
+        {
+            m_PendingPublishCancellation = std::move(work);
+        }
+        return error;
     }
 }

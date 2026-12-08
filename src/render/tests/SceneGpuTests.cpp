@@ -1438,6 +1438,42 @@ namespace
                      "End failure and delayed retirement passed\n";
     }
 
+    void CheckPublishFailureRecovery(const SceneShaderArtifacts& artifacts)
+    {
+        rhi::test::TestDevice fixture(rhi::BindlessDesc{64, 8});
+        auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
+        const auto gpu = Take(SceneGpu::Create(scene, fixture.GetDevice(), artifacts));
+        const auto& state = RenderSceneTestAccess::Read(scene);
+        const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+
+        fixture.RejectNextSubmit();
+        const auto rejected = gpu->Publish({});
+        const auto* rejection = std::get_if<rhi::RhiError>(&rejected);
+        Require(rejection && rejection->operation == "fake submit" && !state.published &&
+                    state.v1Sequence == 0 && fixture.GetSubmitAttempts() == 1,
+                "Publish must report the rejection and cancel the unsubmitted first V1");
+
+        CheckEdit(scene.SetMaterialColor(material, {0, 1, 0, 1}));
+        fixture.FailNextEnd();
+        const auto unfinished = gpu->Publish({});
+        const auto* endError = std::get_if<rhi::RhiError>(&unfinished);
+        Require(endError && endError->operation == "fake end" && !state.published &&
+                    state.v1Sequence == 0 && fixture.GetSubmitAttempts() == 1,
+                "Publish must cancel after End fails without attempting native submission");
+
+        CheckEdit(scene.SetMaterialColor(material, {0, 0, 1, 1}));
+        const auto published = Take(gpu->Publish({}));
+        Require(published.sequence == 1 && published.revision == state.acceptedRevision &&
+                    published.clearDispatches == 4 &&
+                    published.uploads == SceneUpdateCounts{0, 0, 1, 0} &&
+                    fixture.GetSubmitAttempts() == 2,
+                "Publish must rebuild from the latest edit and still initialize the tables");
+        fixture.Complete(published.point);
+        CheckWork(gpu->CollectCompleted());
+        Require(!fixture.HasBackendViolations(), "Publish must release its cancelled work");
+        std::cout << "Publish cancelled rejected and unfinished batches before rebuilding V1\n";
+    }
+
     void CheckUnknownExecution(const SceneShaderArtifacts& artifacts)
     {
         rhi::test::TestDevice fixture(rhi::BindlessDesc{64, 8});
@@ -1478,6 +1514,7 @@ try
         CheckControlledRetirement(artifacts);
         CheckReboundEndFailure(artifacts);
         CheckSettlement(artifacts);
+        CheckPublishFailureRecovery(artifacts);
         CheckUnknownExecution(artifacts);
         return 0;
     }
