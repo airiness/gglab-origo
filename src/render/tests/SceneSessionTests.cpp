@@ -1,6 +1,6 @@
 #include <origo/render/SceneSession.h>
 
-#include "SceneSessionImpl.h"
+#include "SceneGpu.h"
 
 #include <origo/rhi/test/TestDevice.h>
 
@@ -12,23 +12,6 @@
 
 namespace origo::render::detail
 {
-    struct SceneSessionTestAccess
-    {
-        static SceneGpu& GetGpu(SceneSession& session) { return *session.m_Impl->gpu; }
-    };
-
-    struct SceneGpuTestAccess
-    {
-        static void ScriptCancellation(
-            SceneGpu& gpu,
-            std::optional<rhi::RhiError> (*cancel)(void*, rendergraph::ExecutionBatch&),
-            void* context)
-        {
-            gpu.m_CancelBatch = cancel;
-            gpu.m_CancelContext = context;
-        }
-    };
-
     struct RenderSceneTestAccess
     {
         static uint64_t GetDirtyRevision(const RenderScene& scene, InstanceId instance)
@@ -84,26 +67,27 @@ namespace
 
     struct CancelControl
     {
+        CancelControl()
+        {
+            Require(!active, "Only one cancellation script may be active per thread");
+            active = this;
+        }
+
+        ~CancelControl()
+        {
+            if (active == this)
+            {
+                active = nullptr;
+            }
+        }
+
+        CancelControl(const CancelControl&) = delete;
+        CancelControl& operator=(const CancelControl&) = delete;
+
+        inline static thread_local CancelControl* active = nullptr;
         bool allow = false;
         size_t attempts = 0;
         const rendergraph::ExecutionBatch* original = nullptr;
-
-        static std::optional<rhi::RhiError> Cancel(void* context,
-                                                   rendergraph::ExecutionBatch& batch)
-        {
-            auto& control = *static_cast<CancelControl*>(context);
-            if (!control.attempts++)
-            {
-                control.original = &batch;
-            }
-            Require(control.original == &batch && batch.HasPendingList(),
-                    "Cancellation must keep the same batch and list until settlement");
-            if (control.allow)
-            {
-                return batch.Cancel();
-            }
-            return rhi::RhiError{"fake cancel", "retain this batch for the next attempt"};
-        }
     };
 
     struct Fixture
@@ -115,8 +99,6 @@ namespace
             Require(first.probeStatus == SceneProbeStatus::Submitted && first.sequence == 1,
                     "A must enter the queue with a probe");
             Require(!scene.SetTransform(instance, Translate(7)), "Could not stage B's edit");
-            SceneGpuTestAccess::ScriptCancellation(SceneSessionTestAccess::GetGpu(*session),
-                                                   CancelControl::Cancel, &cancel);
             device.RejectNextSubmit();
             const auto outcome = session->Publish({}, includeGraphDiagnostics);
             const auto* error = std::get_if<SceneSessionError>(&outcome);
@@ -183,9 +165,9 @@ namespace
         GeometryId geometry = CreateGeometry(scene, material);
         InstanceId instance = Take(scene.CreateInstance({geometry, Translate(3)}));
         SceneProbeRequest request{instance, 0};
-        CancelControl cancel;
         std::unique_ptr<SceneSession> session;
         ScenePublishReceipt first;
+        CancelControl cancel;
     };
 
     void CheckPoll(const SceneShaderArtifacts& shaders)
@@ -400,6 +382,29 @@ namespace
                     Take(queue.Query(*first.run.point)) == rhi::CompletionStatus::Completed &&
                     !fixture.device.HasBackendViolations(),
                 "A's value snapshot must survive later submissions and session destruction");
+    }
+}
+
+namespace origo::render::detail
+{
+    std::optional<rhi::RhiError> SceneGpu::Work::CancelBatch()
+    {
+        // A quarantined publication must settle through the real RHI fault path.
+        if (auto* control = CancelControl::active; control && !m_Gpu.m_Scene.IsPublicationUnknown())
+        {
+            if (!control->attempts++)
+            {
+                control->original = &*m_Batch;
+            }
+            Require(control->original == &*m_Batch && m_Batch->HasPendingList(),
+                    "Cancellation must keep the same batch and list until settlement");
+            if (!control->allow)
+            {
+                return rhi::RhiError{"fake cancel", "retain this batch for the next attempt"};
+            }
+            CancelControl::active = nullptr;
+        }
+        return m_Batch->Cancel();
     }
 }
 

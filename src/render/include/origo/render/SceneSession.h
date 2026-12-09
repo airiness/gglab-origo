@@ -17,11 +17,6 @@ namespace origo::rhi
 
 namespace origo::render
 {
-    namespace detail
-    {
-        struct SceneSessionTestAccess;
-    }
-
     struct SceneSessionState
     {
         uint64_t sceneId;
@@ -150,7 +145,6 @@ namespace origo::render
         [[nodiscard]] SceneCloseResult Close();
 
     private:
-        friend struct detail::SceneSessionTestAccess;
         struct Impl;
         explicit SceneSession(std::unique_ptr<Impl> impl);
 

@@ -81,6 +81,7 @@ namespace origo::render::detail
 
             Work(SceneGpu& gpu, std::span<const SceneProbeQuery> queries,
                  rendergraph::CapturePool* capture);
+            [[nodiscard]] std::optional<rhi::RhiError> CancelBatch();
             void SettleWithoutPoint(SceneSubmitStatus status);
             void ReleaseSettled() noexcept;
             [[nodiscard]] bool SelectsCurrentPublication() const;
@@ -169,10 +170,6 @@ namespace origo::render::detail
         size_t m_Outstanding = 0;
         Work* m_Active = nullptr;
         std::unique_ptr<Work> m_PendingPublishCancellation;
-        // Script the batch settlement result in the render fixture. A fault always reaches RHI.
-        std::optional<rhi::RhiError> (*m_CancelBatch)(void*,
-                                                      rendergraph::ExecutionBatch&) = nullptr;
-        void* m_CancelContext = nullptr;
         bool m_Initialized = false;
         bool m_Closed = false;
     };

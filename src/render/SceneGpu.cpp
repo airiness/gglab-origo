@@ -710,10 +710,7 @@ namespace origo::render::detail
         }
         if (m_Batch)
         {
-            auto error = m_Gpu.m_CancelBatch && !m_Gpu.m_Scene.IsPublicationUnknown()
-                             ? m_Gpu.m_CancelBatch(m_Gpu.m_CancelContext, *m_Batch)
-                             : m_Batch->Cancel();
-            if (error)
+            if (auto error = CancelBatch())
             {
                 SettleWithoutPoint(m_Batch->HasPendingList() ? SceneSubmitStatus::CancelPending
                                                              : SceneSubmitStatus::ExecutionUnknown);
