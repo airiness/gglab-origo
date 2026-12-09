@@ -142,9 +142,9 @@ namespace
 
     SceneAbi::ProbeResult ReadProbe(rhi::Device& device, const SceneV1& v1, size_t probe)
     {
-        const auto& read = v1.probes.records.at(probe);
+        const auto& read = v1.data->probes.records.at(probe);
         // The copied output itself is the authoritative source for this query's result.
-        Require(read.buffer == v1.probes.buffers.at(probe).GetHandle(),
+        Require(read.buffer == v1.data->probes.buffers.at(probe).GetHandle(),
                 "Unexpected readback order");
         const auto mapping = Take(device.MapReadback(read.buffer, read.record));
         const auto bytes = mapping.GetBytes();
@@ -186,11 +186,11 @@ namespace
                                  label, v1.sequence, v1.point.GetValue(), v1.revision,
                                  v1.clearDispatches, v1.scatterDispatches, v1.uploads[0],
                                  v1.uploads[1], v1.uploads[2], v1.uploads[3], v1.uploadBytes,
-                                 v1.probes.records.size());
+                                 v1.data->probes.records.size());
         for (size_t table = 0; table < kSceneTables.size(); ++table)
         {
             std::cout << "  " << DescribeSceneTable(kSceneTables[table]).name << " targets:";
-            for (const auto slot : v1.uploadSlots[table])
+            for (const auto slot : v1.data->uploadSlots[table])
             {
                 std::cout << ' ' << slot;
             }
@@ -439,10 +439,11 @@ namespace
         {
             CheckProbe(ReadProbe(device, first, i), EmptyProbe(first));
         }
-        Require(first.clearedTables.size() == sizes.size(), "Expected four cleared table captures");
+        Require(first.data->clearedTables.size() == sizes.size(),
+                "Expected four cleared table captures");
         for (size_t i = 0; i < sizes.size(); ++i)
         {
-            const auto captured = Take(first.clearedTables[i].Read());
+            const auto captured = Take(first.data->clearedTables[i].Read());
             const auto name = DescribeSceneTable(kSceneTables[i]).name;
             Require(captured.bytes.size() == sizes[i], "Cleared table readback size differs");
             const auto mismatch = std::ranges::find_if(captured.bytes, [](std::byte value)
@@ -589,7 +590,7 @@ namespace
         return v1;
     }
 
-    using UploadSlots = decltype(SceneV1::uploadSlots);
+    using UploadSlots = decltype(SceneV1Data::uploadSlots);
 
     void CheckUploads(const SceneV1& v1, const UploadSlots& slots, uint64_t bytes, size_t scatters,
                       size_t clears = 0)
@@ -599,7 +600,7 @@ namespace
         {
             counts[table] = slots[table].size();
         }
-        Require(v1.uploads == counts && v1.uploadSlots == slots && v1.uploadBytes == bytes &&
+        Require(v1.uploads == counts && v1.data->uploadSlots == slots && v1.uploadBytes == bytes &&
                     v1.scatterDispatches == scatters && v1.clearDispatches == clears,
                 "Unexpected physical upload slots, bytes or dispatch counts");
     }
@@ -860,16 +861,16 @@ namespace
         const auto step =
             std::lcm(SceneGpuTestAccess::GetAlignment(*gpu), uint64_t{sizeof(Update)});
         const auto nextOffset = ((firstSize + step - 1) / step) * step;
-        for (size_t i = 0; i < split.scatterBatches.size(); ++i)
+        for (size_t i = 0; i < split.data->scatterBatches.size(); ++i)
         {
-            const auto& batch = split.scatterBatches[i];
+            const auto& batch = split.data->scatterBatches[i];
             std::cout << std::format("  scatter {}: offset={} size={} count={} groups={} tail={}\n",
                                      i, batch.offsetBytes, batch.sizeBytes, batch.count,
                                      batch.dispatch.groupsX, batch.dispatch.tailThreads);
         }
-        Require(split.scatterBatches.size() == 2, "Expected exactly two scatter input views");
-        const auto& first = split.scatterBatches[0];
-        const auto& last = split.scatterBatches[1];
+        Require(split.data->scatterBatches.size() == 2, "Expected exactly two scatter input views");
+        const auto& first = split.data->scatterBatches[0];
+        const auto& last = split.data->scatterBatches[1];
         Require(first.table == SceneTable::Instance && first.firstUpdate == 0 &&
                     first.count == firstCount && first.offsetBytes == 0 &&
                     first.sizeBytes == firstSize && first.dispatch.groupsX == 1 &&
@@ -1055,7 +1056,7 @@ namespace
         const auto check = [&](const SceneV1& v1, float x, Float4 sharedColor = kRed)
         {
             Wait(device, v1.point);
-            Require(v1.probes.records.size() == queries.size(),
+            Require(v1.data->probes.records.size() == queries.size(),
                     "Expected one output for each probe query");
             const std::array ids{left, left, right, right};
             const std::array materials{red, green, red, blue};
@@ -1110,8 +1111,10 @@ namespace
             "An unchanged V1 must keep the revision, advance the sequence and upload zero bytes");
         check(unchanged, 6.0f);
         check(first, 1.0f);
-        Require(first.probes.records.front().buffer != moved.probes.records.front().buffer &&
-                    moved.probes.records.front().buffer != unchanged.probes.records.front().buffer,
+        Require(first.data->probes.records.front().buffer !=
+                        moved.data->probes.records.front().buffer &&
+                    moved.data->probes.records.front().buffer !=
+                        unchanged.data->probes.records.front().buffer,
                 "Each V1 must hold independent readback storage");
         Report("No scene edits (left x=1, right x=6)", unchanged);
 

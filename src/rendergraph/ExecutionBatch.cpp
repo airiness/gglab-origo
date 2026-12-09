@@ -159,6 +159,35 @@ namespace origo::rendergraph
 
     std::variant<SubmittedGraph, SubmitNotEnqueued, rhi::RhiError> ExecutionBatch::Submit()
     {
+        auto submitted = SubmitOffscreen();
+        if (const auto* point = std::get_if<rhi::SyncPoint>(&submitted))
+        {
+            return SubmittedGraph{*point, std::move(m_Readbacks), std::move(m_Captures)};
+        }
+        if (auto* rejected = std::get_if<SubmitNotEnqueued>(&submitted))
+        {
+            return std::move(*rejected);
+        }
+        return std::get<rhi::RhiError>(std::move(submitted));
+    }
+
+    std::variant<rhi::SyncPoint, SubmitNotEnqueued, rhi::RhiError>
+    ExecutionBatch::Submit(std::vector<RecordedReadback>& readbacks,
+                           std::vector<CaptureReadback>& captures)
+    {
+        auto submitted = SubmitOffscreen();
+        if (std::holds_alternative<rhi::SyncPoint>(submitted))
+        {
+            readbacks.clear();
+            captures.clear();
+            m_Readbacks.swap(readbacks);
+            m_Captures.swap(captures);
+        }
+        return submitted;
+    }
+
+    std::variant<rhi::SyncPoint, SubmitNotEnqueued, rhi::RhiError> ExecutionBatch::SubmitOffscreen()
+    {
         if (!m_List || m_Swapchain || m_CancelOnly)
         {
             return Unavailable("submit graph");
@@ -176,7 +205,9 @@ namespace origo::rendergraph
             return std::move(*error);
         }
 
-        return SettleSubmission(std::get<rhi::SyncPoint>(submitted));
+        const auto point = std::get<rhi::SyncPoint>(submitted);
+        SettleSubmission(point);
+        return point;
     }
 
     std::variant<SubmittedWindowGraph, SubmitNotEnqueued, rhi::RhiError>
@@ -199,10 +230,12 @@ namespace origo::rendergraph
             return std::move(*error);
         }
         auto& image = std::get<rhi::SubmittedImage>(submitted);
-        return SubmittedWindowGraph{SettleSubmission(image.point), std::move(image.image)};
+        SettleSubmission(image.point);
+        return SubmittedWindowGraph{{image.point, std::move(m_Readbacks), std::move(m_Captures)},
+                                    std::move(image.image)};
     }
 
-    SubmittedGraph ExecutionBatch::SettleSubmission(rhi::SyncPoint point) noexcept
+    void ExecutionBatch::SettleSubmission(rhi::SyncPoint point) noexcept
     {
         static_assert(std::is_nothrow_move_assignable_v<ImportSnapshot>);
         for (auto& update : m_Updates)
@@ -219,7 +252,6 @@ namespace origo::rendergraph
         {
             capture.SetSubmitted(point);
         }
-        return SubmittedGraph{point, std::move(m_Readbacks), std::move(m_Captures)};
     }
 
     std::optional<rhi::RhiError> ExecutionBatch::Cancel()

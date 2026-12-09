@@ -51,6 +51,13 @@ set(dualStageSampling "${shaderDeploy}/BindlessProbe/DualStageSampling.orsc")
 set(attachmentBlend "${shaderDeploy}/BindlessProbe/AttachmentBlend.orsc")
 set(rhiProbes)
 
+function(add_bindless_device_test target scenario shader)
+    # Invoke the probe with native paths even when CTest normalizes the test executable.
+    # Unquoted forward-slash paths in the Windows command line can trip the graphics driver.
+    add_test(NAME ${target}-${scenario} COMMAND "${CMAKE_COMMAND}" -E env --
+        "$<SHELL_PATH:$<TARGET_FILE:${target}>>" "$<SHELL_PATH:${shader}>" "--${scenario}")
+endfunction()
+
 function(add_bindless_probe target source bytecode)
     add_executable(${target} ${commonSources} ${source} ${ARGN})
     set(shaderArgument "${bytecode}")
@@ -70,25 +77,17 @@ function(add_bindless_probe target source bytecode)
         add_test(NAME ${target}-default-capacity COMMAND ${target} "${shaderArgument}" --default-capacity)
         set(probeTests ${target} ${target}-default-capacity)
         if(bytecode STREQUAL container)
-            add_test(NAME ${target}-pipeline-bindings COMMAND ${target} "${pipelineBindings}" --pipeline-bindings)
-            add_test(NAME ${target}-draw-vertex-counts COMMAND ${target} "${drawVertexCounts}" --draw-vertex-counts)
-            add_test(NAME ${target}-color-attachment-lifetime COMMAND ${target}
-                "${drawVertexCounts}" --color-attachment-lifetime)
-            add_test(NAME ${target}-draw-system-values COMMAND ${target}
-                "${drawSystemValues}" --draw-system-values)
-            add_test(NAME ${target}-generated-vertices COMMAND ${target}
-                "${drawGeneratedVertices}" --generated-vertices)
-            add_test(NAME ${target}-vertex-pulling COMMAND ${target}
-                "${drawGeneratedVertices}" --vertex-pulling)
-            add_test(NAME ${target}-reverse-z COMMAND ${target} "${reverseZ}" --reverse-z)
-            add_test(NAME ${target}-dual-stage-sampling COMMAND ${target}
-                "${dualStageSampling}" --dual-stage-sampling)
-            add_test(NAME ${target}-draw-binding-replacement COMMAND ${target}
-                "${pipelineBindings}" --draw-binding-replacement)
-            add_test(NAME ${target}-attachment-blend COMMAND ${target}
-                "${attachmentBlend}" --attachment-blend)
-            add_test(NAME ${target}-depth-attachments COMMAND ${target}
-                "${drawVertexCounts}" --depth-attachments)
+            add_bindless_device_test(${target} pipeline-bindings "${pipelineBindings}")
+            add_bindless_device_test(${target} draw-vertex-counts "${drawVertexCounts}")
+            add_bindless_device_test(${target} color-attachment-lifetime "${drawVertexCounts}")
+            add_bindless_device_test(${target} draw-system-values "${drawSystemValues}")
+            add_bindless_device_test(${target} generated-vertices "${drawGeneratedVertices}")
+            add_bindless_device_test(${target} vertex-pulling "${drawGeneratedVertices}")
+            add_bindless_device_test(${target} reverse-z "${reverseZ}")
+            add_bindless_device_test(${target} dual-stage-sampling "${dualStageSampling}")
+            add_bindless_device_test(${target} draw-binding-replacement "${pipelineBindings}")
+            add_bindless_device_test(${target} attachment-blend "${attachmentBlend}")
+            add_bindless_device_test(${target} depth-attachments "${drawVertexCounts}")
             list(APPEND probeTests ${target}-pipeline-bindings ${target}-draw-vertex-counts
                 ${target}-color-attachment-lifetime ${target}-draw-system-values
                 ${target}-generated-vertices ${target}-vertex-pulling ${target}-reverse-z

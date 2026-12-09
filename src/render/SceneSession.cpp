@@ -185,7 +185,9 @@ namespace origo::render
                     if (!prepared.empty())
                     {
                         prepared.front().publication = receipt;
-                        prepared.front().readbacks = std::move(result.probes);
+                        auto& readbacks = prepared.front().readbacks;
+                        readbacks.buffers.swap(result.data->probes.buffers);
+                        readbacks.records.swap(result.data->probes.records);
                         impl.probes.splice(impl.probes.end(), prepared);
                     }
                     return receipt;

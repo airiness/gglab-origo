@@ -628,6 +628,15 @@ namespace origo::render::detail
         {
             return *error;
         }
+        std::unique_ptr<SceneV1Data> data;
+        try
+        {
+            data = std::make_unique<SceneV1Data>();
+        }
+        catch (const std::bad_alloc&)
+        {
+            return SceneError{SceneErrorKind::OutOfMemory, "prepare scene submission", {}};
+        }
         const auto& commands = m_Batch->GetRunRecord().commands;
         const auto clears = std::ranges::count(commands, kClear, &rg::RecordedCommand::name);
         const auto scatters = std::ranges::count(commands, kScatter, &rg::RecordedCommand::name);
@@ -646,7 +655,7 @@ namespace origo::render::detail
                 diagnostics = SceneError{SceneErrorKind::OutOfMemory, "capture scene graph", {}};
             }
         }
-        auto submitted = m_Batch->Submit();
+        auto submitted = m_Batch->Submit(data->probes.records, data->clearedTables);
         if (auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&submitted))
         {
             SettleWithoutPoint(SceneSubmitStatus::NotEnqueued);
@@ -659,8 +668,7 @@ namespace origo::render::detail
             return std::move(*error);
         }
 
-        auto& graph = std::get<rg::SubmittedGraph>(submitted);
-        const auto point = graph.point;
+        const auto point = std::get<rhi::SyncPoint>(submitted);
         if (snapshot)
         {
             snapshot->run.point = m_Batch->GetRunRecord().point;
@@ -675,6 +683,12 @@ namespace origo::render::detail
         }
         m_Point.front() = point;
         m_Gpu.m_Points.splice(m_Gpu.m_Points.end(), m_Point);
+        m_Graph->probe.TransferBuffers(data->probes.buffers);
+        for (size_t table = 0; table < data->uploadSlots.size(); ++table)
+        {
+            data->uploadSlots[table].swap(m_Frame->uploadSlots[table]);
+        }
+        data->scatterBatches.swap(m_Frame->scatter.batches);
         SceneV1 output{point,
                        m_Revision,
                        m_Sequence,
@@ -682,10 +696,7 @@ namespace origo::render::detail
                        m_Frame->scatter.uploadBytes,
                        static_cast<size_t>(clears),
                        static_cast<size_t>(scatters),
-                       m_Graph->probe.TakeReadbacks(std::move(graph.readbacks)),
-                       std::move(graph.captures),
-                       std::move(m_Frame->uploadSlots),
-                       std::move(m_Frame->scatter.batches),
+                       std::move(data),
                        std::move(diagnostics)};
         ReleaseSettled();
         return output;

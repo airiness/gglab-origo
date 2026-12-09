@@ -375,6 +375,10 @@ namespace origo::rendergraph
         [[nodiscard]] GraphRecording TakeRecording() && noexcept;
         [[nodiscard]] bool HasPendingList() const { return m_List.has_value(); }
         [[nodiscard]] std::variant<SubmittedGraph, SubmitNotEnqueued, rhi::RhiError> Submit();
+        // On success replace the caller's readbacks by swapping into its existing storage.
+        // Rejection and failure leave both output vectors unchanged.
+        [[nodiscard]] std::variant<rhi::SyncPoint, SubmitNotEnqueued, rhi::RhiError>
+        Submit(std::vector<RecordedReadback>& readbacks, std::vector<CaptureReadback>& captures);
         [[nodiscard]] std::optional<rhi::RhiError> Cancel();
         [[nodiscard]] std::variant<SubmittedWindowGraph, SubmitNotEnqueued, rhi::RhiError>
         SubmitWindow();
@@ -398,7 +402,9 @@ namespace origo::rendergraph
         };
 
         void SettlePool(std::optional<rhi::SyncPoint> point, bool faulted) noexcept;
-        [[nodiscard]] SubmittedGraph SettleSubmission(rhi::SyncPoint point) noexcept;
+        [[nodiscard]] std::variant<rhi::SyncPoint, SubmitNotEnqueued, rhi::RhiError>
+        SubmitOffscreen();
+        void SettleSubmission(rhi::SyncPoint point) noexcept;
         void SettleCancellation() noexcept;
         void KeepCancellationOrQuarantine(const rhi::RhiError& error) noexcept;
 

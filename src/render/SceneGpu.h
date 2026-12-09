@@ -19,6 +19,14 @@ namespace origo::render::detail
         Create(rhi::Device& device, const SceneShaderArtifacts& artifacts);
     };
 
+    struct SceneV1Data
+    {
+        SceneProbeReadbacks probes;
+        std::vector<rendergraph::CaptureReadback> clearedTables;
+        std::array<std::vector<uint32_t>, kSceneTables.size()> uploadSlots;
+        std::vector<SceneScatterBatch> scatterBatches;
+    };
+
     struct SceneV1
     {
         rhi::SyncPoint point;
@@ -28,10 +36,8 @@ namespace origo::render::detail
         uint64_t uploadBytes;
         size_t clearDispatches;
         size_t scatterDispatches;
-        SceneProbeReadbacks probes;
-        std::vector<rendergraph::CaptureReadback> clearedTables;
-        std::array<std::vector<uint32_t>, kSceneTables.size()> uploadSlots;
-        std::vector<SceneScatterBatch> scatterBatches;
+        // The containers are constructed before enqueue and stay in place across receipt moves.
+        std::unique_ptr<SceneV1Data> data;
         SceneGraphDiagnosticsResult graphDiagnostics;
     };
 

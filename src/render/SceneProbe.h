@@ -35,9 +35,8 @@ namespace origo::render::detail
                   const std::array<rendergraph::BufferVersion, kSceneTables.size()>& versions,
                   const SceneTableViews& views, std::span<const SceneProbeQuery> queries);
 
-        // Take the readbacks once after successful submission, then discard the probe with the graph.
-        [[nodiscard]] SceneProbeReadbacks
-        TakeReadbacks(std::vector<rendergraph::RecordedReadback> records) noexcept;
+        // Transfer the buffer owners after submission to keep the recorded readbacks alive.
+        void TransferBuffers(std::vector<rhi::OwnedBuffer>& buffers) noexcept;
 
     private:
         std::vector<rhi::OwnedBuffer> m_Buffers;

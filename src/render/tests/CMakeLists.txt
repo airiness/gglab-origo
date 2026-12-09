@@ -111,8 +111,22 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
             "-DshaderDirectory=${sceneShaderDeploy}/SceneShaders"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckSceneSessionDestruction.cmake"
         CONFIGURATIONS Debug Develop)
+    if(WIN32)
+        add_executable(render-scene-session-allocation SceneSessionAllocationTests.cpp)
+        target_include_directories(render-scene-session-allocation PRIVATE ..)
+        target_link_libraries(render-scene-session-allocation PRIVATE origo::render_session
+            origo::shader origo_rhi_test_support)
+        add_dependencies(render-scene-session-allocation origo_render-deploy)
+        origo_set_msvc_options(render-scene-session-allocation)
+        set_property(TARGET render-scene-session-allocation PROPERTY FOLDER "Tests/Render")
+        origo_source_tree(render-scene-session-allocation .)
+        add_test(NAME handoff-render-scene-session-v1-without-allocation
+            COMMAND render-scene-session-allocation "${sceneShaderDeploy}/SceneShaders")
+    else()
+        origo_exclude_sources(SceneSessionAllocationTests.cpp)
+    endif()
 else()
-    origo_exclude_sources(SceneSessionTests.cpp)
+    origo_exclude_sources(SceneSessionTests.cpp SceneSessionAllocationTests.cpp)
 endif()
 
 if(TARGET origo_rendergraph AND TARGET origo_rhi_test_support)
