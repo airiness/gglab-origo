@@ -82,7 +82,9 @@ namespace origo::render
 
     SceneSession::~SceneSession()
     {
-        ORIGO_DEV_ASSERT(m_Impl->closed || !m_Impl->published);
+        ORIGO_DEV_ASSERT(m_Impl->closed || (!m_Impl->published && !m_Impl->fault &&
+                                            !m_Impl->gpu->HasPendingPublishCancellation() &&
+                                            !m_Impl->gpu->GetPendingCompletion()));
     }
 
     std::variant<std::unique_ptr<SceneSession>, SceneSessionError>

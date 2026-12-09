@@ -5,6 +5,8 @@
 #include <origo/rhi/test/TestDevice.h>
 
 #include <algorithm>
+#include <csignal>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -219,6 +221,27 @@ namespace
         device.Complete(published.point);
         Require(session->Close().canDestroy && !device.HasBackendViolations(),
                 "The session must close after the successful publication completes");
+    }
+
+    void DestroyWithPendingFirstCancellation(const SceneShaderArtifacts& shaders)
+    {
+        rhi::test::TestDevice device{rhi::BindlessDesc{64, 8}};
+        auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
+        Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        CancelControl cancel;
+        auto session = Take(SceneSession::Create(device.GetDevice(), scene, shaders));
+        device.RejectNextSubmit();
+        const auto result = session->Publish();
+        const auto* error = std::get_if<SceneSessionError>(&result);
+        Require(error && error->kind == SceneSessionErrorKind::CancellationPending &&
+                    !session->GetState().publishedRevision && cancel.attempts == 1,
+                "The first publication must leave a pending cancellation and no published state");
+        // The parent checks the assertion on stderr. Exit without an OS crash dialog.
+#if defined(_MSC_VER)
+        _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
+        std::signal(SIGABRT, [](int) { std::_Exit(1); });
+        session.reset();
     }
 
     void CheckPoll(const SceneShaderArtifacts& shaders)
@@ -463,7 +486,7 @@ int main(int argc, char** argv)
 try
 {
     Require(argc == 3, "usage: render-scene-session poll|close|timeout|fault|diagnostics|"
-                       "publish-failure <shader directory>");
+                       "publish-failure|destroy-pending <shader directory>");
     const std::string_view test(argv[1]);
     const std::filesystem::path directory(argv[2]);
     const auto clear = Load(directory / "ClearSceneTable.orsc");
@@ -489,6 +512,10 @@ try
     else if (test == "publish-failure")
     {
         CheckPublishFailureClassification(shaders);
+    }
+    else if (test == "destroy-pending")
+    {
+        DestroyWithPendingFirstCancellation(shaders);
     }
     else
     {

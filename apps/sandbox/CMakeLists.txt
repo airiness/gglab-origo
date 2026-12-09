@@ -103,7 +103,7 @@ target_compile_definitions(origo-sandbox PRIVATE
     ORIGO_SANDBOX_HAS_OVERLAY=$<BOOL:${ORIGO_BUILD_SANDBOX_OVERLAY}>)
 if(WIN32)
     target_sources(origo-sandbox PRIVATE Win32ExecutableDirectory.cpp WindowHost.cpp)
-    target_link_libraries(origo-sandbox PRIVATE user32)
+    target_link_libraries(origo-sandbox PRIVATE origo::platform)
     origo_exclude_sources(LinuxExecutableDirectory.cpp UnsupportedExecutableDirectory.cpp)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(origo-sandbox PRIVATE LinuxExecutableDirectory.cpp)

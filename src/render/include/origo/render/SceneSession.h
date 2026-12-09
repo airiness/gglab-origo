@@ -122,6 +122,7 @@ namespace origo::render
     public:
         [[nodiscard]] static std::variant<std::unique_ptr<SceneSession>, SceneSessionError>
         Create(rhi::Device& device, RenderScene& scene, const SceneShaderArtifacts& shaders);
+        // Close must permit destruction after publication or while settlement is required.
         ~SceneSession();
 
         SceneSession(const SceneSession&) = delete;

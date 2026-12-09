@@ -1,0 +1,282 @@
+#include <origo/platform/Win32Window.h>
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <limits>
+#include <utility>
+#include <vector>
+
+namespace origo::platform
+{
+    namespace
+    {
+        constexpr DWORD kWindowStyle = WS_OVERLAPPEDWINDOW;
+
+        WindowError LastError(std::string_view operation)
+        {
+            return {operation, GetLastError()};
+        }
+    }
+
+    struct Win32Window::Impl
+    {
+        ~Impl()
+        {
+            if (window)
+            {
+                SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+                DestroyWindow(window);
+            }
+        }
+
+        void Record(WindowEvent event) noexcept
+        {
+            try
+            {
+                pending.push_back(std::move(event));
+            }
+            catch (...)
+            {
+                // Report the allocation failure at the pump boundary instead of unwinding Win32.
+                eventStorageFailed = true;
+            }
+        }
+
+        void RecordButton(HWND handle, PointerButton button, bool pressed, WPARAM state,
+                          LPARAM position) noexcept
+        {
+            Record(PointerButtonChanged{button, pressed, GET_X_LPARAM(position),
+                                        GET_Y_LPARAM(position)});
+            if (!capturePointerOnPress)
+            {
+                return;
+            }
+            if (pressed)
+            {
+                SetCapture(handle);
+            }
+            else if ((state & (MK_LBUTTON | MK_MBUTTON | MK_RBUTTON)) == 0 &&
+                     GetCapture() == handle)
+            {
+                ReleaseCapture();
+            }
+        }
+
+        static LRESULT CALLBACK HandleMessage(HWND handle, UINT message, WPARAM wparam,
+                                              LPARAM lparam) noexcept
+        {
+            if (message == WM_NCCREATE)
+            {
+                const auto* created = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+                SetWindowLongPtrW(handle, GWLP_USERDATA,
+                                  reinterpret_cast<LONG_PTR>(created->lpCreateParams));
+            }
+            auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(handle, GWLP_USERDATA));
+            if (!self)
+            {
+                return DefWindowProcW(handle, message, wparam, lparam);
+            }
+
+            switch (message)
+            {
+            case WM_CLOSE:
+                // The host tears down presentation before releasing the window.
+                self->Record(WindowCloseRequested{});
+                return 0;
+            case WM_SIZE:
+                if (wparam == SIZE_MINIMIZED)
+                {
+                    self->Record(WindowMinimized{});
+                }
+                break;
+            case WM_SETFOCUS:
+            case WM_KILLFOCUS:
+                self->Record(FocusChanged{message == WM_SETFOCUS});
+                break;
+            case WM_MOUSEMOVE:
+            {
+                TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE, handle, 0};
+                TrackMouseEvent(&tracking);
+                self->Record(PointerMoved{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+                break;
+            }
+            case WM_MOUSELEAVE:
+                self->Record(PointerLeft{});
+                break;
+            case WM_LBUTTONDOWN:
+            case WM_LBUTTONUP:
+                self->RecordButton(handle, PointerButton::Left, message == WM_LBUTTONDOWN, wparam,
+                                   lparam);
+                break;
+            case WM_MBUTTONDOWN:
+            case WM_MBUTTONUP:
+                self->RecordButton(handle, PointerButton::Middle, message == WM_MBUTTONDOWN, wparam,
+                                   lparam);
+                break;
+            case WM_RBUTTONDOWN:
+            case WM_RBUTTONUP:
+                self->RecordButton(handle, PointerButton::Right, message == WM_RBUTTONDOWN, wparam,
+                                   lparam);
+                break;
+            case WM_CAPTURECHANGED:
+                self->Record(PointerCaptureLost{});
+                break;
+            case WM_KEYDOWN:
+            case WM_KEYUP:
+            case WM_SYSKEYDOWN:
+            case WM_SYSKEYUP:
+                self->Record(KeyChanged{
+                    static_cast<Win32Key>(wparam), static_cast<uint8_t>((lparam >> 16) & 0xff),
+                    (lparam & (1 << 24)) != 0, message == WM_KEYDOWN || message == WM_SYSKEYDOWN});
+                break;
+            case WM_CHAR:
+                self->Record(TextInput{static_cast<char16_t>(wparam)});
+                break;
+            }
+            return DefWindowProcW(handle, message, wparam, lparam);
+        }
+
+        HWND window = nullptr;
+        HINSTANCE instance = nullptr;
+        bool showWithoutActivation = false;
+        bool capturePointerOnPress = true;
+        bool eventStorageFailed = false;
+        std::vector<WindowEvent> pending;
+        std::vector<WindowEvent> delivered;
+    };
+
+    Win32Window::Win32Window(std::unique_ptr<Impl> impl) : m_Impl(std::move(impl))
+    {
+    }
+
+    Win32Window::~Win32Window() = default;
+
+    std::variant<std::unique_ptr<Win32Window>, WindowError>
+    Win32Window::Create(const Win32WindowDesc& desc)
+    {
+        const HINSTANCE instance = GetModuleHandleW(nullptr);
+        if (!instance)
+        {
+            return LastError("GetModuleHandleW");
+        }
+        WNDCLASSW windowClass{};
+        windowClass.lpfnWndProc = Impl::HandleMessage;
+        windowClass.hInstance = instance;
+        windowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        windowClass.lpszClassName = desc.className;
+        if (!RegisterClassW(&windowClass))
+        {
+            const auto error = LastError("RegisterClassW");
+            WNDCLASSW registered{};
+            if (error.nativeCode != ERROR_CLASS_ALREADY_EXISTS ||
+                !GetClassInfoW(instance, desc.className, &registered) ||
+                registered.lpfnWndProc != windowClass.lpfnWndProc)
+            {
+                return error;
+            }
+        }
+
+        const DWORD extendedStyle = desc.showWithoutActivation ? WS_EX_NOACTIVATE : 0;
+        RECT border{};
+        if (!AdjustWindowRectEx(&border, kWindowStyle, FALSE, extendedStyle))
+        {
+            return LastError("AdjustWindowRectEx");
+        }
+        const int64_t width = int64_t{desc.clientExtent.width} + border.right - border.left;
+        const int64_t height = int64_t{desc.clientExtent.height} + border.bottom - border.top;
+        if (desc.clientExtent.width == 0 || desc.clientExtent.height == 0 ||
+            width > std::numeric_limits<int>::max() || height > std::numeric_limits<int>::max())
+        {
+            return WindowError{"create window", ERROR_INVALID_PARAMETER};
+        }
+
+        auto impl = std::make_unique<Impl>();
+        impl->instance = instance;
+        impl->showWithoutActivation = desc.showWithoutActivation;
+        impl->capturePointerOnPress = desc.capturePointerOnPress;
+        impl->window =
+            CreateWindowExW(extendedStyle, desc.className, desc.title, kWindowStyle, CW_USEDEFAULT,
+                            CW_USEDEFAULT, static_cast<int>(width), static_cast<int>(height),
+                            nullptr, nullptr, instance, impl.get());
+        if (!impl->window)
+        {
+            return LastError("CreateWindowExW");
+        }
+        return std::unique_ptr<Win32Window>(new Win32Window(std::move(impl)));
+    }
+
+    std::optional<WindowError> Win32Window::Show()
+    {
+        if (!m_Impl->showWithoutActivation)
+        {
+            ShowWindow(m_Impl->window, SW_SHOWNORMAL);
+        }
+        else if (!SetWindowPos(m_Impl->window, HWND_BOTTOM, 0, 0, 0, 0,
+                               SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE))
+        {
+            return LastError("SetWindowPos (background window)");
+        }
+        return {};
+    }
+
+    NativeWindowHandle Win32Window::GetNativeHandle() const
+    {
+        return {m_Impl->window, m_Impl->instance};
+    }
+
+    std::variant<ClientExtent, WindowError> Win32Window::GetClientExtent() const
+    {
+        RECT client{};
+        if (!GetClientRect(m_Impl->window, &client))
+        {
+            return LastError("GetClientRect");
+        }
+        if (IsIconic(m_Impl->window))
+        {
+            return ClientExtent{};
+        }
+        return ClientExtent{static_cast<uint32_t>(client.right),
+                            static_cast<uint32_t>(client.bottom)};
+    }
+
+    std::variant<std::span<const WindowEvent>, WindowError> Win32Window::PumpEvents()
+    {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+        {
+            if (message.message == WM_QUIT)
+            {
+                m_Impl->Record(WindowThreadQuit{});
+                break;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        if (m_Impl->eventStorageFailed)
+        {
+            return WindowError{"record window events", ERROR_NOT_ENOUGH_MEMORY};
+        }
+        m_Impl->delivered.clear();
+        m_Impl->delivered.swap(m_Impl->pending);
+        return std::span<const WindowEvent>(m_Impl->delivered);
+    }
+
+    std::optional<WindowError> Win32Window::WaitForEvents(std::optional<uint32_t> timeoutMs)
+    {
+        if (!m_Impl->pending.empty() || m_Impl->eventStorageFailed)
+        {
+            return {};
+        }
+        const DWORD timeout = timeoutMs ? std::min<DWORD>(*timeoutMs, INFINITE - 1) : INFINITE;
+        if (MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) ==
+            WAIT_FAILED)
+        {
+            return LastError("MsgWaitForMultipleObjectsEx");
+        }
+        return {};
+    }
+}
