@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <format>
+#include <new>
 
 namespace origo::render::detail
 {
@@ -30,10 +31,10 @@ namespace origo::render::detail
                    error.kind == rhi::RhiErrorKind::DeviceLost;
         }
 
-        SceneGpuResult<SceneV1> RecordAndSubmit(SceneGpu::Work& work)
+        SceneGpuResult<SceneV1> RecordAndSubmit(SceneGpu::Work& work, bool includeGraphDiagnostics)
         {
             return std::visit(
-                [&work](auto&& recorded) -> SceneGpuResult<SceneV1>
+                [&work, includeGraphDiagnostics](auto&& recorded) -> SceneGpuResult<SceneV1>
                 {
                     if constexpr (std::is_same_v<std::decay_t<decltype(recorded)>, std::monostate>)
                     {
@@ -50,7 +51,7 @@ namespace origo::render::detail
                                     return std::move(submitted);
                                 }
                             },
-                            work.Submit());
+                            work.Submit(includeGraphDiagnostics));
                     }
                     else
                     {
@@ -625,7 +626,7 @@ namespace origo::render::detail
         --m_Gpu.m_Outstanding;
     }
 
-    SceneGpuSubmission SceneGpu::Work::Submit()
+    SceneGpuSubmission SceneGpu::Work::Submit(bool includeGraphDiagnostics)
     {
         if (m_Phase != Phase::Recorded || m_Gpu.m_Active != this ||
             !m_Gpu.m_Frames->CanSubmit(m_Frame->token))
@@ -641,6 +642,21 @@ namespace origo::render::detail
         const auto& commands = m_Batch->GetRunRecord().commands;
         const auto clears = std::ranges::count(commands, kClear, &rg::RecordedCommand::name);
         const auto scatters = std::ranges::count(commands, kScatter, &rg::RecordedCommand::name);
+        std::shared_ptr<SceneGraphDiagnostics> snapshot;
+        SceneGraphDiagnosticsResult diagnostics;
+        if (includeGraphDiagnostics)
+        {
+            try
+            {
+                snapshot = std::make_shared<SceneGraphDiagnostics>(
+                    SceneGraphDiagnostics{rg::SnapshotGraph(*m_Plan, m_Batch->GetSynchronization()),
+                                          m_Batch->GetRunRecord()});
+            }
+            catch (const std::bad_alloc&)
+            {
+                diagnostics = SceneError{SceneErrorKind::OutOfMemory, "capture scene graph", {}};
+            }
+        }
         auto submitted = m_Batch->Submit();
         if (auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&submitted))
         {
@@ -656,6 +672,11 @@ namespace origo::render::detail
 
         auto& graph = std::get<rg::SubmittedGraph>(submitted);
         const auto point = graph.point;
+        if (snapshot)
+        {
+            snapshot->run.point = m_Batch->GetRunRecord().point;
+            diagnostics = std::shared_ptr<const SceneGraphDiagnostics>(std::move(snapshot));
+        }
         m_Gpu.m_Frames->CommitSubmitted(m_Frame->token, point);
         scene.CommitSubmitted(std::get<RenderScene::Impl::SubmitPermit>(std::move(admitted)),
                               {kSceneGraphicsQueue, point.GetValue()});
@@ -675,7 +696,8 @@ namespace origo::render::detail
                        m_Graph->probe.TakeReadbacks(std::move(graph.readbacks)),
                        std::move(graph.captures),
                        std::move(m_Frame->uploadSlots),
-                       std::move(m_Frame->scatter.batches)};
+                       std::move(m_Frame->scatter.batches),
+                       std::move(diagnostics)};
         ReleaseSettled();
         return output;
     }
@@ -704,13 +726,15 @@ namespace origo::render::detail
         return {};
     }
 
-    SceneGpuResult<SceneV1> SceneGpu::Publish(std::span<const SceneProbeQuery> queries)
+    SceneGpuResult<SceneV1> SceneGpu::Publish(std::span<const SceneProbeQuery> queries,
+                                              bool includeGraphDiagnostics)
     {
-        return Publish(queries, nullptr);
+        return Publish(queries, nullptr, includeGraphDiagnostics);
     }
 
     SceneGpuResult<SceneV1> SceneGpu::Publish(std::span<const SceneProbeQuery> queries,
-                                              rg::CapturePool* clearCapture)
+                                              rg::CapturePool* clearCapture,
+                                              bool includeGraphDiagnostics)
     {
         if (auto error = AdvancePublishCancellation())
         {
@@ -722,7 +746,7 @@ namespace origo::render::detail
                 if constexpr (std::is_same_v<std::decay_t<decltype(prepared)>,
                                              std::unique_ptr<Work>>)
                 {
-                    auto result = RecordAndSubmit(*prepared);
+                    auto result = RecordAndSubmit(*prepared, includeGraphDiagnostics);
                     if (std::holds_alternative<SceneV1>(result))
                     {
                         return result;

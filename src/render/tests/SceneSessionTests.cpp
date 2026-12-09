@@ -4,6 +4,7 @@
 
 #include <origo/rhi/test/TestDevice.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -107,9 +108,9 @@ namespace
 
     struct Fixture
     {
-        explicit Fixture(const SceneShaderArtifacts& shaders)
+        explicit Fixture(const SceneShaderArtifacts& shaders, bool includeGraphDiagnostics = false)
             : session(Take(SceneSession::Create(device.GetDevice(), scene, shaders))),
-              first(Take(session->Publish(std::span(&request, 1))))
+              first(Take(session->Publish(std::span(&request, 1), includeGraphDiagnostics)))
         {
             Require(first.probeStatus == SceneProbeStatus::Submitted && first.sequence == 1,
                     "A must enter the queue with a probe");
@@ -117,19 +118,21 @@ namespace
             SceneGpuTestAccess::ScriptCancellation(SceneSessionTestAccess::GetGpu(*session),
                                                    CancelControl::Cancel, &cancel);
             device.RejectNextSubmit();
-            const auto outcome = session->Publish();
+            const auto outcome = session->Publish({}, includeGraphDiagnostics);
             const auto* error = std::get_if<SceneSessionError>(&outcome);
             Require(error && error->kind == SceneSessionErrorKind::CancellationPending &&
                         cancel.attempts == 1,
                     "B must be rejected and retain its pending cancellation");
         }
 
-        void CompleteProbe()
+        void CompleteProbe() { CompleteProbe(first, 4); }
+
+        void CompleteProbe(const ScenePublishReceipt& publication, float x)
         {
             SceneAbi::ProbeResult data{};
             data.valid = 1;
-            data.revisionLow = static_cast<uint32_t>(first.revision);
-            data.serialLow = static_cast<uint32_t>(first.sequence);
+            data.revisionLow = static_cast<uint32_t>(publication.revision);
+            data.serialLow = static_cast<uint32_t>(publication.sequence);
             data.instanceSlot = instance.GetSlot();
             data.instanceGeneration = instance.GetGeneration();
             data.geometrySlot = geometry.GetSlot();
@@ -138,9 +141,9 @@ namespace
             data.materialGeneration = material.GetGeneration();
             data.flags = SceneAbi::kRasterEnabled;
             data.baseColor = {{0.25f, 0.5f, 0.75f, 1.0f}};
-            data.transformedPoint = {{4, 2, 3, 1}};
+            data.transformedPoint = {{x, 2, 3, 1}};
             device.SetNextReadbackBytes(std::as_bytes(std::span(&data, 1)));
-            device.Complete(first.point);
+            device.Complete(publication.point);
         }
 
         void CheckReadback(const ScenePollResult& polled) const
@@ -304,12 +307,107 @@ namespace
         Require(shutdown && shutdown->kind == kind && !fixture.device.HasBackendViolations(),
                 "RHI must accept teardown after CPU settlement and return the same fault");
     }
+
+    const SceneGraphDiagnostics& CheckRecordedPoint(const ScenePublishReceipt& receipt,
+                                                    const rhi::Queue& queue)
+    {
+        const auto* snapshot =
+            std::get_if<std::shared_ptr<const SceneGraphDiagnostics>>(&receipt.graphDiagnostics);
+        Require(snapshot && *snapshot, "A requested V1 must include graph diagnostics");
+        const auto& point = (*snapshot)->run.point;
+        Require(point && queue.Owns(*point) && queue.Owns(receipt.point) &&
+                    point->GetValue() == receipt.point.GetValue(),
+                "The graph run and publication must carry the same submitted queue point");
+        return **snapshot;
+    }
+
+    void CheckGraphDiagnostics(const SceneShaderArtifacts& shaders)
+    {
+        namespace rg = rendergraph;
+        Fixture fixture(shaders, true);
+        auto& session = *fixture.session;
+        auto& queue = fixture.device.GetDevice().GetGraphicsQueue();
+        const auto& first = CheckRecordedPoint(fixture.first, queue);
+        Require(Take(queue.Query(*first.run.point)) == rhi::CompletionStatus::Pending,
+                "The recorded point must refer to A even before A completes");
+        const auto copy = std::ranges::find(first.graph.passes, "Copy scene probe result",
+                                            &rg::PlannedPass::name);
+        Require(copy != first.graph.passes.end(), "A's plan must include the probe copy");
+        const auto copyPass = static_cast<rg::PassIndex>(copy - first.graph.passes.begin());
+        Require(std::ranges::find(first.run.passes, copyPass) != first.run.passes.end() &&
+                    std::ranges::count(first.run.commands, "Clear scene table",
+                                       &rg::RecordedCommand::name) == 4 &&
+                    std::ranges::count(first.run.commands, "Probe scene",
+                                       &rg::RecordedCommand::name) == 1,
+                "A's run must show the recorded copy and dispatches");
+
+        const auto probeBarrier = [&](const rg::PlannedBarrier& barrier)
+        {
+            return !barrier.beforePass &&
+                   barrier.resource == copy->accesses.back().input.resource &&
+                   barrier.source ==
+                       rhi::AccessScope{rhi::PipelineStage::Copy, rhi::Access::CopyWrite} &&
+                   barrier.destination ==
+                       rhi::AccessScope{rhi::PipelineStage::Host, rhi::Access::HostRead};
+        };
+        Require(std::ranges::any_of(first.graph.synchronization.barriers, probeBarrier) &&
+                    std::ranges::any_of(first.run.barriers, probeBarrier,
+                                        &rg::RecordedBarrier::barrier),
+                "A's snapshot and recorded run must carry the actual probe export barrier");
+
+        fixture.CheckPublication();
+        fixture.cancel.allow = true;
+        fixture.CompleteProbe();
+        const auto polled = session.Poll();
+        fixture.CheckReadback(polled);
+        Require(&CheckRecordedPoint(polled.probes.front().publication, queue) == &first,
+                "The deferred probe must retain A's diagnostics");
+
+        const auto skipped = Take(session.Publish());
+        Require(std::holds_alternative<std::monostate>(skipped.graphDiagnostics),
+                "A publication without a diagnostic request must omit the snapshot");
+        const auto later = Take(session.Publish(std::span(&fixture.request, 1), true));
+        const auto& latest = CheckRecordedPoint(later, queue);
+        Require(later.point.GetValue() > fixture.first.point.GetValue() &&
+                    latest.run.commands.size() == 1 &&
+                    latest.run.commands.front().name == "Probe scene" &&
+                    first.run.allocations.size() == 1 && latest.run.allocations.size() == 1 &&
+                    latest.run.allocations.front().allocation ==
+                        first.run.allocations.front().allocation,
+                "The later no-edit V1 must have its own point and reuse A's probe allocation");
+        const auto reuseBarrier = [&](const rg::PlannedBarrier& barrier)
+        {
+            return barrier.beforePass == latest.run.commands.front().pass &&
+                   barrier.resource == latest.run.allocations.front().resource &&
+                   barrier.source ==
+                       rhi::AccessScope{rhi::PipelineStage::Copy, rhi::Access::CopyRead} &&
+                   barrier.destination == rhi::AccessScope{rhi::PipelineStage::ComputeShader,
+                                                           rhi::Access::ShaderReadWrite};
+        };
+        Require(std::ranges::any_of(latest.graph.synchronization.barriers, reuseBarrier) &&
+                    std::ranges::any_of(latest.run.barriers, reuseBarrier,
+                                        &rg::RecordedBarrier::barrier),
+                "The captured plan must show the actual dependency from the pool's prior use");
+        fixture.CompleteProbe(later, 8);
+        const auto laterReadback = session.Poll();
+        Require(laterReadback.probes.size() == 1 &&
+                    &CheckRecordedPoint(laterReadback.probes.front().publication, queue) == &latest,
+                "The later probe must retain the newer publication diagnostics");
+        Require(session.Close().canDestroy, "The diagnosed session must close after completion");
+        fixture.session.reset();
+        Require(first.run.point->GetValue() == fixture.first.point.GetValue() &&
+                    !first.run.commands.empty() &&
+                    Take(queue.Query(*first.run.point)) == rhi::CompletionStatus::Completed &&
+                    !fixture.device.HasBackendViolations(),
+                "A's value snapshot must survive later submissions and session destruction");
+    }
 }
 
 int main(int argc, char** argv)
 try
 {
-    Require(argc == 3, "usage: render-scene-session poll|close|timeout|fault <shader directory>");
+    Require(argc == 3,
+            "usage: render-scene-session poll|close|timeout|fault|diagnostics <shader directory>");
     const std::string_view test(argv[1]);
     const std::filesystem::path directory(argv[2]);
     const auto clear = Load(directory / "ClearSceneTable.orsc");
@@ -327,6 +425,10 @@ try
     else if (test == "timeout")
     {
         CheckTimeout(shaders);
+    }
+    else if (test == "diagnostics")
+    {
+        CheckGraphDiagnostics(shaders);
     }
     else
     {

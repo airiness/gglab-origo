@@ -904,6 +904,11 @@ namespace origo::rendergraph
         {
             return *error;
         }
+        return SnapshotGraph(plan, std::get<SynchronizationPlan>(std::move(sync)));
+    }
+
+    GraphSnapshot SnapshotGraph(const ExecutionPlan& plan, SynchronizationPlan synchronization)
+    {
         const auto resources = plan.GetResources();
         const auto passes = plan.GetPasses();
         const auto exports = plan.GetExports();
@@ -914,7 +919,7 @@ namespace origo::rendergraph
                                .finalContents = {contents.begin(), contents.end()},
                                .lifetimes =
                                    std::vector<std::optional<ResourceLifetime>>(resources.size()),
-                               .synchronization = std::get<SynchronizationPlan>(std::move(sync))};
+                               .synchronization = std::move(synchronization)};
         for (size_t pass = 0; pass < passes.size(); ++pass)
         {
             for (const auto& access : passes[pass].accesses)

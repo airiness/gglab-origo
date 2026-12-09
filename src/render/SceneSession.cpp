@@ -109,7 +109,7 @@ namespace origo::render
     }
 
     std::variant<ScenePublishReceipt, SceneSessionError>
-    SceneSession::Publish(std::span<const SceneProbeRequest> probes)
+    SceneSession::Publish(std::span<const SceneProbeRequest> probes, bool includeGraphDiagnostics)
     {
         auto& impl = *m_Impl;
         if (impl.fault)
@@ -170,8 +170,10 @@ namespace origo::render
                 if constexpr (std::is_same_v<decltype(result), detail::SceneV1>)
                 {
                     const ScenePublishReceipt receipt{
-                        impl.scene.id,  result.revision,    result.sequence, result.point,
-                        result.uploads, result.uploadBytes, probeStatus};
+                        impl.scene.id,   result.revision,
+                        result.sequence, result.point,
+                        result.uploads,  result.uploadBytes,
+                        probeStatus,     std::move(result.graphDiagnostics)};
                     impl.published = receipt;
                     if (!prepared.empty())
                     {
@@ -197,7 +199,7 @@ namespace origo::render
                     return error;
                 }
             },
-            impl.gpu->Publish(std::span(queries).first(probeCount)));
+            impl.gpu->Publish(std::span(queries).first(probeCount), includeGraphDiagnostics));
     }
 
     SceneSettlement SceneSession::Impl::Report(std::optional<SceneSessionError> diagnostic) const

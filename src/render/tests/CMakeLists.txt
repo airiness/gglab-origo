@@ -102,6 +102,8 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         add_test(NAME settle-render-scene-session-${case} COMMAND render-scene-session ${case}
             "${sceneShaderDeploy}/SceneShaders")
     endforeach()
+    add_test(NAME diagnose-render-scene-session-v1 COMMAND render-scene-session diagnostics
+        "${sceneShaderDeploy}/SceneShaders")
 else()
     origo_exclude_sources(SceneSessionTests.cpp)
 endif()

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <origo/render/RenderScene.h>
+#include <origo/render/SceneGraphDiagnostics.h>
 #include <origo/render/SceneShaderArtifacts.h>
 #include <origo/rendergraph/Capture.h>
 #include <origo/rhi/Queue.h>
@@ -69,6 +70,7 @@ namespace origo::render
         std::array<uint64_t, 4> uploadCounts;
         uint64_t uploadBytes;
         SceneProbeStatus probeStatus;
+        SceneGraphDiagnosticsResult graphDiagnostics{};
     };
 
     struct SceneProbeValue
@@ -137,8 +139,11 @@ namespace origo::render
         // publication and preserves accepted edits. The host may retry without probes after a
         // nonterminal error. After enqueueing succeeds, returning the receipt and taking ownership
         // of the probe readbacks require no further allocations.
+        // A requested graph snapshot or its capture error is attached only to a successful
+        // submission. Failure to capture diagnostics leaves the publication in place.
         [[nodiscard]] std::variant<ScenePublishReceipt, SceneSessionError>
-        Publish(std::span<const SceneProbeRequest> probes = {});
+        Publish(std::span<const SceneProbeRequest> probes = {},
+                bool includeGraphDiagnostics = false);
         [[nodiscard]] ScenePollResult Poll();
         // Stops publication on the first call. Retry after polling and any host-side wait.
         // An expired host wait leaves ownership in place until canDestroy is returned.
