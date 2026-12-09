@@ -1,5 +1,6 @@
 #include "OffscreenCheck.h"
 
+#include "ViewerDiagnostics.h"
 #include "ViewerError.h"
 #include "ViewerScene.h"
 
@@ -12,15 +13,12 @@
 #include <iostream>
 #include <thread>
 
-#include <nlohmann/json.hpp>
-
 namespace origo::viewer
 {
     namespace
     {
         namespace rg = rendergraph;
         using Clock = std::chrono::steady_clock;
-        using Json = nlohmann::json;
         using ErrorKind = render::SceneSessionErrorKind;
         constexpr auto kTimeout = std::chrono::seconds(5);
         constexpr auto kRetryInterval = std::chrono::milliseconds(5);
@@ -30,18 +28,6 @@ namespace origo::viewer
         constexpr std::array<uint8_t, 4> kBackground{16, 24, 32, 255};
         constexpr std::array<float, 4> kClearColor{kBackground[0] / 255.0f, kBackground[1] / 255.0f,
                                                    kBackground[2] / 255.0f, 1.0f};
-
-        void Emit(const Json& record)
-        {
-            std::cout << "ORIGO_VIEWER " << record.dump() << std::endl;
-        }
-
-        template <typename Id> Json ObjectId(Id id)
-        {
-            return {{"scene", id.GetSceneId()},
-                    {"slot", id.GetSlot()},
-                    {"generation", id.GetGeneration()}};
-        }
 
         std::array<float, 4> Components(const glm::vec4& value)
         {
@@ -335,10 +321,7 @@ namespace origo::viewer
         {
             auto& queue = device.GetGraphicsQueue();
             const auto& instances = scene.GetInstances();
-            const std::array requests{render::SceneProbeRequest{instances[0].id, 0},
-                                      render::SceneProbeRequest{instances[0].id, 1},
-                                      render::SceneProbeRequest{instances[1].id, 0},
-                                      render::SceneProbeRequest{instances[1].id, 1}};
+            const auto requests = scene.GetProbeRequests();
             std::vector<render::SceneProbeResult> probes;
             const auto initialRevision = session.GetState().acceptedRevision;
             const auto first = Publish(session, requests, probes);

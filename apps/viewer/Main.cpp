@@ -2,6 +2,7 @@
 #include "SceneShaders.h"
 #include "ViewerError.h"
 #include "win32/ExecutableDirectory.h"
+#include "win32/WindowHost.h"
 
 #include <origo/rhi/Instance.h>
 
@@ -31,6 +32,7 @@ namespace origo::viewer
                 ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
             std::optional<Action> action;
             std::optional<rhi::AdapterRequest> adapter;
+            bool windowDiagnostics = false;
         };
 
         Options Parse(int argc, char** argv)
@@ -60,13 +62,19 @@ namespace origo::viewer
                                      : arg == "--list-adapters" ? Action::ListAdapters
                                                                 : Action::Help;
                 }
+                else if (arg == "--window-diagnostics")
+                {
+                    options.windowDiagnostics = true;
+                }
                 else
                 {
                     throw std::runtime_error(std::format("unknown option {}", arg));
                 }
             }
-            Require(!options.adapter || options.action == Action::Offscreen,
-                    "--adapter requires --offscreen-check");
+            Require(!options.adapter || !options.action || options.action == Action::Offscreen,
+                    "--adapter requires a window or --offscreen-check");
+            Require(!options.windowDiagnostics || !options.action,
+                    "--window-diagnostics requires a window");
             return options;
         }
 
@@ -96,15 +104,23 @@ namespace origo::viewer
         {
             if (options.action == Action::Help)
             {
-                std::cout << "Usage: origo-viewer --offscreen-check [--backend vulkan|d3d12] "
+                std::cout << "Usage: origo-viewer [--offscreen-check] [--backend vulkan|d3d12] "
                              "[--adapter <uuid|luid:hex>]\n"
-                             "       origo-viewer --list-adapters [--backend vulkan|d3d12]\n";
+                             "       origo-viewer --list-adapters [--backend vulkan|d3d12]\n"
+                             "       --window-diagnostics logs window controls and submissions\n";
                 return 0;
             }
-            Require(options.action.has_value(),
-                    "the windowed Viewer is not implemented; use --offscreen-check or --help");
-            auto instance = Take(rhi::Instance::Create({options.backend}));
-            auto candidates = Take(instance.EnumerateAdapters({.bindless = kSceneBindings}));
+            auto window = options.action ? nullptr : CreateViewerWindow(options.windowDiagnostics);
+            auto instance = Take(rhi::Instance::Create({options.backend, window != nullptr}));
+            std::optional<rhi::Surface> surface;
+            if (window)
+            {
+                const auto handle = window->GetNativeHandle();
+                surface.emplace(
+                    Take(rhi::Surface::Create(instance, {handle.hwnd, handle.hinstance})));
+            }
+            const auto* presentation = surface ? &*surface : nullptr;
+            auto candidates = Take(instance.EnumerateAdapters({presentation, kSceneBindings}));
             if (options.action == Action::ListAdapters)
             {
                 Json results = Json::array();
@@ -125,8 +141,12 @@ namespace origo::viewer
                 return kNoAdapter;
             }
             auto device = Take(rhi::CreateOnSelectedAdapter<rhi::Device>(
-                selection, "Viewer device", [&](const rhi::AdapterId& id)
-                { return instance.CreateDevice(id, {.bindless = kSceneBindings}); }));
+                selection, "Viewer device",
+                [&](const rhi::AdapterId& id)
+                {
+                    return instance.CreateDevice(
+                        id, {.presentation = presentation, .bindless = kSceneBindings});
+                }));
             const bool vulkan = options.backend == rhi::BackendKind::Vulkan;
             const Json boot{{"event", "device"},
                             {"backend", vulkan ? "vulkan" : "d3d12"},
@@ -137,9 +157,18 @@ namespace origo::viewer
             std::cout << "ORIGO_VIEWER " << boot.dump() << std::endl;
             try
             {
-                const auto shaderDirectory = GetExecutableDirectory() / "shaders" / "SceneShaders";
-                const auto shaders = SceneShaders::Load(shaderDirectory);
-                RunOffscreenCheck(device, shaders.GetArtifacts());
+                const auto shaderDirectory = GetExecutableDirectory() / "shaders";
+                const auto shaders = SceneShaders::Load(shaderDirectory / "SceneShaders");
+                if (window)
+                {
+                    RunWindow(*window, *surface, device, shaders.GetArtifacts(),
+                              shaderDirectory / "DevtoolsOverlay" / "ImGui.orsc",
+                              options.windowDiagnostics);
+                }
+                else
+                {
+                    RunOffscreenCheck(device, shaders.GetArtifacts());
+                }
             }
             catch (...)
             {

@@ -4,23 +4,28 @@ add_executable(origo-viewer
     Main.cpp
     OffscreenCheck.cpp
     OffscreenCheck.h
+    ViewerDiagnostics.h
     ViewerError.h
     ViewerScene.cpp
     ViewerScene.h
     SceneShaders.cpp
     SceneShaders.h
+    WindowOutput.cpp
+    WindowOutput.h
 )
 if(WIN32)
     target_sources(origo-viewer PRIVATE
         win32/ExecutableDirectory.cpp
         win32/ExecutableDirectory.h
+        win32/WindowHost.cpp
+        win32/WindowHost.h
     )
 endif()
-target_link_libraries(origo-viewer PRIVATE origo::render_session nlohmann_json::nlohmann_json)
+target_link_libraries(origo-viewer PRIVATE origo::render_session origo::platform
+    origo::imgui_renderer origo::graph_inspector nlohmann_json::nlohmann_json)
 target_compile_definitions(origo-viewer PRIVATE ORIGO_VIEWER_BUILD_CONFIGURATION="$<CONFIG>")
 origo_set_msvc_options(origo-viewer)
 set_property(TARGET origo-viewer PROPERTY FOLDER "Apps/Viewer")
-set_property(TARGET origo-viewer PROPERTY VS_DEBUGGER_COMMAND_ARGUMENTS "--offscreen-check")
 origo_source_tree(origo-viewer .)
 
 get_target_property(sceneShaders origo_render ORIGO_SHADER_DEPLOY_DIRECTORY)
@@ -31,10 +36,15 @@ foreach(program IN ITEMS ClearSceneTable ScatterSceneTable ProbeScene)
         "-DOUTPUT=$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders/${program}.orsc"
         -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake")
 endforeach()
-add_custom_target(origo-viewer-scene-shaders ${deployCommands} VERBATIM)
-set_property(TARGET origo-viewer-scene-shaders PROPERTY FOLDER "Build Infrastructure/Shaders")
-add_dependencies(origo-viewer-scene-shaders origo_render-deploy)
-add_dependencies(origo-viewer origo-viewer-scene-shaders)
+get_target_property(imguiShaders origo_imgui_renderer ORIGO_SHADER_DEPLOY_DIRECTORY)
+list(APPEND deployCommands COMMAND "${CMAKE_COMMAND}"
+    "-DINPUT=${imguiShaders}/DevtoolsOverlay/ImGui.orsc"
+    "-DOUTPUT=$<TARGET_FILE_DIR:origo-viewer>/shaders/DevtoolsOverlay/ImGui.orsc"
+    -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake")
+add_custom_target(origo-viewer-shaders ${deployCommands} VERBATIM)
+set_property(TARGET origo-viewer-shaders PROPERTY FOLDER "Build Infrastructure/Shaders")
+add_dependencies(origo-viewer-shaders origo_render-deploy origo_imgui_renderer-deploy)
+add_dependencies(origo-viewer origo-viewer-shaders)
 if(ORIGO_ENABLE_D3D12)
     origo_deploy_agility_sdk(origo-viewer)
 endif()
@@ -52,4 +62,22 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
             set_tests_properties(${testName} PROPERTIES LABELS "gpu;viewer" SKIP_RETURN_CODE 77 TIMEOUT 50)
         endif()
     endforeach()
+endif()
+
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
+    AND "spirv_1_6" IN_LIST viewerProfiles AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(origo-viewer-window-tests tests/WindowOutputTests.cpp
+        SceneShaders.cpp SceneShaders.h ViewerScene.cpp ViewerScene.h
+        ViewerError.h WindowOutput.cpp WindowOutput.h)
+    target_link_libraries(origo-viewer-window-tests PRIVATE origo::render_session
+        origo::imgui_renderer origo_rhi_test_support)
+    origo_set_msvc_options(origo-viewer-window-tests)
+    set_property(TARGET origo-viewer-window-tests PROPERTY FOLDER "Tests/Viewer")
+    origo_source_tree(origo-viewer-window-tests .)
+    add_dependencies(origo-viewer-window-tests origo-viewer-shaders)
+    add_test(NAME origo-viewer-window-settlement COMMAND origo-viewer-window-tests
+        "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders")
+    set_tests_properties(origo-viewer-window-settlement PROPERTIES LABELS "viewer" TIMEOUT 15)
+else()
+    origo_exclude_sources(tests/WindowOutputTests.cpp)
 endif()

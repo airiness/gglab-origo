@@ -59,4 +59,12 @@ namespace origo::viewer
         instance.translation = translation;
         return {};
     }
+
+    std::array<render::SceneProbeRequest, 4> ViewerScene::GetProbeRequests() const
+    {
+        return {{{m_Instances[0].id, 0},
+                 {m_Instances[0].id, 1},
+                 {m_Instances[1].id, 0},
+                 {m_Instances[1].id, 1}}};
+    }
 }

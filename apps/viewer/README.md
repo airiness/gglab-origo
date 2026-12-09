@@ -1,8 +1,12 @@
 # Origo Viewer
 
-The reference Viewer currently provides a standalone, windowless GPU scene check. It does not
-require Sandbox, the shader sample, ImGui, or a desktop window. The window and property panel are
-not implemented yet.
+The standalone reference Viewer publishes a two-instance scene and displays its GPU state in a
+Win32 window. Select **Right**, enter **5** in the **X** translation field, and choose **Apply**.
+The last edit should show a 112-byte upload and its readback should show Right's transformed point
+at `(6, 2, 3, 1)` while Left remains at `(-1, 2, 3, 1)`. **Read GPU** requests a fresh probe group.
+**Inspect graphs** shows the V1 scene publication and V2 output with their own submission points.
+
+## Build and run
 
 From the repository root on Windows, with the VS 2026 toolchain:
 
@@ -11,18 +15,35 @@ cmake --preset windows-vs2026-x64 -B build/viewer-standalone `
     -DORIGO_BUILD_VIEWER=ON -DORIGO_BUILD_SANDBOX=OFF -DORIGO_BUILD_SHADER_SAMPLE=OFF `
     -DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON
 cmake --build build/viewer-standalone --config Develop --target origo-viewer
-.\build\viewer-standalone\Develop\origo-viewer.exe --backend vulkan --offscreen-check
-.\build\viewer-standalone\Develop\origo-viewer.exe --backend d3d12 --offscreen-check
+.\build\viewer-standalone\Develop\origo-viewer.exe --backend vulkan
+.\build\viewer-standalone\Develop\origo-viewer.exe --backend d3d12
 ```
 
-Use the `windows-x64` configure preset for VS 2022. To open the configured project in Visual
-Studio, open `build/viewer-standalone/Origo.sln` (or `Origo.slnx` when the generator emits it).
-`origo-viewer` is the startup target, with `--offscreen-check` set as its debug argument.
+Use the `windows-x64` configure preset for VS 2022. Run `open-vs.bat viewer` to open the
+Viewer workspace with `origo-viewer` as its startup target.
 Keep at least one RHI backend enabled; `--backend` defaults to Vulkan when built, otherwise D3D12.
 Use `--list-adapters` to see the candidate IDs and `--adapter` to select a specific device.
-The shader containers in `shaders/SceneShaders/` are resolved relative to the executable, not the
-current working directory. Keep them next to the executable together with the `D3D12/` deployment
-when that backend is built.
+Shader containers in `shaders/SceneShaders/` and `shaders/DevtoolsOverlay/` are resolved
+relative to the executable. Keep both directories next to the executable along with the
+`D3D12/` deployment when that backend is built.
+
+## Verification
+
+The window checker drives the actual property controls, verifies the same-V1 GPU values and
+graph records, and exercises resize, minimize, restore, and close. It saves the native validation
+log and JSON manifest in a new directory for each backend.
+
+```powershell
+python -B apps/viewer/tests/run_window_check.py `
+    --viewer build/viewer-standalone/Develop/origo-viewer.exe --backend vulkan `
+    --output build/viewer-standalone/window-vulkan
+python -B apps/viewer/tests/run_window_check.py `
+    --viewer build/viewer-standalone/Develop/origo-viewer.exe --backend d3d12 `
+    --output build/viewer-standalone/window-d3d12
+ctest --test-dir build/viewer-standalone -C Develop -R origo-viewer-window-settlement --output-on-failure
+```
+
+Pass `--offscreen-check` to run the fixed GPU scene sequence without a window.
 
 The check creates two instances sharing one geometry and two materials. It publishes both, moves
 Right, and publishes again without an edit. Twelve GPU probes must match the original submission,

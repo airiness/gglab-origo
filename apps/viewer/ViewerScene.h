@@ -1,6 +1,6 @@
 #pragma once
 
-#include <origo/render/RenderScene.h>
+#include <origo/render/SceneSession.h>
 
 #include <array>
 #include <string_view>
@@ -21,7 +21,7 @@ namespace origo::viewer
         glm::vec3 translation;
     };
 
-    // Application state, shared by the fixed check and the future property panel.
+    // Application state shared by the fixed check and the property panel.
     class ViewerScene
     {
     public:
@@ -33,6 +33,7 @@ namespace origo::viewer
             return m_Instances;
         }
         [[nodiscard]] const SceneInstance& GetSelected() const;
+        [[nodiscard]] std::array<render::SceneProbeRequest, 4> GetProbeRequests() const;
         [[nodiscard]] render::GeometryId GetGeometry() const { return m_Geometry; }
         [[nodiscard]] const std::array<render::MaterialId, 2>& GetMaterials() const
         {

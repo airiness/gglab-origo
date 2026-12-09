@@ -25,6 +25,7 @@ namespace origo::rhi::test
         [[nodiscard]] size_t GetPresentAttempts() const;
         void FailNextPipeline();
         [[nodiscard]] const std::vector<DrawArguments>& GetRecordedDraws() const;
+        void FailNextBegin();
         void FailNextEnd();
         void FailNextReset(RhiErrorKind kind = RhiErrorKind::Backend);
         void FailNextSubmit(RhiErrorKind fault);

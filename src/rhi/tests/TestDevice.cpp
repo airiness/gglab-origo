@@ -90,6 +90,13 @@ namespace origo::rhi::test
         return m_Impl->gpu.draws;
     }
 
+    void TestDevice::FailNextBegin()
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::Begin, gpu.CountCalls(fake::Operation::Begin) + 1,
+                 RhiError{"fake begin", "recording could not be started"});
+    }
+
     void TestDevice::FailNextEnd()
     {
         auto& gpu = m_Impl->gpu;
