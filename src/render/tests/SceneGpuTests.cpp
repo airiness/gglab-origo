@@ -1448,8 +1448,8 @@ namespace
 
         fixture.RejectNextSubmit();
         const auto rejected = gpu->Publish({});
-        const auto* rejection = std::get_if<rhi::RhiError>(&rejected);
-        Require(rejection && rejection->operation == "fake submit" && !state.published &&
+        const auto* rejection = std::get_if<rg::SubmitNotEnqueued>(&rejected);
+        Require(rejection && rejection->error.operation == "fake submit" && !state.published &&
                     state.v1Sequence == 0 && fixture.GetSubmitAttempts() == 1,
                 "Publish must report the rejection and cancel the unsubmitted first V1");
 

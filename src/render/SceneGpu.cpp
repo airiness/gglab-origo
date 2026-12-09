@@ -31,27 +31,16 @@ namespace origo::render::detail
                    error.kind == rhi::RhiErrorKind::DeviceLost;
         }
 
-        SceneGpuResult<SceneV1> RecordAndSubmit(SceneGpu::Work& work, bool includeGraphDiagnostics)
+        SceneGpuPublishResult RecordAndSubmit(SceneGpu::Work& work, bool includeGraphDiagnostics)
         {
             return std::visit(
-                [&work, includeGraphDiagnostics](auto&& recorded) -> SceneGpuResult<SceneV1>
+                [&work, includeGraphDiagnostics](auto&& recorded) -> SceneGpuPublishResult
                 {
                     if constexpr (std::is_same_v<std::decay_t<decltype(recorded)>, std::monostate>)
                     {
-                        return std::visit(
-                            [](auto&& submitted) -> SceneGpuResult<SceneV1>
-                            {
-                                if constexpr (std::is_same_v<std::decay_t<decltype(submitted)>,
-                                                             rg::SubmitNotEnqueued>)
-                                {
-                                    return std::move(submitted.error);
-                                }
-                                else
-                                {
-                                    return std::move(submitted);
-                                }
-                            },
-                            work.Submit(includeGraphDiagnostics));
+                        return std::visit([](auto&& submitted) -> SceneGpuPublishResult
+                                          { return std::move(submitted); },
+                                          work.Submit(includeGraphDiagnostics));
                     }
                     else
                     {
@@ -723,22 +712,22 @@ namespace origo::render::detail
         return {};
     }
 
-    SceneGpuResult<SceneV1> SceneGpu::Publish(std::span<const SceneProbeQuery> queries,
-                                              bool includeGraphDiagnostics)
+    SceneGpuPublishResult SceneGpu::Publish(std::span<const SceneProbeQuery> queries,
+                                            bool includeGraphDiagnostics)
     {
         return Publish(queries, nullptr, includeGraphDiagnostics);
     }
 
-    SceneGpuResult<SceneV1> SceneGpu::Publish(std::span<const SceneProbeQuery> queries,
-                                              rg::CapturePool* clearCapture,
-                                              bool includeGraphDiagnostics)
+    SceneGpuPublishResult SceneGpu::Publish(std::span<const SceneProbeQuery> queries,
+                                            rg::CapturePool* clearCapture,
+                                            bool includeGraphDiagnostics)
     {
         if (auto error = AdvancePublishCancellation())
         {
             return std::move(*error);
         }
         return std::visit(
-            [&](auto&& prepared) -> SceneGpuResult<SceneV1>
+            [&](auto&& prepared) -> SceneGpuPublishResult
             {
                 if constexpr (std::is_same_v<std::decay_t<decltype(prepared)>,
                                              std::unique_ptr<Work>>)

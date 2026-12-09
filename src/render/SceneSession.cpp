@@ -23,9 +23,9 @@ namespace origo::render
             return {kind, error};
         }
 
-        SceneSessionError MakeError(rhi::RhiError error)
+        SceneSessionError MakeError(rhi::RhiError error,
+                                    SceneSessionErrorKind kind = SceneSessionErrorKind::InvalidWork)
         {
-            auto kind = SceneSessionErrorKind::InvalidWork;
             if (error.kind == rhi::RhiErrorKind::DeviceLost ||
                 error.kind == rhi::RhiErrorKind::ExecutionUnknown)
             {
@@ -36,6 +36,11 @@ namespace origo::render
                 kind = SceneSessionErrorKind::Retry;
             }
             return {kind, std::move(error)};
+        }
+
+        SceneSessionError MakeError(rendergraph::SubmitNotEnqueued rejected)
+        {
+            return MakeError(std::move(rejected.error), SceneSessionErrorKind::Retry);
         }
 
         SceneSessionError MakeError(const detail::SceneStorageError&)

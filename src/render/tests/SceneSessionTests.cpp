@@ -170,6 +170,57 @@ namespace
         CancelControl cancel;
     };
 
+    void CheckPublishFailureClassification(const SceneShaderArtifacts& shaders)
+    {
+        rhi::test::TestDevice device{rhi::BindlessDesc{64, 8}};
+        auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
+        const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto session = Take(SceneSession::Create(device.GetDevice(), scene, shaders));
+        const auto checkUnpublished = [&]
+        {
+            const auto state = session->GetState();
+            const auto settlement = session->Poll().settlement;
+            Require(
+                !state.publishedRevision && state.sequence == 0 &&
+                    !settlement.cancellationPending && !settlement.pendingPoint &&
+                    device.GetLastSubmittedValue() == 0 && device.GetSubmitAttempts() == 1,
+                "Failed publications must leave no revision, pending cancellation or GPU point");
+        };
+
+        device.RejectNextSubmit();
+        const auto rejected = session->Publish();
+        const auto* rejection = std::get_if<SceneSessionError>(&rejected);
+        const auto* submitCause =
+            rejection ? std::get_if<rhi::RhiError>(&rejection->cause) : nullptr;
+        Require(rejection && rejection->kind == SceneSessionErrorKind::Retry && submitCause &&
+                    submitCause->kind == rhi::RhiErrorKind::Backend &&
+                    submitCause->operation == "fake submit" &&
+                    submitCause->message == "not enqueued",
+                "A definitely rejected submission must return Retry with the original cause");
+        checkUnpublished();
+
+        Require(!scene.SetMaterialColor(material, {0, 1, 0, 1}), "Could not stage the next edit");
+        device.FailNextEnd();
+        const auto unfinished = session->Publish();
+        const auto* failure = std::get_if<SceneSessionError>(&unfinished);
+        const auto* endCause = failure ? std::get_if<rhi::RhiError>(&failure->cause) : nullptr;
+        Require(failure && failure->kind == SceneSessionErrorKind::InvalidWork && endCause &&
+                    endCause->kind == rhi::RhiErrorKind::Backend &&
+                    endCause->operation == "fake end",
+                "A command finalization failure must return InvalidWork with the original cause");
+        checkUnpublished();
+
+        Require(!scene.SetMaterialColor(material, {0, 0, 1, 1}), "Could not stage the latest edit");
+        const auto accepted = session->GetState().acceptedRevision;
+        const auto published = Take(session->Publish());
+        Require(published.revision == accepted && published.sequence == 1 &&
+                    published.uploadCounts[2] == 1 && device.GetSubmitAttempts() == 2,
+                "A later publication must upload the latest edit and advance the sequence once");
+        device.Complete(published.point);
+        Require(session->Close().canDestroy && !device.HasBackendViolations(),
+                "The session must close after the successful publication completes");
+    }
+
     void CheckPoll(const SceneShaderArtifacts& shaders)
     {
         Fixture fixture(shaders);
@@ -411,8 +462,8 @@ namespace origo::render::detail
 int main(int argc, char** argv)
 try
 {
-    Require(argc == 3,
-            "usage: render-scene-session poll|close|timeout|fault|diagnostics <shader directory>");
+    Require(argc == 3, "usage: render-scene-session poll|close|timeout|fault|diagnostics|"
+                       "publish-failure <shader directory>");
     const std::string_view test(argv[1]);
     const std::filesystem::path directory(argv[2]);
     const auto clear = Load(directory / "ClearSceneTable.orsc");
@@ -434,6 +485,10 @@ try
     else if (test == "diagnostics")
     {
         CheckGraphDiagnostics(shaders);
+    }
+    else if (test == "publish-failure")
+    {
+        CheckPublishFailureClassification(shaders);
     }
     else
     {

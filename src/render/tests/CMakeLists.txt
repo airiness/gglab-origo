@@ -104,6 +104,8 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
     endforeach()
     add_test(NAME diagnose-render-scene-session-v1 COMMAND render-scene-session diagnostics
         "${sceneShaderDeploy}/SceneShaders")
+    add_test(NAME classify-render-scene-session-publish-failure
+        COMMAND render-scene-session publish-failure "${sceneShaderDeploy}/SceneShaders")
 else()
     origo_exclude_sources(SceneSessionTests.cpp)
 endif()
