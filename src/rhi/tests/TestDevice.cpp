@@ -97,11 +97,11 @@ namespace origo::rhi::test
                  RhiError{"fake end", "recording could not be finalized"});
     }
 
-    void TestDevice::FailNextReset()
+    void TestDevice::FailNextReset(RhiErrorKind kind)
     {
         auto& gpu = m_Impl->gpu;
         gpu.Plan(fake::Operation::Reset, gpu.CountCalls(fake::Operation::Reset) + 1,
-                 RhiError{"fake reset", "command storage could not be reset"});
+                 RhiError{"fake reset", "command storage could not be reset", {}, kind});
     }
 
     void TestDevice::FailNextSubmit(RhiErrorKind fault)
@@ -122,6 +122,19 @@ namespace origo::rhi::test
         gpu.Plan(fake::Operation::WriteBuffer, gpu.CountCalls(fake::Operation::WriteBuffer) + 1,
                  RhiError{"fake write", "host write failed", {}, fault});
     }
+
+    void TestDevice::FailNextQuery(RhiErrorKind fault)
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::Query, gpu.CountCalls(fake::Operation::Query) + 1,
+                 RhiError{"fake query", "graphics completion could not be queried", {}, fault});
+    }
+
+    void TestDevice::SetNextReadbackBytes(std::span<const std::byte> bytes)
+    {
+        m_Impl->gpu.nextReadbackBytes.emplace(bytes.begin(), bytes.end());
+    }
+
     uint64_t TestDevice::GetLastSubmittedValue() const
     {
         return m_Impl->gpu.submitted;
@@ -145,6 +158,14 @@ namespace origo::rhi::test
     size_t TestDevice::GetWaitAttempts() const
     {
         return m_Impl->gpu.CountCalls(fake::Operation::Wait);
+    }
+    size_t TestDevice::GetMapAttempts() const
+    {
+        return m_Impl->gpu.CountCalls(fake::Operation::Map);
+    }
+    bool TestDevice::RetainsNativeDevice() const
+    {
+        return m_Impl->gpu.retainDevice;
     }
     std::span<const std::byte> TestDevice::GetRecordedConstantBytes(size_t command) const
     {

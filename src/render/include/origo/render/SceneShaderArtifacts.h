@@ -1,0 +1,15 @@
+#pragma once
+
+#include <cstddef>
+#include <span>
+
+namespace origo::render
+{
+    // Shader container bytes borrowed for the duration of pipeline creation.
+    struct SceneShaderArtifacts
+    {
+        std::span<const std::byte> clear;
+        std::span<const std::byte> scatter;
+        std::span<const std::byte> probe;
+    };
+}

@@ -3,17 +3,11 @@
 #include "RenderSceneImpl.h"
 #include "SceneProbe.h"
 
+#include <origo/render/SceneShaderArtifacts.h>
 #include <origo/rhi/Pipeline.h>
 
 namespace origo::render::detail
 {
-    struct SceneShaderArtifacts
-    {
-        std::span<const std::byte> clear;
-        std::span<const std::byte> scatter;
-        std::span<const std::byte> probe;
-    };
-
     struct SceneGpuPrograms
     {
         std::array<rhi::OwnedComputePipeline, kSceneTables.size()> clear;
@@ -117,6 +111,11 @@ namespace origo::render::detail
         PrepareRead(std::span<const SceneProbeQuery> queries);
         [[nodiscard]] SceneGpuStatus CollectCompleted();
         [[nodiscard]] std::optional<SceneError> Close();
+        [[nodiscard]] std::optional<rhi::RhiError> AdvancePublishCancellation();
+        [[nodiscard]] bool HasPendingPublishCancellation() const;
+        [[nodiscard]] std::optional<rhi::SyncPoint> GetPendingCompletion() const;
+        [[nodiscard]] uint64_t GetCompletedValue() const { return m_Completed; }
+        void QuarantinePublication() { m_Scene.QuarantinePublication(); }
 
         // Convenience for a V1 recorded and submitted in one call. The host waits only when
         // it wants to map a result. Explicit Work retains a definitely unsubmitted batch.
@@ -166,6 +165,10 @@ namespace origo::render::detail
         size_t m_Outstanding = 0;
         Work* m_Active = nullptr;
         std::unique_ptr<Work> m_PendingPublishCancellation;
+        // Script the batch settlement result in the render fixture. A fault always reaches RHI.
+        std::optional<rhi::RhiError> (*m_CancelBatch)(void*,
+                                                      rendergraph::ExecutionBatch&) = nullptr;
+        void* m_CancelContext = nullptr;
         bool m_Initialized = false;
         bool m_Closed = false;
     };

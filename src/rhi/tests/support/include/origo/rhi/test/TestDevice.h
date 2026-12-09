@@ -26,9 +26,11 @@ namespace origo::rhi::test
         void FailNextPipeline();
         [[nodiscard]] const std::vector<DrawArguments>& GetRecordedDraws() const;
         void FailNextEnd();
-        void FailNextReset();
+        void FailNextReset(RhiErrorKind kind = RhiErrorKind::Backend);
         void FailNextSubmit(RhiErrorKind fault);
         void FailNextWrite(RhiErrorKind fault);
+        void FailNextQuery(RhiErrorKind fault);
+        void SetNextReadbackBytes(std::span<const std::byte> bytes);
         void Complete(SyncPoint point);
         [[nodiscard]] uint64_t GetLastSubmittedValue() const;
         [[nodiscard]] size_t GetSubmitAttempts() const;
@@ -36,6 +38,8 @@ namespace origo::rhi::test
         [[nodiscard]] size_t GetBeginAttempts() const;
         [[nodiscard]] size_t GetWriteAttempts() const;
         [[nodiscard]] size_t GetWaitAttempts() const;
+        [[nodiscard]] size_t GetMapAttempts() const;
+        [[nodiscard]] bool RetainsNativeDevice() const;
         [[nodiscard]] std::span<const std::byte> GetRecordedConstantBytes(size_t command) const;
         [[nodiscard]] std::vector<std::vector<uint32_t>> GetRecordedDescriptorIndices() const;
         [[nodiscard]] bool HasBackendViolations() const;

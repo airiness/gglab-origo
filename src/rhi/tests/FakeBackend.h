@@ -149,6 +149,8 @@ namespace origo::rhi::fake
         // Native rules the shared code broke, such as destroying an object that submitted work
         // still uses.
         std::vector<std::string> violations;
+        // Supplies GPU result bytes for the next map when the fake cannot run a shader.
+        std::optional<std::vector<std::byte>> nextReadbackBytes;
         // The graphics timeline: the last submitted value and the last completed value.
         uint64_t submitted = 0;
         uint64_t completed = 0;

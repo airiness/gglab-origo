@@ -315,6 +315,12 @@ namespace origo::render::detail
         return std::monostate{};
     }
 
+    std::optional<rhi::SyncPoint> SceneGpu::GetPendingCompletion() const
+    {
+        // All scene work currently uses graphics. The latest point covers the earlier uses.
+        return m_Points.empty() ? std::nullopt : m_Points.back();
+    }
+
     std::optional<SceneError> SceneGpu::Close()
     {
         if (m_Outstanding)
@@ -682,7 +688,10 @@ namespace origo::render::detail
         }
         if (m_Batch)
         {
-            if (auto error = m_Batch->Cancel())
+            auto error = m_Gpu.m_CancelBatch && !m_Gpu.m_Scene.IsPublicationUnknown()
+                             ? m_Gpu.m_CancelBatch(m_Gpu.m_CancelContext, *m_Batch)
+                             : m_Batch->Cancel();
+            if (error)
             {
                 SettleWithoutPoint(m_Batch->HasPendingList() ? SceneSubmitStatus::CancelPending
                                                              : SceneSubmitStatus::ExecutionUnknown);
@@ -703,12 +712,9 @@ namespace origo::render::detail
     SceneGpuResult<SceneV1> SceneGpu::Publish(std::span<const SceneProbeQuery> queries,
                                               rg::CapturePool* clearCapture)
     {
-        if (m_PendingPublishCancellation)
+        if (auto error = AdvancePublishCancellation())
         {
-            if (auto error = CancelPublishWork(std::move(m_PendingPublishCancellation)))
-            {
-                return std::move(*error);
-            }
+            return std::move(*error);
         }
         return std::visit(
             [&](auto&& prepared) -> SceneGpuResult<SceneV1>
@@ -733,6 +739,20 @@ namespace origo::render::detail
                 }
             },
             PrepareV1(queries, clearCapture));
+    }
+
+    bool SceneGpu::HasPendingPublishCancellation() const
+    {
+        return m_PendingPublishCancellation != nullptr;
+    }
+
+    std::optional<rhi::RhiError> SceneGpu::AdvancePublishCancellation()
+    {
+        if (m_PendingPublishCancellation)
+        {
+            return CancelPublishWork(std::move(m_PendingPublishCancellation));
+        }
+        return {};
     }
 
     std::optional<rhi::RhiError> SceneGpu::CancelPublishWork(std::unique_ptr<Work> work)

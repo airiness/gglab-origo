@@ -150,8 +150,18 @@ namespace origo::rhi::fake
                     gpu.RecordViolation("mapped past the end of a readback buffer");
                     return RhiError{"map readback", "the range exceeds the fake buffer"};
                 }
-                return std::span<const std::byte>(memory).subspan(static_cast<size_t>(offset),
-                                                                  size);
+                auto bytes = std::span(memory).subspan(static_cast<size_t>(offset), size);
+                if (gpu.nextReadbackBytes)
+                {
+                    if (gpu.nextReadbackBytes->size() != size)
+                    {
+                        gpu.RecordViolation("scripted readback has the wrong byte count");
+                        return RhiError{"map readback", "unexpected scripted byte count"};
+                    }
+                    std::ranges::copy(*gpu.nextReadbackBytes, bytes.begin());
+                    gpu.nextReadbackBytes.reset();
+                }
+                return std::span<const std::byte>(bytes);
             }
             void Unmap() override
             {

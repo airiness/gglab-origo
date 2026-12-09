@@ -1,0 +1,154 @@
+#pragma once
+
+#include <origo/render/RenderScene.h>
+#include <origo/render/SceneShaderArtifacts.h>
+#include <origo/rendergraph/Capture.h>
+#include <origo/rhi/Queue.h>
+
+#include <array>
+#include <cstddef>
+#include <vector>
+
+namespace origo::rhi
+{
+    class Device;
+}
+
+namespace origo::render
+{
+    namespace detail
+    {
+        struct SceneSessionTestAccess;
+    }
+
+    struct SceneSessionState
+    {
+        uint64_t sceneId;
+        uint64_t acceptedRevision;
+        std::optional<uint64_t> publishedRevision;
+        uint64_t sequence;
+    };
+
+    enum class SceneSessionErrorKind
+    {
+        Retry,
+        CancellationPending,
+        InvalidWork,
+        Terminal
+    };
+
+    struct SceneSessionError
+    {
+        SceneSessionErrorKind kind;
+        std::variant<SceneError, rhi::RhiError, rendergraph::GraphDiagnostic,
+                     rendergraph::CaptureDiagnostic>
+            cause;
+        std::optional<size_t> queryIndex{};
+    };
+
+    struct SceneProbeRequest
+    {
+        InstanceId instance;
+        uint32_t sectionIndex;
+    };
+
+    enum class SceneProbeStatus
+    {
+        None,
+        Submitted,
+        BudgetFull
+    };
+
+    struct ScenePublishReceipt
+    {
+        uint64_t sceneId;
+        uint64_t revision;
+        uint64_t sequence;
+        rhi::SyncPoint point;
+        // Instance, geometry, material and material map entries, respectively.
+        std::array<uint64_t, 4> uploadCounts;
+        uint64_t uploadBytes;
+        SceneProbeStatus probeStatus;
+    };
+
+    struct SceneProbeValue
+    {
+        GeometryId geometry;
+        MaterialId material;
+        uint32_t instanceFlags;
+        glm::vec4 baseColor;
+        glm::vec4 transformedPoint;
+    };
+
+    struct SceneProbeResult
+    {
+        ScenePublishReceipt publication;
+        SceneProbeRequest request;
+        std::variant<SceneProbeValue, SceneSessionError> value;
+    };
+
+    struct SceneSettlement
+    {
+        bool cancellationPending = false;
+        bool probesPending = false;
+        // The last submitted graphics point covers all earlier uses by the session.
+        std::optional<rhi::SyncPoint> pendingPoint;
+        std::optional<SceneSessionError> diagnostic;
+    };
+
+    struct ScenePollResult
+    {
+        SceneSettlement settlement;
+        std::vector<SceneProbeResult> probes;
+    };
+
+    enum class SceneCloseStatus
+    {
+        Pending,
+        Closed,
+        Faulted
+    };
+
+    struct SceneCloseResult
+    {
+        SceneCloseStatus status;
+        SceneSettlement settlement;
+        // A terminal error only permits destruction after fault settlement.
+        bool canDestroy;
+    };
+
+    // The host serializes calls and scene edits on one thread. The Device and RenderScene
+    // passed to Create must outlive the session. Destroy the session before moving or replacing
+    // either borrowed object or calling Device::Shutdown.
+    class SceneSession
+    {
+    public:
+        [[nodiscard]] static std::variant<std::unique_ptr<SceneSession>, SceneSessionError>
+        Create(rhi::Device& device, RenderScene& scene, const SceneShaderArtifacts& shaders);
+        ~SceneSession();
+
+        SceneSession(const SceneSession&) = delete;
+        SceneSession& operator=(const SceneSession&) = delete;
+
+        [[nodiscard]] SceneSessionState GetState() const;
+        // At most four probes per publication and two uncollected groups. A full probe budget
+        // still allows publication, identified as BudgetFull in the receipt.
+        // If creating a probe readback buffer fails, Publish returns an error before enqueueing the
+        // publication and preserves accepted edits. The host may retry without probes after a
+        // nonterminal error. After enqueueing succeeds, returning the receipt and taking ownership
+        // of the probe readbacks require no further allocations.
+        [[nodiscard]] std::variant<ScenePublishReceipt, SceneSessionError>
+        Publish(std::span<const SceneProbeRequest> probes = {});
+        [[nodiscard]] ScenePollResult Poll();
+        // Stops publication on the first call. Retry after polling and any host-side wait.
+        // An expired host wait leaves ownership in place until canDestroy is returned.
+        [[nodiscard]] SceneCloseResult Close();
+
+    private:
+        friend struct detail::SceneSessionTestAccess;
+        struct Impl;
+        explicit SceneSession(std::unique_ptr<Impl> impl);
+
+        std::unique_ptr<Impl> m_Impl;
+    };
+}
