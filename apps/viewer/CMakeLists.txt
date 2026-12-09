@@ -1,0 +1,55 @@
+include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
+
+add_executable(origo-viewer
+    Main.cpp
+    OffscreenCheck.cpp
+    OffscreenCheck.h
+    ViewerError.h
+    ViewerScene.cpp
+    ViewerScene.h
+    SceneShaders.cpp
+    SceneShaders.h
+)
+if(WIN32)
+    target_sources(origo-viewer PRIVATE
+        win32/ExecutableDirectory.cpp
+        win32/ExecutableDirectory.h
+    )
+endif()
+target_link_libraries(origo-viewer PRIVATE origo::render_session nlohmann_json::nlohmann_json)
+target_compile_definitions(origo-viewer PRIVATE ORIGO_VIEWER_BUILD_CONFIGURATION="$<CONFIG>")
+origo_set_msvc_options(origo-viewer)
+set_property(TARGET origo-viewer PROPERTY FOLDER "Apps/Viewer")
+set_property(TARGET origo-viewer PROPERTY VS_DEBUGGER_COMMAND_ARGUMENTS "--offscreen-check")
+origo_source_tree(origo-viewer .)
+
+get_target_property(sceneShaders origo_render ORIGO_SHADER_DEPLOY_DIRECTORY)
+set(deployCommands)
+foreach(program IN ITEMS ClearSceneTable ScatterSceneTable ProbeScene)
+    list(APPEND deployCommands COMMAND "${CMAKE_COMMAND}"
+        "-DINPUT=${sceneShaders}/SceneShaders/${program}.orsc"
+        "-DOUTPUT=$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders/${program}.orsc"
+        -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake")
+endforeach()
+add_custom_target(origo-viewer-scene-shaders ${deployCommands} VERBATIM)
+set_property(TARGET origo-viewer-scene-shaders PROPERTY FOLDER "Build Infrastructure/Shaders")
+add_dependencies(origo-viewer-scene-shaders origo_render-deploy)
+add_dependencies(origo-viewer origo-viewer-scene-shaders)
+if(ORIGO_ENABLE_D3D12)
+    origo_deploy_agility_sdk(origo-viewer)
+endif()
+
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    foreach(backend IN ITEMS Vulkan D3D12)
+        string(TOUPPER "${backend}" backendUpper)
+        if(ORIGO_ENABLE_${backendUpper})
+            string(TOLOWER "${backend}" backendName)
+            set(testName "origo-viewer-offscreen-${backendName}")
+            add_test(NAME ${testName} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_offscreen_check.py"
+                --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}")
+            set_tests_properties(${testName} PROPERTIES LABELS "gpu;viewer" SKIP_RETURN_CODE 77 TIMEOUT 50)
+        endif()
+    endforeach()
+endif()

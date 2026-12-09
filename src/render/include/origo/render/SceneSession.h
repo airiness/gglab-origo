@@ -75,6 +75,8 @@ namespace origo::render
         uint32_t instanceFlags;
         glm::vec4 baseColor;
         glm::vec4 transformedPoint;
+
+        [[nodiscard]] bool IsRasterEnabled() const;
     };
 
     struct SceneProbeResult

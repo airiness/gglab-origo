@@ -1,0 +1,48 @@
+# Origo Viewer
+
+The reference Viewer currently provides a standalone, windowless GPU scene check. It does not
+require Sandbox, the shader sample, ImGui, or a desktop window. The window and property panel are
+not implemented yet.
+
+From the repository root on Windows, with the VS 2026 toolchain:
+
+```powershell
+cmake --preset windows-vs2026-x64 -B build/viewer-standalone `
+    -DORIGO_BUILD_VIEWER=ON -DORIGO_BUILD_SANDBOX=OFF -DORIGO_BUILD_SHADER_SAMPLE=OFF `
+    -DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON
+cmake --build build/viewer-standalone --config Develop --target origo-viewer
+.\build\viewer-standalone\Develop\origo-viewer.exe --backend vulkan --offscreen-check
+.\build\viewer-standalone\Develop\origo-viewer.exe --backend d3d12 --offscreen-check
+```
+
+Use the `windows-x64` configure preset for VS 2022. To open the configured project in Visual
+Studio, open `build/viewer-standalone/Origo.sln` (or `Origo.slnx` when the generator emits it).
+`origo-viewer` is the startup target, with `--offscreen-check` set as its debug argument.
+Keep at least one RHI backend enabled; `--backend` defaults to Vulkan when built, otherwise D3D12.
+Use `--list-adapters` to see the candidate IDs and `--adapter` to select a specific device.
+The shader containers in `shaders/SceneShaders/` are resolved relative to the executable, not the
+current working directory. Keep them next to the executable together with the `D3D12/` deployment
+when that backend is built.
+
+The check creates two instances sharing one geometry and two materials. It publishes both, moves
+Right, and publishes again without an edit. Twelve GPU probes must match the original submission,
+object identities, material colors, and expected point transforms. The Right edit must upload
+exactly 112 bytes; the no-edit publication must upload 0 bytes. Two V2 readbacks must each match
+all 35 background pixels. The program emits the evidence as `ORIGO_VIEWER` JSON lines, and only
+reports success after explicit session and device shutdown.
+
+For reproducible checks from a separate working directory, enable Khronos synchronization validation
+or the D3D12 Debug Layer and save the complete native log and evidence manifest:
+
+```powershell
+python -B apps/viewer/tests/run_offscreen_check.py `
+    --viewer build/viewer-standalone/Develop/origo-viewer.exe --backend vulkan `
+    --strict-validation --output build/viewer-standalone/evidence-vulkan
+python -B apps/viewer/tests/run_offscreen_check.py `
+    --viewer build/viewer-standalone/Develop/origo-viewer.exe --backend d3d12 `
+    --strict-validation --output build/viewer-standalone/evidence-d3d12
+```
+
+Each output directory must be new. Strict mode fails if the requested validation layer is not
+active. The GPU-enabled CTest cases run the same evidence checks without requiring validation-layer
+installation, and report a skip if there is no suitable adapter.

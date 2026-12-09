@@ -328,6 +328,11 @@ namespace origo::render
                                ToVector(data.baseColor), ToVector(data.transformedPoint)};
     }
 
+    bool SceneProbeValue::IsRasterEnabled() const
+    {
+        return (instanceFlags & SceneAbi::kRasterEnabled) != 0;
+    }
+
     ScenePollResult SceneSession::Poll()
     {
         auto& impl = *m_Impl;
