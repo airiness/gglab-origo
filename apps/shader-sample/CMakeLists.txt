@@ -87,8 +87,15 @@ if(WIN32 AND BUILD_TESTING AND
                 "${deployDirectory}/ToolchainSample/WriteBuffer.orsc")
             set(testNames ${testName})
             if(TARGET origo_rendergraph)
-                add_test(NAME ${testName}-graph COMMAND origo-write-buffer-readback ${backend}
-                    "${deployDirectory}/ToolchainSample/WriteBuffer.orsc" --graph)
+                if(backend STREQUAL "d3d12")
+                    # Launch with native paths for the D3D12 driver's process inspection.
+                    add_test(NAME ${testName}-graph COMMAND "${CMAKE_COMMAND}" -E env --
+                        "$<SHELL_PATH:$<TARGET_FILE:origo-write-buffer-readback>>" ${backend}
+                        "$<SHELL_PATH:${deployDirectory}/ToolchainSample/WriteBuffer.orsc>" --graph)
+                else()
+                    add_test(NAME ${testName}-graph COMMAND origo-write-buffer-readback ${backend}
+                        "${deployDirectory}/ToolchainSample/WriteBuffer.orsc" --graph)
+                endif()
                 list(APPEND testNames ${testName}-graph)
             endif()
             set_tests_properties(${testNames} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
