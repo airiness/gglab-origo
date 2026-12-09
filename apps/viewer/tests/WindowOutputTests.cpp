@@ -16,11 +16,11 @@ namespace origo::viewer
         {
             const auto& last = output.GetLastSubmission();
             Require(last && last->scene == publication.sceneId &&
-                        last->sequence == publication.sequence &&
-                        last->publication.GetValue() == publication.point.GetValue() &&
+                        last->sceneSequence == publication.sequence &&
+                        last->scenePoint.GetValue() == publication.point.GetValue() &&
                         last->point.GetValue() > publication.point.GetValue() && last->run.point &&
                         last->run.point->GetValue() == last->point.GetValue(),
-                    "V2 does not name the V1 it consumed");
+                    "Output submission does not name the scene submission it consumed");
         }
 
         void CheckRejectedOutput(WindowOutput& output,
@@ -35,11 +35,12 @@ namespace origo::viewer
             {
                 Require(std::string_view(error.what()).starts_with(operation) &&
                             output.IsPending() &&
-                            output.GetMissingSequence() == publication.sequence,
-                        "failed V2 did not retain its image and report a missing output");
+                            output.GetSceneSequenceWithoutOutput() == publication.sequence,
+                        "failed Output submission did not retain its image and report a missing "
+                        "output");
                 return;
             }
-            throw std::runtime_error("expected V2 to fail");
+            throw std::runtime_error("expected output submission to fail");
         }
     }
 
@@ -69,9 +70,10 @@ namespace origo::viewer
             Require(a.revision == b.revision && a.sequence < b.sequence && bGraph && *bGraph &&
                         (*bGraph)->run.point &&
                         (*bGraph)->run.point->GetValue() == b.point.GetValue() &&
-                        output.GetMissingSequence() == b.sequence &&
+                        output.GetSceneSequenceWithoutOutput() == b.sequence &&
                         output.GetAcquireStatus() == rhi::AcquireStatus::NotReady,
-                    "B must retain its own V1 while the last V2 still names A");
+                    "B must retain its own scene submission while the last output submission still "
+                    "names A");
             Require(session->Poll().probes.empty() && fixture.GetMapAttempts() == 0,
                     "A's readback mapped before its completion point");
 
@@ -82,7 +84,7 @@ namespace origo::viewer
             output.Render(c, true);
             CheckOutput(output, c);
             Require(output.IsPending() && !output.GetLastSubmission()->presentation,
-                    "Rejected present did not retain C's submitted V2");
+                    "Rejected present did not retain C's submitted output submission");
             fixture.InvalidateNextPresent();
             output.Settle();
             CheckOutput(output, c);
@@ -105,7 +107,7 @@ namespace origo::viewer
             output.OnRebuilt();
             const auto d = Take(session->Publish({}, true));
             fixture.RejectNextSubmit();
-            CheckRejectedOutput(output, d, "submit V2");
+            CheckRejectedOutput(output, d, "submit output submission");
             fixture.RejectNextSubmit();
             output.Settle();
             Require(output.IsPending(), "A rejected cancellation lost the original batch");
@@ -114,7 +116,7 @@ namespace origo::viewer
             CheckOutput(output, c);
             const auto e = Take(session->Publish({}, true));
             fixture.FailNextBegin();
-            CheckRejectedOutput(output, e, "record V2");
+            CheckRejectedOutput(output, e, "record output submission");
             output.Settle();
             Require(!output.IsPending(), "A preflight failure did not return the raw acquisition");
             CheckOutput(output, c);
@@ -124,7 +126,7 @@ namespace origo::viewer
             CheckOutput(output, f);
             Require(output.GetLastSubmission()->target.extent.width == 48 &&
                         output.GetLastSubmission()->target.extent.height == 20,
-                    "The next V2 did not use the rebuilt extent");
+                    "The next Output submission did not use the rebuilt extent");
             fixture.Complete(output.GetLastSubmission()->point);
             Require(session->Close().canDestroy && !fixture.HasBackendViolations(),
                     "Fake backend observed unsettled work");
@@ -144,7 +146,7 @@ try
     origo::viewer::Require(argc == 2, "expected the scene shader directory");
     const auto shaders = origo::viewer::SceneShaders::Load(argv[1]);
     origo::viewer::CheckWindowSettlement(shaders.GetArtifacts());
-    std::cout << "Viewer V1/V2 independent settlement passed\n";
+    std::cout << "Viewer scene and output submissions settled independently\n";
     return 0;
 }
 catch (const std::exception& error)

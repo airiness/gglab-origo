@@ -83,7 +83,7 @@ class Driver:
                        if entry["event"] == "window-probe" and entry["sequence"] == seq]
             return entries if len(entries) >= 4 else None
 
-        probes = self.wait(f"four GPU probes for V1 {seq}", group)
+        probes = self.wait(f"four GPU probes for scene submission {seq}", group)
         require([(probe["key"], probe["section"]) for probe in probes] ==
                 [("left", 0), ("left", 1), ("right", 0), ("right", 1)],
                 "unexpected probe identities")
@@ -95,7 +95,7 @@ class Driver:
                     and entry["rgba"] == ([1, 0, 0, 1] if entry["section"] == 0 else [0, 1, 0, 1])
                     and entry["transformedPoint"] ==
                     [-1 if entry["key"] == "left" else right_x, 2, 3, 1],
-                    f"wrong GPU data for V1 {seq}: {entry}")
+                    f"wrong GPU data for scene submission {seq}: {entry}")
         return probes
 
     def presented(self, start=0, **match):
@@ -103,7 +103,7 @@ class Driver:
             return (entry["status"] in ("presented", "suboptimal") and entry["draws"] > 0
                     and all(entry[key] == value for key, value in match.items()))
 
-        return self.wait(f"presented V2 {match}",
+        return self.wait(f"presented output submission {match}",
                          lambda: self.event("window-output", start, expected))
 
     def drive(self, backend):
@@ -121,22 +121,22 @@ class Driver:
         edit = self.wait("Right transform edit", lambda: self.event("edit"))
         require(edit["key"] == "right" and edit["translation"] == [5, 0, 0],
                 f"ImGui applied the wrong edit: {edit}")
-        changed = self.wait("112-byte V1", lambda: self.event(
+        changed = self.wait("112-byte scene submission", lambda: self.event(
             "window-publication", match=lambda entry: entry["bytes"] == 112))
         require(changed["uploads"] == [1, 0, 0, 0]
                 and changed["revision"] == initial["revision"] + 1 and changed["hostRead"],
                 "the edit did not record a single instance update and a HostRead barrier")
         edited_probes = self.probe_group(changed, 6)
         require(edited_probes[2]["instance"] == edit["instance"], "edited the wrong instance")
-        drawn = self.presented(v1Sequence=changed["sequence"])
-        require(drawn["v1Point"] == changed["point"] and drawn["scene"] == changed["scene"]
-                and drawn["v2Point"] > changed["point"] and drawn["graph"]
+        drawn = self.presented(sceneSubmissionSequence=changed["sequence"])
+        require(drawn["sceneSubmissionPoint"] == changed["point"] and drawn["scene"] == changed["scene"]
+                and drawn["outputSubmissionPoint"] > changed["point"] and drawn["graph"]
                 and drawn["passes"] == ["Clear Viewer background", "Viewer overlay"]
-                and drawn["presentExport"], f"unexpected graph pairing or V2 export: {drawn}")
+                and drawn["presentExport"], f"unexpected graph pairing or output submission export: {drawn}")
 
         start = len(self.records)
         self.click("Read GPU")
-        repeated = self.wait("zero-byte readback V1", lambda: self.event(
+        repeated = self.wait("zero-byte readback scene submission", lambda: self.event(
             "window-publication", start, lambda entry: entry["probeStatus"] == 1))
         require(repeated["bytes"] == 0 and repeated["uploads"] == [0, 0, 0, 0]
                 and repeated["revision"] == changed["revision"] and repeated["hostRead"],

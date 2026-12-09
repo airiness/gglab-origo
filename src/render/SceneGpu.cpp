@@ -86,7 +86,8 @@ namespace origo::render::detail
                      rhi::BufferUsage tableUsage)
     {
         constexpr auto operation = "create GPU scene";
-        if (!scene.m_Impl || scene.m_Impl->v1Sequence || scene.m_Impl->IsPublicationUnknown())
+        if (!scene.m_Impl || scene.m_Impl->sceneSubmissionSequence ||
+            scene.m_Impl->IsPublicationUnknown())
         {
             return SceneError{SceneErrorKind::InvalidScene, operation, "scene"};
         }
@@ -268,7 +269,7 @@ namespace origo::render::detail
     {
         const auto& scene = m_Gpu.m_Scene;
         return scene.published && scene.published->revision == m_Revision &&
-               scene.v1Sequence == m_Sequence;
+               scene.sceneSubmissionSequence == m_Sequence;
     }
 
     SceneGpuStatus SceneGpu::CollectCompleted()
@@ -330,17 +331,18 @@ namespace origo::render::detail
     }
 
     SceneGpuResult<std::unique_ptr<SceneGpu::Work>>
-    SceneGpu::PrepareV1(std::span<const SceneProbeQuery> queries)
+    SceneGpu::PrepareSceneSubmission(std::span<const SceneProbeQuery> queries)
     {
-        return PrepareV1(queries, nullptr);
+        return PrepareSceneSubmission(queries, nullptr);
     }
 
     SceneGpuResult<std::unique_ptr<SceneGpu::Work>>
-    SceneGpu::PrepareV1(std::span<const SceneProbeQuery> queries, rg::CapturePool* clearCapture)
+    SceneGpu::PrepareSceneSubmission(std::span<const SceneProbeQuery> queries,
+                                     rg::CapturePool* clearCapture)
     {
         if (m_Closed)
         {
-            return SceneError{SceneErrorKind::InvalidScene, "prepare V1", "closed"};
+            return SceneError{SceneErrorKind::InvalidScene, "prepare scene submission", "closed"};
         }
         auto work = std::unique_ptr<Work>(new Work(*this, queries, clearCapture));
         auto frozen = m_Scene.Freeze();
@@ -350,7 +352,7 @@ namespace origo::render::detail
         }
         work->m_Candidate.emplace(std::get<RenderScene::Impl::SceneCandidate>(std::move(frozen)));
         work->m_Revision = work->m_Candidate->Get().revision;
-        work->m_Sequence = m_Scene.v1Sequence + 1;
+        work->m_Sequence = m_Scene.sceneSubmissionSequence + 1;
         return work;
     }
 
@@ -368,7 +370,7 @@ namespace origo::render::detail
         }
         auto work = std::unique_ptr<Work>(new Work(*this, queries, nullptr));
         work->m_Revision = m_Scene.published->revision;
-        work->m_Sequence = m_Scene.v1Sequence;
+        work->m_Sequence = m_Scene.sceneSubmissionSequence;
         return std::visit(
             [&](auto&& result) -> SceneGpuResult<std::unique_ptr<Work>>
             {
@@ -628,10 +630,10 @@ namespace origo::render::detail
         {
             return *error;
         }
-        std::unique_ptr<SceneV1Data> data;
+        std::unique_ptr<SceneSubmissionData> data;
         try
         {
-            data = std::make_unique<SceneV1Data>();
+            data = std::make_unique<SceneSubmissionData>();
         }
         catch (const std::bad_alloc&)
         {
@@ -689,15 +691,15 @@ namespace origo::render::detail
             data->uploadSlots[table].swap(m_Frame->uploadSlots[table]);
         }
         data->scatterBatches.swap(m_Frame->scatter.batches);
-        SceneV1 output{point,
-                       m_Revision,
-                       m_Sequence,
-                       m_Graph->uploads,
-                       m_Frame->scatter.uploadBytes,
-                       static_cast<size_t>(clears),
-                       static_cast<size_t>(scatters),
-                       std::move(data),
-                       std::move(diagnostics)};
+        SceneSubmission output{point,
+                               m_Revision,
+                               m_Sequence,
+                               m_Graph->uploads,
+                               m_Frame->scatter.uploadBytes,
+                               static_cast<size_t>(clears),
+                               static_cast<size_t>(scatters),
+                               std::move(data),
+                               std::move(diagnostics)};
         ReleaseSettled();
         return output;
     }
@@ -744,7 +746,7 @@ namespace origo::render::detail
                                              std::unique_ptr<Work>>)
                 {
                     auto result = RecordAndSubmit(*prepared, includeGraphDiagnostics);
-                    if (std::holds_alternative<SceneV1>(result))
+                    if (std::holds_alternative<SceneSubmission>(result))
                     {
                         return result;
                     }
@@ -759,7 +761,7 @@ namespace origo::render::detail
                     return std::move(prepared);
                 }
             },
-            PrepareV1(queries, clearCapture));
+            PrepareSceneSubmission(queries, clearCapture));
     }
 
     bool SceneGpu::HasPendingPublishCancellation() const

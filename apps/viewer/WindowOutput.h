@@ -8,8 +8,8 @@ namespace origo::viewer
     struct OutputSubmission
     {
         uint64_t scene;
-        uint64_t sequence;
-        rhi::SyncPoint publication;
+        uint64_t sceneSequence;
+        rhi::SyncPoint scenePoint;
         rhi::SyncPoint point;
         rhi::SwapchainInfo target;
         std::optional<rhi::PresentStatus> presentation;
@@ -34,7 +34,10 @@ namespace origo::viewer
         [[nodiscard]] bool NeedsRebuild() const { return m_Rebuild; }
         void OnRebuilt() { m_Rebuild = false; }
         [[nodiscard]] const auto& GetLastSubmission() const { return m_Last; }
-        [[nodiscard]] const auto& GetMissingSequence() const { return m_MissingSequence; }
+        [[nodiscard]] const auto& GetSceneSequenceWithoutOutput() const
+        {
+            return m_SceneSequenceWithoutOutput;
+        }
         [[nodiscard]] const auto& GetAcquireStatus() const { return m_AcquireStatus; }
 
     private:
@@ -51,7 +54,7 @@ namespace origo::viewer
         bool m_Returning = false;
         bool m_Rebuild = false;
         std::optional<OutputSubmission> m_Last;
-        std::optional<uint64_t> m_MissingSequence;
+        std::optional<uint64_t> m_SceneSequenceWithoutOutput;
         std::optional<rhi::AcquireStatus> m_AcquireStatus;
     };
 }

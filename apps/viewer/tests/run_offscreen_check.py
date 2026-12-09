@@ -41,7 +41,7 @@ def verify(records, backend):
             and initial["uploads"] == [2, 1, 2, 4] and initial["bytes"] > 0
             and moved["uploads"] == [1, 0, 0, 0] and moved["bytes"] == 112
             and repeat["uploads"] == [0, 0, 0, 0] and repeat["bytes"] == 0,
-            "unexpected V1 revisions, upload sizes or sequence")
+            "unexpected scene submission revisions, upload sizes or sequence")
     edit, = events("edit")
     require(edit["key"] == "right" and edit["translation"] == [5, 0, 0], "unexpected edit")
     probes = events("probe")
@@ -50,31 +50,34 @@ def verify(records, backend):
     identities = {}
     geometry = probes[0]["geometry"]
     materials = [probes[0]["material"], probes[1]["material"]]
-    for v1, right_x in ((initial, 3), (moved, 6), (repeat, 6)):
-        group = [probe for probe in probes if probe["sequence"] == v1["sequence"]]
+    for scene_submission, right_x in ((initial, 3), (moved, 6), (repeat, 6)):
+        group = [probe for probe in probes if probe["sequence"] == scene_submission["sequence"]]
         require([(probe["key"], probe["section"]) for probe in group] ==
                 [("left", 0), ("left", 1), ("right", 0), ("right", 1)],
                 "probe queries do not match the fixed instance and section order")
         for probe in group:
             key, section = probe["key"], probe["section"]
             identity = identities.setdefault(key, probe["instance"])
-            require(probe["point"] == v1["point"] and probe["revision"] == v1["revision"]
-                    and identity["scene"] == v1["scene"] and probe["instance"] == identity
+            require(probe["point"] == scene_submission["point"]
+                    and probe["revision"] == scene_submission["revision"]
+                    and identity["scene"] == scene_submission["scene"] and probe["instance"] == identity
                     and probe["geometry"] == geometry and probe["material"] == materials[section]
                     and probe["rasterEnabled"] is True
                     and probe["rgba"] == ([1, 0, 0, 1] if section == 0 else [0, 1, 0, 1])
                     and probe["transformedPoint"] == [-1 if key == "left" else right_x, 2, 3, 1],
-                    "wrong same-V1 GPU identity, color or transformed point")
+                    "wrong GPU identity, color or transformed point for this scene submission")
     require(identities["left"] != identities["right"] == edit["instance"]
             and materials[0] != materials[1], "probe identities did not match the scene edit")
     outputs = events("output")
-    require(len(outputs) == 2, "expected two V2 captures")
-    for output, v1 in zip(outputs, (initial, repeat)):
-        require(output["scene"] == v1["scene"] and output["v1Sequence"] == v1["sequence"]
-                and output["v1Point"] == v1["point"] and output["v2Point"] == v1["point"] + 1
+    require(len(outputs) == 2, "expected two output submission captures")
+    for output, scene_submission in zip(outputs, (initial, repeat)):
+        require(output["scene"] == scene_submission["scene"]
+                and output["sceneSubmissionSequence"] == scene_submission["sequence"]
+                and output["sceneSubmissionPoint"] == scene_submission["point"]
+                and output["outputSubmissionPoint"] == scene_submission["point"] + 1
                 and output["extent"] == [7, 5] and output["pixelsMatched"] == 35
                 and output["rgba"] == [16, 24, 32, 255] and output["capture"] == "HostRead",
-                "unexpected V2 association or capture")
+                "unexpected output submission association or capture")
 
 
 def run(args):

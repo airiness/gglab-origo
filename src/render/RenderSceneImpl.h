@@ -180,7 +180,7 @@ namespace origo::render
         detail::SceneObjectSlots<Geometry> geometries;
         detail::SceneObjectSlots<Instance> instances;
         detail::MaterialMapAllocator materialMaps;
-        uint64_t v1Sequence = 0;
+        uint64_t sceneSubmissionSequence = 0;
         std::optional<detail::PublishedScene> published;
         bool gpuAttached = false;
 

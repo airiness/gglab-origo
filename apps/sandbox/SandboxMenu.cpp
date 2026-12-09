@@ -91,7 +91,7 @@ namespace origo::sandbox
         }
     }
 
-    void GraphOverlay::Impl::DrawMenuControls(rhi::SyncPoint v1)
+    void GraphOverlay::Impl::DrawMenuControls(rhi::SyncPoint sceneSubmission)
     {
         const auto* error = std::get_if<rhi::RhiError>(&triangleShader);
         if (trianglePipelineError)
@@ -118,8 +118,8 @@ namespace origo::sandbox
             ImGui::SameLine();
             if (ImGui::Checkbox("Alternate", &menu.alternate))
             {
-                std::cout << "Graph overlay background change queued after V1 " << v1.GetValue()
-                          << std::endl;
+                std::cout << "Graph overlay background change queued after scene submission "
+                          << sceneSubmission.GetValue() << std::endl;
             }
             ImGui::SameLine();
             ImGui::Checkbox("Quadrants", &menu.quadrants);
@@ -244,7 +244,7 @@ namespace origo::sandbox
         const auto submitted = Submit(batch);
         if (menu.active != color)
         {
-            std::cout << "Graph overlay background " << ColorName(color) << " at V1 "
+            std::cout << "Graph overlay background " << ColorName(color) << " at scene submission "
                       << submitted.point.GetValue() << std::endl;
         }
         menu.Submitted(color);

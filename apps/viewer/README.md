@@ -4,7 +4,7 @@ The standalone reference Viewer publishes a two-instance scene and displays its 
 Win32 window. Select **Right**, enter **5** in the **X** translation field, and choose **Apply**.
 The last edit should show a 112-byte upload and its readback should show Right's transformed point
 at `(6, 2, 3, 1)` while Left remains at `(-1, 2, 3, 1)`. **Read GPU** requests a fresh probe group.
-**Inspect graphs** shows the V1 scene publication and V2 output with their own submission points.
+**Inspect graphs** shows the Scene Submission and Output Submission graphs with their own queue points.
 
 ## Build and run
 
@@ -29,7 +29,7 @@ relative to the executable. Keep both directories next to the executable along w
 
 ## Verification
 
-The window checker drives the actual property controls, verifies the same-V1 GPU values and
+The window checker drives the actual property controls, verifies GPU values from the same scene submission and
 graph records, and exercises resize, minimize, restore, and close. It saves the native validation
 log and JSON manifest in a new directory for each backend.
 
@@ -48,7 +48,7 @@ Pass `--offscreen-check` to run the fixed GPU scene sequence without a window.
 The check creates two instances sharing one geometry and two materials. It publishes both, moves
 Right, and publishes again without an edit. Twelve GPU probes must match the original submission,
 object identities, material colors, and expected point transforms. The Right edit must upload
-exactly 112 bytes; the no-edit publication must upload 0 bytes. Two V2 readbacks must each match
+exactly 112 bytes; the no-edit publication must upload 0 bytes. Two output readbacks must each match
 all 35 background pixels. The program emits the evidence as `ORIGO_VIEWER` JSON lines, and only
 reports success after explicit session and device shutdown.
 

@@ -102,7 +102,7 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         add_test(NAME settle-render-scene-session-${case} COMMAND render-scene-session ${case}
             "${sceneShaderDeploy}/SceneShaders")
     endforeach()
-    add_test(NAME diagnose-render-scene-session-v1 COMMAND render-scene-session diagnostics
+    add_test(NAME diagnose-render-scene-submission COMMAND render-scene-session diagnostics
         "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME classify-render-scene-session-publish-failure
         COMMAND render-scene-session publish-failure "${sceneShaderDeploy}/SceneShaders")
@@ -120,7 +120,7 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         origo_set_msvc_options(render-scene-session-allocation)
         set_property(TARGET render-scene-session-allocation PROPERTY FOLDER "Tests/Render")
         origo_source_tree(render-scene-session-allocation .)
-        add_test(NAME handoff-render-scene-session-v1-without-allocation
+        add_test(NAME handoff-render-scene-submission-without-allocation
             COMMAND render-scene-session-allocation "${sceneShaderDeploy}/SceneShaders")
     else()
         origo_exclude_sources(SceneSessionAllocationTests.cpp)

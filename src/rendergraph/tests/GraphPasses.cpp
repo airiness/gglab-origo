@@ -1194,15 +1194,17 @@ namespace
         const auto footprint = Take(device.GetCopyFootprint(kIntermediate));
         TransientPool transients(device);
         CapturePool windowCaptures(device, {2, 2 * footprint.sizeBytes});
-        const auto recordV2 = [&](rhi::AcquiredImage&& image, rhi::GraphicsPipelineHandle pipeline)
+        const auto recordOutput =
+            [&](rhi::AcquiredImage&& image, rhi::GraphicsPipelineHandle pipeline)
         {
             const auto info = swapchain.GetInfo();
             Fixture fixture(device);
             auto& graph = fixture.graph;
-            const auto input =
-                fixture.Import("V1 intermediate", texture.GetHandle(), kIntermediate, state);
-            const auto scratch = fixture.Texture("V2 transient", scratchDesc);
-            const auto clear = graph.AddPass("Clear V2 transient", PassKind::Graphics);
+            const auto input = fixture.Import("scene submission intermediate", texture.GetHandle(),
+                                              kIntermediate, state);
+            const auto scratch = fixture.Texture("output submission transient", scratchDesc);
+            const auto clear =
+                graph.AddPass("Clear output submission transient", PassKind::Graphics);
             const auto cleared =
                 graph.UseAttachment(clear, scratch, {}, {.clearColor = {0, 1, 1, 1}});
             const auto output = graph.ImportAcquiredTexture(
@@ -1231,12 +1233,12 @@ namespace
             }
             return Take(std::move(recorded));
         };
-        const auto presentV2 = [&](rhi::SyncPoint v1)
+        const auto presentOutput = [&](rhi::SyncPoint sceneSubmission)
         {
             auto pipeline = MakeSamplingPipeline(device, shaders, Stage::FragmentShader,
                                                  swapchain.GetInfo().format);
             auto acquired = Take(swapchain.Acquire(kWaitNs));
-            auto batch = recordV2(std::move(acquired), pipeline.GetHandle());
+            auto batch = recordOutput(std::move(acquired), pipeline.GetHandle());
             if (const auto recordingError = batch.GetRecordingError())
             {
                 CancelWindow(swapchain, batch);
@@ -1256,15 +1258,15 @@ namespace
             }
             auto submitted = Take(std::move(submission));
             const auto point = submitted.graph.point;
-            Require(point.GetValue() == v1.GetValue() + 1 &&
+            Require(point.GetValue() == sceneSubmission.GetValue() + 1 &&
                         state.GetLastUse()->GetValue() == point.GetValue() &&
                         state.GetSnapshot().ranges.front().layout ==
                             rhi::ImageLayout::ShaderReadOnly,
-                    "V2 must extend the frame's last use exactly once");
+                    "Output submission must extend the frame's last use exactly once");
             PresentWindow(swapchain, std::move(submitted.image));
             Require(Take(queue.Wait(point, kWaitNs)) == rhi::CompletionStatus::Completed &&
                         submitted.graph.captures.size() == 2,
-                    "V2 must complete with both requested captures");
+                    "Output submission must complete with both requested captures");
             const auto after = Take(submitted.graph.captures[0].Read());
             const auto before = Take(submitted.graph.captures[1].Read());
             Require(after.point.GetValue() == point.GetValue() &&
@@ -1275,7 +1277,8 @@ namespace
                         before.capture.position == PassBoundary::Before &&
                         before.capture.requests == std::vector<size_t>{1} &&
                         std::ranges::equal(before.bytes, Bytes(green)),
-                    "V2 captures must contain the transient clear and original imported texel");
+                    "Output submission captures must contain the transient clear and original "
+                    "imported texel");
         };
         {
             Fixture frame(device);
@@ -1284,12 +1287,13 @@ namespace
             CapturePool captures(device, {1, footprint.sizeBytes});
             const std::array requests{
                 CaptureRequest{intermediate.token, PassBoundary::After, TextureRange{}}};
-            auto [v1, sync] = frame.Run(&captures, requests, false);
-            presentV2(v1.point);
-            Require(std::ranges::equal(Take(v1.captures.front().Read()).bytes, Bytes(green)) &&
+            auto [sceneSubmission, sync] = frame.Run(&captures, requests, false);
+            presentOutput(sceneSubmission.point);
+            Require(std::ranges::equal(Take(sceneSubmission.captures.front().Read()).bytes,
+                                       Bytes(green)) &&
                         state.GetSnapshot().ranges.front().contentRevision == 1 &&
                         state.GetSnapshot().stateRevision == 2,
-                    "window V1/V2 evidence does not agree with the intermediate content");
+                    "window scene and output submissions disagree with the intermediate content");
         }
         const auto generation = swapchain.GetInfo().generation;
         ShowWindow(window.handle, SW_SHOWMINNOACTIVE);
@@ -1298,10 +1302,10 @@ namespace
         Fixture skipped(device);
         static_cast<void>(
             Produce(skipped, texture.GetHandle(), state, {0, 0, 0, 1}, Stage::FragmentShader));
-        const auto [v1, sync] = skipped.Run(nullptr, {}, false);
-        Require(state.GetLastUse()->GetValue() == v1.point.GetValue() &&
+        const auto [sceneSubmission, sync] = skipped.Run(nullptr, {}, false);
+        Require(state.GetLastUse()->GetValue() == sceneSubmission.point.GetValue() &&
                     state.GetSnapshot().stateRevision == 3,
-                "an unavailable output must leave the frame settled at V1 alone");
+                "an unavailable output must leave the frame settled at scene submission alone");
 
         ShowWindow(window.handle, SW_SHOWNOACTIVATE);
         constexpr rhi::Extent2D resized{80, 56};
@@ -1315,21 +1319,22 @@ namespace
             auto pipeline = MakeSamplingPipeline(device, shaders, Stage::FragmentShader,
                                                  swapchain.GetInfo().format);
             auto acquired = Take(swapchain.Acquire(kWaitNs));
-            auto cancelled = recordV2(std::move(acquired), pipeline.GetHandle());
+            auto cancelled = recordOutput(std::move(acquired), pipeline.GetHandle());
             CancelWindow(swapchain, cancelled);
             Require(!cancelled.GetRunRecord().point && state.GetSnapshot().stateRevision == 3,
-                    "window cancellation published a V2");
+                    "window cancellation published an output submission");
         }
         Fixture resumed(device);
         static_cast<void>(
             Produce(resumed, texture.GetHandle(), state, kGreenClear, Stage::FragmentShader));
         auto [again, planned] = resumed.Run(nullptr, {}, false);
-        presentV2(again.point);
+        presentOutput(again.point);
         Check(std::move(swapchain).Shutdown());
         texture.Reset();
-        std::cout << "Window V1/V2, skip, acquire return, and resumed generation verified\n";
-        std::cout
-            << "Window V2 presented with matching imported Before and transient After captures\n";
+        std::cout << "Window scene and output submissions, skip, acquire return, and resumed "
+                     "generation verified\n";
+        std::cout << "Window output submission presented with matching imported Before and "
+                     "transient After captures\n";
     }
 
     void CheckColorBlend(rhi::Device& device, const std::filesystem::path& shaders)

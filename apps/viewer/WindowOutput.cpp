@@ -17,8 +17,8 @@ namespace origo::viewer
     void WindowOutput::Render(const render::ScenePublishReceipt& publication, bool inspect,
                               devtools::ImGuiRenderer* renderer, const ImDrawData* draws)
     {
-        Require(!IsPending(), "V2 still holds a swapchain image");
-        m_MissingSequence = publication.sequence;
+        Require(!IsPending(), "Output submission still holds a swapchain image");
+        m_SceneSequenceWithoutOutput = publication.sequence;
         m_AcquireStatus.reset();
         const auto info = m_Swapchain.GetInfo();
         rg::Graph graph;
@@ -56,7 +56,7 @@ namespace origo::viewer
         }
         if (const auto* error = std::get_if<rhi::RhiError>(&acquired))
         {
-            throw std::runtime_error("acquire V2: " + Describe(*error));
+            throw std::runtime_error("acquire output submission: " + Describe(*error));
         }
         m_CancelImage.emplace(std::get<rhi::AcquiredImage>(std::move(acquired)));
         const bool suboptimal = m_CancelImage->IsSuboptimal();
@@ -65,7 +65,7 @@ namespace origo::viewer
         if (const auto* error = std::get_if<rhi::RhiError>(&recorded))
         {
             // The acquisition remains ours on preflight failure.
-            throw std::runtime_error("record V2: " + Describe(*error));
+            throw std::runtime_error("record output submission: " + Describe(*error));
         }
 
         m_CancelImage.reset();
@@ -76,13 +76,13 @@ namespace origo::viewer
         }
         if (const auto& error = m_CancelBatch->GetRecordingError())
         {
-            throw std::runtime_error("record V2: " + Describe(*error));
+            throw std::runtime_error("record output submission: " + Describe(*error));
         }
         auto submission = m_CancelBatch->SubmitWindow();
         if (const auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&submission))
         {
             // Return the image through the original batch before recording another frame.
-            throw std::runtime_error("submit V2: " + Describe(rejected->error));
+            throw std::runtime_error("submit output submission: " + Describe(rejected->error));
         }
         if (const auto* error = std::get_if<rhi::RhiError>(&submission))
         {
@@ -91,7 +91,7 @@ namespace origo::viewer
                 m_CancelBatch.reset();
                 m_Vertices.reset();
             }
-            throw std::runtime_error("submit V2: " + Describe(*error));
+            throw std::runtime_error("submit output submission: " + Describe(*error));
         }
         auto& submitted = std::get<rg::SubmittedWindowGraph>(submission);
         auto recording = std::move(*m_CancelBatch).TakeRecording();
@@ -110,7 +110,7 @@ namespace origo::viewer
                                         overlay ? overlay->drawCount : 0,
                                         std::move(snapshot),
                                         std::move(recording.run)});
-        m_MissingSequence.reset();
+        m_SceneSequenceWithoutOutput.reset();
         m_Rebuild = suboptimal;
         m_Present.emplace(std::move(submitted.image));
         Present();
@@ -132,7 +132,7 @@ namespace origo::viewer
         m_Present.reset();
         if (const auto* error = std::get_if<rhi::RhiError>(&result))
         {
-            throw std::runtime_error("present V2: " + Describe(*error));
+            throw std::runtime_error("present output submission: " + Describe(*error));
         }
         const auto status = std::get<rhi::PresentStatus>(result);
         m_Rebuild |= status != rhi::PresentStatus::Presented;

@@ -89,8 +89,7 @@ draw arguments against the swapchain generation.
 On Windows, configure the Sandbox with `ORIGO_BUILD_RENDERGRAPH=ON`,
 `ORIGO_BUILD_SHADER_SAMPLE=ON` and `ORIGO_BUILD_SANDBOX_OVERLAY=ON`. Run
 `origo-sandbox --graph-overlay --backend vulkan` (or select `d3d12`).
-**Inspector** displays the latest submitted output's case, color submission (V1),
-output submission (V2), passes and barrier reasons. Hiding the inspector keeps the menu open.
+**Inspector** displays the latest submitted output's case, scene and output submission points, passes and barrier reasons. Hiding the inspector keeps the menu open.
 Select **Clear**, **Triangle** or **Graph diagnostics** in the same window. Clear holds red
 for one second from its first presented red frame on each entry. Graph diagnostics offers
 **Alternate** and an orientation check (**Quadrants**). Selections take effect on the next

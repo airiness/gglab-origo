@@ -18,7 +18,8 @@ from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, d3d12_evidence
 from tools.vulkan_layers import check_layers, layer_environment, layer_settings
 
 
-PRESENTED_FRAME = re.compile(r"^Graph overlay presented V2 (\d+) after V1 (\d+) with ", re.MULTILINE)
+FRAME_SUBMISSIONS = r"Graph overlay presented output submission (\d+) after scene submission (\d+) with "
+PRESENTED_FRAME = re.compile("^" + FRAME_SUBMISSIONS, re.MULTILINE)
 
 
 def environment(backend, strict):
@@ -41,18 +42,19 @@ def wait_for(child, condition):
     raise ValueError("Timed out waiting for the graph overlay")
 
 
-def check_presented_frame(log_text, first_v1=0):
+def check_presented_frame(log_text, first_scene_point=0):
     for match in PRESENTED_FRAME.finditer(log_text):
-        v2, v1 = map(int, match.groups())
-        if v1 >= first_v1:
-            if v2 != v1 + 1:
-                raise ValueError(f"Expected consecutive submissions for one overlay frame, got V1 {v1} and V2 {v2}")
+        output_point, scene_point = map(int, match.groups())
+        if scene_point >= first_scene_point:
+            if output_point != scene_point + 1:
+                raise ValueError(f"Expected consecutive submissions for one overlay frame, "
+                                 f"got scene submission {scene_point} and output submission {output_point}")
             return True
     return False
 
 
 MENU_FRAME = re.compile(
-    r"Graph overlay presented V2 (\d+) after V1 (\d+) with (\d+) draws and (\d+) barriers; "
+    FRAME_SUBMISSIONS + r"(\d+) draws and (\d+) barriers; "
     r"case=(.*?) color=(\w+) extent=(\d+)x(\d+) generation=(\d+) encoding=(\w+) "
     r"inspector=(\d) timeMs=(\d+)")
 QUADRANTS = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)]
@@ -75,22 +77,22 @@ def check_window(child, log, desktop_pixels, unavailable=None):
     wait_for(child, lambda: window.find() and check_presented_frame(text()))
     if desktop_pixels:
         window.expose_for_sampling()
-    last_v2 = 0
+    last_output_point = 0
 
     def frame(case, color, *, inspector=True, min_generation=1, size=None):
-        nonlocal last_v2
+        nonlocal last_output_point
         deadline = time.monotonic() + 12
         problem = f"No new presented {case}/{color} frame"
         while time.monotonic() < deadline and child.poll() is None:
             for record in MENU_FRAME.finditer(text()):
-                v2, v1, draws, barriers = map(int, record.groups()[:4])
-                if (v2 <= last_v2 or (record[5], record[6]) != (case, color)
+                output_point, scene_point, draws, barriers = map(int, record.groups()[:4])
+                if (output_point <= last_output_point or (record[5], record[6]) != (case, color)
                         or int(record[11]) != inspector or int(record[9]) < min_generation):
                     continue
                 width, height = int(record[7]), int(record[8])
                 if (width, height) != window.client_extent() or (size and size != (width, height)):
                     continue
-                if v2 != v1 + 1 or draws < 2 or barriers < 1:
+                if output_point != scene_point + 1 or draws < 2 or barriers < 1:
                     raise ValueError(f"Invalid output record: {record[0]}")
                 if desktop_pixels:
                     points = [(x, y) for y in (8, height - 16)
@@ -107,9 +109,10 @@ def check_window(child, log, desktop_pixels, unavailable=None):
                     except ValueError as error:
                         problem = str(error)
                         continue
-                    print(f"{case}/{color} V1 {v1} V2 {v2} {width}x{height}: "
+                    print(f"{case}/{color} scene submission {scene_point} "
+                          f"output submission {output_point} {width}x{height}: "
                           + ", ".join(f"{p['client']}={p['rgb']}" for p in samples))
-                last_v2 = v2
+                last_output_point = output_point
                 return record
             time.sleep(0.025)
         raise ValueError(problem)
@@ -126,7 +129,7 @@ def check_window(child, log, desktop_pixels, unavailable=None):
     frame("Graph diagnostics", "default")
     window.click(122, 72)
     alternate = frame("Graph diagnostics", "alternate")
-    requested = re.search(r"background change queued after V1 (\d+)", text())
+    requested = re.search(r"background change queued after scene submission (\d+)", text())
     if not requested or int(alternate[2]) != int(requested[1]) + 2:
         raise ValueError("Alternate background missed the next submitted color frame")
     if unavailable:

@@ -174,7 +174,7 @@ namespace origo::render
         return std::visit(
             [&](auto result) -> std::variant<ScenePublishReceipt, SceneSessionError>
             {
-                if constexpr (std::is_same_v<decltype(result), detail::SceneV1>)
+                if constexpr (std::is_same_v<decltype(result), detail::SceneSubmission>)
                 {
                     const ScenePublishReceipt receipt{
                         impl.scene.id,   result.revision,

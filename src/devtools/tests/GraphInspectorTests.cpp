@@ -60,8 +60,8 @@ try
     graph.resources.push_back({.name = "Capture color"});
     rg::GraphRunRecord run;
     run.barriers.push_back({{.resource = 1, .beforePass = 0, .hazards = {0}}});
-    const std::array labels{tools::GraphSubmissionLabel{"Color V1", 11},
-                            tools::GraphSubmissionLabel{"Output V2", 17}};
+    const std::array labels{tools::GraphSubmissionLabel{"Scene Submission", 11},
+                            tools::GraphSubmissionLabel{"Output Submission", 17}};
     const auto planned = ReadPanel(GraphInspection{"Case", "Fixture case", labels, graph});
     const auto text = ReadPanel(GraphInspection{"Case", "Fixture case", labels, graph, &run});
     if (planned.find("Fixture color - read after write") == std::string::npos ||
@@ -69,7 +69,7 @@ try
     {
         throw std::runtime_error("the inspector must prefer barriers from the recording");
     }
-    for (const auto label : {"Case: Fixture case", "Color V1: 11", "Output V2: 17",
+    for (const auto label : {"Case: Fixture case", "Scene Submission: 11", "Output Submission: 17",
                              "Read fixture color", "Capture color - read after write"})
     {
         if (text.find(label) == std::string::npos)

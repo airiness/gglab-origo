@@ -99,7 +99,7 @@ namespace origo::sandbox
         struct SubmittedOutput
         {
             const char* caseName; // Static Sandbox case label.
-            rhi::SyncPoint colorPoint;
+            rhi::SyncPoint scenePoint;
             rhi::SyncPoint outputPoint;
             rg::GraphSnapshot graph;
             rg::GraphRunRecord run;
@@ -111,8 +111,8 @@ namespace origo::sandbox
         explicit Impl(rhi::Device& device);
         void SetFormat(rhi::TextureFormat next);
         rhi::SyncPoint RenderCase(rhi::Extent2D extent);
-        void DrawMenuControls(rhi::SyncPoint v1);
-        const ImDrawData& BuildMenu(rhi::Extent2D extent, rhi::SyncPoint v1);
+        void DrawMenuControls(rhi::SyncPoint sceneSubmission);
+        const ImDrawData& BuildMenu(rhi::Extent2D extent, rhi::SyncPoint sceneSubmission);
         rendergraph::WriteResult<rendergraph::TextureRange>
         AddComposite(overlay::Composition& frame, rendergraph::TextureVersion out,
                      rhi::Extent2D extent);

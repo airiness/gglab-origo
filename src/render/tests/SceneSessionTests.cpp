@@ -369,7 +369,8 @@ namespace
     {
         const auto* snapshot =
             std::get_if<std::shared_ptr<const SceneGraphDiagnostics>>(&receipt.graphDiagnostics);
-        Require(snapshot && *snapshot, "A requested V1 must include graph diagnostics");
+        Require(snapshot && *snapshot,
+                "A requested Scene submission must include graph diagnostics");
         const auto& point = (*snapshot)->run.point;
         Require(point && queue.Owns(*point) && queue.Owns(receipt.point) &&
                     point->GetValue() == receipt.point.GetValue(),
@@ -430,7 +431,8 @@ namespace
                     first.run.allocations.size() == 1 && latest.run.allocations.size() == 1 &&
                     latest.run.allocations.front().allocation ==
                         first.run.allocations.front().allocation,
-                "The later no-edit V1 must have its own point and reuse A's probe allocation");
+                "The later no-edit Scene submission must have its own point and reuse A's probe "
+                "allocation");
         const auto reuseBarrier = [&](const rg::PlannedBarrier& barrier)
         {
             return barrier.beforePass == latest.run.commands.front().pass &&

@@ -23,8 +23,9 @@ namespace origo::sandbox::tests
         {
             constexpr auto format = rhi::TextureFormat::Rgba8Unorm;
             overlay.SetFormat(format);
-            const auto v1 = overlay.RenderCase(extent);
-            const auto* menuDraws = showMenu ? &overlay.BuildMenu(extent, v1) : nullptr;
+            const auto sceneSubmission = overlay.RenderCase(extent);
+            const auto* menuDraws =
+                showMenu ? &overlay.BuildMenu(extent, sceneSubmission) : nullptr;
             Composition frame;
             const auto target =
                 frame.graph.CreateTexture("Offscreen output", {extent.width, extent.height, format,
@@ -40,8 +41,9 @@ namespace origo::sandbox::tests
             auto batch = Take(rg::RecordOffscreen(plan, overlay.device, frame.imports,
                                                   frame.callbacks, &pool, captures, requests));
             auto submitted = Submit(batch);
-            Require(submitted.point.GetValue() == v1.GetValue() + 1,
-                    "the captured output must use the next graphics submission after V1");
+            Require(
+                submitted.point.GetValue() == sceneSubmission.GetValue() + 1,
+                "the captured output must use the next graphics submission after scene submission");
             auto recording = std::move(batch).TakeRecording();
             planned.synchronization = std::move(recording.synchronization);
             if (showMenu)
@@ -65,8 +67,9 @@ namespace origo::sandbox::tests
                                                 }),
                         "the overlay must record multiple draws and a same-layout color barrier");
             }
-            overlay.lastSubmission = SubmittedOutput{"Offscreen overlay", v1, submitted.point,
-                                                     std::move(planned), std::move(recording.run)};
+            overlay.lastSubmission =
+                SubmittedOutput{"Offscreen overlay", sceneSubmission, submitted.point,
+                                std::move(planned), std::move(recording.run)};
             Wait(overlay.device, submitted.point);
             Require(submitted.captures.size() == 1, "the output color capture was not submitted");
             return Take(submitted.captures.front().Read()).bytes;
@@ -89,7 +92,8 @@ namespace origo::sandbox::tests
                         draw.viewport.height == extent.height && draw.scissor.x == 0 &&
                         draw.scissor.y == 0 && draw.scissor.width == extent.width &&
                         draw.scissor.height == extent.height,
-                    "V1 texture, recorded viewport and scissor must cover the drawable extent");
+                    "Scene submission texture, recorded viewport and scissor must cover the "
+                    "drawable extent");
         }
 
         static void CheckOverlayClipping(GraphOverlay::Impl& host, rhi::test::TestDevice& fixture)
@@ -174,18 +178,18 @@ namespace origo::sandbox::tests
                     fixture.SkipNextAcquire(status);
                     const auto result = overlay.RenderWindow(swapchain);
                     const auto& record = host.lastSubmission.value();
-                    Require(
-                        result == (status == rhi::AcquireStatus::Timeout
-                                       ? std::nullopt
-                                       : std::optional{rhi::PresentStatus::OutOfDate}) &&
-                            host.menu.active == CaseColor::Red && !host.menu.firstRed &&
-                            host.background->state.GetLastUse()->GetValue() ==
-                                fixture.GetLastSubmittedValue() &&
-                            host.lastWindowUse->GetValue() == fixture.GetLastSubmittedValue() &&
-                            record.colorPoint.GetValue() == previous.colorPoint.GetValue() &&
-                            record.outputPoint.GetValue() == previous.outputPoint.GetValue() &&
-                            std::string_view(record.caseName) == "Graph diagnostics",
-                        "a skipped acquisition must keep the prior V2 record and only advance V1");
+                    Require(result == (status == rhi::AcquireStatus::Timeout
+                                           ? std::nullopt
+                                           : std::optional{rhi::PresentStatus::OutOfDate}) &&
+                                host.menu.active == CaseColor::Red && !host.menu.firstRed &&
+                                host.background->state.GetLastUse()->GetValue() ==
+                                    fixture.GetLastSubmittedValue() &&
+                                host.lastWindowUse->GetValue() == fixture.GetLastSubmittedValue() &&
+                                record.scenePoint.GetValue() == previous.scenePoint.GetValue() &&
+                                record.outputPoint.GetValue() == previous.outputPoint.GetValue() &&
+                                std::string_view(record.caseName) == "Graph diagnostics",
+                            "a skipped acquisition must keep the prior output submission record "
+                            "and only advance scene submission");
                 }
                 const auto skipped = fixture.GetLastSubmittedValue();
                 fixture.InvalidateNextPresent();
@@ -193,7 +197,7 @@ namespace origo::sandbox::tests
                         "expected an out-of-date present");
                 const auto& record = host.lastSubmission.value();
                 Require(std::string_view(record.caseName) == "Clear" &&
-                            record.colorPoint.GetValue() == skipped + 1 &&
+                            record.scenePoint.GetValue() == skipped + 1 &&
                             record.outputPoint.GetValue() == fixture.GetLastSubmittedValue() &&
                             record.outputPoint.GetValue() == skipped + 2 &&
                             record.graph.passes.size() == 2 &&

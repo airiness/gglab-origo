@@ -81,16 +81,16 @@ namespace
         auto publication = session->Publish(requests, true);
         activeCounts = nullptr;
 
-        std::cout << "V1 handoff allocations before enqueue: " << counts.beforeEnqueue
+        std::cout << "Scene submission handoff allocations before enqueue: " << counts.beforeEnqueue
                   << ", after enqueue: " << counts.afterEnqueue << '\n';
         Require(counts.beforeEnqueue > 0 && counts.afterEnqueue == 0,
-                "V1 must not allocate after successful enqueue");
+                "Scene submission must not allocate after successful enqueue");
         const auto first = Take(std::move(publication));
         Require(first.probeStatus == SceneProbeStatus::Submitted &&
                     first.point.GetValue() == backend.GetLastSubmittedValue() &&
                     std::holds_alternative<std::shared_ptr<const SceneGraphDiagnostics>>(
                         first.graphDiagnostics),
-                "V1 must hand off the probe group and recorded submission");
+                "Scene submission must hand off the probe group and recorded submission");
 
         Require(session->Poll().probes.empty() && backend.GetMapAttempts() == 0,
                 "An incomplete probe must not be mapped");

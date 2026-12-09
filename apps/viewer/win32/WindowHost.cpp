@@ -296,7 +296,8 @@ namespace origo::viewer
                 if (pending.diagnostic &&
                     pending.diagnostic->kind == render::SceneSessionErrorKind::Terminal)
                 {
-                    throw std::runtime_error("poll V1: " + Describe(*pending.diagnostic));
+                    throw std::runtime_error("poll scene submission: " +
+                                             Describe(*pending.diagnostic));
                 }
                 if (m_Output.IsPending())
                 {
@@ -345,12 +346,12 @@ namespace origo::viewer
                     {
                         if (!m_PublishError)
                         {
-                            std::cerr << "publish V1: " << Describe(*error) << '\n';
+                            std::cerr << "publish scene submission: " << Describe(*error) << '\n';
                         }
                         m_PublishError = Describe(*error);
                         return;
                     }
-                    throw std::runtime_error("publish V1: " + Describe(*error));
+                    throw std::runtime_error("publish scene submission: " + Describe(*error));
                 }
                 m_PublishError.reset();
                 m_Latest = Take(std::move(result));
@@ -372,16 +373,17 @@ namespace origo::viewer
                 const auto& draws = Draw(m_Swapchain.GetInfo().extent);
                 m_Output.Render(*m_Latest, m_Inspect, &m_Renderer, &draws);
                 const auto& output = m_Output.GetLastSubmission();
-                if (m_Output.GetMissingSequence() == m_Latest->sequence)
+                if (m_Output.GetSceneSequenceWithoutOutput() == m_Latest->sequence)
                 {
                     m_WithoutOutput = m_Latest;
                     if (m_Diagnostics)
                     {
-                        Emit({{"event", "window-no-output"}, {"v1Sequence", m_Latest->sequence}});
+                        Emit({{"event", "window-no-output"},
+                              {"sceneSubmissionSequence", m_Latest->sequence}});
                     }
                 }
-                // An acquire skip still leaves the V1 graphics use in flight.
-                m_FramePoints[m_FrameSlot] = output && output->sequence == m_Latest->sequence
+                // An acquire skip still leaves the scene submission graphics use in flight.
+                m_FramePoints[m_FrameSlot] = output && output->sceneSequence == m_Latest->sequence
                                                  ? output->point
                                                  : m_Latest->point;
                 m_FrameSlot = (m_FrameSlot + 1) % m_FramePoints.size();
@@ -473,7 +475,7 @@ namespace origo::viewer
                                                         ? Describe(*closed.settlement.diagnostic)
                                                         : "scene session faulted";
                                 failure = std::make_exception_ptr(
-                                    std::runtime_error("close V1: " + reason));
+                                    std::runtime_error("close scene submission: " + reason));
                             }
                             m_Session.reset();
                             return;
@@ -490,14 +492,15 @@ namespace origo::viewer
                     {
                         if (pendingScenePoint)
                         {
-                            std::cerr << "Pending V1 graphics point "
+                            std::cerr << "Pending scene submission graphics point "
                                       << pendingScenePoint->GetValue() << '\n';
                         }
                         if (const auto& output = m_Output.GetLastSubmission();
                             output && !output->presentation)
                         {
-                            std::cerr << "Pending presentation for V2 graphics point "
-                                      << output->point.GetValue() << '\n';
+                            std::cerr
+                                << "Pending presentation for output submission graphics point "
+                                << output->point.GetValue() << '\n';
                         }
                         ExitWithUnsettledWork("scene session or window output");
                     }
@@ -606,7 +609,7 @@ namespace origo::viewer
                 const auto published = state.publishedRevision
                                            ? std::to_string(*state.publishedRevision)
                                            : std::string("pending");
-                ImGui::SeparatorText("Scene publication");
+                ImGui::SeparatorText("Scene Submission");
                 ImGui::Text("Accepted %llu | Published %s",
                             static_cast<unsigned long long>(state.acceptedRevision),
                             published.c_str());
@@ -631,14 +634,14 @@ namespace origo::viewer
                 {
                     ImGui::TextUnformatted(
                         m_Latest && m_Latest->probeStatus == render::SceneProbeStatus::BudgetFull
-                            ? "Probe budget full. Readback queued for a later V1."
+                            ? "Probe budget full. Readback queued for a later scene submission."
                             : "Readback requested");
                 }
                 if (m_RequestedSequence &&
                     (m_Probes.empty() ||
                      m_Probes.front().publication.sequence != *m_RequestedSequence))
                 {
-                    ImGui::Text("Probe V1 %llu in flight",
+                    ImGui::Text("Probe for scene submission #%llu in flight",
                                 static_cast<unsigned long long>(*m_RequestedSequence));
                 }
                 DrawProbes("Latest", m_Probes);
@@ -648,16 +651,18 @@ namespace origo::viewer
                 {
                     DrawProbes("Last edit", m_EditProbes);
                 }
-                ImGui::SeparatorText("Window output");
-                if (const auto& missing = m_Output.GetMissingSequence())
+                ImGui::SeparatorText("Output Submission");
+                if (const auto& missing = m_Output.GetSceneSequenceWithoutOutput())
                 {
-                    ImGui::Text("V1 %llu has no V2", static_cast<unsigned long long>(*missing));
+                    ImGui::Text("Scene submission #%llu | no output submission",
+                                static_cast<unsigned long long>(*missing));
                 }
                 if (const auto& output = m_Output.GetLastSubmission())
                 {
-                    ImGui::Text("V2 %llu from V1 %llu | %u x %u | generation %llu | %s",
+                    ImGui::Text("Point %llu | source scene submission #%llu | %u x %u | generation "
+                                "%llu | %s",
                                 static_cast<unsigned long long>(output->point.GetValue()),
-                                static_cast<unsigned long long>(output->sequence),
+                                static_cast<unsigned long long>(output->sceneSequence),
                                 output->target.extent.width, output->target.extent.height,
                                 static_cast<unsigned long long>(output->target.generation),
                                 PresentName(output->presentation));
@@ -668,7 +673,7 @@ namespace origo::viewer
                                         const render::ScenePublishReceipt& receipt)
             {
                 const auto& counts = receipt.uploadCounts;
-                ImGui::Text("%s V1 %llu | point %llu | uploads %llu/%llu/%llu/%llu | %llu B", label,
+                ImGui::Text("%s #%llu | point %llu | uploads %llu/%llu/%llu/%llu | %llu B", label,
                             static_cast<unsigned long long>(receipt.sequence),
                             static_cast<unsigned long long>(receipt.point.GetValue()),
                             static_cast<unsigned long long>(counts[0]),
@@ -685,7 +690,7 @@ namespace origo::viewer
                     return;
                 }
                 const auto& receipt = probes.front().publication;
-                ImGui::Text("%s V1 %llu | revision %llu", label,
+                ImGui::Text("%s scene submission #%llu | revision %llu", label,
                             static_cast<unsigned long long>(receipt.sequence),
                             static_cast<unsigned long long>(receipt.revision));
                 for (const auto& probe : probes)
@@ -712,14 +717,15 @@ namespace origo::viewer
 
             void DrawGraphs()
             {
-                ImGui::PushID("V1");
-                if (ImGui::CollapsingHeader("V1 graph", ImGuiTreeNodeFlags_DefaultOpen))
+                ImGui::PushID("scene-submission");
+                if (ImGui::CollapsingHeader("Scene Submission Graph",
+                                            ImGuiTreeNodeFlags_DefaultOpen))
                 {
                     ImGui::RadioButton("Latest", &m_GraphSelection, 0);
                     ImGui::SameLine();
                     ImGui::RadioButton("Last probe", &m_GraphSelection, 1);
                     ImGui::SameLine();
-                    ImGui::RadioButton("Last without V2", &m_GraphSelection, 2);
+                    ImGui::RadioButton("Last without output", &m_GraphSelection, 2);
                     const auto& publication = m_GraphSelection == 0   ? m_Latest
                                               : m_GraphSelection == 1 ? m_ProbePublication
                                                                       : m_WithoutOutput;
@@ -731,8 +737,9 @@ namespace origo::viewer
                     if (graph && *graph)
                     {
                         const std::array labels{
-                            devtools::GraphSubmissionLabel{"V1 sequence", publication->sequence},
-                            devtools::GraphSubmissionLabel{"V1 point",
+                            devtools::GraphSubmissionLabel{"Scene submission sequence",
+                                                           publication->sequence},
+                            devtools::GraphSubmissionLabel{"Scene submission point",
                                                            publication->point.GetValue()}};
                         devtools::DrawGraphInspector(devtools::GraphInspection{
                             "Scene", "two-instances", labels, (*graph)->graph, &(*graph)->run});
@@ -751,17 +758,20 @@ namespace origo::viewer
                     }
                 }
                 ImGui::PopID();
-                ImGui::PushID("V2");
-                if (ImGui::CollapsingHeader("V2 graph", ImGuiTreeNodeFlags_DefaultOpen))
+                ImGui::PushID("output-submission");
+                if (ImGui::CollapsingHeader("Output Submission Graph",
+                                            ImGuiTreeNodeFlags_DefaultOpen))
                 {
                     const auto& output = m_Output.GetLastSubmission();
                     if (output && output->graph)
                     {
                         const std::array labels{
-                            devtools::GraphSubmissionLabel{"V1 sequence", output->sequence},
-                            devtools::GraphSubmissionLabel{"V1 point",
-                                                           output->publication.GetValue()},
-                            devtools::GraphSubmissionLabel{"V2 point", output->point.GetValue()}};
+                            devtools::GraphSubmissionLabel{"Scene submission sequence",
+                                                           output->sceneSequence},
+                            devtools::GraphSubmissionLabel{"Scene submission point",
+                                                           output->scenePoint.GetValue()},
+                            devtools::GraphSubmissionLabel{"Output submission point",
+                                                           output->point.GetValue()}};
                         devtools::DrawGraphInspector(devtools::GraphInspection{
                             "Output", "Swapchain", labels, *output->graph, &output->run});
                     }
@@ -841,11 +851,11 @@ namespace origo::viewer
             {
                 const auto& output = m_Output.GetLastSubmission();
                 if (!m_Diagnostics || !output || !output->presentation ||
-                    m_ReportedOutput == output->sequence)
+                    m_ReportedOutput == output->sceneSequence)
                 {
                     return;
                 }
-                m_ReportedOutput = output->sequence;
+                m_ReportedOutput = output->sceneSequence;
                 std::vector<std::string> passes;
                 if (output->graph)
                 {
@@ -863,9 +873,9 @@ namespace origo::viewer
                     });
                 Emit({{"event", "window-output"},
                       {"scene", output->scene},
-                      {"v1Sequence", output->sequence},
-                      {"v1Point", output->publication.GetValue()},
-                      {"v2Point", output->point.GetValue()},
+                      {"sceneSubmissionSequence", output->sceneSequence},
+                      {"sceneSubmissionPoint", output->scenePoint.GetValue()},
+                      {"outputSubmissionPoint", output->point.GetValue()},
                       {"generation", output->target.generation},
                       {"extent", {output->target.extent.width, output->target.extent.height}},
                       {"draws", output->drawCount},

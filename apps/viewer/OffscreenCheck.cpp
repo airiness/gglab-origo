@@ -125,7 +125,7 @@ namespace origo::viewer
                 if (error.kind == ErrorKind::Terminal || error.kind == ErrorKind::InvalidWork ||
                     Clock::now() >= deadline)
                 {
-                    throw std::runtime_error("publish V1: " + Describe(error));
+                    throw std::runtime_error("publish scene submission: " + Describe(error));
                 }
                 if (error.kind == ErrorKind::CancellationPending)
                 {
@@ -143,7 +143,7 @@ namespace origo::viewer
                 const auto error = batch.Cancel();
                 if (error && Clock::now() >= deadline && batch.HasPendingList())
                 {
-                    std::cerr << "V2 cancellation: " << Describe(*error) << '\n';
+                    std::cerr << "output submission cancellation: " << Describe(*error) << '\n';
                     StopWithPendingWork("timeout settling the output batch");
                 }
                 if (error && batch.HasPendingList())
@@ -158,7 +158,7 @@ namespace origo::viewer
             if (const auto& error = batch.GetRecordingError())
             {
                 CancelOutput(batch);
-                throw std::runtime_error("record V2: " + Describe(*error));
+                throw std::runtime_error("record output submission: " + Describe(*error));
             }
             auto result = batch.Submit();
             if (auto* submitted = std::get_if<rg::SubmittedGraph>(&result))
@@ -168,7 +168,7 @@ namespace origo::viewer
             CancelOutput(batch);
             const auto* rejection = std::get_if<rg::SubmitNotEnqueued>(&result);
             throw std::runtime_error(
-                "submit V2: " +
+                "submit output submission: " +
                 Describe(rejection ? rejection->error : std::get<rhi::RhiError>(result)));
         }
 
@@ -178,7 +178,7 @@ namespace origo::viewer
             return graph.UseAttachment(pass, target, {}, {.clearColor = kClearColor});
         }
 
-        void CheckOutput(rhi::Device& device, const render::ScenePublishReceipt& v1)
+        void CheckOutput(rhi::Device& device, const render::ScenePublishReceipt& sceneSubmission)
         {
             const rhi::TextureDesc desc{
                 kExtent.width, kExtent.height, rhi::TextureFormat::Rgba8Unorm,
@@ -198,33 +198,35 @@ namespace origo::viewer
             const auto plan = Take(graph.Compile());
             auto batch =
                 Take(rg::RecordOffscreen(plan, device, imports, {}, nullptr, captures, requests));
-            auto v2 = SubmitOutput(batch);
+            auto outputSubmission = SubmitOutput(batch);
             const auto& run = batch.GetRunRecord();
-            Require(v2.point.GetValue() == v1.point.GetValue() + 1 && run.point &&
-                        run.point->GetValue() == v2.point.GetValue() && run.passes.size() == 1 &&
+            Require(outputSubmission.point.GetValue() == sceneSubmission.point.GetValue() + 1 &&
+                        run.point && run.point->GetValue() == outputSubmission.point.GetValue() &&
+                        run.passes.size() == 1 &&
                         plan.GetPasses()[run.passes.front()].name == "Clear Viewer background" &&
                         run.captures.size() == 1 &&
                         run.captures.front().readbackDestination.access == rhi::Access::HostRead &&
-                        v2.captures.size() == 1,
-                    "V2 must record the background clear and HostRead capture directly after V1");
-            Wait(device.GetGraphicsQueue(), v2.point);
-            const auto readback = Take(v2.captures.front().Read());
+                        outputSubmission.captures.size() == 1,
+                    "Output submission must record the background clear and HostRead capture "
+                    "directly after scene submission");
+            Wait(device.GetGraphicsQueue(), outputSubmission.point);
+            const auto readback = Take(outputSubmission.captures.front().Read());
             constexpr auto pixelCount = kExtent.width * kExtent.height;
-            Require(readback.point.GetValue() == v2.point.GetValue() && readback.extent &&
-                        readback.extent->width == kExtent.width &&
+            Require(readback.point.GetValue() == outputSubmission.point.GetValue() &&
+                        readback.extent && readback.extent->width == kExtent.width &&
                         readback.extent->height == kExtent.height &&
                         readback.bytes.size() == pixelCount * kBackground.size(),
-                    "unexpected V2 capture identity, extent or row layout");
+                    "unexpected output submission capture identity, extent or row layout");
             for (size_t index = 0; index < readback.bytes.size(); ++index)
             {
                 Require(readback.bytes[index] == std::byte{kBackground[index % kBackground.size()]},
-                        "V2 background pixel did not match RGBA8(16,24,32,255)");
+                        "Output submission background pixel did not match RGBA8(16,24,32,255)");
             }
             Emit({{"event", "output"},
-                  {"scene", v1.sceneId},
-                  {"v1Sequence", v1.sequence},
-                  {"v1Point", v1.point.GetValue()},
-                  {"v2Point", v2.point.GetValue()},
+                  {"scene", sceneSubmission.sceneId},
+                  {"sceneSubmissionSequence", sceneSubmission.sequence},
+                  {"sceneSubmissionPoint", sceneSubmission.point.GetValue()},
+                  {"outputSubmissionPoint", outputSubmission.point.GetValue()},
                   {"extent", {kExtent.width, kExtent.height}},
                   {"pixelsMatched", pixelCount},
                   {"rgba", kBackground},
@@ -240,26 +242,26 @@ namespace origo::viewer
             const auto state = session.GetState();
             if (const auto* error = std::get_if<render::SceneError>(&receipt.graphDiagnostics))
             {
-                throw std::runtime_error("capture V1 graph: " + Describe(*error));
+                throw std::runtime_error("capture scene submission graph: " + Describe(*error));
             }
             const auto* diagnostics =
                 std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
                     &receipt.graphDiagnostics);
-            Require(
-                receipt.sceneId == state.sceneId && receipt.revision == revision &&
-                    state.acceptedRevision == revision && state.publishedRevision == revision &&
-                    receipt.sequence == sequence && state.sequence == sequence &&
-                    receipt.probeStatus == render::SceneProbeStatus::Submitted &&
-                    receipt.uploadCounts == counts &&
-                    (bytes ? receipt.uploadBytes == *bytes : receipt.uploadBytes > 0),
-                "V1 receipt did not match the accepted revision, probe budget or upload counts");
-            Require(
-                diagnostics && *diagnostics && (*diagnostics)->run.point &&
-                    (*diagnostics)->run.point->GetValue() == receipt.point.GetValue() &&
-                    std::ranges::any_of(
-                        (*diagnostics)->run.barriers, [](const rg::RecordedBarrier& entry)
-                        { return entry.barrier.destination.access == rhi::Access::HostRead; }),
-                "V1 graph does not record the probe's HostRead dependency at the submitted point");
+            Require(receipt.sceneId == state.sceneId && receipt.revision == revision &&
+                        state.acceptedRevision == revision && state.publishedRevision == revision &&
+                        receipt.sequence == sequence && state.sequence == sequence &&
+                        receipt.probeStatus == render::SceneProbeStatus::Submitted &&
+                        receipt.uploadCounts == counts &&
+                        (bytes ? receipt.uploadBytes == *bytes : receipt.uploadBytes > 0),
+                    "scene submission receipt did not match the accepted revision, probe budget or "
+                    "upload counts");
+            Require(diagnostics && *diagnostics && (*diagnostics)->run.point &&
+                        (*diagnostics)->run.point->GetValue() == receipt.point.GetValue() &&
+                        std::ranges::any_of(
+                            (*diagnostics)->run.barriers, [](const rg::RecordedBarrier& entry)
+                            { return entry.barrier.destination.access == rhi::Access::HostRead; }),
+                    "scene submission graph does not record the probe's HostRead dependency at the "
+                    "submitted point");
             Emit({{"event", "publication"},
                   {"step", step},
                   {"scene", receipt.sceneId},
@@ -270,26 +272,28 @@ namespace origo::viewer
                   {"bytes", receipt.uploadBytes}});
         }
 
-        void CheckProbes(const ViewerScene& scene, const render::ScenePublishReceipt& v1,
+        void CheckProbes(const ViewerScene& scene,
+                         const render::ScenePublishReceipt& sceneSubmission,
                          std::span<const render::SceneProbeResult> probes, float rightX)
         {
-            Require(probes.size() == 4, "expected four probes for one V1");
+            Require(probes.size() == 4, "expected four probes for one scene submission");
             for (size_t index = 0; index < probes.size(); ++index)
             {
                 const auto& probe = probes[index];
                 const auto& instance = scene.GetInstances()[index / 2];
                 const auto section = index % 2;
                 const auto& publication = probe.publication;
-                Require(
-                    publication.sceneId == v1.sceneId && publication.sequence == v1.sequence &&
-                        publication.revision == v1.revision &&
-                        publication.point.GetValue() == v1.point.GetValue() &&
-                        probe.request.instance == instance.id &&
-                        probe.request.sectionIndex == section,
-                    "probe was not delivered with the expected original V1 and instance identity");
+                Require(publication.sceneId == sceneSubmission.sceneId &&
+                            publication.sequence == sceneSubmission.sequence &&
+                            publication.revision == sceneSubmission.revision &&
+                            publication.point.GetValue() == sceneSubmission.point.GetValue() &&
+                            probe.request.instance == instance.id &&
+                            probe.request.sectionIndex == section,
+                        "probe was not delivered with the expected original scene submission and "
+                        "instance identity");
                 if (const auto* error = std::get_if<render::SceneSessionError>(&probe.value))
                 {
-                    throw std::runtime_error("read V1 probe: " + Describe(*error));
+                    throw std::runtime_error("read scene submission probe: " + Describe(*error));
                 }
                 const auto& value = std::get<render::SceneProbeValue>(probe.value);
                 const glm::vec4 color =
@@ -303,9 +307,9 @@ namespace origo::viewer
                         "GPU probe returned unexpected geometry, material, raster flag, color or "
                         "transformed point");
                 Emit({{"event", "probe"},
-                      {"sequence", v1.sequence},
-                      {"revision", v1.revision},
-                      {"point", v1.point.GetValue()},
+                      {"sequence", sceneSubmission.sequence},
+                      {"revision", sceneSubmission.revision},
+                      {"point", sceneSubmission.point.GetValue()},
                       {"key", instance.name},
                       {"instance", ObjectId(instance.id)},
                       {"section", section},

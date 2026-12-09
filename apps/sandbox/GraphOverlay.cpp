@@ -190,7 +190,8 @@ namespace origo::sandbox
         format = next;
     }
 
-    const ImDrawData& GraphOverlay::Impl::BuildMenu(rhi::Extent2D extent, rhi::SyncPoint v1)
+    const ImDrawData& GraphOverlay::Impl::BuildMenu(rhi::Extent2D extent,
+                                                    rhi::SyncPoint sceneSubmission)
     {
         ImGui::SetCurrentContext(context.get());
         auto& io = ImGui::GetIO();
@@ -205,7 +206,7 @@ namespace origo::sandbox
                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
                              ImGuiWindowFlags_NoCollapse))
         {
-            DrawMenuControls(v1);
+            DrawMenuControls(sceneSubmission);
             if (menu.showInspector)
             {
                 ImGui::Separator();
@@ -213,8 +214,10 @@ namespace origo::sandbox
                 {
                     const auto& record = *lastSubmission;
                     const std::array labels{
-                        devtools::GraphSubmissionLabel{"Color V1", record.colorPoint.GetValue()},
-                        devtools::GraphSubmissionLabel{"Output V2", record.outputPoint.GetValue()}};
+                        devtools::GraphSubmissionLabel{"Scene Submission",
+                                                       record.scenePoint.GetValue()},
+                        devtools::GraphSubmissionLabel{"Output Submission",
+                                                       record.outputPoint.GetValue()}};
                     devtools::DrawGraphInspector(devtools::GraphInspection{
                         "Case", record.caseName, labels, record.graph, &record.run});
                 }
@@ -279,9 +282,9 @@ namespace origo::sandbox
         }
         const auto info = swapchain.GetInfo();
         SetFormat(info.format);
-        const auto v1 = RenderCase(info.extent);
-        lastWindowUse = v1;
-        const auto& menuDraws = BuildMenu(info.extent, v1);
+        const auto sceneSubmission = RenderCase(info.extent);
+        lastWindowUse = sceneSubmission;
+        const auto& menuDraws = BuildMenu(info.extent, sceneSubmission);
         Composition frame;
         const auto target =
             frame.graph.ImportAcquiredTexture("Swapchain",
@@ -329,12 +332,13 @@ namespace origo::sandbox
             CancelWindow(swapchain, batch);
         }
         auto submitted = Take(std::move(submission));
-        const auto v2 = submitted.graph.point;
-        lastWindowUse = v2;
+        const auto outputSubmission = submitted.graph.point;
+        lastWindowUse = outputSubmission;
         auto recording = std::move(batch).TakeRecording();
         planned.synchronization = std::move(recording.synchronization);
-        lastSubmission = SubmittedOutput{CaseName(CaseOf(menu.active.value())), v1, v2,
-                                         std::move(planned), std::move(recording.run)};
+        lastSubmission =
+            SubmittedOutput{CaseName(CaseOf(menu.active.value())), sceneSubmission,
+                            outputSubmission, std::move(planned), std::move(recording.run)};
         const auto result = Present(swapchain, std::move(submitted.image));
         const auto presentedAt = SandboxMenu::Clock::now();
         if (result == rhi::PresentStatus::OutOfDate)
@@ -346,9 +350,9 @@ namespace origo::sandbox
             reportedInspector != menu.showInspector)
         {
             const bool srgb = info.format == Format::Rgba8Srgb || info.format == Format::Bgra8Srgb;
-            std::cout << "Graph overlay presented V2 " << v2.GetValue() << " after V1 "
-                      << v1.GetValue() << " with " << output.drawCount << " draws and "
-                      << lastSubmission->run.barriers.size()
+            std::cout << "Graph overlay presented output submission " << outputSubmission.GetValue()
+                      << " after scene submission " << sceneSubmission.GetValue() << " with "
+                      << output.drawCount << " draws and " << lastSubmission->run.barriers.size()
                       << " barriers; case=" << lastSubmission->caseName
                       << " color=" << ColorName(*menu.active) << " extent=" << info.extent.width
                       << 'x' << info.extent.height << " generation=" << info.generation

@@ -131,7 +131,7 @@ namespace origo::render
         {
             return SceneError{SceneErrorKind::InUse, operation, "candidate"};
         }
-        if (v1Sequence == std::numeric_limits<uint64_t>::max() ||
+        if (sceneSubmissionSequence == std::numeric_limits<uint64_t>::max() ||
             nextUseId == std::numeric_limits<uint64_t>::max())
         {
             return SceneError{SceneErrorKind::OutOfCapacity, operation, "publication"};
@@ -353,7 +353,7 @@ namespace origo::render
             ReleaseReferences(*published->references);
         }
         published = PublishedScene{update.revision, *use.point, use.references};
-        ++v1Sequence;
+        ++sceneSubmissionSequence;
 
         ClearObjectWrites(instances, update.instances);
         ClearObjectWrites(geometries, update.geometries);
