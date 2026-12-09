@@ -323,6 +323,12 @@ namespace origo::rendergraph
         std::optional<rhi::SyncPoint> point;
     };
 
+    struct GraphRecording
+    {
+        SynchronizationPlan synchronization;
+        GraphRunRecord run;
+    };
+
     struct SubmittedGraph
     {
         rhi::SyncPoint point;
@@ -365,6 +371,8 @@ namespace origo::rendergraph
             return m_Run.allocations;
         }
         [[nodiscard]] const GraphRunRecord& GetRunRecord() const { return m_Run; }
+        // Transfers the recording and its matching synchronization after the host settles the batch.
+        [[nodiscard]] GraphRecording TakeRecording() && noexcept;
         [[nodiscard]] bool HasPendingList() const { return m_List.has_value(); }
         [[nodiscard]] std::variant<SubmittedGraph, SubmitNotEnqueued, rhi::RhiError> Submit();
         [[nodiscard]] std::optional<rhi::RhiError> Cancel();

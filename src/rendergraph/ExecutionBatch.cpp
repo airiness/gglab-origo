@@ -28,6 +28,12 @@ namespace origo::rendergraph
         }
     }
 
+    GraphRecording ExecutionBatch::TakeRecording() && noexcept
+    {
+        ORIGO_DEV_ASSERT(!HasPendingList());
+        return {std::move(m_Sync), std::move(m_Run)};
+    }
+
     ImportedResource::ImportedResource(Handle handle, ImportSnapshot state,
                                        std::optional<rhi::SyncPoint> lastUse)
         : m_Handle(handle), m_Snapshot(std::move(state)), m_LastUse(lastUse)

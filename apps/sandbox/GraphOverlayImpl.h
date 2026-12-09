@@ -1,12 +1,11 @@
 #pragma once
 
 #include "DrawTriangle.h"
-#include "SandboxMenu.h"
-#include "GraphInspector.h"
 #include "GraphOverlay.h"
-#include "shaders/GraphOverlayAbi.h"
+#include "SandboxMenu.h"
 
 #include <imgui.h>
+#include <origo/devtools/ImGuiRenderer.h>
 #include <origo/rendergraph/Execution.h>
 #include <origo/rhi/Device.h>
 
@@ -58,8 +57,6 @@ namespace origo::sandbox
 
         void Wait(rhi::Device& device, rhi::SyncPoint point);
         rg::SubmittedGraph Submit(rg::ExecutionBatch& batch);
-        std::optional<rhi::Scissor> ClipScissor(ImVec4 rect, const ImDrawData& data,
-                                                rhi::Extent2D extent);
 
         struct ExternalTexture
         {
@@ -74,21 +71,6 @@ namespace origo::sandbox
             rg::ImportedResource state;
         };
 
-        struct ExternalBuffer
-        {
-            ExternalBuffer(rhi::Device& device, rhi::BufferDesc spec,
-                           std::span<const std::byte> bytes)
-                : desc(std::move(spec)), owner(Take(device.CreateBuffer(desc))),
-                  state(owner.GetHandle())
-            {
-                Check(state.WriteBuffer(device, 0, bytes));
-            }
-
-            rhi::BufferDesc desc;
-            rhi::OwnedBuffer owner;
-            rg::ImportedResource state;
-        };
-
         struct Composition
         {
             rg::TextureVersion Import(ExternalTexture& texture)
@@ -100,31 +82,18 @@ namespace origo::sandbox
                 return version;
             }
 
-            rg::BufferVersion Import(ExternalBuffer& buffer)
-            {
-                const auto version =
-                    graph.ImportBuffer(buffer.desc.debugName, buffer.owner.GetHandle(), buffer.desc,
-                                       buffer.state.GetSnapshot());
-                rg::AddImportBinding(imports, {version.GetResourceIndex(), buffer.state});
-                return version;
-            }
+            devtools::ImGuiGraph ImGuiView() { return {graph, imports, callbacks}; }
 
             rg::Graph graph;
             std::vector<rg::ImportBinding> imports;
             std::vector<rg::PassCallback> callbacks;
         };
 
-        struct OverlayDraw
+        struct ComposedOutput
         {
-            uint32_t vertexBase;
-            uint32_t count;
-            rhi::Scissor scissor;
-        };
-
-        struct DrawStream
-        {
-            std::vector<SandboxOverlayAbi::PackedOverlayVertex> vertices;
-            std::vector<OverlayDraw> draws;
+            rg::WriteResult<rg::TextureRange> color;
+            size_t drawCount = 0;
+            std::optional<devtools::ImGuiBufferLease> vertices;
         };
 
         struct SubmittedOutput
@@ -133,43 +102,31 @@ namespace origo::sandbox
             rhi::SyncPoint colorPoint;
             rhi::SyncPoint outputPoint;
             rg::GraphSnapshot graph;
-
-            [[nodiscard]] GraphInspection Inspect() const
-            {
-                return {caseName, colorPoint.GetValue(), outputPoint.GetValue(), graph};
-            }
+            rg::GraphRunRecord run;
         };
     }
 
     struct GraphOverlay::Impl
     {
         explicit Impl(rhi::Device& device);
-        void UploadFont();
         void SetFormat(rhi::TextureFormat next);
         rhi::SyncPoint RenderCase(rhi::Extent2D extent);
         void DrawMenuControls(rhi::SyncPoint v1);
-        overlay::DrawStream BuildMenu(rhi::Extent2D extent, rhi::SyncPoint v1);
+        const ImDrawData& BuildMenu(rhi::Extent2D extent, rhi::SyncPoint v1);
         rendergraph::WriteResult<rendergraph::TextureRange>
         AddComposite(overlay::Composition& frame, rendergraph::TextureVersion out,
                      rhi::Extent2D extent);
-        rendergraph::WriteResult<rendergraph::TextureRange>
-        AddOverlay(overlay::Composition& frame, rendergraph::TextureVersion target,
-                   overlay::ExternalBuffer& vertices, const overlay::DrawStream& stream,
-                   rhi::Extent2D extent);
-        rendergraph::WriteResult<rendergraph::TextureRange>
-        BuildOutput(overlay::Composition& frame, rendergraph::TextureVersion target,
-                    const overlay::DrawStream& stream,
-                    std::optional<overlay::ExternalBuffer>& vertices, rhi::Extent2D extent);
+        overlay::ComposedOutput BuildOutput(overlay::Composition& frame,
+                                            rendergraph::TextureVersion target,
+                                            const ImDrawData* menuDraws, rhi::Extent2D extent);
         std::optional<rhi::PresentStatus> RenderWindow(rhi::Swapchain& swapchain);
 
         rhi::Device& device;
         std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context;
+        devtools::ImGuiRenderer renderer;
         std::optional<overlay::ExternalTexture> background;
-        std::unique_ptr<overlay::ExternalTexture> font;
-        rhi::SamplerHandle fontSampler;
         std::optional<rhi::TextureFormat> format;
         rhi::OwnedGraphicsPipeline compositePipeline;
-        rhi::OwnedGraphicsPipeline overlayPipeline;
         std::optional<overlay::SubmittedOutput> lastSubmission;
         SandboxMenu menu;
         std::variant<GraphicsShader, rhi::RhiError> triangleShader;

@@ -1,4 +1,4 @@
-#include "GraphOverlayAbi.h"
+#include "GraphCompositeAbi.h"
 #include "origo/shader/Bindless.slangh"
 
 using namespace SandboxOverlayAbi;

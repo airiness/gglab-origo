@@ -1,0 +1,12 @@
+{
+  "namespace": "DevtoolsOverlay",
+  "programs": [
+    {
+      "name": "ImGui",
+      "source": "ImGui.slang",
+      "binding": "bindless",
+      "entryPoints": ["pullVertex", "shadeOverlay"],
+      "sharedHeaders": ["ImGuiAbi.h"]
+    }
+  ]
+}

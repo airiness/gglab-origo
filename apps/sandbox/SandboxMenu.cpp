@@ -1,5 +1,7 @@
 #include "GraphOverlayImpl.h"
 
+#include "shaders/GraphCompositeAbi.h"
+
 #include <SandboxOverlay/Composite.h>
 #include <algorithm>
 #include <iostream>

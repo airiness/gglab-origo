@@ -1,16 +1,12 @@
 #include "GraphOverlayImpl.h"
 
 #include "SandboxShader.h"
+#include "shaders/GraphCompositeAbi.h"
 
 #include <SandboxOverlay/Composite.h>
-#include <SandboxOverlay/Overlay.h>
-#include <origo/shader/ShaderContainer.h>
+#include <origo/devtools/GraphInspector.h>
 
-#include <algorithm>
-#include <cmath>
-#include <cstring>
 #include <iostream>
-#include <limits>
 
 namespace origo::sandbox
 {
@@ -63,31 +59,6 @@ namespace origo::sandbox
             return Take(std::move(submitted));
         }
 
-        std::optional<rhi::Scissor> ClipScissor(ImVec4 rect, const ImDrawData& data,
-                                                rhi::Extent2D extent)
-        {
-            const auto x = [&](float value)
-            { return (value - data.DisplayPos.x) * data.FramebufferScale.x; };
-            const auto y = [&](float value)
-            { return (value - data.DisplayPos.y) * data.FramebufferScale.y; };
-            rect = {x(rect.x), y(rect.y), x(rect.z), y(rect.w)};
-            if (!std::isfinite(rect.x) || !std::isfinite(rect.y) || !std::isfinite(rect.z) ||
-                !std::isfinite(rect.w) || rect.z <= rect.x || rect.w <= rect.y)
-            {
-                return {};
-            }
-            const auto clamp = [](float value, uint32_t limit)
-            { return static_cast<uint32_t>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
-            const uint32_t left = clamp(std::floor(rect.x), extent.width);
-            const uint32_t top = clamp(std::floor(rect.y), extent.height);
-            const uint32_t right = clamp(std::ceil(rect.z), extent.width);
-            const uint32_t bottom = clamp(std::ceil(rect.w), extent.height);
-            if (right <= left || bottom <= top)
-            {
-                return {};
-            }
-            return rhi::Scissor{left, top, right - left, bottom - top};
-        }
     }
 
     using namespace overlay;
@@ -98,8 +69,6 @@ namespace origo::sandbox
         using Stage = rhi::PipelineStage;
         using Kind = rhi::DescriptorKind;
         using SandboxOverlayAbi::CompositePush;
-        using SandboxOverlayAbi::OverlayPush;
-        using SandboxOverlayAbi::PackedOverlayVertex;
         constexpr uint64_t kAcquireNs = 50'000'000;
 
         rhi::PresentStatus Present(rhi::Swapchain& swapchain, rhi::PresentableImage image)
@@ -172,45 +141,12 @@ namespace origo::sandbox
                     .scissor = scissor};
         }
 
-        DrawStream BuildDrawStream(const ImDrawData& data, ImTextureID font, rhi::Extent2D extent)
-        {
-            DrawStream stream;
-            for (const auto* list : data.CmdLists)
-            {
-                for (const auto& cmd : list->CmdBuffer)
-                {
-                    const auto scissor = ClipScissor(cmd.ClipRect, data, extent);
-                    if (cmd.ElemCount == 0 || !scissor)
-                    {
-                        continue;
-                    }
-                    Require(!cmd.UserCallback && cmd.GetTexID() == font,
-                            "graph overlay expects ordinary draws using the font atlas");
-                    constexpr auto kMaxVertexCount =
-                        std::numeric_limits<uint32_t>::max() / sizeof(PackedOverlayVertex);
-                    Require(cmd.ElemCount <= kMaxVertexCount - stream.vertices.size(),
-                            "graph overlay vertex stream is too large");
-                    stream.draws.push_back(
-                        {static_cast<uint32_t>(stream.vertices.size()), cmd.ElemCount, *scissor});
-                    for (uint32_t index = 0; index < cmd.ElemCount; ++index)
-                    {
-                        const auto& vertex =
-                            list->VtxBuffer[list->IdxBuffer[cmd.IdxOffset + index] + cmd.VtxOffset];
-                        stream.vertices.push_back(
-                            {(vertex.pos.x - data.DisplayPos.x) * data.FramebufferScale.x,
-                             (vertex.pos.y - data.DisplayPos.y) * data.FramebufferScale.y,
-                             vertex.uv.x, vertex.uv.y, vertex.col});
-                    }
-                }
-            }
-            return stream;
-        }
-
     }
 
     GraphOverlay::Impl::Impl(rhi::Device& device)
         : device(device), context(ImGui::CreateContext(), ImGui::DestroyContext),
-          fontSampler(Take(device.GetBuiltinSampler(rhi::BuiltinSampler::LinearClamp))),
+          renderer(device,
+                   std::as_bytes(std::span(*Take(LoadShaderBytes("DevtoolsOverlay/ImGui.orsc"))))),
           triangleShader(LoadDrawTriangle(device, kGraphOverlayBindings))
     {
         ImGui::SetCurrentContext(context.get());
@@ -225,56 +161,12 @@ namespace origo::sandbox
             std::cout << "Triangle unavailable: " << error->operation << ": " << error->message
                       << std::endl;
         }
-        UploadFont();
-    }
-
-    void GraphOverlay::Impl::UploadFont()
-    {
-        unsigned char* pixels = nullptr;
-        int width = 0;
-        int height = 0;
-        auto* atlas = ImGui::GetIO().Fonts;
-        atlas->GetTexDataAsRGBA32(&pixels, &width, &height);
-        atlas->SetTexID(1);
-        font = std::make_unique<ExternalTexture>(
-            device,
-            rhi::TextureDesc{static_cast<uint32_t>(width), static_cast<uint32_t>(height),
-                             Format::Rgba8Unorm,
-                             rhi::TextureUsage::CopyDestination | rhi::TextureUsage::Sampled,
-                             "Overlay font atlas"});
-        const auto footprint = Take(device.GetCopyFootprint(font->desc));
-        const auto rowBytes = static_cast<size_t>(rhi::GetRgba8RowBytes(font->desc.width));
-        std::vector<std::byte> bytes(footprint.sizeBytes);
-        for (int row = 0; row < height; ++row)
-        {
-            std::memcpy(bytes.data() + row * size_t{footprint.rowPitchBytes},
-                        pixels + row * rowBytes, rowBytes);
-        }
-        ExternalBuffer upload(
-            device,
-            {bytes.size(), rhi::MemoryUsage::Upload, rhi::BufferUsage::CopySource, "Font staging"},
-            bytes);
         Composition frame;
-        const auto from = frame.Import(upload);
-        const auto to = frame.Import(*font);
-        const auto pass = frame.graph.AddPass("Upload overlay font", rg::PassKind::Copy);
-        const auto source = frame.graph.Read(pass, from, {rg::Usage::CopySource},
-                                             rhi::BufferRange{0, bytes.size()});
-        const auto target = frame.graph.Write(pass, to, {rg::Usage::CopyDestination},
-                                              rg::TextureRange{}, rg::WriteCoverage::FullOverwrite);
-        const rhi::BufferImageLayout layout{0, footprint.rowPitchBytes};
-        frame.callbacks.push_back(
-            {pass, rg::CopyCallback{[=](rg::CopyContext& commands)
-                                    {
-                                        static_cast<void>(commands.CopyBufferToTexture(
-                                            source, target.token, layout));
-                                    }}});
-        frame.graph.Export(target.version, {rg::Usage::Sampled, Stage::FragmentShader},
-                           rg::TextureRange{});
+        const auto staging = renderer.AddFontUpload(frame.ImGuiView(), *io.Fonts);
         auto batch = Take(rg::RecordOffscreen(Take(frame.graph.Compile()), device, frame.imports,
                                               frame.callbacks));
         static_cast<void>(Submit(batch));
-        atlas->ClearTexData();
+        io.Fonts->ClearTexData();
     }
 
     void GraphOverlay::Impl::SetFormat(Format next)
@@ -284,7 +176,6 @@ namespace origo::sandbox
             return;
         }
         namespace scene = shader::ids::SandboxOverlay::Composite;
-        namespace ui = shader::ids::SandboxOverlay::Overlay;
         const auto binding = device.GetBindlessInfo()->strategy;
         const auto composite =
             Take(LoadGraphicsShader({"SandboxOverlay/Composite.orsc",
@@ -296,19 +187,10 @@ namespace origo::sandbox
                                      scene::kDefaultFragmentPushSizeBytes},
                                     binding));
         compositePipeline = Take(composite.Create(device, next));
-        const auto overlay = Take(LoadGraphicsShader({"SandboxOverlay/Overlay.orsc",
-                                                      {ui::kProgramId, ui::kLayoutSignature},
-                                                      ui::kDefaultVariantId,
-                                                      0,
-                                                      ui::kDefaultVertexPushSizeBytes,
-                                                      0,
-                                                      ui::kDefaultFragmentPushSizeBytes},
-                                                     binding));
-        overlayPipeline = Take(overlay.Create(device, next, rhi::ColorBlendMode::Alpha));
         format = next;
     }
 
-    DrawStream GraphOverlay::Impl::BuildMenu(rhi::Extent2D extent, rhi::SyncPoint v1)
+    const ImDrawData& GraphOverlay::Impl::BuildMenu(rhi::Extent2D extent, rhi::SyncPoint v1)
     {
         ImGui::SetCurrentContext(context.get());
         auto& io = ImGui::GetIO();
@@ -327,13 +209,24 @@ namespace origo::sandbox
             if (menu.showInspector)
             {
                 ImGui::Separator();
-                DrawGraphInspector(lastSubmission ? std::optional{lastSubmission->Inspect()}
-                                                  : std::nullopt);
+                if (lastSubmission)
+                {
+                    const auto& record = *lastSubmission;
+                    const std::array labels{
+                        devtools::GraphSubmissionLabel{"Color V1", record.colorPoint.GetValue()},
+                        devtools::GraphSubmissionLabel{"Output V2", record.outputPoint.GetValue()}};
+                    devtools::DrawGraphInspector(devtools::GraphInspection{
+                        "Case", record.caseName, labels, record.graph, &record.run});
+                }
+                else
+                {
+                    devtools::DrawGraphInspector(std::nullopt);
+                }
             }
         }
         ImGui::End();
         ImGui::Render();
-        return BuildDrawStream(*ImGui::GetDrawData(), io.Fonts->TexID, extent);
+        return *ImGui::GetDrawData();
     }
 
     rg::WriteResult<rg::TextureRange> GraphOverlay::Impl::AddComposite(Composition& frame,
@@ -361,68 +254,21 @@ namespace origo::sandbox
         return color;
     }
 
-    rg::WriteResult<rg::TextureRange> GraphOverlay::Impl::AddOverlay(Composition& frame,
-                                                                     rg::TextureVersion target,
-                                                                     ExternalBuffer& vertices,
-                                                                     const DrawStream& stream,
-                                                                     rhi::Extent2D extent)
+    ComposedOutput GraphOverlay::Impl::BuildOutput(Composition& frame, rg::TextureVersion target,
+                                                   const ImDrawData* menuDraws,
+                                                   rhi::Extent2D extent)
     {
-        const auto vertexBuffer = frame.Import(vertices);
-        const auto fontTexture = frame.Import(*font);
-        const auto pass = frame.graph.AddPass("Debug overlay", rg::PassKind::Graphics);
-        const rhi::BufferRange range{0, vertices.desc.sizeBytes};
-        const auto vertexRead = frame.graph.Read(
-            pass, vertexBuffer, {rg::Usage::ShaderResource, Stage::VertexShader}, range);
-        const auto fontRead = frame.graph.Read(
-            pass, fontTexture, {rg::Usage::Sampled, Stage::FragmentShader}, rg::TextureRange{});
-        const auto color =
-            frame.graph.UseAttachment(pass, target, {}, {.load = rhi::AttachmentLoadOp::Load});
-        frame.callbacks.push_back(
-            {pass,
-             rg::GraphicsCallback{
-                 [=, &stream, this](rg::GraphicsContext& commands)
-                 {
-                     const std::array views{rg::ViewBinding{vertexRead, Kind::RawBufferSrv,
-                                                            offsetof(OverlayPush, vertices), range},
-                                            rg::ViewBinding{fontRead, Kind::SampledTexture,
-                                                            offsetof(OverlayPush, textureIndex)}};
-                     const std::array samplers{
-                         rg::SamplerBinding{fontSampler, offsetof(OverlayPush, samplerIndex)}};
-                     const bool srgb = format == Format::Rgba8Srgb || format == Format::Bgra8Srgb;
-                     OverlayPush push{};
-                     push.scaleX = 2.0f / static_cast<float>(extent.width);
-                     push.scaleY = -2.0f / static_cast<float>(extent.height);
-                     push.decodeSrgb = srgb;
-                     for (const auto& draw : stream.draws)
-                     {
-                         push.vertexBase = draw.vertexBase;
-                         if (commands.Draw(color.token, overlayPipeline.GetHandle(),
-                                           Draw(draw.count, extent, draw.scissor),
-                                           {{}, Bytes(push), views, samplers}, "ImGui"))
-                         {
-                             break;
-                         }
-                     }
-                 }}});
-        return color;
-    }
-
-    rg::WriteResult<rg::TextureRange>
-    GraphOverlay::Impl::BuildOutput(Composition& frame, rg::TextureVersion target,
-                                    const DrawStream& stream,
-                                    std::optional<ExternalBuffer>& vertices, rhi::Extent2D extent)
-    {
-        auto composited = AddComposite(frame, target, extent);
-        if (!stream.draws.empty())
+        const auto composited = AddComposite(frame, target, extent);
+        if (menuDraws)
         {
-            const auto bytes = std::as_bytes(std::span(stream.vertices));
-            vertices.emplace(device,
-                             rhi::BufferDesc{bytes.size(), rhi::MemoryUsage::Dynamic,
-                                             rhi::BufferUsage::ShaderRead, "Overlay vertices"},
-                             bytes);
-            composited = AddOverlay(frame, composited.version, *vertices, stream, extent);
+            auto overlay = renderer.AddDrawPass(frame.ImGuiView(), composited.version, *format,
+                                                extent, *menuDraws, "Debug overlay");
+            if (overlay)
+            {
+                return {overlay->output, overlay->drawCount, std::move(overlay->vertices)};
+            }
         }
-        return composited;
+        return {composited};
     }
 
     std::optional<rhi::PresentStatus> GraphOverlay::Impl::RenderWindow(rhi::Swapchain& swapchain)
@@ -435,18 +281,18 @@ namespace origo::sandbox
         SetFormat(info.format);
         const auto v1 = RenderCase(info.extent);
         lastWindowUse = v1;
-        const auto stream = BuildMenu(info.extent, v1);
+        const auto& menuDraws = BuildMenu(info.extent, v1);
         Composition frame;
-        std::optional<ExternalBuffer> vertices;
         const auto target =
             frame.graph.ImportAcquiredTexture("Swapchain",
                                               {info.extent.width, info.extent.height, info.format,
                                                rhi::TextureUsage::ColorAttachment},
                                               {});
-        const auto output = BuildOutput(frame, target, stream, vertices, info.extent);
-        frame.graph.Export(output.version, {rg::Usage::Present}, rg::TextureRange{});
+        const auto output = BuildOutput(frame, target, &menuDraws, info.extent);
+        frame.graph.Export(output.color.version, {rg::Usage::Present}, rg::TextureRange{});
         const auto plan = Take(frame.graph.Compile(kAttachments));
-        auto planned = Take(rg::SnapshotGraph(plan));
+        // Copy logical metadata before acquiring an image; attach the resolved recording on submit.
+        auto planned = rg::SnapshotGraph(plan, {});
 
         auto acquired = swapchain.Acquire(kAcquireNs);
         if (const auto* status = std::get_if<rhi::AcquireStatus>(&acquired))
@@ -485,8 +331,10 @@ namespace origo::sandbox
         auto submitted = Take(std::move(submission));
         const auto v2 = submitted.graph.point;
         lastWindowUse = v2;
-        lastSubmission =
-            SubmittedOutput{CaseName(CaseOf(menu.active.value())), v1, v2, std::move(planned)};
+        auto recording = std::move(batch).TakeRecording();
+        planned.synchronization = std::move(recording.synchronization);
+        lastSubmission = SubmittedOutput{CaseName(CaseOf(menu.active.value())), v1, v2,
+                                         std::move(planned), std::move(recording.run)};
         const auto result = Present(swapchain, std::move(submitted.image));
         const auto presentedAt = SandboxMenu::Clock::now();
         if (result == rhi::PresentStatus::OutOfDate)
@@ -499,8 +347,8 @@ namespace origo::sandbox
         {
             const bool srgb = info.format == Format::Rgba8Srgb || info.format == Format::Bgra8Srgb;
             std::cout << "Graph overlay presented V2 " << v2.GetValue() << " after V1 "
-                      << v1.GetValue() << " with " << stream.draws.size() << " draws and "
-                      << lastSubmission->graph.synchronization.barriers.size()
+                      << v1.GetValue() << " with " << output.drawCount << " draws and "
+                      << lastSubmission->run.barriers.size()
                       << " barriers; case=" << lastSubmission->caseName
                       << " color=" << ColorName(*menu.active) << " extent=" << info.extent.width
                       << 'x' << info.extent.height << " generation=" << info.generation

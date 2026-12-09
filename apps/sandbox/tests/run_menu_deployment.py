@@ -34,11 +34,11 @@ def check(args):
         if (source.parent / "D3D12").is_dir():
             shutil.copytree(source.parent / "D3D12", root / "D3D12")
         shutil.copytree(source.parent / "shaders", root / "shaders")
-        ui = root / "shaders/SandboxOverlay/Overlay.orsc"
+        ui = root / "shaders/DevtoolsOverlay/ImGui.orsc"
         triangle = root / "shaders/ToolchainSample/DrawTriangle.orsc"
         ui.rename(root / ui.name)
         env = overlay.environment(backend, True)
-        expect_failure(executable, backend, "--graph-overlay", "load Overlay.orsc: cannot open",
+        expect_failure(executable, backend, "--graph-overlay", "load ImGui.orsc: cannot open",
                        env, args.output / "missing-overlay.log")
         (root / ui.name).rename(ui)
         triangle.unlink()
@@ -50,7 +50,7 @@ def check(args):
                 profile = "spirv_1_6" if backend == "vulkan" else "sm_6_6"
                 reason = f"{profile} vertex: requested shader entry was not found"
             menu_log = args.output / f"{case}-menu.log"
-            overlay.run(executable, backend, True, True, True, menu_log, reason)
+            overlay.run(executable, backend, True, args.desktop_pixels, True, menu_log, reason)
             message = next(line[len("Triangle unavailable: "):] for line in
                            menu_log.read_text(errors="replace").splitlines()
                            if line.startswith("Triangle unavailable: load DrawTriangle.orsc: "))
@@ -65,6 +65,8 @@ def main():
     parser.add_argument("--other-profile", required=True, type=Path,
                         help="DrawTriangle.orsc compiled only for the other backend")
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--desktop-pixels", action="store_true",
+                        help="opt in to putting the test window above others for desktop sampling")
     try:
         check(parser.parse_args())
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:

@@ -24,49 +24,49 @@ namespace origo::sandbox::tests
             constexpr auto format = rhi::TextureFormat::Rgba8Unorm;
             overlay.SetFormat(format);
             const auto v1 = overlay.RenderCase(extent);
-            const auto stream = showMenu ? overlay.BuildMenu(extent, v1) : DrawStream{};
+            const auto* menuDraws = showMenu ? &overlay.BuildMenu(extent, v1) : nullptr;
             Composition frame;
-            std::optional<ExternalBuffer> vertices;
             const auto target =
                 frame.graph.CreateTexture("Offscreen output", {extent.width, extent.height, format,
                                                                rhi::TextureUsage::ColorAttachment});
-            const auto output = overlay.BuildOutput(frame, target, stream, vertices, extent);
+            const auto output = overlay.BuildOutput(frame, target, menuDraws, extent);
             const auto plan = Take(frame.graph.Compile(kAttachments));
-            auto planned = Take(rg::SnapshotGraph(plan));
+            auto planned = rg::SnapshotGraph(plan, {});
             const auto footprint =
                 Take(overlay.device.GetCopyFootprint({extent.width, extent.height}));
             rg::CapturePool captures(overlay.device, {1, footprint.sizeBytes});
-            const std::array requests{
-                rg::CaptureRequest{output.token, rg::PassBoundary::After, rg::TextureRange{}}};
+            const std::array requests{rg::CaptureRequest{
+                output.color.token, rg::PassBoundary::After, rg::TextureRange{}}};
             auto batch = Take(rg::RecordOffscreen(plan, overlay.device, frame.imports,
                                                   frame.callbacks, &pool, captures, requests));
             auto submitted = Submit(batch);
             Require(submitted.point.GetValue() == v1.GetValue() + 1,
                     "the captured output must use the next graphics submission after V1");
+            auto recording = std::move(batch).TakeRecording();
+            planned.synchronization = std::move(recording.synchronization);
             if (showMenu)
             {
                 using Access = rhi::Access;
-                const auto& barriers = batch.GetRunRecord().barriers;
-                Require(
-                    stream.draws.size() >= 2 && stream.draws.back().vertexBase != 0 &&
-                        planned.passes.size() == 2 && planned.passes[0].name == "Composite" &&
-                        planned.passes[1].name == "Debug overlay" &&
-                        std::ranges::any_of(barriers,
-                                            [](const rg::RecordedBarrier& recorded)
-                                            {
-                                                const auto& barrier = recorded.barrier;
-                                                return barrier.source.access ==
-                                                           Access::ColorAttachmentWrite &&
-                                                       barrier.destination.access ==
-                                                           Access::ColorAttachmentReadWrite &&
-                                                       barrier.texture &&
-                                                       barrier.texture->before ==
-                                                           barrier.texture->after;
-                                            }),
-                    "the overlay must use distinct draw offsets and a same-layout color barrier");
+                const auto& barriers = recording.run.barriers;
+                Require(output.drawCount >= 2 && planned.passes.size() == 2 &&
+                            planned.passes[0].name == "Composite" &&
+                            planned.passes[1].name == "Debug overlay" &&
+                            std::ranges::any_of(barriers,
+                                                [](const rg::RecordedBarrier& recorded)
+                                                {
+                                                    const auto& barrier = recorded.barrier;
+                                                    return barrier.source.access ==
+                                                               Access::ColorAttachmentWrite &&
+                                                           barrier.destination.access ==
+                                                               Access::ColorAttachmentReadWrite &&
+                                                           barrier.texture &&
+                                                           barrier.texture->before ==
+                                                               barrier.texture->after;
+                                                }),
+                        "the overlay must record multiple draws and a same-layout color barrier");
             }
-            overlay.lastSubmission =
-                SubmittedOutput{"Offscreen overlay", v1, submitted.point, std::move(planned)};
+            overlay.lastSubmission = SubmittedOutput{"Offscreen overlay", v1, submitted.point,
+                                                     std::move(planned), std::move(recording.run)};
             Wait(overlay.device, submitted.point);
             Require(submitted.captures.size() == 1, "the output color capture was not submitted");
             return Take(submitted.captures.front().Read()).bytes;
@@ -90,6 +90,52 @@ namespace origo::sandbox::tests
                         draw.scissor.y == 0 && draw.scissor.width == extent.width &&
                         draw.scissor.height == extent.height,
                     "V1 texture, recorded viewport and scissor must cover the drawable extent");
+        }
+
+        static void CheckOverlayClipping(GraphOverlay::Impl& host, rhi::test::TestDevice& fixture)
+        {
+            constexpr auto format = rhi::TextureFormat::Rgba8Unorm;
+            constexpr rhi::Extent2D extent{480, 320};
+            host.SetFormat(format);
+            host.RenderCase(extent);
+            ImGui::SetCurrentContext(host.context.get());
+            ImGui::GetIO().DisplaySize = {240, 160};
+            ImGui::NewFrame();
+            auto* list = ImGui::GetForegroundDrawList();
+            const auto addDraw = [&](ImVec2 start, ImVec2 end)
+            {
+                list->PushClipRect(start, end);
+                list->AddRectFilled({8, 19}, {18, 26}, IM_COL32_WHITE);
+                list->PopClipRect();
+            };
+            addDraw({20, 25}, {20, 30});
+            addDraw({-25, -20}, {0, 10});
+            addDraw({8, 19}, {18, 26});
+            ImGui::Render();
+            auto* data = ImGui::GetDrawData();
+            data->DisplayPos = {10, 20};
+            data->FramebufferScale = {2, 2};
+            Composition frame;
+            const auto target =
+                frame.graph.CreateTexture("Clipped overlay", {extent.width, extent.height, format,
+                                                              rhi::TextureUsage::ColorAttachment});
+            const auto output = host.BuildOutput(frame, target, data, extent);
+            Require(output.drawCount == 1, "empty and offscreen ImGui clips must be skipped");
+            // Recording must use the captured draw stream, not the next ImGui frame's data.
+            ImGui::NewFrame();
+            ImGui::EndFrame();
+            const auto firstDraw = fixture.GetRecordedDraws().size();
+            rg::TransientPool pool(host.device);
+            auto batch =
+                Take(rg::RecordOffscreen(Take(frame.graph.Compile(kAttachments)), host.device,
+                                         frame.imports, frame.callbacks, &pool));
+            const auto submitted = Submit(batch);
+            Wait(host.device, submitted.point);
+            const auto& draws = fixture.GetRecordedDraws();
+            Require(draws.size() == firstDraw + 2, "expected the composite and one overlay draw");
+            const auto& scissor = draws.back().scissor;
+            Require(scissor.x == 0 && scissor.y == 0 && scissor.width == 16 && scissor.height == 12,
+                    "the renderer must scale and clamp the partial ImGui clip");
         }
 
         static int MenuContracts()
@@ -152,7 +198,9 @@ namespace origo::sandbox::tests
                             record.outputPoint.GetValue() == skipped + 2 &&
                             record.graph.passes.size() == 2 &&
                             record.graph.passes[0].name == "Composite" &&
-                            record.graph.passes[1].name == "Debug overlay" &&
+                            record.graph.passes[1].name == "Debug overlay" && record.run.point &&
+                            record.run.point->GetValue() == record.outputPoint.GetValue() &&
+                            !record.run.barriers.empty() &&
                             !record.graph.synchronization.barriers.empty() && !host.menu.firstRed,
                         "present failure must retain the new output record without starting the "
                         "red timer");
@@ -178,6 +226,7 @@ namespace origo::sandbox::tests
                 Require(Take(swapchain.Rebuild({624, 368})) == rhi::RebuildStatus::Rebuilt,
                         "fixture swapchain was not resized");
                 CheckCaseDrawExtent(overlay, swapchain, fixture);
+                CheckOverlayClipping(host, fixture);
             }
             Check(std::move(swapchain).Shutdown());
             Require(!fixture.HasBackendViolations(), "fake backend reported a lifetime violation");
@@ -203,16 +252,6 @@ namespace origo::sandbox::tests
                 GraphOverlay overlay(device);
                 rg::TransientPool pool(device);
                 constexpr rhi::Extent2D extent{480, 320};
-                ImDrawData drawData;
-                drawData.DisplayPos = {10, 20};
-                drawData.FramebufferScale = {2, 2};
-                const auto clipped = ClipScissor({8, 19, 18, 26}, drawData, extent);
-                Require(
-                    !ClipScissor({20, 25, 20, 30}, drawData, extent) &&
-                        !ClipScissor({-25, -20, 0, 10}, drawData, extent) && clipped &&
-                        clipped->x == 0 && clipped->y == 0 && clipped->width == 16 &&
-                        clipped->height == 12,
-                    "empty and offscreen clip rectangles must be skipped and partial ones clamped");
                 const auto without = ReadOutput(*overlay.m_Impl, pool, extent, false);
                 overlay.m_Impl->menu.showInspector = false;
                 const auto hidden = ReadOutput(*overlay.m_Impl, pool, extent, true);
