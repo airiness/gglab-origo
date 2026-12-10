@@ -6,6 +6,8 @@
 
 #include <origo/rhi/Instance.h>
 
+#include <charconv>
+#include <cmath>
 #include <iostream>
 #include <string_view>
 
@@ -33,8 +35,7 @@ namespace origo::viewer
                 ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
             std::optional<Action> action;
             std::optional<rhi::AdapterRequest> adapter;
-            bool windowDiagnostics = false;
-            bool courtyard = false;
+            WindowOptions window;
         };
 
         Options Parse(int argc, char** argv)
@@ -68,11 +69,24 @@ namespace origo::viewer
                 }
                 else if (arg == "--window-diagnostics")
                 {
-                    options.windowDiagnostics = true;
+                    options.window.diagnostics = true;
                 }
                 else if (arg == "--courtyard")
                 {
-                    options.courtyard = true;
+                    options.window.courtyard = true;
+                }
+                else if (arg == "--animation-time")
+                {
+                    Require(!options.window.animationTime && ++i < argc,
+                            "expected one --animation-time <seconds>");
+                    const std::string_view text = argv[i];
+                    const auto* end = text.data() + text.size();
+                    double seconds = 0;
+                    const auto parsed = std::from_chars(text.data(), end, seconds);
+                    Require(parsed.ec == std::errc{} && parsed.ptr == end &&
+                                std::isfinite(seconds) && seconds >= 0,
+                            "--animation-time requires finite, nonnegative seconds");
+                    options.window.animationTime = seconds;
                 }
                 else
                 {
@@ -82,9 +96,11 @@ namespace origo::viewer
             Require(!options.adapter || !options.action || options.action == Action::Offscreen ||
                         options.action == Action::World,
                     "--adapter requires a window or an offscreen check");
-            Require(!options.windowDiagnostics || !options.action,
+            Require(!options.window.diagnostics || !options.action,
                     "--window-diagnostics requires a window");
-            Require(!options.courtyard || !options.action, "--courtyard requires a window");
+            Require(!options.window.courtyard || !options.action, "--courtyard requires a window");
+            Require(!options.window.animationTime || options.window.courtyard,
+                    "--animation-time requires --courtyard");
             return options;
         }
 
@@ -119,10 +135,12 @@ namespace origo::viewer
                              "[--adapter <uuid|luid:hex>]\n"
                              "       origo-viewer --list-adapters [--backend vulkan|d3d12]\n"
                              "       --courtyard opens the First World reference scene\n"
+                             "       --animation-time <seconds> opens the courtyard paused at a "
+                             "fixed pose\n"
                              "       --window-diagnostics logs window controls and submissions\n";
                 return 0;
             }
-            auto window = options.action ? nullptr : CreateViewerWindow(options.windowDiagnostics);
+            auto window = options.action ? nullptr : CreateViewerWindow(options.window.diagnostics);
             auto instance = Take(rhi::Instance::Create({options.backend, window != nullptr}));
             std::optional<rhi::Surface> surface;
             if (window)
@@ -175,8 +193,7 @@ namespace origo::viewer
                 if (window)
                 {
                     RunWindow(*window, *surface, device, shaders.GetArtifacts(),
-                              shaderDirectory / "DevtoolsOverlay" / "ImGui.orsc",
-                              options.windowDiagnostics, options.courtyard);
+                              shaderDirectory / "DevtoolsOverlay" / "ImGui.orsc", options.window);
                 }
                 else if (options.action == Action::World)
                 {

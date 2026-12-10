@@ -6,6 +6,8 @@
 #include <origo/rhi/test/AllocationCounter.h>
 #include <origo/rhi/test/TestDevice.h>
 
+#include <glm/geometric.hpp>
+
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
@@ -108,6 +110,60 @@ namespace origo::viewer
                         previous[0] == block.transform[0] && previous[1] == block.transform[1] &&
                         previous[2] == block.transform[2],
                     "A translation edit must preserve the sculpture's rotation and scale");
+        }
+
+        void CheckCourtyardAnimation()
+        {
+            auto scene = ViewerScene::CreateCourtyard();
+            const auto instances = scene.GetInstances();
+            const auto amber = std::ranges::find(instances, "amber-block", &SceneInstance::name);
+            Require(amber != instances.end(), "Could not find the animated sculpture");
+            const auto ring = scene.GetSelected().id;
+            const auto rest = amber->transform;
+            std::vector<glm::mat4> initial;
+            for (const auto& instance : instances)
+            {
+                initial.push_back(instance.transform);
+            }
+            Require(scene.GetAnimationPhaseSeconds() == 0 && !scene.IsAnimationSelectionPaused() &&
+                        !scene.SetAnimationTime(4) && scene.GetAnimationPhaseSeconds() == 4,
+                    "Could not sample the quarter-turn pose");
+            const auto quarterTurn = amber->transform;
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto column = rest[i];
+                const glm::vec4 expected{column.z, column.y, -column.x, column.w};
+                Require(glm::length(quarterTurn[i] - expected) < 1e-6f,
+                        "The sculpture must rotate upright without changing scale");
+            }
+            Require(quarterTurn[3] == rest[3] && !scene.SetAnimationTime(20) &&
+                        amber->transform == quarterTurn,
+                    "A fixed pose must preserve the center and repeat every sixteen seconds");
+            for (size_t i = 0; i < instances.size(); ++i)
+            {
+                Require(instances[i].id == amber->id || instances[i].transform == initial[i],
+                        "The animation must not affect another instance");
+            }
+            Require(scene.Select(amber->id) && scene.IsAnimationSelectionPaused() &&
+                        !scene.AdvanceAnimation(2) && scene.GetAnimationPhaseSeconds() == 4 &&
+                        amber->transform == quarterTurn,
+                    "Selecting the sculpture must hold its current pose");
+            const glm::vec3 moved{5, 2, -1};
+            Require(!scene.SetSelectedTranslation(moved) && amber->GetTranslation() == moved &&
+                        amber->transform[0] == quarterTurn[0] &&
+                        amber->transform[1] == quarterTurn[1] &&
+                        amber->transform[2] == quarterTurn[2],
+                    "Manual editing must preserve the held rotation");
+            Require(scene.Select(ring) && !scene.AdvanceAnimation(1) &&
+                        scene.GetAnimationPhaseSeconds() == 5 && amber->GetTranslation() == moved &&
+                        amber->transform[0] != quarterTurn[0],
+                    "Animation must resume from the held phase without undoing manual edits");
+            Require(!scene.SetAnimationTime(0) && amber->transform[0] == rest[0] &&
+                        amber->GetTranslation() == moved,
+                    "Returning to time zero must restore orientation only");
+            auto fixture = ViewerScene::CreateRasterFixture();
+            Require(!fixture.GetAnimationPhaseSeconds() && !fixture.AdvanceAnimation(2),
+                    "The original fixture must not animate");
         }
 
         void CheckOutput(const WindowOutput& output, const render::ScenePublishReceipt& publication,
@@ -283,6 +339,11 @@ try
     if (std::string_view(argv[1]) == "--courtyard-assembly")
     {
         origo::viewer::CheckCourtyardAssembly();
+        return 0;
+    }
+    if (std::string_view(argv[1]) == "--courtyard-animation")
+    {
+        origo::viewer::CheckCourtyardAnimation();
         return 0;
     }
     const auto shaders = origo::viewer::SceneShaders::Load(argv[1], true);

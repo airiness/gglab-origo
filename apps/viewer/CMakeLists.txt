@@ -83,8 +83,10 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
         "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders")
     add_test(NAME origo-viewer-instance-identity COMMAND origo-viewer-window-tests --instance-identity)
     add_test(NAME origo-viewer-courtyard-assembly COMMAND origo-viewer-window-tests --courtyard-assembly)
+    add_test(NAME origo-viewer-courtyard-animation COMMAND origo-viewer-window-tests --courtyard-animation)
     set_tests_properties(origo-viewer-window-settlement origo-viewer-instance-identity
-        origo-viewer-courtyard-assembly PROPERTIES LABELS "viewer" TIMEOUT 15)
+        origo-viewer-courtyard-assembly origo-viewer-courtyard-animation
+        PROPERTIES LABELS "viewer" TIMEOUT 15)
 else()
     origo_exclude_sources(tests/WindowOutputTests.cpp)
 endif()

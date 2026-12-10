@@ -261,6 +261,7 @@ class Driver:
 
     def check_courtyard(self, initial):
         require(initial["preset"] == "First World courtyard" and initial["directionalLight"]
+                and initial["animationPhaseSeconds"] == 0 and not initial["animationPlaying"]
                 and initial["uploads"] == [9, 5, 8, 25] and initial["geometryUploads"] == 5 and initial["geometryBytes"] == 74664
                 and initial["rasterDraws"] == 25 and initial["triangles"] == 4250,
                 "courtyard did not draw all nine instances from five resident meshes")
@@ -321,6 +322,61 @@ class Driver:
                 "edited courtyard probe lost instance identity, rotation, or scale")
         self.check_pair(moved, expect_graph=True)
         self.verify_pixels("courtyard-moved", [project(moved, *block_top)], [paving])
+        edit = self.wait("Amber block translation", lambda: self.event("edit", start))
+        self.check_animation(moved, after, edit["translation"])
+
+    def check_animation(self, moved, rest_probe, translation):
+        def held_frame(start):
+            held = self.wait("paused animation", lambda: self.event("window-publication", start,
+                lambda entry: not entry["animationPlaying"]))
+            later = self.wait("unchanged paused frame", lambda: self.event("window-publication", start,
+                lambda entry: entry["sequence"] >= held["sequence"] + 2))
+            require(not later["animationPlaying"] and later["revision"] == held["revision"]
+                    and later["animationPhaseSeconds"] == held["animationPhaseSeconds"]
+                    and later["bytes"] == later["geometryBytes"] == 0,
+                    "paused animation changed the scene or advanced its phase")
+            return held
+
+        start = len(self.records)
+        self.click("Animate sculpture")
+        held = held_frame(start)
+        require(held["revision"] == moved["revision"] and held["animationPhaseSeconds"] == 0,
+                "enabling animation while its sculpture is selected must keep the pose")
+
+        start = len(self.records)
+        self.click("Standing ring")
+        running = self.wait("animated instance upload", lambda: self.event("window-publication", start,
+            lambda entry: entry["animationPlaying"] and entry["animationPhaseSeconds"] > 0.04))
+        require(running["revision"] > moved["revision"] and running["uploads"] == [1, 0, 0, 0]
+                and running["bytes"] == 112 and running["geometryBytes"] == 0
+                and running["rasterDraws"] == moved["rasterDraws"],
+                "a playing frame must update only the animated instance")
+        self.check_pair(running, expect_graph=True)
+
+        start = len(self.records)
+        self.click("Amber block")
+        held = held_frame(start)
+        probe = self.wait("held sculpture probe", lambda: self.event("window-probe", start,
+            lambda entry: entry["key"] == "amber-block" and entry["section"] == 0
+            and entry["revision"] == held["revision"]))
+        phase = held["animationPhaseSeconds"]
+        angle = math.tau * phase / 16
+        dx, dy, dz = (point - center for point, center in
+                      zip(rest_probe["transformedPoint"], translation))
+        x, y, z = translation
+        expected = [x + math.cos(angle) * dx + math.sin(angle) * dz,
+                    y + dy, z - math.sin(angle) * dx + math.cos(angle) * dz, 1]
+        require(phase >= running["animationPhaseSeconds"] and probe["instance"] == rest_probe["instance"]
+                and probe["geometry"] == rest_probe["geometry"]
+                and all(math.isclose(a, b, abs_tol=1e-5)
+                        for a, b in zip(probe["transformedPoint"], expected)),
+                "GPU pose must rotate around the edited center and hold when selected")
+
+        self.click("Animate sculpture")
+        self.click("Standing ring")
+        stopped = held_frame(len(self.records))
+        require(stopped["animationPhaseSeconds"] == phase and stopped["revision"] == held["revision"],
+                "the manual animation switch must keep the sculpture paused after deselection")
 
     def drive(self, backend, courtyard=False):
         self.wait("Viewer window", self.window.find)
@@ -429,7 +485,7 @@ def run(args):
         env[D3D12_DEBUG_ENV] = "1"
     command = [str(viewer), "--backend", args.backend, "--window-diagnostics"]
     if args.courtyard:
-        command.append("--courtyard")
+        command.extend(("--courtyard", "--animation-time", "0"))
     if args.adapter:
         command.extend(["--adapter", args.adapter])
     path = output / "native.log"
@@ -462,7 +518,7 @@ def run(args):
                            for path in artifacts},
                 "records": [record for record in driver.records if record["event"] != "control"]}
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    checks = ("courtyard lighting, composition, selection, and GPU readback" if args.courtyard else
+    checks = ("courtyard lighting, animation, selection, and GPU readback" if args.courtyard else
               "camera, edits, GPU readback, graph pairing, resize and restore")
     print(f"{args.backend}: {checks} passed"
           + (" with window pixel checks" if args.window_pixels else ""))

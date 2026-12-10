@@ -57,6 +57,12 @@ namespace origo::viewer
         [[nodiscard]] std::vector<render::SceneProbeRequest>
         GetProbeRequests(std::optional<uint32_t> selectedSection = {}) const;
 
+        [[nodiscard]] std::optional<double> GetAnimationPhaseSeconds() const;
+        [[nodiscard]] bool IsAnimationSelectionPaused() const;
+        // Sample a deterministic pose, independent of selection or a wall clock.
+        [[nodiscard]] std::optional<render::SceneError> SetAnimationTime(double seconds);
+        [[nodiscard]] std::optional<render::SceneError> AdvanceAnimation(double elapsedSeconds);
+
         bool Select(render::InstanceId id);
         [[nodiscard]] std::optional<render::SceneError>
         SetSelectedTranslation(glm::vec3 translation);
@@ -70,7 +76,14 @@ namespace origo::viewer
         ViewerScene(const char* name, render::RenderScene scene,
                     std::vector<SceneInstance> instances, std::vector<SceneMaterial> materials,
                     render::InstanceId selected, std::optional<FixtureInstances> fixture = {});
-        [[nodiscard]] SceneInstance& EditSelected();
+        [[nodiscard]] SceneInstance& EditInstance(render::InstanceId id);
+
+        struct SculptureSpin
+        {
+            render::InstanceId instance;
+            glm::mat4 restTransform;
+            double phaseSeconds = 0;
+        };
 
         const char* m_Name;
         render::RenderScene m_Scene;
@@ -78,5 +91,6 @@ namespace origo::viewer
         std::vector<SceneMaterial> m_Materials;
         render::InstanceId m_Selected;
         std::optional<FixtureInstances> m_Fixture;
+        std::optional<SculptureSpin> m_Spin;
     };
 }

@@ -231,23 +231,39 @@ namespace origo::viewer
             return "unknown";
         }
 
+        ViewerScene CreateWindowScene(const WindowOptions& options)
+        {
+            if (!options.courtyard)
+            {
+                return ViewerScene::CreateRasterFixture();
+            }
+            auto scene = ViewerScene::CreateCourtyard();
+            if (options.animationTime)
+            {
+                if (const auto error = scene.SetAnimationTime(*options.animationTime))
+                {
+                    throw std::runtime_error(Describe(*error));
+                }
+            }
+            return scene;
+        }
+
         class Host
         {
         public:
             Host(platform::Win32Window& window, rhi::Device& device, rhi::Swapchain& swapchain,
                  const render::SceneShaderArtifacts& shaders, std::span<const std::byte> imgui,
-                 bool diagnostics, bool courtyard)
+                 const WindowOptions& options)
                 : m_Window(window), m_Device(device), m_Swapchain(swapchain),
-                  m_Output(device, swapchain), m_Diagnostics(diagnostics),
+                  m_Output(device, swapchain), m_Diagnostics(options.diagnostics),
                   m_Context(ImGui::CreateContext(), ImGui::DestroyContext),
-                  m_Renderer(device, imgui),
-                  m_Scene(courtyard ? ViewerScene::CreateCourtyard()
-                                    : ViewerScene::CreateRasterFixture()),
-                  m_Camera(courtyard ? OrbitCamera::ForCourtyard() : OrbitCamera{}),
+                  m_Renderer(device, imgui), m_Scene(CreateWindowScene(options)),
+                  m_Camera(options.courtyard ? OrbitCamera::ForCourtyard() : OrbitCamera{}),
                   m_Draft(m_Scene.GetSelected().GetTranslation()),
                   m_Session(
                       Take(render::SceneSession::Create(device, m_Scene.GetScene(), shaders))),
-                  m_DirectionalLight(courtyard)
+                  m_DirectionalLight(options.courtyard),
+                  m_PlayAnimation(options.courtyard && !options.animationTime)
             {
                 ImGui::SetCurrentContext(m_Context.get());
                 auto& io = ImGui::GetIO();
@@ -300,6 +316,7 @@ namespace origo::viewer
                     {
                         m_Rebuild = true;
                         m_InputExtent = {};
+                        m_LastAnimationTick.reset();
                     }
                     if (!RouteCamera(event))
                     {
@@ -398,6 +415,10 @@ namespace origo::viewer
                     Emit({{"event", minimized ? "minimized" : "restored"}});
                 }
                 m_Minimized = minimized;
+                if (minimized)
+                {
+                    m_LastAnimationTick.reset();
+                }
                 if (minimized || pending.cancellationPending || m_Output.IsPending())
                 {
                     return;
@@ -421,6 +442,7 @@ namespace origo::viewer
                     return;
                 }
                 ApplyEdit();
+                UpdateAnimation();
                 const auto probes = m_RequestProbe ? m_Scene.GetProbeRequests(m_ProbeSection)
                                                    : std::vector<render::SceneProbeRequest>{};
                 auto view = m_Camera.GetView(m_Swapchain.GetInfo().extent);
@@ -486,6 +508,28 @@ namespace origo::viewer
                 m_FramePoints[m_FrameSlot] = submittedOutput ? output->point : m_Latest->point;
                 m_FrameSlot = (m_FrameSlot + 1) % m_FramePoints.size();
                 ReportOutput();
+            }
+
+            [[nodiscard]] bool IsAnimationPlaying() const
+            {
+                return m_PlayAnimation && !m_Scene.IsAnimationSelectionPaused();
+            }
+
+            void UpdateAnimation()
+            {
+                if (!IsAnimationPlaying())
+                {
+                    m_LastAnimationTick.reset();
+                    return;
+                }
+                const auto now = Clock::now();
+                const double elapsed =
+                    std::chrono::duration<double>(now - m_LastAnimationTick.value_or(now)).count();
+                m_LastAnimationTick = now;
+                if (const auto error = m_Scene.AdvanceAnimation(elapsed))
+                {
+                    throw std::runtime_error(Describe(*error));
+                }
             }
 
             void ApplyEdit()
@@ -702,6 +746,16 @@ namespace origo::viewer
                     ImGui::SameLine();
                     ImGui::Checkbox("Directional light", &m_DirectionalLight);
                     Control("Directional light");
+                    if (ImGui::Checkbox("Animate sculpture", &m_PlayAnimation))
+                    {
+                        m_LastAnimationTick.reset();
+                    }
+                    Control("Animate sculpture");
+                    if (m_PlayAnimation && m_Scene.IsAnimationSelectionPaused())
+                    {
+                        ImGui::SameLine();
+                        ImGui::TextUnformatted("Paused while selected");
+                    }
                 }
                 if (m_Scene.IsFixture())
                 {
@@ -1046,6 +1100,7 @@ namespace origo::viewer
                                    barrier.destination == rhi::AccessScope{rhi::PipelineStage::Host,
                                                                            rhi::Access::HostRead};
                         });
+                const auto phase = m_Scene.GetAnimationPhaseSeconds();
                 Emit({{"event", "window-publication"},
                       {"scene", receipt.sceneId},
                       {"preset", m_Scene.GetName()},
@@ -1058,6 +1113,8 @@ namespace origo::viewer
                       {"geometryUploads", m_Raster.geometryUploads},
                       {"geometryBytes", m_Raster.geometryUploadBytes},
                       {"directionalLight", view.directionalLight.has_value()},
+                      {"animationPhaseSeconds", phase ? Json(*phase) : Json(nullptr)},
+                      {"animationPlaying", IsAnimationPlaying()},
                       {"rasterDraws", m_Raster.draws},
                       {"triangles", m_Raster.triangles},
                       {"worldToView", math::ToColumnMajorArray(view.worldToView)},
@@ -1181,10 +1238,12 @@ namespace origo::viewer
             bool m_Edited = false;
             bool m_Inspect = false;
             bool m_DirectionalLight = false;
+            bool m_PlayAnimation = false;
             bool m_Minimized = false;
             bool m_Rebuild = false;
             bool m_Settling = false;
             Clock::time_point m_LastDraw = Clock::now();
+            std::optional<Clock::time_point> m_LastAnimationTick;
         };
     }
 
@@ -1196,7 +1255,7 @@ namespace origo::viewer
 
     void RunWindow(platform::Win32Window& window, rhi::Surface& surface, rhi::Device& device,
                    const render::SceneShaderArtifacts& sceneShaders,
-                   const std::filesystem::path& imguiShader, bool diagnostics, bool courtyard)
+                   const std::filesystem::path& imguiShader, const WindowOptions& options)
     {
         const auto extent = TakeWindow(window.GetClientExtent());
         auto swapchain = Take(rhi::Swapchain::Create(device, device.GetGraphicsQueue(), surface,
@@ -1204,8 +1263,7 @@ namespace origo::viewer
         try
         {
             const auto imgui = ReadShader(imguiShader);
-            Host(window, device, swapchain, sceneShaders, std::as_bytes(std::span(imgui)),
-                 diagnostics, courtyard)
+            Host(window, device, swapchain, sceneShaders, std::as_bytes(std::span(imgui)), options)
                 .Run();
         }
         catch (...)

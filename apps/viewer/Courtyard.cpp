@@ -103,8 +103,8 @@ namespace origo::viewer
         const auto center = place(ring, "standing-ring", "Standing ring",
                                   Place({0, 2.68f, -0.65f}, glm::vec3(1), -10, 82));
         place(plinth, "block-plinth", "Block plinth", Place({-3.4f, 0.38f, -0.15f}, {1, 0.76f, 1}));
-        place(block, "amber-block", "Amber block",
-              Place({-3.4f, 1.51f, -0.15f}, {1, 1.07f, 1}, 24));
+        const auto amberTransform = Place({-3.4f, 1.51f, -0.15f}, {1, 1.07f, 1}, 24);
+        const auto amber = place(block, "amber-block", "Amber block", amberTransform);
         place(plinth, "orb-plinth", "Orb plinth",
               Place({3.25f, 0.52f, -1.2f}, {1.05f, 1.04f, 1.05f}));
         place(orb, "porcelain-orb", "Porcelain orb", Place({3.25f, 1.88f, -1.2f}));
@@ -113,7 +113,9 @@ namespace origo::viewer
               render::MaterialOverride{4, glass});
         place(orb, "echo-orb", "Echo orb", Place({2.55f, 0.6048f, 2.0f}, glm::vec3(0.72f)),
               render::MaterialOverride{0, gold});
-        return {"First World courtyard", std::move(scene), std::move(instances),
-                std::move(materials), center};
+        ViewerScene courtyard{"First World courtyard", std::move(scene), std::move(instances),
+                              std::move(materials), center};
+        courtyard.m_Spin.emplace(SculptureSpin{amber, amberTransform});
+        return courtyard;
     }
 }

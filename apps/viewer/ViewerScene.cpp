@@ -2,8 +2,12 @@
 
 #include "ViewerError.h"
 
+#include <glm/ext/matrix_transform.hpp>
+
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <numbers>
 #include <utility>
 
 namespace origo::viewer
@@ -11,6 +15,7 @@ namespace origo::viewer
     namespace
     {
         constexpr uint32_t kProbeBudget = 4;
+        constexpr double kSpinPeriodSeconds = 16;
 
         glm::mat4 Translate(glm::vec3 translation)
         {
@@ -79,11 +84,58 @@ namespace origo::viewer
         return *instance;
     }
 
-    SceneInstance& ViewerScene::EditSelected()
+    SceneInstance& ViewerScene::EditInstance(render::InstanceId id)
     {
-        const auto found = std::ranges::find(m_Instances, m_Selected, &SceneInstance::id);
-        Require(found != m_Instances.end(), "Viewer selection must name a live instance");
+        const auto found = std::ranges::find(m_Instances, id, &SceneInstance::id);
+        Require(found != m_Instances.end(), "Viewer edit must name a live instance");
         return *found;
+    }
+
+    std::optional<double> ViewerScene::GetAnimationPhaseSeconds() const
+    {
+        return m_Spin ? std::optional{m_Spin->phaseSeconds} : std::nullopt;
+    }
+
+    bool ViewerScene::IsAnimationSelectionPaused() const
+    {
+        return m_Spin && m_Selected == m_Spin->instance;
+    }
+
+    std::optional<render::SceneError> ViewerScene::SetAnimationTime(double seconds)
+    {
+        Require(m_Spin.has_value(), "This scene has no sculpture animation");
+        Require(std::isfinite(seconds) && seconds >= 0,
+                "Animation time must be finite and nonnegative");
+        const double phase = std::fmod(seconds, kSpinPeriodSeconds);
+        auto& spin = *m_Spin;
+        if (phase == spin.phaseSeconds)
+        {
+            return {};
+        }
+        auto& instance = EditInstance(spin.instance);
+        const auto angle = static_cast<float>((2 * std::numbers::pi / kSpinPeriodSeconds) * phase);
+        // Rotate the rest basis around the sculpture's vertical axis through its current center.
+        auto transform = glm::rotate(glm::mat4(1), angle, glm::vec3(0, 1, 0)) * spin.restTransform;
+        transform[3] = instance.transform[3];
+        if (auto error = m_Scene.SetTransform(instance.id, transform))
+        {
+            return error;
+        }
+        instance.transform = transform;
+        spin.phaseSeconds = phase;
+        return {};
+    }
+
+    std::optional<render::SceneError> ViewerScene::AdvanceAnimation(double elapsedSeconds)
+    {
+        if (!m_Spin || IsAnimationSelectionPaused())
+        {
+            return {};
+        }
+        Require(std::isfinite(elapsedSeconds) && elapsedSeconds >= 0,
+                "Animation step must be finite and nonnegative");
+        return SetAnimationTime(m_Spin->phaseSeconds +
+                                std::fmod(elapsedSeconds, kSpinPeriodSeconds));
     }
 
     bool ViewerScene::Select(render::InstanceId id)
@@ -104,7 +156,7 @@ namespace origo::viewer
 
     std::optional<render::SceneError> ViewerScene::SetSelectedTranslation(glm::vec3 translation)
     {
-        auto& instance = EditSelected();
+        auto& instance = EditInstance(m_Selected);
         auto transform = instance.transform;
         transform[3] = glm::vec4(translation, 1.0f);
         if (auto error = m_Scene.SetTransform(instance.id, transform))
@@ -117,7 +169,7 @@ namespace origo::viewer
 
     std::optional<render::SceneError> ViewerScene::SetSelectedRasterEnabled(bool enabled)
     {
-        auto& instance = EditSelected();
+        auto& instance = EditInstance(m_Selected);
         if (auto error = m_Scene.SetRasterEnabled(instance.id, enabled))
         {
             return error;
@@ -130,7 +182,7 @@ namespace origo::viewer
     ViewerScene::SetSelectedMaterialOverride(uint32_t section,
                                              std::optional<render::MaterialId> material)
     {
-        auto& instance = EditSelected();
+        auto& instance = EditInstance(m_Selected);
         if (auto error = m_Scene.SetMaterialOverride(instance.id, section, material))
         {
             return error;

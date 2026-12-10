@@ -19,6 +19,11 @@ section colors. The courtyard uses ambient light and one shadowless directional 
 **Directional light** to compare against unlit base colors. The default two-instance fixture
 remains unlit.
 
+The amber block makes one turn every 16 seconds. Selecting it holds its current pose so you can
+edit its translation; selecting another instance resumes playback from that pose. Clear
+**Animate sculpture** to keep it paused regardless of selection. To reproduce a pose, launch with
+`--courtyard --animation-time 2` (seconds). The Viewer starts paused; re-enable playback to resume.
+
 ## Build and run
 
 From the repository root on Windows, with the VS 2026 toolchain:
@@ -55,12 +60,13 @@ python -B apps/viewer/tests/run_window_check.py `
 python -B apps/viewer/tests/run_window_check.py `
     --viewer build/viewer-standalone/Develop/origo-viewer.exe --backend d3d12 `
     --window-pixels --output build/viewer-standalone/window-d3d12
-ctest --test-dir build/viewer-standalone -C Develop -R 'origo-viewer-(window-settlement|courtyard-assembly)' --output-on-failure
+ctest --test-dir build/viewer-standalone -C Develop -R 'origo-viewer-(window-settlement|courtyard-(assembly|animation))' --output-on-failure
 ```
 
 Add `--courtyard` to either Python command, with a fresh output directory, to verify the courtyard
-instead. It checks shared mesh residency, the opening in the ring, lit and unlit section colors,
-and that moving the amber block keeps its rotation, scale, and GPU identity.
+instead. It starts at a fixed pose to check shared mesh residency, the ring opening, and lit and
+unlit section colors. Then it edits the amber block, plays and pauses the animation, and checks
+that the GPU pose follows the same instance without re-uploading geometry.
 
 Pass `--offscreen-check` to run the fixed GPU scene sequence without a window.
 
