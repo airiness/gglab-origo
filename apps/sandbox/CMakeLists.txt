@@ -1,9 +1,5 @@
 include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
 
-# Dependencies such as nlohmann_json add their debugger visualizers to every target that links
-# them. Files listed through origo_source_tree() keep their folder filter.
-source_group("Natvis" REGULAR_EXPRESSION [[\.natvis$]])
-
 add_executable(origo-sandbox
     Main.cpp
     ClearCapture.cpp
