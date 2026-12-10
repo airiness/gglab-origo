@@ -1,5 +1,6 @@
 #include "OffscreenCheck.h"
 
+#include "OrbitCamera.h"
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
 #include "ViewerScene.h"
@@ -10,6 +11,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <thread>
@@ -408,20 +410,80 @@ namespace origo::viewer
             }
         }
 
+        struct CompositeCapture
+        {
+            rg::CaptureData pixels;
+            nlohmann::json graph;
+        };
+
+        CompositeCapture CaptureComposite(rhi::Device& device, render::SceneSession& session,
+                                          render::SceneViewReceipt& frame, rhi::Extent2D extent,
+                                          render::SceneOutputEncoding encoding, bool describeGraph)
+        {
+            const auto revision = frame.color.GetContentRevision();
+            const rhi::TextureDesc desc{extent.width, extent.height, rhi::TextureFormat::Rgba8Unorm,
+                                        rhi::TextureUsage::ColorAttachment |
+                                            rhi::TextureUsage::CopySource,
+                                        "Offscreen output"};
+            const auto target = Take(device.CreateTexture(desc));
+            rg::ImportedResource state(target.GetHandle());
+            rg::Graph graph;
+            const auto texture =
+                graph.ImportTexture(desc.debugName, target.GetHandle(), desc, state.GetSnapshot());
+            std::vector imports{rg::ImportBinding{texture.GetResourceIndex(), state}};
+            std::vector<rg::PassCallback> callbacks;
+            const auto output = Take(session.AddCompositePass(
+                graph, imports, callbacks, frame.color, {texture, extent, desc.format, encoding}));
+            const auto producer = imports.back().state.get().GetLastUse();
+            Require(producer && producer->GetValue() == frame.publication.point.GetValue(),
+                    "Output color must have been produced by the scene submission");
+            const std::array capture{
+                rg::CaptureRequest{output.token, rg::PassBoundary::After, rg::TextureRange{}}};
+            const auto footprint = Take(device.GetCopyFootprint(desc));
+            rg::CapturePool pool(device, {1, footprint.sizeBytes});
+            const auto plan = Take(graph.Compile({.attachmentLoadStore = true}));
+            const auto imported =
+                std::ranges::find(plan.GetResources(), "Scene Color", &rg::PlannedResource::name);
+            Require(imported != plan.GetResources().end() && imported->initial.ranges.size() == 1 &&
+                        imported->initial.ranges.front().contentRevision == revision,
+                    "Output graph must import the exact scene color version from the receipt");
+            std::vector<rg::RecordedReadback> readbacks;
+            std::vector<rg::CaptureReadback> captured;
+            auto batch =
+                Take(rg::RecordOffscreen(plan, device, imports, callbacks, nullptr, pool, capture));
+            const auto point = SubmitOutput(batch, readbacks, captured);
+            const auto& run = batch.GetRunRecord();
+            Require(point.GetValue() > frame.publication.point.GetValue() &&
+                        run.passes.size() == 1 &&
+                        plan.GetPasses()[run.passes.front()].name == "Composite scene color" &&
+                        captured.size() == 1 && run.captures.size() == 1 &&
+                        run.captures.front().readbackDestination.access == rhi::Access::HostRead,
+                    "Output submission did not composite and capture the published scene color");
+            Wait(device.GetGraphicsQueue(), point);
+            auto pixels = Take(captured.front().Read());
+            Require(pixels.point.GetValue() == point.GetValue() && pixels.extent == extent &&
+                        pixels.bytes.size() == size_t{extent.width} * extent.height * 4,
+                    "Wrong output capture identity or size");
+            return {std::move(pixels),
+                    describeGraph
+                        ? DescribeGraph(rg::SnapshotGraph(plan, batch.GetSynchronization()), run)
+                        : nlohmann::json{}};
+        }
+
         render::ScenePublishReceipt
         CheckWorldFrame(rhi::Device& device, render::SceneSession& session,
                         const render::SceneViewDesc& view, const char* step,
                         std::initializer_list<PixelSample> samples, uint64_t geometryUploads,
                         uint64_t draws, std::span<const render::SceneProbeRequest> probes = {})
         {
-            auto& queue = device.GetGraphicsQueue();
-            auto frame = SubmitView(session, queue, view, probes);
+            auto frame = SubmitView(session, device.GetGraphicsQueue(), view, probes);
             const auto& publication = frame.publication;
             const auto revision = frame.color.GetContentRevision();
             const auto* diagnostics =
                 std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
                     &publication.graphDiagnostics);
-            Require(diagnostics && frame.raster.geometryUploads == geometryUploads &&
+            Require(diagnostics && *diagnostics &&
+                        frame.raster.geometryUploads == geometryUploads &&
                         frame.raster.draws == draws && revision != 0,
                     "Unexpected geometry submission statistics or color version");
             const auto& sceneGraph = (*diagnostics)->graph;
@@ -448,45 +510,9 @@ namespace origo::viewer
                                                              &rg::RecordedCommand::name)) == draws,
                     "Geometry draw statistics differ from recorded commands");
 
-            const rhi::TextureDesc desc{
-                view.extent.width, view.extent.height, rhi::TextureFormat::Rgba8Unorm,
-                rhi::TextureUsage::ColorAttachment | rhi::TextureUsage::CopySource,
-                "Offscreen output"};
-            const auto target = Take(device.CreateTexture(desc));
-            rg::ImportedResource state(target.GetHandle());
-            rg::Graph graph;
-            const auto texture =
-                graph.ImportTexture(desc.debugName, target.GetHandle(), desc, state.GetSnapshot());
-            std::vector imports{rg::ImportBinding{texture.GetResourceIndex(), state}};
-            std::vector<rg::PassCallback> callbacks;
-            const auto output = Take(session.AddCompositePass(
-                graph, imports, callbacks, frame.color, {texture, view.extent, desc.format}));
-            const std::array capture{
-                rg::CaptureRequest{output.token, rg::PassBoundary::After, rg::TextureRange{}}};
-            const auto footprint = Take(device.GetCopyFootprint(desc));
-            rg::CapturePool pool(device, {1, footprint.sizeBytes});
-            const auto plan = Take(graph.Compile({.attachmentLoadStore = true}));
-            const auto imported =
-                std::ranges::find(plan.GetResources(), "Scene Color", &rg::PlannedResource::name);
-            Require(imported != plan.GetResources().end() && imported->initial.ranges.size() == 1 &&
-                        imported->initial.ranges.front().contentRevision == revision,
-                    "Output graph must import the exact scene color version from the receipt");
-            std::vector<rg::RecordedReadback> readbacks;
-            std::vector<rg::CaptureReadback> captured;
-            auto batch =
-                Take(rg::RecordOffscreen(plan, device, imports, callbacks, nullptr, pool, capture));
-            const auto point = SubmitOutput(batch, readbacks, captured);
-            Require(point.GetValue() > publication.point.GetValue() &&
-                        batch.GetRunRecord().passes.size() == 1 &&
-                        plan.GetPasses()[batch.GetRunRecord().passes.front()].name ==
-                            "Composite scene color" &&
-                        captured.size() == 1,
-                    "Output submission did not composite and capture the published scene color");
-            Wait(queue, point);
-            const auto pixels = Take(captured.front().Read());
-            Require(pixels.point.GetValue() == point.GetValue() && pixels.extent == view.extent &&
-                        pixels.bytes.size() == size_t{view.extent.width} * view.extent.height * 4,
-                    "Wrong output capture identity or size");
+            const auto capture = CaptureComposite(device, session, frame, view.extent,
+                                                  render::SceneOutputEncoding::Linear, false);
+            const auto& pixels = capture.pixels;
             auto records = nlohmann::json::array();
             for (const auto& sample : samples)
             {
@@ -518,7 +544,7 @@ namespace origo::viewer
                   {"scene", publication.sceneId},
                   {"sceneSubmissionSequence", publication.sequence},
                   {"sceneSubmissionPoint", publication.point.GetValue()},
-                  {"outputSubmissionPoint", point.GetValue()},
+                  {"outputSubmissionPoint", pixels.point.GetValue()},
                   {"colorRevision", revision},
                   {"sceneRevision", publication.revision},
                   {"tableUploads", publication.uploadCounts},
@@ -762,6 +788,85 @@ namespace origo::viewer
         auto scene = ViewerScene::CreateProbeFixture();
         RunCheckedScene(device, scene.GetScene(), shaders, [&](render::SceneSession& session)
                         { CheckSequence(scene, session, device); });
+    }
+
+    void CaptureCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
+                          CourtyardShot shot, const std::filesystem::path& image)
+    {
+        const auto time = GetShotTime(shot);
+        auto scene = ViewerScene::CreateCourtyardForShot(shot);
+        auto view = OrbitCamera::ForCourtyardShot(shot).GetView(kCourtyardShotExtent);
+        view.directionalLight = kCourtyardLight;
+        std::vector<std::byte> reference;
+        RunCheckedScene(
+            device, scene.GetScene(), shaders,
+            [&](render::SceneSession& session)
+            {
+                uint64_t revision = 0;
+                for (const bool repeat : {false, true})
+                {
+                    auto frame = SubmitView(session, device.GetGraphicsQueue(), view, {});
+                    const auto& receipt = frame.publication;
+                    const auto* diagnostics =
+                        std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+                            &receipt.graphDiagnostics);
+                    Require(diagnostics && *diagnostics, "Missing scene graph snapshot");
+                    auto capture = CaptureComposite(device, session, frame, view.extent,
+                                                    render::SceneOutputEncoding::Srgb, true);
+                    if (repeat)
+                    {
+                        Require(revision == receipt.revision && receipt.uploadBytes == 0 &&
+                                    frame.raster.geometryUploadBytes == 0 &&
+                                    capture.pixels.bytes == reference,
+                                "The unchanged courtyard must produce identical pixels without "
+                                "uploads");
+                    }
+                    else
+                    {
+                        revision = receipt.revision;
+                        reference = std::move(capture.pixels.bytes);
+                    }
+                    nlohmann::json record{
+                        {"event", "courtyard-capture"},
+                        {"shot", GetShotName(shot)},
+                        {"repeat", repeat},
+                        {"animationPhaseSeconds", time},
+                        {"scene", receipt.sceneId},
+                        {"sceneRevision", receipt.revision},
+                        {"sceneSubmissionSequence", receipt.sequence},
+                        {"sceneSubmissionPoint", receipt.point.GetValue()},
+                        {"outputSubmissionPoint", capture.pixels.point.GetValue()},
+                        {"colorRevision", frame.color.GetContentRevision()},
+                        {"tableUploads", receipt.uploadCounts},
+                        {"tableBytes", receipt.uploadBytes},
+                        {"geometryUploads", frame.raster.geometryUploads},
+                        {"geometryBytes", frame.raster.geometryUploadBytes},
+                        {"draws", frame.raster.draws},
+                        {"triangles", frame.raster.triangles},
+                        {"sceneGraph", DescribeGraph((*diagnostics)->graph, (*diagnostics)->run)},
+                        {"outputGraph", std::move(capture.graph)}};
+                    record.update(DescribeView(view));
+                    Emit(record);
+                }
+            });
+        std::vector<std::byte> rgb;
+        rgb.reserve(reference.size() / 4 * 3);
+        for (size_t i = 0; i < reference.size(); i += 4)
+        {
+            Require(reference[i + 3] == std::byte{255}, "Courtyard capture must be opaque");
+            rgb.push_back(reference[i]);
+            rgb.push_back(reference[i + 1]);
+            rgb.push_back(reference[i + 2]);
+        }
+        std::ofstream stream(image, std::ios::binary | std::ios::trunc);
+        stream << "P6\n" << view.extent.width << ' ' << view.extent.height << "\n255\n";
+        stream.write(reinterpret_cast<const char*>(rgb.data()),
+                     static_cast<std::streamsize>(rgb.size()));
+        stream.close();
+        if (!stream)
+        {
+            throw std::runtime_error("Could not write courtyard capture: " + image.string());
+        }
     }
 
     void RunWorldCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders)

@@ -1,6 +1,7 @@
 """Verify a standalone Viewer from a different working directory and save native evidence."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,16 @@ PREFIX = "ORIGO_VIEWER "
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def artifact_hashes(viewer, overlay):
+    artifacts = [Path(viewer.name)]
+    artifacts.extend(Path("shaders/SceneShaders") / f"{name}.orsc" for name in
+                     ("ClearSceneTable", "ScatterSceneTable", "ProbeScene", "Geometry", "Composite"))
+    if overlay:
+        artifacts.append(Path("shaders/DevtoolsOverlay/ImGui.orsc"))
+    return {path.as_posix(): hashlib.sha256((viewer.parent / path).read_bytes()).hexdigest()
+            for path in artifacts}
 
 
 def verify(records, backend):

@@ -3,7 +3,6 @@
 import argparse
 import ctypes as c
 from ctypes import wintypes as w
-import hashlib
 import json
 import math
 import os
@@ -17,7 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sandbox" / "tests"
 from win32_sandbox_window import SandboxWindow, bind, check
 
 from run_offscreen_check import (
-    PREFIX, D3D12_DEBUG_ENV, check_layers, d3d12_evidence, layer_environment, layer_settings, require,
+    PREFIX, D3D12_DEBUG_ENV, artifact_hashes, check_layers, d3d12_evidence, layer_environment,
+    layer_settings, require,
 )
 
 
@@ -35,6 +35,14 @@ def project(publication, x, y, z=0):
     return round(width / 2 + pixels_per_meter * view_x), round(height / 2 - pixels_per_meter * view_y)
 
 
+class BitmapInfoHeader(c.Structure):
+    _fields_ = [("size", w.DWORD), ("width", w.LONG), ("height", w.LONG),
+                ("planes", w.WORD), ("bit_count", w.WORD), ("compression", w.DWORD),
+                ("image_size", w.DWORD), ("x_pixels_per_meter", w.LONG),
+                ("y_pixels_per_meter", w.LONG), ("colors_used", w.DWORD),
+                ("colors_important", w.DWORD)]
+
+
 class ViewerWindow(SandboxWindow):
     def __init__(self, pid):
         super().__init__(pid, "OrigoViewerWindow")
@@ -46,8 +54,10 @@ class ViewerWindow(SandboxWindow):
         self._select = bind(gdi32, "SelectObject", w.HANDLE, w.HDC, w.HANDLE)
         self._delete = bind(gdi32, "DeleteObject", w.BOOL, w.HANDLE)
         self._delete_dc = bind(gdi32, "DeleteDC", w.BOOL, w.HDC)
+        self._get_dibits = bind(gdi32, "GetDIBits", c.c_int, w.HDC, w.HBITMAP,
+                               w.UINT, w.UINT, c.c_void_p, c.POINTER(BitmapInfoHeader), w.UINT)
 
-    def sample_pixels(self, points):
+    def capture_rgb(self):
         hwnd = self._handle()
         width, height = self.client_extent()
         screen = self._get_dc(None)
@@ -64,13 +74,18 @@ class ViewerWindow(SandboxWindow):
             # when another window covers it, unlike GetPixel on the screen DC.
             if not self._print(hwnd, dc, 3):
                 return None
-            samples = []
-            for x, y in points:
-                color = self._pixel(dc, x, y)
-                if color == 0xFFFFFFFF:
-                    return None
-                samples.append({"client": [x, y], "rgb": [color & 255, (color >> 8) & 255, (color >> 16) & 255]})
-            return samples
+            # GetDIBits requires a bitmap that is not selected into a device context. Request
+            # top-down, tightly packed BGRX rows and discard the undefined fourth byte.
+            check(self._select(dc, previous), "SelectObject (restore)")
+            previous = None
+            info = BitmapInfoHeader(c.sizeof(BitmapInfoHeader), width, -height, 1, 32)
+            buffer = c.create_string_buffer(width * height * 4)
+            if self._get_dibits(screen, bitmap, 0, height, buffer, c.byref(info), 0) != height:
+                return None
+            bgrx = buffer.raw
+            rgb = bytearray(width * height * 3)
+            rgb[0::3], rgb[1::3], rgb[2::3] = bgrx[2::4], bgrx[1::4], bgrx[0::4]
+            return (width, height), bytes(rgb)
         finally:
             if previous:
                 self._select(dc, previous)
@@ -79,6 +94,19 @@ class ViewerWindow(SandboxWindow):
             if dc:
                 self._delete_dc(dc)
             self._release_dc(None, screen)
+
+    def sample_pixels(self, points):
+        capture = self.capture_rgb()
+        if not capture:
+            return None
+        (width, height), rgb = capture
+        if any(not (0 <= x < width and 0 <= y < height) for x, y in points):
+            return None
+        samples = []
+        for x, y in points:
+            offset = 3 * (y * width + x)
+            samples.append({"client": [x, y], "rgb": list(rgb[offset:offset + 3])})
+        return samples
 
     def type_x(self):
         hwnd = self._handle()
@@ -510,12 +538,8 @@ def run(args):
     else:
         validation = d3d12_evidence(text, allowed_warnings=())
         require(validation["status"] == "passed", validation.get("error", "D3D12 validation failed"))
-    artifacts = [Path(viewer.name), Path("shaders/DevtoolsOverlay/ImGui.orsc")]
-    artifacts.extend(Path("shaders/SceneShaders") / f"{name}.orsc" for name in
-                     ("ClearSceneTable", "ScatterSceneTable", "ProbeScene", "Geometry", "Composite"))
     manifest = {"backend": args.backend, "validation": validation, "windowPixels": driver.samples,
-                "sha256": {path.as_posix(): hashlib.sha256((viewer.parent / path).read_bytes()).hexdigest()
-                           for path in artifacts},
+                "sha256": artifact_hashes(viewer, overlay=True),
                 "records": [record for record in driver.records if record["event"] != "control"]}
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     checks = ("courtyard lighting, animation, selection, and GPU readback" if args.courtyard else

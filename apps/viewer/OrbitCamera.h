@@ -1,6 +1,6 @@
 #pragma once
 
-#include <origo/render/SceneView.h>
+#include "CourtyardShot.h"
 
 namespace origo::viewer
 {
@@ -9,6 +9,7 @@ namespace origo::viewer
     public:
         OrbitCamera() = default;
         [[nodiscard]] static OrbitCamera ForCourtyard();
+        [[nodiscard]] static OrbitCamera ForCourtyardShot(CourtyardShot shot);
 
         void Orbit(glm::vec2 deltaPixels);
         void Pan(glm::vec2 deltaPixels, uint32_t viewportHeight);

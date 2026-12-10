@@ -1,5 +1,6 @@
 #include "ViewerScene.h"
 
+#include "CourtyardShot.h"
 #include "ViewerError.h"
 #include "geometry/ProceduralGeometry.h"
 
@@ -49,7 +50,24 @@ namespace origo::viewer
         }
     }
 
-    ViewerScene ViewerScene::CreateCourtyard()
+    ViewerScene ViewerScene::CreateCourtyardForShot(CourtyardShot shot)
+    {
+        auto courtyard = CreateCourtyard(GetShotTime(shot));
+        if (shot == CourtyardShot::ReverseEdited)
+        {
+            const auto selected = courtyard.GetSelected().id;
+            Require(courtyard.Select(courtyard.m_Spin->instance), "Missing Amber block for shot");
+            // Move the rotating block off its plinth and onto the paving without changing its pose.
+            if (const auto error = courtyard.SetSelectedTranslation({-3.4f, 0.749f, 1.85f}))
+            {
+                throw std::runtime_error(Describe(*error));
+            }
+            Require(courtyard.Select(selected), "Could not restore courtyard selection");
+        }
+        return courtyard;
+    }
+
+    ViewerScene ViewerScene::CreateCourtyard(double animationTime)
     {
         constexpr uint32_t kInstances = 9;
         constexpr uint32_t kMeshes = 5;
@@ -116,6 +134,10 @@ namespace origo::viewer
         ViewerScene courtyard{"First World courtyard", std::move(scene), std::move(instances),
                               std::move(materials), center};
         courtyard.m_Spin.emplace(SculptureSpin{amber, amberTransform});
+        if (const auto error = courtyard.SetAnimationTime(animationTime))
+        {
+            throw std::runtime_error(Describe(*error));
+        }
         return courtyard;
     }
 }

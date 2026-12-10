@@ -105,3 +105,33 @@ without a scene-table or geometry upload.
 Use the same runner commands above with `--world` and fresh evidence directories. This check
 also loads `Geometry.orsc` and `Composite.orsc` from the deployed `shaders/SceneShaders/` directory.
 The GPU-enabled CTest entries are `origo-viewer-world-vulkan` and `origo-viewer-world-d3d12`.
+
+### Courtyard image baseline
+
+Capture the fixed 960 × 720 courtyard views from both an actual Win32 client and the offscreen
+composite. `overview` uses the front oblique camera at 0 seconds. `reverse` uses a higher view
+from the other side at 2 seconds. `reverse-edited` keeps that camera and time and moves only the
+amber block off its plinth. The window shot has no overlay, camera input, or live animation.
+
+```powershell
+$viewer = "build/viewer-standalone/Develop/origo-viewer.exe"
+foreach ($backend in "vulkan", "d3d12") {
+    $evidence = "build/viewer-standalone/courtyard-$backend"
+    python -B apps/viewer/tests/run_courtyard_capture.py --viewer $viewer `
+        --backend $backend --strict-validation --output $evidence
+    python -B apps/viewer/tests/run_courtyard_capture.py --viewer $viewer `
+        --backend $backend --strict-validation --reference "$evidence/manifest.json" `
+        --output "$evidence-repeat"
+}
+```
+
+Run on an active Win32 desktop without resizing the capture windows. The runner writes RGB8 sRGB
+PNGs, native validation logs, camera and phase inputs, actual submission points and graph snapshots,
+and executable, shader, and image hashes. It requires identical no-edit repeats per path.
+`--reference` compares exact RGB hashes on the same adapter and driver; it is not a cross-device
+image criterion. Keep the Win32 desktop configuration unchanged when comparing window images.
+The window/offscreen comparison allows differences from window composition.
+The `origo-viewer-courtyard-capture-*` CTest entries run the offscreen subset without a desktop.
+
+Use `--courtyard-shot overview|reverse|reverse-edited` to open one shot. Add
+`--capture-offscreen <image.ppm>` to write a full sRGB PPM without opening a window.

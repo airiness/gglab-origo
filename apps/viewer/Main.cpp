@@ -25,6 +25,7 @@ namespace origo::viewer
         {
             Offscreen,
             World,
+            Capture,
             ListAdapters,
             Help
         };
@@ -36,6 +37,7 @@ namespace origo::viewer
             std::optional<Action> action;
             std::optional<rhi::AdapterRequest> adapter;
             WindowOptions window;
+            std::filesystem::path captureImage;
         };
 
         Options Parse(int argc, char** argv)
@@ -75,6 +77,32 @@ namespace origo::viewer
                 {
                     options.window.courtyard = true;
                 }
+                else if (arg == "--courtyard-shot")
+                {
+                    Require(!options.window.shot && ++i < argc,
+                            "expected one --courtyard-shot overview|reverse|reverse-edited");
+                    const std::string_view name = argv[i];
+                    for (const auto shot : {CourtyardShot::Overview, CourtyardShot::Reverse,
+                                            CourtyardShot::ReverseEdited})
+                    {
+                        if (name == GetShotName(shot))
+                        {
+                            options.window.shot = shot;
+                            break;
+                        }
+                    }
+                    Require(options.window.shot.has_value(), "unknown courtyard shot");
+                    options.window.courtyard = true;
+                }
+                else if (arg == "--capture-offscreen")
+                {
+                    Require(!options.action && ++i < argc,
+                            "expected --capture-offscreen <image.ppm>");
+                    options.action = Action::Capture;
+                    options.captureImage = argv[i];
+                    Require(options.captureImage.extension() == ".ppm",
+                            "capture image must end in .ppm");
+                }
                 else if (arg == "--animation-time")
                 {
                     Require(!options.window.animationTime && ++i < argc,
@@ -94,13 +122,18 @@ namespace origo::viewer
                 }
             }
             Require(!options.adapter || !options.action || options.action == Action::Offscreen ||
-                        options.action == Action::World,
-                    "--adapter requires a window or an offscreen check");
+                        options.action == Action::World || options.action == Action::Capture,
+                    "--adapter requires a window or an offscreen run");
             Require(!options.window.diagnostics || !options.action,
                     "--window-diagnostics requires a window");
-            Require(!options.window.courtyard || !options.action, "--courtyard requires a window");
-            Require(!options.window.animationTime || options.window.courtyard,
-                    "--animation-time requires --courtyard");
+            Require(options.action != Action::Capture || options.window.shot,
+                    "--capture-offscreen requires --courtyard-shot");
+            Require(!options.window.courtyard || !options.action ||
+                        options.action == Action::Capture,
+                    "the courtyard requires a window or --capture-offscreen");
+            Require(!options.window.animationTime ||
+                        (options.window.courtyard && !options.window.shot),
+                    "--animation-time requires an interactive courtyard");
             return options;
         }
 
@@ -130,17 +163,22 @@ namespace origo::viewer
         {
             if (options.action == Action::Help)
             {
-                std::cout << "Usage: origo-viewer [--offscreen-check|--world-check] "
-                             "[--backend vulkan|d3d12] "
-                             "[--adapter <uuid|luid:hex>]\n"
-                             "       origo-viewer --list-adapters [--backend vulkan|d3d12]\n"
-                             "       --courtyard opens the First World reference scene\n"
-                             "       --animation-time <seconds> opens the courtyard paused at a "
-                             "fixed pose\n"
-                             "       --window-diagnostics logs window controls and submissions\n";
+                std::cout
+                    << "Usage: origo-viewer [--offscreen-check|--world-check] "
+                       "[--backend vulkan|d3d12] "
+                       "[--adapter <uuid|luid:hex>]\n"
+                       "       origo-viewer --list-adapters [--backend vulkan|d3d12]\n"
+                       "       --courtyard opens the First World reference scene\n"
+                       "       --animation-time <seconds> opens the courtyard paused at a "
+                       "fixed pose\n"
+                       "       --courtyard-shot overview|reverse|reverse-edited opens a fixed, "
+                       "overlay-free view\n"
+                       "       --capture-offscreen <image.ppm> captures that shot without a "
+                       "window\n"
+                       "       --window-diagnostics logs window controls and submissions\n";
                 return 0;
             }
-            auto window = options.action ? nullptr : CreateViewerWindow(options.window.diagnostics);
+            auto window = options.action ? nullptr : CreateViewerWindow(options.window);
             auto instance = Take(rhi::Instance::Create({options.backend, window != nullptr}));
             std::optional<rhi::Surface> surface;
             if (window)
@@ -188,8 +226,9 @@ namespace origo::viewer
             try
             {
                 const auto shaderDirectory = GetExecutableDirectory() / "shaders";
-                const auto shaders = SceneShaders::Load(shaderDirectory / "SceneShaders",
-                                                        window || options.action == Action::World);
+                const auto shaders =
+                    SceneShaders::Load(shaderDirectory / "SceneShaders",
+                                       window || options.action != Action::Offscreen);
                 if (window)
                 {
                     RunWindow(*window, *surface, device, shaders.GetArtifacts(),
@@ -198,6 +237,11 @@ namespace origo::viewer
                 else if (options.action == Action::World)
                 {
                     RunWorldCheck(device, shaders.GetArtifacts());
+                }
+                else if (options.action == Action::Capture)
+                {
+                    CaptureCourtyard(device, shaders.GetArtifacts(), *options.window.shot,
+                                     options.captureImage);
                 }
                 else
                 {

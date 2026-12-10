@@ -20,6 +20,15 @@ namespace origo::viewer
         return OrbitCamera(Pose{{-4.0f, 0.6f, 0.0f}, 0.35f, 0.53f, 17.0f});
     }
 
+    OrbitCamera OrbitCamera::ForCourtyardShot(CourtyardShot shot)
+    {
+        // The full client image is scene color, so center the courtyard instead of leaving room
+        // for the interactive property panel.
+        const glm::vec3 center{0, 0.6f, 0};
+        return shot == CourtyardShot::Overview ? OrbitCamera(Pose{center, 0.35f, 0.53f, 17.0f})
+                                               : OrbitCamera(Pose{center, -0.95f, 0.68f, 18.5f});
+    }
+
     void OrbitCamera::Orbit(glm::vec2 deltaPixels)
     {
         m_Pose.yaw = std::remainder(m_Pose.yaw - deltaPixels.x * kOrbitRadiansPerPixel,

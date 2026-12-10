@@ -2,9 +2,13 @@ include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
 
 add_executable(origo-viewer
     Courtyard.cpp
+    CourtyardShot.h
     Main.cpp
     OffscreenCheck.cpp
     OffscreenCheck.h
+    OrbitCamera.cpp
+    OrbitCamera.h
+    ViewerDiagnostics.cpp
     ViewerDiagnostics.h
     ViewerError.h
     ViewerScene.cpp
@@ -16,8 +20,6 @@ add_executable(origo-viewer
 )
 if(WIN32)
     target_sources(origo-viewer PRIVATE
-        OrbitCamera.cpp
-        OrbitCamera.h
         win32/ExecutableDirectory.cpp
         win32/ExecutableDirectory.h
         win32/WindowHost.cpp
@@ -64,6 +66,12 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
                 --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}" --world)
             set_tests_properties(${worldTestName} PROPERTIES LABELS "gpu;viewer"
                 SKIP_RETURN_CODE 77 TIMEOUT 50)
+            set(captureTestName "origo-viewer-courtyard-capture-${backendName}")
+            add_test(NAME ${captureTestName} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_courtyard_capture.py"
+                --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}" --offscreen-only)
+            set_tests_properties(${captureTestName} PROPERTIES LABELS "gpu;viewer"
+                SKIP_RETURN_CODE 77 TIMEOUT 60)
         endif()
     endforeach()
 endif()

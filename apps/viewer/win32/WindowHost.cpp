@@ -27,8 +27,6 @@ namespace origo::viewer
         using Json = nlohmann::json;
         constexpr platform::ClientExtent kInitialExtent{1000, 780};
         constexpr auto kShutdownBudget = std::chrono::seconds(5);
-        constexpr render::SceneDirectionalLight kCourtyardLight{
-            {-0.45f, 0.84f, 0.55f}, 0.34f, 0.72f};
 
         std::string DescribeWindow(const platform::WindowError& error)
         {
@@ -237,15 +235,8 @@ namespace origo::viewer
             {
                 return ViewerScene::CreateRasterFixture();
             }
-            auto scene = ViewerScene::CreateCourtyard();
-            if (options.animationTime)
-            {
-                if (const auto error = scene.SetAnimationTime(*options.animationTime))
-                {
-                    throw std::runtime_error(Describe(*error));
-                }
-            }
-            return scene;
+            return options.shot ? ViewerScene::CreateCourtyardForShot(*options.shot)
+                                : ViewerScene::CreateCourtyard(options.animationTime.value_or(0));
         }
 
         class Host
@@ -256,15 +247,26 @@ namespace origo::viewer
                  const WindowOptions& options)
                 : m_Window(window), m_Device(device), m_Swapchain(swapchain),
                   m_Output(device, swapchain), m_Diagnostics(options.diagnostics),
-                  m_Context(ImGui::CreateContext(), ImGui::DestroyContext),
-                  m_Renderer(device, imgui), m_Scene(CreateWindowScene(options)),
-                  m_Camera(options.courtyard ? OrbitCamera::ForCourtyard() : OrbitCamera{}),
+                  m_Shot(options.shot),
+                  m_Context(m_Shot ? nullptr : ImGui::CreateContext(), ImGui::DestroyContext),
+                  m_Renderer(m_Shot ? nullptr
+                                    : std::make_unique<devtools::ImGuiRenderer>(device, imgui)),
+                  m_Scene(CreateWindowScene(options)),
+                  m_Camera(options.shot        ? OrbitCamera::ForCourtyardShot(*options.shot)
+                           : options.courtyard ? OrbitCamera::ForCourtyard()
+                                               : OrbitCamera{}),
                   m_Draft(m_Scene.GetSelected().GetTranslation()),
                   m_Session(
                       Take(render::SceneSession::Create(device, m_Scene.GetScene(), shaders))),
+                  m_RequestProbe(!options.shot),
+                  m_Inspect(options.diagnostics && options.shot.has_value()),
                   m_DirectionalLight(options.courtyard),
-                  m_PlayAnimation(options.courtyard && !options.animationTime)
+                  m_PlayAnimation(options.courtyard && !options.animationTime && !options.shot)
             {
+                if (m_Shot)
+                {
+                    return;
+                }
                 ImGui::SetCurrentContext(m_Context.get());
                 auto& io = ImGui::GetIO();
                 io.IniFilename = nullptr;
@@ -280,7 +282,10 @@ namespace origo::viewer
                 std::exception_ptr failure;
                 try
                 {
-                    UploadFont(m_Device, m_Renderer);
+                    if (m_Renderer)
+                    {
+                        UploadFont(m_Device, *m_Renderer);
+                    }
                     Check(m_Window.Show());
                     while (Pump())
                     {
@@ -318,7 +323,7 @@ namespace origo::viewer
                         m_InputExtent = {};
                         m_LastAnimationTick.reset();
                     }
-                    if (!RouteCamera(event))
+                    if (!m_Shot && !RouteCamera(event))
                     {
                         FeedInput(event);
                     }
@@ -486,8 +491,8 @@ namespace origo::viewer
                 {
                     ReportPublication(view);
                 }
-                const auto& draws = Draw(view.extent);
-                m_Output.Render(*m_Session, std::move(frame), m_Inspect, &m_Renderer, &draws);
+                const auto* draws = m_Shot ? nullptr : &Draw(view.extent);
+                m_Output.Render(*m_Session, std::move(frame), m_Inspect, m_Renderer.get(), draws);
                 const auto* output = m_Output.GetLastSubmission();
                 const bool submittedOutput = output && output->sceneSequence == m_Latest->sequence;
                 if (submittedOutput)
@@ -1101,28 +1106,34 @@ namespace origo::viewer
                                                                            rhi::Access::HostRead};
                         });
                 const auto phase = m_Scene.GetAnimationPhaseSeconds();
-                Emit({{"event", "window-publication"},
-                      {"scene", receipt.sceneId},
-                      {"preset", m_Scene.GetName()},
-                      {"sequence", receipt.sequence},
-                      {"revision", receipt.revision},
-                      {"point", receipt.point.GetValue()},
-                      {"bytes", receipt.uploadBytes},
-                      {"uploads", receipt.uploadCounts},
-                      {"colorRevision", m_ColorRevision},
-                      {"geometryUploads", m_Raster.geometryUploads},
-                      {"geometryBytes", m_Raster.geometryUploadBytes},
-                      {"directionalLight", view.directionalLight.has_value()},
-                      {"animationPhaseSeconds", phase ? Json(*phase) : Json(nullptr)},
-                      {"animationPlaying", IsAnimationPlaying()},
-                      {"rasterDraws", m_Raster.draws},
-                      {"triangles", m_Raster.triangles},
-                      {"worldToView", math::ToColumnMajorArray(view.worldToView)},
-                      {"verticalFovRadians", view.verticalFovRadians},
-                      {"extent", {view.extent.width, view.extent.height}},
-                      {"graph", graph && *graph},
-                      {"hostRead", hostRead},
-                      {"probeStatus", static_cast<int>(receipt.probeStatus)}});
+                Json record{{"event", "window-publication"},
+                            {"scene", receipt.sceneId},
+                            {"preset", m_Scene.GetName()},
+                            {"sequence", receipt.sequence},
+                            {"revision", receipt.revision},
+                            {"point", receipt.point.GetValue()},
+                            {"bytes", receipt.uploadBytes},
+                            {"uploads", receipt.uploadCounts},
+                            {"colorRevision", m_ColorRevision},
+                            {"geometryUploads", m_Raster.geometryUploads},
+                            {"geometryBytes", m_Raster.geometryUploadBytes},
+                            {"animationPhaseSeconds", phase ? Json(*phase) : Json(nullptr)},
+                            {"animationPlaying", IsAnimationPlaying()},
+                            {"rasterDraws", m_Raster.draws},
+                            {"triangles", m_Raster.triangles},
+                            {"graph", graph && *graph},
+                            {"hostRead", hostRead},
+                            {"probeStatus", static_cast<int>(receipt.probeStatus)}};
+                record.update(DescribeView(view));
+                if (m_Shot)
+                {
+                    record["shot"] = GetShotName(*m_Shot);
+                    if (graph && *graph)
+                    {
+                        record["graphSnapshot"] = DescribeGraph((*graph)->graph, (*graph)->run);
+                    }
+                }
+                Emit(record);
             }
 
             void ReportProbe(const render::SceneProbeResult& probe) const
@@ -1176,19 +1187,25 @@ namespace origo::viewer
                         return !barrier.barrier.beforePass && barrier.barrier.texture &&
                                barrier.barrier.texture->after == rhi::ImageLayout::Present;
                     });
-                Emit({{"event", "window-output"},
-                      {"scene", output->scene},
-                      {"sceneSubmissionSequence", output->sceneSequence},
-                      {"sceneSubmissionPoint", output->scenePoint.GetValue()},
-                      {"colorRevision", output->colorRevision},
-                      {"outputSubmissionPoint", output->point.GetValue()},
-                      {"generation", output->target.generation},
-                      {"extent", {output->target.extent.width, output->target.extent.height}},
-                      {"draws", output->drawCount},
-                      {"graph", output->graph.has_value()},
-                      {"passes", passes},
-                      {"presentExport", presentExport},
-                      {"status", PresentName(output->presentation)}});
+                Json record{{"event", "window-output"},
+                            {"scene", output->scene},
+                            {"sceneSubmissionSequence", output->sceneSequence},
+                            {"sceneSubmissionPoint", output->scenePoint.GetValue()},
+                            {"colorRevision", output->colorRevision},
+                            {"outputSubmissionPoint", output->point.GetValue()},
+                            {"generation", output->target.generation},
+                            {"extent", {output->target.extent.width, output->target.extent.height}},
+                            {"draws", output->drawCount},
+                            {"graph", output->graph.has_value()},
+                            {"passes", passes},
+                            {"presentExport", presentExport},
+                            {"status", PresentName(output->presentation)}};
+                if (m_Shot && output->graph)
+                {
+                    record["graphSnapshot"] = DescribeGraph(*output->graph, output->run);
+                    record["targetFormat"] = output->target.format;
+                }
+                Emit(record);
             }
 
             struct SectionMaterial
@@ -1204,8 +1221,9 @@ namespace origo::viewer
             rhi::Swapchain& m_Swapchain;
             WindowOutput m_Output;
             bool m_Diagnostics;
+            std::optional<CourtyardShot> m_Shot;
             std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> m_Context;
-            devtools::ImGuiRenderer m_Renderer;
+            std::unique_ptr<devtools::ImGuiRenderer> m_Renderer;
             ViewerScene m_Scene;
             OrbitCamera m_Camera;
             glm::vec3 m_Draft;
@@ -1247,10 +1265,13 @@ namespace origo::viewer
         };
     }
 
-    std::unique_ptr<platform::Win32Window> CreateViewerWindow(bool background)
+    std::unique_ptr<platform::Win32Window> CreateViewerWindow(const WindowOptions& options)
     {
+        const auto extent = options.shot ? platform::ClientExtent{kCourtyardShotExtent.width,
+                                                                  kCourtyardShotExtent.height}
+                                         : kInitialExtent;
         return TakeWindow(platform::Win32Window::Create(
-            {L"OrigoViewerWindow", L"Origo Viewer", kInitialExtent, background}));
+            {L"OrigoViewerWindow", L"Origo Viewer", extent, options.diagnostics}));
     }
 
     void RunWindow(platform::Win32Window& window, rhi::Surface& surface, rhi::Device& device,
@@ -1262,7 +1283,7 @@ namespace origo::viewer
                                                      {{extent.width, extent.height}}));
         try
         {
-            const auto imgui = ReadShader(imguiShader);
+            const auto imgui = options.shot ? std::vector<char>{} : ReadShader(imguiShader);
             Host(window, device, swapchain, sceneShaders, std::as_bytes(std::span(imgui)), options)
                 .Run();
         }

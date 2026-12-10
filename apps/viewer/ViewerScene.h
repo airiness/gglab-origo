@@ -7,6 +7,8 @@
 
 namespace origo::viewer
 {
+    enum class CourtyardShot;
+
     namespace tests
     {
         struct ViewerSceneTestAccess;
@@ -43,7 +45,8 @@ namespace origo::viewer
     public:
         static ViewerScene CreateProbeFixture();
         static ViewerScene CreateRasterFixture();
-        static ViewerScene CreateCourtyard();
+        static ViewerScene CreateCourtyard(double animationTime = 0);
+        static ViewerScene CreateCourtyardForShot(CourtyardShot shot);
 
         [[nodiscard]] const char* GetName() const { return m_Name; }
         [[nodiscard]] bool IsFixture() const { return m_Fixture.has_value(); }
