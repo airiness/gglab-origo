@@ -1,0 +1,6 @@
+function(origo_set_msvc_options target)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        target_compile_options(${target} PRIVATE /W4 /utf-8 /Zc:__cplusplus)
+        set_property(TARGET ${target} PROPERTY COMPILE_WARNING_AS_ERROR ON)
+    endif()
+endfunction()
