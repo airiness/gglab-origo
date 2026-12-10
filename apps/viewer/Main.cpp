@@ -34,6 +34,7 @@ namespace origo::viewer
             std::optional<Action> action;
             std::optional<rhi::AdapterRequest> adapter;
             bool windowDiagnostics = false;
+            bool courtyard = false;
         };
 
         Options Parse(int argc, char** argv)
@@ -69,6 +70,10 @@ namespace origo::viewer
                 {
                     options.windowDiagnostics = true;
                 }
+                else if (arg == "--courtyard")
+                {
+                    options.courtyard = true;
+                }
                 else
                 {
                     throw std::runtime_error(std::format("unknown option {}", arg));
@@ -79,6 +84,7 @@ namespace origo::viewer
                     "--adapter requires a window or an offscreen check");
             Require(!options.windowDiagnostics || !options.action,
                     "--window-diagnostics requires a window");
+            Require(!options.courtyard || !options.action, "--courtyard requires a window");
             return options;
         }
 
@@ -112,6 +118,7 @@ namespace origo::viewer
                              "[--backend vulkan|d3d12] "
                              "[--adapter <uuid|luid:hex>]\n"
                              "       origo-viewer --list-adapters [--backend vulkan|d3d12]\n"
+                             "       --courtyard opens the First World reference scene\n"
                              "       --window-diagnostics logs window controls and submissions\n";
                 return 0;
             }
@@ -169,7 +176,7 @@ namespace origo::viewer
                 {
                     RunWindow(*window, *surface, device, shaders.GetArtifacts(),
                               shaderDirectory / "DevtoolsOverlay" / "ImGui.orsc",
-                              options.windowDiagnostics);
+                              options.windowDiagnostics, options.courtyard);
                 }
                 else if (options.action == Action::World)
                 {

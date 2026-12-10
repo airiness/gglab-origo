@@ -18,23 +18,23 @@ namespace origo::viewer
         {
             static void CheckIdentityAfterReorder()
             {
-                auto scene = ViewerScene::Create();
-                const auto left = scene.GetInstance(InstanceKey::Left).id;
-                const auto right = scene.GetInstance(InstanceKey::Right).id;
-                scene.Select(InstanceKey::Right);
+                auto scene = ViewerScene::CreateProbeFixture();
+                const auto [left, right] = scene.GetFixture();
+                Require(scene.Select(right), "Could not select Right");
                 std::ranges::reverse(scene.m_Instances);
                 Require(scene.GetInstances().front().id == right &&
                             scene.GetSelected().id == right &&
                             scene.GetInstanceName(left) == "left" &&
                             scene.GetInstanceName(right) == "right",
                         "reordering must preserve selection and diagnostic identity");
-                const auto other = ViewerScene::Create();
-                Require(!scene.FindInstance(other.GetInstance(InstanceKey::Right).id) &&
+                const auto other = ViewerScene::CreateProbeFixture();
+                Require(!scene.Select(other.GetFixture().right) &&
+                            scene.GetSelected().id == right &&
                             scene.GetInstanceName({}) == "unknown",
                         "lookup must reject foreign and unknown instance IDs");
                 Require(!scene.SetSelectedTranslation({5, 0, 0}) &&
-                            scene.FindInstance(right)->translation == glm::vec3(5, 0, 0) &&
-                            scene.FindInstance(left)->translation == glm::vec3(-2, 0, 0),
+                            scene.FindInstance(right)->GetTranslation() == glm::vec3(5, 0, 0) &&
+                            scene.FindInstance(left)->GetTranslation() == glm::vec3(-2, 0, 0),
                         "editing after reorder must address the selected instance");
                 const auto requests = scene.GetProbeRequests();
                 Require(requests[0].instance == left && requests[0].sectionIndex == 0 &&
@@ -48,6 +48,68 @@ namespace origo::viewer
 
     namespace
     {
+        void CheckCourtyardAssembly()
+        {
+            auto scene = ViewerScene::CreateCourtyard();
+            const auto instances = scene.GetInstances();
+            Require(!scene.IsFixture() && instances.size() == 9 && scene.GetMaterials().size() == 8,
+                    "Unexpected courtyard instance or palette count");
+            const auto find = [&](std::string_view name) -> const SceneInstance&
+            {
+                const auto found = std::ranges::find(instances, name, &SceneInstance::name);
+                Require(found != instances.end(), "Missing named courtyard instance");
+                return *found;
+            };
+            const auto& ring = find("standing-ring");
+            const auto& block = find("amber-block");
+            const auto& foregroundBlock = find("echo-block");
+            const auto& orb = find("porcelain-orb");
+            const auto& foregroundOrb = find("echo-orb");
+            const auto& ringPlinth = find("ring-plinth");
+            const auto& paving = find("paving");
+            const std::array versions{paving.geometry, ringPlinth.geometry, ring.geometry,
+                                      block.geometry, orb.geometry};
+            for (const auto version : versions)
+            {
+                Require(std::ranges::count(versions, version) == 1,
+                        "Each courtyard shape needs a distinct geometry version");
+            }
+            Require(ringPlinth.geometry == find("orb-plinth").geometry &&
+                        ringPlinth.geometry == find("block-plinth").geometry &&
+                        block.geometry == foregroundBlock.geometry &&
+                        orb.geometry == foregroundOrb.geometry,
+                    "Repeated plinths, blocks, and orbs must share geometry");
+            Require(paving.overrides.size() == 1 && ringPlinth.overrides.size() == 3 &&
+                        block.overrides.size() == 6 && !block.overrides[4] &&
+                        foregroundBlock.overrides[4].has_value() &&
+                        foregroundOrb.overrides[0].has_value(),
+                    "Courtyard section layout or material accents are missing");
+            const auto shared = scene.GetScene().DestroyGeometry(block.geometry);
+            Require(shared && shared->kind == render::SceneErrorKind::InUse,
+                    "Shared mesh lost its live instance references");
+            Require(scene.GetSelected().id == ring.id,
+                    "The standing ring must be selected at startup");
+            Require(scene.Select(block.id), "Could not select courtyard block");
+            const auto probes = scene.GetProbeRequests();
+            Require(probes.size() == 4 && probes.front().instance == block.id &&
+                        probes.back().sectionIndex == 3,
+                    "Default courtyard probes must respect the session budget");
+            const auto accent = *foregroundBlock.overrides[4];
+            Require(!scene.SetSelectedMaterialOverride(5, accent) && block.overrides[5] == accent &&
+                        !foregroundBlock.overrides[5],
+                    "Material edits must not affect instances sharing the geometry");
+            const auto last = scene.GetProbeRequests(5);
+            Require(last.size() == 1 && last.front().instance == block.id &&
+                        last.front().sectionIndex == 5,
+                    "A material edit must be able to probe any section of the selected mesh");
+            const auto previous = block.transform;
+            const glm::vec3 moved = block.GetTranslation() + glm::vec3(0.25f, 0, 0);
+            Require(!scene.SetSelectedTranslation(moved) && block.GetTranslation() == moved &&
+                        previous[0] == block.transform[0] && previous[1] == block.transform[1] &&
+                        previous[2] == block.transform[2],
+                    "A translation edit must preserve the sculpture's rotation and scale");
+        }
+
         void CheckOutput(const WindowOutput& output, const render::ScenePublishReceipt& publication,
                          uint64_t colorRevision)
         {
@@ -216,6 +278,11 @@ try
     if (std::string_view(argv[1]) == "--instance-identity")
     {
         origo::viewer::tests::ViewerSceneTestAccess::CheckIdentityAfterReorder();
+        return 0;
+    }
+    if (std::string_view(argv[1]) == "--courtyard-assembly")
+    {
+        origo::viewer::CheckCourtyardAssembly();
         return 0;
     }
     const auto shaders = origo::viewer::SceneShaders::Load(argv[1], true);

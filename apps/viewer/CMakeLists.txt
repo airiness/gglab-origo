@@ -1,6 +1,7 @@
 include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
 
 add_executable(origo-viewer
+    Courtyard.cpp
     Main.cpp
     OffscreenCheck.cpp
     OffscreenCheck.h
@@ -70,10 +71,10 @@ endif()
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
     AND "spirv_1_6" IN_LIST viewerProfiles AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-viewer-window-tests tests/WindowOutputTests.cpp
-        SceneShaders.cpp SceneShaders.h ViewerScene.cpp ViewerScene.h
+        Courtyard.cpp SceneShaders.cpp SceneShaders.h ViewerScene.cpp ViewerScene.h
         ViewerError.h WindowOutput.cpp WindowOutput.h)
     target_link_libraries(origo-viewer-window-tests PRIVATE origo::render_session
-        origo::imgui_renderer origo_rhi_test_support)
+        origo::imgui_renderer origo_rhi_test_support origo_viewer_geometry)
     origo_set_msvc_options(origo-viewer-window-tests)
     set_property(TARGET origo-viewer-window-tests PROPERTY FOLDER "Tests/Viewer")
     origo_source_tree(origo-viewer-window-tests .)
@@ -81,8 +82,9 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
     add_test(NAME origo-viewer-window-settlement COMMAND origo-viewer-window-tests
         "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders")
     add_test(NAME origo-viewer-instance-identity COMMAND origo-viewer-window-tests --instance-identity)
+    add_test(NAME origo-viewer-courtyard-assembly COMMAND origo-viewer-window-tests --courtyard-assembly)
     set_tests_properties(origo-viewer-window-settlement origo-viewer-instance-identity
-        PROPERTIES LABELS "viewer" TIMEOUT 15)
+        origo-viewer-courtyard-assembly PROPERTIES LABELS "viewer" TIMEOUT 15)
 else()
     origo_exclude_sources(tests/WindowOutputTests.cpp)
 endif()

@@ -234,12 +234,15 @@ namespace origo::viewer
         public:
             Host(platform::Win32Window& window, rhi::Device& device, rhi::Swapchain& swapchain,
                  const render::SceneShaderArtifacts& shaders, std::span<const std::byte> imgui,
-                 bool diagnostics)
+                 bool diagnostics, bool courtyard)
                 : m_Window(window), m_Device(device), m_Swapchain(swapchain),
                   m_Output(device, swapchain), m_Diagnostics(diagnostics),
                   m_Context(ImGui::CreateContext(), ImGui::DestroyContext),
-                  m_Renderer(device, imgui), m_Scene(ViewerScene::CreateRasterFixture()),
-                  m_Draft(m_Scene.GetSelected().translation),
+                  m_Renderer(device, imgui),
+                  m_Scene(courtyard ? ViewerScene::CreateCourtyard()
+                                    : ViewerScene::CreateRasterFixture()),
+                  m_Camera(courtyard ? OrbitCamera::ForCourtyard() : OrbitCamera{}),
+                  m_Draft(m_Scene.GetSelected().GetTranslation()),
                   m_Session(Take(render::SceneSession::Create(device, m_Scene.GetScene(), shaders)))
             {
                 ImGui::SetCurrentContext(m_Context.get());
@@ -414,12 +417,10 @@ namespace origo::viewer
                     return;
                 }
                 ApplyEdit();
-                const auto probes = m_Scene.GetProbeRequests();
-                const auto requests = m_RequestProbe
-                                          ? std::span<const render::SceneProbeRequest>(probes)
-                                          : std::span<const render::SceneProbeRequest>{};
+                const auto probes = m_RequestProbe ? m_Scene.GetProbeRequests(m_ProbeSection)
+                                                   : std::vector<render::SceneProbeRequest>{};
                 const auto view = m_Camera.GetView(m_Swapchain.GetInfo().extent);
-                auto result = m_Session->SubmitView(view, requests, m_Inspect);
+                auto result = m_Session->SubmitView(view, probes, m_Inspect);
                 if (const auto* error = std::get_if<render::SceneSessionError>(&result))
                 {
                     using Kind = render::SceneSessionErrorKind;
@@ -444,6 +445,7 @@ namespace origo::viewer
                 {
                     m_RequestedSequence = m_Latest->sequence;
                     m_ProbePublication = m_Latest;
+                    m_ProbeSection.reset();
                 }
                 if (m_Edited)
                 {
@@ -484,9 +486,9 @@ namespace origo::viewer
                 {
                     return;
                 }
-                const auto [key, edit] = *m_Edit;
+                const auto [id, edit] = *m_Edit;
                 m_Edit.reset();
-                m_Scene.Select(key);
+                Require(m_Scene.Select(id), "Cannot edit an unknown Viewer instance");
                 const auto revision = m_Session->GetState().acceptedRevision;
                 std::optional<render::SceneError> error;
                 if (const auto* translation = std::get_if<glm::vec3>(&edit))
@@ -510,6 +512,14 @@ namespace origo::viewer
                 m_EditError.reset();
                 m_Edited |= m_Session->GetState().acceptedRevision != revision;
                 m_RequestProbe = true;
+                if (const auto* material = std::get_if<SectionMaterial>(&edit))
+                {
+                    m_ProbeSection = material->section;
+                }
+                else
+                {
+                    m_ProbeSection.reset();
+                }
                 if (const auto* p = std::get_if<glm::vec3>(&edit); m_Diagnostics && p)
                 {
                     const auto& selected = m_Scene.GetSelected();
@@ -670,7 +680,7 @@ namespace origo::viewer
             void DrawControls()
             {
                 const auto state = m_Session->GetState();
-                ImGui::Text("First World | Scene %llu",
+                ImGui::Text("%s | Scene %llu", m_Scene.GetName(),
                             static_cast<unsigned long long>(state.sceneId));
                 ImGui::TextWrapped(
                     "Viewport: left drag orbits, middle/right drag pans, wheel zooms.");
@@ -679,25 +689,31 @@ namespace origo::viewer
                     m_Camera.Reset();
                 }
                 Control("Reset camera");
-                for (const auto& instance : m_Scene.GetInstances())
+                if (m_Scene.IsFixture())
                 {
-                    const auto* label = instance.key == InstanceKey::Left ? "Left" : "Right";
-                    if (ImGui::Selectable(label, m_Scene.GetSelected().id == instance.id,
-                                          ImGuiSelectableFlags_None, {100, 0}))
+                    for (const auto& instance : m_Scene.GetInstances())
                     {
-                        m_Scene.Select(instance.key);
-                        m_Draft = instance.translation;
-                        m_EditError.reset();
+                        DrawInstanceChoice(instance, {100, 0});
+                        ImGui::SameLine();
                     }
-                    Control(label);
-                    ImGui::SameLine();
+                    ImGui::NewLine();
                 }
-                ImGui::NewLine();
+                else if (ImGui::BeginListBox(
+                             "##instances",
+                             {-FLT_MIN, 5.5f * ImGui::GetTextLineHeightWithSpacing()}))
+                {
+                    for (const auto& instance : m_Scene.GetInstances())
+                    {
+                        DrawInstanceChoice(instance, {});
+                    }
+                    ImGui::EndListBox();
+                }
                 const auto& selected = m_Scene.GetSelected();
                 ImGui::Text("Slot %u | Generation %u", selected.id.GetSlot(),
                             selected.id.GetGeneration());
-                ImGui::Text("Accepted translation  (%.3f, %.3f, %.3f)", selected.translation.x,
-                            selected.translation.y, selected.translation.z);
+                const auto translation = selected.GetTranslation();
+                ImGui::Text("Accepted translation  (%.3f, %.3f, %.3f)", translation.x,
+                            translation.y, translation.z);
                 const std::array axes{"X", "Y", "Z"};
                 for (int axis = 0; axis < 3; ++axis)
                 {
@@ -709,13 +725,13 @@ namespace origo::viewer
                 }
                 if (ImGui::Button("Apply"))
                 {
-                    m_Edit.emplace(selected.key, m_Draft);
+                    m_Edit.emplace(selected.id, m_Draft);
                 }
                 Control("Apply");
                 auto enabled = selected.rasterEnabled;
                 if (ImGui::Checkbox("Raster enabled", &enabled))
                 {
-                    m_Edit.emplace(selected.key, enabled);
+                    m_Edit.emplace(selected.id, enabled);
                 }
                 Control("Raster enabled");
                 for (uint32_t section = 0; section < selected.overrides.size(); ++section)
@@ -739,21 +755,64 @@ namespace origo::viewer
                 Control("Inspect graphs");
             }
 
+            void DrawInstanceChoice(const SceneInstance& instance, ImVec2 size)
+            {
+                if (ImGui::Selectable(instance.label, m_Scene.GetSelected().id == instance.id,
+                                      ImGuiSelectableFlags_None, size))
+                {
+                    Require(m_Scene.Select(instance.id),
+                            "Cannot select an unknown Viewer instance");
+                    m_Draft = instance.GetTranslation();
+                    m_EditError.reset();
+                    if (!m_Scene.IsFixture())
+                    {
+                        m_ProbeSection.reset();
+                        m_RequestProbe = true;
+                    }
+                }
+                Control(instance.label);
+            }
+
             void DrawMaterial(const SceneInstance& selected, uint32_t section)
             {
-                const auto& materials = m_Scene.GetMaterials();
+                const auto materials = m_Scene.GetMaterials();
                 const auto current = selected.overrides[section];
+                if (!m_Scene.IsFixture())
+                {
+                    const auto material = std::ranges::find(
+                        materials, current.value_or(render::MaterialId{}), &SceneMaterial::id);
+                    const auto label = std::format("Section {}", section);
+                    ImGui::SetNextItemWidth(130);
+                    if (ImGui::BeginCombo(label.c_str(), material == materials.end()
+                                                             ? "Default"
+                                                             : material->label))
+                    {
+                        if (ImGui::Selectable("Default", !current))
+                        {
+                            m_Edit.emplace(selected.id, SectionMaterial{section, std::nullopt});
+                        }
+                        for (const auto& choice : materials)
+                        {
+                            if (ImGui::Selectable(choice.label, current == choice.id))
+                            {
+                                m_Edit.emplace(selected.id, SectionMaterial{section, choice.id});
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+                    return;
+                }
                 ImGui::PushID(static_cast<int>(section));
                 ImGui::Text("Section %u", section);
                 const std::array<std::optional<render::MaterialId>, 3> choices{
-                    std::nullopt, materials[0], materials[1]};
+                    std::nullopt, materials[0].id, materials[1].id};
                 const std::array labels{"Default", "Red", "Green"};
                 for (size_t i = 0; i < choices.size(); ++i)
                 {
                     ImGui::SameLine();
                     if (ImGui::RadioButton(labels[i], current == choices[i]))
                     {
-                        m_Edit.emplace(selected.key, SectionMaterial{section, choices[i]});
+                        m_Edit.emplace(selected.id, SectionMaterial{section, choices[i]});
                     }
                     if (m_Diagnostics)
                     {
@@ -910,9 +969,8 @@ namespace origo::viewer
                                                            publication->sequence},
                             devtools::GraphSubmissionLabel{"Scene submission point",
                                                            publication->point.GetValue()}};
-                        devtools::DrawGraphInspector(
-                            devtools::GraphInspection{"Scene", "First World fixture", labels,
-                                                      (*graph)->graph, &(*graph)->run});
+                        devtools::DrawGraphInspector(devtools::GraphInspection{
+                            "Scene", m_Scene.GetName(), labels, (*graph)->graph, &(*graph)->run});
                     }
                     else
                     {
@@ -976,12 +1034,14 @@ namespace origo::viewer
                         });
                 Emit({{"event", "window-publication"},
                       {"scene", receipt.sceneId},
+                      {"preset", m_Scene.GetName()},
                       {"sequence", receipt.sequence},
                       {"revision", receipt.revision},
                       {"point", receipt.point.GetValue()},
                       {"bytes", receipt.uploadBytes},
                       {"uploads", receipt.uploadCounts},
                       {"colorRevision", m_ColorRevision},
+                      {"geometryUploads", m_Raster.geometryUploads},
                       {"geometryBytes", m_Raster.geometryUploadBytes},
                       {"rasterDraws", m_Raster.draws},
                       {"triangles", m_Raster.triangles},
@@ -1078,7 +1138,8 @@ namespace origo::viewer
             OrbitCamera m_Camera;
             glm::vec3 m_Draft;
             std::unique_ptr<render::SceneSession> m_Session;
-            std::optional<std::pair<InstanceKey, Edit>> m_Edit;
+            std::optional<std::pair<render::InstanceId, Edit>> m_Edit;
+            std::optional<uint32_t> m_ProbeSection;
             rhi::Extent2D m_InputExtent{};
             glm::vec2 m_PanelMin{};
             glm::vec2 m_PanelMax{};
@@ -1119,7 +1180,7 @@ namespace origo::viewer
 
     void RunWindow(platform::Win32Window& window, rhi::Surface& surface, rhi::Device& device,
                    const render::SceneShaderArtifacts& sceneShaders,
-                   const std::filesystem::path& imguiShader, bool diagnostics)
+                   const std::filesystem::path& imguiShader, bool diagnostics, bool courtyard)
     {
         const auto extent = TakeWindow(window.GetClientExtent());
         auto swapchain = Take(rhi::Swapchain::Create(device, device.GetGraphicsQueue(), surface,
@@ -1128,7 +1189,7 @@ namespace origo::viewer
         {
             const auto imgui = ReadShader(imguiShader);
             Host(window, device, swapchain, sceneShaders, std::as_bytes(std::span(imgui)),
-                 diagnostics)
+                 diagnostics, courtyard)
                 .Run();
         }
         catch (...)

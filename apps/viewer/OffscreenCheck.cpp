@@ -303,10 +303,10 @@ namespace origo::viewer
                 const auto& value = std::get<render::SceneProbeValue>(probe.value);
                 const glm::vec4 color =
                     section == 0 ? glm::vec4(1, 0, 0, 1) : glm::vec4(0, 1, 0, 1);
-                const glm::vec4 transformed(instance->key == InstanceKey::Left ? -1.0f : rightX, 2,
-                                            3, 1);
-                Require(value.geometry == scene.GetGeometry() &&
-                            value.material == scene.GetMaterials()[section] &&
+                const glm::vec4 transformed(
+                    instance->id == scene.GetFixture().left ? -1.0f : rightX, 2, 3, 1);
+                Require(value.geometry == instance->geometry &&
+                            value.material == scene.GetMaterials()[section].id &&
                             value.IsRasterEnabled() && value.baseColor == color &&
                             value.transformedPoint == transformed,
                         "GPU probe returned unexpected geometry, material, raster flag, color or "
@@ -336,10 +336,10 @@ namespace origo::viewer
             CheckPublication(session, first, "initial", initialRevision, 1, {2, 1, 2, 4}, {});
             CheckOutput(device, first);
 
-            scene.Select(InstanceKey::Right);
+            const auto right = scene.GetFixture().right;
+            Require(scene.Select(right), "the Right action did not select the right instance");
             const auto selected = scene.GetSelected().id;
-            Require(selected == scene.GetInstance(InstanceKey::Right).id,
-                    "the Right action did not select the right instance");
+            Require(selected == right, "the selected identity does not match Right");
             if (const auto error = scene.SetSelectedTranslation({5, 0, 0}))
             {
                 throw std::runtime_error(Describe(*error));
@@ -704,7 +704,7 @@ namespace origo::viewer
 
     void RunOffscreenCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders)
     {
-        auto scene = ViewerScene::Create();
+        auto scene = ViewerScene::CreateProbeFixture();
         RunCheckedScene(device, scene.GetScene(), shaders, [&](render::SceneSession& session)
                         { CheckSequence(scene, session, device); });
     }

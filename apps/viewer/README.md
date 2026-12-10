@@ -12,6 +12,12 @@ instance, or pick **Default**, **Red**, or **Green** for either section. **Read 
 fresh probe group. **Inspect graphs** shows both submissions; select **Output source** in the
 scene inspector to see which scene submission produced the color used by the last output.
 
+Pass `--courtyard` to open the First World sculpture courtyard instead of the two-instance
+fixture. The scene has a standing torus, blocks and spheres on three plinths, and a paved ground.
+Its initial camera is oblique. Select a sculpture in the list to edit its position, visibility or
+section colors. The courtyard currently renders with unlit base colors; lighting and animation are
+not enabled yet.
+
 ## Build and run
 
 From the repository root on Windows, with the VS 2026 toolchain:
@@ -23,6 +29,7 @@ cmake --preset windows-vs2026-x64 -B build/viewer-standalone `
 cmake --build build/viewer-standalone --config Develop --target origo-viewer
 .\build\viewer-standalone\Develop\origo-viewer.exe --backend vulkan
 .\build\viewer-standalone\Develop\origo-viewer.exe --backend d3d12
+.\build\viewer-standalone\Develop\origo-viewer.exe --backend vulkan --courtyard
 ```
 
 Use the `windows-x64` configure preset for VS 2022. Run `open-vs.bat viewer` to open the
@@ -47,8 +54,12 @@ python -B apps/viewer/tests/run_window_check.py `
 python -B apps/viewer/tests/run_window_check.py `
     --viewer build/viewer-standalone/Develop/origo-viewer.exe --backend d3d12 `
     --window-pixels --output build/viewer-standalone/window-d3d12
-ctest --test-dir build/viewer-standalone -C Develop -R origo-viewer-window-settlement --output-on-failure
+ctest --test-dir build/viewer-standalone -C Develop -R 'origo-viewer-(window-settlement|courtyard-assembly)' --output-on-failure
 ```
+
+Add `--courtyard` to either Python command, with a fresh output directory, to verify the courtyard
+instead. It checks shared mesh residency, the opening in the ring, the unlit section colors, and
+that moving the amber block keeps its rotation, scale, and GPU identity.
 
 Pass `--offscreen-check` to run the fixed GPU scene sequence without a window.
 

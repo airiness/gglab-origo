@@ -26,11 +26,11 @@ GREEN = [0, 255, 0]
 BACKGROUND = [71, 86, 99]  # Linear (16, 24, 32) / 255, encoded once to sRGB.
 
 
-def project(publication, x, y):
+def project(publication, x, y, z=0):
     width, height = publication["extent"]
     matrix = publication["worldToView"]
-    view_x, view_y, view_z = (matrix[row] * x + matrix[4 + row] * y + matrix[12 + row]
-                             for row in range(3))
+    view_x, view_y, view_z = (matrix[row] * x + matrix[4 + row] * y + matrix[8 + row] * z
+                             + matrix[12 + row] for row in range(3))
     pixels_per_meter = height / (-2 * view_z * math.tan(publication["verticalFovRadians"] / 2))
     return round(width / 2 + pixels_per_meter * view_x), round(height / 2 - pixels_per_meter * view_y)
 
@@ -202,8 +202,6 @@ class Driver:
         return output
 
     def check_pixels(self, name, scene, right_x=2, right_colors=(RED, GREEN), vacated=None):
-        if not self.window_pixels:
-            return
         width, height = scene["extent"]
         locations = [project(scene, center + x, y) for center in (-2, right_x)
                      for x, y in ((0.3, -0.45), (-0.3, 0.45))]
@@ -212,7 +210,11 @@ class Driver:
         if vacated is not None:
             locations.append(project(scene, vacated, 0))
             colors.append(BACKGROUND)
+        self.verify_pixels(name, locations, colors)
 
+    def verify_pixels(self, name, locations, colors):
+        if not self.window_pixels:
+            return
         samples = None
 
         def expected():
@@ -257,12 +259,65 @@ class Driver:
             previous = scene
         require(previous["worldToView"] == initial["worldToView"], "reset did not restore the camera")
 
-    def drive(self, backend):
+    def check_courtyard(self, initial):
+        require(initial["preset"] == "First World courtyard" and initial["uploads"] == [9, 5, 8, 25]
+                and initial["geometryUploads"] == 5 and initial["geometryBytes"] == 74664
+                and initial["rasterDraws"] == 25 and initial["triangles"] == 4250,
+                "courtyard did not draw all nine instances from five resident meshes")
+        ring = self.wait("standing ring probe", lambda: self.event("window-probe",
+            match=lambda entry: entry["sequence"] == initial["sequence"]))
+        require(ring["key"] == "standing-ring" and ring["section"] == 0 and ring["rasterEnabled"],
+                "courtyard did not probe the standing ring first")
+
+        # Interior points on the unlit palette, away from outlines and the overlay.
+        block_top = (-3.4, 2.259, -0.15)
+        paving = [66, 77, 79]
+        points = [((1.162, 2.68, -0.445), [66, 177, 166]),  # ring rim
+                  ((0, 2.68, -0.65), BACKGROUND),           # open ring center
+                  ((3.25, 1.88, -1.2), [154, 184, 212]),   # main orb
+                  ((2.55, 0.6048, 2), [224, 184, 114]),    # shared orb with override
+                  (block_top, [224, 184, 114]),           # block top
+                  ((-1.9, 0.784, 2.15), [224, 184, 114]),  # shared block
+                  ((0.5, 1.30, 0.1), [134, 129, 120]),     # plinth cap
+                  ((0, 0.5, 0.47), [91, 96, 101]),         # plinth side
+                  ((0, 0, 3.5), paving)]                 # paving
+        self.verify_pixels("courtyard", [project(initial, *p) for p, _ in points],
+                           [color for _, color in points])
+
+        self.click("Inspect graphs")
+        start = len(self.records)
+        self.click("Amber block")
+        before = self.wait("selected block probe", lambda: self.event("window-probe", start,
+            lambda entry: entry["key"] == "amber-block" and entry["section"] == 0))
+        self.click("X")
+        self.window.type_x()
+        self.click("Apply")
+        moved = self.wait("courtyard instance upload", lambda: self.event("window-publication", start,
+            lambda entry: entry["uploads"] == [1, 0, 0, 0]))
+        require(moved["revision"] == initial["revision"] + 1 and moved["bytes"] == 112
+                and moved["geometryUploads"] == 0 and moved["rasterDraws"] == 25,
+                "moving the block did not preserve shared mesh residency")
+        after = self.wait("edited block probe", lambda: self.event("window-probe", start,
+            lambda entry: entry["sequence"] == moved["sequence"] and entry["section"] == 0))
+        expected = before["transformedPoint"].copy()
+        expected[0] += 8.4  # -3.4 -> 5; the sculpture's original rotation and scale stay intact.
+        require(before["instance"] == after["instance"] and before["geometry"] == after["geometry"]
+                and all(math.isclose(a, b, abs_tol=1e-5) for a, b in
+                        zip(after["transformedPoint"], expected)),
+                "edited courtyard probe lost instance identity, rotation, or scale")
+        self.check_pair(moved, expect_graph=True)
+        self.verify_pixels("courtyard-moved", [project(moved, *block_top)], [paving])
+
+    def drive(self, backend, courtyard=False):
         self.wait("Viewer window", self.window.find)
         device = self.wait("device", lambda: self.event("device"))
         require(device["backend"] == backend, "wrong Viewer backend")
         initial = self.wait("first scene view", lambda: self.event("window-publication"))
         first = self.check_pair(initial)
+        if courtyard:
+            self.check_courtyard(initial)
+            self.finish()
+            return
         require(initial["rasterDraws"] == 4 and initial["triangles"] == 4 and initial["geometryBytes"] == 72,
                 "initial view did not draw both sections and upload the shared geometry once")
         self.probe_group(initial, 3)
@@ -338,6 +393,9 @@ class Driver:
         self.probe_group(after_restore, 6, right_visible=False, right_material_override=True)
         self.check_pair(after_restore, expect_graph=True)
         self.check_pixels("restored", after_restore, right_x=5, right_colors=(BACKGROUND, BACKGROUND))
+        self.finish()
+
+    def finish(self):
         self.window.close()
         require(self.process.wait(timeout=10) == 0, "Viewer failed to shut down")
         self.collect()
@@ -355,6 +413,8 @@ def run(args):
     else:
         env[D3D12_DEBUG_ENV] = "1"
     command = [str(viewer), "--backend", args.backend, "--window-diagnostics"]
+    if args.courtyard:
+        command.append("--courtyard")
     if args.adapter:
         command.extend(["--adapter", args.adapter])
     path = output / "native.log"
@@ -363,7 +423,7 @@ def run(args):
             child = subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
             driver = Driver(child, reader, args.window_pixels)
             try:
-                driver.drive(args.backend)
+                driver.drive(args.backend, args.courtyard)
             finally:
                 if child.poll() is None:
                     try:
@@ -387,7 +447,9 @@ def run(args):
                            for path in artifacts},
                 "records": [record for record in driver.records if record["event"] != "control"]}
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"{args.backend}: camera, edits, GPU readback, graph pairing, resize and restore passed"
+    checks = ("courtyard composition, selection, and GPU readback" if args.courtyard else
+              "camera, edits, GPU readback, graph pairing, resize and restore")
+    print(f"{args.backend}: {checks} passed"
           + (" with window pixel checks" if args.window_pixels else ""))
 
 
@@ -398,6 +460,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="new evidence directory")
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
     parser.add_argument("--window-pixels", action="store_true", help="verify pixels captured from the window")
+    parser.add_argument("--courtyard", action="store_true", help="verify the First World courtyard preset")
     args = parser.parse_args()
     try:
         run(args)
