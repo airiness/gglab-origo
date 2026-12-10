@@ -765,6 +765,10 @@ namespace origo::rhi
         // submission, and resource uses recorded in a batch never do.
         list.m_Queue = nullptr;
         impl.DiscardPending();
+        if (impl.owner.fault)
+        {
+            return *impl.owner.fault;
+        }
         return std::nullopt;
     }
 

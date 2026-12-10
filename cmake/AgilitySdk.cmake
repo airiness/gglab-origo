@@ -38,9 +38,11 @@ endif()
 
 function(origo_deploy_agility_sdk target)
     set(sdkBin "${ORIGO_AGILITY_NATIVE}/bin/${ORIGO_AGILITY_ARCH}")
+    set(agilityExportsSource "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/d3d12/AgilityExports.cpp")
     target_include_directories(${target} SYSTEM BEFORE PRIVATE "${ORIGO_AGILITY_NATIVE}/include")
     target_compile_definitions(${target} PRIVATE ORIGO_AGILITY_PACKAGE_VERSION="${ORIGO_AGILITY_PACKAGE_VERSION}")
-    target_sources(${target} PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/d3d12/AgilityExports.cpp")
+    target_sources(${target} PRIVATE "${agilityExportsSource}")
+    source_group("Agility SDK" FILES "${agilityExportsSource}")
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/D3D12"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different

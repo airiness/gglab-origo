@@ -3,17 +3,12 @@
 #include "RenderSceneImpl.h"
 #include "SceneProbe.h"
 
+#include <origo/render/SceneGraphDiagnostics.h>
+#include <origo/render/SceneShaderArtifacts.h>
 #include <origo/rhi/Pipeline.h>
 
 namespace origo::render::detail
 {
-    struct SceneShaderArtifacts
-    {
-        std::span<const std::byte> clear;
-        std::span<const std::byte> scatter;
-        std::span<const std::byte> probe;
-    };
-
     struct SceneGpuPrograms
     {
         std::array<rhi::OwnedComputePipeline, kSceneTables.size()> clear;
@@ -24,7 +19,15 @@ namespace origo::render::detail
         Create(rhi::Device& device, const SceneShaderArtifacts& artifacts);
     };
 
-    struct SceneV1
+    struct SceneSubmissionData
+    {
+        SceneProbeReadbacks probes;
+        std::vector<rendergraph::CaptureReadback> clearedTables;
+        std::array<std::vector<uint32_t>, kSceneTables.size()> uploadSlots;
+        std::vector<SceneScatterBatch> scatterBatches;
+    };
+
+    struct SceneSubmission
     {
         rhi::SyncPoint point;
         uint64_t revision;
@@ -33,20 +36,20 @@ namespace origo::render::detail
         uint64_t uploadBytes;
         size_t clearDispatches;
         size_t scatterDispatches;
-        SceneProbeReadbacks probes;
-        std::vector<rendergraph::CaptureReadback> clearedTables;
-        std::array<std::vector<uint32_t>, kSceneTables.size()> uploadSlots;
-        std::vector<SceneScatterBatch> scatterBatches;
+        // The containers are constructed before enqueue and stay in place across receipt moves.
+        std::unique_ptr<SceneSubmissionData> data;
+        SceneGraphDiagnosticsResult graphDiagnostics;
     };
 
-    template <typename T>
+    template <typename T, typename... ExtraResults>
     using SceneGpuResult =
         std::variant<T, SceneError, SceneStorageError, rhi::RhiError, rendergraph::GraphDiagnostic,
-                     rendergraph::CaptureDiagnostic>;
+                     rendergraph::CaptureDiagnostic, ExtraResults...>;
 
     using SceneGpuStatus = SceneGpuResult<std::monostate>;
     using SceneGpuSubmission =
-        std::variant<SceneV1, rendergraph::SubmitNotEnqueued, SceneError, rhi::RhiError>;
+        std::variant<SceneSubmission, rendergraph::SubmitNotEnqueued, SceneError, rhi::RhiError>;
+    using SceneGpuPublishResult = SceneGpuResult<SceneSubmission, rendergraph::SubmitNotEnqueued>;
 
     struct SceneGpuTestAccess;
 
@@ -63,11 +66,11 @@ namespace origo::render::detail
             Work(const Work&) = delete;
             Work& operator=(const Work&) = delete;
 
-            // An unrecorded V1 can rebuild against the latest table states while keeping its
+            // An unrecorded scene submission can rebuild against the latest table states while keeping its
             // frozen edits. A read is tied to the publication and snapshots selected at Build.
             [[nodiscard]] SceneGpuStatus Build();
             [[nodiscard]] SceneGpuStatus Record();
-            [[nodiscard]] SceneGpuSubmission Submit();
+            [[nodiscard]] SceneGpuSubmission Submit(bool includeGraphDiagnostics = false);
             [[nodiscard]] std::optional<rhi::RhiError> Cancel();
             [[nodiscard]] const rendergraph::SynchronizationPlan* GetSynchronization() const;
 
@@ -85,6 +88,7 @@ namespace origo::render::detail
 
             Work(SceneGpu& gpu, std::span<const SceneProbeQuery> queries,
                  rendergraph::CapturePool* capture);
+            [[nodiscard]] std::optional<rhi::RhiError> CancelBatch();
             void SettleWithoutPoint(SceneSubmitStatus status);
             void ReleaseSettled() noexcept;
             [[nodiscard]] bool SelectsCurrentPublication() const;
@@ -112,15 +116,21 @@ namespace origo::render::detail
         SceneGpu& operator=(const SceneGpu&) = delete;
 
         [[nodiscard]] SceneGpuResult<std::unique_ptr<Work>>
-        PrepareV1(std::span<const SceneProbeQuery> queries);
+        PrepareSceneSubmission(std::span<const SceneProbeQuery> queries);
         [[nodiscard]] SceneGpuResult<std::unique_ptr<Work>>
         PrepareRead(std::span<const SceneProbeQuery> queries);
         [[nodiscard]] SceneGpuStatus CollectCompleted();
         [[nodiscard]] std::optional<SceneError> Close();
+        [[nodiscard]] std::optional<rhi::RhiError> AdvancePublishCancellation();
+        [[nodiscard]] bool HasPendingPublishCancellation() const;
+        [[nodiscard]] std::optional<rhi::SyncPoint> GetPendingCompletion() const;
+        [[nodiscard]] uint64_t GetCompletedValue() const { return m_Completed; }
+        void QuarantinePublication() { m_Scene.QuarantinePublication(); }
 
-        // Convenience for a V1 recorded and submitted in one call. The host waits only when
-        // it wants to map a result. Explicit Work retains a definitely unsubmitted batch.
-        [[nodiscard]] SceneGpuResult<SceneV1> Publish(std::span<const SceneProbeQuery> queries);
+        // Convenience for a scene submission recorded and submitted in one call. A definite rejection is
+        // returned after cancelling the batch. Explicit Work retains the batch for retry.
+        [[nodiscard]] SceneGpuPublishResult Publish(std::span<const SceneProbeQuery> queries,
+                                                    bool includeGraphDiagnostics = false);
 
     private:
         friend struct SceneGpuTestAccess;
@@ -149,10 +159,12 @@ namespace origo::render::detail
         void AddClears(FrameGraph& frameGraph, TableVersions& versions, bool capture);
         [[nodiscard]] SceneUpdateCounts AddScatter(FrameGraph& frameGraph, TableVersions& versions,
                                                    const PreparedSceneFrame& frame);
-        [[nodiscard]] SceneGpuResult<SceneV1> Publish(std::span<const SceneProbeQuery> queries,
-                                                      rendergraph::CapturePool* clearCapture);
+        [[nodiscard]] SceneGpuPublishResult Publish(std::span<const SceneProbeQuery> queries,
+                                                    rendergraph::CapturePool* clearCapture,
+                                                    bool includeGraphDiagnostics = false);
         [[nodiscard]] SceneGpuResult<std::unique_ptr<Work>>
-        PrepareV1(std::span<const SceneProbeQuery> queries, rendergraph::CapturePool* clearCapture);
+        PrepareSceneSubmission(std::span<const SceneProbeQuery> queries,
+                               rendergraph::CapturePool* clearCapture);
         [[nodiscard]] std::optional<rhi::RhiError> CancelPublishWork(std::unique_ptr<Work> work);
 
         RenderScene::Impl& m_Scene;

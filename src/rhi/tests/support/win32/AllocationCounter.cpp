@@ -1,0 +1,119 @@
+#include <origo/core/DevAssert.h>
+#include <origo/rhi/test/AllocationCounter.h>
+#include <origo/rhi/test/TestDevice.h>
+
+#include <cstdlib>
+#include <malloc.h>
+#include <new>
+
+namespace origo::rhi::test
+{
+    namespace
+    {
+        thread_local AllocationCounter* activeCounter = nullptr;
+    }
+
+    AllocationCounter::AllocationCounter(const TestDevice& device, uint64_t submissionValue,
+                                         AllocationCounts& counts) noexcept
+        : m_Device(device), m_SubmissionValue(submissionValue),
+          m_PresentAttempts(device.GetPresentAttempts()), m_Counts(counts)
+    {
+        ORIGO_DEV_ASSERT(!activeCounter);
+        activeCounter = this;
+    }
+
+    AllocationCounter::~AllocationCounter()
+    {
+        activeCounter = nullptr;
+    }
+
+    void AllocationCounter::Record() noexcept
+    {
+        if (const auto* counter = activeCounter)
+        {
+            auto& counts = counter->m_Counts;
+            if (counter->m_Device.GetPresentAttempts() > counter->m_PresentAttempts)
+            {
+                ++counts.afterPresentEntry;
+            }
+            else if (counter->m_Device.GetLastSubmittedValue() >= counter->m_SubmissionValue)
+            {
+                ++counts.afterEnqueue;
+            }
+            else
+            {
+                ++counts.beforeEnqueue;
+            }
+        }
+    }
+}
+
+void* operator new(size_t bytes)
+{
+    origo::rhi::test::AllocationCounter::Record();
+    if (auto* result = std::malloc(bytes ? bytes : 1))
+    {
+        return result;
+    }
+    throw std::bad_alloc{};
+}
+
+void* operator new[](size_t bytes)
+{
+    return ::operator new(bytes);
+}
+
+void operator delete(void* pointer) noexcept
+{
+    std::free(pointer);
+}
+
+void operator delete[](void* pointer) noexcept
+{
+    std::free(pointer);
+}
+
+void operator delete(void* pointer, size_t) noexcept
+{
+    std::free(pointer);
+}
+
+void operator delete[](void* pointer, size_t) noexcept
+{
+    std::free(pointer);
+}
+
+void* operator new(size_t bytes, std::align_val_t alignment)
+{
+    origo::rhi::test::AllocationCounter::Record();
+    if (auto* result = _aligned_malloc(bytes ? bytes : 1, static_cast<size_t>(alignment)))
+    {
+        return result;
+    }
+    throw std::bad_alloc{};
+}
+
+void* operator new[](size_t bytes, std::align_val_t alignment)
+{
+    return ::operator new(bytes, alignment);
+}
+
+void operator delete(void* pointer, std::align_val_t) noexcept
+{
+    _aligned_free(pointer);
+}
+
+void operator delete[](void* pointer, std::align_val_t) noexcept
+{
+    _aligned_free(pointer);
+}
+
+void operator delete(void* pointer, size_t, std::align_val_t) noexcept
+{
+    _aligned_free(pointer);
+}
+
+void operator delete[](void* pointer, size_t, std::align_val_t) noexcept
+{
+    _aligned_free(pointer);
+}

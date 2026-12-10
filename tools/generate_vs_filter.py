@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 
 WORKSPACES = {
     "sandbox": ("Sandbox", "origo-sandbox.vcxproj", None),
+    "viewer": ("Viewer", "origo-viewer.vcxproj", PureWindowsPath("Tests/Viewer")),
     "rhi": ("RHI", "origo_rhi.vcxproj", PureWindowsPath("Tests/RHI")),
     "rendergraph": ("RenderGraph", "origo_rendergraph.vcxproj", PureWindowsPath("Tests/RenderGraph")),
 }

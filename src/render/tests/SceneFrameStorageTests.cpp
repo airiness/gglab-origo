@@ -420,7 +420,7 @@ namespace
                     "Confirmed cancellation releases the frame");
             Require(
                 !state.Settle(candidate, {SceneSubmitStatus::Cancelled}) && !state.published &&
-                    state.v1Sequence == 0 &&
+                    state.sceneSubmissionSequence == 0 &&
                     state.materials[material.GetSlot()].dirtyRevision == revision,
                 "Cancellation must preserve the dirty material and leave publication unchanged");
         }

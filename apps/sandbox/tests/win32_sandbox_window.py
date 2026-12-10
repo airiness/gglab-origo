@@ -32,9 +32,10 @@ def check(result, operation):
 
 
 class SandboxWindow:
-    def __init__(self, pid):
+    def __init__(self, pid, window_class=WINDOW_CLASS):
         user32 = c.WinDLL("user32", use_last_error=True)
         self._pid = pid
+        self._window_class = window_class
         self._hwnd = None
         self._visit = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
         self._enum = bind(user32, "EnumWindows", w.BOOL, self._visit, w.LPARAM)
@@ -61,12 +62,12 @@ class SandboxWindow:
     def find(self):
         if self._hwnd:
             return True
-        name = c.create_unicode_buffer(len(WINDOW_CLASS) + 2)
+        name = c.create_unicode_buffer(len(self._window_class) + 2)
 
         @self._visit
         def visit(hwnd, _):
             if (self._is_owned(hwnd) and self._visible(hwnd) and
-                    self._class(hwnd, name, len(name)) and name.value == WINDOW_CLASS):
+                    self._class(hwnd, name, len(name)) and name.value == self._window_class):
                 self._hwnd = hwnd
             return True
 

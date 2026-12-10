@@ -21,10 +21,13 @@ namespace origo::sandbox
         ~GraphOverlay();
 
         void MousePosition(float x, float y);
+        void MouseWheel(float deltaX, float deltaY);
         void MouseButton(bool down);
         void Focus(bool focused);
 
-        // An empty status means the swapchain did not supply an image this frame.
+        [[nodiscard]] bool HasPendingWindowWork() const;
+        std::optional<rhi::PresentStatus> SettleWindow(rhi::Swapchain& swapchain);
+        // An empty status means there was no completed presentation this frame.
         std::optional<rhi::PresentStatus> RenderWindow(rhi::Swapchain& swapchain);
 
     private:

@@ -8,8 +8,8 @@
 namespace origo::sandbox
 {
 #if ORIGO_SANDBOX_HAS_TRIANGLE
-    std::variant<GraphicsShader, rhi::RhiError> LoadGraphicsShader(const ShaderProgram& program,
-                                                                   rhi::BindlessStrategy binding)
+    std::variant<std::shared_ptr<const std::string>, rhi::RhiError>
+    LoadShaderBytes(const std::filesystem::path& artifact)
     {
         std::error_code error;
         const auto directory = GetExecutableDirectory(error);
@@ -17,15 +17,27 @@ namespace origo::sandbox
         {
             return rhi::RhiError{"locate sandbox executable", error.message(), {}};
         }
-        const auto path = directory / "shaders" / program.artifact;
+        const auto path = directory / "shaders" / artifact;
         const auto operation = "load " + path.filename().string();
         std::ifstream stream(path, std::ios::binary);
         if (!stream)
         {
             return rhi::RhiError{operation, "cannot open " + path.string(), {}};
         }
-        auto bytes = std::make_shared<const std::string>(std::istreambuf_iterator<char>{stream},
-                                                         std::istreambuf_iterator<char>{});
+        return std::make_shared<const std::string>(std::istreambuf_iterator<char>{stream},
+                                                   std::istreambuf_iterator<char>{});
+    }
+
+    std::variant<GraphicsShader, rhi::RhiError> LoadGraphicsShader(const ShaderProgram& program,
+                                                                   rhi::BindlessStrategy binding)
+    {
+        auto loaded = LoadShaderBytes(program.artifact);
+        if (const auto* error = std::get_if<rhi::RhiError>(&loaded))
+        {
+            return *error;
+        }
+        auto bytes = std::get<std::shared_ptr<const std::string>>(std::move(loaded));
+        const auto operation = "load " + program.artifact.filename().string();
         const auto opened = shader::ShaderContainer::Open(std::as_bytes(std::span(*bytes)));
         if (const auto* failure = std::get_if<shader::ContainerError>(&opened))
         {

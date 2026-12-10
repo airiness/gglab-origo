@@ -1,19 +1,86 @@
 #include "ExitCode.h"
 #include "GraphOverlayImpl.h"
+#include "OffscreenBatch.h"
 
 #include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Instance.h>
+#include <origo/rhi/test/AllocationCounter.h>
 #include <origo/rhi/test/TestDevice.h>
 
 #include <algorithm>
 #include <iostream>
 #include <string_view>
 
+namespace origo::sandbox
+{
+    namespace
+    {
+        rendergraph::ExecutionBatch* delayedBatch = nullptr;
+        size_t cancelAttempts = 0;
+        bool delayUntilTimeout = false;
+    }
+
+    std::optional<rhi::RhiError> TryCancelOffscreenBatch(rendergraph::ExecutionBatch& batch)
+    {
+        if (delayedBatch)
+        {
+            overlay::Require(&batch == delayedBatch && batch.HasPendingList(),
+                             "offscreen cancellation must keep the same pending batch");
+            ++cancelAttempts;
+            if (delayUntilTimeout || cancelAttempts == 1)
+            {
+                return rhi::RhiError{"scripted cancel", "offscreen cancellation deferred"};
+            }
+        }
+        return batch.Cancel();
+    }
+}
+
 namespace origo::sandbox::tests
 {
     using namespace overlay;
 
     constexpr int kNoAdapter = 77;
+
+    void CheckOffscreenCancellation(bool timeout)
+    {
+        rhi::test::TestDevice fixture;
+        auto& device = fixture.GetDevice();
+        const rhi::TextureDesc desc{4, 4, rhi::TextureFormat::Rgba8Unorm,
+                                    rhi::TextureUsage::ColorAttachment};
+        const auto texture = Take(device.CreateTexture(desc));
+        rg::ImportedResource state(texture.GetHandle());
+        rg::Graph graph;
+        const auto target =
+            graph.ImportTexture("Offscreen target", texture.GetHandle(), desc, state.GetSnapshot());
+        const auto clear = graph.AddPass("Clear offscreen target", rg::PassKind::Graphics);
+        static_cast<void>(graph.UseAttachment(clear, target, {}, {}));
+        const auto plan = Take(graph.Compile());
+        const std::array imports{rg::ImportBinding{target.GetResourceIndex(), state}};
+        auto batch = Take(rg::RecordOffscreen(plan, device, imports, {}));
+        delayedBatch = &batch;
+        delayUntilTimeout = timeout;
+        cancelAttempts = 0;
+        fixture.RejectNextSubmit();
+        const auto result = SubmitOffscreenBatch(batch);
+        delayedBatch = nullptr;
+        const auto* error = std::get_if<rhi::RhiError>(&result);
+        Require(!timeout && cancelAttempts == 2 && !batch.HasPendingList() &&
+                    !batch.GetRunRecord().point && !state.GetLastUse() &&
+                    fixture.GetLastSubmittedValue() == 0 && fixture.GetSubmitAttempts() == 1 &&
+                    error && error->operation == "fake submit" && !fixture.HasBackendViolations(),
+                "deferred cancellation must settle the original batch and preserve the rejection");
+
+        auto faulted = Take(rg::RecordOffscreen(plan, device, imports, {}));
+        fixture.RejectNextSubmit();
+        fixture.FailNextReset(rhi::RhiErrorKind::DeviceLost);
+        const auto fault = SubmitOffscreenBatch(faulted);
+        const auto* terminal = std::get_if<rhi::RhiError>(&fault);
+        Require(!faulted.HasPendingList() && !faulted.GetRunRecord().point && terminal &&
+                    terminal->kind == rhi::RhiErrorKind::DeviceLost &&
+                    terminal->operation == "fake reset",
+                "terminal cancellation must settle the batch and report the device fault");
+    }
 
     struct GraphOverlayTestAccess
     {
@@ -23,53 +90,62 @@ namespace origo::sandbox::tests
         {
             constexpr auto format = rhi::TextureFormat::Rgba8Unorm;
             overlay.SetFormat(format);
-            const auto v1 = overlay.RenderCase(extent);
-            const auto stream = showMenu ? overlay.BuildMenu(extent, v1) : DrawStream{};
+            const auto sceneSubmission = overlay.RenderCase(extent);
+            const auto* menuDraws =
+                showMenu ? &overlay.BuildMenu(extent, sceneSubmission) : nullptr;
             Composition frame;
-            std::optional<ExternalBuffer> vertices;
             const auto target =
                 frame.graph.CreateTexture("Offscreen output", {extent.width, extent.height, format,
                                                                rhi::TextureUsage::ColorAttachment});
-            const auto output = overlay.BuildOutput(frame, target, stream, vertices, extent);
+            const auto output = overlay.BuildOutput(frame, target, menuDraws, extent);
             const auto plan = Take(frame.graph.Compile(kAttachments));
-            auto planned = Take(rg::SnapshotGraph(plan));
+            auto pending =
+                std::make_unique<SubmittedOutput>(SubmittedOutput{"Offscreen overlay",
+                                                                  sceneSubmission,
+                                                                  sceneSubmission,
+                                                                  rg::SnapshotGraph(plan, {}),
+                                                                  {}});
             const auto footprint =
                 Take(overlay.device.GetCopyFootprint({extent.width, extent.height}));
             rg::CapturePool captures(overlay.device, {1, footprint.sizeBytes});
-            const std::array requests{
-                rg::CaptureRequest{output.token, rg::PassBoundary::After, rg::TextureRange{}}};
+            const std::array requests{rg::CaptureRequest{
+                output.color.token, rg::PassBoundary::After, rg::TextureRange{}}};
+            std::vector<rg::RecordedReadback> readbacks;
+            std::vector<rg::CaptureReadback> captured;
             auto batch = Take(rg::RecordOffscreen(plan, overlay.device, frame.imports,
                                                   frame.callbacks, &pool, captures, requests));
-            auto submitted = Submit(batch);
-            Require(submitted.point.GetValue() == v1.GetValue() + 1,
-                    "the captured output must use the next graphics submission after V1");
+            const auto point = Take(SubmitOffscreenBatch(batch, readbacks, captured));
+            Require(
+                point.GetValue() == sceneSubmission.GetValue() + 1,
+                "the captured output must use the next graphics submission after scene submission");
+            pending->outputPoint = point;
+            std::move(batch).TransferRecording(pending->run, &pending->graph.synchronization);
             if (showMenu)
             {
                 using Access = rhi::Access;
-                const auto& barriers = batch.GetRunRecord().barriers;
-                Require(
-                    stream.draws.size() >= 2 && stream.draws.back().vertexBase != 0 &&
-                        planned.passes.size() == 2 && planned.passes[0].name == "Composite" &&
-                        planned.passes[1].name == "Debug overlay" &&
-                        std::ranges::any_of(barriers,
-                                            [](const rg::RecordedBarrier& recorded)
-                                            {
-                                                const auto& barrier = recorded.barrier;
-                                                return barrier.source.access ==
-                                                           Access::ColorAttachmentWrite &&
-                                                       barrier.destination.access ==
-                                                           Access::ColorAttachmentReadWrite &&
-                                                       barrier.texture &&
-                                                       barrier.texture->before ==
-                                                           barrier.texture->after;
-                                            }),
-                    "the overlay must use distinct draw offsets and a same-layout color barrier");
+                const auto& barriers = pending->run.barriers;
+                const auto& planned = pending->graph;
+                Require(output.drawCount >= 2 && planned.passes.size() == 2 &&
+                            planned.passes[0].name == "Composite" &&
+                            planned.passes[1].name == "Debug overlay" &&
+                            std::ranges::any_of(barriers,
+                                                [](const rg::RecordedBarrier& recorded)
+                                                {
+                                                    const auto& barrier = recorded.barrier;
+                                                    return barrier.source.access ==
+                                                               Access::ColorAttachmentWrite &&
+                                                           barrier.destination.access ==
+                                                               Access::ColorAttachmentReadWrite &&
+                                                           barrier.texture &&
+                                                           barrier.texture->before ==
+                                                               barrier.texture->after;
+                                                }),
+                        "the overlay must record multiple draws and a same-layout color barrier");
             }
-            overlay.lastSubmission =
-                SubmittedOutput{"Offscreen overlay", v1, submitted.point, std::move(planned)};
-            Wait(overlay.device, submitted.point);
-            Require(submitted.captures.size() == 1, "the output color capture was not submitted");
-            return Take(submitted.captures.front().Read()).bytes;
+            overlay.lastSubmission = std::move(pending);
+            Wait(overlay.device, point);
+            Require(captured.size() == 1, "the output color capture was not submitted");
+            return Take(captured.front().Read()).bytes;
         }
 
         static void CheckCaseDrawExtent(GraphOverlay& overlay, rhi::Swapchain& swapchain,
@@ -89,7 +165,120 @@ namespace origo::sandbox::tests
                         draw.viewport.height == extent.height && draw.scissor.x == 0 &&
                         draw.scissor.y == 0 && draw.scissor.width == extent.width &&
                         draw.scissor.height == extent.height,
-                    "V1 texture, recorded viewport and scissor must cover the drawable extent");
+                    "Scene submission texture, recorded viewport and scissor must cover the "
+                    "drawable extent");
+        }
+
+        static void CheckOverlayClipping(GraphOverlay::Impl& host, rhi::test::TestDevice& fixture)
+        {
+            constexpr auto format = rhi::TextureFormat::Rgba8Unorm;
+            constexpr rhi::Extent2D extent{480, 320};
+            host.SetFormat(format);
+            host.RenderCase(extent);
+            ImGui::SetCurrentContext(host.context.get());
+            ImGui::GetIO().DisplaySize = {240, 160};
+            ImGui::NewFrame();
+            auto* list = ImGui::GetForegroundDrawList();
+            const auto addDraw = [&](ImVec2 start, ImVec2 end)
+            {
+                list->PushClipRect(start, end);
+                list->AddRectFilled({8, 19}, {18, 26}, IM_COL32_WHITE);
+                list->PopClipRect();
+            };
+            addDraw({20, 25}, {20, 30});
+            addDraw({-25, -20}, {0, 10});
+            addDraw({8, 19}, {18, 26});
+            ImGui::Render();
+            auto* data = ImGui::GetDrawData();
+            data->DisplayPos = {10, 20};
+            data->FramebufferScale = {2, 2};
+            Composition frame;
+            const auto target =
+                frame.graph.CreateTexture("Clipped overlay", {extent.width, extent.height, format,
+                                                              rhi::TextureUsage::ColorAttachment});
+            const auto output = host.BuildOutput(frame, target, data, extent);
+            Require(output.drawCount == 1, "empty and offscreen ImGui clips must be skipped");
+            // Recording must use the captured draw stream, not the next ImGui frame's data.
+            ImGui::NewFrame();
+            ImGui::EndFrame();
+            const auto firstDraw = fixture.GetRecordedDraws().size();
+            rg::TransientPool pool(host.device);
+            auto batch =
+                Take(rg::RecordOffscreen(Take(frame.graph.Compile(kAttachments)), host.device,
+                                         frame.imports, frame.callbacks, &pool));
+            const auto point = Take(SubmitOffscreenBatch(batch));
+            Wait(host.device, point);
+            const auto& draws = fixture.GetRecordedDraws();
+            Require(draws.size() == firstDraw + 2, "expected the composite and one overlay draw");
+            const auto& scissor = draws.back().scissor;
+            Require(scissor.x == 0 && scissor.y == 0 && scissor.width == 16 && scissor.height == 12,
+                    "the renderer must scale and clamp the partial ImGui clip");
+        }
+
+        static void CheckWindowSettlement(GraphOverlay& overlay, rhi::Swapchain& swapchain,
+                                          rhi::test::TestDevice& fixture)
+        {
+            auto& host = *overlay.m_Impl;
+            fixture.RejectNextPresent();
+            rhi::test::AllocationCounts counts;
+            const auto outputValue = fixture.GetLastSubmittedValue() + 2;
+            std::optional<rhi::PresentStatus> status;
+            {
+                rhi::test::AllocationCounter counter(fixture, outputValue, counts);
+                status = overlay.RenderWindow(swapchain);
+            }
+            std::cout << "Sandbox Output Submission allocations before enqueue: "
+                      << counts.beforeEnqueue
+                      << ", after enqueue before Present: " << counts.afterEnqueue
+                      << ", from Present entry: " << counts.afterPresentEntry << '\n';
+            Require(!status && overlay.HasPendingWindowWork() && host.lastSubmission &&
+                        host.lastSubmission->outputPoint.GetValue() == outputValue &&
+                        counts.beforeEnqueue > 0 && counts.afterEnqueue == 0,
+                    "present rejection must preserve the graph output");
+            const auto outputPoint = host.lastSubmission->outputPoint.GetValue();
+            const auto submits = fixture.GetSubmitAttempts();
+            const auto presents = fixture.GetPresentAttempts();
+            fixture.RejectNextPresent();
+            Require(!overlay.RenderWindow(swapchain) && overlay.HasPendingWindowWork() &&
+                        fixture.GetSubmitAttempts() == submits &&
+                        fixture.GetPresentAttempts() == presents + 1,
+                    "pending graph output must retry once without rendering another frame");
+            Require(overlay.SettleWindow(swapchain) == rhi::PresentStatus::Presented &&
+                        !overlay.HasPendingWindowWork() && fixture.GetSubmitAttempts() == submits &&
+                        host.lastSubmission->outputPoint.GetValue() == outputPoint,
+                    "closing must finish the original graph presentation");
+
+            fixture.RejectSubmitAfter(1);
+            bool outputRejected = false;
+            try
+            {
+                static_cast<void>(overlay.RenderWindow(swapchain));
+            }
+            catch (const std::runtime_error& error)
+            {
+                outputRejected =
+                    std::string_view(error.what()).find("not enqueued") != std::string_view::npos;
+            }
+            Require(outputRejected && host.windowBatch && host.windowVertices &&
+                        host.lastSubmission->outputPoint.GetValue() == outputPoint,
+                    "failed graph submission must retain its batch and overlay vertex lease");
+            const auto scenePoint = fixture.GetLastSubmittedValue();
+            fixture.RejectNextSubmit();
+            Require(!overlay.SettleWindow(swapchain) && host.windowBatch && host.windowVertices &&
+                        fixture.GetLastSubmittedValue() == scenePoint,
+                    "rejected graph cancellation must keep the original batch and lease");
+            Require(!overlay.SettleWindow(swapchain) && overlay.HasPendingWindowWork() &&
+                        !host.windowBatch && !host.windowVertices &&
+                        fixture.GetLastSubmittedValue() == scenePoint + 1,
+                    "the return must submit once and then hold the cleanup image for present");
+            fixture.RejectNextPresent();
+            Require(!overlay.SettleWindow(swapchain) && overlay.HasPendingWindowWork(),
+                    "rejected graph cleanup presentation lost its image");
+            Require(overlay.SettleWindow(swapchain) == rhi::PresentStatus::Presented &&
+                        !overlay.HasPendingWindowWork() &&
+                        fixture.GetLastSubmittedValue() == scenePoint + 1 &&
+                        host.lastSubmission->outputPoint.GetValue() == outputPoint,
+                    "cleanup presentation must keep the previous successful output record");
         }
 
         static int MenuContracts()
@@ -120,39 +309,41 @@ namespace origo::sandbox::tests
                 Require(!host.lastSubmission &&
                             overlay.RenderWindow(swapchain) == rhi::PresentStatus::Presented,
                         "first menu output was not submitted");
-                const auto previous = host.lastSubmission.value();
+                const auto previous = *host.lastSubmission;
                 host.menu.requested = SandboxCase::Clear;
                 for (const auto status :
                      {rhi::AcquireStatus::Timeout, rhi::AcquireStatus::OutOfDate})
                 {
                     fixture.SkipNextAcquire(status);
                     const auto result = overlay.RenderWindow(swapchain);
-                    const auto& record = host.lastSubmission.value();
-                    Require(
-                        result == (status == rhi::AcquireStatus::Timeout
-                                       ? std::nullopt
-                                       : std::optional{rhi::PresentStatus::OutOfDate}) &&
-                            host.menu.active == CaseColor::Red && !host.menu.firstRed &&
-                            host.background->state.GetLastUse()->GetValue() ==
-                                fixture.GetLastSubmittedValue() &&
-                            host.lastWindowUse->GetValue() == fixture.GetLastSubmittedValue() &&
-                            record.colorPoint.GetValue() == previous.colorPoint.GetValue() &&
-                            record.outputPoint.GetValue() == previous.outputPoint.GetValue() &&
-                            std::string_view(record.caseName) == "Graph diagnostics",
-                        "a skipped acquisition must keep the prior V2 record and only advance V1");
+                    const auto& record = *host.lastSubmission;
+                    Require(result == (status == rhi::AcquireStatus::Timeout
+                                           ? std::nullopt
+                                           : std::optional{rhi::PresentStatus::OutOfDate}) &&
+                                host.menu.active == CaseColor::Red && !host.menu.firstRed &&
+                                host.background->state.GetLastUse()->GetValue() ==
+                                    fixture.GetLastSubmittedValue() &&
+                                host.lastWindowUse->GetValue() == fixture.GetLastSubmittedValue() &&
+                                record.scenePoint.GetValue() == previous.scenePoint.GetValue() &&
+                                record.outputPoint.GetValue() == previous.outputPoint.GetValue() &&
+                                std::string_view(record.caseName) == "Graph diagnostics",
+                            "a skipped acquisition must keep the prior output submission record "
+                            "and only advance scene submission");
                 }
                 const auto skipped = fixture.GetLastSubmittedValue();
                 fixture.InvalidateNextPresent();
                 Require(overlay.RenderWindow(swapchain) == rhi::PresentStatus::OutOfDate,
                         "expected an out-of-date present");
-                const auto& record = host.lastSubmission.value();
+                const auto& record = *host.lastSubmission;
                 Require(std::string_view(record.caseName) == "Clear" &&
-                            record.colorPoint.GetValue() == skipped + 1 &&
+                            record.scenePoint.GetValue() == skipped + 1 &&
                             record.outputPoint.GetValue() == fixture.GetLastSubmittedValue() &&
                             record.outputPoint.GetValue() == skipped + 2 &&
                             record.graph.passes.size() == 2 &&
                             record.graph.passes[0].name == "Composite" &&
-                            record.graph.passes[1].name == "Debug overlay" &&
+                            record.graph.passes[1].name == "Debug overlay" && record.run.point &&
+                            record.run.point->GetValue() == record.outputPoint.GetValue() &&
+                            !record.run.barriers.empty() &&
                             !record.graph.synchronization.barriers.empty() && !host.menu.firstRed,
                         "present failure must retain the new output record without starting the "
                         "red timer");
@@ -178,6 +369,8 @@ namespace origo::sandbox::tests
                 Require(Take(swapchain.Rebuild({624, 368})) == rhi::RebuildStatus::Rebuilt,
                         "fixture swapchain was not resized");
                 CheckCaseDrawExtent(overlay, swapchain, fixture);
+                CheckOverlayClipping(host, fixture);
+                CheckWindowSettlement(overlay, swapchain, fixture);
             }
             Check(std::move(swapchain).Shutdown());
             Require(!fixture.HasBackendViolations(), "fake backend reported a lifetime violation");
@@ -203,16 +396,6 @@ namespace origo::sandbox::tests
                 GraphOverlay overlay(device);
                 rg::TransientPool pool(device);
                 constexpr rhi::Extent2D extent{480, 320};
-                ImDrawData drawData;
-                drawData.DisplayPos = {10, 20};
-                drawData.FramebufferScale = {2, 2};
-                const auto clipped = ClipScissor({8, 19, 18, 26}, drawData, extent);
-                Require(
-                    !ClipScissor({20, 25, 20, 30}, drawData, extent) &&
-                        !ClipScissor({-25, -20, 0, 10}, drawData, extent) && clipped &&
-                        clipped->x == 0 && clipped->y == 0 && clipped->width == 16 &&
-                        clipped->height == 12,
-                    "empty and offscreen clip rectangles must be skipped and partial ones clamped");
                 const auto without = ReadOutput(*overlay.m_Impl, pool, extent, false);
                 overlay.m_Impl->menu.showInspector = false;
                 const auto hidden = ReadOutput(*overlay.m_Impl, pool, extent, true);
@@ -274,6 +457,13 @@ try
     if (argc == 2 && std::string_view(argv[1]) == "--menu-contracts")
     {
         return sandbox::tests::GraphOverlayTestAccess::MenuContracts();
+    }
+    if (argc == 2 && (std::string_view(argv[1]) == "--offscreen-cancel-retry" ||
+                      std::string_view(argv[1]) == "--offscreen-cancel-timeout"))
+    {
+        sandbox::tests::CheckOffscreenCancellation(std::string_view(argv[1]) ==
+                                                   "--offscreen-cancel-timeout");
+        return 0;
     }
     const std::string_view backend = argc >= 3 ? argv[2] : "";
     if ((argc != 3 && argc != 5) || std::string_view(argv[1]) != "--backend" ||

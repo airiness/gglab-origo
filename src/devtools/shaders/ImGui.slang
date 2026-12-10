@@ -1,7 +1,7 @@
-#include "GraphOverlayAbi.h"
+#include "ImGuiAbi.h"
 #include "origo/shader/Bindless.slangh"
 
-using namespace SandboxOverlayAbi;
+using namespace ImGuiAbi;
 using namespace OrigoBindless;
 
 [[vk::push_constant]]

@@ -1,0 +1,534 @@
+#include <origo/render/SceneSession.h>
+
+#include "SceneGpu.h"
+
+#include <origo/rhi/test/TestDevice.h>
+
+#include <algorithm>
+#include <csignal>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+
+namespace origo::render::detail
+{
+    struct RenderSceneTestAccess
+    {
+        static uint64_t GetDirtyRevision(const RenderScene& scene, InstanceId instance)
+        {
+            return scene.m_Impl->instances[instance.GetSlot()].dirtyRevision;
+        }
+    };
+}
+
+namespace
+{
+    using namespace origo;
+    using namespace origo::render;
+    using namespace origo::render::detail;
+
+    void Require(bool condition, const char* message)
+    {
+        if (!condition)
+        {
+            throw std::runtime_error(message);
+        }
+    }
+
+    template <typename Value, typename Error> Value Take(std::variant<Value, Error> result)
+    {
+        Require(std::holds_alternative<Value>(result), "Expected operation to succeed");
+        return std::get<Value>(std::move(result));
+    }
+
+    std::vector<std::byte> Load(const std::filesystem::path& path)
+    {
+        std::ifstream input(path, std::ios::binary | std::ios::ate);
+        Require(input.good() && input.tellg() > 0, "Could not open scene shader container");
+        std::vector<std::byte> bytes(static_cast<size_t>(input.tellg()));
+        input.seekg(0);
+        Require(static_cast<bool>(input.read(reinterpret_cast<char*>(bytes.data()), bytes.size())),
+                "Could not read scene shader container");
+        return bytes;
+    }
+
+    GeometryId CreateGeometry(RenderScene& scene, MaterialId material)
+    {
+        const std::array sections{GeometrySection{0, 1, material}};
+        return Take(scene.CreateGeometry({3, 1, {}, {1, 1, 0}, sections}));
+    }
+
+    glm::mat4 Translate(float x)
+    {
+        auto transform = glm::mat4(1.0f);
+        transform[3][0] = x;
+        return transform;
+    }
+
+    struct CancelControl
+    {
+        CancelControl()
+        {
+            Require(!active, "Only one cancellation script may be active per thread");
+            active = this;
+        }
+
+        ~CancelControl()
+        {
+            if (active == this)
+            {
+                active = nullptr;
+            }
+        }
+
+        CancelControl(const CancelControl&) = delete;
+        CancelControl& operator=(const CancelControl&) = delete;
+
+        inline static thread_local CancelControl* active = nullptr;
+        bool allow = false;
+        size_t attempts = 0;
+        const rendergraph::ExecutionBatch* original = nullptr;
+    };
+
+    struct Fixture
+    {
+        explicit Fixture(const SceneShaderArtifacts& shaders, bool includeGraphDiagnostics = false)
+            : session(Take(SceneSession::Create(device.GetDevice(), scene, shaders))),
+              first(Take(session->Publish(std::span(&request, 1), includeGraphDiagnostics)))
+        {
+            Require(first.probeStatus == SceneProbeStatus::Submitted && first.sequence == 1,
+                    "A must enter the queue with a probe");
+            Require(!scene.SetTransform(instance, Translate(7)), "Could not stage B's edit");
+            device.RejectNextSubmit();
+            const auto outcome = session->Publish({}, includeGraphDiagnostics);
+            const auto* error = std::get_if<SceneSessionError>(&outcome);
+            Require(error && error->kind == SceneSessionErrorKind::CancellationPending &&
+                        cancel.attempts == 1,
+                    "B must be rejected and retain its pending cancellation");
+        }
+
+        void CompleteProbe() { CompleteProbe(first, 4); }
+
+        void CompleteProbe(const ScenePublishReceipt& publication, float x)
+        {
+            SceneAbi::ProbeResult data{};
+            data.valid = 1;
+            data.revisionLow = static_cast<uint32_t>(publication.revision);
+            data.serialLow = static_cast<uint32_t>(publication.sequence);
+            data.instanceSlot = instance.GetSlot();
+            data.instanceGeneration = instance.GetGeneration();
+            data.geometrySlot = geometry.GetSlot();
+            data.geometryGeneration = geometry.GetGeneration();
+            data.materialSlot = material.GetSlot();
+            data.materialGeneration = material.GetGeneration();
+            data.flags = SceneAbi::kRasterEnabled;
+            data.baseColor = {{0.25f, 0.5f, 0.75f, 1.0f}};
+            data.transformedPoint = {{x, 2, 3, 1}};
+            device.SetNextReadbackBytes(std::as_bytes(std::span(&data, 1)));
+            device.Complete(publication.point);
+        }
+
+        void CheckReadback(const ScenePollResult& polled) const
+        {
+            Require(polled.probes.size() == 1 && device.GetMapAttempts() == 1,
+                    "A must be delivered exactly once after actual completion");
+            const auto& result = polled.probes.front();
+            const auto* value = std::get_if<SceneProbeValue>(&result.value);
+            Require(result.publication.sceneId == instance.GetSceneId() &&
+                        result.publication.revision == first.revision &&
+                        result.publication.sequence == first.sequence &&
+                        result.publication.point.GetValue() == first.point.GetValue() &&
+                        result.request.instance == instance && result.request.sectionIndex == 0 &&
+                        value && value->geometry == geometry && value->material == material &&
+                        value->instanceFlags == SceneAbi::kRasterEnabled &&
+                        value->baseColor == glm::vec4(0.25f, 0.5f, 0.75f, 1.0f) &&
+                        value->transformedPoint == glm::vec4(4, 2, 3, 1),
+                    "A must keep its original publication, IDs and GPU values after B's edit");
+        }
+
+        void CheckPublication() const
+        {
+            const auto state = session->GetState();
+            Require(state.sequence == first.sequence && state.publishedRevision == first.revision &&
+                        state.acceptedRevision > first.revision &&
+                        RenderSceneTestAccess::GetDirtyRevision(scene, instance) ==
+                            state.acceptedRevision &&
+                        device.GetSubmitAttempts() == 2 &&
+                        device.GetLastSubmittedValue() == first.point.GetValue() &&
+                        !device.HasBackendViolations(),
+                    "B must keep its edit and dirty state without publishing or reusing storage");
+        }
+
+        rhi::test::TestDevice device{rhi::BindlessDesc{64, 8}};
+        RenderScene scene = Take(RenderScene::Create({1, 1, 1, 1}));
+        MaterialId material = Take(scene.CreateMaterial({{0.25f, 0.5f, 0.75f, 1.0f}}));
+        GeometryId geometry = CreateGeometry(scene, material);
+        InstanceId instance = Take(scene.CreateInstance({geometry, Translate(3)}));
+        SceneProbeRequest request{instance, 0};
+        std::unique_ptr<SceneSession> session;
+        ScenePublishReceipt first;
+        CancelControl cancel;
+    };
+
+    void CheckPublishFailureClassification(const SceneShaderArtifacts& shaders)
+    {
+        rhi::test::TestDevice device{rhi::BindlessDesc{64, 8}};
+        auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
+        const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto session = Take(SceneSession::Create(device.GetDevice(), scene, shaders));
+        const auto checkUnpublished = [&]
+        {
+            const auto state = session->GetState();
+            const auto settlement = session->Poll().settlement;
+            Require(
+                !state.publishedRevision && state.sequence == 0 &&
+                    !settlement.cancellationPending && !settlement.pendingPoint &&
+                    device.GetLastSubmittedValue() == 0 && device.GetSubmitAttempts() == 1,
+                "Failed publications must leave no revision, pending cancellation or GPU point");
+        };
+
+        device.RejectNextSubmit();
+        const auto rejected = session->Publish();
+        const auto* rejection = std::get_if<SceneSessionError>(&rejected);
+        const auto* submitCause =
+            rejection ? std::get_if<rhi::RhiError>(&rejection->cause) : nullptr;
+        Require(rejection && rejection->kind == SceneSessionErrorKind::Retry && submitCause &&
+                    submitCause->kind == rhi::RhiErrorKind::Backend &&
+                    submitCause->operation == "fake submit" &&
+                    submitCause->message == "not enqueued",
+                "A definitely rejected submission must return Retry with the original cause");
+        checkUnpublished();
+
+        Require(!scene.SetMaterialColor(material, {0, 1, 0, 1}), "Could not stage the next edit");
+        device.FailNextEnd();
+        const auto unfinished = session->Publish();
+        const auto* failure = std::get_if<SceneSessionError>(&unfinished);
+        const auto* endCause = failure ? std::get_if<rhi::RhiError>(&failure->cause) : nullptr;
+        Require(failure && failure->kind == SceneSessionErrorKind::InvalidWork && endCause &&
+                    endCause->kind == rhi::RhiErrorKind::Backend &&
+                    endCause->operation == "fake end",
+                "A command finalization failure must return InvalidWork with the original cause");
+        checkUnpublished();
+
+        Require(!scene.SetMaterialColor(material, {0, 0, 1, 1}), "Could not stage the latest edit");
+        const auto accepted = session->GetState().acceptedRevision;
+        const auto published = Take(session->Publish());
+        Require(published.revision == accepted && published.sequence == 1 &&
+                    published.uploadCounts[2] == 1 && device.GetSubmitAttempts() == 2,
+                "A later publication must upload the latest edit and advance the sequence once");
+        device.Complete(published.point);
+        Require(session->Close().canDestroy && !device.HasBackendViolations(),
+                "The session must close after the successful publication completes");
+    }
+
+    void DestroyWithPendingFirstCancellation(const SceneShaderArtifacts& shaders)
+    {
+        rhi::test::TestDevice device{rhi::BindlessDesc{64, 8}};
+        auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
+        Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        CancelControl cancel;
+        auto session = Take(SceneSession::Create(device.GetDevice(), scene, shaders));
+        device.RejectNextSubmit();
+        const auto result = session->Publish();
+        const auto* error = std::get_if<SceneSessionError>(&result);
+        Require(error && error->kind == SceneSessionErrorKind::CancellationPending &&
+                    !session->GetState().publishedRevision && cancel.attempts == 1,
+                "The first publication must leave a pending cancellation and no published state");
+        // The parent checks the assertion on stderr. Exit without an OS crash dialog.
+#if defined(_MSC_VER)
+        _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
+        std::signal(SIGABRT, [](int) { std::_Exit(1); });
+        session.reset();
+    }
+
+    void CheckPoll(const SceneShaderArtifacts& shaders)
+    {
+        Fixture fixture(shaders);
+        auto& session = *fixture.session;
+        const auto pending = session.Poll();
+        Require(pending.settlement.cancellationPending && pending.settlement.probesPending &&
+                    pending.probes.empty() && fixture.device.GetMapAttempts() == 0,
+                "Polling alone must retry B and leave A unmapped while A is outstanding");
+        fixture.CompleteProbe();
+        const auto polled = session.Poll();
+        Require(polled.settlement.cancellationPending && !polled.settlement.pendingPoint &&
+                    fixture.cancel.attempts == 3,
+                "A must complete while B stays held, even without any point left to wait for");
+        fixture.CheckReadback(polled);
+        fixture.cancel.allow = true;
+        const auto settled = session.Poll();
+        Require(!settled.settlement.cancellationPending && settled.probes.empty() &&
+                    fixture.cancel.attempts == 4 && fixture.device.GetWaitAttempts() == 0,
+                "Polling without a new publication must settle B without waiting or mapping again");
+        Require(session.Close().canDestroy, "A settled session must close");
+        fixture.CheckPublication();
+    }
+
+    void CheckClose(const SceneShaderArtifacts& shaders)
+    {
+        Fixture fixture(shaders);
+        auto& session = *fixture.session;
+        const auto pending = session.Close();
+        Require(pending.status == SceneCloseStatus::Pending && !pending.canDestroy &&
+                    pending.settlement.cancellationPending && fixture.cancel.attempts == 2,
+                "Close must attempt cancellation on the first call and keep the batch on deferral");
+        fixture.cancel.allow = true;
+        const auto closing = session.Close();
+        Require(closing.status == SceneCloseStatus::Pending && !closing.canDestroy &&
+                    !closing.settlement.cancellationPending && closing.settlement.pendingPoint &&
+                    closing.settlement.pendingPoint->GetValue() == fixture.first.point.GetValue() &&
+                    fixture.cancel.attempts == 3 && fixture.device.GetMapAttempts() == 0 &&
+                    fixture.device.GetWaitAttempts() == 0,
+                "Close retries B by itself and returns only the real point of A");
+        fixture.CompleteProbe();
+        const auto unread = session.Close();
+        Require(unread.status == SceneCloseStatus::Pending && !unread.canDestroy &&
+                    unread.settlement.probesPending && !unread.settlement.pendingPoint &&
+                    fixture.device.GetMapAttempts() == 0,
+                "Close must retain probes until Poll has delivered them");
+        fixture.CheckReadback(session.Poll());
+        const auto closed = session.Close();
+        Require(closed.status == SceneCloseStatus::Closed && closed.canDestroy &&
+                    session.Close().status == SceneCloseStatus::Closed &&
+                    session.Poll().probes.empty() && fixture.cancel.attempts == 3,
+                "Repeated close and poll must leave a closed session settled");
+        fixture.CheckPublication();
+    }
+
+    void CheckTimeout(const SceneShaderArtifacts& shaders)
+    {
+        Fixture fixture(shaders);
+        auto& session = *fixture.session;
+        auto& queue = fixture.device.GetDevice().GetGraphicsQueue();
+        const auto closing = session.Close();
+        Require(closing.settlement.pendingPoint.has_value(), "A must have an actual wait target");
+        // The host budget expires while neither the submitted point nor cancellation can finish.
+        const bool exitFailed =
+            Take(queue.Wait(*closing.settlement.pendingPoint, 0)) == rhi::CompletionStatus::Timeout;
+        const auto timeout = session.Close();
+        Require(exitFailed && timeout.status == SceneCloseStatus::Pending && !timeout.canDestroy &&
+                    timeout.settlement.cancellationPending && timeout.settlement.probesPending &&
+                    timeout.settlement.pendingPoint &&
+                    timeout.settlement.pendingPoint->GetValue() == fixture.first.point.GetValue() &&
+                    fixture.device.GetMapAttempts() == 0 && fixture.cancel.attempts == 3,
+                "An exhausted host wait must keep the same owners, batch, probe and point");
+        fixture.CheckPublication();
+        fixture.cancel.allow = true;
+        fixture.CompleteProbe();
+        fixture.CheckReadback(session.Poll());
+        Require(session.Close().canDestroy && exitFailed,
+                "Cleanup after timeout may finish without changing the host's failure result");
+        fixture.CheckPublication();
+    }
+
+    void CheckFault(const SceneShaderArtifacts& shaders, rhi::RhiErrorKind kind)
+    {
+        Fixture fixture(shaders);
+        auto& session = *fixture.session;
+        const bool lost = kind == rhi::RhiErrorKind::DeviceLost;
+        if (lost)
+        {
+            fixture.cancel.allow = true;
+            fixture.device.FailNextReset(kind);
+        }
+        else
+        {
+            fixture.device.FailNextQuery(kind);
+            const auto failure = session.Poll();
+            Require(failure.probes.empty() && failure.settlement.diagnostic &&
+                        failure.settlement.diagnostic->kind == SceneSessionErrorKind::Terminal,
+                    "Completion failure must stop normal Poll and enter fault settlement");
+        }
+
+        const auto fault = session.Close();
+        const auto& diagnostic = fault.settlement.diagnostic;
+        const auto* cause = diagnostic ? std::get_if<rhi::RhiError>(&diagnostic->cause) : nullptr;
+        Require(fault.status == SceneCloseStatus::Faulted && fault.canDestroy &&
+                    !fault.settlement.cancellationPending && !fault.settlement.probesPending &&
+                    !fault.settlement.pendingPoint && cause && cause->kind == kind &&
+                    cause->operation == (lost ? "fake reset" : "fake query"),
+                "Fault settlement must release CPU ownership and preserve the original RHI error");
+        Require(session.Poll().probes.empty() &&
+                    session.Close().status == SceneCloseStatus::Faulted &&
+                    fixture.cancel.attempts == 2 && fixture.device.GetMapAttempts() == 0 &&
+                    fixture.device.GetWaitAttempts() == 0 &&
+                    fixture.device.RetainsNativeDevice() == !lost,
+                "Terminal settlement must stop retrying or mapping and retain only unknown work");
+        fixture.CheckPublication();
+        fixture.session.reset();
+        const auto shutdown = std::move(fixture.device.GetDevice()).Shutdown();
+        Require(shutdown && shutdown->kind == kind && !fixture.device.HasBackendViolations(),
+                "RHI must accept teardown after CPU settlement and return the same fault");
+    }
+
+    const SceneGraphDiagnostics& CheckRecordedPoint(const ScenePublishReceipt& receipt,
+                                                    const rhi::Queue& queue)
+    {
+        const auto* snapshot =
+            std::get_if<std::shared_ptr<const SceneGraphDiagnostics>>(&receipt.graphDiagnostics);
+        Require(snapshot && *snapshot,
+                "A requested Scene submission must include graph diagnostics");
+        const auto& point = (*snapshot)->run.point;
+        Require(point && queue.Owns(*point) && queue.Owns(receipt.point) &&
+                    point->GetValue() == receipt.point.GetValue(),
+                "The graph run and publication must carry the same submitted queue point");
+        return **snapshot;
+    }
+
+    void CheckGraphDiagnostics(const SceneShaderArtifacts& shaders)
+    {
+        namespace rg = rendergraph;
+        Fixture fixture(shaders, true);
+        auto& session = *fixture.session;
+        auto& queue = fixture.device.GetDevice().GetGraphicsQueue();
+        const auto& first = CheckRecordedPoint(fixture.first, queue);
+        Require(Take(queue.Query(*first.run.point)) == rhi::CompletionStatus::Pending,
+                "The recorded point must refer to A even before A completes");
+        const auto copy = std::ranges::find(first.graph.passes, "Copy scene probe result",
+                                            &rg::PlannedPass::name);
+        Require(copy != first.graph.passes.end(), "A's plan must include the probe copy");
+        const auto copyPass = static_cast<rg::PassIndex>(copy - first.graph.passes.begin());
+        Require(std::ranges::find(first.run.passes, copyPass) != first.run.passes.end() &&
+                    std::ranges::count(first.run.commands, "Clear scene table",
+                                       &rg::RecordedCommand::name) == 4 &&
+                    std::ranges::count(first.run.commands, "Probe scene",
+                                       &rg::RecordedCommand::name) == 1,
+                "A's run must show the recorded copy and dispatches");
+
+        const auto probeBarrier = [&](const rg::PlannedBarrier& barrier)
+        {
+            return !barrier.beforePass &&
+                   barrier.resource == copy->accesses.back().input.resource &&
+                   barrier.source ==
+                       rhi::AccessScope{rhi::PipelineStage::Copy, rhi::Access::CopyWrite} &&
+                   barrier.destination ==
+                       rhi::AccessScope{rhi::PipelineStage::Host, rhi::Access::HostRead};
+        };
+        Require(std::ranges::any_of(first.graph.synchronization.barriers, probeBarrier) &&
+                    std::ranges::any_of(first.run.barriers, probeBarrier,
+                                        &rg::RecordedBarrier::barrier),
+                "A's snapshot and recorded run must carry the actual probe export barrier");
+
+        fixture.CheckPublication();
+        fixture.cancel.allow = true;
+        fixture.CompleteProbe();
+        const auto polled = session.Poll();
+        fixture.CheckReadback(polled);
+        Require(&CheckRecordedPoint(polled.probes.front().publication, queue) == &first,
+                "The deferred probe must retain A's diagnostics");
+
+        const auto skipped = Take(session.Publish());
+        Require(std::holds_alternative<std::monostate>(skipped.graphDiagnostics),
+                "A publication without a diagnostic request must omit the snapshot");
+        const auto later = Take(session.Publish(std::span(&fixture.request, 1), true));
+        const auto& latest = CheckRecordedPoint(later, queue);
+        Require(later.point.GetValue() > fixture.first.point.GetValue() &&
+                    latest.run.commands.size() == 1 &&
+                    latest.run.commands.front().name == "Probe scene" &&
+                    first.run.allocations.size() == 1 && latest.run.allocations.size() == 1 &&
+                    latest.run.allocations.front().allocation ==
+                        first.run.allocations.front().allocation,
+                "The later no-edit Scene submission must have its own point and reuse A's probe "
+                "allocation");
+        const auto reuseBarrier = [&](const rg::PlannedBarrier& barrier)
+        {
+            return barrier.beforePass == latest.run.commands.front().pass &&
+                   barrier.resource == latest.run.allocations.front().resource &&
+                   barrier.source ==
+                       rhi::AccessScope{rhi::PipelineStage::Copy, rhi::Access::CopyRead} &&
+                   barrier.destination == rhi::AccessScope{rhi::PipelineStage::ComputeShader,
+                                                           rhi::Access::ShaderReadWrite};
+        };
+        Require(std::ranges::any_of(latest.graph.synchronization.barriers, reuseBarrier) &&
+                    std::ranges::any_of(latest.run.barriers, reuseBarrier,
+                                        &rg::RecordedBarrier::barrier),
+                "The captured plan must show the actual dependency from the pool's prior use");
+        fixture.CompleteProbe(later, 8);
+        const auto laterReadback = session.Poll();
+        Require(laterReadback.probes.size() == 1 &&
+                    &CheckRecordedPoint(laterReadback.probes.front().publication, queue) == &latest,
+                "The later probe must retain the newer publication diagnostics");
+        Require(session.Close().canDestroy, "The diagnosed session must close after completion");
+        fixture.session.reset();
+        Require(first.run.point->GetValue() == fixture.first.point.GetValue() &&
+                    !first.run.commands.empty() &&
+                    Take(queue.Query(*first.run.point)) == rhi::CompletionStatus::Completed &&
+                    !fixture.device.HasBackendViolations(),
+                "A's value snapshot must survive later submissions and session destruction");
+    }
+}
+
+namespace origo::render::detail
+{
+    std::optional<rhi::RhiError> SceneGpu::Work::CancelBatch()
+    {
+        // A quarantined publication must settle through the real RHI fault path.
+        if (auto* control = CancelControl::active; control && !m_Gpu.m_Scene.IsPublicationUnknown())
+        {
+            if (!control->attempts++)
+            {
+                control->original = &*m_Batch;
+            }
+            Require(control->original == &*m_Batch && m_Batch->HasPendingList(),
+                    "Cancellation must keep the same batch and list until settlement");
+            if (!control->allow)
+            {
+                return rhi::RhiError{"fake cancel", "retain this batch for the next attempt"};
+            }
+            CancelControl::active = nullptr;
+        }
+        return m_Batch->Cancel();
+    }
+}
+
+int main(int argc, char** argv)
+try
+{
+    Require(argc == 3, "usage: render-scene-session poll|close|timeout|fault|diagnostics|"
+                       "publish-failure|destroy-pending <shader directory>");
+    const std::string_view test(argv[1]);
+    const std::filesystem::path directory(argv[2]);
+    const auto clear = Load(directory / "ClearSceneTable.orsc");
+    const auto scatter = Load(directory / "ScatterSceneTable.orsc");
+    const auto probe = Load(directory / "ProbeScene.orsc");
+    const SceneShaderArtifacts shaders{clear, scatter, probe};
+    if (test == "poll")
+    {
+        CheckPoll(shaders);
+    }
+    else if (test == "close")
+    {
+        CheckClose(shaders);
+    }
+    else if (test == "timeout")
+    {
+        CheckTimeout(shaders);
+    }
+    else if (test == "diagnostics")
+    {
+        CheckGraphDiagnostics(shaders);
+    }
+    else if (test == "publish-failure")
+    {
+        CheckPublishFailureClassification(shaders);
+    }
+    else if (test == "destroy-pending")
+    {
+        DestroyWithPendingFirstCancellation(shaders);
+    }
+    else
+    {
+        Require(test == "fault", "Unknown scene session test case");
+        CheckFault(shaders, rhi::RhiErrorKind::DeviceLost);
+        CheckFault(shaders, rhi::RhiErrorKind::ExecutionUnknown);
+    }
+    return 0;
+}
+catch (const std::exception& error)
+{
+    std::cerr << error.what() << '\n';
+    return 1;
+}

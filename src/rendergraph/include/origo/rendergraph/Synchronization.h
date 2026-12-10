@@ -116,6 +116,9 @@ namespace origo::rendergraph
 
     [[nodiscard]] std::variant<GraphSnapshot, GraphDiagnostic>
     SnapshotGraph(const ExecutionPlan& plan);
+    // Uses the synchronization resolved for this recording, including prior transient uses.
+    [[nodiscard]] GraphSnapshot SnapshotGraph(const ExecutionPlan& plan,
+                                              SynchronizationPlan synchronization);
 
     [[nodiscard]] std::string DumpSynchronization(const SynchronizationPlan& plan);
 }

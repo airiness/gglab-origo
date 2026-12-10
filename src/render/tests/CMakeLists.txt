@@ -88,6 +88,47 @@ else()
         shaders/TableReadbackLayout.h)
 endif()
 
+if(TARGET origo_render_session AND TARGET origo_rhi_test_support
+        AND "spirv_1_6" IN_LIST sceneShaderProfiles)
+    add_executable(render-scene-session SceneSessionTests.cpp)
+    target_include_directories(render-scene-session PRIVATE ..)
+    target_link_libraries(render-scene-session PRIVATE origo::render_session origo::shader
+        origo_rhi_test_support)
+    add_dependencies(render-scene-session origo_render-deploy)
+    origo_set_msvc_options(render-scene-session)
+    set_property(TARGET render-scene-session PROPERTY FOLDER "Tests/Render")
+    origo_source_tree(render-scene-session .)
+    foreach(case IN ITEMS poll close timeout fault)
+        add_test(NAME settle-render-scene-session-${case} COMMAND render-scene-session ${case}
+            "${sceneShaderDeploy}/SceneShaders")
+    endforeach()
+    add_test(NAME diagnose-render-scene-submission COMMAND render-scene-session diagnostics
+        "${sceneShaderDeploy}/SceneShaders")
+    add_test(NAME classify-render-scene-session-publish-failure
+        COMMAND render-scene-session publish-failure "${sceneShaderDeploy}/SceneShaders")
+    add_test(NAME reject-unsettled-scene-session-destruction
+        COMMAND "${CMAKE_COMMAND}" "-DsessionTest=$<TARGET_FILE:render-scene-session>"
+            "-DshaderDirectory=${sceneShaderDeploy}/SceneShaders"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckSceneSessionDestruction.cmake"
+        CONFIGURATIONS Debug Develop)
+    if(WIN32)
+        add_executable(render-scene-session-allocation SceneSessionAllocationTests.cpp)
+        target_include_directories(render-scene-session-allocation PRIVATE ..)
+        target_link_libraries(render-scene-session-allocation PRIVATE origo::render_session
+            origo::shader origo_rhi_test_support)
+        add_dependencies(render-scene-session-allocation origo_render-deploy)
+        origo_set_msvc_options(render-scene-session-allocation)
+        set_property(TARGET render-scene-session-allocation PROPERTY FOLDER "Tests/Render")
+        origo_source_tree(render-scene-session-allocation .)
+        add_test(NAME handoff-render-scene-submission-without-allocation
+            COMMAND render-scene-session-allocation "${sceneShaderDeploy}/SceneShaders")
+    else()
+        origo_exclude_sources(SceneSessionAllocationTests.cpp)
+    endif()
+else()
+    origo_exclude_sources(SceneSessionTests.cpp SceneSessionAllocationTests.cpp)
+endif()
+
 if(TARGET origo_rendergraph AND TARGET origo_rhi_test_support)
     add_executable(render-scene-frame-storage SceneFrameStorageTests.cpp)
     target_include_directories(render-scene-frame-storage PRIVATE ..)

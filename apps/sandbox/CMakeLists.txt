@@ -1,9 +1,5 @@
 include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
 
-# Dependencies such as nlohmann_json add their debugger visualizers to every target that links
-# them. Files listed through origo_source_tree() keep their folder filter.
-source_group("Natvis" REGULAR_EXPRESSION [[\.natvis$]])
-
 add_executable(origo-sandbox
     Main.cpp
     ClearCapture.cpp
@@ -24,6 +20,16 @@ else()
     target_compile_definitions(origo-sandbox PRIVATE ORIGO_SANDBOX_HAS_RENDERGRAPH=0)
 endif()
 add_library(origo-sandbox-cases STATIC DrawTriangle.cpp DrawTriangle.h SandboxShader.cpp SandboxShader.h)
+if(TARGET origo_rendergraph AND TARGET origo-toolchain-sample-shaders)
+    target_sources(origo-sandbox-cases PRIVATE
+        OffscreenBatch.cpp OffscreenBatch.h OffscreenBatchCancellation.cpp)
+    target_link_libraries(origo-sandbox-cases PRIVATE origo::rendergraph)
+else()
+    origo_exclude_sources(OffscreenBatch.cpp OffscreenBatch.h OffscreenBatchCancellation.cpp)
+endif()
+if(WIN32)
+    target_sources(origo-sandbox-cases PRIVATE WindowImageSettlement.cpp WindowImageSettlement.h)
+endif()
 origo_set_msvc_options(origo-sandbox-cases)
 target_link_libraries(origo-sandbox-cases PUBLIC origo::rhi)
 target_link_libraries(origo-sandbox PRIVATE origo-sandbox-cases)
@@ -51,41 +57,21 @@ target_compile_definitions(origo-sandbox PRIVATE
     "ORIGO_SANDBOX_HAS_TRIANGLE_DXIL=$<IN_LIST:sm_6_6,${triangleProfiles}>"
 )
 origo_source_tree(origo-sandbox-cases .)
-option(ORIGO_BUILD_SANDBOX_OVERLAY "Build the sandbox RenderGraph debug overlay" OFF)
 if(ORIGO_BUILD_SANDBOX_OVERLAY)
-    if(NOT WIN32 OR NOT TARGET origo_rendergraph OR NOT TARGET origo-toolchain-sample-shaders)
-        message(FATAL_ERROR "The sandbox overlay requires Windows, RenderGraph and the shader sample")
-    endif()
     set_property(TARGET origo-sandbox PROPERTY VS_DEBUGGER_COMMAND_ARGUMENTS "--graph-overlay")
-    include(FetchContent)
-    FetchContent_Declare(origo_imgui
-        URL https://codeload.github.com/ocornut/imgui/tar.gz/refs/tags/v1.91.9b
-        URL_HASH SHA256=8e1bbc76c71d74fef2fb85db7e7ca8eba13d6a86623c54992b60162db554ffdb)
-    FetchContent_MakeAvailable(origo_imgui)
-    add_library(origo-sandbox-imgui STATIC
-        "${origo_imgui_SOURCE_DIR}/imgui.cpp"
-        "${origo_imgui_SOURCE_DIR}/imgui_draw.cpp"
-        "${origo_imgui_SOURCE_DIR}/imgui_tables.cpp"
-        "${origo_imgui_SOURCE_DIR}/imgui_widgets.cpp")
-    target_include_directories(origo-sandbox-imgui SYSTEM PUBLIC "${origo_imgui_SOURCE_DIR}")
-    set_property(TARGET origo-sandbox-imgui PROPERTY FOLDER "ThirdParty")
     add_library(origo-sandbox-overlay STATIC)
     target_sources(origo-sandbox-overlay PRIVATE
-        SandboxMenu.cpp SandboxMenu.h GraphInspector.cpp GraphInspector.h GraphOverlay.cpp GraphOverlay.h GraphOverlayImpl.h
-        shaders/GraphOverlayAbi.h)
+        SandboxMenu.cpp SandboxMenu.h GraphOverlay.cpp GraphOverlay.h GraphOverlayImpl.h
+        shaders/GraphCompositeAbi.h)
     origo_set_msvc_options(origo-sandbox-overlay)
-    target_link_libraries(origo-sandbox-overlay
-        PUBLIC origo::rendergraph origo-sandbox-imgui origo-sandbox-cases PRIVATE origo::shader)
+    target_link_libraries(origo-sandbox-overlay PUBLIC
+        origo::imgui_renderer origo::graph_inspector origo-sandbox-cases)
     target_link_libraries(origo-sandbox PRIVATE origo-sandbox-overlay)
     origo_add_shaders(origo-sandbox-overlay MANIFEST shaders/programs.json
         DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/overlay/$<CONFIG>")
     get_target_property(overlayShaders origo-sandbox-overlay ORIGO_SHADER_DEPLOY_DIRECTORY)
     origo_source_tree(origo-sandbox-overlay .)
     add_custom_target(origo-sandbox-overlay-runtime
-        COMMAND "${CMAKE_COMMAND}"
-            "-DINPUT=${overlayShaders}/SandboxOverlay/Overlay.orsc"
-            "-DOUTPUT=$<TARGET_FILE_DIR:origo-sandbox>/shaders/SandboxOverlay/Overlay.orsc"
-            -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake"
         COMMAND "${CMAKE_COMMAND}"
             "-DINPUT=${overlayShaders}/SandboxOverlay/Composite.orsc"
             "-DOUTPUT=$<TARGET_FILE_DIR:origo-sandbox>/shaders/SandboxOverlay/Composite.orsc"
@@ -96,14 +82,15 @@ if(ORIGO_BUILD_SANDBOX_OVERLAY)
     set_property(TARGET origo-sandbox-overlay PROPERTY FOLDER "Apps/Sandbox")
     set_property(TARGET origo-sandbox-overlay-runtime PROPERTY FOLDER "Build Infrastructure/Shaders")
 else()
-    origo_exclude_sources(SandboxMenu.cpp SandboxMenu.h GraphInspector.cpp GraphInspector.h GraphOverlay.cpp GraphOverlay.h
-        GraphOverlayImpl.h shaders/GraphOverlayAbi.h)
+    origo_exclude_sources(SandboxMenu.cpp SandboxMenu.h GraphOverlay.cpp GraphOverlay.h
+        GraphOverlayImpl.h shaders/GraphCompositeAbi.h)
 endif()
 target_compile_definitions(origo-sandbox PRIVATE
     ORIGO_SANDBOX_HAS_OVERLAY=$<BOOL:${ORIGO_BUILD_SANDBOX_OVERLAY}>)
 if(WIN32)
-    target_sources(origo-sandbox PRIVATE Win32ExecutableDirectory.cpp WindowHost.cpp)
-    target_link_libraries(origo-sandbox PRIVATE user32)
+    target_sources(origo-sandbox PRIVATE
+        ManualWindowFrame.cpp ManualWindowFrame.h Win32ExecutableDirectory.cpp WindowHost.cpp)
+    target_link_libraries(origo-sandbox PRIVATE origo::platform)
     origo_exclude_sources(LinuxExecutableDirectory.cpp UnsupportedExecutableDirectory.cpp)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(origo-sandbox PRIVATE LinuxExecutableDirectory.cpp)
@@ -115,23 +102,43 @@ if(ORIGO_ENABLE_D3D12)
 endif()
 origo_source_tree(origo-sandbox .)
 
-if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO_BUILD_SANDBOX_OVERLAY)
-    add_executable(origo-sandbox-graph-inspector-tests tests/GraphInspectorTests.cpp)
-    target_include_directories(origo-sandbox-graph-inspector-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_link_libraries(origo-sandbox-graph-inspector-tests PRIVATE origo-sandbox-overlay)
-    origo_set_msvc_options(origo-sandbox-graph-inspector-tests)
-    set_property(TARGET origo-sandbox-graph-inspector-tests PROPERTY FOLDER "Tests/Sandbox")
-    origo_source_tree(origo-sandbox-graph-inspector-tests .)
-    add_test(NAME origo-sandbox-graph-inspector COMMAND origo-sandbox-graph-inspector-tests)
+if(WIN32 AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(origo-sandbox-window-tests)
+    target_sources(origo-sandbox-window-tests PRIVATE
+        tests/WindowSettlementTests.cpp ManualWindowFrame.cpp ManualWindowFrame.h
+        ClearCapture.cpp ClearCapture.h CommandLine.cpp CommandLine.h)
+    target_include_directories(origo-sandbox-window-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(origo-sandbox-window-tests PRIVATE
+        ORIGO_BUILD_CONFIGURATION="$<CONFIG>" ORIGO_SANDBOX_HAS_RENDERGRAPH=0
+        ORIGO_SANDBOX_HAS_OVERLAY=0 ORIGO_SANDBOX_HAS_TRIANGLE_SPIRV=0 ORIGO_SANDBOX_HAS_TRIANGLE_DXIL=0)
+    target_link_libraries(origo-sandbox-window-tests PRIVATE
+        origo-sandbox-cases origo_rhi_test_support nlohmann_json::nlohmann_json)
+    origo_set_msvc_options(origo-sandbox-window-tests)
+    set_property(TARGET origo-sandbox-window-tests PROPERTY FOLDER "Tests/Sandbox")
+    origo_source_tree(origo-sandbox-window-tests .)
+    add_test(NAME origo-sandbox-window-settlement COMMAND origo-sandbox-window-tests)
+    set_tests_properties(origo-sandbox-window-settlement PROPERTIES LABELS "sandbox" TIMEOUT 15)
+else()
+    origo_exclude_sources(tests/WindowSettlementTests.cpp)
+endif()
 
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO_BUILD_SANDBOX_OVERLAY)
     add_executable(origo-sandbox-overlay-tests)
     target_sources(origo-sandbox-overlay-tests PRIVATE
-        tests/GraphOverlayTests.cpp Win32ExecutableDirectory.cpp)
+        tests/GraphOverlayTests.cpp tests/CheckOffscreenCancelTimeout.cmake
+        Win32ExecutableDirectory.cpp)
     target_include_directories(origo-sandbox-overlay-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(origo-sandbox-overlay-tests PRIVATE origo-sandbox-overlay origo_rhi_test_support)
     if("spirv_1_6" IN_LIST triangleProfiles)
         add_test(NAME origo-sandbox-menu-submissions COMMAND origo-sandbox-overlay-tests --menu-contracts)
     endif()
+    add_test(NAME origo-sandbox-offscreen-cancel-retry
+        COMMAND origo-sandbox-overlay-tests --offscreen-cancel-retry)
+    add_test(NAME origo-sandbox-offscreen-cancel-timeout COMMAND "${CMAKE_COMMAND}"
+        "-DsandboxTest=$<TARGET_FILE:origo-sandbox-overlay-tests>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/CheckOffscreenCancelTimeout.cmake")
+    set_tests_properties(origo-sandbox-offscreen-cancel-retry origo-sandbox-offscreen-cancel-timeout
+        PROPERTIES LABELS "sandbox" TIMEOUT 15)
     origo_set_msvc_options(origo-sandbox-overlay-tests)
     if(ORIGO_ENABLE_D3D12)
         origo_deploy_agility_sdk(origo-sandbox-overlay-tests)
@@ -140,7 +147,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO
     set_property(TARGET origo-sandbox-overlay-tests PROPERTY FOLDER "Tests/Sandbox")
     origo_source_tree(origo-sandbox-overlay-tests .)
 else()
-    origo_exclude_sources(tests/GraphInspectorTests.cpp tests/GraphOverlayTests.cpp)
+    origo_exclude_sources(tests/GraphOverlayTests.cpp tests/CheckOffscreenCancelTimeout.cmake)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND

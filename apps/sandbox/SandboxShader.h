@@ -30,6 +30,9 @@ namespace origo::sandbox
         uint32_t vertexPass, vertexPush, fragmentPass, fragmentPush;
     };
 
+    std::variant<std::shared_ptr<const std::string>, rhi::RhiError>
+    LoadShaderBytes(const std::filesystem::path& artifact);
+
     std::variant<GraphicsShader, rhi::RhiError> LoadGraphicsShader(const ShaderProgram& program,
                                                                    rhi::BindlessStrategy binding);
 #endif

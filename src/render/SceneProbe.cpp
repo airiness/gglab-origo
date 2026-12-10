@@ -98,9 +98,8 @@ namespace origo::render::detail
         return {};
     }
 
-    SceneProbeReadbacks
-    SceneProbe::TakeReadbacks(std::vector<rg::RecordedReadback> records) noexcept
+    void SceneProbe::TransferBuffers(std::vector<rhi::OwnedBuffer>& buffers) noexcept
     {
-        return {std::move(m_Buffers), std::move(records)};
+        m_Buffers.swap(buffers);
     }
 }

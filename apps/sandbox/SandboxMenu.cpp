@@ -1,4 +1,7 @@
 #include "GraphOverlayImpl.h"
+#include "OffscreenBatch.h"
+
+#include "shaders/GraphCompositeAbi.h"
 
 #include <SandboxOverlay/Composite.h>
 #include <algorithm>
@@ -89,7 +92,7 @@ namespace origo::sandbox
         }
     }
 
-    void GraphOverlay::Impl::DrawMenuControls(rhi::SyncPoint v1)
+    void GraphOverlay::Impl::DrawMenuControls(rhi::SyncPoint sceneSubmission)
     {
         const auto* error = std::get_if<rhi::RhiError>(&triangleShader);
         if (trianglePipelineError)
@@ -116,8 +119,8 @@ namespace origo::sandbox
             ImGui::SameLine();
             if (ImGui::Checkbox("Alternate", &menu.alternate))
             {
-                std::cout << "Graph overlay background change queued after V1 " << v1.GetValue()
-                          << std::endl;
+                std::cout << "Graph overlay background change queued after scene submission "
+                          << sceneSubmission.GetValue() << std::endl;
             }
             ImGui::SameLine();
             ImGui::Checkbox("Quadrants", &menu.quadrants);
@@ -239,13 +242,13 @@ namespace origo::sandbox
                            rg::TextureRange{});
         auto batch = Take(rg::RecordOffscreen(Take(frame.graph.Compile()), device, frame.imports,
                                               frame.callbacks));
-        const auto submitted = Submit(batch);
+        const auto submitted = Take(SubmitOffscreenBatch(batch));
         if (menu.active != color)
         {
-            std::cout << "Graph overlay background " << ColorName(color) << " at V1 "
-                      << submitted.point.GetValue() << std::endl;
+            std::cout << "Graph overlay background " << ColorName(color) << " at scene submission "
+                      << submitted.GetValue() << std::endl;
         }
         menu.Submitted(color);
-        return submitted.point;
+        return submitted;
     }
 }

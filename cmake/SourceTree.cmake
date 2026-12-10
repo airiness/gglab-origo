@@ -45,6 +45,8 @@ function(origo_source_tree target root)
         message(FATAL_ERROR "${target} has no files under ${root}")
     endif()
     list(REMOVE_DUPLICATES files)
+    # Link dependencies can contribute debugger visualizers through interface sources.
+    source_group("Natvis" REGULAR_EXPRESSION [[\.natvis$]])
     source_group(TREE "${rootPath}" FILES ${files})
     set_property(GLOBAL APPEND PROPERTY ORIGO_SOURCE_TREE_ROOTS "${rootPath}")
     set_property(GLOBAL APPEND PROPERTY ORIGO_SOURCE_TREE_FILES ${files})

@@ -1,14 +1,17 @@
-#include "GraphInspector.h"
+#include <origo/devtools/GraphInspector.h>
 
 #include <imgui.h>
+#include <origo/rendergraph/Execution.h>
 
+#include <array>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
 
 namespace
 {
-    using origo::sandbox::GraphInspection;
+    namespace tools = origo::devtools;
+    using tools::GraphInspection;
     namespace rg = origo::rendergraph;
 
     std::string ReadPanel(const std::optional<GraphInspection>& submission)
@@ -22,7 +25,7 @@ namespace
         ImGui::SetNextWindowSize({424, 248});
         ImGui::Begin("Inspector test");
         ImGui::LogToClipboard();
-        origo::sandbox::DrawGraphInspector(submission);
+        tools::DrawGraphInspector(submission);
         ImGui::LogFinish();
         ImGui::End();
         ImGui::Render();
@@ -54,9 +57,20 @@ try
     graph.resources.push_back({.name = "Fixture color"});
     graph.synchronization.hazards.push_back({.kind = rg::HazardKind::ReadAfterWrite});
     graph.synchronization.barriers.push_back({.resource = 0, .beforePass = 0, .hazards = {0}});
-    const auto text = ReadPanel(GraphInspection{"Fixture case", 11, 17, graph});
-    for (const auto label : {"Fixture case", "Color V1: 11", "Output V2: 17", "Read fixture color",
-                             "Fixture color - read after write"})
+    graph.resources.push_back({.name = "Capture color"});
+    rg::GraphRunRecord run;
+    run.barriers.push_back({{.resource = 1, .beforePass = 0, .hazards = {0}}});
+    const std::array labels{tools::GraphSubmissionLabel{"Scene Submission", 11},
+                            tools::GraphSubmissionLabel{"Output Submission", 17}};
+    const auto planned = ReadPanel(GraphInspection{"Case", "Fixture case", labels, graph});
+    const auto text = ReadPanel(GraphInspection{"Case", "Fixture case", labels, graph, &run});
+    if (planned.find("Fixture color - read after write") == std::string::npos ||
+        text.find("Fixture color - read after write") != std::string::npos)
+    {
+        throw std::runtime_error("the inspector must prefer barriers from the recording");
+    }
+    for (const auto label : {"Case: Fixture case", "Scene Submission: 11", "Output Submission: 17",
+                             "Read fixture color", "Capture color - read after write"})
     {
         if (text.find(label) == std::string::npos)
         {

@@ -121,7 +121,7 @@ namespace origo::render::test
             if (outcome == Status::NotEnqueued)
             {
                 Require(!state.Settle(candidate, {outcome}) && !state.published &&
-                            state.v1Sequence == 0 &&
+                            state.sceneSubmissionSequence == 0 &&
                             HasError(state.Freeze(), SceneErrorKind::InUse),
                         "A retry must retain the original unpublished candidate");
             }
@@ -135,14 +135,15 @@ namespace origo::render::test
                             HasError(state.Freeze(), SceneErrorKind::InUse),
                         "A cancellation signal awaiting confirmation must keep the candidate");
                 Require(!state.Settle(candidate, {outcome, {kGraphics, 9}}) && !state.published &&
-                            state.v1Sequence == 0,
+                            state.sceneSubmissionSequence == 0,
                         "Cancellation must not publish the candidate or advance the sequence");
             }
             else
             {
                 Require(!state.Settle(candidate, {Status::Submitted, {kGraphics, 1}}) &&
                             state.published && state.published->revision == frozenRevision &&
-                            state.v1Sequence == 1 && slot.value->sections[1].dirtyRevision == 0,
+                            state.sceneSubmissionSequence == 1 &&
+                            slot.value->sections[1].dirtyRevision == 0,
                         "Admission must publish the frozen revision and clear matching stamps");
             }
             Require(slot.dirtyRevision == newObjectStamp &&
@@ -162,18 +163,18 @@ namespace origo::render::test
 
             Require(!scene.SetMaterialOverride(instance, 0, std::nullopt), "Clear override failed");
             const auto unchanged = Take(state.Freeze(), "Freeze with no new writes failed");
-            const auto sequence = state.v1Sequence;
+            const auto sequence = state.sceneSubmissionSequence;
             Require(
                 unchanged.Get().revision == nextRevision + 1 && unchanged.Get().instances.empty() &&
                     unchanged.Get().materialMaps.empty() &&
                     !state.Settle(unchanged, {Status::Submitted, {kGraphics, 3}}) &&
-                    state.v1Sequence == sequence + 1,
+                    state.sceneSubmissionSequence == sequence + 1,
                 "Equivalent effective material must publish a new revision without writing a map");
             const auto empty = Take(state.Freeze(), "Freeze without edits failed");
             Require(empty.Get().revision == state.published->revision &&
                         !state.Settle(empty, {Status::Submitted, {kGraphics, 4}}) &&
-                        state.v1Sequence == sequence + 2,
-                    "An empty V1 must advance just the submission sequence");
+                        state.sceneSubmissionSequence == sequence + 2,
+                    "An empty Scene submission must advance just the submission sequence");
         }
     }
 
