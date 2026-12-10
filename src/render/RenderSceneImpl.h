@@ -31,6 +31,7 @@ namespace origo::render
             glm::vec3 boundsMin;
             glm::vec3 boundsMax;
             std::vector<GeometrySection> sections;
+            std::shared_ptr<const detail::GeometryData> data{};
             uint64_t references = 0;
 
             bool operator==(const Geometry&) const = default;

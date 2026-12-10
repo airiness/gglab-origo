@@ -22,7 +22,7 @@ if(WIN32)
     )
 endif()
 target_link_libraries(origo-viewer PRIVATE origo::render_session origo::platform
-    origo::imgui_renderer origo::graph_inspector nlohmann_json::nlohmann_json)
+    origo::imgui_renderer origo::graph_inspector origo_viewer_geometry nlohmann_json::nlohmann_json)
 target_compile_definitions(origo-viewer PRIVATE ORIGO_VIEWER_BUILD_CONFIGURATION="$<CONFIG>")
 origo_set_msvc_options(origo-viewer)
 set_property(TARGET origo-viewer PROPERTY FOLDER "Apps/Viewer")

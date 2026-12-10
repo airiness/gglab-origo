@@ -75,7 +75,8 @@ namespace origo::render
                            return SceneGeometryRecord{
                                generation,          value.vertexCount,
                                value.triangleCount, static_cast<uint32_t>(value.sections.size()),
-                               value.boundsMin,     value.boundsMax};
+                               value.boundsMin,     value.boundsMax,
+                               value.data};
                        });
         CaptureObjects(materials, SceneObjectKind::Material, update.materials, references,
                        tombstones, [](const Material& value, uint32_t generation)

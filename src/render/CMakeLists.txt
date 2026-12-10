@@ -68,7 +68,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     add_subdirectory(tests)
 else()
     origo_exclude_sources(tests/consumer/Main.cpp tests/consumer/SceneEditing.cpp
-        tests/consumer/ScenePublicationTests.cpp tests/consumer/SceneStorageTests.cpp
+        tests/consumer/SceneGeometryTests.cpp tests/consumer/ScenePublicationTests.cpp
+        tests/consumer/SceneStorageTests.cpp
         tests/consumer/SceneTestSupport.h tests/SceneShaderTests.cpp tests/SceneFrameStorageTests.cpp
         tests/SceneGpuTests.cpp tests/shaders/programs.json tests/shaders/ReadSceneTableWords.slang
         tests/shaders/TableReadbackLayout.h tests/SceneSessionTests.cpp
