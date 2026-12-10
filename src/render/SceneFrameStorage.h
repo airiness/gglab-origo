@@ -27,6 +27,11 @@ namespace origo::render::detail
         Dispatch(rendergraph::ComputeContext& context, rhi::ComputePipelineHandle pipeline,
                  std::array<uint32_t, 3> groups, std::span<const std::byte> push,
                  std::span<const rendergraph::ViewBinding> pushViews, std::string_view name) const;
+        [[nodiscard]] std::optional<rhi::RhiError>
+        Draw(rendergraph::GraphicsContext& context, rendergraph::AccessToken color,
+             rhi::GraphicsPipelineHandle pipeline, const rhi::DrawArguments& arguments,
+             std::span<const std::byte> push,
+             std::span<const rendergraph::ViewBinding> pushViews) const;
 
     private:
         friend class SceneRootBinding;
@@ -57,12 +62,14 @@ namespace origo::render::detail
             return m_Frozen->GetSnapshot();
         }
         [[nodiscard]] rendergraph::BufferVersion
-        Import(rendergraph::Graph& graph, std::vector<rendergraph::ImportBinding>& imports) const;
+        Import(rendergraph::Graph& graph, std::vector<rendergraph::ImportBinding>& imports,
+               std::string_view name = "Scene root") const;
         [[nodiscard]] SceneRootCommand Bind(rendergraph::AccessToken constant,
                                             const SceneTableReads& reads) const;
 
     private:
         friend class SceneFrameStorage;
+        friend class SceneRaster;
         SceneRootBinding(SceneFrameBuffer buffer, const SceneTableViews& views);
 
         SceneFrameBuffer m_Buffer;

@@ -2,11 +2,24 @@
 
 #include "SceneTablePlan.h"
 
+#include <origo/math/Math.h>
+
 #include <cstddef>
 
 namespace origo::render::detail
 {
     struct FrozenSceneUpdate;
+    struct GeometryData;
+
+    struct GeometryLayout
+    {
+        uint32_t indexOffsetBytes;
+        uint32_t normalOffsetBytes;
+        uint64_t sizeBytes;
+    };
+
+    [[nodiscard]] GeometryLayout GetGeometryLayout(const GeometryData& data) noexcept;
+    [[nodiscard]] shader::ColumnMajorFloat4x4 EncodeMatrix(const glm::mat4& matrix) noexcept;
 
     [[nodiscard]] SceneUpdateCounts CountSceneUpdates(const FrozenSceneUpdate& update);
 

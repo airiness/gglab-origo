@@ -29,10 +29,16 @@ namespace origo::viewer
         }
     }
 
-    SceneShaders SceneShaders::Load(const std::filesystem::path& directory)
+    SceneShaders SceneShaders::Load(const std::filesystem::path& directory, bool includeView)
     {
-        return {ReadShader(directory / "ClearSceneTable.orsc"),
-                ReadShader(directory / "ScatterSceneTable.orsc"),
-                ReadShader(directory / "ProbeScene.orsc")};
+        SceneShaders result{ReadShader(directory / "ClearSceneTable.orsc"),
+                            ReadShader(directory / "ScatterSceneTable.orsc"),
+                            ReadShader(directory / "ProbeScene.orsc")};
+        if (includeView)
+        {
+            result.geometry = ReadShader(directory / "Geometry.orsc");
+            result.composite = ReadShader(directory / "Composite.orsc");
+        }
+        return result;
     }
 }

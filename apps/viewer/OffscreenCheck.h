@@ -10,4 +10,5 @@ namespace origo::rhi
 namespace origo::viewer
 {
     void RunOffscreenCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders);
+    void RunWorldCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders);
 }

@@ -108,6 +108,8 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME classify-render-scene-session-publish-failure
         COMMAND render-scene-session publish-failure "${sceneShaderDeploy}/SceneShaders")
+    add_test(NAME settle-render-scene-view
+        COMMAND render-scene-session view-settlement "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME reject-unsettled-scene-session-destruction
         COMMAND "${CMAKE_COMMAND}" "-DsessionTest=$<TARGET_FILE:render-scene-session>"
             "-DshaderDirectory=${sceneShaderDeploy}/SceneShaders"

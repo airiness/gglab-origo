@@ -22,6 +22,7 @@ namespace origo::viewer
         enum class Action
         {
             Offscreen,
+            World,
             ListAdapters,
             Help
         };
@@ -55,10 +56,12 @@ namespace origo::viewer
                     options.adapter = rhi::ParseAdapterRequest(argv[i]);
                     Require(options.adapter.has_value(), "invalid adapter UUID or LUID");
                 }
-                else if (arg == "--offscreen-check" || arg == "--list-adapters" || arg == "--help")
+                else if (arg == "--offscreen-check" || arg == "--world-check" ||
+                         arg == "--list-adapters" || arg == "--help")
                 {
                     Require(!options.action, "select only one Viewer action");
                     options.action = arg == "--offscreen-check" ? Action::Offscreen
+                                     : arg == "--world-check"   ? Action::World
                                      : arg == "--list-adapters" ? Action::ListAdapters
                                                                 : Action::Help;
                 }
@@ -71,8 +74,9 @@ namespace origo::viewer
                     throw std::runtime_error(std::format("unknown option {}", arg));
                 }
             }
-            Require(!options.adapter || !options.action || options.action == Action::Offscreen,
-                    "--adapter requires a window or --offscreen-check");
+            Require(!options.adapter || !options.action || options.action == Action::Offscreen ||
+                        options.action == Action::World,
+                    "--adapter requires a window or an offscreen check");
             Require(!options.windowDiagnostics || !options.action,
                     "--window-diagnostics requires a window");
             return options;
@@ -104,7 +108,8 @@ namespace origo::viewer
         {
             if (options.action == Action::Help)
             {
-                std::cout << "Usage: origo-viewer [--offscreen-check] [--backend vulkan|d3d12] "
+                std::cout << "Usage: origo-viewer [--offscreen-check|--world-check] "
+                             "[--backend vulkan|d3d12] "
                              "[--adapter <uuid|luid:hex>]\n"
                              "       origo-viewer --list-adapters [--backend vulkan|d3d12]\n"
                              "       --window-diagnostics logs window controls and submissions\n";
@@ -158,12 +163,17 @@ namespace origo::viewer
             try
             {
                 const auto shaderDirectory = GetExecutableDirectory() / "shaders";
-                const auto shaders = SceneShaders::Load(shaderDirectory / "SceneShaders");
+                const auto shaders = SceneShaders::Load(shaderDirectory / "SceneShaders",
+                                                        options.action == Action::World);
                 if (window)
                 {
                     RunWindow(*window, *surface, device, shaders.GetArtifacts(),
                               shaderDirectory / "DevtoolsOverlay" / "ImGui.orsc",
                               options.windowDiagnostics);
+                }
+                else if (options.action == Action::World)
+                {
+                    RunWorldCheck(device, shaders.GetArtifacts());
                 }
                 else
                 {

@@ -67,3 +67,14 @@ python -B apps/viewer/tests/run_offscreen_check.py `
 Each output directory must be new. Strict mode fails if the requested validation layer is not
 active. The GPU-enabled CTest cases run the same evidence checks without requiring validation-layer
 installation, and report a skip if there is no suitable adapter.
+
+### First World offscreen check
+
+Run `--world-check` for the First World pixel fixture. It submits geometry and depth through
+the scene graph, then composites and reads the 128 × 96 output in a separate submission.
+It checks shared geometry, material overrides, instance and camera edits, and reverse-Z
+with both draw orders.
+
+Use the same runner commands above with `--world` and fresh evidence directories. This check
+also loads `Geometry.orsc` and `Composite.orsc` from the deployed `shaders/SceneShaders/` directory.
+The GPU-enabled CTest entries are `origo-viewer-world-vulkan` and `origo-viewer-world-d3d12`.

@@ -630,7 +630,7 @@ namespace
         const auto first =
             PublishChecked(device, *gpu, setup.queries, "Public 1: first publication", true);
         Require(first.sequence == 1 && first.revision == 8, "Wrong first publication identity");
-        CheckUploads(first, {{{0, 1}, {0, 1}, {0, 1, 2}, {0, 1, 2, 3}}}, 624, 4, 4);
+        CheckUploads(first, {{{0, 1}, {0, 1}, {0, 1, 2}, {0, 1, 2, 3}}}, 656, 4, 4);
         CheckSharedLeft(device, first, setup);
         const auto oldRight0 =
             ExpectedProbe(first, setup.right, setup.quad, setup.red, kRed, 2, kPoint, true);
@@ -994,7 +994,7 @@ namespace
         CheckEdit(scene.DestroyGeometry(leftGeometry));
         CheckEdit(scene.DestroyMaterial(shared));
         const auto deleted = PublishChecked(device, *gpu, queries, "Delete shared material");
-        CheckUploads(deleted, {{{0}, {0}, {0}, {1}}}, 256, 4);
+        CheckUploads(deleted, {{{0}, {0}, {0}, {1}}}, 272, 4);
         VerifyProbe(device, deleted, 0, EmptyProbe(deleted));
         VerifyProbe(device, deleted, 1, expected(deleted, right, rightGeometry, green, kGreen, 1));
         Require(HasSceneError(scene.CreateMaterial({}), SceneErrorKind::OutOfCapacity),
@@ -1016,7 +1016,7 @@ namespace
         CheckEdit(scene.DestroyMaterial(blue));
         CheckEdit(scene.DestroyMaterial(green));
         const auto empty = PublishChecked(device, *gpu, queries, "Delete all scene objects");
-        CheckUploads(empty, {{{1}, {1}, {0, 1}, {}}}, 272, 3);
+        CheckUploads(empty, {{{1}, {1}, {0, 1}, {}}}, 288, 3);
         VerifyProbe(device, empty, 0, EmptyProbe(empty));
         VerifyProbe(device, empty, 1, EmptyProbe(empty));
         SceneGpuTestAccess::CheckTableBytes(*gpu, reader, "Object tombstones", std::byte{0}, false,
@@ -1095,7 +1095,7 @@ namespace
         const auto first = Take(gpu->Publish(queries));
         Require(first.sequence == 1 && first.revision == 8 && first.clearDispatches == 4 &&
                     first.scatterDispatches == 4 &&
-                    first.uploads == SceneUpdateCounts{2, 2, 3, 4} && first.uploadBytes == 624,
+                    first.uploads == SceneUpdateCounts{2, 2, 3, 4} && first.uploadBytes == 656,
                 "Unexpected first scene submission upload totals");
         check(first, 1.0f);
         Report("Initial shared scene", first);

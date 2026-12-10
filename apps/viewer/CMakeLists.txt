@@ -30,7 +30,7 @@ origo_source_tree(origo-viewer .)
 
 get_target_property(sceneShaders origo_render ORIGO_SHADER_DEPLOY_DIRECTORY)
 set(deployCommands)
-foreach(program IN ITEMS ClearSceneTable ScatterSceneTable ProbeScene)
+foreach(program IN ITEMS ClearSceneTable ScatterSceneTable ProbeScene Geometry Composite)
     list(APPEND deployCommands COMMAND "${CMAKE_COMMAND}"
         "-DINPUT=${sceneShaders}/SceneShaders/${program}.orsc"
         "-DOUTPUT=$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders/${program}.orsc"
@@ -55,6 +55,12 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_offscreen_check.py"
                 --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}")
             set_tests_properties(${testName} PROPERTIES LABELS "gpu;viewer" SKIP_RETURN_CODE 77 TIMEOUT 50)
+            set(worldTestName "origo-viewer-world-${backendName}")
+            add_test(NAME ${worldTestName} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_offscreen_check.py"
+                --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}" --world)
+            set_tests_properties(${worldTestName} PROPERTIES LABELS "gpu;viewer"
+                SKIP_RETURN_CODE 77 TIMEOUT 50)
         endif()
     endforeach()
 endif()

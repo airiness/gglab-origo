@@ -118,6 +118,47 @@ namespace origo::render
     std::variant<ScenePublishReceipt, SceneSessionError>
     SceneSession::Publish(std::span<const SceneProbeRequest> probes, bool includeGraphDiagnostics)
     {
+        return PublishInternal(probes, includeGraphDiagnostics, nullptr, nullptr);
+    }
+
+    std::variant<SceneViewReceipt, SceneSessionError>
+    SceneSession::SubmitView(const SceneViewDesc& view, std::span<const SceneProbeRequest> probes,
+                             bool includeGraphDiagnostics)
+    {
+        std::optional<SceneViewReceipt> rendered;
+        auto published = PublishInternal(probes, includeGraphDiagnostics, &view, &rendered);
+        if (auto* error = std::get_if<SceneSessionError>(&published))
+        {
+            return std::move(*error);
+        }
+        ORIGO_DEV_ASSERT(rendered);
+        return std::move(*rendered);
+    }
+
+    std::variant<rendergraph::WriteResult<rendergraph::TextureRange>, SceneSessionError>
+    SceneSession::AddCompositePass(rendergraph::Graph& graph,
+                                   std::vector<rendergraph::ImportBinding>& imports,
+                                   std::vector<rendergraph::PassCallback>& callbacks,
+                                   SceneColor& color, const SceneOutputTarget& target)
+    {
+        auto* raster = m_Impl->gpu->GetRaster();
+        if (!raster || m_Impl->closing)
+        {
+            return MakeError({SceneErrorKind::InvalidScene, "add scene composite", "session"});
+        }
+        auto result = raster->AddCompositePass(graph, imports, callbacks, color, target);
+        if (const auto* error = std::get_if<SceneError>(&result))
+        {
+            return MakeError(*error);
+        }
+        return std::get<rendergraph::WriteResult<rendergraph::TextureRange>>(result);
+    }
+
+    std::variant<ScenePublishReceipt, SceneSessionError>
+    SceneSession::PublishInternal(std::span<const SceneProbeRequest> probes,
+                                  bool includeGraphDiagnostics, const SceneViewDesc* view,
+                                  std::optional<SceneViewReceipt>* rendered)
+    {
         auto& impl = *m_Impl;
         if (impl.fault)
         {
@@ -190,6 +231,12 @@ namespace origo::render
                         readbacks.records.swap(result.data->probes.records);
                         impl.probes.splice(impl.probes.end(), prepared);
                     }
+                    if (rendered)
+                    {
+                        ORIGO_DEV_ASSERT(result.color);
+                        rendered->emplace(SceneViewReceipt{
+                            receipt, SceneColor(std::move(result.color)), result.raster});
+                    }
                     return receipt;
                 }
                 else
@@ -208,7 +255,7 @@ namespace origo::render
                     return error;
                 }
             },
-            impl.gpu->Publish(std::span(queries).first(probeCount), includeGraphDiagnostics));
+            impl.gpu->Publish(std::span(queries).first(probeCount), includeGraphDiagnostics, view));
     }
 
     SceneSettlement SceneSession::Impl::Report(std::optional<SceneSessionError> diagnostic) const

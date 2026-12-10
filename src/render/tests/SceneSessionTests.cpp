@@ -172,6 +172,85 @@ namespace
         CancelControl cancel;
     };
 
+    void CheckViewSettlement(const SceneShaderArtifacts& shaders)
+    {
+        namespace rg = rendergraph;
+        rhi::test::TestDevice testDevice(rhi::BindlessDesc{128, 8});
+        auto& device = testDevice.GetDevice();
+        auto scene = Take(RenderScene::Create({1, 3, 1, 4}));
+        const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const std::array sections{GeometrySection{0, 1, material}};
+        const GeometryDesc desc{3, 1, {}, {1, 1, 0}, sections};
+        constexpr std::array<glm::vec3, 3> vertices{{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}};
+        constexpr std::array<uint32_t, 3> indices{0, 1, 2};
+        const auto mesh = Take(scene.CreateGeometry(desc, {vertices, indices}));
+        const auto instance = Take(scene.CreateInstance({mesh}));
+        auto session = Take(SceneSession::Create(device, scene, shaders));
+        const SceneViewDesc view{.extent = {16, 16}};
+
+        testDevice.FailNextEnd();
+        const auto unrecorded = session->SubmitView(view);
+        const auto* recordingError = std::get_if<SceneSessionError>(&unrecorded);
+        Require(recordingError && recordingError->kind == SceneSessionErrorKind::InvalidWork &&
+                    session->GetState().sequence == 0 && testDevice.GetLastSubmittedValue() == 0,
+                "Recording failure published a view");
+        testDevice.RejectNextSubmit();
+        const auto rejected = session->SubmitView(view);
+        const auto* submitError = std::get_if<SceneSessionError>(&rejected);
+        Require(submitError && submitError->kind == SceneSessionErrorKind::Retry &&
+                    session->GetState().sequence == 0 && testDevice.GetLastSubmittedValue() == 0,
+                "Rejected submission published a view");
+
+        std::optional first{Take(session->SubmitView(view))};
+        Require(first->raster.geometryUploads == 1, "Retry did not upload the uncommitted mesh");
+        const auto colorRevision = first->color.GetContentRevision();
+        const auto replacement = Take(scene.CreateGeometry(desc, {vertices, indices}));
+        Require(!scene.SetInstanceGeometry(instance, replacement) && !scene.DestroyGeometry(mesh),
+                "Could not retire a mesh while its first view was pending");
+        std::optional second{Take(session->SubmitView(view))};
+        Require(second->raster.geometryUploads == 1, "Replacement geometry was not uploaded");
+
+        const rhi::TextureDesc outputDesc{16, 16, rhi::TextureFormat::Rgba8Unorm,
+                                          rhi::TextureUsage::ColorAttachment};
+        const auto target = Take(device.CreateTexture(outputDesc));
+        rg::ImportedResource targetState(target.GetHandle());
+        rg::Graph graph;
+        const auto version = graph.ImportTexture("Test output", target.GetHandle(), outputDesc,
+                                                 targetState.GetSnapshot());
+        std::vector imports{rg::ImportBinding{version.GetResourceIndex(), targetState}};
+        std::vector<rg::PassCallback> callbacks;
+        static_cast<void>(Take(session->AddCompositePass(
+            graph, imports, callbacks, first->color, {version, view.extent, outputDesc.format})));
+        const auto plan = Take(graph.Compile({.attachmentLoadStore = true}));
+        auto output = Take(rg::RecordOffscreen(plan, device, imports, callbacks));
+        Require(!output.GetRecordingError(), "Could not record the output graph");
+        std::vector<rg::RecordedReadback> reads;
+        std::vector<rg::CaptureReadback> captures;
+        const auto submitted = output.Submit(reads, captures);
+        const auto point = std::get<rhi::SyncPoint>(submitted);
+        first.reset();
+        testDevice.Complete(second->publication.point);
+
+        const auto blocked = session->SubmitView(view);
+        const auto* pending = std::get_if<SceneSessionError>(&blocked);
+        const auto* reason = pending ? std::get_if<SceneError>(&pending->cause) : nullptr;
+        Require(pending && pending->kind == SceneSessionErrorKind::Retry && reason &&
+                    reason->field == "colorSlots" && session->GetState().sequence == 2,
+                "Dropping the CPU lease must not recycle color still sampled by output");
+        testDevice.Complete(point);
+        std::optional third{Take(session->SubmitView(view))};
+        Require(third->raster.geometryUploads == 0 &&
+                    third->color.GetContentRevision() > colorRevision,
+                "Completed color slot must be reused while the replacement mesh remains resident");
+        const auto scenePoint = third->publication.point;
+        third.reset();
+        second.reset();
+        Require(!session->Close().canDestroy, "Close ignored the pending scene point");
+        testDevice.Complete(scenePoint);
+        Require(session->Close().canDestroy && !testDevice.HasBackendViolations(),
+                "Scene view resources did not settle cleanly");
+    }
+
     void CheckPublishFailureClassification(const SceneShaderArtifacts& shaders)
     {
         rhi::test::TestDevice device{rhi::BindlessDesc{64, 8}};
@@ -488,7 +567,7 @@ int main(int argc, char** argv)
 try
 {
     Require(argc == 3, "usage: render-scene-session poll|close|timeout|fault|diagnostics|"
-                       "publish-failure|destroy-pending <shader directory>");
+                       "publish-failure|view-settlement|destroy-pending <shader directory>");
     const std::string_view test(argv[1]);
     const std::filesystem::path directory(argv[2]);
     const auto clear = Load(directory / "ClearSceneTable.orsc");
@@ -514,6 +593,12 @@ try
     else if (test == "publish-failure")
     {
         CheckPublishFailureClassification(shaders);
+    }
+    else if (test == "view-settlement")
+    {
+        const auto geometry = Load(directory / "Geometry.orsc");
+        const auto composite = Load(directory / "Composite.orsc");
+        CheckViewSettlement({clear, scatter, probe, geometry, composite});
     }
     else if (test == "destroy-pending")
     {
