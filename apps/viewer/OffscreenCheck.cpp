@@ -153,17 +153,19 @@ namespace origo::viewer
             }
         }
 
-        rg::SubmittedGraph SubmitOutput(rg::ExecutionBatch& batch)
+        rhi::SyncPoint SubmitOutput(rg::ExecutionBatch& batch,
+                                    std::vector<rg::RecordedReadback>& readbacks,
+                                    std::vector<rg::CaptureReadback>& captures)
         {
             if (const auto& error = batch.GetRecordingError())
             {
                 CancelOutput(batch);
                 throw std::runtime_error("record output submission: " + Describe(*error));
             }
-            auto result = batch.Submit();
-            if (auto* submitted = std::get_if<rg::SubmittedGraph>(&result))
+            auto result = batch.Submit(readbacks, captures);
+            if (const auto* submitted = std::get_if<rhi::SyncPoint>(&result))
             {
-                return std::move(*submitted);
+                return *submitted;
             }
             CancelOutput(batch);
             const auto* rejection = std::get_if<rg::SubmitNotEnqueued>(&result);
@@ -196,24 +198,25 @@ namespace origo::viewer
             const auto footprint = Take(device.GetCopyFootprint(desc));
             rg::CapturePool captures(device, {1, footprint.sizeBytes});
             const auto plan = Take(graph.Compile());
+            std::vector<rg::RecordedReadback> readbacks;
+            std::vector<rg::CaptureReadback> captured;
             auto batch =
                 Take(rg::RecordOffscreen(plan, device, imports, {}, nullptr, captures, requests));
-            auto outputSubmission = SubmitOutput(batch);
+            const auto point = SubmitOutput(batch, readbacks, captured);
             const auto& run = batch.GetRunRecord();
-            Require(outputSubmission.point.GetValue() == sceneSubmission.point.GetValue() + 1 &&
-                        run.point && run.point->GetValue() == outputSubmission.point.GetValue() &&
-                        run.passes.size() == 1 &&
+            Require(point.GetValue() == sceneSubmission.point.GetValue() + 1 && run.point &&
+                        run.point->GetValue() == point.GetValue() && run.passes.size() == 1 &&
                         plan.GetPasses()[run.passes.front()].name == "Clear Viewer background" &&
                         run.captures.size() == 1 &&
                         run.captures.front().readbackDestination.access == rhi::Access::HostRead &&
-                        outputSubmission.captures.size() == 1,
+                        captured.size() == 1,
                     "Output submission must record the background clear and HostRead capture "
                     "directly after scene submission");
-            Wait(device.GetGraphicsQueue(), outputSubmission.point);
-            const auto readback = Take(outputSubmission.captures.front().Read());
+            Wait(device.GetGraphicsQueue(), point);
+            const auto readback = Take(captured.front().Read());
             constexpr auto pixelCount = kExtent.width * kExtent.height;
-            Require(readback.point.GetValue() == outputSubmission.point.GetValue() &&
-                        readback.extent && readback.extent->width == kExtent.width &&
+            Require(readback.point.GetValue() == point.GetValue() && readback.extent &&
+                        readback.extent->width == kExtent.width &&
                         readback.extent->height == kExtent.height &&
                         readback.bytes.size() == pixelCount * kBackground.size(),
                     "unexpected output submission capture identity, extent or row layout");
@@ -226,7 +229,7 @@ namespace origo::viewer
                   {"scene", sceneSubmission.sceneId},
                   {"sceneSubmissionSequence", sceneSubmission.sequence},
                   {"sceneSubmissionPoint", sceneSubmission.point.GetValue()},
-                  {"outputSubmissionPoint", outputSubmission.point.GetValue()},
+                  {"outputSubmissionPoint", point.GetValue()},
                   {"extent", {kExtent.width, kExtent.height}},
                   {"pixelsMatched", pixelCount},
                   {"rgba", kBackground},
@@ -276,19 +279,21 @@ namespace origo::viewer
                          const render::ScenePublishReceipt& sceneSubmission,
                          std::span<const render::SceneProbeResult> probes, float rightX)
         {
-            Require(probes.size() == 4, "expected four probes for one scene submission");
+            const auto requests = scene.GetProbeRequests();
+            Require(probes.size() == requests.size(),
+                    "expected four probes for one scene submission");
             for (size_t index = 0; index < probes.size(); ++index)
             {
                 const auto& probe = probes[index];
-                const auto& instance = scene.GetInstances()[index / 2];
-                const auto section = index % 2;
+                const auto* instance = scene.FindInstance(probe.request.instance);
+                const auto section = probe.request.sectionIndex;
                 const auto& publication = probe.publication;
-                Require(publication.sceneId == sceneSubmission.sceneId &&
+                Require(instance && publication.sceneId == sceneSubmission.sceneId &&
                             publication.sequence == sceneSubmission.sequence &&
                             publication.revision == sceneSubmission.revision &&
                             publication.point.GetValue() == sceneSubmission.point.GetValue() &&
-                            probe.request.instance == instance.id &&
-                            probe.request.sectionIndex == section,
+                            probe.request.instance == requests[index].instance &&
+                            section == requests[index].sectionIndex,
                         "probe was not delivered with the expected original scene submission and "
                         "instance identity");
                 if (const auto* error = std::get_if<render::SceneSessionError>(&probe.value))
@@ -298,7 +303,7 @@ namespace origo::viewer
                 const auto& value = std::get<render::SceneProbeValue>(probe.value);
                 const glm::vec4 color =
                     section == 0 ? glm::vec4(1, 0, 0, 1) : glm::vec4(0, 1, 0, 1);
-                const glm::vec4 transformed(instance.key == InstanceKey::Left ? -1.0f : rightX, 2,
+                const glm::vec4 transformed(instance->key == InstanceKey::Left ? -1.0f : rightX, 2,
                                             3, 1);
                 Require(value.geometry == scene.GetGeometry() &&
                             value.material == scene.GetMaterials()[section] &&
@@ -310,8 +315,8 @@ namespace origo::viewer
                       {"sequence", sceneSubmission.sequence},
                       {"revision", sceneSubmission.revision},
                       {"point", sceneSubmission.point.GetValue()},
-                      {"key", instance.name},
-                      {"instance", ObjectId(instance.id)},
+                      {"key", instance->name},
+                      {"instance", ObjectId(instance->id)},
                       {"section", section},
                       {"geometry", ObjectId(value.geometry)},
                       {"material", ObjectId(value.material)},
@@ -324,7 +329,6 @@ namespace origo::viewer
         void CheckSequence(ViewerScene& scene, render::SceneSession& session, rhi::Device& device)
         {
             auto& queue = device.GetGraphicsQueue();
-            const auto& instances = scene.GetInstances();
             const auto requests = scene.GetProbeRequests();
             std::vector<render::SceneProbeResult> probes;
             const auto initialRevision = session.GetState().acceptedRevision;
@@ -334,7 +338,7 @@ namespace origo::viewer
 
             scene.Select(InstanceKey::Right);
             const auto selected = scene.GetSelected().id;
-            Require(selected == instances[1].id,
+            Require(selected == scene.GetInstance(InstanceKey::Right).id,
                     "the Right action did not select the right instance");
             if (const auto error = scene.SetSelectedTranslation({5, 0, 0}))
             {

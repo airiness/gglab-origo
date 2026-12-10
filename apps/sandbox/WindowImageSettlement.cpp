@@ -22,7 +22,7 @@ namespace origo::sandbox
         }
     }
 
-    void WindowImageSettlement::SetPresentable(rhi::PresentableImage image)
+    void WindowImageSettlement::SetPresentable(rhi::PresentableImage image) noexcept
     {
         ORIGO_DEV_ASSERT(!HasPending());
         m_Presentable.emplace(std::move(image));

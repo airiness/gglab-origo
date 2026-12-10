@@ -67,7 +67,7 @@ namespace origo::rhi::test
 
     size_t TestDevice::GetPresentAttempts() const
     {
-        return m_Impl->gpu.CountCalls(fake::Operation::Present);
+        return m_Impl->gpu.presentAttempts;
     }
 
     void TestDevice::RejectNextSubmit()

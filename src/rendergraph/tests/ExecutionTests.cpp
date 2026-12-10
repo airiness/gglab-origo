@@ -531,26 +531,28 @@ namespace
               "capture preflight must diagnose unsupported targets and budgets without taking the "
               "image");
         auto second = Take(build(std::move(image), true, captures));
+        std::vector<RecordedReadback> readbacks;
+        std::vector<CaptureReadback> submittedCaptures;
         fixture.RejectNextSubmit();
         Check(!second.GetRecordingError() &&
-                  std::holds_alternative<SubmitNotEnqueued>(second.SubmitWindow()) &&
-                  !second.GetRunRecord().point && second.GetRunRecord().captures.size() == 1 &&
+                  std::holds_alternative<SubmitNotEnqueued>(
+                      second.SubmitWindow(readbacks, submittedCaptures)) &&
+                  readbacks.empty() && submittedCaptures.empty() && !second.GetRunRecord().point &&
+                  second.GetRunRecord().captures.size() == 1 &&
                   intermediate.GetSnapshot().stateRevision == 1,
               "image not enqueued must retain the acquired token and import candidates");
-        auto outputSubmission = Take(second.SubmitWindow());
+        auto outputSubmission = Take(second.SubmitWindow(readbacks, submittedCaptures));
         const auto committed = intermediate.GetSnapshot();
-        Check(Take(device.GetGraphicsQueue().Query(outputSubmission.graph.point)) ==
+        Check(Take(device.GetGraphicsQueue().Query(outputSubmission.point)) ==
                   rhi::CompletionStatus::Pending,
               "the output submission state must publish without the GPU completion gate");
-        Check(outputSubmission.graph.point.GetValue() == sceneSubmission.point.GetValue() + 1 &&
-                  intermediate.GetLastUse()->GetValue() ==
-                      outputSubmission.graph.point.GetValue() &&
+        Check(outputSubmission.point.GetValue() == sceneSubmission.point.GetValue() + 1 &&
+                  intermediate.GetLastUse()->GetValue() == outputSubmission.point.GetValue() &&
                   committed.stateRevision == 2 && fixture.GetPresentAttempts() == 0 &&
-                  outputSubmission.graph.captures.size() == 1 &&
-                  outputSubmission.graph.captures.front().GetPoint()->GetValue() ==
-                      outputSubmission.graph.point.GetValue() &&
-                  std::holds_alternative<rhi::RhiError>(
-                      outputSubmission.graph.captures.front().Read()),
+                  submittedCaptures.size() == 1 &&
+                  submittedCaptures.front().GetPoint()->GetValue() ==
+                      outputSubmission.point.GetValue() &&
+                  std::holds_alternative<rhi::RhiError>(submittedCaptures.front().Read()),
               "the window submit publishes once and leaves presentation to the caller");
         fixture.RejectNextPresent();
         auto refused =
@@ -558,11 +560,11 @@ namespace
         const auto presents = fixture.GetPresentAttempts();
         Check(Take(swapchain.Present(std::move(refused.image))) == rhi::PresentStatus::Presented &&
                   fixture.GetPresentAttempts() == presents + 1 &&
-                  fixture.GetLastSubmittedValue() == outputSubmission.graph.point.GetValue() &&
+                  fixture.GetLastSubmittedValue() == outputSubmission.point.GetValue() &&
                   intermediate.GetSnapshot() == committed,
               "host retry must only re-present the same image");
-        fixture.Complete(outputSubmission.graph.point);
-        Check(Take(outputSubmission.graph.captures.front().Read()).extent ==
+        fixture.Complete(outputSubmission.point);
+        Check(Take(submittedCaptures.front().Read()).extent ==
                   rhi::Extent2D{kColor.width, kColor.height},
               "the output submission capture becomes readable at completion");
 
@@ -571,7 +573,7 @@ namespace
         const auto submitsBeforeFailure = fixture.GetSubmitAttempts();
         const auto presentsBeforeFailure = fixture.GetPresentAttempts();
         fixture.FailNextEnd();
-        const auto failed = cancelled.SubmitWindow();
+        const auto failed = cancelled.SubmitWindow(readbacks, submittedCaptures);
         const auto* error = std::get_if<rhi::RhiError>(&failed);
         Check(error && error->operation == "fake end" &&
                   fixture.GetSubmitAttempts() == submitsBeforeFailure,
@@ -588,18 +590,19 @@ namespace
         const auto rejected = cancelled.CancelWindow();
         const auto* retry = std::get_if<ReturnNotEnqueued>(&rejected);
         Check(retry && retry->error.operation == "fake submit" &&
-                  std::holds_alternative<rhi::RhiError>(cancelled.SubmitWindow()) &&
+                  std::holds_alternative<rhi::RhiError>(
+                      cancelled.SubmitWindow(readbacks, submittedCaptures)) &&
                   fixture.GetSubmitAttempts() == submitsBeforeFailure + 1 &&
-                  fixture.GetLastSubmittedValue() == outputSubmission.graph.point.GetValue() &&
+                  fixture.GetLastSubmittedValue() == outputSubmission.point.GetValue() &&
                   fixture.GetPresentAttempts() == presentsBeforeFailure,
               "a failed return must keep both tokens in the original cancel-only batch");
         auto returned = std::get<rhi::ReturnedImage>(cancelled.CancelWindow());
         Check(Take(swapchain.Present(std::move(returned.image))) == rhi::PresentStatus::Presented &&
-                  returned.point.GetValue() == outputSubmission.graph.point.GetValue() + 1 &&
+                  returned.point.GetValue() == outputSubmission.point.GetValue() + 1 &&
                   fixture.GetSubmitAttempts() == submitsBeforeFailure + 2 &&
                   fixture.GetPresentAttempts() == presentsBeforeFailure + 1 &&
                   !cancelled.GetRunRecord().point && intermediate.GetSnapshot() == committed &&
-                  intermediate.GetLastUse()->GetValue() == outputSubmission.graph.point.GetValue(),
+                  intermediate.GetLastUse()->GetValue() == outputSubmission.point.GetValue(),
               "return-only work must not settle a business capture or import");
         fixture.Complete(returned.point);
         const auto generation = swapchain.GetInfo().generation;

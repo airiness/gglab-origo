@@ -104,6 +104,14 @@ namespace origo::platform
                 self->Record(PointerMoved{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
                 break;
             }
+            case WM_MOUSEWHEEL:
+            case WM_MOUSEHWHEEL:
+            {
+                const auto delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
+                self->Record(message == WM_MOUSEHWHEEL ? PointerScrolled{delta, 0}
+                                                       : PointerScrolled{0, delta});
+                return 0;
+            }
             case WM_MOUSELEAVE:
                 self->Record(PointerLeft{});
                 break;

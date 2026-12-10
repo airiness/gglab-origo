@@ -72,7 +72,23 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
     add_dependencies(origo-viewer-window-tests origo-viewer-shaders)
     add_test(NAME origo-viewer-window-settlement COMMAND origo-viewer-window-tests
         "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders")
-    set_tests_properties(origo-viewer-window-settlement PROPERTIES LABELS "viewer" TIMEOUT 15)
+    add_test(NAME origo-viewer-instance-identity COMMAND origo-viewer-window-tests --instance-identity)
+    set_tests_properties(origo-viewer-window-settlement origo-viewer-instance-identity
+        PROPERTIES LABELS "viewer" TIMEOUT 15)
 else()
     origo_exclude_sources(tests/WindowOutputTests.cpp)
+endif()
+
+if(WIN32 AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(origo-viewer-window-input-tests)
+    target_sources(origo-viewer-window-input-tests PRIVATE tests/win32/WindowInputTests.cpp)
+    target_link_libraries(origo-viewer-window-input-tests PRIVATE
+        origo::platform origo::imgui_renderer origo::render_session user32)
+    origo_set_msvc_options(origo-viewer-window-input-tests)
+    set_property(TARGET origo-viewer-window-input-tests PROPERTY FOLDER "Tests/Viewer")
+    origo_source_tree(origo-viewer-window-input-tests .)
+    add_test(NAME origo-viewer-window-wheel-input COMMAND origo-viewer-window-input-tests)
+    set_tests_properties(origo-viewer-window-wheel-input PROPERTIES LABELS "viewer" TIMEOUT 15)
+else()
+    origo_exclude_sources(tests/win32/WindowInputTests.cpp)
 endif()

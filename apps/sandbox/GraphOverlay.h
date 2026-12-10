@@ -21,6 +21,7 @@ namespace origo::sandbox
         ~GraphOverlay();
 
         void MousePosition(float x, float y);
+        void MouseWheel(float deltaX, float deltaY);
         void MouseButton(bool down);
         void Focus(bool focused);
 

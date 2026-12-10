@@ -47,6 +47,10 @@ namespace origo::sandbox
             {
                 overlay.MousePosition(static_cast<float>(moved->x), static_cast<float>(moved->y));
             }
+            else if (const auto* wheel = std::get_if<platform::PointerScrolled>(&event))
+            {
+                overlay.MouseWheel(wheel->deltaX, wheel->deltaY);
+            }
             else if (std::holds_alternative<platform::PointerLeft>(event))
             {
                 constexpr auto outside = std::numeric_limits<float>::lowest();

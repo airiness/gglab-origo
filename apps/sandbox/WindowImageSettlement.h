@@ -13,7 +13,7 @@ namespace origo::sandbox
         [[nodiscard]] bool HasPending() const;
         void SetAcquiredForReturn(rhi::AcquiredImage image,
                                   std::optional<rhi::CommandList> list = {});
-        void SetPresentable(rhi::PresentableImage image);
+        void SetPresentable(rhi::PresentableImage image) noexcept;
         [[nodiscard]] WindowFrameResult Settle(rhi::Swapchain& swapchain);
 
     private:

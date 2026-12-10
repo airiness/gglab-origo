@@ -45,7 +45,18 @@ namespace origo::viewer
         }
         graph.Export(color.version, {rg::Usage::Present}, rg::TextureRange{});
         const auto plan = Take(graph.Compile(kAttachments));
-        auto snapshot = inspect ? std::optional{rg::SnapshotGraph(plan, {})} : std::nullopt;
+        auto pending = std::make_unique<OutputSubmission>(
+            OutputSubmission{publication.sceneId,
+                             publication.sequence,
+                             publication.point,
+                             publication.point,
+                             info,
+                             {},
+                             overlay ? overlay->drawCount : 0,
+                             inspect ? std::optional{rg::SnapshotGraph(plan, {})} : std::nullopt,
+                             {}});
+        std::vector<rg::RecordedReadback> readbacks;
+        std::vector<rg::CaptureReadback> captures;
 
         auto acquired = m_Swapchain.Acquire(kAcquireTimeoutNs);
         if (const auto* status = std::get_if<rhi::AcquireStatus>(&acquired))
@@ -69,7 +80,7 @@ namespace origo::viewer
         }
 
         m_CancelImage.reset();
-        m_CancelBatch.emplace(Take(std::move(recorded)));
+        m_CancelBatch.emplace(std::get<rg::ExecutionBatch>(std::move(recorded)));
         if (overlay)
         {
             m_Vertices.emplace(std::move(overlay->vertices));
@@ -78,7 +89,7 @@ namespace origo::viewer
         {
             throw std::runtime_error("record output submission: " + Describe(*error));
         }
-        auto submission = m_CancelBatch->SubmitWindow();
+        auto submission = m_CancelBatch->SubmitWindow(readbacks, captures);
         if (const auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&submission))
         {
             // Return the image through the original batch before recording another frame.
@@ -93,26 +104,17 @@ namespace origo::viewer
             }
             throw std::runtime_error("submit output submission: " + Describe(*error));
         }
-        auto& submitted = std::get<rg::SubmittedWindowGraph>(submission);
-        auto recording = std::move(*m_CancelBatch).TakeRecording();
+        auto& submitted = std::get<rhi::SubmittedImage>(submission);
+        m_Present.emplace(std::move(submitted.image));
+        pending->point = submitted.point;
+        std::move(*m_CancelBatch)
+            .TransferRecording(pending->run,
+                               pending->graph ? &pending->graph->synchronization : nullptr);
         m_CancelBatch.reset();
         m_Vertices.reset();
-        if (snapshot)
-        {
-            snapshot->synchronization = std::move(recording.synchronization);
-        }
-        m_Last.emplace(OutputSubmission{publication.sceneId,
-                                        publication.sequence,
-                                        publication.point,
-                                        submitted.graph.point,
-                                        info,
-                                        {},
-                                        overlay ? overlay->drawCount : 0,
-                                        std::move(snapshot),
-                                        std::move(recording.run)});
+        m_Last = std::move(pending);
         m_SceneSequenceWithoutOutput.reset();
         m_Rebuild = suboptimal;
-        m_Present.emplace(std::move(submitted.image));
         Present();
     }
 

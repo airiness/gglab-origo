@@ -323,12 +323,6 @@ namespace origo::rendergraph
         std::optional<rhi::SyncPoint> point;
     };
 
-    struct GraphRecording
-    {
-        SynchronizationPlan synchronization;
-        GraphRunRecord run;
-    };
-
     struct SubmittedGraph
     {
         rhi::SyncPoint point;
@@ -339,12 +333,6 @@ namespace origo::rendergraph
     struct SubmitNotEnqueued
     {
         rhi::RhiError error;
-    };
-
-    struct SubmittedWindowGraph
-    {
-        SubmittedGraph graph;
-        rhi::PresentableImage image;
     };
 
     // Return preparation failed or submission was definitely not enqueued. The same batch
@@ -371,8 +359,9 @@ namespace origo::rendergraph
             return m_Run.allocations;
         }
         [[nodiscard]] const GraphRunRecord& GetRunRecord() const { return m_Run; }
-        // Transfers the recording and its matching synchronization after the host settles the batch.
-        [[nodiscard]] GraphRecording TakeRecording() && noexcept;
+        // Transfers the settled recording into existing storage without allocating.
+        void TransferRecording(GraphRunRecord& run,
+                               SynchronizationPlan* synchronization = nullptr) && noexcept;
         [[nodiscard]] bool HasPendingList() const { return m_List.has_value(); }
         [[nodiscard]] std::variant<SubmittedGraph, SubmitNotEnqueued, rhi::RhiError> Submit();
         // On success replace the caller's readbacks by swapping into its existing storage.
@@ -380,8 +369,10 @@ namespace origo::rendergraph
         [[nodiscard]] std::variant<rhi::SyncPoint, SubmitNotEnqueued, rhi::RhiError>
         Submit(std::vector<RecordedReadback>& readbacks, std::vector<CaptureReadback>& captures);
         [[nodiscard]] std::optional<rhi::RhiError> Cancel();
-        [[nodiscard]] std::variant<SubmittedWindowGraph, SubmitNotEnqueued, rhi::RhiError>
-        SubmitWindow();
+        // Like Submit, replaces the caller's readback vectors only on success.
+        [[nodiscard]] std::variant<rhi::SubmittedImage, SubmitNotEnqueued, rhi::RhiError>
+        SubmitWindow(std::vector<RecordedReadback>& readbacks,
+                     std::vector<CaptureReadback>& captures);
         [[nodiscard]] std::variant<rhi::ReturnedImage, rhi::ReleasedImage, ReturnNotEnqueued,
                                    rhi::RhiError>
         CancelWindow();
@@ -404,6 +395,8 @@ namespace origo::rendergraph
         void SettlePool(std::optional<rhi::SyncPoint> point, bool faulted) noexcept;
         [[nodiscard]] std::variant<rhi::SyncPoint, SubmitNotEnqueued, rhi::RhiError>
         SubmitOffscreen();
+        void TransferReadbacks(std::vector<RecordedReadback>& readbacks,
+                               std::vector<CaptureReadback>& captures) noexcept;
         void SettleSubmission(rhi::SyncPoint point) noexcept;
         void SettleCancellation() noexcept;
         void KeepCancellationOrQuarantine(const rhi::RhiError& error) noexcept;

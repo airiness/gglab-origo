@@ -28,10 +28,24 @@ namespace origo::rendergraph
         }
     }
 
-    GraphRecording ExecutionBatch::TakeRecording() && noexcept
+    void ExecutionBatch::TransferRecording(GraphRunRecord& run,
+                                           SynchronizationPlan* synchronization) && noexcept
     {
         ORIGO_DEV_ASSERT(!HasPendingList());
-        return {std::move(m_Sync), std::move(m_Run)};
+        run.schemaVersion = m_Run.schemaVersion;
+        run.passes.swap(m_Run.passes);
+        run.allocations.swap(m_Run.allocations);
+        run.barriers.swap(m_Run.barriers);
+        run.captures.swap(m_Run.captures);
+        run.commands.swap(m_Run.commands);
+        run.point = m_Run.point;
+        if (synchronization)
+        {
+            synchronization->hazards.swap(m_Sync.hazards);
+            synchronization->barriers.swap(m_Sync.barriers);
+            synchronization->finalAccess.swap(m_Sync.finalAccess);
+            synchronization->observations.swap(m_Sync.observations);
+        }
     }
 
     ImportedResource::ImportedResource(Handle handle, ImportSnapshot state,
@@ -178,12 +192,18 @@ namespace origo::rendergraph
         auto submitted = SubmitOffscreen();
         if (std::holds_alternative<rhi::SyncPoint>(submitted))
         {
-            readbacks.clear();
-            captures.clear();
-            m_Readbacks.swap(readbacks);
-            m_Captures.swap(captures);
+            TransferReadbacks(readbacks, captures);
         }
         return submitted;
+    }
+
+    void ExecutionBatch::TransferReadbacks(std::vector<RecordedReadback>& readbacks,
+                                           std::vector<CaptureReadback>& captures) noexcept
+    {
+        readbacks.clear();
+        captures.clear();
+        readbacks.swap(m_Readbacks);
+        captures.swap(m_Captures);
     }
 
     std::variant<rhi::SyncPoint, SubmitNotEnqueued, rhi::RhiError> ExecutionBatch::SubmitOffscreen()
@@ -210,8 +230,9 @@ namespace origo::rendergraph
         return point;
     }
 
-    std::variant<SubmittedWindowGraph, SubmitNotEnqueued, rhi::RhiError>
-    ExecutionBatch::SubmitWindow()
+    std::variant<rhi::SubmittedImage, SubmitNotEnqueued, rhi::RhiError>
+    ExecutionBatch::SubmitWindow(std::vector<RecordedReadback>& readbacks,
+                                 std::vector<CaptureReadback>& captures)
     {
         if (!m_List || !m_Image || m_CancelOnly)
         {
@@ -231,8 +252,8 @@ namespace origo::rendergraph
         }
         auto& image = std::get<rhi::SubmittedImage>(submitted);
         SettleSubmission(image.point);
-        return SubmittedWindowGraph{{image.point, std::move(m_Readbacks), std::move(m_Captures)},
-                                    std::move(image.image)};
+        TransferReadbacks(readbacks, captures);
+        return std::move(image);
     }
 
     void ExecutionBatch::SettleSubmission(rhi::SyncPoint point) noexcept

@@ -803,6 +803,7 @@ namespace origo::rhi::fake
                          RhiError>
             Present(uint32_t index, detail::QueueProgress&) override
             {
+                ++m_Gpu.presentAttempts;
                 const auto point = m_Submission.point;
                 auto planned = m_Gpu.Record(Operation::Present, point);
                 if (m_Acquired != index || !point)

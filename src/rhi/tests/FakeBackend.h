@@ -153,6 +153,7 @@ namespace origo::rhi::fake
         std::optional<std::vector<std::byte>> nextReadbackBytes;
         // The graphics timeline: the last submitted value and the last completed value.
         uint64_t submitted = 0;
+        size_t presentAttempts = 0;
         uint64_t completed = 0;
         // A reported device loss ends all work at once.
         bool lost = false;

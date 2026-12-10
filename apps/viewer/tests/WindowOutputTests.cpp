@@ -3,13 +3,49 @@
 #include "../ViewerScene.h"
 #include "../WindowOutput.h"
 
+#include <origo/rhi/test/AllocationCounter.h>
 #include <origo/rhi/test/TestDevice.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 
 namespace origo::viewer
 {
+    namespace tests
+    {
+        struct ViewerSceneTestAccess
+        {
+            static void CheckIdentityAfterReorder()
+            {
+                auto scene = ViewerScene::Create();
+                const auto left = scene.GetInstance(InstanceKey::Left).id;
+                const auto right = scene.GetInstance(InstanceKey::Right).id;
+                scene.Select(InstanceKey::Right);
+                std::ranges::reverse(scene.m_Instances);
+                Require(scene.GetInstances().front().id == right &&
+                            scene.GetSelected().id == right &&
+                            scene.GetInstanceName(left) == "left" &&
+                            scene.GetInstanceName(right) == "right",
+                        "reordering must preserve selection and diagnostic identity");
+                const auto other = ViewerScene::Create();
+                Require(!scene.FindInstance(other.GetInstance(InstanceKey::Right).id) &&
+                            scene.GetInstanceName({}) == "unknown",
+                        "lookup must reject foreign and unknown instance IDs");
+                Require(!scene.SetSelectedTranslation({5, 0, 0}) &&
+                            scene.FindInstance(right)->translation == glm::vec3(5, 0, 0) &&
+                            scene.FindInstance(left)->translation == glm::vec3(-2, 0, 0),
+                        "editing after reorder must address the selected instance");
+                const auto requests = scene.GetProbeRequests();
+                Require(requests[0].instance == left && requests[0].sectionIndex == 0 &&
+                            requests[1].instance == left && requests[1].sectionIndex == 1 &&
+                            requests[2].instance == right && requests[2].sectionIndex == 0 &&
+                            requests[3].instance == right && requests[3].sectionIndex == 1,
+                        "probe identity must follow the fixed key and section sequence");
+            }
+        };
+    }
+
     namespace
     {
         void CheckOutput(const WindowOutput& output, const render::ScenePublishReceipt& publication)
@@ -81,8 +117,20 @@ namespace origo::viewer
             fixture.Complete(a.point);
             const auto c = Take(session->Publish({}, true));
             fixture.RejectNextPresent();
-            output.Render(c, true);
+            rhi::test::AllocationCounts counts;
+            {
+                rhi::test::AllocationCounter counter(fixture, c.point.GetValue() + 1, counts);
+                output.Render(c, true);
+            }
+            std::cout << "Viewer Output Submission allocations before enqueue: "
+                      << counts.beforeEnqueue
+                      << ", after enqueue before Present: " << counts.afterEnqueue
+                      << ", from Present entry: " << counts.afterPresentEntry << '\n';
             CheckOutput(output, c);
+            Require(counts.beforeEnqueue > 0 && counts.afterEnqueue == 0 &&
+                        output.GetLastSubmission()->graph &&
+                        !output.GetLastSubmission()->graph->synchronization.barriers.empty(),
+                    "Viewer must hand off the image and recorded graph without allocating");
             Require(output.IsPending() && !output.GetLastSubmission()->presentation,
                     "Rejected present did not retain C's submitted output submission");
             fixture.InvalidateNextPresent();
@@ -144,6 +192,11 @@ int main(int argc, char** argv)
 try
 {
     origo::viewer::Require(argc == 2, "expected the scene shader directory");
+    if (std::string_view(argv[1]) == "--instance-identity")
+    {
+        origo::viewer::tests::ViewerSceneTestAccess::CheckIdentityAfterReorder();
+        return 0;
+    }
     const auto shaders = origo::viewer::SceneShaders::Load(argv[1]);
     origo::viewer::CheckWindowSettlement(shaders.GetArtifacts());
     std::cout << "Viewer scene and output submissions settled independently\n";

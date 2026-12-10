@@ -1235,6 +1235,8 @@ namespace
         };
         const auto presentOutput = [&](rhi::SyncPoint sceneSubmission)
         {
+            std::vector<RecordedReadback> readbacks;
+            std::vector<CaptureReadback> captured;
             auto pipeline = MakeSamplingPipeline(device, shaders, Stage::FragmentShader,
                                                  swapchain.GetInfo().format);
             auto acquired = Take(swapchain.Acquire(kWaitNs));
@@ -1244,7 +1246,7 @@ namespace
                 CancelWindow(swapchain, batch);
                 Check(recordingError);
             }
-            auto submission = batch.SubmitWindow();
+            auto submission = batch.SubmitWindow(readbacks, captured);
             if (const auto* rejected = std::get_if<SubmitNotEnqueued>(&submission))
             {
                 CancelWindow(swapchain, batch);
@@ -1257,7 +1259,7 @@ namespace
                 CancelWindow(swapchain, batch);
             }
             auto submitted = Take(std::move(submission));
-            const auto point = submitted.graph.point;
+            const auto point = submitted.point;
             Require(point.GetValue() == sceneSubmission.GetValue() + 1 &&
                         state.GetLastUse()->GetValue() == point.GetValue() &&
                         state.GetSnapshot().ranges.front().layout ==
@@ -1265,10 +1267,10 @@ namespace
                     "Output submission must extend the frame's last use exactly once");
             PresentWindow(swapchain, std::move(submitted.image));
             Require(Take(queue.Wait(point, kWaitNs)) == rhi::CompletionStatus::Completed &&
-                        submitted.graph.captures.size() == 2,
+                        captured.size() == 2,
                     "Output submission must complete with both requested captures");
-            const auto after = Take(submitted.graph.captures[0].Read());
-            const auto before = Take(submitted.graph.captures[1].Read());
+            const auto after = Take(captured[0].Read());
+            const auto before = Take(captured[1].Read());
             Require(after.point.GetValue() == point.GetValue() &&
                         after.capture.position == PassBoundary::After &&
                         after.capture.requests == std::vector<size_t>{0} &&

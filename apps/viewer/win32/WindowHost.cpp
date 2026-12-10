@@ -6,6 +6,7 @@
 #include "../WindowOutput.h"
 
 #include <origo/devtools/GraphInspector.h>
+#include <origo/devtools/ImGuiInput.h>
 
 #include <algorithm>
 #include <chrono>
@@ -75,12 +76,15 @@ namespace origo::viewer
             std::vector<rg::PassCallback> callbacks;
             auto& fonts = *ImGui::GetIO().Fonts;
             const auto staging = renderer.AddFontUpload({graph, imports, callbacks}, fonts);
+            std::vector<rg::RecordedReadback> readbacks;
+            std::vector<rg::CaptureReadback> captures;
             auto batch =
                 Take(rg::RecordOffscreen(Take(graph.Compile()), device, imports, callbacks));
-            auto result = batch.GetRecordingError()
-                              ? decltype(batch.Submit()){*batch.GetRecordingError()}
-                              : batch.Submit();
-            if (!std::holds_alternative<rg::SubmittedGraph>(result))
+            auto result =
+                batch.GetRecordingError()
+                    ? decltype(batch.Submit(readbacks, captures)){*batch.GetRecordingError()}
+                    : batch.Submit(readbacks, captures);
+            if (!std::holds_alternative<rhi::SyncPoint>(result))
             {
                 const auto deadline = Clock::now() + kShutdownBudget;
                 while (batch.HasPendingList())
@@ -151,6 +155,10 @@ namespace origo::viewer
             if (const auto* moved = std::get_if<platform::PointerMoved>(&event))
             {
                 io.AddMousePosEvent(static_cast<float>(moved->x), static_cast<float>(moved->y));
+            }
+            else if (const auto* wheel = std::get_if<platform::PointerScrolled>(&event))
+            {
+                devtools::AddImGuiMouseWheelEvent(io, wheel->deltaX, wheel->deltaY);
             }
             else if (const auto* button = std::get_if<platform::PointerButtonChanged>(&event))
             {
@@ -698,9 +706,10 @@ namespace origo::viewer
                     if (const auto* value = std::get_if<render::SceneProbeValue>(&probe.value))
                     {
                         const auto point = value->transformedPoint;
+                        const auto key = m_Scene.GetInstanceName(probe.request.instance);
                         ImGui::Text(
-                            "%s/%u | %s | geometry %u:%u | material %u:%u | (%g, %g, %g, %g)",
-                            ProbeKey(probe), probe.request.sectionIndex,
+                            "%.*s/%u | %s | geometry %u:%u | material %u:%u | (%g, %g, %g, %g)",
+                            static_cast<int>(key.size()), key.data(), probe.request.sectionIndex,
                             value->IsRasterEnabled() ? "raster" : "hidden",
                             value->geometry.GetSlot(), value->geometry.GetGeneration(),
                             value->material.GetSlot(), value->material.GetGeneration(), point.x,
@@ -783,12 +792,6 @@ namespace origo::viewer
                 ImGui::PopID();
             }
 
-            const char* ProbeKey(const render::SceneProbeResult& probe) const
-            {
-                return probe.request.instance == m_Scene.GetInstances().front().id ? "left"
-                                                                                   : "right";
-            }
-
             void ReportPublication() const
             {
                 const auto& receipt = *m_Latest;
@@ -827,7 +830,7 @@ namespace origo::viewer
                             {"sequence", receipt.sequence},
                             {"revision", receipt.revision},
                             {"point", receipt.point.GetValue()},
-                            {"key", ProbeKey(probe)},
+                            {"key", m_Scene.GetInstanceName(probe.request.instance)},
                             {"section", probe.request.sectionIndex},
                             {"instance", ObjectId(probe.request.instance)}};
                 if (const auto* value = std::get_if<render::SceneProbeValue>(&probe.value))

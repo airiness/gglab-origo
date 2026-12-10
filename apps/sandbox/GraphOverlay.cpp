@@ -1,10 +1,12 @@
 #include "GraphOverlayImpl.h"
 
+#include "OffscreenBatch.h"
 #include "SandboxShader.h"
 #include "shaders/GraphCompositeAbi.h"
 
 #include <SandboxOverlay/Composite.h>
 #include <origo/devtools/GraphInspector.h>
+#include <origo/devtools/ImGuiInput.h>
 
 #include <iostream>
 #include <utility>
@@ -36,28 +38,6 @@ namespace origo::sandbox
             Require(Take(device.GetGraphicsQueue().Wait(point, kWaitNs)) ==
                         rhi::CompletionStatus::Completed,
                     "graph overlay frame did not complete");
-        }
-
-        rg::SubmittedGraph Submit(rg::ExecutionBatch& batch)
-        {
-            if (auto error = batch.GetRecordingError())
-            {
-                Check(batch.Cancel());
-                Check(error);
-            }
-            auto submitted = batch.Submit();
-            if (const auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&submitted))
-            {
-                Check(batch.Cancel());
-                Check(rejected->error);
-            }
-            if (const auto* error = std::get_if<rhi::RhiError>(&submitted);
-                error && error->kind != rhi::RhiErrorKind::DeviceLost &&
-                error->kind != rhi::RhiErrorKind::ExecutionUnknown)
-            {
-                Check(batch.Cancel());
-            }
-            return Take(std::move(submitted));
         }
 
     }
@@ -104,7 +84,7 @@ namespace origo::sandbox
         const auto staging = renderer.AddFontUpload(frame.ImGuiView(), *io.Fonts);
         auto batch = Take(rg::RecordOffscreen(Take(frame.graph.Compile()), device, frame.imports,
                                               frame.callbacks));
-        static_cast<void>(Submit(batch));
+        static_cast<void>(Take(SubmitOffscreenBatch(batch)));
         io.Fonts->ClearTexData();
     }
 
@@ -237,8 +217,16 @@ namespace origo::sandbox
         auto output = BuildOutput(frame, target, &menuDraws, info.extent);
         frame.graph.Export(output.color.version, {rg::Usage::Present}, rg::TextureRange{});
         const auto plan = Take(frame.graph.Compile(kAttachments));
-        // Copy logical metadata before acquiring an image; attach the resolved recording on submit.
-        auto planned = rg::SnapshotGraph(plan, {});
+        auto pending =
+            std::make_unique<SubmittedOutput>(SubmittedOutput{CaseName(CaseOf(menu.active.value())),
+                                                              sceneSubmission,
+                                                              sceneSubmission,
+                                                              rg::SnapshotGraph(plan, {}),
+                                                              {}});
+        const PresentedOutput presentation{info, *menu.active, output.drawCount, menu.showInspector,
+                                           false};
+        std::vector<rg::RecordedReadback> readbacks;
+        std::vector<rg::CaptureReadback> captures;
 
         auto acquired = swapchain.Acquire(kAcquireNs);
         if (const auto* status = std::get_if<rhi::AcquireStatus>(&acquired))
@@ -256,13 +244,13 @@ namespace origo::sandbox
             windowImage.SetAcquiredForReturn(std::move(image));
             Check(*error);
         }
-        windowBatch.emplace(Take(std::move(recorded)));
+        windowBatch.emplace(std::get<rg::ExecutionBatch>(std::move(recorded)));
         if (output.vertices)
         {
             windowVertices.emplace(std::move(*output.vertices));
         }
         Check(windowBatch->GetRecordingError());
-        auto submission = windowBatch->SubmitWindow();
+        auto submission = windowBatch->SubmitWindow(readbacks, captures);
         if (const auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&submission))
         {
             Check(rejected->error);
@@ -276,19 +264,16 @@ namespace origo::sandbox
             }
             Check(*error);
         }
-        auto submitted = Take(std::move(submission));
-        const auto outputSubmission = submitted.graph.point;
-        lastWindowUse = outputSubmission;
-        auto recording = std::move(*windowBatch).TakeRecording();
+        auto& submitted = std::get<rhi::SubmittedImage>(submission);
+        windowImage.SetPresentable(std::move(submitted.image));
+        lastWindowUse = submitted.point;
+        pending->outputPoint = submitted.point;
+        std::move(*windowBatch).TransferRecording(pending->run, &pending->graph.synchronization);
         windowBatch.reset();
         windowVertices.reset();
-        planned.synchronization = std::move(recording.synchronization);
-        lastSubmission =
-            SubmittedOutput{CaseName(CaseOf(menu.active.value())), sceneSubmission,
-                            outputSubmission, std::move(planned), std::move(recording.run)};
-        presenting.emplace(
-            PresentedOutput{info, *menu.active, output.drawCount, menu.showInspector, suboptimal});
-        windowImage.SetPresentable(std::move(submitted.image));
+        lastSubmission = std::move(pending);
+        presenting = presentation;
+        presenting->suboptimal = suboptimal;
         return SettleWindow(swapchain);
     }
 
@@ -366,6 +351,12 @@ namespace origo::sandbox
     {
         ImGui::SetCurrentContext(m_Impl->context.get());
         ImGui::GetIO().AddMousePosEvent(x, y);
+    }
+
+    void GraphOverlay::MouseWheel(float deltaX, float deltaY)
+    {
+        ImGui::SetCurrentContext(m_Impl->context.get());
+        devtools::AddImGuiMouseWheelEvent(ImGui::GetIO(), deltaX, deltaY);
     }
 
     void GraphOverlay::MouseButton(bool down)

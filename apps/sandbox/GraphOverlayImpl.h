@@ -57,7 +57,6 @@ namespace origo::sandbox
         }
 
         void Wait(rhi::Device& device, rhi::SyncPoint point);
-        rg::SubmittedGraph Submit(rg::ExecutionBatch& batch);
 
         struct ExternalTexture
         {
@@ -139,7 +138,7 @@ namespace origo::sandbox
         std::optional<overlay::ExternalTexture> background;
         std::optional<rhi::TextureFormat> format;
         rhi::OwnedGraphicsPipeline compositePipeline;
-        std::optional<overlay::SubmittedOutput> lastSubmission;
+        std::unique_ptr<overlay::SubmittedOutput> lastSubmission;
         SandboxMenu menu;
         std::variant<GraphicsShader, rhi::RhiError> triangleShader;
         std::optional<rhi::OwnedGraphicsPipeline> trianglePipeline;

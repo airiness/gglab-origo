@@ -1,4 +1,5 @@
 #include "GraphOverlayImpl.h"
+#include "OffscreenBatch.h"
 
 #include "shaders/GraphCompositeAbi.h"
 
@@ -241,13 +242,13 @@ namespace origo::sandbox
                            rg::TextureRange{});
         auto batch = Take(rg::RecordOffscreen(Take(frame.graph.Compile()), device, frame.imports,
                                               frame.callbacks));
-        const auto submitted = Submit(batch);
+        const auto submitted = Take(SubmitOffscreenBatch(batch));
         if (menu.active != color)
         {
             std::cout << "Graph overlay background " << ColorName(color) << " at scene submission "
-                      << submitted.point.GetValue() << std::endl;
+                      << submitted.GetValue() << std::endl;
         }
         menu.Submitted(color);
-        return submitted.point;
+        return submitted;
     }
 }

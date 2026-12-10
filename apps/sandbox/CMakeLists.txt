@@ -20,6 +20,13 @@ else()
     target_compile_definitions(origo-sandbox PRIVATE ORIGO_SANDBOX_HAS_RENDERGRAPH=0)
 endif()
 add_library(origo-sandbox-cases STATIC DrawTriangle.cpp DrawTriangle.h SandboxShader.cpp SandboxShader.h)
+if(TARGET origo_rendergraph AND TARGET origo-toolchain-sample-shaders)
+    target_sources(origo-sandbox-cases PRIVATE
+        OffscreenBatch.cpp OffscreenBatch.h OffscreenBatchCancellation.cpp)
+    target_link_libraries(origo-sandbox-cases PRIVATE origo::rendergraph)
+else()
+    origo_exclude_sources(OffscreenBatch.cpp OffscreenBatch.h OffscreenBatchCancellation.cpp)
+endif()
 if(WIN32)
     target_sources(origo-sandbox-cases PRIVATE WindowImageSettlement.cpp WindowImageSettlement.h)
 endif()
@@ -118,12 +125,20 @@ endif()
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO_BUILD_SANDBOX_OVERLAY)
     add_executable(origo-sandbox-overlay-tests)
     target_sources(origo-sandbox-overlay-tests PRIVATE
-        tests/GraphOverlayTests.cpp Win32ExecutableDirectory.cpp)
+        tests/GraphOverlayTests.cpp tests/CheckOffscreenCancelTimeout.cmake
+        Win32ExecutableDirectory.cpp)
     target_include_directories(origo-sandbox-overlay-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(origo-sandbox-overlay-tests PRIVATE origo-sandbox-overlay origo_rhi_test_support)
     if("spirv_1_6" IN_LIST triangleProfiles)
         add_test(NAME origo-sandbox-menu-submissions COMMAND origo-sandbox-overlay-tests --menu-contracts)
     endif()
+    add_test(NAME origo-sandbox-offscreen-cancel-retry
+        COMMAND origo-sandbox-overlay-tests --offscreen-cancel-retry)
+    add_test(NAME origo-sandbox-offscreen-cancel-timeout COMMAND "${CMAKE_COMMAND}"
+        "-DsandboxTest=$<TARGET_FILE:origo-sandbox-overlay-tests>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/CheckOffscreenCancelTimeout.cmake")
+    set_tests_properties(origo-sandbox-offscreen-cancel-retry origo-sandbox-offscreen-cancel-timeout
+        PROPERTIES LABELS "sandbox" TIMEOUT 15)
     origo_set_msvc_options(origo-sandbox-overlay-tests)
     if(ORIGO_ENABLE_D3D12)
         origo_deploy_agility_sdk(origo-sandbox-overlay-tests)
@@ -132,7 +147,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO
     set_property(TARGET origo-sandbox-overlay-tests PROPERTY FOLDER "Tests/Sandbox")
     origo_source_tree(origo-sandbox-overlay-tests .)
 else()
-    origo_exclude_sources(tests/GraphOverlayTests.cpp)
+    origo_exclude_sources(tests/GraphOverlayTests.cpp tests/CheckOffscreenCancelTimeout.cmake)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND

@@ -3,6 +3,8 @@
 #include <origo/devtools/ImGuiRenderer.h>
 #include <origo/render/SceneSession.h>
 
+#include <memory>
+
 namespace origo::viewer
 {
     struct OutputSubmission
@@ -33,7 +35,7 @@ namespace origo::viewer
         [[nodiscard]] bool IsPending() const;
         [[nodiscard]] bool NeedsRebuild() const { return m_Rebuild; }
         void OnRebuilt() { m_Rebuild = false; }
-        [[nodiscard]] const auto& GetLastSubmission() const { return m_Last; }
+        [[nodiscard]] const OutputSubmission* GetLastSubmission() const { return m_Last.get(); }
         [[nodiscard]] const auto& GetSceneSequenceWithoutOutput() const
         {
             return m_SceneSequenceWithoutOutput;
@@ -53,7 +55,7 @@ namespace origo::viewer
         std::optional<rhi::PresentableImage> m_Present;
         bool m_Returning = false;
         bool m_Rebuild = false;
-        std::optional<OutputSubmission> m_Last;
+        std::unique_ptr<OutputSubmission> m_Last;
         std::optional<uint64_t> m_SceneSequenceWithoutOutput;
         std::optional<rhi::AcquireStatus> m_AcquireStatus;
     };

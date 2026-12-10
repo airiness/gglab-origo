@@ -1,44 +1,18 @@
 #include "shaders/SceneLayout.h"
 
 #include <origo/render/SceneSession.h>
+#include <origo/rhi/test/AllocationCounter.h>
 #include <origo/rhi/test/TestDevice.h>
 
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <malloc.h>
-#include <new>
 
 namespace
 {
     using namespace origo;
     using namespace origo::render;
-
-    struct AllocationCounts
-    {
-        const rhi::test::TestDevice& backend;
-        const uint64_t lastSubmitted;
-        size_t beforeEnqueue = 0;
-        size_t afterEnqueue = 0;
-    };
-
-    thread_local AllocationCounts* activeCounts = nullptr;
-
-    void CountAllocation()
-    {
-        if (activeCounts)
-        {
-            if (activeCounts->backend.GetLastSubmittedValue() > activeCounts->lastSubmitted)
-            {
-                ++activeCounts->afterEnqueue;
-            }
-            else
-            {
-                ++activeCounts->beforeEnqueue;
-            }
-        }
-    }
 
     void Require(bool condition, const char* message)
     {
@@ -76,10 +50,13 @@ namespace
         const auto instance = Take(scene.CreateInstance({geometry, glm::mat4(1.0f)}));
         auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders));
         const std::array requests{SceneProbeRequest{instance, 0}};
-        AllocationCounts counts{backend, backend.GetLastSubmittedValue()};
-        activeCounts = &counts;
-        auto publication = session->Publish(requests, true);
-        activeCounts = nullptr;
+        rhi::test::AllocationCounts counts;
+        auto publication = [&]
+        {
+            rhi::test::AllocationCounter counter(backend, backend.GetLastSubmittedValue() + 1,
+                                                 counts);
+            return session->Publish(requests, true);
+        }();
 
         std::cout << "Scene submission handoff allocations before enqueue: " << counts.beforeEnqueue
                   << ", after enqueue: " << counts.afterEnqueue << '\n';
@@ -124,69 +101,6 @@ namespace
         Require(session->Close().canDestroy && !backend.HasBackendViolations(),
                 "The published scene must close without abandoning resources");
     }
-}
-
-void* operator new(size_t bytes)
-{
-    CountAllocation();
-    if (auto* result = std::malloc(bytes ? bytes : 1))
-    {
-        return result;
-    }
-    throw std::bad_alloc{};
-}
-
-void* operator new[](size_t bytes)
-{
-    return ::operator new(bytes);
-}
-void operator delete(void* pointer) noexcept
-{
-    std::free(pointer);
-}
-void operator delete[](void* pointer) noexcept
-{
-    std::free(pointer);
-}
-void operator delete(void* pointer, size_t) noexcept
-{
-    std::free(pointer);
-}
-void operator delete[](void* pointer, size_t) noexcept
-{
-    std::free(pointer);
-}
-
-void* operator new(size_t bytes, std::align_val_t alignment)
-{
-    CountAllocation();
-    if (auto* result = _aligned_malloc(bytes ? bytes : 1, static_cast<size_t>(alignment)))
-    {
-        return result;
-    }
-    throw std::bad_alloc{};
-}
-
-void* operator new[](size_t bytes, std::align_val_t alignment)
-{
-    return ::operator new(bytes, alignment);
-}
-
-void operator delete(void* pointer, std::align_val_t) noexcept
-{
-    _aligned_free(pointer);
-}
-void operator delete[](void* pointer, std::align_val_t) noexcept
-{
-    _aligned_free(pointer);
-}
-void operator delete(void* pointer, size_t, std::align_val_t) noexcept
-{
-    _aligned_free(pointer);
-}
-void operator delete[](void* pointer, size_t, std::align_val_t) noexcept
-{
-    _aligned_free(pointer);
 }
 
 int main(int argc, char** argv)

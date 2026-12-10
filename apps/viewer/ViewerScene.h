@@ -7,6 +7,11 @@
 
 namespace origo::viewer
 {
+    namespace tests
+    {
+        struct ViewerSceneTestAccess;
+    }
+
     enum class InstanceKey
     {
         Left,
@@ -33,6 +38,9 @@ namespace origo::viewer
             return m_Instances;
         }
         [[nodiscard]] const SceneInstance& GetSelected() const;
+        [[nodiscard]] const SceneInstance& GetInstance(InstanceKey key) const;
+        [[nodiscard]] const SceneInstance* FindInstance(render::InstanceId id) const;
+        [[nodiscard]] std::string_view GetInstanceName(render::InstanceId id) const;
         [[nodiscard]] std::array<render::SceneProbeRequest, 4> GetProbeRequests() const;
         [[nodiscard]] render::GeometryId GetGeometry() const { return m_Geometry; }
         [[nodiscard]] const std::array<render::MaterialId, 2>& GetMaterials() const
@@ -45,8 +53,10 @@ namespace origo::viewer
         SetSelectedTranslation(glm::vec3 translation);
 
     private:
+        friend struct tests::ViewerSceneTestAccess;
         ViewerScene(render::RenderScene scene, std::array<SceneInstance, 2> instances,
                     render::GeometryId geometry, std::array<render::MaterialId, 2> materials);
+        [[nodiscard]] size_t FindInstanceIndex(InstanceKey key) const;
 
         render::RenderScene m_Scene;
         std::array<SceneInstance, 2> m_Instances;

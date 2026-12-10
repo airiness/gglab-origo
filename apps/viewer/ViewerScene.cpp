@@ -46,12 +46,35 @@ namespace origo::viewer
 
     const SceneInstance& ViewerScene::GetSelected() const
     {
-        return *std::ranges::find(m_Instances, m_Selected, &SceneInstance::key);
+        return GetInstance(m_Selected);
+    }
+
+    size_t ViewerScene::FindInstanceIndex(InstanceKey key) const
+    {
+        const auto found = std::ranges::find(m_Instances, key, &SceneInstance::key);
+        return static_cast<size_t>(found - m_Instances.begin());
+    }
+
+    const SceneInstance& ViewerScene::GetInstance(InstanceKey key) const
+    {
+        return m_Instances.at(FindInstanceIndex(key));
+    }
+
+    const SceneInstance* ViewerScene::FindInstance(render::InstanceId id) const
+    {
+        const auto found = std::ranges::find(m_Instances, id, &SceneInstance::id);
+        return found == m_Instances.end() ? nullptr : &*found;
+    }
+
+    std::string_view ViewerScene::GetInstanceName(render::InstanceId id) const
+    {
+        const auto* instance = FindInstance(id);
+        return instance ? instance->name : "unknown";
     }
 
     std::optional<render::SceneError> ViewerScene::SetSelectedTranslation(glm::vec3 translation)
     {
-        auto& instance = *std::ranges::find(m_Instances, m_Selected, &SceneInstance::key);
+        auto& instance = m_Instances.at(FindInstanceIndex(m_Selected));
         if (auto error = m_Scene.SetTransform(instance.id, Translate(translation)))
         {
             return error;
@@ -62,9 +85,8 @@ namespace origo::viewer
 
     std::array<render::SceneProbeRequest, 4> ViewerScene::GetProbeRequests() const
     {
-        return {{{m_Instances[0].id, 0},
-                 {m_Instances[0].id, 1},
-                 {m_Instances[1].id, 0},
-                 {m_Instances[1].id, 1}}};
+        const auto left = GetInstance(InstanceKey::Left).id;
+        const auto right = GetInstance(InstanceKey::Right).id;
+        return {{{left, 0}, {left, 1}, {right, 0}, {right, 1}}};
     }
 }

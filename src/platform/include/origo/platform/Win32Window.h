@@ -57,6 +57,13 @@ namespace origo::platform
         int32_t y;
     };
 
+    struct PointerScrolled
+    {
+        // One unit per wheel detent, positive to the right and up.
+        float deltaX;
+        float deltaY;
+    };
+
     struct PointerLeft
     {
     };
@@ -99,9 +106,10 @@ namespace origo::platform
         char16_t codeUnit;
     };
 
-    using WindowEvent = std::variant<WindowCloseRequested, WindowThreadQuit, WindowMinimized,
-                                     FocusChanged, PointerMoved, PointerLeft, PointerCaptureLost,
-                                     PointerButtonChanged, KeyChanged, TextInput>;
+    using WindowEvent =
+        std::variant<WindowCloseRequested, WindowThreadQuit, WindowMinimized, FocusChanged,
+                     PointerMoved, PointerScrolled, PointerLeft, PointerCaptureLost,
+                     PointerButtonChanged, KeyChanged, TextInput>;
 
     // Create, pump and destroy the window on the same thread. Create starts it hidden.
     class Win32Window

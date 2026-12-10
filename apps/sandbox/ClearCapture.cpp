@@ -3,7 +3,7 @@
 #include "CommandLine.h"
 
 #if ORIGO_SANDBOX_HAS_RENDERGRAPH
-#include <origo/rendergraph/Execution.h>
+#include "OffscreenBatch.h"
 #endif
 
 #include <nlohmann/json.hpp>
@@ -214,36 +214,22 @@ namespace origo::sandbox
                                                             context.CopyTextureToReadback(
                                                                 source, output.token, layout));
                                                     }}}};
+            std::vector<RecordedReadback> readbacks;
+            std::vector<CaptureReadback> captures;
             auto recorded = RecordOffscreen(plan, device, imports, callbacks, &pool);
             if (auto* error = std::get_if<rhi::RhiError>(&recorded))
             {
                 return std::move(*error);
             }
             auto& batch = std::get<ExecutionBatch>(recorded);
-            if (const auto& error = batch.GetRecordingError())
-            {
-                static_cast<void>(batch.Cancel());
-                return *error;
-            }
-            auto submitted = batch.Submit();
-            if (auto* rejected = std::get_if<SubmitNotEnqueued>(&submitted))
-            {
-                static_cast<void>(batch.Cancel());
-                return std::move(rejected->error);
-            }
+            auto submitted = SubmitOffscreenBatch(batch, readbacks, captures);
             if (auto* error = std::get_if<rhi::RhiError>(&submitted))
             {
-                if (error->kind != rhi::RhiErrorKind::DeviceLost &&
-                    error->kind != rhi::RhiErrorKind::ExecutionUnknown)
-                {
-                    static_cast<void>(batch.Cancel());
-                }
                 return std::move(*error);
             }
-            const auto& sent = std::get<SubmittedGraph>(submitted);
             const auto& allocation = batch.GetTransientAllocations().front();
             return MapFrame(
-                device, buffer, sent.readbacks.front().record, sent.point,
+                device, buffer, readbacks.front().record, std::get<rhi::SyncPoint>(submitted),
                 DumpGraph(plan) + DumpSynchronization(batch.GetSynchronization()) +
                     std::format("allocation r{} {}\n", allocation.resource, allocation.allocation));
         }

@@ -23,6 +23,11 @@ add_library(origo_rhi_test_support STATIC EXCLUDE_FROM_ALL
 target_sources(origo_rhi_test_support PUBLIC FILE_SET HEADERS
     BASE_DIRS support/include
     FILES support/include/origo/rhi/test/TestDevice.h)
+if(WIN32)
+    target_sources(origo_rhi_test_support PRIVATE support/win32/AllocationCounter.cpp)
+    target_sources(origo_rhi_test_support PUBLIC FILE_SET HEADERS
+        FILES support/include/origo/rhi/test/AllocationCounter.h)
+endif()
 target_link_libraries(origo_rhi_test_support PUBLIC origo::rhi)
 origo_include_rhi_internals(origo_rhi_test_support)
 origo_set_msvc_options(origo_rhi_test_support)

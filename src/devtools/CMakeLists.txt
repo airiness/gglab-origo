@@ -27,7 +27,8 @@ target_link_libraries(origo_imgui_renderer PUBLIC origo::rendergraph origo_imgui
 origo_set_msvc_options(origo_imgui_renderer)
 target_sources(origo_imgui_renderer PRIVATE ImGuiRenderer.cpp shaders/ImGuiAbi.h)
 target_sources(origo_imgui_renderer PUBLIC
-    FILE_SET HEADERS BASE_DIRS include FILES include/origo/devtools/ImGuiRenderer.h)
+    FILE_SET HEADERS BASE_DIRS include
+    FILES include/origo/devtools/ImGuiInput.h include/origo/devtools/ImGuiRenderer.h)
 origo_add_shaders(origo_imgui_renderer MANIFEST shaders/programs.json
     DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shaders/$<CONFIG>")
 origo_source_tree(origo_imgui_renderer .)
