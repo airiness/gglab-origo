@@ -71,7 +71,8 @@ else()
         tests/consumer/ScenePublicationTests.cpp tests/consumer/SceneStorageTests.cpp
         tests/consumer/SceneTestSupport.h tests/SceneShaderTests.cpp tests/SceneFrameStorageTests.cpp
         tests/SceneGpuTests.cpp tests/shaders/programs.json tests/shaders/ReadSceneTableWords.slang
-        tests/shaders/TableReadbackLayout.h tests/SceneSessionTests.cpp)
+        tests/shaders/TableReadbackLayout.h tests/SceneSessionTests.cpp
+        tests/SceneSessionAllocationTests.cpp)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)
