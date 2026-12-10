@@ -10,6 +10,7 @@ struct GeometryVertex
 {
     float4 position : SV_Position;
     nointerpolation float4 color : COLOR0;
+    float3 normal : TEXCOORD0;
 };
 
 [shader("vertex")]
@@ -30,6 +31,7 @@ GeometryVertex pullVertex(uint vertex: SV_VertexID)
     let material = materials[mapping.materialSlot];
 
     GeometryVertex output;
+    output.normal = float3(0);
     if (geometry.generation != instance.geometryGeneration ||
         (geometry.flags & SceneAbi::kGeometryHasData) == 0 ||
         material.generation != mapping.materialGeneration)
@@ -43,11 +45,29 @@ GeometryVertex pullVertex(uint vertex: SV_VertexID)
     float3 position = asfloat(mesh.Load3(geometry.positionOffsetBytes + index * 12));
     output.position = mul(view.worldToClip, mul(instance.objectToWorld, float4(position, 1)));
     output.color = float4(material.baseColor.rgb, 1);
+    if (view.lightEnabled != 0 && (geometry.flags & SceneAbi::kGeometryHasNormals) != 0)
+    {
+        let normal = asfloat(mesh.Load3(geometry.normalOffsetBytes + index * 12));
+        output.normal = normal.x * draw.normalToWorldX.xyz + normal.y * draw.normalToWorldY.xyz +
+                        normal.z * draw.normalToWorldZ.xyz;
+    }
     return output;
 }
 
 [shader("fragment")]
 float4 shadeGeometry(GeometryVertex vertex) : SV_Target
 {
-    return vertex.color;
+    if (view.lightEnabled == 0)
+    {
+        return vertex.color;
+    }
+    let lengthSquared = dot(vertex.normal, vertex.normal);
+    float diffuse = 0;
+    if (lengthSquared > 0)
+    {
+        diffuse =
+            saturate(dot(vertex.normal * rsqrt(lengthSquared), view.lightDirectionIntensity.xyz));
+    }
+    let light = view.ambientLight + view.lightDirectionIntensity.w * diffuse;
+    return float4(saturate(vertex.color.rgb * light), 1);
 }

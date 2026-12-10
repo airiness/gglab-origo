@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace origo::render::detail
@@ -249,6 +250,81 @@ namespace
         testDevice.Complete(scenePoint);
         Require(session->Close().canDestroy && !testDevice.HasBackendViolations(),
                 "Scene view resources did not settle cleanly");
+    }
+
+    void CheckLightingValidation(const SceneShaderArtifacts& shaders)
+    {
+        rhi::test::TestDevice fixture(rhi::BindlessDesc{128, 8});
+        auto scene = Take(RenderScene::Create({1, 2, 1, 2}));
+        const auto material = Take(scene.CreateMaterial({{1, 1, 1, 1}}));
+        const std::array sections{GeometrySection{0, 1, material}};
+        const GeometryDesc desc{3, 1, {}, {1, 1, 0}, sections};
+        constexpr std::array<glm::vec3, 3> positions{{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}};
+        constexpr std::array<uint32_t, 3> indices{0, 1, 2};
+        const auto unlit = Take(scene.CreateGeometry(desc, {positions, indices}));
+        const auto instance = Take(scene.CreateInstance({unlit}));
+        auto session = Take(SceneSession::Create(fixture.GetDevice(), scene, shaders));
+        SceneViewDesc view{.extent = {16, 16}, .directionalLight = SceneDirectionalLight{}};
+        const auto reject = [&](std::string_view field, SceneErrorKind kind,
+                                std::optional<InstanceId> identity = {})
+        {
+            const auto before = session->GetState();
+            const auto result = session->SubmitView(view);
+            const auto* error = std::get_if<SceneSessionError>(&result);
+            const auto* cause = error ? std::get_if<SceneError>(&error->cause) : nullptr;
+            const auto after = session->GetState();
+            Require(cause && error->kind == SceneSessionErrorKind::InvalidWork &&
+                        cause->kind == kind && cause->field == field &&
+                        (!identity || (std::get_if<InstanceId>(&cause->object) &&
+                                       std::get<InstanceId>(cause->object) == *identity)) &&
+                        !after.publishedRevision && after.sequence == 0 &&
+                        before.acceptedRevision == after.acceptedRevision &&
+                        fixture.GetSubmitAttempts() == 0,
+                    "Invalid lit view must identify its cause before publishing or enqueueing");
+        };
+        view.directionalLight->towardLight = {};
+        reject("lightDirection", SceneErrorKind::InvalidScene);
+        view.directionalLight->towardLight.x = std::numeric_limits<float>::infinity();
+        reject("lightDirection", SceneErrorKind::InvalidScene);
+        view.directionalLight = SceneDirectionalLight{};
+        view.directionalLight->ambient = -0.1f;
+        reject("lightIntensity", SceneErrorKind::InvalidScene);
+        view.directionalLight->ambient = std::numeric_limits<float>::max();
+        view.directionalLight->intensity = std::numeric_limits<float>::max();
+        reject("lightIntensity", SceneErrorKind::InvalidScene);
+        view.directionalLight = SceneDirectionalLight{};
+        reject("geometryNormals", SceneErrorKind::InvalidGeometry, instance);
+
+        constexpr glm::vec3 kNormal(0, 0, 1);
+        constexpr std::array normals{kNormal, kNormal, kNormal};
+        const auto lit = Take(scene.CreateGeometry(desc, {positions, indices, normals}));
+        auto thin = glm::mat4(1);
+        thin[2].z = 1e-9f;
+        Require(!scene.SetInstanceGeometry(instance, lit) && !scene.SetTransform(instance, thin),
+                "The CPU scene must still accept invertible affine transforms");
+        reject("normalMatrix", SceneErrorKind::InvalidTransform, instance);
+        Require(!scene.SetInstanceGeometry(instance, unlit) &&
+                    !scene.SetRasterEnabled(instance, false),
+                "Could not hide the mesh without normals");
+        {
+            const auto blank = Take(session->SubmitView(view));
+            Require(blank.raster.draws == 0, "Hidden unlit geometry cannot block a lit view");
+            fixture.Complete(blank.publication.point);
+        }
+        Require(!scene.SetInstanceGeometry(instance, lit) &&
+                    !scene.SetRasterEnabled(instance, true) &&
+                    !scene.SetTransform(instance, glm::mat4(1)),
+                "Could not fix the rejected instance");
+        const auto point = [&]
+        {
+            const auto frame = Take(session->SubmitView(view));
+            Require(frame.raster.draws == 1 && frame.raster.geometryUploads == 1,
+                    "A corrected lit view must draw the instance");
+            return frame.publication.point;
+        }();
+        fixture.Complete(point);
+        Require(!fixture.HasBackendViolations(), "Fake backend reported a lighting violation");
+        Require(session->Close().canDestroy, "The corrected lit view must settle cleanly");
     }
 
     void CheckPublishFailureClassification(const SceneShaderArtifacts& shaders)
@@ -594,11 +670,19 @@ try
     {
         CheckPublishFailureClassification(shaders);
     }
-    else if (test == "view-settlement")
+    else if (test == "view-settlement" || test == "lighting-validation")
     {
         const auto geometry = Load(directory / "Geometry.orsc");
         const auto composite = Load(directory / "Composite.orsc");
-        CheckViewSettlement({clear, scatter, probe, geometry, composite});
+        const SceneShaderArtifacts raster{clear, scatter, probe, geometry, composite};
+        if (test == "view-settlement")
+        {
+            CheckViewSettlement(raster);
+        }
+        else
+        {
+            CheckLightingValidation(raster);
+        }
     }
     else if (test == "destroy-pending")
     {

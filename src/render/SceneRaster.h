@@ -22,8 +22,9 @@ namespace origo::render::detail
 
     struct RasterInstance
     {
-        uint32_t slot;
+        InstanceId id;
         GeometryId geometry;
+        glm::mat4 objectToWorld;
         std::span<const GeometrySection> sections;
         std::reference_wrapper<const GeometryData> data;
     };

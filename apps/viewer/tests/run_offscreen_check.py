@@ -86,14 +86,26 @@ def verify_world(records, backend):
     device, = [record for record in records if record["event"] == "device"]
     require(device["backend"] == backend, "Viewer ran the wrong backend")
     frames = [record for record in records if record["event"] == "world-frame"]
-    require([frame["step"] for frame in frames] ==
+    basic, lighting = frames[:9], frames[9:]
+    require([frame["step"] for frame in basic] ==
             ["shared", "moved", "default-material", "hidden", "camera",
-             "rebind", "near-first", "far-first", "background"],
-            "unexpected world frame sequence")
-    require([frame["geometryUploads"] for frame in frames] == [1, 0, 0, 0, 0, 1, 0, 0, 0]
-            and [frame["geometryBytes"] for frame in frames] == [72, 0, 0, 0, 0, 72, 0, 0, 0]
-            and [frame["draws"] for frame in frames] == [4, 4, 4, 2, 2, 2, 4, 4, 0],
+             "rebind", "near-first", "far-first", "background"]
+            and not any(frame["directionalLight"] for frame in basic),
+            "unexpected unlit world frame sequence")
+    require([frame["geometryUploads"] for frame in basic] == [1, 0, 0, 0, 0, 1, 0, 0, 0]
+            and [frame["geometryBytes"] for frame in basic] == [72, 0, 0, 0, 0, 72, 0, 0, 0]
+            and [frame["draws"] for frame in basic] == [4, 4, 4, 2, 2, 2, 4, 4, 0],
             "unexpected geometry uploads or draws")
+    require([frame["step"] for frame in lighting] == ["lit-mirrored", "relight-mirrored", "lit-smooth"]
+            and all(frame["directionalLight"] for frame in lighting)
+            and [frame["geometryBytes"] for frame in lighting] == [120, 0, 120]
+            and [frame["draws"] for frame in lighting] == [2, 2, 1],
+            "unexpected lit frames, geometry uploads, or draws")
+    lit, relit, _ = lighting
+    require(lit["sceneRevision"] == relit["sceneRevision"] and relit["tableBytes"] == 0
+            and [sample["rgba"] for sample in lit["samples"][:2]] ==
+                [sample["rgba"] for sample in reversed(relit["samples"][:2])],
+            "reversing the light did not exchange the mirror pair's colors without a scene edit")
     require(frames[0]["tableBytes"] == frames[4]["tableBytes"] == 0
             and frames[1]["tableBytes"] == 112
             and frames[3]["sceneRevision"] == frames[4]["sceneRevision"]
@@ -153,7 +165,7 @@ def run(args):
             {"backend": args.backend, "validation": validation, "records": records}, indent=2) + "\n",
             encoding="utf-8")
     if args.world:
-        print(f"{args.backend}: scene color, geometry edits and reverse-Z pixels passed")
+        print(f"{args.backend}: scene color, edits, reverse-Z and directional light pixels passed")
     else:
         print(f"{args.backend}: 3 publications, 12 probes and 2 x 35 background pixels passed")
     return 0

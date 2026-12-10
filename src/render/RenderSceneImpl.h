@@ -64,6 +64,11 @@ namespace origo::render
         {
         }
 
+        [[nodiscard]] InstanceId GetInstanceId(uint32_t slot) const
+        {
+            return InstanceId(id, slot, instances[slot].generation);
+        }
+
         class SceneCandidate
         {
         public:

@@ -6,6 +6,7 @@
 #include <array>
 #include <memory>
 #include <numbers>
+#include <optional>
 
 namespace origo::render
 {
@@ -15,6 +16,15 @@ namespace origo::render
         struct SceneColorStorage;
     }
 
+    struct SceneDirectionalLight
+    {
+        // Finite, nonzero world-space direction from the surface toward the light.
+        glm::vec3 towardLight{0, 1, 0};
+        // Nonnegative linear scales; their sum must be representable as a finite float.
+        float ambient = 0.25f;
+        float intensity = 0.75f;
+    };
+
     struct SceneViewDesc
     {
         glm::mat4 worldToView{1.0f};
@@ -22,6 +32,9 @@ namespace origo::render
         float nearPlaneMeters = 0.1f;
         rhi::Extent2D extent{};
         std::array<float, 4> clearColor{0, 0, 0, 1};
+        // With a light, all raster-enabled geometry must have vertex normals.
+        // Without a light, draw material base colors directly.
+        std::optional<SceneDirectionalLight> directionalLight{};
     };
 
     struct SceneRasterStats

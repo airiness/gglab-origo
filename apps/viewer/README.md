@@ -15,8 +15,9 @@ scene inspector to see which scene submission produced the color used by the las
 Pass `--courtyard` to open the First World sculpture courtyard instead of the two-instance
 fixture. The scene has a standing torus, blocks and spheres on three plinths, and a paved ground.
 Its initial camera is oblique. Select a sculpture in the list to edit its position, visibility or
-section colors. The courtyard currently renders with unlit base colors; lighting and animation are
-not enabled yet.
+section colors. The courtyard uses ambient light and one shadowless directional light. Clear
+**Directional light** to compare against unlit base colors. The default two-instance fixture
+remains unlit.
 
 ## Build and run
 
@@ -58,8 +59,8 @@ ctest --test-dir build/viewer-standalone -C Develop -R 'origo-viewer-(window-set
 ```
 
 Add `--courtyard` to either Python command, with a fresh output directory, to verify the courtyard
-instead. It checks shared mesh residency, the opening in the ring, the unlit section colors, and
-that moving the amber block keeps its rotation, scale, and GPU identity.
+instead. It checks shared mesh residency, the opening in the ring, lit and unlit section colors,
+and that moving the amber block keeps its rotation, scale, and GPU identity.
 
 Pass `--offscreen-check` to run the fixed GPU scene sequence without a window.
 
@@ -91,7 +92,9 @@ installation, and report a skip if there is no suitable adapter.
 Run `--world-check` for the First World pixel fixture. It submits geometry and depth through
 the scene graph, then composites and reads the 128 × 96 output in a separate submission.
 It checks shared geometry, material overrides, instance and camera edits, and reverse-Z
-with both draw orders.
+with both draw orders. A separate lit fixture checks ambient and directional shading, mirrored
+and nonuniform transforms, and interpolated normals. Reversing the light must change pixels
+without a scene-table or geometry upload.
 
 Use the same runner commands above with `--world` and fresh evidence directories. This check
 also loads `Geometry.orsc` and `Composite.orsc` from the deployed `shaders/SceneShaders/` directory.

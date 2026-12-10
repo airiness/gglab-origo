@@ -27,6 +27,8 @@ namespace origo::viewer
         using Json = nlohmann::json;
         constexpr platform::ClientExtent kInitialExtent{1000, 780};
         constexpr auto kShutdownBudget = std::chrono::seconds(5);
+        constexpr render::SceneDirectionalLight kCourtyardLight{
+            {-0.45f, 0.84f, 0.55f}, 0.34f, 0.72f};
 
         std::string DescribeWindow(const platform::WindowError& error)
         {
@@ -243,7 +245,9 @@ namespace origo::viewer
                                     : ViewerScene::CreateRasterFixture()),
                   m_Camera(courtyard ? OrbitCamera::ForCourtyard() : OrbitCamera{}),
                   m_Draft(m_Scene.GetSelected().GetTranslation()),
-                  m_Session(Take(render::SceneSession::Create(device, m_Scene.GetScene(), shaders)))
+                  m_Session(
+                      Take(render::SceneSession::Create(device, m_Scene.GetScene(), shaders))),
+                  m_DirectionalLight(courtyard)
             {
                 ImGui::SetCurrentContext(m_Context.get());
                 auto& io = ImGui::GetIO();
@@ -419,7 +423,11 @@ namespace origo::viewer
                 ApplyEdit();
                 const auto probes = m_RequestProbe ? m_Scene.GetProbeRequests(m_ProbeSection)
                                                    : std::vector<render::SceneProbeRequest>{};
-                const auto view = m_Camera.GetView(m_Swapchain.GetInfo().extent);
+                auto view = m_Camera.GetView(m_Swapchain.GetInfo().extent);
+                if (m_DirectionalLight)
+                {
+                    view.directionalLight = kCourtyardLight;
+                }
                 auto result = m_Session->SubmitView(view, probes, m_Inspect);
                 if (const auto* error = std::get_if<render::SceneSessionError>(&result))
                 {
@@ -689,6 +697,12 @@ namespace origo::viewer
                     m_Camera.Reset();
                 }
                 Control("Reset camera");
+                if (!m_Scene.IsFixture())
+                {
+                    ImGui::SameLine();
+                    ImGui::Checkbox("Directional light", &m_DirectionalLight);
+                    Control("Directional light");
+                }
                 if (m_Scene.IsFixture())
                 {
                     for (const auto& instance : m_Scene.GetInstances())
@@ -1043,6 +1057,7 @@ namespace origo::viewer
                       {"colorRevision", m_ColorRevision},
                       {"geometryUploads", m_Raster.geometryUploads},
                       {"geometryBytes", m_Raster.geometryUploadBytes},
+                      {"directionalLight", view.directionalLight.has_value()},
                       {"rasterDraws", m_Raster.draws},
                       {"triangles", m_Raster.triangles},
                       {"worldToView", math::ToColumnMajorArray(view.worldToView)},
@@ -1165,6 +1180,7 @@ namespace origo::viewer
             bool m_RequestProbe = true;
             bool m_Edited = false;
             bool m_Inspect = false;
+            bool m_DirectionalLight = false;
             bool m_Minimized = false;
             bool m_Rebuild = false;
             bool m_Settling = false;

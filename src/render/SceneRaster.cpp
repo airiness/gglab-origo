@@ -5,10 +5,15 @@
 
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
+#include <origo/shader/BindlessAbi.h>
 #include <origo/shader/ShaderContainer.h>
 
+#include <glm/geometric.hpp>
+
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <numbers>
 
 namespace origo::render
@@ -38,6 +43,8 @@ namespace origo::render::detail
         constexpr rg::AccessUse kSampleColor{rg::Usage::Sampled,
                                              rhi::PipelineStage::FragmentShader};
         constexpr auto kGeometryFormat = rhi::TextureFormat::Rgba8Unorm;
+        static_assert(sizeof(SceneAbi::GeometryDrawIndices) <=
+                      shader::bindless::kPushDataSizeBytes);
         constexpr std::array kOutputFormats{
             rhi::TextureFormat::Rgba8Unorm, rhi::TextureFormat::Bgra8Unorm,
             rhi::TextureFormat::Rgba8Srgb, rhi::TextureFormat::Bgra8Srgb};
@@ -115,23 +122,89 @@ namespace origo::render::detail
                     .scissor = {0, 0, extent.width, extent.height}};
         }
 
+        using NormalColumns = std::array<shader::SharedVector<float, 4>, 3>;
+
+        std::optional<NormalColumns> EncodeNormalMatrix(const glm::mat4& transform)
+        {
+            const glm::dvec3 x{transform[0]};
+            const glm::dvec3 y{transform[1]};
+            const glm::dvec3 z{transform[2]};
+            const std::array cofactors{glm::cross(y, z), glm::cross(z, x), glm::cross(x, y)};
+            const double determinant = glm::dot(x, cofactors[0]);
+            if (determinant == 0 || !std::isfinite(determinant))
+            {
+                return std::nullopt;
+            }
+            const auto maxComponent = [](glm::dvec3 v)
+            { return std::max({std::abs(v.x), std::abs(v.y), std::abs(v.z)}); };
+            const double maxLinear = std::max({maxComponent(x), maxComponent(y), maxComponent(z)});
+            const double maxCofactor =
+                std::max({maxComponent(cofactors[0]), maxComponent(cofactors[1]),
+                          maxComponent(cofactors[2])});
+            const double maxInverse = maxCofactor / std::abs(determinant);
+            // Require margin for FP32 rounding in the matrix-vector product. RenderScene accepts
+            // a wider class of invertible affine transforms for the unlit path.
+            constexpr double kMaxCondition = 1.0 / (64.0 * std::numeric_limits<float>::epsilon());
+            if (maxInverse > std::numeric_limits<float>::max() ||
+                maxLinear * maxInverse > kMaxCondition)
+            {
+                return std::nullopt;
+            }
+            // A common positive scale preserves the inverse-transpose direction. Keep the
+            // determinant sign for mirrored instances and bound the largest coefficient by one.
+            const double signedScale = std::copysign(1.0, determinant) / maxCofactor;
+            NormalColumns result{};
+            for (size_t i = 0; i < result.size(); ++i)
+            {
+                const glm::vec3 column(cofactors[i] * signedScale);
+                result[i] = {{column.x, column.y, column.z, 0}};
+            }
+            return result;
+        }
+
+        std::optional<SceneError> EncodeLight(SceneAbi::SceneViewConstants& constants,
+                                              const SceneDirectionalLight& light)
+        {
+            if (!math::IsFinite(light.towardLight) || light.towardLight == glm::vec3(0))
+            {
+                return SceneError{SceneErrorKind::InvalidScene, "prepare view", "lightDirection"};
+            }
+            if (!std::isfinite(light.ambient) || !std::isfinite(light.intensity) ||
+                light.ambient < 0 || light.intensity < 0 ||
+                static_cast<double>(light.ambient) + light.intensity >
+                    std::numeric_limits<float>::max())
+            {
+                return SceneError{SceneErrorKind::InvalidScene, "prepare view", "lightIntensity"};
+            }
+            const glm::vec3 direction(glm::normalize(glm::dvec3(light.towardLight)));
+            constants.lightDirectionIntensity = {
+                {direction.x, direction.y, direction.z, light.intensity}};
+            constants.ambientLight = light.ambient;
+            constants.lightEnabled = 1;
+            return {};
+        }
+
         std::vector<std::byte> PackMesh(const GeometryData& data, const GeometryLayout& layout)
         {
             std::vector<std::byte> bytes(static_cast<size_t>(layout.sizeBytes));
-            const auto packVectors = [&](std::span<const glm::vec3> vectors, uint32_t offset)
+            const auto packVectors =
+                [&](std::span<const glm::vec3> vectors, uint32_t offset, bool normalize)
             {
                 auto* destination = bytes.data() + offset;
-                for (const auto& v : vectors)
+                for (const auto& input : vectors)
                 {
+                    // Normalize normals in FP64 so any accepted finite nonzero FP32 input
+                    // has unit length before GPU rounding or flush-to-zero.
+                    const auto v = normalize ? glm::vec3(glm::normalize(glm::dvec3(input))) : input;
                     const float components[]{v.x, v.y, v.z};
                     std::memcpy(destination, components, sizeof(components));
                     destination += sizeof(components);
                 }
             };
-            packVectors(data.positions, 0);
+            packVectors(data.positions, 0, false);
             const auto indices = std::as_bytes(std::span{data.triangleIndices});
             std::memcpy(bytes.data() + layout.indexOffsetBytes, indices.data(), indices.size());
-            packVectors(data.normals, layout.normalOffsetBytes);
+            packVectors(data.normals, layout.normalOffsetBytes, true);
             return bytes;
         }
     }
@@ -337,6 +410,31 @@ namespace origo::render::detail
         {
             return SceneError{SceneErrorKind::InvalidScene, "prepare view", "projection"};
         }
+        SceneAbi::SceneViewConstants constants{.worldToClip = EncodeMatrix(worldToClip)};
+        std::vector<NormalColumns> normalMatrices;
+        if (view.directionalLight)
+        {
+            if (const auto error = EncodeLight(constants, *view.directionalLight))
+            {
+                return *error;
+            }
+            normalMatrices.reserve(instances.size());
+            for (const auto& instance : instances)
+            {
+                if (instance.data.get().normals.empty())
+                {
+                    return SceneError{SceneErrorKind::InvalidGeometry, "prepare lit view",
+                                      "geometryNormals", instance.id};
+                }
+                const auto matrix = EncodeNormalMatrix(instance.objectToWorld);
+                if (!matrix)
+                {
+                    return SceneError{SceneErrorKind::InvalidTransform, "prepare lit view",
+                                      "normalMatrix", instance.id};
+                }
+                normalMatrices.push_back(*matrix);
+            }
+        }
         auto color = AcquireColor(extent);
         if (const auto* error = std::get_if<SceneError>(&color))
         {
@@ -395,8 +493,7 @@ namespace origo::render::detail
         {
             indices[i] = views[i].GetIndex().GetValue();
         }
-        const SceneAbi::SceneViewConstants constants{
-            EncodeSceneRoot(tables, indices, revision, sequence), EncodeMatrix(worldToClip)};
+        constants.scene = EncodeSceneRoot(tables, indices, revision, sequence);
         const auto align = m_Device.GetBindlessInfo()->constantOffsetAlignmentBytes;
         const uint64_t sizeBytes = ((sizeof(constants) + align - 1) / align) * align;
         rhi::BufferDesc desc{sizeBytes, rhi::MemoryUsage::Dynamic, rhi::BufferUsage::ConstantBuffer,
@@ -418,8 +515,9 @@ namespace origo::render::detail
         frame.root.emplace(
             SceneRootBinding({buffer.owner.GetHandle(), buffer.imported, sizeBytes}, views));
         const auto root = frame.root->Import(graph, imports, "Scene View");
-        const auto constant =
-            graph.Read(pass, root, {rg::Usage::ConstantBuffer, kVertex}, frame.root->GetSlice());
+        const auto constant = graph.Read(
+            pass, root, {rg::Usage::ConstantBuffer, kVertex | rhi::PipelineStage::FragmentShader},
+            frame.root->GetSlice());
         const auto tableRead = [&](size_t i)
         {
             return graph.Read(pass, versions[i], {rg::Usage::ShaderResource, kVertex},
@@ -439,17 +537,23 @@ namespace origo::render::detail
             rhi::DrawArguments arguments;
         };
         std::vector<Draw> draws;
-        for (const auto& instance : instances)
+        constexpr NormalColumns kUnlit{};
+        for (size_t i = 0; i < instances.size(); ++i)
         {
+            const auto& instance = instances[i];
+            const auto& normal = view.directionalLight ? normalMatrices[i] : kUnlit;
             const auto mesh = std::ranges::find(meshes, instance.geometry, &MeshRead::id);
             for (uint32_t sectionIndex = 0; sectionIndex < instance.sections.size(); ++sectionIndex)
             {
                 const auto& section = instance.sections[sectionIndex];
                 // The shader vertex ID starts at zero for each direct draw.
                 draws.push_back(
-                    {{.instanceSlot = instance.slot,
+                    {{.instanceSlot = instance.id.GetSlot(),
                       .sectionIndex = sectionIndex,
-                      .firstIndex = 3 * section.firstTriangle},
+                      .firstIndex = 3 * section.firstTriangle,
+                      .normalToWorldX = normal[0],
+                      .normalToWorldY = normal[1],
+                      .normalToWorldZ = normal[2]},
                      {*mesh->read, rhi::DescriptorKind::RawBufferSrv,
                       offsetof(SceneAbi::GeometryDrawIndices, geometryData), mesh->range},
                      DrawArguments(extent, 3 * section.triangleCount)});

@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #define ORIGO_SCENE_UINT std::uint32_t
+#define ORIGO_SCENE_FLOAT float
 #define ORIGO_SCENE_FLOAT4 ::origo::shader::SharedVector<float, 4>
 #define ORIGO_SCENE_MATRIX ::origo::shader::ColumnMajorFloat4x4
 #define ORIGO_SCENE_SHARED(Name) struct alignas(16) Name
@@ -17,6 +18,7 @@ struct OrigoSharedAttribute
 };
 // clang-format on
 #define ORIGO_SCENE_UINT uint
+#define ORIGO_SCENE_FLOAT float
 #define ORIGO_SCENE_FLOAT4 float4
 #define ORIGO_SCENE_MATRIX column_major float4x4
 #define ORIGO_SCENE_TYPE(Name) "SceneAbi::" #Name
@@ -118,6 +120,11 @@ namespace SceneAbi
     {
         SceneRoot scene;
         ORIGO_SCENE_MATRIX worldToClip;
+        ORIGO_SCENE_FLOAT4 lightDirectionIntensity;
+        ORIGO_SCENE_FLOAT ambientLight;
+        ORIGO_SCENE_UINT lightEnabled;
+        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT padding1;
     };
 
     ORIGO_SCENE_SHARED(GeometryDrawIndices)
@@ -126,6 +133,9 @@ namespace SceneAbi
         ORIGO_SCENE_UINT instanceSlot;
         ORIGO_SCENE_UINT sectionIndex;
         ORIGO_SCENE_UINT firstIndex;
+        ORIGO_SCENE_FLOAT4 normalToWorldX;
+        ORIGO_SCENE_FLOAT4 normalToWorldY;
+        ORIGO_SCENE_FLOAT4 normalToWorldZ;
     };
 
     ORIGO_SCENE_SHARED(CompositeIndices)
@@ -178,6 +188,7 @@ namespace SceneAbi
 }
 
 #undef ORIGO_SCENE_UINT
+#undef ORIGO_SCENE_FLOAT
 #undef ORIGO_SCENE_FLOAT4
 #undef ORIGO_SCENE_MATRIX
 #undef ORIGO_SCENE_SHARED

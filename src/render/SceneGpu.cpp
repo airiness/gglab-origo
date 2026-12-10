@@ -528,7 +528,8 @@ namespace origo::render::detail
                     return SceneError{SceneErrorKind::InvalidGeometry, "prepare view",
                                       "geometryData", instance->geometry};
                 }
-                instances.push_back({slot, instance->geometry, geometry.sections, *geometry.data});
+                instances.push_back({scene.GetInstanceId(slot), instance->geometry,
+                                     instance->objectToWorld, geometry.sections, *geometry.data});
             }
             auto status = m_Gpu.m_Raster->AddPass(
                 working->raster.emplace(), graph, working->imports, working->callbacks, *m_View,

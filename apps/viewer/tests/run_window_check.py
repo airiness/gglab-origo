@@ -260,8 +260,8 @@ class Driver:
         require(previous["worldToView"] == initial["worldToView"], "reset did not restore the camera")
 
     def check_courtyard(self, initial):
-        require(initial["preset"] == "First World courtyard" and initial["uploads"] == [9, 5, 8, 25]
-                and initial["geometryUploads"] == 5 and initial["geometryBytes"] == 74664
+        require(initial["preset"] == "First World courtyard" and initial["directionalLight"]
+                and initial["uploads"] == [9, 5, 8, 25] and initial["geometryUploads"] == 5 and initial["geometryBytes"] == 74664
                 and initial["rasterDraws"] == 25 and initial["triangles"] == 4250,
                 "courtyard did not draw all nine instances from five resident meshes")
         ring = self.wait("standing ring probe", lambda: self.event("window-probe",
@@ -269,20 +269,34 @@ class Driver:
         require(ring["key"] == "standing-ring" and ring["section"] == 0 and ring["rasterEnabled"],
                 "courtyard did not probe the standing ring first")
 
-        # Interior points on the unlit palette, away from outlines and the overlay.
+        # Interior points away from silhouettes and the overlay: position, lit, unlit.
         block_top = (-3.4, 2.259, -0.15)
-        paving = [66, 77, 79]
-        points = [((1.162, 2.68, -0.445), [66, 177, 166]),  # ring rim
-                  ((0, 2.68, -0.65), BACKGROUND),           # open ring center
-                  ((3.25, 1.88, -1.2), [154, 184, 212]),   # main orb
-                  ((2.55, 0.6048, 2), [224, 184, 114]),    # shared orb with override
-                  (block_top, [224, 184, 114]),           # block top
-                  ((-1.9, 0.784, 2.15), [224, 184, 114]),  # shared block
-                  ((0.5, 1.30, 0.1), [134, 129, 120]),     # plinth cap
-                  ((0, 0.5, 0.47), [91, 96, 101]),         # plinth side
-                  ((0, 0, 3.5), paving)]                 # paving
-        self.verify_pixels("courtyard", [project(initial, *p) for p, _ in points],
-                           [color for _, color in points])
+        paving = [61, 73, 75]
+        points = [((1.162, 2.68, -0.445), [59, 157, 147], [66, 177, 166]),  # ring rim
+                  ((0, 2.68, -0.65), BACKGROUND, BACKGROUND),               # open ring center
+                  ((3.25, 1.88, -1.2), [148, 179, 206], [154, 184, 212]),  # main orb
+                  ((2.55, 0.6048, 2), [222, 182, 113], [224, 184, 114]),   # shared orb with override
+                  (block_top, [213, 175, 109], [224, 184, 114]),            # block top
+                  ((-1.9, 0.784, 2.15), [213, 175, 109], [224, 184, 114]), # shared block
+                  ((0.5, 1.30, 0.1), [127, 122, 114], [134, 129, 120]),     # plinth cap
+                  ((0, 0.5, 0.47), [77, 81, 85], [91, 96, 101]),           # plinth side
+                  ((0, 0, 3.5), paving, [66, 77, 79])]                     # paving
+        locations = [project(initial, *p) for p, _, _ in points]
+        self.verify_pixels("courtyard-lit", locations, [lit for _, lit, _ in points])
+        for enabled in (False, True):
+            start = len(self.records)
+            self.click("Directional light")
+            view = self.wait("light toggle", lambda: self.event("window-publication", start,
+                lambda entry: entry["directionalLight"] == enabled))
+            require(view["revision"] == initial["revision"] and not view["bytes"]
+                    and not view["geometryUploads"] and view["rasterDraws"] == initial["rasterDraws"]
+                    and view["worldToView"] == initial["worldToView"],
+                    "light toggle changed the camera, scene tables or resident geometry")
+            self.check_pair(view)
+            if enabled:
+                self.verify_pixels("courtyard-relit", locations, [lit for _, lit, _ in points])
+            else:
+                self.verify_pixels("courtyard-unlit", locations, [unlit for _, _, unlit in points])
 
         self.click("Inspect graphs")
         start = len(self.records)
@@ -318,8 +332,9 @@ class Driver:
             self.check_courtyard(initial)
             self.finish()
             return
-        require(initial["rasterDraws"] == 4 and initial["triangles"] == 4 and initial["geometryBytes"] == 72,
-                "initial view did not draw both sections and upload the shared geometry once")
+        require(not initial["directionalLight"] and initial["rasterDraws"] == 4
+                and initial["triangles"] == 4 and initial["geometryBytes"] == 72,
+                "initial unlit view did not draw both sections and upload the shared geometry once")
         self.probe_group(initial, 3)
         self.check_pixels("initial", initial)
         self.check_camera(initial)
@@ -447,7 +462,7 @@ def run(args):
                            for path in artifacts},
                 "records": [record for record in driver.records if record["event"] != "control"]}
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    checks = ("courtyard composition, selection, and GPU readback" if args.courtyard else
+    checks = ("courtyard lighting, composition, selection, and GPU readback" if args.courtyard else
               "camera, edits, GPU readback, graph pairing, resize and restore")
     print(f"{args.backend}: {checks} passed"
           + (" with window pixel checks" if args.window_pixels else ""))

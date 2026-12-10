@@ -12,8 +12,14 @@ namespace origo::viewer
 {
     inline std::string Describe(const render::SceneError& error)
     {
-        return std::format("{}: {} (scene error {})", error.operation, error.field,
-                           static_cast<int>(error.kind));
+        auto text = std::format("{}: {} (scene error {})", error.operation, error.field,
+                                static_cast<int>(error.kind));
+        if (const auto* instance = std::get_if<render::InstanceId>(&error.object))
+        {
+            text += std::format(" [instance {}:{}:{}]", instance->GetSceneId(), instance->GetSlot(),
+                                instance->GetGeneration());
+        }
+        return text;
     }
 
     inline std::string Describe(const rhi::RhiError& error)

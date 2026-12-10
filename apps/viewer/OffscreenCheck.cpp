@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <limits>
 #include <thread>
 
 namespace origo::viewer
@@ -526,6 +527,7 @@ namespace origo::viewer
                   {"geometryBytes", frame.raster.geometryUploadBytes},
                   {"draws", frame.raster.draws},
                   {"triangles", frame.raster.triangles},
+                  {"directionalLight", view.directionalLight.has_value()},
                   {"samples", records}});
             return publication;
         }
@@ -664,6 +666,59 @@ namespace origo::viewer
             CheckWorldFrame(device, session, view, "background",
                             {{65, 50, kBackground}, {88, 42, kBackground}}, 0, 0);
         }
+
+        void CheckWorldLighting(render::RenderScene& scene, render::SceneSession& session,
+                                rhi::Device& device)
+        {
+            const auto material = Take(scene.CreateMaterial({{1, 0.5f, 0.25f, 1}}));
+            constexpr std::array<glm::vec3, 4> positions{
+                {{-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-1, 1, 0}}};
+            constexpr std::array<uint32_t, 6> indices{0, 1, 2, 0, 2, 3};
+            const std::array sections{render::GeometrySection{0, 2, material}};
+            const render::GeometryDesc desc{4, 2, {-1, -1, 0}, {1, 1, 0}, sections};
+            // An accepted finite normal whose squared length overflows in FP32.
+            constexpr float kLargeNormal = std::numeric_limits<float>::max() / 2;
+            constexpr glm::vec3 kDiagonal{kLargeNormal, 0, kLargeNormal};
+            constexpr std::array normals{kDiagonal, kDiagonal, kDiagonal, kDiagonal};
+            const auto shared = Take(scene.CreateGeometry(desc, {positions, indices, normals}));
+            auto stretched = PlaceQuad(-2, -4);
+            stretched[2].z = 2;
+            auto mirrored = stretched;
+            mirrored[0].x = -1;
+            mirrored[3].x = 2;
+            const auto left = Take(scene.CreateInstance({shared, stretched}));
+            const auto right = Take(scene.CreateInstance({shared, mirrored}));
+            render::SceneViewDesc view{.extent = {128, 96},
+                                       .clearColor = kClearColor,
+                                       .directionalLight =
+                                           render::SceneDirectionalLight{{2, 0, 0}, 0.25f, 0.5f}};
+            // Inverse transpose maps (1,0,1) to (1,0,0.5) on the left and (-1,0,0.5) on the right.
+            constexpr Pixel kFacing{178, 89, 44, 255};
+            constexpr Pixel kAmbient{64, 32, 16, 255};
+            const auto lit = CheckWorldFrame(
+                device, session, view, "lit-mirrored",
+                {{40, 48, kFacing}, {88, 48, kAmbient}, {64, 48, kBackground}}, 1, 2);
+            view.directionalLight->towardLight.x = -2;
+            const auto relit = CheckWorldFrame(
+                device, session, view, "relight-mirrored",
+                {{40, 48, kAmbient}, {88, 48, kFacing}, {64, 48, kBackground}}, 0, 2);
+            Require(relit.revision == lit.revision && relit.uploadBytes == 0,
+                    "Changing the view light must not publish scene edits");
+
+            constexpr glm::vec3 kFacingX(1, 0, 0);
+            constexpr glm::vec3 kFacingZ(0, 0, 1);
+            constexpr std::array smoothNormals{kFacingX, kFacingZ, kFacingZ, kFacingX};
+            const auto smooth =
+                Take(scene.CreateGeometry(desc, {positions, indices, smoothNormals}));
+            Require(!scene.SetInstanceGeometry(left, smooth) &&
+                        !scene.SetTransform(left, PlaceQuad(0, -4)) &&
+                        !scene.SetRasterEnabled(right, false),
+                    "Could not switch to interpolated normals");
+            view.directionalLight->towardLight.x = 1;
+            // Interpolate normals and normalize at the fragment, rather than interpolating color.
+            CheckWorldFrame(device, session, view, "lit-smooth",
+                            {{62, 48, {164, 82, 41, 255}}, {69, 48, {108, 54, 27, 255}}}, 1, 1);
+        }
     }
 
     namespace
@@ -714,5 +769,8 @@ namespace origo::viewer
         auto scene = Take(render::RenderScene::Create({6, 4, 5, 16}));
         RunCheckedScene(device, scene, shaders, [&](render::SceneSession& session)
                         { CheckWorldSequence(scene, session, device); });
+        auto lighting = Take(render::RenderScene::Create({2, 2, 1, 2}));
+        RunCheckedScene(device, lighting, shaders, [&](render::SceneSession& session)
+                        { CheckWorldLighting(lighting, session, device); });
     }
 }
