@@ -15,6 +15,8 @@ add_executable(origo-viewer
 )
 if(WIN32)
     target_sources(origo-viewer PRIVATE
+        OrbitCamera.cpp
+        OrbitCamera.h
         win32/ExecutableDirectory.cpp
         win32/ExecutableDirectory.h
         win32/WindowHost.cpp

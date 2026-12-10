@@ -164,7 +164,7 @@ namespace origo::viewer
             {
                 const auto shaderDirectory = GetExecutableDirectory() / "shaders";
                 const auto shaders = SceneShaders::Load(shaderDirectory / "SceneShaders",
-                                                        options.action == Action::World);
+                                                        window || options.action == Action::World);
                 if (window)
                 {
                     RunWindow(*window, *surface, device, shaders.GetArtifacts(),

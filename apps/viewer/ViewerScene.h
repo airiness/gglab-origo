@@ -24,6 +24,8 @@ namespace origo::viewer
         std::string_view name;
         render::InstanceId id;
         glm::vec3 translation;
+        bool rasterEnabled = true;
+        std::array<std::optional<render::MaterialId>, 2> overrides{};
     };
 
     // Application state shared by the fixed check and the property panel.
@@ -31,6 +33,7 @@ namespace origo::viewer
     {
     public:
         static ViewerScene Create();
+        static ViewerScene CreateRasterFixture();
 
         [[nodiscard]] render::RenderScene& GetScene() { return m_Scene; }
         [[nodiscard]] const std::array<SceneInstance, 2>& GetInstances() const
@@ -51,8 +54,12 @@ namespace origo::viewer
         void Select(InstanceKey key) { m_Selected = key; }
         [[nodiscard]] std::optional<render::SceneError>
         SetSelectedTranslation(glm::vec3 translation);
+        [[nodiscard]] std::optional<render::SceneError> SetSelectedRasterEnabled(bool enabled);
+        [[nodiscard]] std::optional<render::SceneError>
+        SetSelectedMaterialOverride(uint32_t section, std::optional<render::MaterialId> material);
 
     private:
+        static ViewerScene Create(bool withGeometry);
         friend struct tests::ViewerSceneTestAccess;
         ViewerScene(render::RenderScene scene, std::array<SceneInstance, 2> instances,
                     render::GeometryId geometry, std::array<render::MaterialId, 2> materials);

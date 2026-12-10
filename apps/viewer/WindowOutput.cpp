@@ -14,10 +14,12 @@ namespace origo::viewer
         constexpr rg::ExecutionCapabilities kAttachments{.attachmentLoadStore = true};
     }
 
-    void WindowOutput::Render(const render::ScenePublishReceipt& publication, bool inspect,
-                              devtools::ImGuiRenderer* renderer, const ImDrawData* draws)
+    void WindowOutput::Render(render::SceneSession& session, render::SceneViewReceipt view,
+                              bool inspect, devtools::ImGuiRenderer* renderer,
+                              const ImDrawData* draws)
     {
         Require(!IsPending(), "Output submission still holds a swapchain image");
+        const auto& publication = view.publication;
         m_SceneSequenceWithoutOutput = publication.sequence;
         m_AcquireStatus.reset();
         const auto info = m_Swapchain.GetInfo();
@@ -29,9 +31,13 @@ namespace origo::viewer
                                         {info.extent.width, info.extent.height, info.format,
                                          rhi::TextureUsage::ColorAttachment},
                                         {});
-        const auto clear = graph.AddPass("Clear Viewer background", rg::PassKind::Graphics);
-        auto color = graph.UseAttachment(
-            clear, target, {}, {.clearColor = {16.0f / 255, 24.0f / 255, 32.0f / 255, 1}});
+        auto color = Take(session.AddCompositePass(
+            graph, imports, callbacks, view.color,
+            {target, info.extent, info.format, render::SceneOutputEncoding::Srgb}));
+        const auto source = imports.front();
+        const auto producer = source.state.get().GetLastUse();
+        Require(producer && producer->GetValue() == publication.point.GetValue(),
+                "Output source point does not match its scene submission");
         std::optional<devtools::ImGuiDrawPass> overlay;
         if (renderer && draws)
         {
@@ -45,10 +51,15 @@ namespace origo::viewer
         }
         graph.Export(color.version, {rg::Usage::Present}, rg::TextureRange{});
         const auto plan = Take(graph.Compile(kAttachments));
+        const auto& ranges = plan.GetResources()[source.resource].initial.ranges;
+        Require(ranges.size() == 1 && ranges.front().contentRevision &&
+                    *ranges.front().contentRevision == view.color.GetContentRevision(),
+                "Output did not import the submitted Scene Color revision");
         auto pending = std::make_unique<OutputSubmission>(
             OutputSubmission{publication.sceneId,
                              publication.sequence,
-                             publication.point,
+                             *producer,
+                             *ranges.front().contentRevision,
                              publication.point,
                              info,
                              {},
@@ -70,6 +81,7 @@ namespace origo::viewer
             throw std::runtime_error("acquire output submission: " + Describe(*error));
         }
         m_CancelImage.emplace(std::get<rhi::AcquiredImage>(std::move(acquired)));
+        m_Color.emplace(std::move(view.color));
         const bool suboptimal = m_CancelImage->IsSuboptimal();
         auto recorded = rg::RecordWindowed(plan, m_Device, m_Swapchain, std::move(*m_CancelImage),
                                            imports, callbacks);
@@ -101,6 +113,7 @@ namespace origo::viewer
             {
                 m_CancelBatch.reset();
                 m_Vertices.reset();
+                m_Color.reset();
             }
             throw std::runtime_error("submit output submission: " + Describe(*error));
         }
@@ -112,6 +125,8 @@ namespace origo::viewer
                                pending->graph ? &pending->graph->synchronization : nullptr);
         m_CancelBatch.reset();
         m_Vertices.reset();
+        // SubmitWindow records the real GPU read point before the CPU lease is released.
+        m_Color.reset();
         m_Last = std::move(pending);
         m_SceneSequenceWithoutOutput.reset();
         m_Rebuild = suboptimal;
@@ -173,6 +188,7 @@ namespace origo::viewer
             }
             m_CancelBatch.reset();
             m_Vertices.reset();
+            m_Color.reset();
             if (auto* returned = std::get_if<rhi::ReturnedImage>(&result))
             {
                 SettleReturn(returned->point, std::move(returned->image));
@@ -202,10 +218,12 @@ namespace origo::viewer
                 }
                 m_CancelImage.reset();
                 m_CancelList.reset();
+                m_Color.reset();
                 throw std::runtime_error(Describe(*error));
             }
             m_CancelImage.reset();
             m_CancelList.reset();
+            m_Color.reset();
             if (auto* returned = std::get_if<rhi::ReturnedImage>(&result))
             {
                 SettleReturn(returned->point, std::move(returned->image));

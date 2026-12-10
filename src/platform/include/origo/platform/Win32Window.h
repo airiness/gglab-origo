@@ -62,6 +62,9 @@ namespace origo::platform
         // One unit per wheel detent, positive to the right and up.
         float deltaX;
         float deltaY;
+        // Client coordinates carried by the wheel message, not the last pointer move.
+        int32_t x;
+        int32_t y;
     };
 
     struct PointerLeft

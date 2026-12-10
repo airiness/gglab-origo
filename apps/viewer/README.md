@@ -1,10 +1,16 @@
 # Origo Viewer
 
-The standalone reference Viewer publishes a two-instance scene and displays its GPU state in a
-Win32 window. Select **Right**, enter **5** in the **X** translation field, and choose **Apply**.
-The last edit should show a 112-byte upload and its readback should show Right's transformed point
-at `(6, 2, 3, 1)` while Left remains at `(-1, 2, 3, 1)`. **Read GPU** requests a fresh probe group.
-**Inspect graphs** shows the Scene Submission and Output Submission graphs with their own queue points.
+The standalone reference Viewer renders two instances of a shared mesh in a Win32 window.
+In the viewport, left-drag to orbit, middle- or right-drag to pan, and scroll to zoom.
+**Reset camera** restores the initial view. Pointer input over the property panel edits the UI
+instead of moving the camera.
+
+Select **Right**, enter **5** in the **X** translation field, and choose **Apply**. The mesh moves,
+the last edit shows a 112-byte upload, and the GPU readback reports Right's transformed point
+at `(6, 2, 3, 1)` while Left stays at `(-1, 2, 3, 1)`. Use **Raster enabled** to hide the selected
+instance, or pick **Default**, **Red**, or **Green** for either section. **Read GPU** requests a
+fresh probe group. **Inspect graphs** shows both submissions; select **Output source** in the
+scene inspector to see which scene submission produced the color used by the last output.
 
 ## Build and run
 
@@ -29,17 +35,18 @@ relative to the executable. Keep both directories next to the executable along w
 
 ## Verification
 
-The window checker drives the actual property controls, verifies GPU values from the same scene submission and
-graph records, and exercises resize, minimize, restore, and close. It saves the native validation
-log and JSON manifest in a new directory for each backend.
+The window checker drives the camera and property controls, compares GPU probes with their scene
+and output submissions, and exercises resize, minimize, restore, and close. It saves a native
+validation log and a JSON manifest with shader and executable hashes. Pass `--window-pixels` to
+also sample the Win32 window's composed client image. Each backend needs a new output directory.
 
 ```powershell
 python -B apps/viewer/tests/run_window_check.py `
     --viewer build/viewer-standalone/Develop/origo-viewer.exe --backend vulkan `
-    --output build/viewer-standalone/window-vulkan
+    --window-pixels --output build/viewer-standalone/window-vulkan
 python -B apps/viewer/tests/run_window_check.py `
     --viewer build/viewer-standalone/Develop/origo-viewer.exe --backend d3d12 `
-    --output build/viewer-standalone/window-d3d12
+    --window-pixels --output build/viewer-standalone/window-d3d12
 ctest --test-dir build/viewer-standalone -C Develop -R origo-viewer-window-settlement --output-on-failure
 ```
 

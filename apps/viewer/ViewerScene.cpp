@@ -27,12 +27,28 @@ namespace origo::viewer
 
     ViewerScene ViewerScene::Create()
     {
+        return Create(false);
+    }
+
+    ViewerScene ViewerScene::CreateRasterFixture()
+    {
+        return Create(true);
+    }
+
+    ViewerScene ViewerScene::Create(bool withGeometry)
+    {
         auto scene = Take(render::RenderScene::Create({2, 1, 2, 4}));
         const auto red = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
         const auto green = Take(scene.CreateMaterial({{0, 1, 0, 1}}));
         const std::array sections{render::GeometrySection{0, 1, red},
                                   render::GeometrySection{1, 1, green}};
-        const auto geometry = Take(scene.CreateGeometry({4, 2, {0, 0, 0}, {1, 1, 0}, sections}));
+        constexpr std::array<glm::vec3, 4> positions{
+            {{-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-1, 1, 0}}};
+        constexpr std::array<uint32_t, 6> indices{0, 1, 2, 0, 2, 3};
+        const auto geometry =
+            withGeometry ? Take(scene.CreateGeometry({4, 2, {-1, -1, 0}, {1, 1, 0}, sections},
+                                                     {positions, indices}))
+                         : Take(scene.CreateGeometry({4, 2, {0, 0, 0}, {1, 1, 0}, sections}));
         constexpr glm::vec3 left{-2, 0, 0};
         constexpr glm::vec3 right{2, 0, 0};
         const auto leftId = Take(scene.CreateInstance({geometry, Translate(left)}));
@@ -80,6 +96,30 @@ namespace origo::viewer
             return error;
         }
         instance.translation = translation;
+        return {};
+    }
+
+    std::optional<render::SceneError> ViewerScene::SetSelectedRasterEnabled(bool enabled)
+    {
+        auto& instance = m_Instances.at(FindInstanceIndex(m_Selected));
+        if (auto error = m_Scene.SetRasterEnabled(instance.id, enabled))
+        {
+            return error;
+        }
+        instance.rasterEnabled = enabled;
+        return {};
+    }
+
+    std::optional<render::SceneError>
+    ViewerScene::SetSelectedMaterialOverride(uint32_t section,
+                                             std::optional<render::MaterialId> material)
+    {
+        auto& instance = m_Instances.at(FindInstanceIndex(m_Selected));
+        if (auto error = m_Scene.SetMaterialOverride(instance.id, section, material))
+        {
+            return error;
+        }
+        instance.overrides.at(section) = material;
         return {};
     }
 
