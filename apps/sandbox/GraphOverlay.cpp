@@ -7,6 +7,7 @@
 #include <origo/devtools/GraphInspector.h>
 
 #include <iostream>
+#include <utility>
 
 namespace origo::sandbox
 {
@@ -70,68 +71,6 @@ namespace origo::sandbox
         using Kind = rhi::DescriptorKind;
         using SandboxOverlayAbi::CompositePush;
         constexpr uint64_t kAcquireNs = 50'000'000;
-
-        rhi::PresentStatus Present(rhi::Swapchain& swapchain, rhi::PresentableImage image)
-        {
-            std::optional pending(std::move(image));
-            for (;;)
-            {
-                auto result = swapchain.Present(std::move(*pending));
-                if (auto* retry = std::get_if<rhi::PresentNotEnqueued>(&result))
-                {
-                    pending.emplace(std::move(retry->image));
-                    continue;
-                }
-                return Take(std::move(result));
-            }
-        }
-
-        void CancelWindow(rhi::Swapchain& swapchain, rg::ExecutionBatch& batch)
-        {
-            for (;;)
-            {
-                auto result = batch.CancelWindow();
-                if (std::holds_alternative<rg::ReturnNotEnqueued>(result))
-                {
-                    continue;
-                }
-                if (auto* returned = std::get_if<rhi::ReturnedImage>(&result))
-                {
-                    static_cast<void>(Present(swapchain, std::move(returned->image)));
-                }
-                else if (const auto* error = std::get_if<rhi::RhiError>(&result))
-                {
-                    Check(*error);
-                }
-                return;
-            }
-        }
-
-        void ReturnAcquisition(rhi::Swapchain& swapchain, rhi::AcquiredImage image)
-        {
-            std::optional pending(std::move(image));
-            std::optional<rhi::CommandList> list;
-            for (;;)
-            {
-                auto result = list ? swapchain.CancelAcquired(std::move(*pending), std::move(*list))
-                                   : swapchain.CancelAcquired(std::move(*pending));
-                if (auto* retry = std::get_if<rhi::CancelNotEnqueued>(&result))
-                {
-                    pending.emplace(std::move(retry->image));
-                    list.emplace(std::move(retry->list));
-                    continue;
-                }
-                if (auto* returned = std::get_if<rhi::ReturnedImage>(&result))
-                {
-                    static_cast<void>(Present(swapchain, std::move(returned->image)));
-                }
-                else if (const auto* error = std::get_if<rhi::RhiError>(&result))
-                {
-                    Check(*error);
-                }
-                return;
-            }
-        }
 
         rhi::DrawArguments Draw(uint32_t count, rhi::Extent2D extent, rhi::Scissor scissor)
         {
@@ -276,6 +215,10 @@ namespace origo::sandbox
 
     std::optional<rhi::PresentStatus> GraphOverlay::Impl::RenderWindow(rhi::Swapchain& swapchain)
     {
+        if (HasPendingWindowWork())
+        {
+            return SettleWindow(swapchain);
+        }
         if (lastWindowUse)
         {
             Wait(device, *lastWindowUse);
@@ -291,7 +234,7 @@ namespace origo::sandbox
                                               {info.extent.width, info.extent.height, info.format,
                                                rhi::TextureUsage::ColorAttachment},
                                               {});
-        const auto output = BuildOutput(frame, target, &menuDraws, info.extent);
+        auto output = BuildOutput(frame, target, &menuDraws, info.extent);
         frame.graph.Export(output.color.version, {rg::Usage::Present}, rg::TextureRange{});
         const auto plan = Take(frame.graph.Compile(kAttachments));
         // Copy logical metadata before acquiring an image; attach the resolved recording on submit.
@@ -310,65 +253,108 @@ namespace origo::sandbox
                                            frame.callbacks);
         if (const auto* error = std::get_if<rhi::RhiError>(&recorded))
         {
-            ReturnAcquisition(swapchain, std::move(image));
+            windowImage.SetAcquiredForReturn(std::move(image));
             Check(*error);
         }
-        auto batch = Take(std::move(recorded));
-        if (auto error = batch.GetRecordingError())
+        windowBatch.emplace(Take(std::move(recorded)));
+        if (output.vertices)
         {
-            CancelWindow(swapchain, batch);
-            Check(error);
+            windowVertices.emplace(std::move(*output.vertices));
         }
-        auto submission = batch.SubmitWindow();
+        Check(windowBatch->GetRecordingError());
+        auto submission = windowBatch->SubmitWindow();
         if (const auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&submission))
         {
-            CancelWindow(swapchain, batch);
             Check(rejected->error);
         }
-        if (const auto* error = std::get_if<rhi::RhiError>(&submission);
-            error && error->kind != rhi::RhiErrorKind::DeviceLost &&
-            error->kind != rhi::RhiErrorKind::ExecutionUnknown)
+        if (const auto* error = std::get_if<rhi::RhiError>(&submission))
         {
-            CancelWindow(swapchain, batch);
+            if (!windowBatch->HasPendingList())
+            {
+                windowBatch.reset();
+                windowVertices.reset();
+            }
+            Check(*error);
         }
         auto submitted = Take(std::move(submission));
         const auto outputSubmission = submitted.graph.point;
         lastWindowUse = outputSubmission;
-        auto recording = std::move(batch).TakeRecording();
+        auto recording = std::move(*windowBatch).TakeRecording();
+        windowBatch.reset();
+        windowVertices.reset();
         planned.synchronization = std::move(recording.synchronization);
         lastSubmission =
             SubmittedOutput{CaseName(CaseOf(menu.active.value())), sceneSubmission,
                             outputSubmission, std::move(planned), std::move(recording.run)};
-        const auto result = Present(swapchain, std::move(submitted.image));
-        const auto presentedAt = SandboxMenu::Clock::now();
-        if (result == rhi::PresentStatus::OutOfDate)
+        presenting.emplace(
+            PresentedOutput{info, *menu.active, output.drawCount, menu.showInspector, suboptimal});
+        windowImage.SetPresentable(std::move(submitted.image));
+        return SettleWindow(swapchain);
+    }
+
+    bool GraphOverlay::Impl::HasPendingWindowWork() const
+    {
+        return windowBatch || windowImage.HasPending();
+    }
+
+    std::optional<rhi::PresentStatus> GraphOverlay::Impl::SettleWindow(rhi::Swapchain& swapchain)
+    {
+        if (windowBatch)
         {
-            return result;
+            auto result = windowBatch->CancelWindow();
+            if (!windowBatch->HasPendingList())
+            {
+                windowBatch.reset();
+                windowVertices.reset();
+            }
+            if (auto* returned = std::get_if<rhi::ReturnedImage>(&result))
+            {
+                lastWindowUse = returned->point;
+                windowImage.SetPresentable(std::move(returned->image));
+            }
+            if (const auto* error = std::get_if<rhi::RhiError>(&result))
+            {
+                Check(*error);
+            }
+            return std::nullopt;
         }
-        menu.Presented(menu.active.value(), presentedAt);
-        if (reportedColor != menu.active || reportedGeneration != info.generation ||
-            reportedInspector != menu.showInspector)
+
+        auto result = windowImage.Settle(swapchain);
+        if (windowImage.HasPending())
+        {
+            return Take(std::move(result));
+        }
+        const auto frame = std::exchange(presenting, std::nullopt);
+        auto status = Take(std::move(result));
+        if (!frame || !status || *status == rhi::PresentStatus::OutOfDate)
+        {
+            return status;
+        }
+        const auto presentedAt = SandboxMenu::Clock::now();
+        menu.Presented(frame->color, presentedAt);
+        const auto& info = frame->target;
+        if (reportedColor != frame->color || reportedGeneration != info.generation ||
+            reportedInspector != frame->inspector)
         {
             const bool srgb = info.format == Format::Rgba8Srgb || info.format == Format::Bgra8Srgb;
-            std::cout << "Graph overlay presented output submission " << outputSubmission.GetValue()
-                      << " after scene submission " << sceneSubmission.GetValue() << " with "
-                      << output.drawCount << " draws and " << lastSubmission->run.barriers.size()
+            std::cout << "Graph overlay presented output submission "
+                      << lastSubmission->outputPoint.GetValue() << " after scene submission "
+                      << lastSubmission->scenePoint.GetValue() << " with " << frame->drawCount
+                      << " draws and " << lastSubmission->run.barriers.size()
                       << " barriers; case=" << lastSubmission->caseName
-                      << " color=" << ColorName(*menu.active) << " extent=" << info.extent.width
+                      << " color=" << ColorName(frame->color) << " extent=" << info.extent.width
                       << 'x' << info.extent.height << " generation=" << info.generation
                       << " encoding=" << (srgb ? "sRGB" : "UNORM")
-                      << " inspector=" << menu.showInspector << " timeMs="
+                      << " inspector=" << frame->inspector << " timeMs="
                       << std::chrono::duration_cast<std::chrono::milliseconds>(
                              presentedAt.time_since_epoch())
                              .count()
                       << std::endl;
-            reportedColor = menu.active;
+            reportedColor = frame->color;
             reportedGeneration = info.generation;
-            reportedInspector = menu.showInspector;
+            reportedInspector = frame->inspector;
         }
-        return suboptimal && result == rhi::PresentStatus::Presented
-                   ? rhi::PresentStatus::Suboptimal
-                   : result;
+        return frame->suboptimal ? rhi::PresentStatus::Suboptimal : *status;
     }
 
     GraphOverlay::GraphOverlay(rhi::Device& device) : m_Impl(std::make_unique<Impl>(device))
@@ -397,5 +383,15 @@ namespace origo::sandbox
     std::optional<rhi::PresentStatus> GraphOverlay::RenderWindow(rhi::Swapchain& swapchain)
     {
         return m_Impl->RenderWindow(swapchain);
+    }
+
+    bool GraphOverlay::HasPendingWindowWork() const
+    {
+        return m_Impl->HasPendingWindowWork();
+    }
+
+    std::optional<rhi::PresentStatus> GraphOverlay::SettleWindow(rhi::Swapchain& swapchain)
+    {
+        return m_Impl->SettleWindow(swapchain);
     }
 }

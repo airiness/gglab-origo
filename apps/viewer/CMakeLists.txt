@@ -36,14 +36,9 @@ foreach(program IN ITEMS ClearSceneTable ScatterSceneTable ProbeScene)
         "-DOUTPUT=$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders/${program}.orsc"
         -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake")
 endforeach()
-get_target_property(imguiShaders origo_imgui_renderer ORIGO_SHADER_DEPLOY_DIRECTORY)
-list(APPEND deployCommands COMMAND "${CMAKE_COMMAND}"
-    "-DINPUT=${imguiShaders}/DevtoolsOverlay/ImGui.orsc"
-    "-DOUTPUT=$<TARGET_FILE_DIR:origo-viewer>/shaders/DevtoolsOverlay/ImGui.orsc"
-    -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake")
 add_custom_target(origo-viewer-shaders ${deployCommands} VERBATIM)
 set_property(TARGET origo-viewer-shaders PROPERTY FOLDER "Build Infrastructure/Shaders")
-add_dependencies(origo-viewer-shaders origo_render-deploy origo_imgui_renderer-deploy)
+add_dependencies(origo-viewer-shaders origo_render-deploy)
 add_dependencies(origo-viewer origo-viewer-shaders)
 if(ORIGO_ENABLE_D3D12)
     origo_deploy_agility_sdk(origo-viewer)

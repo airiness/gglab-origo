@@ -72,8 +72,13 @@ namespace origo::rhi::test
 
     void TestDevice::RejectNextSubmit()
     {
+        RejectSubmitAfter(0);
+    }
+
+    void TestDevice::RejectSubmitAfter(size_t precedingAttempts)
+    {
         auto& gpu = m_Impl->gpu;
-        gpu.Plan(fake::Operation::Submit, gpu.CountCalls(fake::Operation::Submit) + 1,
+        gpu.Plan(fake::Operation::Submit, GetSubmitAttempts() + precedingAttempts + 1,
                  detail::NativeNotEnqueued{RhiError{"fake submit", "not enqueued"}});
     }
 

@@ -3,6 +3,7 @@
 #include "DrawTriangle.h"
 #include "GraphOverlay.h"
 #include "SandboxMenu.h"
+#include "WindowImageSettlement.h"
 
 #include <imgui.h>
 #include <origo/devtools/ImGuiRenderer.h>
@@ -120,6 +121,17 @@ namespace origo::sandbox
                                             rendergraph::TextureVersion target,
                                             const ImDrawData* menuDraws, rhi::Extent2D extent);
         std::optional<rhi::PresentStatus> RenderWindow(rhi::Swapchain& swapchain);
+        bool HasPendingWindowWork() const;
+        std::optional<rhi::PresentStatus> SettleWindow(rhi::Swapchain& swapchain);
+
+        struct PresentedOutput
+        {
+            rhi::SwapchainInfo target;
+            CaseColor color;
+            size_t drawCount;
+            bool inspector;
+            bool suboptimal;
+        };
 
         rhi::Device& device;
         std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context;
@@ -134,6 +146,10 @@ namespace origo::sandbox
         std::optional<rhi::OwnedGraphicsPipeline> quadrantPipeline;
         std::optional<rhi::RhiError> trianglePipelineError;
         std::optional<rhi::SyncPoint> lastWindowUse;
+        WindowImageSettlement windowImage;
+        std::optional<devtools::ImGuiBufferLease> windowVertices;
+        std::optional<rendergraph::ExecutionBatch> windowBatch;
+        std::optional<PresentedOutput> presenting;
         std::optional<CaseColor> reportedColor;
         uint64_t reportedGeneration = 0;
         bool reportedInspector = false;

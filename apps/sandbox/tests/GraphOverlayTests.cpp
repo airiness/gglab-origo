@@ -142,6 +142,59 @@ namespace origo::sandbox::tests
                     "the renderer must scale and clamp the partial ImGui clip");
         }
 
+        static void CheckWindowSettlement(GraphOverlay& overlay, rhi::Swapchain& swapchain,
+                                          rhi::test::TestDevice& fixture)
+        {
+            auto& host = *overlay.m_Impl;
+            fixture.RejectNextPresent();
+            Require(!overlay.RenderWindow(swapchain) && overlay.HasPendingWindowWork(),
+                    "present rejection must preserve the graph output");
+            const auto outputPoint = host.lastSubmission->outputPoint.GetValue();
+            const auto submits = fixture.GetSubmitAttempts();
+            const auto presents = fixture.GetPresentAttempts();
+            fixture.RejectNextPresent();
+            Require(!overlay.RenderWindow(swapchain) && overlay.HasPendingWindowWork() &&
+                        fixture.GetSubmitAttempts() == submits &&
+                        fixture.GetPresentAttempts() == presents + 1,
+                    "pending graph output must retry once without rendering another frame");
+            Require(overlay.SettleWindow(swapchain) == rhi::PresentStatus::Presented &&
+                        !overlay.HasPendingWindowWork() && fixture.GetSubmitAttempts() == submits &&
+                        host.lastSubmission->outputPoint.GetValue() == outputPoint,
+                    "closing must finish the original graph presentation");
+
+            fixture.RejectSubmitAfter(1);
+            bool outputRejected = false;
+            try
+            {
+                static_cast<void>(overlay.RenderWindow(swapchain));
+            }
+            catch (const std::runtime_error& error)
+            {
+                outputRejected =
+                    std::string_view(error.what()).find("not enqueued") != std::string_view::npos;
+            }
+            Require(outputRejected && host.windowBatch && host.windowVertices &&
+                        host.lastSubmission->outputPoint.GetValue() == outputPoint,
+                    "failed graph submission must retain its batch and overlay vertex lease");
+            const auto scenePoint = fixture.GetLastSubmittedValue();
+            fixture.RejectNextSubmit();
+            Require(!overlay.SettleWindow(swapchain) && host.windowBatch && host.windowVertices &&
+                        fixture.GetLastSubmittedValue() == scenePoint,
+                    "rejected graph cancellation must keep the original batch and lease");
+            Require(!overlay.SettleWindow(swapchain) && overlay.HasPendingWindowWork() &&
+                        !host.windowBatch && !host.windowVertices &&
+                        fixture.GetLastSubmittedValue() == scenePoint + 1,
+                    "the return must submit once and then hold the cleanup image for present");
+            fixture.RejectNextPresent();
+            Require(!overlay.SettleWindow(swapchain) && overlay.HasPendingWindowWork(),
+                    "rejected graph cleanup presentation lost its image");
+            Require(overlay.SettleWindow(swapchain) == rhi::PresentStatus::Presented &&
+                        !overlay.HasPendingWindowWork() &&
+                        fixture.GetLastSubmittedValue() == scenePoint + 1 &&
+                        host.lastSubmission->outputPoint.GetValue() == outputPoint,
+                    "cleanup presentation must keep the previous successful output record");
+        }
+
         static int MenuContracts()
         {
             constexpr rhi::Extent2D extent{544, 336};
@@ -231,6 +284,7 @@ namespace origo::sandbox::tests
                         "fixture swapchain was not resized");
                 CheckCaseDrawExtent(overlay, swapchain, fixture);
                 CheckOverlayClipping(host, fixture);
+                CheckWindowSettlement(overlay, swapchain, fixture);
             }
             Check(std::move(swapchain).Shutdown());
             Require(!fixture.HasBackendViolations(), "fake backend reported a lifetime violation");

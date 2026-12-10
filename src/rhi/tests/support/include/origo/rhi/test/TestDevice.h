@@ -17,6 +17,7 @@ namespace origo::rhi::test
         [[nodiscard]] Device& GetDevice();
         [[nodiscard]] Swapchain MakeSwapchain(Extent2D extent);
         void RejectNextSubmit();
+        void RejectSubmitAfter(size_t precedingAttempts);
         void RejectNextPresent();
         void SkipNextAcquire(AcquireStatus status);
         void InvalidateNextPresent();

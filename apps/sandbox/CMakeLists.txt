@@ -20,6 +20,9 @@ else()
     target_compile_definitions(origo-sandbox PRIVATE ORIGO_SANDBOX_HAS_RENDERGRAPH=0)
 endif()
 add_library(origo-sandbox-cases STATIC DrawTriangle.cpp DrawTriangle.h SandboxShader.cpp SandboxShader.h)
+if(WIN32)
+    target_sources(origo-sandbox-cases PRIVATE WindowImageSettlement.cpp WindowImageSettlement.h)
+endif()
 origo_set_msvc_options(origo-sandbox-cases)
 target_link_libraries(origo-sandbox-cases PUBLIC origo::rhi)
 target_link_libraries(origo-sandbox PRIVATE origo-sandbox-cases)
@@ -60,20 +63,14 @@ if(ORIGO_BUILD_SANDBOX_OVERLAY)
     origo_add_shaders(origo-sandbox-overlay MANIFEST shaders/programs.json
         DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/overlay/$<CONFIG>")
     get_target_property(overlayShaders origo-sandbox-overlay ORIGO_SHADER_DEPLOY_DIRECTORY)
-    get_target_property(imguiShaders origo_imgui_renderer ORIGO_SHADER_DEPLOY_DIRECTORY)
     origo_source_tree(origo-sandbox-overlay .)
     add_custom_target(origo-sandbox-overlay-runtime
-        COMMAND "${CMAKE_COMMAND}"
-            "-DINPUT=${imguiShaders}/DevtoolsOverlay/ImGui.orsc"
-            "-DOUTPUT=$<TARGET_FILE_DIR:origo-sandbox>/shaders/DevtoolsOverlay/ImGui.orsc"
-            -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake"
         COMMAND "${CMAKE_COMMAND}"
             "-DINPUT=${overlayShaders}/SandboxOverlay/Composite.orsc"
             "-DOUTPUT=$<TARGET_FILE_DIR:origo-sandbox>/shaders/SandboxOverlay/Composite.orsc"
             -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake"
         VERBATIM)
-    add_dependencies(origo-sandbox-overlay-runtime
-        origo-sandbox-overlay-deploy origo_imgui_renderer-deploy)
+    add_dependencies(origo-sandbox-overlay-runtime origo-sandbox-overlay-deploy)
     add_dependencies(origo-sandbox origo-sandbox-overlay-runtime)
     set_property(TARGET origo-sandbox-overlay PROPERTY FOLDER "Apps/Sandbox")
     set_property(TARGET origo-sandbox-overlay-runtime PROPERTY FOLDER "Build Infrastructure/Shaders")
@@ -84,7 +81,8 @@ endif()
 target_compile_definitions(origo-sandbox PRIVATE
     ORIGO_SANDBOX_HAS_OVERLAY=$<BOOL:${ORIGO_BUILD_SANDBOX_OVERLAY}>)
 if(WIN32)
-    target_sources(origo-sandbox PRIVATE Win32ExecutableDirectory.cpp WindowHost.cpp)
+    target_sources(origo-sandbox PRIVATE
+        ManualWindowFrame.cpp ManualWindowFrame.h Win32ExecutableDirectory.cpp WindowHost.cpp)
     target_link_libraries(origo-sandbox PRIVATE origo::platform)
     origo_exclude_sources(LinuxExecutableDirectory.cpp UnsupportedExecutableDirectory.cpp)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -96,6 +94,26 @@ if(ORIGO_ENABLE_D3D12)
     origo_deploy_agility_sdk(origo-sandbox)
 endif()
 origo_source_tree(origo-sandbox .)
+
+if(WIN32 AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(origo-sandbox-window-tests)
+    target_sources(origo-sandbox-window-tests PRIVATE
+        tests/WindowSettlementTests.cpp ManualWindowFrame.cpp ManualWindowFrame.h
+        ClearCapture.cpp ClearCapture.h CommandLine.cpp CommandLine.h)
+    target_include_directories(origo-sandbox-window-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(origo-sandbox-window-tests PRIVATE
+        ORIGO_BUILD_CONFIGURATION="$<CONFIG>" ORIGO_SANDBOX_HAS_RENDERGRAPH=0
+        ORIGO_SANDBOX_HAS_OVERLAY=0 ORIGO_SANDBOX_HAS_TRIANGLE_SPIRV=0 ORIGO_SANDBOX_HAS_TRIANGLE_DXIL=0)
+    target_link_libraries(origo-sandbox-window-tests PRIVATE
+        origo-sandbox-cases origo_rhi_test_support nlohmann_json::nlohmann_json)
+    origo_set_msvc_options(origo-sandbox-window-tests)
+    set_property(TARGET origo-sandbox-window-tests PROPERTY FOLDER "Tests/Sandbox")
+    origo_source_tree(origo-sandbox-window-tests .)
+    add_test(NAME origo-sandbox-window-settlement COMMAND origo-sandbox-window-tests)
+    set_tests_properties(origo-sandbox-window-settlement PROPERTIES LABELS "sandbox" TIMEOUT 15)
+else()
+    origo_exclude_sources(tests/WindowSettlementTests.cpp)
+endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO_BUILD_SANDBOX_OVERLAY)
     add_executable(origo-sandbox-overlay-tests)

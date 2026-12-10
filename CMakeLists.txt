@@ -123,6 +123,28 @@ if(ORIGO_BUILD_VIEWER)
     add_subdirectory(apps/viewer)
 endif()
 
+if(TARGET origo_imgui_renderer)
+    # Both applications inherit the same per-configuration runtime directory.
+    set(imguiRuntimeApp origo-viewer)
+    if(TARGET origo-sandbox-overlay-runtime)
+        set(imguiRuntimeApp origo-sandbox)
+    endif()
+    get_target_property(imguiShaders origo_imgui_renderer ORIGO_SHADER_DEPLOY_DIRECTORY)
+    add_custom_target(origo-imgui-runtime-shader
+        COMMAND "${CMAKE_COMMAND}"
+            "-DINPUT=${imguiShaders}/DevtoolsOverlay/ImGui.orsc"
+            "-DOUTPUT=$<TARGET_FILE_DIR:${imguiRuntimeApp}>/shaders/DevtoolsOverlay/ImGui.orsc"
+            -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake"
+        VERBATIM)
+    set_property(TARGET origo-imgui-runtime-shader PROPERTY FOLDER "Build Infrastructure/Shaders")
+    add_dependencies(origo-imgui-runtime-shader origo_imgui_renderer-deploy)
+    foreach(consumer IN ITEMS origo-sandbox-overlay-runtime origo-viewer-shaders)
+        if(TARGET ${consumer})
+            add_dependencies(${consumer} origo-imgui-runtime-shader)
+        endif()
+    endforeach()
+endif()
+
 if(ORIGO_BUILD_SANDBOX)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-sandbox)
 elseif(ORIGO_BUILD_VIEWER AND NOT TARGET origo-sandbox)
