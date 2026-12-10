@@ -12,6 +12,7 @@ namespace origo::viewer
         uint64_t scene;
         uint64_t sceneSequence;
         rhi::SyncPoint scenePoint;
+        uint64_t colorRevision;
         rhi::SyncPoint point;
         rhi::SwapchainInfo target;
         std::optional<rhi::PresentStatus> presentation;
@@ -29,7 +30,7 @@ namespace origo::viewer
         {
         }
 
-        void Render(const render::ScenePublishReceipt& publication, bool inspect,
+        void Render(render::SceneSession& session, render::SceneViewReceipt view, bool inspect,
                     devtools::ImGuiRenderer* renderer = nullptr, const ImDrawData* draws = nullptr);
         void Settle();
         [[nodiscard]] bool IsPending() const;
@@ -49,6 +50,7 @@ namespace origo::viewer
         rhi::Device& m_Device;
         rhi::Swapchain& m_Swapchain;
         std::optional<devtools::ImGuiBufferLease> m_Vertices;
+        std::optional<render::SceneColor> m_Color;
         std::optional<rendergraph::ExecutionBatch> m_CancelBatch;
         std::optional<rhi::AcquiredImage> m_CancelImage;
         std::optional<rhi::CommandList> m_CancelList;

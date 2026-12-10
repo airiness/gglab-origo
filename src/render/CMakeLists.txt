@@ -36,12 +36,13 @@ endif()
 
 get_target_property(sceneShaderProfiles origo_shader ORIGO_SHADER_PROFILES)
 if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
-    target_sources(origo_render PRIVATE shaders/SceneTable.slangh)
+    target_sources(origo_render PRIVATE shaders/SceneTable.slangh shaders/Geometry.slang
+        shaders/Composite.slang)
     origo_add_shaders(origo_render MANIFEST shaders/programs.json)
     target_compile_definitions(origo_render PRIVATE ORIGO_RENDER_SCENE_SHADERS)
     if(TARGET origo_rhi AND TARGET origo_rendergraph)
         target_sources(origo_render PRIVATE SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp
-            SceneGpuPrograms.cpp SceneProbe.cpp SceneProbe.h)
+            SceneGpuPrograms.cpp SceneProbe.cpp SceneProbe.h SceneRaster.cpp SceneRaster.h)
         # The session test supplies CancelBatch at link time. Keep it in its own archive member.
         set_source_files_properties(SceneGpuCancellation.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
         add_library(origo_render_session STATIC SceneSession.cpp SceneSessionImpl.h)
@@ -49,7 +50,8 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
         target_link_libraries(origo_render_session PUBLIC origo::render origo::rhi origo::rendergraph
             PRIVATE origo::shader)
         target_sources(origo_render_session PUBLIC FILE_SET HEADERS BASE_DIRS include FILES
-            include/origo/render/SceneGraphDiagnostics.h include/origo/render/SceneSession.h)
+            include/origo/render/SceneGraphDiagnostics.h include/origo/render/SceneSession.h
+            include/origo/render/SceneView.h)
         origo_set_msvc_options(origo_render_session)
         origo_source_tree(origo_render_session .)
     endif()
@@ -57,9 +59,10 @@ endif()
 if(NOT (sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE)
         AND TARGET origo_rhi AND TARGET origo_rendergraph))
     origo_exclude_sources(SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp SceneGpuPrograms.cpp
-        SceneProbe.cpp SceneProbe.h)
+        SceneProbe.cpp SceneProbe.h SceneRaster.cpp SceneRaster.h)
     origo_exclude_sources(SceneSession.cpp SceneSessionImpl.h
-        include/origo/render/SceneGraphDiagnostics.h include/origo/render/SceneSession.h)
+        include/origo/render/SceneGraphDiagnostics.h include/origo/render/SceneSession.h
+        include/origo/render/SceneView.h)
 endif()
 
 origo_source_tree(origo_render .)
@@ -68,7 +71,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     add_subdirectory(tests)
 else()
     origo_exclude_sources(tests/consumer/Main.cpp tests/consumer/SceneEditing.cpp
-        tests/consumer/ScenePublicationTests.cpp tests/consumer/SceneStorageTests.cpp
+        tests/consumer/SceneGeometryTests.cpp tests/consumer/ScenePublicationTests.cpp
+        tests/consumer/SceneStorageTests.cpp
         tests/consumer/SceneTestSupport.h tests/SceneShaderTests.cpp tests/SceneFrameStorageTests.cpp
         tests/SceneGpuTests.cpp tests/shaders/programs.json tests/shaders/ReadSceneTableWords.slang
         tests/shaders/TableReadbackLayout.h tests/SceneSessionTests.cpp

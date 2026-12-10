@@ -12,11 +12,13 @@ namespace origo::viewer
         std::vector<std::byte> clear;
         std::vector<std::byte> scatter;
         std::vector<std::byte> probe;
+        std::vector<std::byte> geometry{};
+        std::vector<std::byte> composite{};
 
-        static SceneShaders Load(const std::filesystem::path& directory);
+        static SceneShaders Load(const std::filesystem::path& directory, bool includeView = false);
         [[nodiscard]] render::SceneShaderArtifacts GetArtifacts() const
         {
-            return {clear, scatter, probe};
+            return {clear, scatter, probe, geometry, composite};
         }
     };
 }

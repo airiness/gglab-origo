@@ -2,6 +2,7 @@
 
 #include "RenderSceneImpl.h"
 #include "SceneProbe.h"
+#include "SceneRaster.h"
 
 #include <origo/render/SceneGraphDiagnostics.h>
 #include <origo/render/SceneShaderArtifacts.h>
@@ -39,6 +40,8 @@ namespace origo::render::detail
         // The containers are constructed before enqueue and stay in place across receipt moves.
         std::unique_ptr<SceneSubmissionData> data;
         SceneGraphDiagnosticsResult graphDiagnostics;
+        std::shared_ptr<SceneColorStorage> color{};
+        SceneRasterStats raster{};
     };
 
     template <typename T, typename... ExtraResults>
@@ -98,6 +101,7 @@ namespace origo::render::detail
             rendergraph::CapturePool* m_Capture;
             std::optional<RenderScene::Impl::SceneCandidate> m_Candidate;
             std::optional<SceneReadToken> m_Read;
+            std::optional<SceneViewDesc> m_View;
             uint64_t m_Revision = 0;
             uint64_t m_Sequence = 0;
             std::optional<PreparedSceneFrame> m_Frame;
@@ -125,12 +129,14 @@ namespace origo::render::detail
         [[nodiscard]] bool HasPendingPublishCancellation() const;
         [[nodiscard]] std::optional<rhi::SyncPoint> GetPendingCompletion() const;
         [[nodiscard]] uint64_t GetCompletedValue() const { return m_Completed; }
+        [[nodiscard]] SceneRaster* GetRaster() const { return m_Raster.get(); }
         void QuarantinePublication() { m_Scene.QuarantinePublication(); }
 
         // Convenience for a scene submission recorded and submitted in one call. A definite rejection is
         // returned after cancelling the batch. Explicit Work retains the batch for retry.
         [[nodiscard]] SceneGpuPublishResult Publish(std::span<const SceneProbeQuery> queries,
-                                                    bool includeGraphDiagnostics = false);
+                                                    bool includeGraphDiagnostics = false,
+                                                    const SceneViewDesc* view = nullptr);
 
     private:
         friend struct SceneGpuTestAccess;
@@ -161,7 +167,8 @@ namespace origo::render::detail
                                                    const PreparedSceneFrame& frame);
         [[nodiscard]] SceneGpuPublishResult Publish(std::span<const SceneProbeQuery> queries,
                                                     rendergraph::CapturePool* clearCapture,
-                                                    bool includeGraphDiagnostics = false);
+                                                    bool includeGraphDiagnostics = false,
+                                                    const SceneViewDesc* view = nullptr);
         [[nodiscard]] SceneGpuResult<std::unique_ptr<Work>>
         PrepareSceneSubmission(std::span<const SceneProbeQuery> queries,
                                rendergraph::CapturePool* clearCapture);
@@ -173,6 +180,7 @@ namespace origo::render::detail
         std::unique_ptr<SceneFrameStorage> m_Frames;
         Tables m_Tables;
         std::unique_ptr<rendergraph::TransientPool> m_Transients;
+        std::unique_ptr<SceneRaster> m_Raster;
         std::list<std::optional<rhi::SyncPoint>> m_Points;
         uint64_t m_Completed = 0;
         size_t m_Outstanding = 0;

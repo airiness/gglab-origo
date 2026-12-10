@@ -286,6 +286,10 @@ int main(int argc, char** argv)
         {
             CheckSharedEdits();
         }
+        else if (test == "geometry")
+        {
+            CheckGeometryData();
+        }
         else if (test == "rollback")
         {
             CheckMigrationRollback();

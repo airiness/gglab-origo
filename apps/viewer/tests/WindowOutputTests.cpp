@@ -6,6 +6,8 @@
 #include <origo/rhi/test/AllocationCounter.h>
 #include <origo/rhi/test/TestDevice.h>
 
+#include <glm/geometric.hpp>
+
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
@@ -18,23 +20,23 @@ namespace origo::viewer
         {
             static void CheckIdentityAfterReorder()
             {
-                auto scene = ViewerScene::Create();
-                const auto left = scene.GetInstance(InstanceKey::Left).id;
-                const auto right = scene.GetInstance(InstanceKey::Right).id;
-                scene.Select(InstanceKey::Right);
+                auto scene = ViewerScene::CreateProbeFixture();
+                const auto [left, right] = scene.GetFixture();
+                Require(scene.Select(right), "Could not select Right");
                 std::ranges::reverse(scene.m_Instances);
                 Require(scene.GetInstances().front().id == right &&
                             scene.GetSelected().id == right &&
                             scene.GetInstanceName(left) == "left" &&
                             scene.GetInstanceName(right) == "right",
                         "reordering must preserve selection and diagnostic identity");
-                const auto other = ViewerScene::Create();
-                Require(!scene.FindInstance(other.GetInstance(InstanceKey::Right).id) &&
+                const auto other = ViewerScene::CreateProbeFixture();
+                Require(!scene.Select(other.GetFixture().right) &&
+                            scene.GetSelected().id == right &&
                             scene.GetInstanceName({}) == "unknown",
                         "lookup must reject foreign and unknown instance IDs");
                 Require(!scene.SetSelectedTranslation({5, 0, 0}) &&
-                            scene.FindInstance(right)->translation == glm::vec3(5, 0, 0) &&
-                            scene.FindInstance(left)->translation == glm::vec3(-2, 0, 0),
+                            scene.FindInstance(right)->GetTranslation() == glm::vec3(5, 0, 0) &&
+                            scene.FindInstance(left)->GetTranslation() == glm::vec3(-2, 0, 0),
                         "editing after reorder must address the selected instance");
                 const auto requests = scene.GetProbeRequests();
                 Require(requests[0].instance == left && requests[0].sectionIndex == 0 &&
@@ -48,30 +50,148 @@ namespace origo::viewer
 
     namespace
     {
-        void CheckOutput(const WindowOutput& output, const render::ScenePublishReceipt& publication)
+        void CheckCourtyardAssembly()
+        {
+            auto scene = ViewerScene::CreateCourtyard();
+            const auto instances = scene.GetInstances();
+            Require(!scene.IsFixture() && instances.size() == 9 && scene.GetMaterials().size() == 8,
+                    "Unexpected courtyard instance or palette count");
+            const auto find = [&](std::string_view name) -> const SceneInstance&
+            {
+                const auto found = std::ranges::find(instances, name, &SceneInstance::name);
+                Require(found != instances.end(), "Missing named courtyard instance");
+                return *found;
+            };
+            const auto& ring = find("standing-ring");
+            const auto& block = find("amber-block");
+            const auto& foregroundBlock = find("echo-block");
+            const auto& orb = find("porcelain-orb");
+            const auto& foregroundOrb = find("echo-orb");
+            const auto& ringPlinth = find("ring-plinth");
+            const auto& paving = find("paving");
+            const std::array versions{paving.geometry, ringPlinth.geometry, ring.geometry,
+                                      block.geometry, orb.geometry};
+            for (const auto version : versions)
+            {
+                Require(std::ranges::count(versions, version) == 1,
+                        "Each courtyard shape needs a distinct geometry version");
+            }
+            Require(ringPlinth.geometry == find("orb-plinth").geometry &&
+                        ringPlinth.geometry == find("block-plinth").geometry &&
+                        block.geometry == foregroundBlock.geometry &&
+                        orb.geometry == foregroundOrb.geometry,
+                    "Repeated plinths, blocks, and orbs must share geometry");
+            Require(paving.overrides.size() == 1 && ringPlinth.overrides.size() == 3 &&
+                        block.overrides.size() == 6 && !block.overrides[4] &&
+                        foregroundBlock.overrides[4].has_value() &&
+                        foregroundOrb.overrides[0].has_value(),
+                    "Courtyard section layout or material accents are missing");
+            const auto shared = scene.GetScene().DestroyGeometry(block.geometry);
+            Require(shared && shared->kind == render::SceneErrorKind::InUse,
+                    "Shared mesh lost its live instance references");
+            Require(scene.GetSelected().id == ring.id,
+                    "The standing ring must be selected at startup");
+            Require(scene.Select(block.id), "Could not select courtyard block");
+            const auto probes = scene.GetProbeRequests();
+            Require(probes.size() == 4 && probes.front().instance == block.id &&
+                        probes.back().sectionIndex == 3,
+                    "Default courtyard probes must respect the session budget");
+            const auto accent = *foregroundBlock.overrides[4];
+            Require(!scene.SetSelectedMaterialOverride(5, accent) && block.overrides[5] == accent &&
+                        !foregroundBlock.overrides[5],
+                    "Material edits must not affect instances sharing the geometry");
+            const auto last = scene.GetProbeRequests(5);
+            Require(last.size() == 1 && last.front().instance == block.id &&
+                        last.front().sectionIndex == 5,
+                    "A material edit must be able to probe any section of the selected mesh");
+            const auto previous = block.transform;
+            const glm::vec3 moved = block.GetTranslation() + glm::vec3(0.25f, 0, 0);
+            Require(!scene.SetSelectedTranslation(moved) && block.GetTranslation() == moved &&
+                        previous[0] == block.transform[0] && previous[1] == block.transform[1] &&
+                        previous[2] == block.transform[2],
+                    "A translation edit must preserve the sculpture's rotation and scale");
+        }
+
+        void CheckCourtyardAnimation()
+        {
+            auto scene = ViewerScene::CreateCourtyard();
+            const auto instances = scene.GetInstances();
+            const auto amber = std::ranges::find(instances, "amber-block", &SceneInstance::name);
+            Require(amber != instances.end(), "Could not find the animated sculpture");
+            const auto ring = scene.GetSelected().id;
+            const auto rest = amber->transform;
+            std::vector<glm::mat4> initial;
+            for (const auto& instance : instances)
+            {
+                initial.push_back(instance.transform);
+            }
+            Require(scene.GetAnimationPhaseSeconds() == 0 && !scene.IsAnimationSelectionPaused() &&
+                        !scene.SetAnimationTime(4) && scene.GetAnimationPhaseSeconds() == 4,
+                    "Could not sample the quarter-turn pose");
+            const auto quarterTurn = amber->transform;
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto column = rest[i];
+                const glm::vec4 expected{column.z, column.y, -column.x, column.w};
+                Require(glm::length(quarterTurn[i] - expected) < 1e-6f,
+                        "The sculpture must rotate upright without changing scale");
+            }
+            Require(quarterTurn[3] == rest[3] && !scene.SetAnimationTime(20) &&
+                        amber->transform == quarterTurn,
+                    "A fixed pose must preserve the center and repeat every sixteen seconds");
+            for (size_t i = 0; i < instances.size(); ++i)
+            {
+                Require(instances[i].id == amber->id || instances[i].transform == initial[i],
+                        "The animation must not affect another instance");
+            }
+            Require(scene.Select(amber->id) && scene.IsAnimationSelectionPaused() &&
+                        !scene.AdvanceAnimation(2) && scene.GetAnimationPhaseSeconds() == 4 &&
+                        amber->transform == quarterTurn,
+                    "Selecting the sculpture must hold its current pose");
+            const glm::vec3 moved{5, 2, -1};
+            Require(!scene.SetSelectedTranslation(moved) && amber->GetTranslation() == moved &&
+                        amber->transform[0] == quarterTurn[0] &&
+                        amber->transform[1] == quarterTurn[1] &&
+                        amber->transform[2] == quarterTurn[2],
+                    "Manual editing must preserve the held rotation");
+            Require(scene.Select(ring) && !scene.AdvanceAnimation(1) &&
+                        scene.GetAnimationPhaseSeconds() == 5 && amber->GetTranslation() == moved &&
+                        amber->transform[0] != quarterTurn[0],
+                    "Animation must resume from the held phase without undoing manual edits");
+            Require(!scene.SetAnimationTime(0) && amber->transform[0] == rest[0] &&
+                        amber->GetTranslation() == moved,
+                    "Returning to time zero must restore orientation only");
+            auto fixture = ViewerScene::CreateRasterFixture();
+            Require(!fixture.GetAnimationPhaseSeconds() && !fixture.AdvanceAnimation(2),
+                    "The original fixture must not animate");
+        }
+
+        void CheckOutput(const WindowOutput& output, const render::ScenePublishReceipt& publication,
+                         uint64_t colorRevision)
         {
             const auto& last = output.GetLastSubmission();
             Require(last && last->scene == publication.sceneId &&
                         last->sceneSequence == publication.sequence &&
                         last->scenePoint.GetValue() == publication.point.GetValue() &&
+                        last->colorRevision == colorRevision &&
                         last->point.GetValue() > publication.point.GetValue() && last->run.point &&
                         last->run.point->GetValue() == last->point.GetValue(),
                     "Output submission does not name the scene submission it consumed");
         }
 
-        void CheckRejectedOutput(WindowOutput& output,
-                                 const render::ScenePublishReceipt& publication,
-                                 std::string_view operation)
+        void CheckRejectedOutput(WindowOutput& output, render::SceneSession& session,
+                                 render::SceneViewReceipt view, std::string_view operation)
         {
+            const auto sequence = view.publication.sequence;
             try
             {
-                output.Render(publication, true);
+                output.Render(session, std::move(view), true);
             }
             catch (const std::runtime_error& error)
             {
                 Require(std::string_view(error.what()).starts_with(operation) &&
                             output.IsPending() &&
-                            output.GetSceneSequenceWithoutOutput() == publication.sequence,
+                            output.GetSceneSequenceWithoutOutput() == sequence,
                         "failed Output submission did not retain its image and report a missing "
                         "output");
                 return;
@@ -86,21 +206,27 @@ namespace origo::viewer
         auto& device = fixture.GetDevice();
         auto swapchain = fixture.MakeSwapchain({32, 16});
         WindowOutput output(device, swapchain);
-        auto scene = ViewerScene::Create();
+        auto scene = ViewerScene::CreateRasterFixture();
         auto session = Take(render::SceneSession::Create(device, scene.GetScene(), shaders));
         try
         {
             const auto probes = scene.GetProbeRequests();
-            const auto a = Take(session->Publish(std::span(probes).first(1), true));
-            output.Render(a, true);
-            CheckOutput(output, a);
+            render::SceneViewDesc view{.extent = {32, 16}};
+            auto frameA = Take(session->SubmitView(view, std::span(probes).first(1), true));
+            const auto a = frameA.publication;
+            const auto aColor = frameA.color.GetContentRevision();
+            output.Render(*session, std::move(frameA), true);
+            CheckOutput(output, a, aColor);
+            const auto aOutputPoint = output.GetLastSubmission()->point;
             Require(output.GetLastSubmission()->presentation == rhi::PresentStatus::Presented,
                     "A did not present");
 
-            const auto b = Take(session->Publish({}, true));
+            view.worldToView[3].x = 1;
+            auto frameB = Take(session->SubmitView(view, {}, true));
+            const auto b = frameB.publication;
             fixture.SkipNextAcquire(rhi::AcquireStatus::NotReady);
-            output.Render(b, true);
-            CheckOutput(output, a);
+            output.Render(*session, std::move(frameB), true);
+            CheckOutput(output, a, aColor);
             const auto* bGraph = std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
                 &b.graphDiagnostics);
             Require(a.revision == b.revision && a.sequence < b.sequence && bGraph && *bGraph &&
@@ -113,20 +239,29 @@ namespace origo::viewer
             Require(session->Poll().probes.empty() && fixture.GetMapAttempts() == 0,
                     "A's readback mapped before its completion point");
 
-            // Free A's frame slot for C, but leave its probe uncollected across the output changes.
+            // Completing the producer alone must not release the color still read by A's output.
             fixture.Complete(a.point);
-            const auto c = Take(session->Publish({}, true));
+            const auto blocked = session->SubmitView(view);
+            const auto* retry = std::get_if<render::SceneSessionError>(&blocked);
+            Require(retry && retry->kind == render::SceneSessionErrorKind::Retry,
+                    "A's color was not protected by the in-flight output point");
+            fixture.Complete(aOutputPoint);
+            auto frameC = Take(session->SubmitView(view, {}, true));
+            const auto c = frameC.publication;
+            const auto cColor = frameC.color.GetContentRevision();
+            Require(c.revision == b.revision && cColor != aColor,
+                    "C must write a new color while keeping the scene revision");
             fixture.RejectNextPresent();
             rhi::test::AllocationCounts counts;
             {
                 rhi::test::AllocationCounter counter(fixture, c.point.GetValue() + 1, counts);
-                output.Render(c, true);
+                output.Render(*session, std::move(frameC), true);
             }
             std::cout << "Viewer Output Submission allocations before enqueue: "
                       << counts.beforeEnqueue
                       << ", after enqueue before Present: " << counts.afterEnqueue
                       << ", from Present entry: " << counts.afterPresentEntry << '\n';
-            CheckOutput(output, c);
+            CheckOutput(output, c, cColor);
             Require(counts.beforeEnqueue > 0 && counts.afterEnqueue == 0 &&
                         output.GetLastSubmission()->graph &&
                         !output.GetLastSubmission()->graph->synchronization.barriers.empty(),
@@ -135,7 +270,7 @@ namespace origo::viewer
                     "Rejected present did not retain C's submitted output submission");
             fixture.InvalidateNextPresent();
             output.Settle();
-            CheckOutput(output, c);
+            CheckOutput(output, c, cColor);
             Require(!output.IsPending() && output.NeedsRebuild() &&
                         output.GetLastSubmission()->presentation == rhi::PresentStatus::OutOfDate,
                     "Out-of-date present erased C or failed to request a rebuild");
@@ -153,25 +288,29 @@ namespace origo::viewer
             Require(Take(swapchain.Rebuild({48, 20})) == rhi::RebuildStatus::Rebuilt,
                     "Could not rebuild after out-of-date present");
             output.OnRebuilt();
-            const auto d = Take(session->Publish({}, true));
+            view.extent = {48, 20};
+            auto d = Take(session->SubmitView(view, {}, true));
             fixture.RejectNextSubmit();
-            CheckRejectedOutput(output, d, "submit output submission");
+            CheckRejectedOutput(output, *session, std::move(d), "submit output submission");
             fixture.RejectNextSubmit();
             output.Settle();
             Require(output.IsPending(), "A rejected cancellation lost the original batch");
             output.Settle();
             Require(!output.IsPending(), "Retry did not settle the acquired image");
-            CheckOutput(output, c);
-            const auto e = Take(session->Publish({}, true));
+            CheckOutput(output, c, cColor);
+            auto e = Take(session->SubmitView(view, {}, true));
+            const auto ePoint = e.publication.point;
             fixture.FailNextBegin();
-            CheckRejectedOutput(output, e, "record output submission");
+            CheckRejectedOutput(output, *session, std::move(e), "record output submission");
             output.Settle();
             Require(!output.IsPending(), "A preflight failure did not return the raw acquisition");
-            CheckOutput(output, c);
-            fixture.Complete(e.point);
-            const auto f = Take(session->Publish({}, true));
-            output.Render(f, true);
-            CheckOutput(output, f);
+            CheckOutput(output, c, cColor);
+            fixture.Complete(ePoint);
+            auto frameF = Take(session->SubmitView(view, {}, true));
+            const auto f = frameF.publication;
+            const auto fColor = frameF.color.GetContentRevision();
+            output.Render(*session, std::move(frameF), true);
+            CheckOutput(output, f, fColor);
             Require(output.GetLastSubmission()->target.extent.width == 48 &&
                         output.GetLastSubmission()->target.extent.height == 20,
                     "The next Output submission did not use the rebuilt extent");
@@ -197,7 +336,17 @@ try
         origo::viewer::tests::ViewerSceneTestAccess::CheckIdentityAfterReorder();
         return 0;
     }
-    const auto shaders = origo::viewer::SceneShaders::Load(argv[1]);
+    if (std::string_view(argv[1]) == "--courtyard-assembly")
+    {
+        origo::viewer::CheckCourtyardAssembly();
+        return 0;
+    }
+    if (std::string_view(argv[1]) == "--courtyard-animation")
+    {
+        origo::viewer::CheckCourtyardAnimation();
+        return 0;
+    }
+    const auto shaders = origo::viewer::SceneShaders::Load(argv[1], true);
     origo::viewer::CheckWindowSettlement(shaders.GetArtifacts());
     std::cout << "Viewer scene and output submissions settled independently\n";
     return 0;

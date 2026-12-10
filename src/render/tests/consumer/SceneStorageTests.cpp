@@ -17,17 +17,17 @@ namespace origo::render::test
         void CheckTableCapacity()
         {
             const auto tables =
-                std::get<SceneTableAllocations>(PlanSceneTables({5, 10, 16, 32}, kLimits));
-            Require(tables[0].sizeBytes == 480 && tables[1].sizeBytes == 480 &&
+                std::get<SceneTableAllocations>(PlanSceneTables({5, 8, 16, 32}, kLimits));
+            Require(tables[0].sizeBytes == 480 && tables[1].sizeBytes == 512 &&
                         tables[2].sizeBytes == 512 && tables[3].sizeBytes == 512,
                     "Each table is measured against its own view limit");
 
             const auto storage =
-                std::get<SceneStorageError>(PlanSceneTables({1, 11, 1, 1}, kLimits));
+                std::get<SceneStorageError>(PlanSceneTables({1, 9, 1, 1}, kLimits));
             Require(DescribeSceneTable(storage.table).name == "geometries" &&
                         storage.boundary == SceneStorageBoundary::StorageRange &&
-                        storage.requestedEntries == 11 && storage.requestedBytes == 528 &&
-                        storage.maxEntries == 10,
+                        storage.requestedEntries == 9 && storage.requestedBytes == 576 &&
+                        storage.maxEntries == 8,
                     "Storage range overflow must identify the table, request and limit");
             const auto empty = std::get<SceneStorageError>(PlanSceneTables({1, 1, 0, 1}, kLimits));
             Require(empty.table == SceneTable::Material &&
@@ -153,7 +153,7 @@ namespace origo::render::test
             const auto mapping = ReadRecord<SceneAbi::MaterialMapUpdate>(
                 EncodeSceneScatterBatch(update, mixed.batches[2]));
             Require(mixed.batches[1].offsetBytes == 768 && mixed.batches[2].offsetBytes == 1024 &&
-                        mixed.uploadBytes == 144,
+                        mixed.uploadBytes == 160,
                     "Successive tables must obey their own update stride alignment");
             Require(geometry.slot == 2 && geometry.record.generation == 3 &&
                         geometry.record.vertexCount == 9 && geometry.record.triangleCount == 8 &&

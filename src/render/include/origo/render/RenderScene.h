@@ -51,6 +51,15 @@ namespace origo::render
         std::span<const GeometrySection> sections{};
     };
 
+    struct GeometryDataView
+    {
+        std::span<const glm::vec3> positions{};
+        // Each triangle is three indices into positions and normals.
+        std::span<const uint32_t> triangleIndices{};
+        // Empty, or one normal per position.
+        std::span<const glm::vec3> normals{};
+    };
+
     struct MaterialOverride
     {
         uint32_t sectionIndex = 0;
@@ -117,8 +126,11 @@ namespace origo::render
                                                                  const glm::vec4& linearRgba);
         [[nodiscard]] std::optional<SceneError> DestroyMaterial(MaterialId id);
 
-        // Geometry and override input spans are read during the call.
+        // The single-argument overload creates geometry metadata for scene probes.
+        // Both overloads copy their input spans during the call.
         [[nodiscard]] std::variant<GeometryId, SceneError> CreateGeometry(const GeometryDesc& desc);
+        [[nodiscard]] std::variant<GeometryId, SceneError> CreateGeometry(const GeometryDesc& desc,
+                                                                          GeometryDataView data);
         [[nodiscard]] std::optional<SceneError> DestroyGeometry(GeometryId id);
 
         [[nodiscard]] std::variant<InstanceId, SceneError> CreateInstance(const InstanceDesc& desc);
@@ -142,6 +154,8 @@ namespace origo::render
         struct Impl;
 
         explicit RenderScene(std::unique_ptr<Impl> impl);
+        [[nodiscard]] std::variant<GeometryId, SceneError>
+        CreateGeometryInternal(const GeometryDesc& desc, const GeometryDataView* data);
 
         std::unique_ptr<Impl> m_Impl;
     };

@@ -55,6 +55,7 @@ namespace origo::render::test
     }
 
     void CheckFrozenEdits();
+    void CheckGeometryData();
     void CheckRangeRetirement();
     void CheckSlotRetirement();
     void CheckSceneStoragePlan();

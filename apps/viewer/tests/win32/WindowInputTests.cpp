@@ -28,14 +28,17 @@ try
         platform::PointerScrolled expected;
     };
     constexpr std::array inputs{
-        WheelInput{WM_MOUSEWHEEL, 60, {0, 0.5f}},
-        WheelInput{WM_MOUSEHWHEEL, 120, {1, 0}},
-        WheelInput{WM_MOUSEWHEEL, -120, {0, -1}},
-        WheelInput{WM_MOUSEHWHEEL, -60, {-0.5f, 0}},
+        WheelInput{WM_MOUSEWHEEL, 60, {0, 0.5f, 15, 30}},
+        WheelInput{WM_MOUSEHWHEEL, 120, {1, 0, 35, 20}},
+        WheelInput{WM_MOUSEWHEEL, -120, {0, -1, -4, 15}},
+        WheelInput{WM_MOUSEHWHEEL, -60, {-0.5f, 0, 20, -10}},
     };
     for (const auto& input : inputs)
     {
-        Require(PostMessageW(handle, input.message, MAKEWPARAM(0, input.delta), 0) != 0,
+        POINT position{input.expected.x, input.expected.y};
+        Require(ClientToScreen(handle, &position) != 0, "could not place the wheel event");
+        Require(PostMessageW(handle, input.message, MAKEWPARAM(0, input.delta),
+                             MAKELPARAM(position.x, position.y)) != 0,
                 "could not post a wheel message");
     }
     auto result = window.PumpEvents();
@@ -55,8 +58,9 @@ try
         {
             Require(index < inputs.size(), "duplicate wheel event");
             const auto expected = inputs[index++].expected;
-            Require(wheel->deltaX == expected.deltaX && wheel->deltaY == expected.deltaY,
-                    "wheel event lost its axis, sign, precision, or order");
+            Require(wheel->deltaX == expected.deltaX && wheel->deltaY == expected.deltaY &&
+                        wheel->x == expected.x && wheel->y == expected.y,
+                    "wheel event lost its axis, sign, precision, order or client position");
             devtools::AddImGuiMouseWheelEvent(io, wheel->deltaX, wheel->deltaY);
             ImGui::NewFrame();
             Require(io.MouseWheelH == -expected.deltaX && io.MouseWheel == expected.deltaY,

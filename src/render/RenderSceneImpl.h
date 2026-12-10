@@ -31,6 +31,7 @@ namespace origo::render
             glm::vec3 boundsMin;
             glm::vec3 boundsMax;
             std::vector<GeometrySection> sections;
+            std::shared_ptr<const detail::GeometryData> data{};
             uint64_t references = 0;
 
             bool operator==(const Geometry&) const = default;
@@ -61,6 +62,11 @@ namespace origo::render
 
         explicit Impl(const SceneDesc& value) : desc(value), materialMaps(value.materialMapCapacity)
         {
+        }
+
+        [[nodiscard]] InstanceId GetInstanceId(uint32_t slot) const
+        {
+            return InstanceId(id, slot, instances[slot].generation);
         }
 
         class SceneCandidate

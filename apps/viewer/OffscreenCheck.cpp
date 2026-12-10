@@ -1,5 +1,6 @@
 #include "OffscreenCheck.h"
 
+#include "OrbitCamera.h"
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
 #include "ViewerScene.h"
@@ -10,7 +11,9 @@
 #include <chrono>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <iostream>
+#include <limits>
 #include <thread>
 
 namespace origo::viewer
@@ -303,10 +306,10 @@ namespace origo::viewer
                 const auto& value = std::get<render::SceneProbeValue>(probe.value);
                 const glm::vec4 color =
                     section == 0 ? glm::vec4(1, 0, 0, 1) : glm::vec4(0, 1, 0, 1);
-                const glm::vec4 transformed(instance->key == InstanceKey::Left ? -1.0f : rightX, 2,
-                                            3, 1);
-                Require(value.geometry == scene.GetGeometry() &&
-                            value.material == scene.GetMaterials()[section] &&
+                const glm::vec4 transformed(
+                    instance->id == scene.GetFixture().left ? -1.0f : rightX, 2, 3, 1);
+                Require(value.geometry == instance->geometry &&
+                            value.material == scene.GetMaterials()[section].id &&
                             value.IsRasterEnabled() && value.baseColor == color &&
                             value.transformedPoint == transformed,
                         "GPU probe returned unexpected geometry, material, raster flag, color or "
@@ -336,10 +339,10 @@ namespace origo::viewer
             CheckPublication(session, first, "initial", initialRevision, 1, {2, 1, 2, 4}, {});
             CheckOutput(device, first);
 
-            scene.Select(InstanceKey::Right);
+            const auto right = scene.GetFixture().right;
+            Require(scene.Select(right), "the Right action did not select the right instance");
             const auto selected = scene.GetSelected().id;
-            Require(selected == scene.GetInstance(InstanceKey::Right).id,
-                    "the Right action did not select the right instance");
+            Require(selected == right, "the selected identity does not match Right");
             if (const auto error = scene.SetSelectedTranslation({5, 0, 0}))
             {
                 throw std::runtime_error(Describe(*error));
@@ -365,37 +368,514 @@ namespace origo::viewer
             Collect(session, probes);
             CheckProbes(scene, unchanged, probes, 6);
         }
+
+        using Pixel = std::array<uint8_t, 4>;
+        constexpr Pixel kRed{255, 0, 0, 255};
+        constexpr Pixel kGreen{0, 255, 0, 255};
+        constexpr Pixel kBlue{0, 0, 255, 255};
+        constexpr Pixel kCyan{0, 255, 255, 255};
+        constexpr Pixel kMagenta{255, 0, 255, 255};
+
+        struct PixelSample
+        {
+            uint32_t x;
+            uint32_t y;
+            Pixel expected;
+        };
+
+        render::SceneViewReceipt SubmitView(render::SceneSession& session, rhi::Queue& queue,
+                                            const render::SceneViewDesc& view,
+                                            std::span<const render::SceneProbeRequest> probes = {})
+        {
+            const auto deadline = Clock::now() + kTimeout;
+            for (;;)
+            {
+                auto result = session.SubmitView(view, probes, true);
+                if (auto* receipt = std::get_if<render::SceneViewReceipt>(&result))
+                {
+                    return std::move(*receipt);
+                }
+                const auto error = std::get<render::SceneSessionError>(std::move(result));
+                if ((error.kind != ErrorKind::Retry &&
+                     error.kind != ErrorKind::CancellationPending) ||
+                    Clock::now() >= deadline)
+                {
+                    throw std::runtime_error("submit offscreen view: " + Describe(error));
+                }
+                const auto polled = session.Poll();
+                if (polled.settlement.pendingPoint)
+                {
+                    Wait(queue, *polled.settlement.pendingPoint);
+                }
+            }
+        }
+
+        struct CompositeCapture
+        {
+            rg::CaptureData pixels;
+            nlohmann::json graph;
+        };
+
+        CompositeCapture CaptureComposite(rhi::Device& device, render::SceneSession& session,
+                                          render::SceneViewReceipt& frame, rhi::Extent2D extent,
+                                          render::SceneOutputEncoding encoding, bool describeGraph)
+        {
+            const auto revision = frame.color.GetContentRevision();
+            const rhi::TextureDesc desc{extent.width, extent.height, rhi::TextureFormat::Rgba8Unorm,
+                                        rhi::TextureUsage::ColorAttachment |
+                                            rhi::TextureUsage::CopySource,
+                                        "Offscreen output"};
+            const auto target = Take(device.CreateTexture(desc));
+            rg::ImportedResource state(target.GetHandle());
+            rg::Graph graph;
+            const auto texture =
+                graph.ImportTexture(desc.debugName, target.GetHandle(), desc, state.GetSnapshot());
+            std::vector imports{rg::ImportBinding{texture.GetResourceIndex(), state}};
+            std::vector<rg::PassCallback> callbacks;
+            const auto output = Take(session.AddCompositePass(
+                graph, imports, callbacks, frame.color, {texture, extent, desc.format, encoding}));
+            const auto producer = imports.back().state.get().GetLastUse();
+            Require(producer && producer->GetValue() == frame.publication.point.GetValue(),
+                    "Output color must have been produced by the scene submission");
+            const std::array capture{
+                rg::CaptureRequest{output.token, rg::PassBoundary::After, rg::TextureRange{}}};
+            const auto footprint = Take(device.GetCopyFootprint(desc));
+            rg::CapturePool pool(device, {1, footprint.sizeBytes});
+            const auto plan = Take(graph.Compile({.attachmentLoadStore = true}));
+            const auto imported =
+                std::ranges::find(plan.GetResources(), "Scene Color", &rg::PlannedResource::name);
+            Require(imported != plan.GetResources().end() && imported->initial.ranges.size() == 1 &&
+                        imported->initial.ranges.front().contentRevision == revision,
+                    "Output graph must import the exact scene color version from the receipt");
+            std::vector<rg::RecordedReadback> readbacks;
+            std::vector<rg::CaptureReadback> captured;
+            auto batch =
+                Take(rg::RecordOffscreen(plan, device, imports, callbacks, nullptr, pool, capture));
+            const auto point = SubmitOutput(batch, readbacks, captured);
+            const auto& run = batch.GetRunRecord();
+            Require(point.GetValue() > frame.publication.point.GetValue() &&
+                        run.passes.size() == 1 &&
+                        plan.GetPasses()[run.passes.front()].name == "Composite scene color" &&
+                        captured.size() == 1 && run.captures.size() == 1 &&
+                        run.captures.front().readbackDestination.access == rhi::Access::HostRead,
+                    "Output submission did not composite and capture the published scene color");
+            Wait(device.GetGraphicsQueue(), point);
+            auto pixels = Take(captured.front().Read());
+            Require(pixels.point.GetValue() == point.GetValue() && pixels.extent == extent &&
+                        pixels.bytes.size() == size_t{extent.width} * extent.height * 4,
+                    "Wrong output capture identity or size");
+            return {std::move(pixels),
+                    describeGraph
+                        ? DescribeGraph(rg::SnapshotGraph(plan, batch.GetSynchronization()), run)
+                        : nlohmann::json{}};
+        }
+
+        render::ScenePublishReceipt
+        CheckWorldFrame(rhi::Device& device, render::SceneSession& session,
+                        const render::SceneViewDesc& view, const char* step,
+                        std::initializer_list<PixelSample> samples, uint64_t geometryUploads,
+                        uint64_t draws, std::span<const render::SceneProbeRequest> probes = {})
+        {
+            auto frame = SubmitView(session, device.GetGraphicsQueue(), view, probes);
+            const auto& publication = frame.publication;
+            const auto revision = frame.color.GetContentRevision();
+            const auto* diagnostics =
+                std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+                    &publication.graphDiagnostics);
+            Require(diagnostics && *diagnostics &&
+                        frame.raster.geometryUploads == geometryUploads &&
+                        frame.raster.draws == draws && revision != 0,
+                    "Unexpected geometry submission statistics or color version");
+            const auto& sceneGraph = (*diagnostics)->graph;
+            const auto depth =
+                std::ranges::find(sceneGraph.resources, "Scene Depth", &rg::PlannedResource::name);
+            const auto geometryPass =
+                std::ranges::find(sceneGraph.passes, "Geometry Pass", &rg::PlannedPass::name);
+            Require(depth != sceneGraph.resources.end() &&
+                        std::get<rhi::TextureDesc>(depth->spec).format ==
+                            rhi::TextureFormat::D32Float &&
+                        geometryPass != sceneGraph.passes.end() &&
+                        std::ranges::any_of(geometryPass->accesses,
+                                            [](const rg::PlannedAccess& access)
+                                            {
+                                                return access.use.usage ==
+                                                           rg::Usage::DepthAttachment &&
+                                                       access.attachment &&
+                                                       access.attachment->clearDepth ==
+                                                           rhi::kReverseZClearDepth;
+                                            }),
+                    "Scene graph must declare and clear reverse-Z depth");
+            const auto& commands = (*diagnostics)->run.commands;
+            Require(static_cast<uint64_t>(std::ranges::count(commands, "Draw geometry section",
+                                                             &rg::RecordedCommand::name)) == draws,
+                    "Geometry draw statistics differ from recorded commands");
+
+            const auto capture = CaptureComposite(device, session, frame, view.extent,
+                                                  render::SceneOutputEncoding::Linear, false);
+            const auto& pixels = capture.pixels;
+            auto records = nlohmann::json::array();
+            for (const auto& sample : samples)
+            {
+                const size_t offset = 4 * (size_t{sample.y} * view.extent.width + sample.x);
+                Pixel actual{};
+                for (size_t channel = 0; channel < actual.size(); ++channel)
+                {
+                    actual[channel] = std::to_integer<uint8_t>(pixels.bytes[offset + channel]);
+                }
+                if (actual != sample.expected)
+                {
+                    throw std::runtime_error(std::format("{} at ({}, {}): read RGBA {},{},{},{}",
+                                                         step, sample.x, sample.y, actual[0],
+                                                         actual[1], actual[2], actual[3]));
+                }
+                records.push_back({{"x", sample.x}, {"y", sample.y}, {"rgba", actual}});
+            }
+            auto polled = session.Poll();
+            Require(!polled.settlement.diagnostic && polled.probes.size() == probes.size(),
+                    "Scene probes did not settle with the rendered publication");
+            for (const auto& probe : polled.probes)
+            {
+                Require(probe.publication.sequence == publication.sequence &&
+                            std::holds_alternative<render::SceneProbeValue>(probe.value),
+                        "Rendered scene probe reported another publication");
+            }
+            Emit({{"event", "world-frame"},
+                  {"step", step},
+                  {"scene", publication.sceneId},
+                  {"sceneSubmissionSequence", publication.sequence},
+                  {"sceneSubmissionPoint", publication.point.GetValue()},
+                  {"outputSubmissionPoint", pixels.point.GetValue()},
+                  {"colorRevision", revision},
+                  {"sceneRevision", publication.revision},
+                  {"tableUploads", publication.uploadCounts},
+                  {"tableBytes", publication.uploadBytes},
+                  {"geometryUploads", frame.raster.geometryUploads},
+                  {"geometryBytes", frame.raster.geometryUploadBytes},
+                  {"draws", frame.raster.draws},
+                  {"triangles", frame.raster.triangles},
+                  {"directionalLight", view.directionalLight.has_value()},
+                  {"samples", records}});
+            return publication;
+        }
+
+        render::GeometryId MakeWorldQuad(render::RenderScene& scene, render::MaterialId lower,
+                                         render::MaterialId upper)
+        {
+            constexpr std::array<glm::vec3, 4> positions{
+                {{-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-1, 1, 0}}};
+            constexpr std::array<uint32_t, 6> indices{0, 1, 2, 0, 2, 3};
+            const std::array sections{render::GeometrySection{0, 1, lower},
+                                      render::GeometrySection{1, 1, upper}};
+            return Take(scene.CreateGeometry({4, 2, {-1, -1, 0}, {1, 1, 0}, sections},
+                                             {positions, indices}));
+        }
+
+        glm::mat4 PlaceQuad(float x, float z, float scale = 1.0f)
+        {
+            auto transform = glm::mat4(scale);
+            transform[3] = {x, 0, z, 1};
+            return transform;
+        }
+
+        void CheckWorldSequence(render::RenderScene& scene, render::SceneSession& session,
+                                rhi::Device& device)
+        {
+            const auto red = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+            const auto green = Take(scene.CreateMaterial({{0, 1, 0, 1}}));
+            const auto blue = Take(scene.CreateMaterial({{0, 0, 1, 1}}));
+            const auto cyan = Take(scene.CreateMaterial({{0, 1, 1, 1}}));
+            const auto magenta = Take(scene.CreateMaterial({{1, 0, 1, 1}}));
+            const auto shared = MakeWorldQuad(scene, red, green);
+            const auto left = Take(scene.CreateInstance({shared, PlaceQuad(-2, -4)}));
+            const std::array override{render::MaterialOverride{1, blue}};
+            const auto right =
+                Take(scene.CreateInstance({shared, PlaceQuad(2, -4), true, override}));
+            const render::SceneViewDesc view{.extent = {128, 96}, .clearColor = kClearColor};
+            const std::array probes{render::SceneProbeRequest{left, 1},
+                                    render::SceneProbeRequest{right, 1}};
+            auto& queue = device.GetGraphicsQueue();
+            const auto pure = Take(session.Publish());
+            Wait(queue, pure.point);
+            const auto initial = CheckWorldFrame(
+                device, session, view, "shared",
+                {{40, 54, kRed}, {40, 42, kGreen}, {88, 54, kRed}, {88, 42, kBlue}}, 1, 4, probes);
+            Require(initial.revision == pure.revision && initial.uploadBytes == 0,
+                    "Rendering a previously published scene must leave table writes at zero");
+            Require(!scene.SetTransform(right, PlaceQuad(4, -4)), "Could not move Right");
+            const auto moved = CheckWorldFrame(device, session, view, "moved",
+                                               {{40, 54, kRed},
+                                                {40, 42, kGreen},
+                                                {88, 54, kBackground},
+                                                {88, 42, kBackground},
+                                                {112, 54, kRed},
+                                                {112, 42, kBlue}},
+                                               0, 4, probes);
+            Require(moved.uploadCounts == std::array<uint64_t, 4>{1, 0, 0, 0} &&
+                        moved.uploadBytes == 112,
+                    "Right movement must upload one instance table update");
+            Require(!scene.SetMaterialOverride(right, 1, std::nullopt), "Could not clear override");
+            const auto restored = CheckWorldFrame(device, session, view, "default-material",
+                                                  {{112, 42, kGreen}}, 0, 4);
+            Require(restored.uploadCounts == std::array<uint64_t, 4>{0, 0, 0, 1},
+                    "Restoring the default must only update the material map");
+            Require(!scene.SetRasterEnabled(right, false), "Could not hide Right");
+            const auto hidden = CheckWorldFrame(device, session, view, "hidden",
+                                                {{40, 42, kGreen}, {112, 42, kBackground}}, 0, 2);
+            auto movedCamera = view;
+            movedCamera.worldToView[3].x = -1;
+            const auto camera = CheckWorldFrame(device, session, movedCamera, "camera",
+                                                {{28, 42, kGreen}, {40, 42, kBackground}}, 0, 2);
+            Require(camera.revision == hidden.revision && camera.uploadBytes == 0 &&
+                        camera.sequence > hidden.sequence,
+                    "Camera movement must produce new color without editing scene tables");
+
+            const auto replacement = MakeWorldQuad(scene, cyan, cyan);
+            Require(!scene.SetInstanceGeometry(left, replacement), "Could not rebind Left");
+            const auto inUse = scene.DestroyGeometry(shared);
+            Require(inUse && inUse->kind == render::SceneErrorKind::InUse,
+                    "Hidden Right must retain its geometry reference");
+            Require(!scene.SetInstanceGeometry(right, replacement) &&
+                        !scene.DestroyGeometry(shared),
+                    "Could not retire the old shared geometry");
+            CheckWorldFrame(device, session, view, "rebind", {{40, 42, kCyan}}, 1, 2);
+
+            Require(!scene.SetRasterEnabled(left, false), "Could not hide Left");
+            const auto near = Take(scene.CreateInstance({replacement, PlaceQuad(0, -4, 0.5f)}));
+            const std::array farOverride{render::MaterialOverride{0, magenta},
+                                         render::MaterialOverride{1, magenta}};
+            const auto far =
+                Take(scene.CreateInstance({replacement, PlaceQuad(0, -8, 2), true, farOverride}));
+            const std::initializer_list<PixelSample> depth{
+                {65, 50, kCyan}, {73, 48, kMagenta}, {80, 48, kBackground}};
+            CheckWorldFrame(device, session, view, "near-first", depth, 0, 4);
+            Require(!scene.SetTransform(near, PlaceQuad(0, -8, 2)) &&
+                        !scene.SetTransform(far, PlaceQuad(0, -4, 0.5f)),
+                    "Could not reverse depth draw order");
+            for (const auto& material : farOverride)
+            {
+                Require(
+                    !scene.SetMaterialOverride(near, material.sectionIndex, material.material) &&
+                        !scene.SetMaterialOverride(far, material.sectionIndex, std::nullopt),
+                    "Could not exchange depth materials");
+            }
+            CheckWorldFrame(device, session, view, "far-first", depth, 0, 4);
+
+            Require(!scene.SetRasterEnabled(near, false) && !scene.SetRasterEnabled(far, false),
+                    "Could not empty the view");
+            const std::array metadataSections{render::GeometrySection{0, 1, red}};
+            const auto metadata = Take(scene.CreateGeometry({3, 1, {}, {}, metadataSections}));
+            const auto missing = Take(scene.CreateInstance({metadata}));
+            const auto before = session.GetState();
+            const auto rejected = session.SubmitView(view);
+            const auto* error = std::get_if<render::SceneSessionError>(&rejected);
+            const auto* cause = error ? std::get_if<render::SceneError>(&error->cause) : nullptr;
+            Require(cause && error->kind == ErrorKind::InvalidWork &&
+                        cause->field == "geometryData" &&
+                        std::get<render::GeometryId>(cause->object) == metadata &&
+                        session.GetState().acceptedRevision == before.acceptedRevision &&
+                        session.GetState().sequence == before.sequence &&
+                        session.GetState().publishedRevision == before.publishedRevision,
+                    "Missing geometry payload must reject work before enqueue");
+            Require(!scene.DestroyInstance(missing), "Could not remove the metadata instance");
+
+            {
+                auto first = SubmitView(session, queue, view);
+                auto second = SubmitView(session, queue, view);
+                Wait(queue, second.publication.point);
+                const auto blocked = session.SubmitView(view);
+                const auto* full = std::get_if<render::SceneSessionError>(&blocked);
+                Require(full && full->kind == ErrorKind::Retry &&
+                            std::get<render::SceneError>(full->cause).field == "colorSlots" &&
+                            session.GetState().sequence == second.publication.sequence,
+                        "Color leases must prevent reuse until returned");
+            }
+            CheckWorldFrame(device, session, view, "background",
+                            {{65, 50, kBackground}, {88, 42, kBackground}}, 0, 0);
+        }
+
+        void CheckWorldLighting(render::RenderScene& scene, render::SceneSession& session,
+                                rhi::Device& device)
+        {
+            const auto material = Take(scene.CreateMaterial({{1, 0.5f, 0.25f, 1}}));
+            constexpr std::array<glm::vec3, 4> positions{
+                {{-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-1, 1, 0}}};
+            constexpr std::array<uint32_t, 6> indices{0, 1, 2, 0, 2, 3};
+            const std::array sections{render::GeometrySection{0, 2, material}};
+            const render::GeometryDesc desc{4, 2, {-1, -1, 0}, {1, 1, 0}, sections};
+            // An accepted finite normal whose squared length overflows in FP32.
+            constexpr float kLargeNormal = std::numeric_limits<float>::max() / 2;
+            constexpr glm::vec3 kDiagonal{kLargeNormal, 0, kLargeNormal};
+            constexpr std::array normals{kDiagonal, kDiagonal, kDiagonal, kDiagonal};
+            const auto shared = Take(scene.CreateGeometry(desc, {positions, indices, normals}));
+            auto stretched = PlaceQuad(-2, -4);
+            stretched[2].z = 2;
+            auto mirrored = stretched;
+            mirrored[0].x = -1;
+            mirrored[3].x = 2;
+            const auto left = Take(scene.CreateInstance({shared, stretched}));
+            const auto right = Take(scene.CreateInstance({shared, mirrored}));
+            render::SceneViewDesc view{.extent = {128, 96},
+                                       .clearColor = kClearColor,
+                                       .directionalLight =
+                                           render::SceneDirectionalLight{{2, 0, 0}, 0.25f, 0.5f}};
+            // Inverse transpose maps (1,0,1) to (1,0,0.5) on the left and (-1,0,0.5) on the right.
+            constexpr Pixel kFacing{178, 89, 44, 255};
+            constexpr Pixel kAmbient{64, 32, 16, 255};
+            const auto lit = CheckWorldFrame(
+                device, session, view, "lit-mirrored",
+                {{40, 48, kFacing}, {88, 48, kAmbient}, {64, 48, kBackground}}, 1, 2);
+            view.directionalLight->towardLight.x = -2;
+            const auto relit = CheckWorldFrame(
+                device, session, view, "relight-mirrored",
+                {{40, 48, kAmbient}, {88, 48, kFacing}, {64, 48, kBackground}}, 0, 2);
+            Require(relit.revision == lit.revision && relit.uploadBytes == 0,
+                    "Changing the view light must not publish scene edits");
+
+            constexpr glm::vec3 kFacingX(1, 0, 0);
+            constexpr glm::vec3 kFacingZ(0, 0, 1);
+            constexpr std::array smoothNormals{kFacingX, kFacingZ, kFacingZ, kFacingX};
+            const auto smooth =
+                Take(scene.CreateGeometry(desc, {positions, indices, smoothNormals}));
+            Require(!scene.SetInstanceGeometry(left, smooth) &&
+                        !scene.SetTransform(left, PlaceQuad(0, -4)) &&
+                        !scene.SetRasterEnabled(right, false),
+                    "Could not switch to interpolated normals");
+            view.directionalLight->towardLight.x = 1;
+            // Interpolate normals and normalize at the fragment, rather than interpolating color.
+            CheckWorldFrame(device, session, view, "lit-smooth",
+                            {{62, 48, {164, 82, 41, 255}}, {69, 48, {108, 54, 27, 255}}}, 1, 1);
+        }
+    }
+
+    namespace
+    {
+        template <typename Check>
+        void RunCheckedScene(rhi::Device& device, render::RenderScene& scene,
+                             const render::SceneShaderArtifacts& shaders, Check check)
+        {
+            auto session = Take(render::SceneSession::Create(device, scene, shaders));
+            std::exception_ptr failure;
+            try
+            {
+                check(*session);
+            }
+            catch (...)
+            {
+                failure = std::current_exception();
+            }
+            const auto closed = FinishSession(*session, device.GetGraphicsQueue());
+            session.reset();
+            if (closed.status == render::SceneCloseStatus::Faulted)
+            {
+                const auto reason = closed.settlement.diagnostic
+                                        ? Describe(*closed.settlement.diagnostic)
+                                        : "scene session faulted during close";
+                if (!failure)
+                {
+                    throw std::runtime_error(reason);
+                }
+                std::cerr << "Scene cleanup: " << reason << '\n';
+            }
+            if (failure)
+            {
+                std::rethrow_exception(failure);
+            }
+        }
     }
 
     void RunOffscreenCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders)
     {
-        auto scene = ViewerScene::Create();
-        auto session = Take(render::SceneSession::Create(device, scene.GetScene(), shaders));
-        std::exception_ptr failure;
-        try
-        {
-            CheckSequence(scene, *session, device);
-        }
-        catch (...)
-        {
-            failure = std::current_exception();
-        }
-        const auto closed = FinishSession(*session, device.GetGraphicsQueue());
-        session.reset();
-        if (closed.status == render::SceneCloseStatus::Faulted)
-        {
-            const auto reason = closed.settlement.diagnostic
-                                    ? Describe(*closed.settlement.diagnostic)
-                                    : "scene session faulted during close";
-            if (!failure)
+        auto scene = ViewerScene::CreateProbeFixture();
+        RunCheckedScene(device, scene.GetScene(), shaders, [&](render::SceneSession& session)
+                        { CheckSequence(scene, session, device); });
+    }
+
+    void CaptureCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
+                          CourtyardShot shot, const std::filesystem::path& image)
+    {
+        const auto time = GetShotTime(shot);
+        auto scene = ViewerScene::CreateCourtyardForShot(shot);
+        auto view = OrbitCamera::ForCourtyardShot(shot).GetView(kCourtyardShotExtent);
+        view.directionalLight = kCourtyardLight;
+        std::vector<std::byte> reference;
+        RunCheckedScene(
+            device, scene.GetScene(), shaders,
+            [&](render::SceneSession& session)
             {
-                throw std::runtime_error(reason);
-            }
-            std::cerr << "Scene cleanup: " << reason << '\n';
-        }
-        if (failure)
+                uint64_t revision = 0;
+                for (const bool repeat : {false, true})
+                {
+                    auto frame = SubmitView(session, device.GetGraphicsQueue(), view, {});
+                    const auto& receipt = frame.publication;
+                    const auto* diagnostics =
+                        std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+                            &receipt.graphDiagnostics);
+                    Require(diagnostics && *diagnostics, "Missing scene graph snapshot");
+                    auto capture = CaptureComposite(device, session, frame, view.extent,
+                                                    render::SceneOutputEncoding::Srgb, true);
+                    if (repeat)
+                    {
+                        Require(revision == receipt.revision && receipt.uploadBytes == 0 &&
+                                    frame.raster.geometryUploadBytes == 0 &&
+                                    capture.pixels.bytes == reference,
+                                "The unchanged courtyard must produce identical pixels without "
+                                "uploads");
+                    }
+                    else
+                    {
+                        revision = receipt.revision;
+                        reference = std::move(capture.pixels.bytes);
+                    }
+                    nlohmann::json record{
+                        {"event", "courtyard-capture"},
+                        {"shot", GetShotName(shot)},
+                        {"repeat", repeat},
+                        {"animationPhaseSeconds", time},
+                        {"scene", receipt.sceneId},
+                        {"sceneRevision", receipt.revision},
+                        {"sceneSubmissionSequence", receipt.sequence},
+                        {"sceneSubmissionPoint", receipt.point.GetValue()},
+                        {"outputSubmissionPoint", capture.pixels.point.GetValue()},
+                        {"colorRevision", frame.color.GetContentRevision()},
+                        {"tableUploads", receipt.uploadCounts},
+                        {"tableBytes", receipt.uploadBytes},
+                        {"geometryUploads", frame.raster.geometryUploads},
+                        {"geometryBytes", frame.raster.geometryUploadBytes},
+                        {"draws", frame.raster.draws},
+                        {"triangles", frame.raster.triangles},
+                        {"sceneGraph", DescribeGraph((*diagnostics)->graph, (*diagnostics)->run)},
+                        {"outputGraph", std::move(capture.graph)}};
+                    record.update(DescribeView(view));
+                    Emit(record);
+                }
+            });
+        std::vector<std::byte> rgb;
+        rgb.reserve(reference.size() / 4 * 3);
+        for (size_t i = 0; i < reference.size(); i += 4)
         {
-            std::rethrow_exception(failure);
+            Require(reference[i + 3] == std::byte{255}, "Courtyard capture must be opaque");
+            rgb.push_back(reference[i]);
+            rgb.push_back(reference[i + 1]);
+            rgb.push_back(reference[i + 2]);
         }
+        std::ofstream stream(image, std::ios::binary | std::ios::trunc);
+        stream << "P6\n" << view.extent.width << ' ' << view.extent.height << "\n255\n";
+        stream.write(reinterpret_cast<const char*>(rgb.data()),
+                     static_cast<std::streamsize>(rgb.size()));
+        stream.close();
+        if (!stream)
+        {
+            throw std::runtime_error("Could not write courtyard capture: " + image.string());
+        }
+    }
+
+    void RunWorldCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders)
+    {
+        auto scene = Take(render::RenderScene::Create({6, 4, 5, 16}));
+        RunCheckedScene(device, scene, shaders, [&](render::SceneSession& session)
+                        { CheckWorldSequence(scene, session, device); });
+        auto lighting = Take(render::RenderScene::Create({2, 2, 1, 2}));
+        RunCheckedScene(device, lighting, shaders, [&](render::SceneSession& session)
+                        { CheckWorldLighting(lighting, session, device); });
     }
 }

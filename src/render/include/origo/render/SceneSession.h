@@ -3,6 +3,7 @@
 #include <origo/render/RenderScene.h>
 #include <origo/render/SceneGraphDiagnostics.h>
 #include <origo/render/SceneShaderArtifacts.h>
+#include <origo/render/SceneView.h>
 #include <origo/rendergraph/Capture.h>
 #include <origo/rhi/Queue.h>
 
@@ -66,6 +67,13 @@ namespace origo::render
         uint64_t uploadBytes;
         SceneProbeStatus probeStatus;
         SceneGraphDiagnosticsResult graphDiagnostics{};
+    };
+
+    struct SceneViewReceipt
+    {
+        ScenePublishReceipt publication;
+        SceneColor color;
+        SceneRasterStats raster;
     };
 
     struct SceneProbeValue
@@ -142,6 +150,15 @@ namespace origo::render
         [[nodiscard]] std::variant<ScenePublishReceipt, SceneSessionError>
         Publish(std::span<const SceneProbeRequest> probes = {},
                 bool includeGraphDiagnostics = false);
+        [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
+        SubmitView(const SceneViewDesc& view, std::span<const SceneProbeRequest> probes = {},
+                   bool includeGraphDiagnostics = false);
+        [[nodiscard]] std::variant<rendergraph::WriteResult<rendergraph::TextureRange>,
+                                   SceneSessionError>
+        AddCompositePass(rendergraph::Graph& graph,
+                         std::vector<rendergraph::ImportBinding>& imports,
+                         std::vector<rendergraph::PassCallback>& callbacks, SceneColor& color,
+                         const SceneOutputTarget& target);
         [[nodiscard]] ScenePollResult Poll();
         // Stops publication on the first call. Retry after polling and any host-side wait.
         // An expired host wait leaves ownership in place until canDestroy is returned.
@@ -150,6 +167,9 @@ namespace origo::render
     private:
         struct Impl;
         explicit SceneSession(std::unique_ptr<Impl> impl);
+        [[nodiscard]] std::variant<ScenePublishReceipt, SceneSessionError>
+        PublishInternal(std::span<const SceneProbeRequest> probes, bool includeGraphDiagnostics,
+                        const SceneViewDesc* view, std::optional<SceneViewReceipt>* rendered);
 
         std::unique_ptr<Impl> m_Impl;
     };

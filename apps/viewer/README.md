@@ -1,10 +1,28 @@
 # Origo Viewer
 
-The standalone reference Viewer publishes a two-instance scene and displays its GPU state in a
-Win32 window. Select **Right**, enter **5** in the **X** translation field, and choose **Apply**.
-The last edit should show a 112-byte upload and its readback should show Right's transformed point
-at `(6, 2, 3, 1)` while Left remains at `(-1, 2, 3, 1)`. **Read GPU** requests a fresh probe group.
-**Inspect graphs** shows the Scene Submission and Output Submission graphs with their own queue points.
+The standalone reference Viewer renders two instances of a shared mesh in a Win32 window.
+In the viewport, left-drag to orbit, middle- or right-drag to pan, and scroll to zoom.
+**Reset camera** restores the initial view. Pointer input over the property panel edits the UI
+instead of moving the camera.
+
+Select **Right**, enter **5** in the **X** translation field, and choose **Apply**. The mesh moves,
+the last edit shows a 112-byte upload, and the GPU readback reports Right's transformed point
+at `(6, 2, 3, 1)` while Left stays at `(-1, 2, 3, 1)`. Use **Raster enabled** to hide the selected
+instance, or pick **Default**, **Red**, or **Green** for either section. **Read GPU** requests a
+fresh probe group. **Inspect graphs** shows both submissions; select **Output source** in the
+scene inspector to see which scene submission produced the color used by the last output.
+
+Pass `--courtyard` to open the First World sculpture courtyard instead of the two-instance
+fixture. The scene has a standing torus, blocks and spheres on three plinths, and a paved ground.
+Its initial camera is oblique. Select a sculpture in the list to edit its position, visibility or
+section colors. The courtyard uses ambient light and one shadowless directional light. Clear
+**Directional light** to compare against unlit base colors. The default two-instance fixture
+remains unlit.
+
+The amber block makes one turn every 16 seconds. Selecting it holds its current pose so you can
+edit its translation; selecting another instance resumes playback from that pose. Clear
+**Animate sculpture** to keep it paused regardless of selection. To reproduce a pose, launch with
+`--courtyard --animation-time 2` (seconds). The Viewer starts paused; re-enable playback to resume.
 
 ## Build and run
 
@@ -17,6 +35,7 @@ cmake --preset windows-vs2026-x64 -B build/viewer-standalone `
 cmake --build build/viewer-standalone --config Develop --target origo-viewer
 .\build\viewer-standalone\Develop\origo-viewer.exe --backend vulkan
 .\build\viewer-standalone\Develop\origo-viewer.exe --backend d3d12
+.\build\viewer-standalone\Develop\origo-viewer.exe --backend vulkan --courtyard
 ```
 
 Use the `windows-x64` configure preset for VS 2022. Run `open-vs.bat viewer` to open the
@@ -29,19 +48,25 @@ relative to the executable. Keep both directories next to the executable along w
 
 ## Verification
 
-The window checker drives the actual property controls, verifies GPU values from the same scene submission and
-graph records, and exercises resize, minimize, restore, and close. It saves the native validation
-log and JSON manifest in a new directory for each backend.
+The window checker drives the camera and property controls, compares GPU probes with their scene
+and output submissions, and exercises resize, minimize, restore, and close. It saves a native
+validation log and a JSON manifest with shader and executable hashes. Pass `--window-pixels` to
+also sample the Win32 window's composed client image. Each backend needs a new output directory.
 
 ```powershell
 python -B apps/viewer/tests/run_window_check.py `
     --viewer build/viewer-standalone/Develop/origo-viewer.exe --backend vulkan `
-    --output build/viewer-standalone/window-vulkan
+    --window-pixels --output build/viewer-standalone/window-vulkan
 python -B apps/viewer/tests/run_window_check.py `
     --viewer build/viewer-standalone/Develop/origo-viewer.exe --backend d3d12 `
-    --output build/viewer-standalone/window-d3d12
-ctest --test-dir build/viewer-standalone -C Develop -R origo-viewer-window-settlement --output-on-failure
+    --window-pixels --output build/viewer-standalone/window-d3d12
+ctest --test-dir build/viewer-standalone -C Develop -R 'origo-viewer-(window-settlement|courtyard-(assembly|animation))' --output-on-failure
 ```
+
+Add `--courtyard` to either Python command, with a fresh output directory, to verify the courtyard
+instead. It starts at a fixed pose to check shared mesh residency, the ring opening, and lit and
+unlit section colors. Then it edits the amber block, plays and pauses the animation, and checks
+that the GPU pose follows the same instance without re-uploading geometry.
 
 Pass `--offscreen-check` to run the fixed GPU scene sequence without a window.
 
@@ -67,3 +92,46 @@ python -B apps/viewer/tests/run_offscreen_check.py `
 Each output directory must be new. Strict mode fails if the requested validation layer is not
 active. The GPU-enabled CTest cases run the same evidence checks without requiring validation-layer
 installation, and report a skip if there is no suitable adapter.
+
+### First World offscreen check
+
+Run `--world-check` for the First World pixel fixture. It submits geometry and depth through
+the scene graph, then composites and reads the 128 × 96 output in a separate submission.
+It checks shared geometry, material overrides, instance and camera edits, and reverse-Z
+with both draw orders. A separate lit fixture checks ambient and directional shading, mirrored
+and nonuniform transforms, and interpolated normals. Reversing the light must change pixels
+without a scene-table or geometry upload.
+
+Use the same runner commands above with `--world` and fresh evidence directories. This check
+also loads `Geometry.orsc` and `Composite.orsc` from the deployed `shaders/SceneShaders/` directory.
+The GPU-enabled CTest entries are `origo-viewer-world-vulkan` and `origo-viewer-world-d3d12`.
+
+### Courtyard image baseline
+
+Capture the fixed 960 × 720 courtyard views from both an actual Win32 client and the offscreen
+composite. `overview` uses the front oblique camera at 0 seconds. `reverse` uses a higher view
+from the other side at 2 seconds. `reverse-edited` keeps that camera and time and moves only the
+amber block off its plinth. The window shot has no overlay, camera input, or live animation.
+
+```powershell
+$viewer = "build/viewer-standalone/Develop/origo-viewer.exe"
+foreach ($backend in "vulkan", "d3d12") {
+    $evidence = "build/viewer-standalone/courtyard-$backend"
+    python -B apps/viewer/tests/run_courtyard_capture.py --viewer $viewer `
+        --backend $backend --strict-validation --output $evidence
+    python -B apps/viewer/tests/run_courtyard_capture.py --viewer $viewer `
+        --backend $backend --strict-validation --reference "$evidence/manifest.json" `
+        --output "$evidence-repeat"
+}
+```
+
+Run on an active Win32 desktop without resizing the capture windows. The runner writes RGB8 sRGB
+PNGs, native validation logs, camera and phase inputs, actual submission points and graph snapshots,
+and executable, shader, and image hashes. It requires identical no-edit repeats per path.
+`--reference` compares exact RGB hashes on the same adapter and driver; it is not a cross-device
+image criterion. Keep the Win32 desktop configuration unchanged when comparing window images.
+The window/offscreen comparison allows differences from window composition.
+The `origo-viewer-courtyard-capture-*` CTest entries run the offscreen subset without a desktop.
+
+Use `--courtyard-shot overview|reverse|reverse-edited` to open one shot. Add
+`--capture-offscreen <image.ppm>` to write a full sRGB PPM without opening a window.

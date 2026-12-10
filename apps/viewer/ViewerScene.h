@@ -2,66 +2,98 @@
 
 #include <origo/render/SceneSession.h>
 
-#include <array>
 #include <string_view>
+#include <vector>
 
 namespace origo::viewer
 {
+    enum class CourtyardShot;
+
     namespace tests
     {
         struct ViewerSceneTestAccess;
     }
 
-    enum class InstanceKey
+    struct SceneMaterial
     {
-        Left,
-        Right
+        render::MaterialId id;
+        const char* label;
     };
 
     struct SceneInstance
     {
-        InstanceKey key;
-        std::string_view name;
         render::InstanceId id;
-        glm::vec3 translation;
+        render::GeometryId geometry;
+        std::string_view name;
+        const char* label;
+        glm::mat4 transform{1.0f};
+        bool rasterEnabled = true;
+        std::vector<std::optional<render::MaterialId>> overrides;
+
+        [[nodiscard]] glm::vec3 GetTranslation() const { return glm::vec3(transform[3]); }
     };
 
-    // Application state shared by the fixed check and the property panel.
+    struct FixtureInstances
+    {
+        render::InstanceId left;
+        render::InstanceId right;
+    };
+
+    // The Viewer tracks its selection by scene identity, not by position in the UI list.
     class ViewerScene
     {
     public:
-        static ViewerScene Create();
+        static ViewerScene CreateProbeFixture();
+        static ViewerScene CreateRasterFixture();
+        static ViewerScene CreateCourtyard(double animationTime = 0);
+        static ViewerScene CreateCourtyardForShot(CourtyardShot shot);
 
+        [[nodiscard]] const char* GetName() const { return m_Name; }
+        [[nodiscard]] bool IsFixture() const { return m_Fixture.has_value(); }
+        [[nodiscard]] const FixtureInstances& GetFixture() const { return m_Fixture.value(); }
         [[nodiscard]] render::RenderScene& GetScene() { return m_Scene; }
-        [[nodiscard]] const std::array<SceneInstance, 2>& GetInstances() const
-        {
-            return m_Instances;
-        }
+        [[nodiscard]] std::span<const SceneInstance> GetInstances() const { return m_Instances; }
+        [[nodiscard]] std::span<const SceneMaterial> GetMaterials() const { return m_Materials; }
         [[nodiscard]] const SceneInstance& GetSelected() const;
-        [[nodiscard]] const SceneInstance& GetInstance(InstanceKey key) const;
         [[nodiscard]] const SceneInstance* FindInstance(render::InstanceId id) const;
         [[nodiscard]] std::string_view GetInstanceName(render::InstanceId id) const;
-        [[nodiscard]] std::array<render::SceneProbeRequest, 4> GetProbeRequests() const;
-        [[nodiscard]] render::GeometryId GetGeometry() const { return m_Geometry; }
-        [[nodiscard]] const std::array<render::MaterialId, 2>& GetMaterials() const
-        {
-            return m_Materials;
-        }
+        [[nodiscard]] std::vector<render::SceneProbeRequest>
+        GetProbeRequests(std::optional<uint32_t> selectedSection = {}) const;
 
-        void Select(InstanceKey key) { m_Selected = key; }
+        [[nodiscard]] std::optional<double> GetAnimationPhaseSeconds() const;
+        [[nodiscard]] bool IsAnimationSelectionPaused() const;
+        // Sample a deterministic pose, independent of selection or a wall clock.
+        [[nodiscard]] std::optional<render::SceneError> SetAnimationTime(double seconds);
+        [[nodiscard]] std::optional<render::SceneError> AdvanceAnimation(double elapsedSeconds);
+
+        bool Select(render::InstanceId id);
         [[nodiscard]] std::optional<render::SceneError>
         SetSelectedTranslation(glm::vec3 translation);
+        [[nodiscard]] std::optional<render::SceneError> SetSelectedRasterEnabled(bool enabled);
+        [[nodiscard]] std::optional<render::SceneError>
+        SetSelectedMaterialOverride(uint32_t section, std::optional<render::MaterialId> material);
 
     private:
+        static ViewerScene CreateFixture(bool withGeometry);
         friend struct tests::ViewerSceneTestAccess;
-        ViewerScene(render::RenderScene scene, std::array<SceneInstance, 2> instances,
-                    render::GeometryId geometry, std::array<render::MaterialId, 2> materials);
-        [[nodiscard]] size_t FindInstanceIndex(InstanceKey key) const;
+        ViewerScene(const char* name, render::RenderScene scene,
+                    std::vector<SceneInstance> instances, std::vector<SceneMaterial> materials,
+                    render::InstanceId selected, std::optional<FixtureInstances> fixture = {});
+        [[nodiscard]] SceneInstance& EditInstance(render::InstanceId id);
 
+        struct SculptureSpin
+        {
+            render::InstanceId instance;
+            glm::mat4 restTransform;
+            double phaseSeconds = 0;
+        };
+
+        const char* m_Name;
         render::RenderScene m_Scene;
-        std::array<SceneInstance, 2> m_Instances;
-        render::GeometryId m_Geometry;
-        std::array<render::MaterialId, 2> m_Materials;
-        InstanceKey m_Selected = InstanceKey::Left;
+        std::vector<SceneInstance> m_Instances;
+        std::vector<SceneMaterial> m_Materials;
+        render::InstanceId m_Selected;
+        std::optional<FixtureInstances> m_Fixture;
+        std::optional<SculptureSpin> m_Spin;
     };
 }

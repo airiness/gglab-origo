@@ -43,6 +43,13 @@ namespace origo::render::detail
         bool operator==(const SceneInstanceRecord&) const = default;
     };
 
+    struct GeometryData
+    {
+        std::vector<glm::vec3> positions;
+        std::vector<uint32_t> triangleIndices;
+        std::vector<glm::vec3> normals;
+    };
+
     struct SceneGeometryRecord
     {
         uint32_t generation = 0;
@@ -51,6 +58,7 @@ namespace origo::render::detail
         uint32_t sectionCount = 0;
         glm::vec3 boundsMin{0.0f};
         glm::vec3 boundsMax{0.0f};
+        std::shared_ptr<const GeometryData> data{};
     };
 
     struct SceneMaterialRecord

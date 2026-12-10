@@ -1,0 +1,80 @@
+#pragma once
+
+#include <origo/math/Math.h>
+#include <origo/rendergraph/Execution.h>
+
+#include <array>
+#include <memory>
+#include <numbers>
+#include <optional>
+
+namespace origo::render
+{
+    namespace detail
+    {
+        class SceneRaster;
+        struct SceneColorStorage;
+    }
+
+    struct SceneDirectionalLight
+    {
+        // Finite, nonzero world-space direction from the surface toward the light.
+        glm::vec3 towardLight{0, 1, 0};
+        // Nonnegative linear scales; their sum must be representable as a finite float.
+        float ambient = 0.25f;
+        float intensity = 0.75f;
+    };
+
+    struct SceneViewDesc
+    {
+        glm::mat4 worldToView{1.0f};
+        float verticalFovRadians = std::numbers::pi_v<float> / 2.0f;
+        float nearPlaneMeters = 0.1f;
+        rhi::Extent2D extent{};
+        std::array<float, 4> clearColor{0, 0, 0, 1};
+        // With a light, all raster-enabled geometry must have vertex normals.
+        // Without a light, draw material base colors directly.
+        std::optional<SceneDirectionalLight> directionalLight{};
+    };
+
+    struct SceneRasterStats
+    {
+        uint64_t geometryUploads;
+        uint64_t geometryUploadBytes;
+        uint64_t draws;
+        uint64_t triangles;
+    };
+
+    enum class SceneOutputEncoding
+    {
+        Linear,
+        Srgb
+    };
+
+    struct SceneOutputTarget
+    {
+        rendergraph::TextureVersion version;
+        rhi::Extent2D extent;
+        rhi::TextureFormat format;
+        SceneOutputEncoding encoding = SceneOutputEncoding::Linear;
+    };
+
+    // Keep the lease through output recording and batch settlement. Destroy it before closing
+    // the session. One lease can contribute to one output graph.
+    class SceneColor
+    {
+    public:
+        SceneColor(SceneColor&&) noexcept = default;
+        SceneColor& operator=(SceneColor&&) noexcept = default;
+
+        [[nodiscard]] uint64_t GetContentRevision() const;
+
+    private:
+        friend class SceneSession;
+        friend class detail::SceneRaster;
+        explicit SceneColor(std::shared_ptr<detail::SceneColorStorage> storage);
+
+        std::shared_ptr<detail::SceneColorStorage> m_Storage;
+        bool m_Staged = false;
+    };
+}

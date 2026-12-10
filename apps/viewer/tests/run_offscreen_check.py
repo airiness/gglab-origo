@@ -1,6 +1,7 @@
 """Verify a standalone Viewer from a different working directory and save native evidence."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,16 @@ PREFIX = "ORIGO_VIEWER "
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def artifact_hashes(viewer, overlay):
+    artifacts = [Path(viewer.name)]
+    artifacts.extend(Path("shaders/SceneShaders") / f"{name}.orsc" for name in
+                     ("ClearSceneTable", "ScatterSceneTable", "ProbeScene", "Geometry", "Composite"))
+    if overlay:
+        artifacts.append(Path("shaders/DevtoolsOverlay/ImGui.orsc"))
+    return {path.as_posix(): hashlib.sha256((viewer.parent / path).read_bytes()).hexdigest()
+            for path in artifacts}
 
 
 def verify(records, backend):
@@ -80,8 +91,48 @@ def verify(records, backend):
                 "unexpected output submission association or capture")
 
 
+def verify_world(records, backend):
+    require(records and records[-1] == {"event": "complete", "status": "passed"},
+            "missing successful shutdown")
+    device, = [record for record in records if record["event"] == "device"]
+    require(device["backend"] == backend, "Viewer ran the wrong backend")
+    frames = [record for record in records if record["event"] == "world-frame"]
+    basic, lighting = frames[:9], frames[9:]
+    require([frame["step"] for frame in basic] ==
+            ["shared", "moved", "default-material", "hidden", "camera",
+             "rebind", "near-first", "far-first", "background"]
+            and not any(frame["directionalLight"] for frame in basic),
+            "unexpected unlit world frame sequence")
+    require([frame["geometryUploads"] for frame in basic] == [1, 0, 0, 0, 0, 1, 0, 0, 0]
+            and [frame["geometryBytes"] for frame in basic] == [72, 0, 0, 0, 0, 72, 0, 0, 0]
+            and [frame["draws"] for frame in basic] == [4, 4, 4, 2, 2, 2, 4, 4, 0],
+            "unexpected geometry uploads or draws")
+    require([frame["step"] for frame in lighting] == ["lit-mirrored", "relight-mirrored", "lit-smooth"]
+            and all(frame["directionalLight"] for frame in lighting)
+            and [frame["geometryBytes"] for frame in lighting] == [120, 0, 120]
+            and [frame["draws"] for frame in lighting] == [2, 2, 1],
+            "unexpected lit frames, geometry uploads, or draws")
+    lit, relit, _ = lighting
+    require(lit["sceneRevision"] == relit["sceneRevision"] and relit["tableBytes"] == 0
+            and [sample["rgba"] for sample in lit["samples"][:2]] ==
+                [sample["rgba"] for sample in reversed(relit["samples"][:2])],
+            "reversing the light did not exchange the mirror pair's colors without a scene edit")
+    require(frames[0]["tableBytes"] == frames[4]["tableBytes"] == 0
+            and frames[1]["tableBytes"] == 112
+            and frames[3]["sceneRevision"] == frames[4]["sceneRevision"]
+            and frames[6]["samples"] == frames[7]["samples"],
+            "unexpected table updates or reverse-Z samples")
+    previous = 0
+    for frame in frames:
+        require(previous < frame["sceneSubmissionPoint"] < frame["outputSubmissionPoint"]
+                and frame["colorRevision"] > 0 and frame["samples"],
+                "missing scene-to-output association or samples")
+        previous = frame["outputSubmissionPoint"]
+
+
 def run(args):
-    argv = [str(args.viewer.resolve()), "--backend", args.backend, "--offscreen-check"]
+    action = "--world-check" if args.world else "--offscreen-check"
+    argv = [str(args.viewer.resolve()), "--backend", args.backend, action]
     if args.adapter:
         argv.extend(["--adapter", args.adapter])
     env = os.environ.copy()
@@ -109,7 +160,10 @@ def run(args):
         return 77
     require(result.returncode == 0, f"Viewer exited with {result.returncode}")
     records = [json.loads(line[len(PREFIX):]) for line in text.splitlines() if line.startswith(PREFIX)]
-    verify(records, args.backend)
+    if args.world:
+        verify_world(records, args.backend)
+    else:
+        verify(records, args.backend)
     validation = {"status": "not-requested"}
     if args.strict_validation:
         if args.backend == "vulkan":
@@ -121,7 +175,10 @@ def run(args):
         (args.output / "manifest.json").write_text(json.dumps(
             {"backend": args.backend, "validation": validation, "records": records}, indent=2) + "\n",
             encoding="utf-8")
-    print(f"{args.backend}: 3 publications, 12 probes and 2 x 35 background pixels passed")
+    if args.world:
+        print(f"{args.backend}: scene color, edits, reverse-Z and directional light pixels passed")
+    else:
+        print(f"{args.backend}: 3 publications, 12 probes and 2 x 35 background pixels passed")
     return 0
 
 
@@ -131,6 +188,7 @@ def main():
     parser.add_argument("--backend", required=True, choices=("vulkan", "d3d12"))
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
     parser.add_argument("--strict-validation", action="store_true")
+    parser.add_argument("--world", action="store_true", help="run the First World pixel fixture")
     parser.add_argument("--output", type=Path, help="new evidence directory")
     try:
         return run(parser.parse_args())

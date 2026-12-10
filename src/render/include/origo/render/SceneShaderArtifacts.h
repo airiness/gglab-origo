@@ -11,5 +11,7 @@ namespace origo::render
         std::span<const std::byte> clear;
         std::span<const std::byte> scatter;
         std::span<const std::byte> probe;
+        std::span<const std::byte> geometry{};
+        std::span<const std::byte> composite{};
     };
 }

@@ -42,6 +42,24 @@
         "SceneAbi::MaterialRecord", "SceneAbi::MaterialMapRecord", "SceneAbi::ProbeResult"
       ],
       "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
+      "name": "Geometry",
+      "source": "Geometry.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord",
+        "SceneAbi::MaterialRecord", "SceneAbi::MaterialMapRecord"
+      ],
+      "entryPoints": ["pullVertex", "shadeGeometry"],
+      "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
+      "name": "Composite",
+      "source": "Composite.slang",
+      "binding": "bindless",
+      "entryPoints": ["fullscreen", "compositeColor"],
+      "sharedHeaders": ["SceneLayout.h"]
     }
   ]
 }

@@ -58,6 +58,16 @@ namespace origo::render::detail
         return context.Dispatch(pipeline, groups, GetBindings(push, pushViews), name);
     }
 
+    std::optional<rhi::RhiError>
+    SceneRootCommand::Draw(rendergraph::GraphicsContext& context, rendergraph::AccessToken color,
+                           rhi::GraphicsPipelineHandle pipeline,
+                           const rhi::DrawArguments& arguments, std::span<const std::byte> push,
+                           std::span<const rendergraph::ViewBinding> pushViews) const
+    {
+        return context.Draw(color, pipeline, arguments, GetBindings(push, pushViews),
+                            "Draw geometry section");
+    }
+
     SceneRootBinding::SceneRootBinding(SceneFrameBuffer buffer, const SceneTableViews& views)
         : m_Buffer(buffer), m_Frozen(rendergraph::FrozenConstants::Freeze(
                                 buffer.imported.get(), {0, buffer.sizeBytes}, views))
@@ -66,10 +76,11 @@ namespace origo::render::detail
 
     rendergraph::BufferVersion
     SceneRootBinding::Import(rendergraph::Graph& graph,
-                             std::vector<rendergraph::ImportBinding>& imports) const
+                             std::vector<rendergraph::ImportBinding>& imports,
+                             std::string_view name) const
     {
         const auto version = graph.ImportBuffer(
-            "Scene root", GetBuffer(),
+            std::string(name), GetBuffer(),
             {m_Buffer.sizeBytes, rhi::MemoryUsage::Dynamic, rhi::BufferUsage::ConstantBuffer},
             GetSnapshot());
         rendergraph::AddImportBinding(imports, {version.GetResourceIndex(), m_Buffer.imported});

@@ -1,7 +1,10 @@
 """Drive the Viewer through Win32 input and verify the presented frames and GPU probes."""
 
 import argparse
+import ctypes as c
+from ctypes import wintypes as w
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -10,16 +13,100 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sandbox" / "tests"))
-from win32_sandbox_window import SandboxWindow, check
+from win32_sandbox_window import SandboxWindow, bind, check
 
 from run_offscreen_check import (
-    PREFIX, D3D12_DEBUG_ENV, check_layers, d3d12_evidence, layer_environment, layer_settings, require,
+    PREFIX, D3D12_DEBUG_ENV, artifact_hashes, check_layers, d3d12_evidence, layer_environment,
+    layer_settings, require,
 )
+
+
+RED = [255, 0, 0]
+GREEN = [0, 255, 0]
+BACKGROUND = [71, 86, 99]  # Linear (16, 24, 32) / 255, encoded once to sRGB.
+
+
+def project(publication, x, y, z=0):
+    width, height = publication["extent"]
+    matrix = publication["worldToView"]
+    view_x, view_y, view_z = (matrix[row] * x + matrix[4 + row] * y + matrix[8 + row] * z
+                             + matrix[12 + row] for row in range(3))
+    pixels_per_meter = height / (-2 * view_z * math.tan(publication["verticalFovRadians"] / 2))
+    return round(width / 2 + pixels_per_meter * view_x), round(height / 2 - pixels_per_meter * view_y)
+
+
+class BitmapInfoHeader(c.Structure):
+    _fields_ = [("size", w.DWORD), ("width", w.LONG), ("height", w.LONG),
+                ("planes", w.WORD), ("bit_count", w.WORD), ("compression", w.DWORD),
+                ("image_size", w.DWORD), ("x_pixels_per_meter", w.LONG),
+                ("y_pixels_per_meter", w.LONG), ("colors_used", w.DWORD),
+                ("colors_important", w.DWORD)]
 
 
 class ViewerWindow(SandboxWindow):
     def __init__(self, pid):
         super().__init__(pid, "OrigoViewerWindow")
+        user32 = c.WinDLL("user32", use_last_error=True)
+        gdi32 = c.WinDLL("gdi32", use_last_error=True)
+        self._print = bind(user32, "PrintWindow", w.BOOL, w.HWND, w.HDC, w.UINT)
+        self._create_dc = bind(gdi32, "CreateCompatibleDC", w.HDC, w.HDC)
+        self._create_bitmap = bind(gdi32, "CreateCompatibleBitmap", w.HBITMAP, w.HDC, c.c_int, c.c_int)
+        self._select = bind(gdi32, "SelectObject", w.HANDLE, w.HDC, w.HANDLE)
+        self._delete = bind(gdi32, "DeleteObject", w.BOOL, w.HANDLE)
+        self._delete_dc = bind(gdi32, "DeleteDC", w.BOOL, w.HDC)
+        self._get_dibits = bind(gdi32, "GetDIBits", c.c_int, w.HDC, w.HBITMAP,
+                               w.UINT, w.UINT, c.c_void_p, c.POINTER(BitmapInfoHeader), w.UINT)
+
+    def capture_rgb(self):
+        hwnd = self._handle()
+        width, height = self.client_extent()
+        screen = self._get_dc(None)
+        check(screen, "GetDC")
+        dc, bitmap, previous = None, None, None
+        try:
+            dc = self._create_dc(screen)
+            check(dc, "CreateCompatibleDC")
+            bitmap = self._create_bitmap(screen, width, height)
+            check(bitmap, "CreateCompatibleBitmap")
+            previous = self._select(dc, bitmap)
+            check(previous, "SelectObject")
+            # PW_CLIENTONLY | PW_RENDERFULLCONTENT captures the GPU-backed window even
+            # when another window covers it, unlike GetPixel on the screen DC.
+            if not self._print(hwnd, dc, 3):
+                return None
+            # GetDIBits requires a bitmap that is not selected into a device context. Request
+            # top-down, tightly packed BGRX rows and discard the undefined fourth byte.
+            check(self._select(dc, previous), "SelectObject (restore)")
+            previous = None
+            info = BitmapInfoHeader(c.sizeof(BitmapInfoHeader), width, -height, 1, 32)
+            buffer = c.create_string_buffer(width * height * 4)
+            if self._get_dibits(screen, bitmap, 0, height, buffer, c.byref(info), 0) != height:
+                return None
+            bgrx = buffer.raw
+            rgb = bytearray(width * height * 3)
+            rgb[0::3], rgb[1::3], rgb[2::3] = bgrx[2::4], bgrx[1::4], bgrx[0::4]
+            return (width, height), bytes(rgb)
+        finally:
+            if previous:
+                self._select(dc, previous)
+            if bitmap:
+                self._delete(bitmap)
+            if dc:
+                self._delete_dc(dc)
+            self._release_dc(None, screen)
+
+    def sample_pixels(self, points):
+        capture = self.capture_rgb()
+        if not capture:
+            return None
+        (width, height), rgb = capture
+        if any(not (0 <= x < width and 0 <= y < height) for x, y in points):
+            return None
+        samples = []
+        for x, y in points:
+            offset = 3 * (y * width + x)
+            samples.append({"client": [x, y], "rgb": list(rgb[offset:offset + 3])})
+        return samples
 
     def type_x(self):
         hwnd = self._handle()
@@ -27,11 +114,31 @@ class ViewerWindow(SandboxWindow):
         check(self._post(hwnd, 0x0100, 0x0D, 1), "PostMessageW (Return down)")
         check(self._post(hwnd, 0x0101, 0x0D, 0xC0000001), "PostMessageW (Return up)")
 
+    @staticmethod
+    def position(x, y):
+        return (x & 0xFFFF) | ((y & 0xFFFF) << 16)
+
+    def drag(self, start, end, pan=False):
+        hwnd = self._handle()
+        down, up, button = (0x0207, 0x0208, 0x0010) if pan else (0x0201, 0x0202, 0x0001)
+        check(self._post(hwnd, down, button, self.position(*start)), "PostMessageW (drag start)")
+        check(self._post(hwnd, 0x0200, button, self.position(*end)), "PostMessageW (drag motion)")
+        check(self._post(hwnd, up, 0, self.position(*end)), "PostMessageW (drag end)")
+
+    def wheel(self, x, y):
+        hwnd = self._handle()
+        point = w.POINT(x, y)
+        check(self._client_to_screen(hwnd, c.byref(point)), "ClientToScreen (wheel)")
+        check(self._post(hwnd, 0x020A, 120 << 16, self.position(point.x, point.y)),
+              "PostMessageW (wheel)")
+
 
 class Driver:
-    def __init__(self, process, stream):
+    def __init__(self, process, stream, window_pixels):
         self.process = process
         self.stream = stream
+        self.window_pixels = window_pixels
+        self.samples = {}
         self.records = []
         self.window = ViewerWindow(process.pid)
 
@@ -68,14 +175,17 @@ class Driver:
                     if record["event"] == "control" and record["name"] == name]
         require(controls, f"missing ImGui control {name}")
         x0, y0, x1, y1 = controls[-1]["rect"]
-        self.window.click(int((x0 + x1) / 2), int((y0 + y1) / 2))
-        # Wait for the input queue to consume both edges before issuing another action.
         start = len(self.records)
+        self.window.click(int((x0 + x1) / 2), int((y0 + y1) / 2))
+        self.wait_frames(start, name)
+
+    def wait_frames(self, start, name):
+        # Wait for the input queue to consume both edges before issuing another action.
         self.wait(f"output after {name}", lambda: len([
             event for event in self.records[start:] if event["event"] == "window-output"
         ]) >= 3)
 
-    def probe_group(self, publication, right_x):
+    def probe_group(self, publication, right_x, right_visible=True, right_material_override=False):
         seq = publication["sequence"]
 
         def group():
@@ -88,13 +198,15 @@ class Driver:
                 [("left", 0), ("left", 1), ("right", 0), ("right", 1)],
                 "unexpected probe identities")
         for entry in probes:
+            right = entry["key"] == "right"
+            section = 0 if right and right_material_override else entry["section"]
             require("error" not in entry and entry["revision"] == publication["revision"]
-                    and entry["point"] == publication["point"] and entry["rasterEnabled"]
+                    and entry["point"] == publication["point"]
+                    and entry["rasterEnabled"] == (not right or right_visible)
                     and entry["geometry"] == probes[0]["geometry"]
-                    and entry["material"] == probes[entry["section"]]["material"]
-                    and entry["rgba"] == ([1, 0, 0, 1] if entry["section"] == 0 else [0, 1, 0, 1])
-                    and entry["transformedPoint"] ==
-                    [-1 if entry["key"] == "left" else right_x, 2, 3, 1],
+                    and entry["material"] == probes[section]["material"]
+                    and entry["rgba"] == ([1, 0, 0, 1] if section == 0 else [0, 1, 0, 1])
+                    and entry["transformedPoint"] == [right_x if right else -1, 2, 3, 1],
                     f"wrong GPU data for scene submission {seq}: {entry}")
         return probes
 
@@ -106,13 +218,210 @@ class Driver:
         return self.wait(f"presented output submission {match}",
                          lambda: self.event("window-output", start, expected))
 
-    def drive(self, backend):
+    def check_pair(self, scene, expect_graph=False):
+        output = self.presented(sceneSubmissionSequence=scene["sequence"])
+        require(output["sceneSubmissionPoint"] == scene["point"] and output["scene"] == scene["scene"]
+                and output["outputSubmissionPoint"] > scene["point"]
+                and output["colorRevision"] == scene["colorRevision"]
+                and output["extent"] == scene["extent"], f"wrong output source: {output}")
+        if expect_graph:
+            require(output["graph"] and output["passes"] == ["Composite scene color", "Viewer overlay"]
+                    and output["presentExport"], f"wrong output graph: {output}")
+        return output
+
+    def check_pixels(self, name, scene, right_x=2, right_colors=(RED, GREEN), vacated=None):
+        width, height = scene["extent"]
+        locations = [project(scene, center + x, y) for center in (-2, right_x)
+                     for x, y in ((0.3, -0.45), (-0.3, 0.45))]
+        locations.append((width * 4 // 5, height // 5))
+        colors = [RED, GREEN, *right_colors, BACKGROUND]
+        if vacated is not None:
+            locations.append(project(scene, vacated, 0))
+            colors.append(BACKGROUND)
+        self.verify_pixels(name, locations, colors)
+
+    def verify_pixels(self, name, locations, colors):
+        if not self.window_pixels:
+            return
+        samples = None
+
+        def expected():
+            nonlocal samples
+            samples = self.window.sample_pixels(locations)
+            return samples if samples and all(
+                all(abs(a - b) <= 2 for a, b in zip(sample["rgb"], color))
+                for sample, color in zip(samples, colors)) else None
+
+        try:
+            self.samples[name] = self.wait(f"{name} window pixels at {locations}", expected)
+        except ValueError as error:
+            raise ValueError(f"{error}: expected {colors}, sampled {samples}") from error
+
+    def check_camera(self, initial):
+        start = len(self.records)
+        self.window.drag((285, 24), (620, 120))
+        self.window.wheel(300, 75)
+        self.wait_frames(start, "panel drag and wheel")
+        require(all(entry["worldToView"] == initial["worldToView"] for entry in self.records[start:]
+                    if entry["event"] == "window-publication"), "UI input moved the camera")
+
+        previous = initial
+        for name, action in (
+            ("orbit", lambda: self.window.drag((580, 300), (604, 316))),
+            ("pan", lambda: self.window.drag((600, 300), (610, 289), pan=True)),
+            ("zoom", lambda: self.window.wheel(650, 350)),
+            ("reset", lambda: self.click("Reset camera")),
+        ):
+            start = len(self.records)
+            action()
+            scene = self.wait(f"camera {name}", lambda: self.event("window-publication", start,
+                lambda entry: entry["worldToView"] != previous["worldToView"]))
+            same_orientation = all(math.isclose(a, b, abs_tol=1e-5) for a, b in
+                                   zip(scene["worldToView"][:12], previous["worldToView"][:12]))
+            require(scene["revision"] == initial["revision"] and scene["bytes"] == 0
+                    and scene["geometryBytes"] == 0 and scene["sequence"] > previous["sequence"]
+                    and ((name in ("pan", "zoom")) == same_orientation),
+                    f"camera {name} edited the scene or changed the wrong camera components")
+            self.check_pair(scene)
+            self.check_pixels(name, scene)
+            previous = scene
+        require(previous["worldToView"] == initial["worldToView"], "reset did not restore the camera")
+
+    def check_courtyard(self, initial):
+        require(initial["preset"] == "First World courtyard" and initial["directionalLight"]
+                and initial["animationPhaseSeconds"] == 0 and not initial["animationPlaying"]
+                and initial["uploads"] == [9, 5, 8, 25] and initial["geometryUploads"] == 5 and initial["geometryBytes"] == 74664
+                and initial["rasterDraws"] == 25 and initial["triangles"] == 4250,
+                "courtyard did not draw all nine instances from five resident meshes")
+        ring = self.wait("standing ring probe", lambda: self.event("window-probe",
+            match=lambda entry: entry["sequence"] == initial["sequence"]))
+        require(ring["key"] == "standing-ring" and ring["section"] == 0 and ring["rasterEnabled"],
+                "courtyard did not probe the standing ring first")
+
+        # Interior points away from silhouettes and the overlay: position, lit, unlit.
+        block_top = (-3.4, 2.259, -0.15)
+        paving = [61, 73, 75]
+        points = [((1.162, 2.68, -0.445), [59, 157, 147], [66, 177, 166]),  # ring rim
+                  ((0, 2.68, -0.65), BACKGROUND, BACKGROUND),               # open ring center
+                  ((3.25, 1.88, -1.2), [148, 179, 206], [154, 184, 212]),  # main orb
+                  ((2.55, 0.6048, 2), [222, 182, 113], [224, 184, 114]),   # shared orb with override
+                  (block_top, [213, 175, 109], [224, 184, 114]),            # block top
+                  ((-1.9, 0.784, 2.15), [213, 175, 109], [224, 184, 114]), # shared block
+                  ((0.5, 1.30, 0.1), [127, 122, 114], [134, 129, 120]),     # plinth cap
+                  ((0, 0.5, 0.47), [77, 81, 85], [91, 96, 101]),           # plinth side
+                  ((0, 0, 3.5), paving, [66, 77, 79])]                     # paving
+        locations = [project(initial, *p) for p, _, _ in points]
+        self.verify_pixels("courtyard-lit", locations, [lit for _, lit, _ in points])
+        for enabled in (False, True):
+            start = len(self.records)
+            self.click("Directional light")
+            view = self.wait("light toggle", lambda: self.event("window-publication", start,
+                lambda entry: entry["directionalLight"] == enabled))
+            require(view["revision"] == initial["revision"] and not view["bytes"]
+                    and not view["geometryUploads"] and view["rasterDraws"] == initial["rasterDraws"]
+                    and view["worldToView"] == initial["worldToView"],
+                    "light toggle changed the camera, scene tables or resident geometry")
+            self.check_pair(view)
+            if enabled:
+                self.verify_pixels("courtyard-relit", locations, [lit for _, lit, _ in points])
+            else:
+                self.verify_pixels("courtyard-unlit", locations, [unlit for _, _, unlit in points])
+
+        self.click("Inspect graphs")
+        start = len(self.records)
+        self.click("Amber block")
+        before = self.wait("selected block probe", lambda: self.event("window-probe", start,
+            lambda entry: entry["key"] == "amber-block" and entry["section"] == 0))
+        self.click("X")
+        self.window.type_x()
+        self.click("Apply")
+        moved = self.wait("courtyard instance upload", lambda: self.event("window-publication", start,
+            lambda entry: entry["uploads"] == [1, 0, 0, 0]))
+        require(moved["revision"] == initial["revision"] + 1 and moved["bytes"] == 112
+                and moved["geometryUploads"] == 0 and moved["rasterDraws"] == 25,
+                "moving the block did not preserve shared mesh residency")
+        after = self.wait("edited block probe", lambda: self.event("window-probe", start,
+            lambda entry: entry["sequence"] == moved["sequence"] and entry["section"] == 0))
+        expected = before["transformedPoint"].copy()
+        expected[0] += 8.4  # -3.4 -> 5; the sculpture's original rotation and scale stay intact.
+        require(before["instance"] == after["instance"] and before["geometry"] == after["geometry"]
+                and all(math.isclose(a, b, abs_tol=1e-5) for a, b in
+                        zip(after["transformedPoint"], expected)),
+                "edited courtyard probe lost instance identity, rotation, or scale")
+        self.check_pair(moved, expect_graph=True)
+        self.verify_pixels("courtyard-moved", [project(moved, *block_top)], [paving])
+        edit = self.wait("Amber block translation", lambda: self.event("edit", start))
+        self.check_animation(moved, after, edit["translation"])
+
+    def check_animation(self, moved, rest_probe, translation):
+        def held_frame(start):
+            held = self.wait("paused animation", lambda: self.event("window-publication", start,
+                lambda entry: not entry["animationPlaying"]))
+            later = self.wait("unchanged paused frame", lambda: self.event("window-publication", start,
+                lambda entry: entry["sequence"] >= held["sequence"] + 2))
+            require(not later["animationPlaying"] and later["revision"] == held["revision"]
+                    and later["animationPhaseSeconds"] == held["animationPhaseSeconds"]
+                    and later["bytes"] == later["geometryBytes"] == 0,
+                    "paused animation changed the scene or advanced its phase")
+            return held
+
+        start = len(self.records)
+        self.click("Animate sculpture")
+        held = held_frame(start)
+        require(held["revision"] == moved["revision"] and held["animationPhaseSeconds"] == 0,
+                "enabling animation while its sculpture is selected must keep the pose")
+
+        start = len(self.records)
+        self.click("Standing ring")
+        running = self.wait("animated instance upload", lambda: self.event("window-publication", start,
+            lambda entry: entry["animationPlaying"] and entry["animationPhaseSeconds"] > 0.04))
+        require(running["revision"] > moved["revision"] and running["uploads"] == [1, 0, 0, 0]
+                and running["bytes"] == 112 and running["geometryBytes"] == 0
+                and running["rasterDraws"] == moved["rasterDraws"],
+                "a playing frame must update only the animated instance")
+        self.check_pair(running, expect_graph=True)
+
+        start = len(self.records)
+        self.click("Amber block")
+        held = held_frame(start)
+        probe = self.wait("held sculpture probe", lambda: self.event("window-probe", start,
+            lambda entry: entry["key"] == "amber-block" and entry["section"] == 0
+            and entry["revision"] == held["revision"]))
+        phase = held["animationPhaseSeconds"]
+        angle = math.tau * phase / 16
+        dx, dy, dz = (point - center for point, center in
+                      zip(rest_probe["transformedPoint"], translation))
+        x, y, z = translation
+        expected = [x + math.cos(angle) * dx + math.sin(angle) * dz,
+                    y + dy, z - math.sin(angle) * dx + math.cos(angle) * dz, 1]
+        require(phase >= running["animationPhaseSeconds"] and probe["instance"] == rest_probe["instance"]
+                and probe["geometry"] == rest_probe["geometry"]
+                and all(math.isclose(a, b, abs_tol=1e-5)
+                        for a, b in zip(probe["transformedPoint"], expected)),
+                "GPU pose must rotate around the edited center and hold when selected")
+
+        self.click("Animate sculpture")
+        self.click("Standing ring")
+        stopped = held_frame(len(self.records))
+        require(stopped["animationPhaseSeconds"] == phase and stopped["revision"] == held["revision"],
+                "the manual animation switch must keep the sculpture paused after deselection")
+
+    def drive(self, backend, courtyard=False):
         self.wait("Viewer window", self.window.find)
         device = self.wait("device", lambda: self.event("device"))
         require(device["backend"] == backend, "wrong Viewer backend")
-        first = self.presented()
-        initial = self.event("window-publication", match=lambda entry: entry["sequence"] == 1)
+        initial = self.wait("first scene view", lambda: self.event("window-publication"))
+        first = self.check_pair(initial)
+        if courtyard:
+            self.check_courtyard(initial)
+            self.finish()
+            return
+        require(not initial["directionalLight"] and initial["rasterDraws"] == 4
+                and initial["triangles"] == 4 and initial["geometryBytes"] == 72,
+                "initial unlit view did not draw both sections and upload the shared geometry once")
         self.probe_group(initial, 3)
+        self.check_pixels("initial", initial)
+        self.check_camera(initial)
         self.click("Inspect graphs")
         self.click("Right")
         self.click("X")
@@ -128,11 +437,8 @@ class Driver:
                 "the edit did not record a single instance update and a HostRead barrier")
         edited_probes = self.probe_group(changed, 6)
         require(edited_probes[2]["instance"] == edit["instance"], "edited the wrong instance")
-        drawn = self.presented(sceneSubmissionSequence=changed["sequence"])
-        require(drawn["sceneSubmissionPoint"] == changed["point"] and drawn["scene"] == changed["scene"]
-                and drawn["outputSubmissionPoint"] > changed["point"] and drawn["graph"]
-                and drawn["passes"] == ["Clear Viewer background", "Viewer overlay"]
-                and drawn["presentExport"], f"unexpected graph pairing or output submission export: {drawn}")
+        self.check_pair(changed, expect_graph=True)
+        self.check_pixels("moved", changed, right_x=5, vacated=2)
 
         start = len(self.records)
         self.click("Read GPU")
@@ -142,9 +448,27 @@ class Driver:
                 and repeated["revision"] == changed["revision"] and repeated["hostRead"],
                 "explicit GPU read changed the scene")
         self.probe_group(repeated, 6)
+
+        self.click("Section 1 Red")
+        material = self.wait("section override", lambda: self.event(
+            "window-publication", match=lambda entry: entry["uploads"] == [0, 0, 0, 1]))
+        require(material["revision"] == changed["revision"] + 1 and not material["geometryBytes"],
+                "section override did not update just the material map")
+        self.probe_group(material, 6, right_material_override=True)
+        self.check_pair(material, expect_graph=True)
+        self.check_pixels("override", material, right_x=5, right_colors=(RED, RED))
+        self.click("Raster enabled")
+        hidden = self.wait("hidden Right", lambda: self.event(
+            "window-publication", match=lambda entry: entry["rasterDraws"] == 2))
+        require(hidden["revision"] == material["revision"] + 1 and hidden["uploads"] == [1, 0, 0, 0],
+                "hiding Right did not update just the instance")
+        self.probe_group(hidden, 6, right_visible=False, right_material_override=True)
+        self.check_pair(hidden, expect_graph=True)
+        self.check_pixels("hidden", hidden, right_x=5, right_colors=(BACKGROUND, BACKGROUND))
+
         self.window.resize(880, 670)
-        self.window.resize(1080, 820)
-        resized = self.presented(extent=[1080, 820])
+        self.window.resize(1080, 720)
+        resized = self.presented(extent=[1080, 720])
         require(resized["generation"] > first["generation"], "resize did not rebuild the swapchain")
 
         self.window.minimize()
@@ -158,14 +482,19 @@ class Driver:
                 "Viewer submitted a new frame while minimized")
         self.window.restore()
         self.wait("restored", lambda: self.event("restored"))
-        restored = self.presented(minimized_at, extent=[1080, 820])
+        restored = self.presented(minimized_at, extent=[1080, 720])
         require(restored["generation"] > resized["generation"],
                 "restore did not resume at a new swapchain generation")
         start = len(self.records)
         self.click("Read GPU")
         after_restore = self.wait("readback after restore", lambda: self.event(
             "window-publication", start, lambda entry: entry["probeStatus"] == 1))
-        self.probe_group(after_restore, 6)
+        self.probe_group(after_restore, 6, right_visible=False, right_material_override=True)
+        self.check_pair(after_restore, expect_graph=True)
+        self.check_pixels("restored", after_restore, right_x=5, right_colors=(BACKGROUND, BACKGROUND))
+        self.finish()
+
+    def finish(self):
         self.window.close()
         require(self.process.wait(timeout=10) == 0, "Viewer failed to shut down")
         self.collect()
@@ -183,15 +512,17 @@ def run(args):
     else:
         env[D3D12_DEBUG_ENV] = "1"
     command = [str(viewer), "--backend", args.backend, "--window-diagnostics"]
+    if args.courtyard:
+        command.extend(("--courtyard", "--animation-time", "0"))
     if args.adapter:
         command.extend(["--adapter", args.adapter])
     path = output / "native.log"
     with tempfile.TemporaryDirectory(prefix="origo-viewer-window-") as cwd:
         with path.open("wb") as log, path.open("rb") as reader:
             child = subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
-            driver = Driver(child, reader)
+            driver = Driver(child, reader, args.window_pixels)
             try:
-                driver.drive(args.backend)
+                driver.drive(args.backend, args.courtyard)
             finally:
                 if child.poll() is None:
                     try:
@@ -207,11 +538,14 @@ def run(args):
     else:
         validation = d3d12_evidence(text, allowed_warnings=())
         require(validation["status"] == "passed", validation.get("error", "D3D12 validation failed"))
-    manifest = {"backend": args.backend, "validation": validation, "records": [
-        record for record in driver.records if record["event"] != "control"
-    ]}
+    manifest = {"backend": args.backend, "validation": validation, "windowPixels": driver.samples,
+                "sha256": artifact_hashes(viewer, overlay=True),
+                "records": [record for record in driver.records if record["event"] != "control"]}
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"{args.backend}: instance edit, GPU readback, graph pairing, resize and restore passed")
+    checks = ("courtyard lighting, animation, selection, and GPU readback" if args.courtyard else
+              "camera, edits, GPU readback, graph pairing, resize and restore")
+    print(f"{args.backend}: {checks} passed"
+          + (" with window pixel checks" if args.window_pixels else ""))
 
 
 def main():
@@ -220,6 +554,8 @@ def main():
     parser.add_argument("--backend", required=True, choices=("vulkan", "d3d12"))
     parser.add_argument("--output", required=True, type=Path, help="new evidence directory")
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
+    parser.add_argument("--window-pixels", action="store_true", help="verify pixels captured from the window")
+    parser.add_argument("--courtyard", action="store_true", help="verify the First World courtyard preset")
     args = parser.parse_args()
     try:
         run(args)

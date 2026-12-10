@@ -6,6 +6,8 @@
 
 #include <origo/rhi/Instance.h>
 
+#include <charconv>
+#include <cmath>
 #include <iostream>
 #include <string_view>
 
@@ -22,6 +24,8 @@ namespace origo::viewer
         enum class Action
         {
             Offscreen,
+            World,
+            Capture,
             ListAdapters,
             Help
         };
@@ -32,7 +36,8 @@ namespace origo::viewer
                 ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
             std::optional<Action> action;
             std::optional<rhi::AdapterRequest> adapter;
-            bool windowDiagnostics = false;
+            WindowOptions window;
+            std::filesystem::path captureImage;
         };
 
         Options Parse(int argc, char** argv)
@@ -55,26 +60,80 @@ namespace origo::viewer
                     options.adapter = rhi::ParseAdapterRequest(argv[i]);
                     Require(options.adapter.has_value(), "invalid adapter UUID or LUID");
                 }
-                else if (arg == "--offscreen-check" || arg == "--list-adapters" || arg == "--help")
+                else if (arg == "--offscreen-check" || arg == "--world-check" ||
+                         arg == "--list-adapters" || arg == "--help")
                 {
                     Require(!options.action, "select only one Viewer action");
                     options.action = arg == "--offscreen-check" ? Action::Offscreen
+                                     : arg == "--world-check"   ? Action::World
                                      : arg == "--list-adapters" ? Action::ListAdapters
                                                                 : Action::Help;
                 }
                 else if (arg == "--window-diagnostics")
                 {
-                    options.windowDiagnostics = true;
+                    options.window.diagnostics = true;
+                }
+                else if (arg == "--courtyard")
+                {
+                    options.window.courtyard = true;
+                }
+                else if (arg == "--courtyard-shot")
+                {
+                    Require(!options.window.shot && ++i < argc,
+                            "expected one --courtyard-shot overview|reverse|reverse-edited");
+                    const std::string_view name = argv[i];
+                    for (const auto shot : {CourtyardShot::Overview, CourtyardShot::Reverse,
+                                            CourtyardShot::ReverseEdited})
+                    {
+                        if (name == GetShotName(shot))
+                        {
+                            options.window.shot = shot;
+                            break;
+                        }
+                    }
+                    Require(options.window.shot.has_value(), "unknown courtyard shot");
+                    options.window.courtyard = true;
+                }
+                else if (arg == "--capture-offscreen")
+                {
+                    Require(!options.action && ++i < argc,
+                            "expected --capture-offscreen <image.ppm>");
+                    options.action = Action::Capture;
+                    options.captureImage = argv[i];
+                    Require(options.captureImage.extension() == ".ppm",
+                            "capture image must end in .ppm");
+                }
+                else if (arg == "--animation-time")
+                {
+                    Require(!options.window.animationTime && ++i < argc,
+                            "expected one --animation-time <seconds>");
+                    const std::string_view text = argv[i];
+                    const auto* end = text.data() + text.size();
+                    double seconds = 0;
+                    const auto parsed = std::from_chars(text.data(), end, seconds);
+                    Require(parsed.ec == std::errc{} && parsed.ptr == end &&
+                                std::isfinite(seconds) && seconds >= 0,
+                            "--animation-time requires finite, nonnegative seconds");
+                    options.window.animationTime = seconds;
                 }
                 else
                 {
                     throw std::runtime_error(std::format("unknown option {}", arg));
                 }
             }
-            Require(!options.adapter || !options.action || options.action == Action::Offscreen,
-                    "--adapter requires a window or --offscreen-check");
-            Require(!options.windowDiagnostics || !options.action,
+            Require(!options.adapter || !options.action || options.action == Action::Offscreen ||
+                        options.action == Action::World || options.action == Action::Capture,
+                    "--adapter requires a window or an offscreen run");
+            Require(!options.window.diagnostics || !options.action,
                     "--window-diagnostics requires a window");
+            Require(options.action != Action::Capture || options.window.shot,
+                    "--capture-offscreen requires --courtyard-shot");
+            Require(!options.window.courtyard || !options.action ||
+                        options.action == Action::Capture,
+                    "the courtyard requires a window or --capture-offscreen");
+            Require(!options.window.animationTime ||
+                        (options.window.courtyard && !options.window.shot),
+                    "--animation-time requires an interactive courtyard");
             return options;
         }
 
@@ -104,13 +163,22 @@ namespace origo::viewer
         {
             if (options.action == Action::Help)
             {
-                std::cout << "Usage: origo-viewer [--offscreen-check] [--backend vulkan|d3d12] "
-                             "[--adapter <uuid|luid:hex>]\n"
-                             "       origo-viewer --list-adapters [--backend vulkan|d3d12]\n"
-                             "       --window-diagnostics logs window controls and submissions\n";
+                std::cout
+                    << "Usage: origo-viewer [--offscreen-check|--world-check] "
+                       "[--backend vulkan|d3d12] "
+                       "[--adapter <uuid|luid:hex>]\n"
+                       "       origo-viewer --list-adapters [--backend vulkan|d3d12]\n"
+                       "       --courtyard opens the First World reference scene\n"
+                       "       --animation-time <seconds> opens the courtyard paused at a "
+                       "fixed pose\n"
+                       "       --courtyard-shot overview|reverse|reverse-edited opens a fixed, "
+                       "overlay-free view\n"
+                       "       --capture-offscreen <image.ppm> captures that shot without a "
+                       "window\n"
+                       "       --window-diagnostics logs window controls and submissions\n";
                 return 0;
             }
-            auto window = options.action ? nullptr : CreateViewerWindow(options.windowDiagnostics);
+            auto window = options.action ? nullptr : CreateViewerWindow(options.window);
             auto instance = Take(rhi::Instance::Create({options.backend, window != nullptr}));
             std::optional<rhi::Surface> surface;
             if (window)
@@ -158,12 +226,22 @@ namespace origo::viewer
             try
             {
                 const auto shaderDirectory = GetExecutableDirectory() / "shaders";
-                const auto shaders = SceneShaders::Load(shaderDirectory / "SceneShaders");
+                const auto shaders =
+                    SceneShaders::Load(shaderDirectory / "SceneShaders",
+                                       window || options.action != Action::Offscreen);
                 if (window)
                 {
                     RunWindow(*window, *surface, device, shaders.GetArtifacts(),
-                              shaderDirectory / "DevtoolsOverlay" / "ImGui.orsc",
-                              options.windowDiagnostics);
+                              shaderDirectory / "DevtoolsOverlay" / "ImGui.orsc", options.window);
+                }
+                else if (options.action == Action::World)
+                {
+                    RunWorldCheck(device, shaders.GetArtifacts());
+                }
+                else if (options.action == Action::Capture)
+                {
+                    CaptureCourtyard(device, shaders.GetArtifacts(), *options.window.shot,
+                                     options.captureImage);
                 }
                 else
                 {

@@ -7,6 +7,7 @@ add_test(NAME use-render-scene COMMAND render-consumer)
 
 add_executable(render-scene-editing
     consumer/SceneEditing.cpp
+    consumer/SceneGeometryTests.cpp
     consumer/ScenePublicationTests.cpp
     consumer/SceneStorageTests.cpp
     consumer/SceneTestSupport.h
@@ -17,6 +18,7 @@ origo_set_msvc_options(render-scene-editing)
 set_property(TARGET render-scene-editing PROPERTY FOLDER "Tests/Render")
 origo_source_tree(render-scene-editing .)
 add_test(NAME edit-shared-render-scene COMMAND render-scene-editing shared)
+add_test(NAME own-render-scene-geometry COMMAND render-scene-editing geometry)
 add_test(NAME roll-back-render-scene-edit COMMAND render-scene-editing rollback)
 add_test(NAME freeze-render-scene-edits COMMAND render-scene-editing freeze)
 add_test(NAME retire-render-scene-ranges COMMAND render-scene-editing ranges)
@@ -106,6 +108,10 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME classify-render-scene-session-publish-failure
         COMMAND render-scene-session publish-failure "${sceneShaderDeploy}/SceneShaders")
+    add_test(NAME settle-render-scene-view
+        COMMAND render-scene-session view-settlement "${sceneShaderDeploy}/SceneShaders")
+    add_test(NAME validate-render-scene-lighting
+        COMMAND render-scene-session lighting-validation "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME reject-unsettled-scene-session-destruction
         COMMAND "${CMAKE_COMMAND}" "-DsessionTest=$<TARGET_FILE:render-scene-session>"
             "-DshaderDirectory=${sceneShaderDeploy}/SceneShaders"
