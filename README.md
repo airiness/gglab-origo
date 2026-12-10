@@ -37,8 +37,7 @@ their pinned dependencies and the supporting tools during configuration.
   Vulkan Memory Allocator (VMA).
 - **Direct3D 12** — D3D12 Agility SDK and D3D12 Memory Allocator (D3D12MA).
 - **Shaders and utilities** — Slang, DXC, nlohmann/json, and GLM.
-- **Optional Sandbox overlay** — Dear ImGui, fetched when
-  `ORIGO_BUILD_SANDBOX_OVERLAY=ON`.
+- **Viewer and optional Sandbox overlay** — Dear ImGui.
 
 Allow access to GitHub and NuGet on the first configure to fetch missing packages.
 The Vulkan SDK is optional for the default Windows build. Executables linked to
@@ -48,10 +47,13 @@ with D3D12. To run Vulkan, use a loader and graphics driver that support Vulkan 
 ## Open in Visual Studio
 
 Run [open-vs.bat](open-vs.bat) without arguments to choose **All**, **Sandbox**,
-**RHI**, or **RenderGraph**. If both Visual Studio versions are installed,
-choose **Auto**, **VS 2026**, or **VS 2022**. Auto prefers VS 2026. Each run
-refreshes the solution and opens the selected workspace. The full solution and
-the filtered workspaces share a build directory for each preset.
+**RHI**, **RenderGraph**, or **Viewer**. If both Visual Studio versions are
+installed, choose **Auto**, **VS 2026**, or **VS 2022**. Auto prefers VS 2026.
+Each run refreshes the solution and opens the selected workspace.
+
+**All** includes both `origo-sandbox` and `origo-viewer` and shares a build
+directory with the Sandbox, RHI, and RenderGraph filters. **Viewer** opens its
+filter from a separate build directory with `origo-viewer` as the startup project.
 
 From PowerShell, run `.\open-vs.bat sandbox --preset windows-x64` to open the
 Sandbox workspace in VS 2022. **origo-sandbox** is the default startup project.

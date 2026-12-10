@@ -174,7 +174,9 @@ if(ORIGO_BUILD_VIEWER)
         add_subdirectory(src/devtools)
     endif()
     add_subdirectory(apps/viewer)
-    set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-viewer)
+    if(NOT TARGET origo-sandbox)
+        set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-viewer)
+    endif()
 endif()
 
 # Check platform sources on Windows, where the Win32 file lists are active.
