@@ -58,8 +58,7 @@ namespace origo::sandbox
 
     GraphOverlay::Impl::Impl(rhi::Device& device)
         : device(device), context(ImGui::CreateContext(), ImGui::DestroyContext),
-          renderer(device,
-                   std::as_bytes(std::span(*Take(LoadShaderBytes("DevtoolsOverlay/ImGui.orsc"))))),
+          renderer(device, *Take(LoadShaderBytes("DevtoolsOverlay/ImGui.orsc"))),
           triangleShader(LoadDrawTriangle(device, kGraphOverlayBindings))
     {
         ImGui::SetCurrentContext(context.get());
