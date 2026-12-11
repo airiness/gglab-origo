@@ -1,6 +1,10 @@
 #include "Manifest.h"
 
+#include <origo/core/Fnv1a.h>
+
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
@@ -26,6 +30,16 @@ namespace
     constexpr std::uint64_t kWriteBufferId = 0xaafddd58ce63fdfcull;
     constexpr std::uint64_t kDefaultId = 0xf93164d137856c22ull;
     constexpr std::uint64_t kWideId = 0x4e2dc62573cae70eull;
+
+    static_assert(
+        []
+        {
+            constexpr std::array kPrefix{std::byte{0}, std::byte{0x80}, std::byte{0xff}};
+            std::uint64_t hash = 0x123456789abcdef0ull;
+            origo::core::AppendFnv1aBytes(hash, kPrefix);
+            origo::core::AppendFnv1aLittleEndian64(hash, 0x0102030405060708ull);
+            return hash == 0x261ac61fa11d871dull;
+        }());
 
     void Require(bool condition, std::string_view description)
     {

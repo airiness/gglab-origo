@@ -1,13 +1,13 @@
 #include "SharedLayout.h"
 
-#include "Fnv1a.h"
-
 #include "Manifest.h"
 
 #include <origo/core/CheckedArithmetic.h>
+#include <origo/core/Fnv1a.h>
 #include <origo/core/Require.h>
 
 #include <optional>
+#include <span>
 #include <stdexcept>
 
 namespace origo::shaderc
@@ -295,23 +295,14 @@ namespace origo::shaderc
 
         struct LayoutHash
         {
-            std::uint64_t value = kFnv1aOffsetBasis;
+            std::uint64_t value = core::kFnv1aOffsetBasis;
 
-            void Number(std::uint64_t number)
-            {
-                for (unsigned i = 0; i < 64; i += 8)
-                {
-                    AppendFnv1aByte(value, static_cast<unsigned char>(number >> i));
-                }
-            }
+            void Number(std::uint64_t number) { core::AppendFnv1aLittleEndian64(value, number); }
 
             void Text(std::string_view text)
             {
                 Number(text.size());
-                for (char byte : text)
-                {
-                    AppendFnv1aByte(value, static_cast<unsigned char>(byte));
-                }
+                core::AppendFnv1aBytes(value, std::as_bytes(std::span{text}));
             }
 
             void Node(const LayoutNode& node)

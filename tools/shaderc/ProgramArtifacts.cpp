@@ -1,12 +1,11 @@
 #include "ProgramArtifacts.h"
 
-#include "Fnv1a.h"
-
 #include "ContainerFiles.h"
 #include "Manifest.h"
 #include "PathEncoding.h"
 #include "ShaderCompiler.h"
 #include <origo/core/BinaryFile.h>
+#include <origo/core/Fnv1a.h>
 #include <origo/shader/ShaderContainerWriter.h>
 
 #include <algorithm>
@@ -30,15 +29,8 @@ namespace origo::shaderc
         // Delimit each hashed field by its little-endian byte length.
         void HashField(std::uint64_t& hash, std::span<const std::byte> bytes)
         {
-            const auto length = static_cast<std::uint64_t>(bytes.size());
-            for (unsigned i = 0; i < 64; i += 8)
-            {
-                AppendFnv1aByte(hash, static_cast<unsigned char>(length >> i));
-            }
-            for (const auto value : bytes)
-            {
-                AppendFnv1aByte(hash, std::to_integer<unsigned char>(value));
-            }
+            core::AppendFnv1aLittleEndian64(hash, bytes.size());
+            core::AppendFnv1aBytes(hash, bytes);
         }
 
         void HashField(std::uint64_t& hash, std::string_view text)
@@ -49,7 +41,7 @@ namespace origo::shaderc
         std::uint64_t HashCompilerOptions(std::span<const std::string_view> fields,
                                           const ShaderProgram& declaration)
         {
-            std::uint64_t hash = kFnv1aOffsetBasis;
+            std::uint64_t hash = core::kFnv1aOffsetBasis;
             for (const auto field : fields)
             {
                 HashField(hash, field);
@@ -173,7 +165,7 @@ namespace origo::shaderc
                                const fs::path& outputDirectory, const fs::path& stamp)
     {
         std::string depfile = EscapeDepfilePath(stamp) + ':';
-        std::uint64_t sourceHash = kFnv1aOffsetBasis;
+        std::uint64_t sourceHash = core::kFnv1aOffsetBasis;
         for (const auto& path : compiled.dependencies)
         {
             depfile += ' ';

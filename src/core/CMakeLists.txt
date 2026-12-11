@@ -10,6 +10,7 @@ target_sources(origo_core PUBLIC
         include/origo/core/CheckedArithmetic.h
         include/origo/core/DevAssert.h
         include/origo/core/EnumFlags.h
+        include/origo/core/Fnv1a.h
         include/origo/core/Platform.h
         include/origo/core/Require.h
 )
