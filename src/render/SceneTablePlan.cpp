@@ -1,5 +1,6 @@
 #include "SceneTablePlan.h"
 
+#include <origo/core/CheckedArithmetic.h>
 #include <origo/render/RenderScene.h>
 
 #include <algorithm>
@@ -30,11 +31,7 @@ namespace origo::render::detail
         {
             const auto remainder = value % alignment;
             const auto padding = remainder == 0 ? 0 : alignment - remainder;
-            if (padding > kMaxBytes - value)
-            {
-                return {};
-            }
-            return value + padding;
+            return core::TryAdd(value, padding);
         }
     }
 
@@ -90,45 +87,47 @@ namespace origo::render::detail
             const auto storageEntries = limits.maxStorageRangeBytes / stride;
             const auto dispatchEntries = MaxDispatchEntries(limits);
             const auto maxEntries = std::min(storageEntries, dispatchEntries);
-            if (count > kMaxBytes / stride)
+            const auto uploadBytes = core::TryMultiply(count, stride);
+            if (!uploadBytes)
             {
                 return SceneStorageError{table, SceneStorageBoundary::ByteOverflow, count,
                                          kMaxBytes, maxEntries};
             }
-            const auto uploadBytes = count * stride;
             if (maxEntries == 0)
             {
                 const auto boundary = storageEntries == 0 ? SceneStorageBoundary::StorageRange
                                                           : SceneStorageBoundary::Dispatch;
-                return SceneStorageError{table, boundary, count, uploadBytes, maxEntries};
+                return SceneStorageError{table, boundary, count, *uploadBytes, maxEntries};
             }
             if (limits.storageOffsetAlignmentBytes == 0)
             {
                 return SceneStorageError{table, SceneStorageBoundary::StorageAlignment, count,
-                                         uploadBytes, maxEntries};
+                                         *uploadBytes, maxEntries};
             }
             const auto factor = limits.storageOffsetAlignmentBytes /
                                 std::gcd(limits.storageOffsetAlignmentBytes, stride);
-            if (factor > kMaxBytes / stride || uploadBytes > kMaxBytes - plan.uploadBytes)
+            const auto alignment = core::TryMultiply(factor, stride);
+            const auto totalUploadBytes = core::TryAdd(plan.uploadBytes, *uploadBytes);
+            if (!alignment || !totalUploadBytes)
             {
                 return SceneStorageError{table, SceneStorageBoundary::ByteOverflow, count,
-                                         uploadBytes, maxEntries};
+                                         *uploadBytes, maxEntries};
             }
-            const auto alignment = factor * stride;
-            plan.uploadBytes += uploadBytes;
+            plan.uploadBytes = *totalUploadBytes;
             for (uint64_t first = 0; first < count;)
             {
                 const auto batchCount = static_cast<uint32_t>(std::min(maxEntries, count - first));
                 const auto bytes = batchCount * stride;
-                const auto offset = AlignUp(plan.bufferBytes, alignment);
-                if (!offset || bytes > kMaxBytes - *offset)
+                const auto offset = AlignUp(plan.bufferBytes, *alignment);
+                const auto end = offset ? core::TryAdd(*offset, bytes) : std::nullopt;
+                if (!end)
                 {
                     return SceneStorageError{table, SceneStorageBoundary::ByteOverflow, count,
-                                             uploadBytes, maxEntries};
+                                             *uploadBytes, maxEntries};
                 }
                 plan.batches.push_back(
                     {table, first, batchCount, *offset, bytes, PlanSceneDispatch(batchCount)});
-                plan.bufferBytes = *offset + bytes;
+                plan.bufferBytes = *end;
                 first += batchCount;
             }
         }

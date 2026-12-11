@@ -3,6 +3,7 @@
 #include "ResourceRange.h"
 #include "ResourceSpec.h"
 
+#include <origo/core/CheckedArithmetic.h>
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
 
@@ -112,9 +113,8 @@ namespace origo::rendergraph::detail
             const auto rowBytes = rhi::GetRgba8RowBytes(extent.width);
             for (uint64_t row = 0; row < extent.height; ++row)
             {
-                const auto offset = row * layout.rowPitchBytes;
-                if (offset > std::numeric_limits<uint64_t>::max() - layout.offsetBytes ||
-                    !visit(rhi::BufferRange{layout.offsetBytes + offset, rowBytes}))
+                const auto offset = core::TryAdd(layout.offsetBytes, row * layout.rowPitchBytes);
+                if (!offset || !visit(rhi::BufferRange{*offset, rowBytes}))
                 {
                     return false;
                 }

@@ -2,6 +2,7 @@
 
 #include "SceneGpuEncoding.h"
 
+#include <origo/core/CheckedArithmetic.h>
 #include <origo/core/Require.h>
 
 #include <algorithm>
@@ -15,6 +16,14 @@ namespace origo::render::test
     namespace
     {
         constexpr SceneStorageLimits kLimits{512, 256, 256, 256};
+        constexpr auto kMaxBytes = std::numeric_limits<uint64_t>::max();
+
+        static_assert(core::TryAdd(kMaxBytes - 1, 1) == kMaxBytes);
+        static_assert(!core::TryAdd(kMaxBytes, 1) && !core::TryAdd(1, kMaxBytes));
+        static_assert(core::TryMultiply(0, kMaxBytes) == 0);
+        static_assert(core::TryMultiply(kMaxBytes, 0) == 0);
+        static_assert(core::TryMultiply(kMaxBytes / 3, 3) == kMaxBytes);
+        static_assert(!core::TryMultiply(kMaxBytes / 3 + 1, 3));
 
         void CheckTableCapacity()
         {
@@ -58,6 +67,17 @@ namespace origo::render::test
 
         void CheckScatterGroups()
         {
+            auto noStorage = kLimits;
+            noStorage.maxStorageRangeBytes = 0;
+            const auto uploadOverflow =
+                std::get<SceneStorageError>(PlanSceneScatter({kMaxBytes, 0, 0, 0}, noStorage));
+            core::Require(uploadOverflow.table == SceneTable::Instance &&
+                              uploadOverflow.boundary == SceneStorageBoundary::ByteOverflow &&
+                              uploadOverflow.requestedEntries == kMaxBytes &&
+                              uploadOverflow.requestedBytes == kMaxBytes &&
+                              uploadOverflow.maxEntries == 0,
+                          "An overflowing upload size must report the request and limit");
+
             auto wide = kLimits;
             wide.maxStorageRangeBytes = std::numeric_limits<uint64_t>::max();
             const auto empty = std::get<SceneScatterPlan>(PlanSceneScatter({}, wide));

@@ -1,0 +1,28 @@
+#pragma once
+
+#include <cstdint>
+#include <limits>
+#include <optional>
+
+namespace origo::core
+{
+    [[nodiscard]] constexpr std::optional<std::uint64_t> TryAdd(std::uint64_t left,
+                                                                std::uint64_t right) noexcept
+    {
+        if (right > (std::numeric_limits<std::uint64_t>::max)() - left)
+        {
+            return std::nullopt;
+        }
+        return left + right;
+    }
+
+    [[nodiscard]] constexpr std::optional<std::uint64_t> TryMultiply(std::uint64_t left,
+                                                                     std::uint64_t right) noexcept
+    {
+        if (left != 0 && right > (std::numeric_limits<std::uint64_t>::max)() / left)
+        {
+            return std::nullopt;
+        }
+        return left * right;
+    }
+}
