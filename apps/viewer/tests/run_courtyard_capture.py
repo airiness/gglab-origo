@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import struct
 import subprocess
@@ -11,11 +10,9 @@ import sys
 import tempfile
 import zlib
 
-from run_offscreen_check import (
-    PREFIX, D3D12_DEBUG_ENV, artifact_hashes, check_layers, d3d12_evidence, layer_environment,
-    layer_settings, require,
+from viewer_test_support import (
+    PREFIX, artifact_hashes, require, validation_environment, validation_evidence,
 )
-from run_window_check import Driver
 
 
 SHOTS = {"overview": 0, "reverse": 2, "reverse-edited": 2}
@@ -23,26 +20,6 @@ EXTENT = (960, 720)
 BACKGROUND = bytes((71, 86, 99))
 VIEW_FIELDS = ("shot", "extent", "animationPhaseSeconds", "worldToView", "verticalFovRadians",
                "nearPlaneMeters", "clearColor", "directionalLight", "light")
-
-
-def validation_environment(backend, strict):
-    if strict and backend == "vulkan":
-        return layer_environment(layer_settings("sync"))
-    env = os.environ.copy()
-    if strict:
-        env[D3D12_DEBUG_ENV] = "1"
-    return env
-
-
-def validation_evidence(path, backend, strict):
-    if not strict:
-        return {"status": "not-requested"}
-    text = path.read_text(encoding="utf-8", errors="replace")
-    if backend == "vulkan":
-        return {"status": "passed", "mode": "sync", "layers": check_layers(text, "sync")}
-    evidence = d3d12_evidence(text, allowed_warnings=())
-    require(evidence["status"] == "passed", evidence.get("error", "D3D12 validation failed"))
-    return evidence
 
 
 def adapter_id(device):
@@ -138,11 +115,13 @@ def offscreen(cmd, env, cwd, out, shot, args):
     rgb = read_ppm(image)
     verify_image(rgb)
     return rgb, {"device": device, "frames": [initial, repeat], "nativeLog": logpath.name,
-                 "validation": validation_evidence(logpath, args.backend, args.strict_validation),
+                 "validation": validation_evidence(text, args.backend, args.strict_validation),
                  "image": save_png(out / "offscreen.png", rgb)}
 
 
 def capture_window(cmd, env, cwd, out, shot, offscreen_view, args):
+    from run_window_check import Driver
+
     logpath = out / "window.log"
     with logpath.open("wb") as log, logpath.open("rb") as reader:
         process = subprocess.Popen([*cmd, "--window-diagnostics"], cwd=cwd, env=env,
@@ -201,9 +180,10 @@ def capture_window(cmd, env, cwd, out, shot, offscreen_view, args):
                 except (OSError, subprocess.TimeoutExpired):
                     process.kill()
                     process.wait()
+    text = logpath.read_text(encoding="utf-8", errors="replace") if args.strict_validation else ""
     return rgb, {"device": device, "initialScene": initial, "frames": frames,
                  "nativeLog": logpath.name,
-                 "validation": validation_evidence(logpath, args.backend, args.strict_validation),
+                 "validation": validation_evidence(text, args.backend, args.strict_validation),
                  "image": save_png(out / "window.png", rgb)}
 
 

@@ -1,34 +1,13 @@
 """Verify a standalone Viewer from a different working directory and save native evidence."""
 
 import argparse
-import hashlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, d3d12_evidence
-from tools.vulkan_layers import check_layers, layer_environment, layer_settings
-
-PREFIX = "ORIGO_VIEWER "
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
-
-
-def artifact_hashes(viewer, overlay):
-    artifacts = [Path(viewer.name)]
-    artifacts.extend(Path("shaders/SceneShaders") / f"{name}.orsc" for name in
-                     ("ClearSceneTable", "ScatterSceneTable", "ProbeScene", "Geometry", "Composite"))
-    if overlay:
-        artifacts.append(Path("shaders/DevtoolsOverlay/ImGui.orsc"))
-    return {path.as_posix(): hashlib.sha256((viewer.parent / path).read_bytes()).hexdigest()
-            for path in artifacts}
+from viewer_test_support import PREFIX, require, validation_environment, validation_evidence
 
 
 def verify(records, backend):
@@ -135,12 +114,7 @@ def run(args):
     argv = [str(args.viewer.resolve()), "--backend", args.backend, action]
     if args.adapter:
         argv.extend(["--adapter", args.adapter])
-    env = os.environ.copy()
-    if args.strict_validation:
-        if args.backend == "vulkan":
-            env = layer_environment(layer_settings("sync"))
-        else:
-            env[D3D12_DEBUG_ENV] = "1"
+    env = validation_environment(args.backend, args.strict_validation)
     if args.output:
         args.output.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="origo-viewer-") as cwd:
@@ -164,13 +138,7 @@ def run(args):
         verify_world(records, args.backend)
     else:
         verify(records, args.backend)
-    validation = {"status": "not-requested"}
-    if args.strict_validation:
-        if args.backend == "vulkan":
-            validation = {"status": "passed", "mode": "sync", "layers": check_layers(text, "sync")}
-        else:
-            validation = d3d12_evidence(text, allowed_warnings=())
-            require(validation["status"] == "passed", validation.get("error", "D3D12 validation failed"))
+    validation = validation_evidence(text, args.backend, args.strict_validation)
     if args.output:
         (args.output / "manifest.json").write_text(json.dumps(
             {"backend": args.backend, "validation": validation, "records": records}, indent=2) + "\n",
