@@ -1,13 +1,12 @@
 #include "ToolchainSample/DrawTriangle.h"
 #include "ToolchainSample/WriteBuffer.h"
 
+#include <origo/core/BinaryFile.h>
 #include <origo/shader/ShaderContainer.h>
 
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <string>
 
 namespace
@@ -29,15 +28,16 @@ namespace
                       std::span<const ExpectedEntry> expected, BindingStrategy spirvBinding,
                       BindingStrategy dxilBinding)
     {
-        std::ifstream stream(path, std::ios::binary);
-        if (!stream)
+        const auto loaded = origo::core::ReadBinaryFile(path);
+        if (const auto* error = std::get_if<origo::core::BinaryFileError>(&loaded))
         {
-            std::wcerr << L"Cannot open shader container: " << path.c_str() << L'\n';
+            std::wcerr << (*error == origo::core::BinaryFileError::Open
+                               ? L"Cannot open shader container: "
+                               : L"Cannot read shader container: ")
+                       << path.c_str() << L'\n';
             return false;
         }
-        const std::string bytes{std::istreambuf_iterator<char>{stream},
-                                std::istreambuf_iterator<char>{}};
-        const auto parsed = ShaderContainer::Open(std::as_bytes(std::span(bytes)));
+        const auto parsed = ShaderContainer::Open(std::get<std::vector<std::byte>>(loaded));
         if (const auto* error = std::get_if<ContainerError>(&parsed))
         {
             std::cerr << DescribeContainerError(*error) << '\n';

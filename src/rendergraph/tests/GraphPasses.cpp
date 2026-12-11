@@ -6,6 +6,7 @@
 #include <BindlessProbe/VertexSampling.h>
 #include <BindlessProbe/ReverseZ.h>
 #include <BindlessProbe/ShiftGeneratedVertices.h>
+#include <origo/core/BinaryFile.h>
 #include <origo/core/Require.h>
 #include <origo/rendergraph/Execution.h>
 #include <origo/rhi/Device.h>
@@ -19,10 +20,9 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <stdexcept>
+#include <vector>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -82,16 +82,21 @@ namespace
         {
         }
 
-        static std::string Read(const std::filesystem::path& path)
+        static std::vector<std::byte> Read(const std::filesystem::path& path)
         {
-            std::ifstream stream(path, std::ios::binary);
-            core::Require(static_cast<bool>(stream), "could not open shader artifact");
-            return {std::istreambuf_iterator<char>{stream}, {}};
+            auto loaded = core::ReadBinaryFile(path);
+            if (const auto* error = std::get_if<core::BinaryFileError>(&loaded))
+            {
+                throw std::runtime_error(*error == core::BinaryFileError::Open
+                                             ? "could not open shader artifact"
+                                             : "could not read shader artifact");
+            }
+            return std::get<std::vector<std::byte>>(std::move(loaded));
         }
 
         shader::ShaderEntry Entry(shader::ShaderStage stage) const
         {
-            const auto data = shader::ShaderContainer::Open(std::as_bytes(std::span(bytes)));
+            const auto data = shader::ShaderContainer::Open(bytes);
             core::Require(std::holds_alternative<shader::ShaderContainer>(data),
                           "invalid shader container");
             const bool vulkan = strategy == rhi::BindlessStrategy::VulkanMutableV1;
@@ -137,7 +142,7 @@ namespace
                  .colorBlend = blend}));
         }
 
-        std::string bytes;
+        std::vector<std::byte> bytes;
         rhi::BindlessStrategy strategy;
         shader::ShaderIdentity identity;
         uint64_t variant;

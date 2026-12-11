@@ -3,6 +3,7 @@
 #include "shaders/TableReadbackLayout.h"
 
 #include <SceneTestShaders/ReadSceneTableWords.h>
+#include <origo/core/BinaryFile.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
@@ -18,7 +19,6 @@
 #include <deque>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <iostream>
 #include <limits>
 #include <numeric>
@@ -105,15 +105,16 @@ namespace
 
     std::vector<std::byte> Load(const std::filesystem::path& path)
     {
-        std::ifstream stream(path, std::ios::binary | std::ios::ate);
-        const auto size = stream.tellg();
-        origo::core::Require(size > 0, "Missing scene shader artifact " + path.string());
-        std::vector<std::byte> bytes(static_cast<size_t>(size));
-        stream.seekg(0);
-        origo::core::Require(
-            static_cast<bool>(stream.read(reinterpret_cast<char*>(bytes.data()), size)),
-            "Could not load " + path.string());
-        return bytes;
+        auto loaded = origo::core::ReadBinaryFile(path);
+        if (auto* bytes = std::get_if<std::vector<std::byte>>(&loaded); bytes && !bytes->empty())
+        {
+            return std::move(*bytes);
+        }
+        const auto* error = std::get_if<origo::core::BinaryFileError>(&loaded);
+        const char* message = error && *error == origo::core::BinaryFileError::Read
+                                  ? "Could not load "
+                                  : "Missing scene shader artifact ";
+        throw std::runtime_error(message + path.string());
     }
 
     using SceneTestAbi::TableWords;

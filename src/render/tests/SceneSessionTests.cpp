@@ -2,6 +2,7 @@
 
 #include "SceneGpu.h"
 
+#include <origo/core/BinaryFile.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/test/TestDevice.h>
 
@@ -10,7 +11,6 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <limits>
 
@@ -39,14 +39,13 @@ namespace
 
     std::vector<std::byte> Load(const std::filesystem::path& path)
     {
-        std::ifstream input(path, std::ios::binary | std::ios::ate);
-        core::Require(input.good() && input.tellg() > 0, "Could not open scene shader container");
-        std::vector<std::byte> bytes(static_cast<size_t>(input.tellg()));
-        input.seekg(0);
-        core::Require(
-            static_cast<bool>(input.read(reinterpret_cast<char*>(bytes.data()), bytes.size())),
-            "Could not read scene shader container");
-        return bytes;
+        auto loaded = core::ReadBinaryFile(path);
+        const auto* error = std::get_if<core::BinaryFileError>(&loaded);
+        core::Require(!error || *error != core::BinaryFileError::Read,
+                      "Could not read scene shader container");
+        auto* bytes = std::get_if<std::vector<std::byte>>(&loaded);
+        core::Require(bytes && !bytes->empty(), "Could not open scene shader container");
+        return std::move(*bytes);
     }
 
     GeometryId CreateGeometry(RenderScene& scene, MaterialId material)

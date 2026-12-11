@@ -1,4 +1,5 @@
 #include <ToolchainSample/WriteBuffer.h>
+#include <origo/core/BinaryFile.h>
 #include <origo/math/Math.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
@@ -13,9 +14,7 @@
 #include <bit>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <stdexcept>
 
 namespace
@@ -54,13 +53,14 @@ namespace
     std::array<rhi::OwnedComputePipeline, 2> LoadPipelines(rhi::Device& device,
                                                            const std::filesystem::path& artifact)
     {
-        std::ifstream stream(artifact, std::ios::binary);
-        if (!stream)
+        const auto loaded = core::ReadBinaryFile(artifact);
+        if (const auto* error = std::get_if<core::BinaryFileError>(&loaded))
         {
-            throw std::runtime_error("cannot open WriteBuffer.orsc");
+            throw std::runtime_error(*error == core::BinaryFileError::Open
+                                         ? "cannot open WriteBuffer.orsc"
+                                         : "cannot read WriteBuffer.orsc");
         }
-        const std::string bytes{std::istreambuf_iterator<char>{stream}, {}};
-        const auto opened = shader::ShaderContainer::Open(std::as_bytes(std::span(bytes)));
+        const auto opened = shader::ShaderContainer::Open(std::get<std::vector<std::byte>>(loaded));
         if (const auto* error = std::get_if<shader::ContainerError>(&opened))
         {
             throw std::runtime_error(std::string(shader::DescribeContainerError(*error)));

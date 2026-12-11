@@ -18,7 +18,8 @@ target_compile_definitions(origo-shader-sample PRIVATE
     "ORIGO_SHADER_SAMPLE_SPIRV=$<IN_LIST:spirv_1_6,${shaderProfiles}>"
     "ORIGO_SHADER_SAMPLE_DXIL=$<IN_LIST:sm_6_6,${shaderProfiles}>"
 )
-target_link_libraries(origo-shader-sample PRIVATE origo::shader origo-toolchain-sample-shaders)
+target_link_libraries(origo-shader-sample PRIVATE origo::core origo::shader
+    origo-toolchain-sample-shaders)
 origo_set_msvc_options(origo-shader-sample)
 set_target_properties(origo-shader-sample PROPERTIES
     FOLDER "Apps/Shader Sample"

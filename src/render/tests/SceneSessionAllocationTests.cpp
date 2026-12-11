@@ -1,12 +1,12 @@
 #include "shaders/SceneLayout.h"
 
+#include <origo/core/BinaryFile.h>
 #include <origo/render/SceneSession.h>
 #include <origo/rhi/test/AllocationCounter.h>
 #include <origo/rhi/test/TestDevice.h>
 
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 
 namespace
@@ -31,13 +31,13 @@ namespace
 
     std::vector<std::byte> Load(const std::filesystem::path& path)
     {
-        std::ifstream input(path, std::ios::binary | std::ios::ate);
-        Require(input.good() && input.tellg() > 0, "Could not open scene shader container");
-        std::vector<std::byte> bytes(static_cast<size_t>(input.tellg()));
-        input.seekg(0);
-        Require(static_cast<bool>(input.read(reinterpret_cast<char*>(bytes.data()), bytes.size())),
+        auto loaded = core::ReadBinaryFile(path);
+        const auto* error = std::get_if<core::BinaryFileError>(&loaded);
+        Require(!error || *error != core::BinaryFileError::Read,
                 "Could not read scene shader container");
-        return bytes;
+        auto* bytes = std::get_if<std::vector<std::byte>>(&loaded);
+        Require(bytes && !bytes->empty(), "Could not open scene shader container");
+        return std::move(*bytes);
     }
 
     void CheckHandoff(const SceneShaderArtifacts& shaders)
