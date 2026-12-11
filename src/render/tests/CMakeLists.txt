@@ -66,14 +66,15 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
             "${sceneShaderDeploy}/SceneShaders")
     endif()
 
-    if(ORIGO_ENABLE_VULKAN AND "spirv_1_6" IN_LIST sceneShaderProfiles)
+    origo_get_shader_backends(sceneShaderBackends "${sceneShaderProfiles}")
+    if("vulkan" IN_LIST sceneShaderBackends)
         add_test(NAME publish-render-scene-vulkan COMMAND render-scene-gpu vulkan
             "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
         set_tests_properties(publish-render-scene-vulkan PROPERTIES TIMEOUT 45
             ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
             FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
     endif()
-    if(ORIGO_ENABLE_D3D12 AND "sm_6_6" IN_LIST sceneShaderProfiles)
+    if("d3d12" IN_LIST sceneShaderBackends)
         # Preserve native separators in argv[0] through CTest for NVIDIA D3D12 device creation.
         add_test(NAME publish-render-scene-d3d12 COMMAND "${CMAKE_COMMAND}" -E env
             "$<SHELL_PATH:$<TARGET_FILE:render-scene-gpu>>" d3d12

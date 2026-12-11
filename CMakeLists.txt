@@ -133,8 +133,9 @@ if(ORIGO_BUILD_VIEWER)
         message(FATAL_ERROR "ORIGO_BUILD_VIEWER requires scene shaders; enable ORIGO_BUILD_SHADERC or set ORIGO_SHADERC_EXECUTABLE")
     endif()
     get_property(viewerProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
-    if((ORIGO_ENABLE_VULKAN AND NOT "spirv_1_6" IN_LIST viewerProfiles) OR
-       (ORIGO_ENABLE_D3D12 AND NOT "sm_6_6" IN_LIST viewerProfiles))
+    origo_get_shader_backends(viewerShaderBackends "${viewerProfiles}")
+    if((ORIGO_ENABLE_VULKAN AND NOT "vulkan" IN_LIST viewerShaderBackends) OR
+       (ORIGO_ENABLE_D3D12 AND NOT "d3d12" IN_LIST viewerShaderBackends))
         message(FATAL_ERROR "ORIGO_BUILD_VIEWER requires spirv_1_6 for Vulkan and sm_6_6 for D3D12; set ORIGO_SHADER_PROFILES accordingly or leave it empty")
     endif()
     if(NOT TARGET origo_imgui_renderer)
