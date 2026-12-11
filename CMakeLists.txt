@@ -44,6 +44,13 @@ function(origo_enable_platform_process)
     endif()
 endfunction()
 
+function(origo_enable_platform_file_version)
+    if(NOT TARGET origo_platform_file_version)
+        add_subdirectory("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/src/platform/file_version"
+                         "${PROJECT_BINARY_DIR}/src/platform/file_version")
+    endif()
+endfunction()
+
 add_subdirectory(src/core)
 option(ORIGO_BUILD_MATH "Build the math module even without a built-in consumer" OFF)
 if(ORIGO_BUILD_MATH)
@@ -191,5 +198,15 @@ endif()
 
 # Check platform sources on Windows, where the Win32 file lists are active.
 if(PROJECT_IS_TOP_LEVEL AND WIN32)
+    if(NOT TARGET origo_platform_process)
+        origo_exclude_sources(src/platform/include/origo/platform/ExecutableDirectory.h
+            src/platform/process/Win32ExecutableDirectory.cpp
+            src/platform/process/LinuxExecutableDirectory.cpp
+            src/platform/process/UnsupportedExecutableDirectory.cpp)
+    endif()
+    if(NOT TARGET origo_platform_file_version)
+        origo_exclude_sources(src/platform/include/origo/platform/Win32FileVersion.h
+            src/platform/file_version/Win32FileVersion.cpp)
+    endif()
     origo_check_source_trees()
 endif()
