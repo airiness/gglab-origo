@@ -34,11 +34,6 @@ namespace origo::viewer
         constexpr std::array<float, 4> kClearColor{kBackground[0] / 255.0f, kBackground[1] / 255.0f,
                                                    kBackground[2] / 255.0f, 1.0f};
 
-        std::array<float, 4> Components(const glm::vec4& value)
-        {
-            return {value.x, value.y, value.z, value.w};
-        }
-
         void Wait(rhi::Queue& queue, rhi::SyncPoint point)
         {
             if (Take(queue.Wait(point, kWaitNs)) != rhi::CompletionStatus::Completed)
@@ -323,18 +318,15 @@ namespace origo::viewer
                         value.transformedPoint == transformed,
                     "GPU probe returned unexpected geometry, material, raster flag, color or "
                     "transformed point");
-                Emit({{"event", "probe"},
-                      {"sequence", sceneSubmission.sequence},
-                      {"revision", sceneSubmission.revision},
-                      {"point", sceneSubmission.point.GetValue()},
-                      {"key", instance->name},
-                      {"instance", ObjectId(instance->id)},
-                      {"section", section},
-                      {"geometry", ObjectId(value.geometry)},
-                      {"material", ObjectId(value.material)},
-                      {"rasterEnabled", value.IsRasterEnabled()},
-                      {"rgba", Components(value.baseColor)},
-                      {"transformedPoint", Components(value.transformedPoint)}});
+                nlohmann::json record{{"event", "probe"},
+                                      {"sequence", sceneSubmission.sequence},
+                                      {"revision", sceneSubmission.revision},
+                                      {"point", sceneSubmission.point.GetValue()},
+                                      {"key", instance->name},
+                                      {"instance", ObjectId(instance->id)},
+                                      {"section", section}};
+                record.update(DescribeProbeValue(value));
+                Emit(record);
             }
         }
 

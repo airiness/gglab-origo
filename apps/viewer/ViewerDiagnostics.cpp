@@ -1,7 +1,20 @@
 #include "ViewerDiagnostics.h"
 
+#include <origo/render/SceneSession.h>
+
 namespace origo::viewer
 {
+    nlohmann::json DescribeProbeValue(const render::SceneProbeValue& value)
+    {
+        const auto& rgba = value.baseColor;
+        const auto& point = value.transformedPoint;
+        return {{"geometry", ObjectId(value.geometry)},
+                {"material", ObjectId(value.material)},
+                {"rasterEnabled", value.IsRasterEnabled()},
+                {"rgba", {rgba.x, rgba.y, rgba.z, rgba.w}},
+                {"transformedPoint", {point.x, point.y, point.z, point.w}}};
+    }
+
     nlohmann::json DescribeView(const render::SceneViewDesc& view)
     {
         nlohmann::json record{{"worldToView", math::ToColumnMajorArray(view.worldToView)},

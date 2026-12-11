@@ -1154,13 +1154,7 @@ namespace origo::viewer
                             {"instance", ObjectId(probe.request.instance)}};
                 if (const auto* value = std::get_if<render::SceneProbeValue>(&probe.value))
                 {
-                    const auto point = value->transformedPoint;
-                    const auto rgba = value->baseColor;
-                    record.update({{"geometry", ObjectId(value->geometry)},
-                                   {"material", ObjectId(value->material)},
-                                   {"rasterEnabled", value->IsRasterEnabled()},
-                                   {"rgba", {rgba.x, rgba.y, rgba.z, rgba.w}},
-                                   {"transformedPoint", {point.x, point.y, point.z, point.w}}});
+                    record.update(DescribeProbeValue(*value));
                 }
                 else
                 {
