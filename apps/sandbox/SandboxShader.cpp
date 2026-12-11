@@ -1,8 +1,7 @@
 #include "SandboxShader.h"
 
-#include "ExecutableDirectory.h"
-
 #include <origo/core/BinaryFile.h>
+#include <origo/platform/ExecutableDirectory.h>
 
 #include <utility>
 
@@ -12,13 +11,12 @@ namespace origo::sandbox
     std::variant<std::shared_ptr<const std::vector<std::byte>>, rhi::RhiError>
     LoadShaderBytes(const std::filesystem::path& artifact)
     {
-        std::error_code error;
-        const auto directory = GetExecutableDirectory(error);
-        if (error)
+        const auto directory = platform::GetExecutableDirectory();
+        if (const auto* error = std::get_if<std::error_code>(&directory))
         {
-            return rhi::RhiError{"locate sandbox executable", error.message(), {}};
+            return rhi::RhiError{"locate sandbox executable", error->message(), {}};
         }
-        const auto path = directory / "shaders" / artifact;
+        const auto path = std::get<std::filesystem::path>(directory) / "shaders" / artifact;
         const auto operation = "load " + path.filename().string();
         auto loaded = core::ReadBinaryFile(path);
         if (const auto* failure = std::get_if<core::BinaryFileError>(&loaded))

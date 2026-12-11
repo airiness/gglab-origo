@@ -10,20 +10,6 @@
 
 namespace origo::shaderc
 {
-    std::filesystem::path GetHostToolDirectory()
-    {
-        constexpr DWORD kMaxModulePathChars = 32'768;
-        std::wstring path(kMaxModulePathChars, L'\0');
-        const DWORD length =
-            GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-        if (length == 0 || length >= path.size())
-        {
-            throw std::runtime_error("Cannot locate the shaderc executable");
-        }
-        path.resize(length);
-        return std::filesystem::path(path).parent_path();
-    }
-
     void CheckCompilerLibrary(const std::filesystem::path& path, std::string_view component,
                               const char* entryPoint)
     {

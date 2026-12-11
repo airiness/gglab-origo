@@ -1,10 +1,10 @@
 #include "OffscreenCheck.h"
 #include "SceneShaders.h"
 #include "ViewerError.h"
-#include "win32/ExecutableDirectory.h"
 #include "win32/WindowHost.h"
 
 #include <origo/core/Require.h>
+#include <origo/platform/ExecutableDirectory.h>
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/RhiError.h>
 
@@ -238,7 +238,16 @@ namespace origo::viewer
             std::cout << "ORIGO_VIEWER " << boot.dump() << std::endl;
             try
             {
-                const auto shaderDirectory = GetExecutableDirectory() / "shaders";
+                const auto directory = platform::GetExecutableDirectory();
+                if (const auto* error = std::get_if<std::error_code>(&directory))
+                {
+                    if (*error == std::make_error_code(std::errc::filename_too_long))
+                    {
+                        throw std::runtime_error("Viewer executable path is too long");
+                    }
+                    throw std::system_error(*error, "locate Viewer executable");
+                }
+                const auto shaderDirectory = std::get<std::filesystem::path>(directory) / "shaders";
                 const auto shaders =
                     SceneShaders::Load(shaderDirectory / "SceneShaders",
                                        window || options.action != Action::Offscreen);

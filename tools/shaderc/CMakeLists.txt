@@ -37,8 +37,9 @@ add_executable(origo-shaderc
     SharedLayoutAssertions.cpp
 )
 if(WIN32)
+    origo_enable_platform_process()
     target_sources(origo-shaderc PRIVATE CompilerLibraries.cpp CompilerLibraries.h)
-    target_link_libraries(origo-shaderc PRIVATE version)
+    target_link_libraries(origo-shaderc PRIVATE version origo::platform_process)
 endif()
 origo_set_msvc_options(origo-shaderc)
 origo_configure_shader_versions(origo-shaderc)

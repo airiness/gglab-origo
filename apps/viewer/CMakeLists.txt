@@ -1,4 +1,5 @@
 include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
+origo_enable_platform_process()
 
 add_executable(origo-viewer
     Courtyard.cpp
@@ -20,13 +21,11 @@ add_executable(origo-viewer
 )
 if(WIN32)
     target_sources(origo-viewer PRIVATE
-        win32/ExecutableDirectory.cpp
-        win32/ExecutableDirectory.h
         win32/WindowHost.cpp
         win32/WindowHost.h
     )
 endif()
-target_link_libraries(origo-viewer PRIVATE origo::render_session origo::platform
+target_link_libraries(origo-viewer PRIVATE origo::render_session origo::platform origo::platform_process
     origo::imgui_renderer origo::graph_inspector origo_viewer_geometry nlohmann_json::nlohmann_json)
 target_compile_definitions(origo-viewer PRIVATE ORIGO_VIEWER_BUILD_CONFIGURATION="$<CONFIG>")
 origo_set_msvc_options(origo-viewer)

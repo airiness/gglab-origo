@@ -1,4 +1,5 @@
 include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
+origo_enable_platform_process()
 
 add_executable(origo-sandbox
     Main.cpp
@@ -6,7 +7,6 @@ add_executable(origo-sandbox
     ClearCapture.h
     CommandLine.cpp
     CommandLine.h
-    ExecutableDirectory.h
     ExitCode.h
     WindowHost.h
 )
@@ -31,7 +31,7 @@ if(WIN32)
     target_sources(origo-sandbox-cases PRIVATE WindowImageSettlement.cpp WindowImageSettlement.h)
 endif()
 origo_set_msvc_options(origo-sandbox-cases)
-target_link_libraries(origo-sandbox-cases PUBLIC origo::rhi)
+target_link_libraries(origo-sandbox-cases PUBLIC origo::rhi PRIVATE origo::platform_process)
 target_link_libraries(origo-sandbox PRIVATE origo-sandbox-cases)
 set_property(TARGET origo-sandbox-cases PROPERTY FOLDER "Apps/Sandbox")
 set(triangleProfiles "")
@@ -89,13 +89,8 @@ target_compile_definitions(origo-sandbox PRIVATE
     ORIGO_SANDBOX_HAS_OVERLAY=$<BOOL:${ORIGO_BUILD_SANDBOX_OVERLAY}>)
 if(WIN32)
     target_sources(origo-sandbox PRIVATE
-        ManualWindowFrame.cpp ManualWindowFrame.h Win32ExecutableDirectory.cpp WindowHost.cpp)
+        ManualWindowFrame.cpp ManualWindowFrame.h WindowHost.cpp)
     target_link_libraries(origo-sandbox PRIVATE origo::platform)
-    origo_exclude_sources(LinuxExecutableDirectory.cpp UnsupportedExecutableDirectory.cpp)
-elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_sources(origo-sandbox PRIVATE LinuxExecutableDirectory.cpp)
-else()
-    target_sources(origo-sandbox PRIVATE UnsupportedExecutableDirectory.cpp)
 endif()
 if(ORIGO_ENABLE_D3D12)
     origo_deploy_agility_sdk(origo-sandbox)
@@ -125,8 +120,7 @@ endif()
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO_BUILD_SANDBOX_OVERLAY)
     add_executable(origo-sandbox-overlay-tests)
     target_sources(origo-sandbox-overlay-tests PRIVATE
-        tests/GraphOverlayTests.cpp tests/CheckOffscreenCancelTimeout.cmake
-        Win32ExecutableDirectory.cpp)
+        tests/GraphOverlayTests.cpp tests/CheckOffscreenCancelTimeout.cmake)
     target_include_directories(origo-sandbox-overlay-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(origo-sandbox-overlay-tests PRIVATE origo-sandbox-overlay origo_rhi_test_support)
     if("spirv_1_6" IN_LIST triangleProfiles)

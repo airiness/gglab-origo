@@ -7,6 +7,9 @@
 #include "Manifest.h"
 #include "PathEncoding.h"
 
+#include <origo/core/Require.h>
+#include <origo/platform/ExecutableDirectory.h>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -26,6 +29,7 @@ namespace origo::shaderc
     namespace
     {
         namespace abi = shader::bindless;
+        constexpr const char* kExecutableUnavailable = "Cannot locate the shaderc executable";
 
         struct Target
         {
@@ -84,8 +88,15 @@ namespace origo::shaderc
             return global;
         }
 
-        std::string ConfigureDxc(slang::IGlobalSession& global, const fs::path& directory)
+        std::string ConfigureDxc(slang::IGlobalSession& global, fs::path directory)
         {
+            if (directory.empty())
+            {
+                auto executableDirectory = platform::GetExecutableDirectory();
+                auto* path = std::get_if<fs::path>(&executableDirectory);
+                core::Require(path != nullptr, kExecutableUnavailable);
+                directory = std::move(*path);
+            }
             CheckDxcComponents(directory);
             global.setDownstreamCompilerPath(SLANG_PASS_THROUGH_DXC, ToUtf8(directory).c_str());
             ComPtr<slang::IBlob> library;
@@ -105,7 +116,10 @@ namespace origo::shaderc
         void CheckSpirvOptimizer()
         {
             // Slang can return bytecode after an optimizer load failure.
-            CheckCompilerLibrary(GetHostToolDirectory() / "slang-glslang.dll",
+            const auto directory = platform::GetExecutableDirectory();
+            const auto* path = std::get_if<fs::path>(&directory);
+            core::Require(path != nullptr, kExecutableUnavailable);
+            CheckCompilerLibrary(*path / "slang-glslang.dll",
                                  "Slang SPIR-V optimizer (slang-glslang.dll)",
                                  "glslang_compile_1_3");
         }
@@ -448,9 +462,7 @@ namespace origo::shaderc
         }
         if (options.dxil)
         {
-            dxcVersion =
-                ConfigureDxc(*global.get(), options.dxcDirectory.empty() ? GetHostToolDirectory()
-                                                                         : options.dxcDirectory);
+            dxcVersion = ConfigureDxc(*global.get(), options.dxcDirectory);
         }
         // A single-backend build still compares declaration layouts. Only emitted targets
         // run their native code generator and use their downstream compiler libraries.
@@ -553,7 +565,7 @@ namespace origo::shaderc
         }
         else
         {
-            ConfigureDxc(*global.get(), GetHostToolDirectory());
+            ConfigureDxc(*global.get(), {});
         }
         const auto targetDesc = DescribeTarget(*global.get(), target);
         const slang::CompilerOptionEntry optimization{
