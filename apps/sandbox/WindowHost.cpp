@@ -1,5 +1,6 @@
 #include "WindowHost.h"
 
+#include "AdapterDiagnostics.h"
 #include "ClearCapture.h"
 #include "CommandLine.h"
 #include "DrawTriangle.h"
@@ -490,15 +491,7 @@ namespace origo::sandbox
                 return rhiInstance.CreateDevice(adapter,
                                                 {.presentation = &surface, .bindless = bindless});
             });
-        for (const auto& candidate : selection.candidates)
-        {
-            std::cout << "Candidate: " << FormatAdapterIdentity(candidate.adapter) << " ("
-                      << candidate.adapter.name << ")\n";
-            for (const auto& reason : candidate.rejectionReasons)
-            {
-                std::cout << "  Rejected: " << reason << '\n';
-            }
-        }
+        PrintAdapterCandidates(selection.candidates);
         if (const auto* error = std::get_if<rhi::RhiError>(&result))
         {
             return PrintWindowError(*error);

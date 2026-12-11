@@ -1,3 +1,4 @@
+#include "AdapterDiagnostics.h"
 #include "ClearCapture.h"
 #include "CommandLine.h"
 #include "DrawTriangle.h"
@@ -16,7 +17,6 @@ namespace
 {
     namespace rhi = origo::rhi;
     using origo::sandbox::ExitCode;
-    using origo::sandbox::FormatAdapterIdentity;
 
     ExitCode PrintError(const rhi::RhiError& error)
     {
@@ -108,15 +108,7 @@ namespace
         auto outcome = rhi::CreateOnSelectedAdapter<rhi::Device>(
             selection, "offscreen device", [&](const rhi::AdapterId& adapter)
             { return instance.CreateDevice(adapter, {.bindless = bindless}); });
-        for (const auto& candidate : selection.candidates)
-        {
-            std::cout << "Candidate: " << FormatAdapterIdentity(candidate.adapter) << " ("
-                      << candidate.adapter.name << ")\n";
-            for (const auto& reason : candidate.rejectionReasons)
-            {
-                std::cout << "  Rejected: " << reason << '\n';
-            }
-        }
+        origo::sandbox::PrintAdapterCandidates(selection.candidates);
         if (const auto* error = std::get_if<rhi::RhiError>(&outcome))
         {
             return fail(*error);

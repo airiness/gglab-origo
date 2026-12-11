@@ -2,6 +2,8 @@ include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
 origo_enable_platform_process()
 
 add_executable(origo-sandbox
+    AdapterDiagnostics.cpp
+    AdapterDiagnostics.h
     Main.cpp
     ClearCapture.cpp
     ClearCapture.h
