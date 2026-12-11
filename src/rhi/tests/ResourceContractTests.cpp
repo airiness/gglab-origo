@@ -326,8 +326,14 @@ namespace origo::rhi::tests
                 RequireUsage(device.CreateTexture(badExtent), "an oversized texture was accepted");
                 RequireUsage(device.GetCopyFootprint(badExtent),
                              "an oversized readback texture had a valid footprint");
-                RequireUsage(device.GetCopyFootprint(kTarget, 3),
-                             "a non-power-of-two row alignment was accepted");
+                for (const auto alignment : {0u, 3u})
+                {
+                    RequireError(Take<RhiError>(device.GetCopyFootprint(kTarget, alignment)),
+                                 {"query copy footprint",
+                                  "row alignment must be a nonzero power of two",
+                                  {},
+                                  RhiErrorKind::InvalidUsage});
+                }
                 RequireUsage(device.CreateReadbackBuffer(std::numeric_limits<uint64_t>::max()),
                              "an oversized readback buffer was accepted");
                 core::Require(!gpu.CountCalls(Operation::CreateBuffer) &&

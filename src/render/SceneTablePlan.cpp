@@ -26,13 +26,6 @@ namespace origo::render::detail
             return uint64_t{std::min(limits.maxDispatchGroupsX, kSceneMaxDispatchGroupsX)} *
                    SceneAbi::kTableGroupSize;
         }
-
-        std::optional<uint64_t> AlignUp(uint64_t value, uint64_t alignment)
-        {
-            const auto remainder = value % alignment;
-            const auto padding = remainder == 0 ? 0 : alignment - remainder;
-            return core::TryAdd(value, padding);
-        }
     }
 
     const SceneTableInfo& DescribeSceneTable(SceneTable table)
@@ -118,7 +111,7 @@ namespace origo::render::detail
             {
                 const auto batchCount = static_cast<uint32_t>(std::min(maxEntries, count - first));
                 const auto bytes = batchCount * stride;
-                const auto offset = AlignUp(plan.bufferBytes, *alignment);
+                const auto offset = core::TryAlignUp(plan.bufferBytes, *alignment);
                 const auto end = offset ? core::TryAdd(*offset, bytes) : std::nullopt;
                 if (!end)
                 {
@@ -141,7 +134,7 @@ namespace origo::render::detail
             return {};
         }
         const auto bytes =
-            AlignUp(sizeof(SceneAbi::SceneRoot), limits.constantOffsetAlignmentBytes);
+            core::TryAlignUp(sizeof(SceneAbi::SceneRoot), limits.constantOffsetAlignmentBytes);
         if (!bytes || *bytes > limits.maxConstantRangeBytes)
         {
             return {};

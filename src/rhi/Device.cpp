@@ -1,5 +1,7 @@
 #include "RhiImpl.h"
 
+#include <origo/core/CheckedArithmetic.h>
+
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -220,12 +222,12 @@ namespace origo::rhi
         const uint32_t alignment = std::max(backend.CopyRowAlignment(), rowPitchAlignment);
         const auto mipExtent = GetMipExtent(desc, subresource.mip);
         const uint64_t rowBytes = GetRgba8RowBytes(mipExtent.width);
-        const uint64_t rowPitch = (rowBytes + alignment - 1) & ~(uint64_t{alignment} - 1);
-        if (rowPitch > backend.MaxCopyRowPitch())
+        const auto rowPitch = core::TryAlignUp(rowBytes, alignment);
+        if (!rowPitch || *rowPitch > backend.MaxCopyRowPitch())
         {
             return detail::UsageError(operation, "row pitch exceeds the backend limit");
         }
-        const auto pitch = static_cast<uint32_t>(rowPitch);
+        const auto pitch = static_cast<uint32_t>(*rowPitch);
         return CopyFootprint{pitch, alignment, backend.CopyOffsetAlignment(),
                              detail::GetCopySize(mipExtent, pitch)};
     }

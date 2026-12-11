@@ -25,6 +25,13 @@ namespace origo::render::test
         static_assert(core::TryMultiply(kMaxBytes / 3, 3) == kMaxBytes);
         static_assert(!core::TryMultiply(kMaxBytes / 3 + 1, 3));
 
+        static_assert(!core::TryAlignUp(0, 0));
+        static_assert(core::TryAlignUp(0, 6) == 0);
+        static_assert(core::TryAlignUp(17, 6) == 18);
+        static_assert(core::TryAlignUp(kMaxBytes - 1, 3) == kMaxBytes);
+        static_assert(core::TryAlignUp(kMaxBytes, 3) == kMaxBytes);
+        static_assert(!core::TryAlignUp(kMaxBytes, 2));
+
         void CheckTableCapacity()
         {
             const auto tables =

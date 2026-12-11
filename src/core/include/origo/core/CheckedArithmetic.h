@@ -25,4 +25,15 @@ namespace origo::core
         }
         return left * right;
     }
+
+    [[nodiscard]] constexpr std::optional<std::uint64_t>
+    TryAlignUp(std::uint64_t value, std::uint64_t alignment) noexcept
+    {
+        if (alignment == 0)
+        {
+            return std::nullopt;
+        }
+        const auto remainder = value % alignment;
+        return TryAdd(value, remainder == 0 ? 0 : alignment - remainder);
+    }
 }

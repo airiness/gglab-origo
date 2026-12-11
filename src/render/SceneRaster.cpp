@@ -3,6 +3,7 @@
 #include <SceneShaders/Composite.h>
 #include <SceneShaders/Geometry.h>
 
+#include <origo/core/CheckedArithmetic.h>
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
 #include <origo/shader/BindlessAbi.h>
@@ -494,8 +495,16 @@ namespace origo::render::detail
             indices[i] = views[i].GetIndex().GetValue();
         }
         constants.scene = EncodeSceneRoot(tables, indices, revision, sequence);
-        const auto align = m_Device.GetBindlessInfo()->constantOffsetAlignmentBytes;
-        const uint64_t sizeBytes = ((sizeof(constants) + align - 1) / align) * align;
+        const auto alignment = m_Device.GetBindlessInfo()->constantOffsetAlignmentBytes;
+        const auto alignedSize = core::TryAlignUp(sizeof(constants), alignment);
+        if (!alignedSize)
+        {
+            return rhi::RhiError{"prepare view",
+                                 "scene view constant buffer size cannot be aligned",
+                                 {},
+                                 rhi::RhiErrorKind::InvalidUsage};
+        }
+        const auto sizeBytes = *alignedSize;
         rhi::BufferDesc desc{sizeBytes, rhi::MemoryUsage::Dynamic, rhi::BufferUsage::ConstantBuffer,
                              "Scene View"};
         auto created = m_Device.CreateBuffer(desc);
