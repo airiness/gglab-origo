@@ -1,6 +1,7 @@
 #include "BindlessRhiProbe.h"
 #include "BindlessProbeShared.h"
 #include "ContractTestSupport.h"
+#include "DrawProbeSupport.h"
 #include "RhiTestAccess.h"
 
 #include <BindlessProbe/PipelineBindings.h>
@@ -15,6 +16,9 @@ namespace origo::rhi::test
 {
     namespace
     {
+        using drawprobe::DescribeStage;
+        using drawprobe::FindStage;
+        using drawprobe::TakeShader;
         using tests::Check;
         using tests::Take;
         namespace ids = shader::ids::BindlessProbe::PipelineBindings;
@@ -31,15 +35,6 @@ namespace origo::rhi::test
         constexpr AccessScope kCopyRead{PipelineStage::Copy, Access::CopyRead};
         constexpr AccessScope kCopyWrite{PipelineStage::Copy, Access::CopyWrite};
         constexpr AccessScope kHostRead{PipelineStage::Host, Access::HostRead};
-
-        template <typename T> T TakeShader(std::variant<T, shader::ContainerError> result)
-        {
-            if (const auto* error = std::get_if<shader::ContainerError>(&result))
-            {
-                throw std::runtime_error(std::string(shader::DescribeContainerError(*error)));
-            }
-            return std::get<T>(std::move(result));
-        }
 
         struct Markers
         {
@@ -207,37 +202,20 @@ namespace origo::rhi::test
     {
         const auto container = TakeShader(shader::ShaderContainer::Open(bytes));
         const auto strategy = device.GetBindlessInfo()->strategy;
-        const bool vulkan = strategy == BindlessStrategy::VulkanMutableV1;
+        constexpr shader::ShaderIdentity identity{ids::kProgramId, ids::kLayoutSignature};
         const auto find = [&](shader::ShaderStage stage)
-        {
-            return TakeShader(container.FindEntry(
-                {ids::kProgramId, ids::kLayoutSignature},
-                {vulkan ? shader::TargetProfile::VulkanSpirv16 : shader::TargetProfile::D3d12Sm66,
-                 vulkan ? shader::BindingStrategy::VulkanMutableV1
-                        : shader::BindingStrategy::D3d12DirectV1,
-                 ids::kDefaultVariantId, stage}));
-        };
-        const auto stage =
-            [&](const shader::ShaderEntry& entry, ShaderStage kind, uint32_t pass, uint32_t push)
-        {
-            return PipelineShader{kind,
-                                  vulkan ? ShaderProfile::VulkanSpirv16 : ShaderProfile::D3d12Sm66,
-                                  strategy,
-                                  entry.entryPoint,
-                                  entry.bytecode,
-                                  pass,
-                                  push};
-        };
+        { return FindStage(container, identity, ids::kDefaultVariantId, stage, strategy); };
         const auto cs = find(shader::ShaderStage::Compute);
         const auto compute = Take(device.CreateComputePipeline(
-            {stage(cs, ShaderStage::Compute, ids::kDefaultComputePassSizeBytes,
-                   ids::kDefaultComputePushSizeBytes),
+            {DescribeStage(cs, ShaderStage::Compute, strategy, ids::kDefaultComputePassSizeBytes,
+                           ids::kDefaultComputePushSizeBytes),
              cs.threadGroupSize}));
         const auto graphics = Take(device.CreateGraphicsPipeline(
-            {stage(find(shader::ShaderStage::Vertex), ShaderStage::Vertex,
-                   ids::kDefaultVertexPassSizeBytes, ids::kDefaultVertexPushSizeBytes),
-             stage(find(shader::ShaderStage::Fragment), ShaderStage::Fragment,
-                   ids::kDefaultFragmentPassSizeBytes, ids::kDefaultFragmentPushSizeBytes)}));
+            {DescribeStage(find(shader::ShaderStage::Vertex), ShaderStage::Vertex, strategy,
+                           ids::kDefaultVertexPassSizeBytes, ids::kDefaultVertexPushSizeBytes),
+             DescribeStage(find(shader::ShaderStage::Fragment), ShaderStage::Fragment, strategy,
+                           ids::kDefaultFragmentPassSizeBytes,
+                           ids::kDefaultFragmentPushSizeBytes)}));
 
         auto& queue = device.GetGraphicsQueue();
         const DispatchWork a(device, {17, 33, 65});
