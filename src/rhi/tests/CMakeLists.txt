@@ -1,8 +1,15 @@
 set(origoNoAdapterExitCode 77)
 
+add_library(origo_rhi_result_test_support INTERFACE)
+target_sources(origo_rhi_result_test_support INTERFACE FILE_SET HEADERS
+    BASE_DIRS support/include
+    FILES support/include/origo/rhi/test/ResultTestSupport.h)
+target_link_libraries(origo_rhi_result_test_support INTERFACE origo::rhi)
+origo_source_tree(origo_rhi_result_test_support .)
+
 add_executable(origo-rhi-readback-tests EXCLUDE_FROM_ALL ReadbackTests.cpp TestExitCode.h)
 origo_set_msvc_options(origo-rhi-readback-tests)
-target_link_libraries(origo-rhi-readback-tests PRIVATE origo::rhi)
+target_link_libraries(origo-rhi-readback-tests PRIVATE origo::rhi origo_rhi_result_test_support)
 if(ORIGO_ENABLE_D3D12)
     origo_deploy_agility_sdk(origo-rhi-readback-tests)
 endif()
@@ -18,7 +25,6 @@ origo_source_tree(origo-rhi-adapter-selection-tests .)
 add_library(origo_rhi_test_support STATIC EXCLUDE_FROM_ALL
     FakeBackend.cpp
     FakeBackend.h
-    ResultTestSupport.h
     TestDevice.cpp
 )
 target_sources(origo_rhi_test_support PUBLIC FILE_SET HEADERS
@@ -50,7 +56,7 @@ if(WIN32)
 endif()
 origo_set_msvc_options(origo-rhi-contract-tests)
 origo_include_rhi_internals(origo-rhi-contract-tests)
-target_link_libraries(origo-rhi-contract-tests PRIVATE origo_rhi_test_support)
+target_link_libraries(origo-rhi-contract-tests PRIVATE origo_rhi_test_support origo_rhi_result_test_support)
 set_property(TARGET origo-rhi-contract-tests PROPERTY FOLDER "Tests/RHI")
 origo_source_tree(origo-rhi-contract-tests .)
 set(origo_vulkan_result_test VulkanResultTests.cpp)
@@ -163,7 +169,8 @@ if(ORIGO_ENABLE_D3D12)
     origo_set_msvc_options(origo-rhi-d3d12-queue-tests)
     origo_include_rhi_internals(origo-rhi-d3d12-queue-tests)
     origo_deploy_agility_sdk(origo-rhi-d3d12-queue-tests)
-    target_link_libraries(origo-rhi-d3d12-queue-tests PRIVATE origo::core origo::rhi)
+    target_link_libraries(origo-rhi-d3d12-queue-tests PRIVATE
+        origo::core origo::rhi origo_rhi_result_test_support)
     set_property(TARGET origo-rhi-d3d12-queue-tests PROPERTY FOLDER "Tests/RHI")
     origo_source_tree(origo-rhi-d3d12-queue-tests .)
     if(BUILD_TESTING)
@@ -195,7 +202,8 @@ if(ORIGO_ENABLE_VULKAN AND ORIGO_ENABLE_D3D12)
     add_executable(origo-rhi-backend-tests EXCLUDE_FROM_ALL ${origo_backend_test})
     origo_set_msvc_options(origo-rhi-backend-tests)
     origo_deploy_agility_sdk(origo-rhi-backend-tests)
-    target_link_libraries(origo-rhi-backend-tests PRIVATE origo::rhi origo::platform_process)
+    target_link_libraries(origo-rhi-backend-tests PRIVATE
+        origo::rhi origo::platform_process origo_rhi_result_test_support)
     set_property(TARGET origo-rhi-backend-tests PROPERTY FOLDER "Tests/RHI")
     origo_source_tree(origo-rhi-backend-tests .)
     if(BUILD_TESTING)

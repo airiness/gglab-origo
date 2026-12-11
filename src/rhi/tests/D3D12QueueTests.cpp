@@ -5,11 +5,11 @@
 #include "../d3d12/D3D12Resources.h"
 #include "../d3d12/D3D12Results.h"
 #include "DynamicBufferTests.h"
-#include "ResultTestSupport.h"
 #include "RhiTestAccess.h"
 
 #include <origo/core/Require.h>
 #include <origo/rhi/RhiError.h>
+#include <origo/rhi/test/ResultTestSupport.h>
 
 #include <iostream>
 #include <stdexcept>

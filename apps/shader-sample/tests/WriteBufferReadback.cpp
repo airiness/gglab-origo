@@ -5,6 +5,7 @@
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/RhiError.h>
+#include <origo/rhi/test/ResultTestSupport.h>
 #include <origo/shader/ShaderContainer.h>
 
 #if ORIGO_WRITE_BUFFER_HAS_RENDERGRAPH
@@ -22,20 +23,13 @@ namespace
 {
     using namespace origo;
     namespace ids = shader::ids::ToolchainSample::WriteBuffer;
+    using rhi::tests::Check;
 
     constexpr uint64_t kPassRangeBytes = 256;
     constexpr size_t kThreadCount = 8;
     constexpr size_t kOutputWords = kThreadCount + 9;
     constexpr uint64_t kOutputBytes = kOutputWords * sizeof(uint32_t);
     constexpr uint64_t kTimeoutNs = 5'000'000'000;
-
-    void Check(const std::optional<rhi::RhiError>& error)
-    {
-        if (error)
-        {
-            throw std::runtime_error(rhi::FormatError(*error));
-        }
-    }
 
     template <typename T, typename... Other> T Take(std::variant<T, Other...> result)
     {

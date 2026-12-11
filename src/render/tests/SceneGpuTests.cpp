@@ -9,6 +9,7 @@
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/RhiError.h>
+#include <origo/rhi/test/ResultTestSupport.h>
 #include <origo/shader/ShaderContainerWriter.h>
 
 #ifdef ORIGO_SCENE_FAKE_TESTS
@@ -32,13 +33,7 @@ namespace
     using namespace origo::render;
     using namespace origo::render::detail;
 
-    void Check(const std::optional<rhi::RhiError>& error)
-    {
-        if (error)
-        {
-            throw std::runtime_error(rhi::FormatError(*error));
-        }
-    }
+    using rhi::tests::Check;
 
     template <typename T, typename... Errors> T Take(std::variant<T, Errors...> result)
     {

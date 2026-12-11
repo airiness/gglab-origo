@@ -1,8 +1,7 @@
-#include "ResultTestSupport.h"
-
 #include <origo/core/Require.h>
 #include <origo/platform/ExecutableDirectory.h>
 #include <origo/rhi/Instance.h>
+#include <origo/rhi/test/ResultTestSupport.h>
 
 #include <algorithm>
 #include <filesystem>

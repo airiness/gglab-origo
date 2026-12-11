@@ -1,10 +1,10 @@
 #pragma once
 
 #include "FakeBackend.h"
-#include "ResultTestSupport.h"
 
 #include <origo/core/Require.h>
 #include <origo/rhi/RhiError.h>
+#include <origo/rhi/test/ResultTestSupport.h>
 
 #include <algorithm>
 #include <format>

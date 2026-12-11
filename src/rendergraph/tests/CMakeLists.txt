@@ -1,7 +1,7 @@
 add_executable(origo-graph-pass-tests)
 target_sources(origo-graph-pass-tests PRIVATE GraphPasses.cpp)
-target_link_libraries(origo-graph-pass-tests PRIVATE origo::rendergraph origo::rhi
-    origo::shader origo-rhi-bindless-shaders)
+target_link_libraries(origo-graph-pass-tests PRIVATE
+    origo_rhi_result_test_support origo::rendergraph origo::rhi origo::shader origo-rhi-bindless-shaders)
 origo_set_msvc_options(origo-graph-pass-tests)
 set_property(TARGET origo-graph-pass-tests PROPERTY FOLDER "Tests/RenderGraph")
 if(ORIGO_ENABLE_D3D12)

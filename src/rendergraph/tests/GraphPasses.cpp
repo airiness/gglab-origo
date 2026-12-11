@@ -14,6 +14,7 @@
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/Surface.h>
 #include <origo/rhi/RhiError.h>
+#include <origo/rhi/test/ResultTestSupport.h>
 #include <origo/shader/ShaderContainer.h>
 
 #include <algorithm>
@@ -39,6 +40,7 @@ namespace
     using rhi::BufferUsage;
     using rhi::MemoryUsage;
     using rhi::TextureUsage;
+    using rhi::tests::Check;
     using Pixel = std::array<uint8_t, 4>;
 
     constexpr Pixel kBlack{0, 0, 0, 255};
@@ -51,14 +53,6 @@ namespace
         .viewport = {0, 0, static_cast<float>(kTarget.width), static_cast<float>(kTarget.height)},
         .scissor = {0, 0, kTarget.width, kTarget.height}};
     constexpr uint64_t kWaitNs = 5'000'000'000;
-
-    void Check(const std::optional<rhi::RhiError>& error)
-    {
-        if (error)
-        {
-            throw std::runtime_error(rhi::FormatError(*error));
-        }
-    }
 
     template <typename T, typename... Errors> T Take(std::variant<T, Errors...> result)
     {

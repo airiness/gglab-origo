@@ -66,7 +66,7 @@ if(WIN32 AND BUILD_TESTING AND shaderBackends)
     origo_enable_math()
     add_executable(origo-write-buffer-readback tests/WriteBufferReadback.cpp)
     target_link_libraries(origo-write-buffer-readback PRIVATE origo::math origo::rhi origo::shader
-        origo-toolchain-sample-shaders)
+        origo-toolchain-sample-shaders origo_rhi_result_test_support)
     target_compile_definitions(origo-write-buffer-readback PRIVATE
         ORIGO_WRITE_BUFFER_HAS_RENDERGRAPH=$<TARGET_EXISTS:origo_rendergraph>)
     if(TARGET origo_rendergraph)
