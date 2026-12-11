@@ -33,4 +33,7 @@ namespace origo::rhi
         std::optional<BackendCode> backendCode;
         RhiErrorKind kind = RhiErrorKind::Backend;
     };
+
+    // Appends the backend-provided code text when present.
+    [[nodiscard]] std::string FormatError(const RhiError& error);
 }

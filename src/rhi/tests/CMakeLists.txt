@@ -100,8 +100,9 @@ if(BUILD_TESTING)
     set_property(TARGET origo-rhi-adapter-selection-tests PROPERTY EXCLUDE_FROM_ALL OFF)
     add_test(NAME origo-rhi-adapter-selection COMMAND origo-rhi-adapter-selection-tests)
     set_property(TARGET origo-rhi-contract-tests PROPERTY EXCLUDE_FROM_ALL OFF)
-    foreach(scenario IN ITEMS smoke queue-identity submit-not-enqueued cancel-rejected-submit wait-timeout
-                              device-lost execution-unknown shutdown-timeout resource-identity
+    foreach(scenario IN ITEMS smoke error-format queue-identity submit-not-enqueued
+                              cancel-rejected-submit wait-timeout device-lost execution-unknown
+                              shutdown-timeout resource-identity
                               resource-retirement resource-registry-growth resource-readback
                               resource-descriptions linear-readback linear-readback-fault
                               texture-transfer shader-barriers bindless-requests bindless-views bindless-sampler-leases

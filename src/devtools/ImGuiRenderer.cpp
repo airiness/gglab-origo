@@ -6,6 +6,7 @@
 #include <imgui.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
+#include <origo/rhi/RhiError.h>
 #include <origo/shader/ShaderContainer.h>
 
 #include <algorithm>
@@ -28,16 +29,11 @@ namespace origo::devtools
         using ImGuiAbi::PackedOverlayVertex;
         constexpr ImTextureID kFontTextureId = 1;
 
-        [[noreturn]] void Throw(const rhi::RhiError& error)
-        {
-            throw std::runtime_error(error.operation + ": " + error.message);
-        }
-
         template <typename T> T Take(std::variant<T, rhi::RhiError> result)
         {
             if (const auto* error = std::get_if<rhi::RhiError>(&result))
             {
-                Throw(*error);
+                throw std::runtime_error(rhi::FormatError(*error));
             }
             return std::get<T>(std::move(result));
         }
@@ -180,7 +176,7 @@ namespace origo::devtools
         {
             if (auto error = state.WriteBuffer(device, 0, bytes))
             {
-                Throw(*error);
+                throw std::runtime_error(rhi::FormatError(*error));
             }
         }
 

@@ -2,7 +2,10 @@
 
 #include "ExitCode.h"
 
+#include <origo/rhi/RhiError.h>
+
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <thread>
@@ -29,14 +32,23 @@ namespace origo::sandbox
                 }
                 if (Clock::now() >= deadline)
                 {
-                    std::cerr << "Sandbox shutdown timed out settling an offscreen batch after "
-                              << failure.operation << ": " << failure.message << '\n';
-                    if (error)
+                    try
                     {
-                        std::cerr << error->operation << ": " << error->message << '\n';
+                        std::cerr << "Sandbox shutdown timed out settling an offscreen batch after "
+                                  << rhi::FormatError(failure) << '\n';
+                        if (error)
+                        {
+                            std::cerr << rhi::FormatError(*error) << '\n';
+                        }
+                        std::cerr.flush();
+                    }
+                    catch (...)
+                    {
+                        std::fputs("Sandbox shutdown timed out settling an offscreen batch\n",
+                                   stderr);
+                        std::fflush(stderr);
                     }
                     // Keep the batch and the resources it borrows alive until process exit.
-                    std::cerr.flush();
                     std::_Exit(static_cast<int>(ExitCode::Failure));
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(16));

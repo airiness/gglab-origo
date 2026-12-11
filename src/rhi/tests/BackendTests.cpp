@@ -1,5 +1,6 @@
 #include <origo/core/Require.h>
 #include <origo/rhi/Instance.h>
+#include <origo/rhi/RhiError.h>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -25,12 +26,7 @@ namespace
     {
         if (const auto* error = std::get_if<rhi::RhiError>(&result))
         {
-            auto text = error->operation + ": " + error->message;
-            if (error->backendCode)
-            {
-                text += " (" + error->backendCode->text + ')';
-            }
-            throw std::runtime_error(text);
+            throw std::runtime_error(rhi::FormatError(*error));
         }
         return std::get<T>(std::move(result));
     }

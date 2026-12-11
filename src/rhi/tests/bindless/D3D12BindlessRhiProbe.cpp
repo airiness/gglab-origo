@@ -9,6 +9,7 @@
 #include "RhiTestAccess.h"
 
 #include <origo/core/Require.h>
+#include <origo/rhi/RhiError.h>
 
 #include <D3D12MemAlloc.h>
 
@@ -78,7 +79,7 @@ namespace origo::rhi::test
                 {
                     if (const auto error = diagnostics.Start(*m_Native))
                     {
-                        throw std::runtime_error(error->operation + ": " + error->message);
+                        throw std::runtime_error(FormatError(*error));
                     }
                 }
                 std::vector<std::byte> bytes(kOutputSize);

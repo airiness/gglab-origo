@@ -3,6 +3,7 @@
 #include "FakeBackend.h"
 
 #include <origo/core/Require.h>
+#include <origo/rhi/RhiError.h>
 
 #include <algorithm>
 #include <format>
@@ -34,7 +35,7 @@ namespace origo::rhi::tests
 
     [[noreturn]] inline void CheckError(const rhi::RhiError& error)
     {
-        throw std::runtime_error(error.operation + ": " + error.message);
+        throw std::runtime_error(rhi::FormatError(error));
     }
 
     inline void Check(const std::optional<rhi::RhiError>& error)

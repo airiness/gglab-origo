@@ -21,6 +21,7 @@ add_library(origo_rhi STATIC
     Queue.cpp
     ResourceRegistry.h
     Resources.cpp
+    RhiError.cpp
     RhiImpl.h
     Swapchain.cpp
 )

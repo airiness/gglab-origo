@@ -2,6 +2,7 @@
 #include <origo/math/Math.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
+#include <origo/rhi/RhiError.h>
 #include <origo/shader/ShaderContainer.h>
 
 #if ORIGO_WRITE_BUFFER_HAS_RENDERGRAPH
@@ -32,7 +33,7 @@ namespace
     {
         if (error)
         {
-            throw std::runtime_error(error->operation + ": " + error->message);
+            throw std::runtime_error(rhi::FormatError(*error));
         }
     }
 

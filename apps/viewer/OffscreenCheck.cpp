@@ -7,6 +7,7 @@
 
 #include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
+#include <origo/rhi/RhiError.h>
 
 #include <algorithm>
 #include <chrono>
@@ -70,7 +71,7 @@ namespace origo::viewer
                     }
                     if (closed.settlement.diagnostic)
                     {
-                        std::cerr << "Scene cleanup: " << Describe(*closed.settlement.diagnostic)
+                        std::cerr << "Scene cleanup: " << FormatError(*closed.settlement.diagnostic)
                                   << '\n';
                     }
                     StopWithPendingWork("timeout settling the scene session");
@@ -80,7 +81,7 @@ namespace origo::viewer
                     const auto waited = queue.Wait(*closed.settlement.pendingPoint, kRetryWaitNs);
                     if (const auto* error = std::get_if<rhi::RhiError>(&waited))
                     {
-                        std::cerr << "Scene cleanup: " << Describe(*error) << '\n';
+                        std::cerr << "Scene cleanup: " << rhi::FormatError(*error) << '\n';
                         std::this_thread::sleep_for(kRetryInterval);
                     }
                 }
@@ -108,7 +109,7 @@ namespace origo::viewer
             if (result.settlement.diagnostic &&
                 result.settlement.diagnostic->kind == ErrorKind::Terminal)
             {
-                throw std::runtime_error(Describe(*result.settlement.diagnostic));
+                throw std::runtime_error(FormatError(*result.settlement.diagnostic));
             }
             std::ranges::move(result.probes, std::back_inserter(probes));
         }
@@ -129,7 +130,7 @@ namespace origo::viewer
                 if (error.kind == ErrorKind::Terminal || error.kind == ErrorKind::InvalidWork ||
                     Clock::now() >= deadline)
                 {
-                    throw std::runtime_error("publish scene submission: " + Describe(error));
+                    throw std::runtime_error("publish scene submission: " + FormatError(error));
                 }
                 if (error.kind == ErrorKind::CancellationPending)
                 {
@@ -147,7 +148,8 @@ namespace origo::viewer
                 const auto error = batch.Cancel();
                 if (error && Clock::now() >= deadline && batch.HasPendingList())
                 {
-                    std::cerr << "output submission cancellation: " << Describe(*error) << '\n';
+                    std::cerr << "output submission cancellation: " << rhi::FormatError(*error)
+                              << '\n';
                     StopWithPendingWork("timeout settling the output batch");
                 }
                 if (error && batch.HasPendingList())
@@ -164,7 +166,7 @@ namespace origo::viewer
             if (const auto& error = batch.GetRecordingError())
             {
                 CancelOutput(batch);
-                throw std::runtime_error("record output submission: " + Describe(*error));
+                throw std::runtime_error("record output submission: " + rhi::FormatError(*error));
             }
             auto result = batch.Submit(readbacks, captures);
             if (const auto* submitted = std::get_if<rhi::SyncPoint>(&result))
@@ -175,7 +177,7 @@ namespace origo::viewer
             const auto* rejection = std::get_if<rg::SubmitNotEnqueued>(&result);
             throw std::runtime_error(
                 "submit output submission: " +
-                Describe(rejection ? rejection->error : std::get<rhi::RhiError>(result)));
+                rhi::FormatError(rejection ? rejection->error : std::get<rhi::RhiError>(result)));
         }
 
         rg::WriteResult<rg::TextureRange> AddBackground(rg::Graph& graph, rg::TextureVersion target)
@@ -251,7 +253,7 @@ namespace origo::viewer
             const auto state = session.GetState();
             if (const auto* error = std::get_if<render::SceneError>(&receipt.graphDiagnostics))
             {
-                throw std::runtime_error("capture scene submission graph: " + Describe(*error));
+                throw std::runtime_error("capture scene submission graph: " + FormatError(*error));
             }
             const auto* diagnostics =
                 std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
@@ -307,7 +309,7 @@ namespace origo::viewer
                     "instance identity");
                 if (const auto* error = std::get_if<render::SceneSessionError>(&probe.value))
                 {
-                    throw std::runtime_error("read scene submission probe: " + Describe(*error));
+                    throw std::runtime_error("read scene submission probe: " + FormatError(*error));
                 }
                 const auto& value = std::get<render::SceneProbeValue>(probe.value);
                 const glm::vec4 color =
@@ -353,7 +355,7 @@ namespace origo::viewer
             core::Require(selected == right, "the selected identity does not match Right");
             if (const auto error = scene.SetSelectedTranslation({5, 0, 0}))
             {
-                throw std::runtime_error(Describe(*error));
+                throw std::runtime_error(FormatError(*error));
             }
             Emit({{"event", "edit"},
                   {"key", "right"},
@@ -408,7 +410,7 @@ namespace origo::viewer
                      error.kind != ErrorKind::CancellationPending) ||
                     Clock::now() >= deadline)
                 {
-                    throw std::runtime_error("submit offscreen view: " + Describe(error));
+                    throw std::runtime_error("submit offscreen view: " + FormatError(error));
                 }
                 const auto polled = session.Poll();
                 if (polled.settlement.pendingPoint)
@@ -781,7 +783,7 @@ namespace origo::viewer
             if (closed.status == render::SceneCloseStatus::Faulted)
             {
                 const auto reason = closed.settlement.diagnostic
-                                        ? Describe(*closed.settlement.diagnostic)
+                                        ? FormatError(*closed.settlement.diagnostic)
                                         : "scene session faulted during close";
                 if (!failure)
                 {

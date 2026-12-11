@@ -3,6 +3,7 @@
 
 #include <origo/core/Require.h>
 #include <origo/rhi/test/TestDevice.h>
+#include <origo/rhi/RhiError.h>
 
 #include <cstring>
 #include <iostream>
@@ -30,7 +31,7 @@ namespace
     {
         if (const auto* error = std::get_if<rhi::RhiError>(&result))
         {
-            throw std::runtime_error(error->message);
+            throw std::runtime_error(rhi::FormatError(*error));
         }
         return std::get<T>(std::move(result));
     }

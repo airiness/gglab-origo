@@ -6,6 +6,7 @@
 
 #include <origo/core/Require.h>
 #include <origo/rhi/Instance.h>
+#include <origo/rhi/RhiError.h>
 
 #include <charconv>
 #include <cmath>
@@ -215,7 +216,8 @@ namespace origo::viewer
             auto selection = rhi::SelectAdapters(std::move(candidates), options.adapter);
             if (selection.attempts.empty() && !options.adapter)
             {
-                std::cerr << Describe(rhi::DescribeSelectionFailure(selection, "Viewer device"))
+                std::cerr << rhi::FormatError(
+                                 rhi::DescribeSelectionFailure(selection, "Viewer device"))
                           << '\n';
                 return kNoAdapter;
             }
@@ -263,13 +265,13 @@ namespace origo::viewer
             {
                 if (const auto error = std::move(device).Shutdown())
                 {
-                    std::cerr << "Viewer cleanup: " << Describe(*error) << '\n';
+                    std::cerr << "Viewer cleanup: " << rhi::FormatError(*error) << '\n';
                 }
                 throw;
             }
             if (const auto error = std::move(device).Shutdown())
             {
-                throw std::runtime_error(Describe(*error));
+                throw std::runtime_error(rhi::FormatError(*error));
             }
             std::cout << "ORIGO_VIEWER {\"event\":\"complete\",\"status\":\"passed\"}\n";
             return 0;

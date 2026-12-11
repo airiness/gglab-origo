@@ -3,6 +3,8 @@
 
 #include "shaders/GraphCompositeAbi.h"
 
+#include <origo/rhi/RhiError.h>
+
 #include <SandboxOverlay/Composite.h>
 #include <algorithm>
 #include <iostream>
@@ -132,8 +134,7 @@ namespace origo::sandbox
                     device.GetAdapterInfo().name.c_str());
         if (error)
         {
-            ImGui::TextWrapped("Triangle unavailable: %s: %s", error->operation.c_str(),
-                               error->message.c_str());
+            ImGui::TextWrapped("Triangle unavailable: %s", rhi::FormatError(*error).c_str());
         }
     }
 
@@ -162,8 +163,8 @@ namespace origo::sandbox
                     Check(*error);
                 }
                 trianglePipelineError = *error;
-                std::cout << "Triangle pipeline unavailable: " << error->operation << ": "
-                          << error->message << std::endl;
+                std::cout << "Triangle pipeline unavailable: " << rhi::FormatError(*error)
+                          << std::endl;
                 menu.requested = CaseOf(menu.active.value());
                 color = menu.NextColor(SandboxMenu::Clock::now());
             }

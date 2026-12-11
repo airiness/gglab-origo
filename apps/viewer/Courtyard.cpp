@@ -63,7 +63,7 @@ namespace origo::viewer
             // Move the rotating block off its plinth and onto the paving without changing its pose.
             if (const auto error = courtyard.SetSelectedTranslation({-3.4f, 0.749f, 1.85f}))
             {
-                throw std::runtime_error(Describe(*error));
+                throw std::runtime_error(FormatError(*error));
             }
             core::Require(courtyard.Select(selected), "Could not restore courtyard selection");
         }
@@ -139,7 +139,7 @@ namespace origo::viewer
         courtyard.m_Spin.emplace(SculptureSpin{amber, amberTransform});
         if (const auto error = courtyard.SetAnimationTime(animationTime))
         {
-            throw std::runtime_error(Describe(*error));
+            throw std::runtime_error(FormatError(*error));
         }
         return courtyard;
     }

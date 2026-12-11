@@ -1,11 +1,12 @@
+#include <origo/core/Require.h>
 #include <origo/rendergraph/Execution.h>
 #include <origo/rhi/test/TestDevice.h>
+#include <origo/rhi/RhiError.h>
 
 #include <algorithm>
 #include <array>
 #include <iostream>
 #include <stdexcept>
-#include <string_view>
 #include <utility>
 
 namespace
@@ -21,14 +22,6 @@ namespace
     const rhi::BufferDesc kReadback{16, rhi::MemoryUsage::Readback,
                                     rhi::BufferUsage::CopyDestination};
 
-    void Check(bool condition, std::string_view label)
-    {
-        if (!condition)
-        {
-            throw std::runtime_error(std::string(label));
-        }
-    }
-
     template <typename T, typename... Alternatives> T Take(std::variant<T, Alternatives...> result)
     {
         if (auto* value = std::get_if<T>(&result))
@@ -39,7 +32,7 @@ namespace
         {
             if (const auto* error = std::get_if<rhi::RhiError>(&result))
             {
-                throw std::runtime_error(error->operation + ": " + error->message);
+                throw std::runtime_error(rhi::FormatError(*error));
             }
         }
         throw std::runtime_error("unexpected graph or RHI result");
@@ -78,7 +71,8 @@ namespace
         std::ranges::reverse(normalized.ranges);
         const auto aliasBytes =
             graph.ImportBuffer("Same work", buffer.GetHandle(), kWork, std::move(normalized));
-        Check(bytes == aliasBytes, "equivalent borrow ranges and range order share an import slot");
+        origo::core::Require(bytes == aliasBytes,
+                             "equivalent borrow ranges and range order share an import slot");
         const auto clear = graph.AddPass("Clear", PassKind::Graphics);
         const auto output = graph.UseAttachment(clear, alias, {}, {});
         const auto plan = Take(graph.Compile());
@@ -86,19 +80,20 @@ namespace
         AddImportBinding(bindings, {bytes.GetResourceIndex(), work});
         AddImportBinding(bindings, {image.GetResourceIndex(), color});
         AddImportBinding(bindings, {output.version.GetResourceIndex(), color});
-        Check(bindings.size() == plan.GetResources().size(),
-              "aliases and successor versions must bind the same import slot");
+        origo::core::Require(bindings.size() == plan.GetResources().size(),
+                             "aliases and successor versions must bind the same import slot");
         auto ambiguous = bindings;
         ImportedResource conflicting(texture.GetHandle());
         AddImportBinding(ambiguous, {alias.GetResourceIndex(), conflicting});
-        Check(std::holds_alternative<rhi::RhiError>(RecordOffscreen(plan, device, ambiguous, {})),
-              "conflicting state owners for one slot must still fail preflight");
+        origo::core::Require(
+            std::holds_alternative<rhi::RhiError>(RecordOffscreen(plan, device, ambiguous, {})),
+            "conflicting state owners for one slot must still fail preflight");
 
         auto batch = Take(RecordOffscreen(plan, device, bindings, {}));
         const auto sent = Take(batch.Submit());
         fixture.Complete(sent.point);
-        Check(color.GetLastUse() && !work.GetLastUse(),
-              "reversing binding order must not change which resource was cleared");
+        origo::core::Require(color.GetLastUse() && !work.GetLastUse(),
+                             "reversing binding order must not change which resource was cleared");
     }
 
     void TestPlanOutlivesGraph()
@@ -129,9 +124,10 @@ namespace
             const std::array bindings{ImportBinding{0, wrong}};
             const auto rejected = RecordOffscreen(plan, device, bindings, callbacks);
             const auto* error = std::get_if<rhi::RhiError>(&rejected);
-            Check(error && error->kind == rhi::RhiErrorKind::InvalidUsage &&
-                      error->message == "import handle differs from the declared resource",
-                  "same-spec imports must match the plan's declared handle");
+            origo::core::Require(error && error->kind == rhi::RhiErrorKind::InvalidUsage &&
+                                     error->message ==
+                                         "import handle differs from the declared resource",
+                                 "same-spec imports must match the plan's declared handle");
         };
         rejectWrongHandle(other);
         const auto foreignPass = []
@@ -140,21 +136,23 @@ namespace
             return graph.AddPass("Clear", PassKind::Graphics);
         }();
         const std::array foreignCallbacks{PassCallback{foreignPass, GraphicsCallback{clear}}};
-        Check(std::holds_alternative<rhi::RhiError>(
-                  RecordOffscreen(plan, device, imports, foreignCallbacks)) &&
-                  callbacksRun == 0 && fixture.GetSubmitAttempts() == 0,
-              "preflight must reject a pass from another graph before invoking callbacks");
+        origo::core::Require(
+            std::holds_alternative<rhi::RhiError>(
+                RecordOffscreen(plan, device, imports, foreignCallbacks)) &&
+                callbacksRun == 0 && fixture.GetSubmitAttempts() == 0,
+            "preflight must reject a pass from another graph before invoking callbacks");
 
         auto recorded = Take(RecordOffscreen(plan, device, imports, callbacks));
-        Check(!recorded.GetRecordingError() && callbacksRun == 1 &&
-                  owner.GetSnapshot().stateRevision == 0,
-              "the detached plan must record its callback without publishing import state");
+        origo::core::Require(
+            !recorded.GetRecordingError() && callbacksRun == 1 &&
+                owner.GetSnapshot().stateRevision == 0,
+            "the detached plan must record its callback without publishing import state");
         const auto sent = Take(recorded.Submit());
         const auto lastUse = owner.GetLastUse();
-        Check(owner.GetSnapshot().stateRevision == 1 && lastUse &&
-                  device.GetGraphicsQueue().Owns(*lastUse) &&
-                  lastUse->GetValue() == sent.point.GetValue(),
-              "submitting a detached plan must publish the declared import");
+        origo::core::Require(owner.GetSnapshot().stateRevision == 1 && lastUse &&
+                                 device.GetGraphicsQueue().Owns(*lastUse) &&
+                                 lastUse->GetValue() == sent.point.GetValue(),
+                             "submitting a detached plan must publish the declared import");
         fixture.Complete(sent.point);
 
         texture.Reset();
@@ -165,10 +163,11 @@ namespace
         const std::array expired{ImportBinding{0, retired}};
         const auto rejected = RecordOffscreen(plan, device, expired, callbacks);
         const auto* error = std::get_if<rhi::RhiError>(&rejected);
-        Check(error && error->kind == rhi::RhiErrorKind::InvalidUsage &&
-                  error->operation == "query texture description" && callbacksRun == 1 &&
-                  fixture.GetSubmitAttempts() == 1 && !fixture.HasBackendViolations(),
-              "the original handle still has to be live when recording a detached plan");
+        origo::core::Require(
+            error && error->kind == rhi::RhiErrorKind::InvalidUsage &&
+                error->operation == "query texture description" && callbacksRun == 1 &&
+                fixture.GetSubmitAttempts() == 1 && !fixture.HasBackendViolations(),
+            "the original handle still has to be live when recording a detached plan");
     }
 
     void TestRetryAndCancellation()
@@ -181,40 +180,44 @@ namespace
         ImportedResource cancelled(abandoned.GetHandle());
 
         auto a = RecordClear(device, texture.GetHandle(), color);
-        Check(!a.GetRecordingError(), "clear must be recorded without a callback");
+        origo::core::Require(!a.GetRecordingError(), "clear must be recorded without a callback");
         fixture.RejectNextSubmit();
         const auto rejected = a.Submit();
-        Check(std::holds_alternative<SubmitNotEnqueued>(rejected) &&
-                  color.GetSnapshot().stateRevision == 0 && !color.GetLastUse() &&
-                  fixture.GetLastSubmittedValue() == 0,
-              "not-enqueued must retain the list and keep state private");
+        origo::core::Require(std::holds_alternative<SubmitNotEnqueued>(rejected) &&
+                                 color.GetSnapshot().stateRevision == 0 && !color.GetLastUse() &&
+                                 fixture.GetLastSubmittedValue() == 0,
+                             "not-enqueued must retain the list and keep state private");
         const auto sent = Take(a.Submit());
-        Check(sent.point.GetValue() == 1 && color.GetSnapshot().stateRevision == 1 &&
-                  color.GetLastUse()->GetValue() == 1 && fixture.GetSubmitAttempts() == 2 &&
-                  std::holds_alternative<rhi::RhiError>(a.Submit()),
-              "retry must settle the original batch once");
+        origo::core::Require(sent.point.GetValue() == 1 && color.GetSnapshot().stateRevision == 1 &&
+                                 color.GetLastUse()->GetValue() == 1 &&
+                                 fixture.GetSubmitAttempts() == 2 &&
+                                 std::holds_alternative<rhi::RhiError>(a.Submit()),
+                             "retry must settle the original batch once");
         auto& queue = device.GetGraphicsQueue();
-        Check(queue.Owns(sent.point) &&
-                  Take(queue.Query(sent.point)) == rhi::CompletionStatus::Pending,
-              "publication does not require GPU completion");
+        origo::core::Require(queue.Owns(sent.point) &&
+                                 Take(queue.Query(sent.point)) == rhi::CompletionStatus::Pending,
+                             "publication does not require GPU completion");
 
         auto b = RecordClear(device, abandoned.GetHandle(), cancelled);
         fixture.RejectNextSubmit();
-        Check(std::holds_alternative<SubmitNotEnqueued>(b.Submit()) && !b.Cancel(),
-              "a definitely unused recording can be cancelled");
+        origo::core::Require(std::holds_alternative<SubmitNotEnqueued>(b.Submit()) && !b.Cancel(),
+                             "a definitely unused recording can be cancelled");
         auto c = RecordClear(device, texture.GetHandle(), color);
         const auto& barrier = c.GetSynchronization().barriers.front();
-        Check(barrier.texture && barrier.texture->before == rhi::ImageLayout::ColorAttachment,
-              "the next recording uses the actual submitted layout");
+        origo::core::Require(barrier.texture &&
+                                 barrier.texture->before == rhi::ImageLayout::ColorAttachment,
+                             "the next recording uses the actual submitted layout");
         const auto replacement = Take(c.Submit());
-        Check(replacement.point.GetValue() == 2 && color.GetSnapshot().stateRevision == 2 &&
-                  cancelled.GetSnapshot().stateRevision == 0 && !cancelled.GetLastUse() &&
-                  std::holds_alternative<rhi::RhiError>(b.Submit()),
-              "reused reservation cannot publish the cancelled graph");
+        origo::core::Require(
+            replacement.point.GetValue() == 2 && color.GetSnapshot().stateRevision == 2 &&
+                cancelled.GetSnapshot().stateRevision == 0 && !cancelled.GetLastUse() &&
+                std::holds_alternative<rhi::RhiError>(b.Submit()),
+            "reused reservation cannot publish the cancelled graph");
         fixture.Complete(replacement.point);
-        Check(Take(queue.Query(replacement.point)) == rhi::CompletionStatus::Completed &&
-                  !fixture.HasBackendViolations(),
-              "the completion gate must release the submitted work");
+        origo::core::Require(Take(queue.Query(replacement.point)) ==
+                                     rhi::CompletionStatus::Completed &&
+                                 !fixture.HasBackendViolations(),
+                             "the completion gate must release the submitted work");
     }
 
     void TestEndFailure()
@@ -227,17 +230,20 @@ namespace
         fixture.FailNextEnd();
         const auto failed = batch.Submit();
         const auto* error = std::get_if<rhi::RhiError>(&failed);
-        Check(error && error->operation == "fake end" && fixture.GetSubmitAttempts() == 0,
-              "command finalization failure must not reach native submit");
-        Check(std::holds_alternative<rhi::RhiError>(batch.Submit()) && !batch.Cancel() &&
-                  !batch.GetRunRecord().point && !state.GetLastUse() &&
-                  state.GetSnapshot().stateRevision == 0 && fixture.GetSubmitAttempts() == 0,
-              "failed finalization leaves the original list only cancellable");
+        origo::core::Require(error && error->operation == "fake end" &&
+                                 fixture.GetSubmitAttempts() == 0,
+                             "command finalization failure must not reach native submit");
+        origo::core::Require(std::holds_alternative<rhi::RhiError>(batch.Submit()) &&
+                                 !batch.Cancel() && !batch.GetRunRecord().point &&
+                                 !state.GetLastUse() && state.GetSnapshot().stateRevision == 0 &&
+                                 fixture.GetSubmitAttempts() == 0,
+                             "failed finalization leaves the original list only cancellable");
         auto replacement = RecordClear(device, texture.GetHandle(), state);
         const auto submitted = Take(replacement.Submit());
-        Check(submitted.point.GetValue() == 1 && fixture.GetSubmitAttempts() == 1 &&
-                  state.GetSnapshot().stateRevision == 1 && !fixture.HasBackendViolations(),
-              "cancelling the failed list must release the reservation for a fresh recording");
+        origo::core::Require(
+            submitted.point.GetValue() == 1 && fixture.GetSubmitAttempts() == 1 &&
+                state.GetSnapshot().stateRevision == 1 && !fixture.HasBackendViolations(),
+            "cancelling the failed list must release the reservation for a fresh recording");
         fixture.Complete(submitted.point);
     }
 
@@ -251,10 +257,10 @@ namespace
         fixture.FailNextSubmit(fault);
         const auto result = batch.Submit();
         const auto* error = std::get_if<rhi::RhiError>(&result);
-        Check(error && error->kind == fault && !state.GetLastUse() &&
-                  state.GetSnapshot().stateRevision == 0 &&
-                  std::holds_alternative<rhi::RhiError>(batch.Submit()),
-              "terminal failure neither publishes nor permits retry");
+        origo::core::Require(error && error->kind == fault && !state.GetLastUse() &&
+                                 state.GetSnapshot().stateRevision == 0 &&
+                                 std::holds_alternative<rhi::RhiError>(batch.Submit()),
+                             "terminal failure neither publishes nor permits retry");
     }
 
     void TestCaptureSettlement()
@@ -293,56 +299,64 @@ namespace
 
         const auto missingBytes = std::get<CaptureDiagnostic>(record(tiny, 1));
         const auto missingSlot = std::get<CaptureDiagnostic>(record(pool, 2));
-        Check(missingBytes.code == CaptureErrorCode::BudgetExceeded && missingBytes.request == 0 &&
-                  missingSlot.code == CaptureErrorCode::BudgetExceeded &&
-                  missingSlot.request == 1 && fixture.GetSubmitAttempts() == 0,
-              "slot and byte budget errors should identify the missing request before recording");
+        origo::core::Require(
+            missingBytes.code == CaptureErrorCode::BudgetExceeded && missingBytes.request == 0 &&
+                missingSlot.code == CaptureErrorCode::BudgetExceeded && missingSlot.request == 1 &&
+                fixture.GetSubmitAttempts() == 0,
+            "slot and byte budget errors should identify the missing request before recording");
 
         auto cancelled = Take<ExecutionBatch>(record(pool, 1));
-        Check(!cancelled.GetRecordingError() && !cancelled.Cancel() &&
-                  !cancelled.GetRunRecord().point && state.GetSnapshot().stateRevision == 0,
-              "cancel must not publish observations or external state");
+        origo::core::Require(!cancelled.GetRecordingError() && !cancelled.Cancel() &&
+                                 !cancelled.GetRunRecord().point &&
+                                 state.GetSnapshot().stateRevision == 0,
+                             "cancel must not publish observations or external state");
 
         auto retry = Take<ExecutionBatch>(record(pool, 1));
         const auto& recorded = retry.GetRunRecord().captures;
         constexpr rhi::AccessScope copyWrite{rhi::PipelineStage::Copy, rhi::Access::CopyWrite};
         constexpr rhi::AccessScope hostRead{rhi::PipelineStage::Host, rhi::Access::HostRead};
-        Check(recorded.size() == 1 && recorded.front().captureIndex == 0 &&
-                  recorded.front().capture.pass == 0 &&
-                  recorded.front().capture.position == PassBoundary::After &&
-                  recorded.front().readbackSource == copyWrite &&
-                  recorded.front().readbackDestination == hostRead,
-              "the capture record retains its observation index and recorded readback scopes");
+        origo::core::Require(
+            recorded.size() == 1 && recorded.front().captureIndex == 0 &&
+                recorded.front().capture.pass == 0 &&
+                recorded.front().capture.position == PassBoundary::After &&
+                recorded.front().readbackSource == copyWrite &&
+                recorded.front().readbackDestination == hostRead,
+            "the capture record retains its observation index and recorded readback scopes");
         fixture.RejectNextSubmit();
-        Check(std::holds_alternative<SubmitNotEnqueued>(retry.Submit()) &&
-                  !retry.GetRunRecord().point,
-              "a not-enqueued capture retains its exact batch and still has no submission point");
+        origo::core::Require(
+            std::holds_alternative<SubmitNotEnqueued>(retry.Submit()) &&
+                !retry.GetRunRecord().point,
+            "a not-enqueued capture retains its exact batch and still has no submission point");
         auto sent = Take(retry.Submit());
-        Check(sent.point.GetValue() == 1 && sent.captures.size() == 1 &&
-                  sent.captures.front().GetPoint()->GetValue() == 1 &&
-                  state.GetSnapshot().ranges.front().layout == rhi::ImageLayout::ColorAttachment &&
-                  std::holds_alternative<rhi::RhiError>(sent.captures.front().Read()),
-              "capture must settle with the actual batch and preserve the declared final layout");
+        origo::core::Require(
+            sent.point.GetValue() == 1 && sent.captures.size() == 1 &&
+                sent.captures.front().GetPoint()->GetValue() == 1 &&
+                state.GetSnapshot().ranges.front().layout == rhi::ImageLayout::ColorAttachment &&
+                std::holds_alternative<rhi::RhiError>(sent.captures.front().Read()),
+            "capture must settle with the actual batch and preserve the declared final layout");
 
         sent.captures.front().Discard();
-        Check(std::get<CaptureDiagnostic>(record(pool, 1)).code == CaptureErrorCode::BudgetExceeded,
-              "discarding the CPU request cannot reuse GPU work still in flight");
+        origo::core::Require(std::get<CaptureDiagnostic>(record(pool, 1)).code ==
+                                 CaptureErrorCode::BudgetExceeded,
+                             "discarding the CPU request cannot reuse GPU work still in flight");
         fixture.Complete(sent.point);
         auto completed = Take<ExecutionBatch>(record(pool, 1));
         auto again = Take(completed.Submit());
         fixture.Complete(again.point);
-        Check(std::get<CaptureDiagnostic>(record(pool, 1)).code == CaptureErrorCode::BudgetExceeded,
-              "GPU completion alone cannot recycle a live observation");
+        origo::core::Require(std::get<CaptureDiagnostic>(record(pool, 1)).code ==
+                                 CaptureErrorCode::BudgetExceeded,
+                             "GPU completion alone cannot recycle a live observation");
         const auto capture = Take(again.captures.front().Read());
-        Check(capture.extent == rhi::Extent2D{kColor.width, kColor.height} &&
-                  capture.bytes.size() == rhi::GetRgba8RowBytes(kColor.width) * kColor.height &&
-                  capture.capture.version.version > 0 &&
-                  capture.point.GetValue() == again.point.GetValue(),
-              "capture must map its readback record with the selected version and actual point");
+        origo::core::Require(
+            capture.extent == rhi::Extent2D{kColor.width, kColor.height} &&
+                capture.bytes.size() == rhi::GetRgba8RowBytes(kColor.width) * kColor.height &&
+                capture.capture.version.version > 0 &&
+                capture.point.GetValue() == again.point.GetValue(),
+            "capture must map its readback record with the selected version and actual point");
         auto reusable = Take<ExecutionBatch>(record(pool, 1));
-        Check(!reusable.GetRecordingError() && !reusable.Cancel() &&
-                  !fixture.HasBackendViolations(),
-              "capture slots are reusable after GPU completion and CPU consumption");
+        origo::core::Require(!reusable.GetRecordingError() && !reusable.Cancel() &&
+                                 !fixture.HasBackendViolations(),
+                             "capture slots are reusable after GPU completion and CPU consumption");
     }
 
     void TestCapturePreservesPassSynchronizationError()
@@ -373,8 +387,9 @@ namespace
         CapturePool pool(device, {1, footprint.sizeBytes});
         const auto result = RecordOffscreen(plan, device, imports, {}, nullptr, pool, requests);
         const auto* error = std::get_if<rhi::RhiError>(&result);
-        Check(error && error->message.ends_with("lacks visibility for Vertex"),
-              "a capture of the same range must preserve the pass's missing visibility");
+        origo::core::Require(
+            error && error->message.ends_with("lacks visibility for Vertex"),
+            "a capture of the same range must preserve the pass's missing visibility");
     }
 
     void TestCaptureReplacesOversizedSlot()
@@ -389,8 +404,8 @@ namespace
         ImportedResource smallState(small.GetHandle());
         const auto largeBytes = Take(device.GetCopyFootprint(largeDesc)).sizeBytes;
         const auto smallBytes = Take(device.GetCopyFootprint(kColor)).sizeBytes;
-        Check(smallBytes < largeBytes && smallBytes <= largeBytes - smallBytes,
-              "two small captures must fit in the large slot's byte budget");
+        origo::core::Require(smallBytes < largeBytes && smallBytes <= largeBytes - smallBytes,
+                             "two small captures must fit in the large slot's byte budget");
         CapturePool pool(device, {2, largeBytes});
 
         const auto record = [&](const rhi::TextureDesc& desc, rhi::TextureHandle handle,
@@ -418,22 +433,24 @@ namespace
         static_cast<void>(Take(seeded.captures.front().Read()));
 
         auto result = record(kColor, small.GetHandle(), smallState, 2);
-        Check(!std::holds_alternative<CaptureDiagnostic>(result),
-              "the idle oversized slot must leave room for both small captures");
+        origo::core::Require(!std::holds_alternative<CaptureDiagnostic>(result),
+                             "the idle oversized slot must leave room for both small captures");
         auto batch = Take(std::move(result));
         auto sent = Take(batch.Submit());
         fixture.Complete(sent.point);
-        Check(sent.captures.size() == 2, "both distinct captures must be submitted");
+        origo::core::Require(sent.captures.size() == 2, "both distinct captures must be submitted");
         for (size_t index = 0; index < sent.captures.size(); ++index)
         {
             const auto captured = Take(sent.captures[index].Read());
-            Check(captured.capture.pass == index &&
-                      captured.capture.requests == std::vector{sent.captures.size() - 1 - index} &&
-                      captured.extent == rhi::Extent2D{kColor.width, kColor.height} &&
-                      captured.bytes.size() == rhi::GetRgba8RowBytes(kColor.width) * kColor.height,
-                  "each capture keeps its own readback and pass position");
+            origo::core::Require(
+                captured.capture.pass == index &&
+                    captured.capture.requests == std::vector{sent.captures.size() - 1 - index} &&
+                    captured.extent == rhi::Extent2D{kColor.width, kColor.height} &&
+                    captured.bytes.size() == rhi::GetRgba8RowBytes(kColor.width) * kColor.height,
+                "each capture keeps its own readback and pass position");
         }
-        Check(!fixture.HasBackendViolations(), "capture resizing must preserve backend lifetimes");
+        origo::core::Require(!fixture.HasBackendViolations(),
+                             "capture resizing must preserve backend lifetimes");
     }
 
     void TestCaptureTransientUsage()
@@ -460,11 +477,12 @@ namespace
             allocation.allocation != plain.GetTransientAllocations().front().allocation;
         const auto capturedUsage = std::get<rhi::TextureDesc>(allocation.spec).usage;
         const auto cancelled = observed.Cancel();
-        Check(observed.GetRunRecord().schemaVersion == 4 && distinct && !cancelled &&
-                  allocation.resource == target.GetResourceIndex() && allocation.name == "Color" &&
-                  capturedUsage == (desc.usage | rhi::TextureUsage::CopySource) &&
-                  std::get<rhi::TextureDesc>(plan.GetResources().front().spec).usage == desc.usage,
-              "captured transient must acquire storage with its augmented usage and matching key");
+        origo::core::Require(
+            observed.GetRunRecord().schemaVersion == 4 && distinct && !cancelled &&
+                allocation.resource == target.GetResourceIndex() && allocation.name == "Color" &&
+                capturedUsage == (desc.usage | rhi::TextureUsage::CopySource) &&
+                std::get<rhi::TextureDesc>(plan.GetResources().front().spec).usage == desc.usage,
+            "captured transient must acquire storage with its augmented usage and matching key");
     }
 
     void TestWindowSettlement()
@@ -514,59 +532,66 @@ namespace
 
         auto image = Take(swapchain.Acquire(0));
         rhi::test::TestDevice other;
-        Check(swapchain.ValidateAcquiredImage(other.GetDevice().GetGraphicsQueue(), image)
-                  .has_value(),
-              "a different queue cannot adopt the outstanding image");
-        Check(std::holds_alternative<rhi::RhiError>(build(std::move(image), false, captures)) &&
-                  !swapchain.ValidateAcquiredImage(device.GetGraphicsQueue(), image) &&
-                  intermediate.GetSnapshot().stateRevision == 1,
-              "window preflight must leave the original image with the caller");
+        origo::core::Require(
+            swapchain.ValidateAcquiredImage(other.GetDevice().GetGraphicsQueue(), image)
+                .has_value(),
+            "a different queue cannot adopt the outstanding image");
+        origo::core::Require(
+            std::holds_alternative<rhi::RhiError>(build(std::move(image), false, captures)) &&
+                !swapchain.ValidateAcquiredImage(device.GetGraphicsQueue(), image) &&
+                intermediate.GetSnapshot().stateRevision == 1,
+            "window preflight must leave the original image with the caller");
         const auto rejectAcquired = build(std::move(image), true, captures, true);
         const auto rejectBudget = build(std::move(image), true, tiny);
-        Check(std::get<CaptureDiagnostic>(rejectAcquired).code ==
-                      CaptureErrorCode::UnsupportedTarget &&
-                  std::get<CaptureDiagnostic>(rejectBudget).code ==
-                      CaptureErrorCode::BudgetExceeded &&
-                  !swapchain.ValidateAcquiredImage(device.GetGraphicsQueue(), image),
-              "capture preflight must diagnose unsupported targets and budgets without taking the "
-              "image");
+        origo::core::Require(
+            std::get<CaptureDiagnostic>(rejectAcquired).code ==
+                    CaptureErrorCode::UnsupportedTarget &&
+                std::get<CaptureDiagnostic>(rejectBudget).code ==
+                    CaptureErrorCode::BudgetExceeded &&
+                !swapchain.ValidateAcquiredImage(device.GetGraphicsQueue(), image),
+            "capture preflight must diagnose unsupported targets and budgets without taking the "
+            "image");
         auto second = Take(build(std::move(image), true, captures));
         std::vector<RecordedReadback> readbacks;
         std::vector<CaptureReadback> submittedCaptures;
         fixture.RejectNextSubmit();
-        Check(!second.GetRecordingError() &&
-                  std::holds_alternative<SubmitNotEnqueued>(
-                      second.SubmitWindow(readbacks, submittedCaptures)) &&
-                  readbacks.empty() && submittedCaptures.empty() && !second.GetRunRecord().point &&
-                  second.GetRunRecord().captures.size() == 1 &&
-                  intermediate.GetSnapshot().stateRevision == 1,
-              "image not enqueued must retain the acquired token and import candidates");
+        origo::core::Require(
+            !second.GetRecordingError() &&
+                std::holds_alternative<SubmitNotEnqueued>(
+                    second.SubmitWindow(readbacks, submittedCaptures)) &&
+                readbacks.empty() && submittedCaptures.empty() && !second.GetRunRecord().point &&
+                second.GetRunRecord().captures.size() == 1 &&
+                intermediate.GetSnapshot().stateRevision == 1,
+            "image not enqueued must retain the acquired token and import candidates");
         auto outputSubmission = Take(second.SubmitWindow(readbacks, submittedCaptures));
         const auto committed = intermediate.GetSnapshot();
-        Check(Take(device.GetGraphicsQueue().Query(outputSubmission.point)) ==
-                  rhi::CompletionStatus::Pending,
-              "the output submission state must publish without the GPU completion gate");
-        Check(outputSubmission.point.GetValue() == sceneSubmission.point.GetValue() + 1 &&
-                  intermediate.GetLastUse()->GetValue() == outputSubmission.point.GetValue() &&
-                  committed.stateRevision == 2 && fixture.GetPresentAttempts() == 0 &&
-                  submittedCaptures.size() == 1 &&
-                  submittedCaptures.front().GetPoint()->GetValue() ==
-                      outputSubmission.point.GetValue() &&
-                  std::holds_alternative<rhi::RhiError>(submittedCaptures.front().Read()),
-              "the window submit publishes once and leaves presentation to the caller");
+        origo::core::Require(
+            Take(device.GetGraphicsQueue().Query(outputSubmission.point)) ==
+                rhi::CompletionStatus::Pending,
+            "the output submission state must publish without the GPU completion gate");
+        origo::core::Require(
+            outputSubmission.point.GetValue() == sceneSubmission.point.GetValue() + 1 &&
+                intermediate.GetLastUse()->GetValue() == outputSubmission.point.GetValue() &&
+                committed.stateRevision == 2 && fixture.GetPresentAttempts() == 0 &&
+                submittedCaptures.size() == 1 &&
+                submittedCaptures.front().GetPoint()->GetValue() ==
+                    outputSubmission.point.GetValue() &&
+                std::holds_alternative<rhi::RhiError>(submittedCaptures.front().Read()),
+            "the window submit publishes once and leaves presentation to the caller");
         fixture.RejectNextPresent();
         auto refused =
             std::get<rhi::PresentNotEnqueued>(swapchain.Present(std::move(outputSubmission.image)));
         const auto presents = fixture.GetPresentAttempts();
-        Check(Take(swapchain.Present(std::move(refused.image))) == rhi::PresentStatus::Presented &&
-                  fixture.GetPresentAttempts() == presents + 1 &&
-                  fixture.GetLastSubmittedValue() == outputSubmission.point.GetValue() &&
-                  intermediate.GetSnapshot() == committed,
-              "host retry must only re-present the same image");
+        origo::core::Require(
+            Take(swapchain.Present(std::move(refused.image))) == rhi::PresentStatus::Presented &&
+                fixture.GetPresentAttempts() == presents + 1 &&
+                fixture.GetLastSubmittedValue() == outputSubmission.point.GetValue() &&
+                intermediate.GetSnapshot() == committed,
+            "host retry must only re-present the same image");
         fixture.Complete(outputSubmission.point);
-        Check(Take(submittedCaptures.front().Read()).extent ==
-                  rhi::Extent2D{kColor.width, kColor.height},
-              "the output submission capture becomes readable at completion");
+        origo::core::Require(Take(submittedCaptures.front().Read()).extent ==
+                                 rhi::Extent2D{kColor.width, kColor.height},
+                             "the output submission capture becomes readable at completion");
 
         auto another = Take(swapchain.Acquire(0));
         auto cancelled = Take(build(std::move(another), true, captures));
@@ -575,41 +600,46 @@ namespace
         fixture.FailNextEnd();
         const auto failed = cancelled.SubmitWindow(readbacks, submittedCaptures);
         const auto* error = std::get_if<rhi::RhiError>(&failed);
-        Check(error && error->operation == "fake end" &&
-                  fixture.GetSubmitAttempts() == submitsBeforeFailure,
-              "window command finalization failure must return before native submit");
+        origo::core::Require(
+            error && error->operation == "fake end" &&
+                fixture.GetSubmitAttempts() == submitsBeforeFailure,
+            "window command finalization failure must return before native submit");
         fixture.FailNextReset();
         const auto resetFailure = cancelled.CancelWindow();
         const auto* resetRetry = std::get_if<ReturnNotEnqueued>(&resetFailure);
-        Check(resetRetry && resetRetry->error.operation == "fake reset" &&
-                  fixture.GetSubmitAttempts() == submitsBeforeFailure &&
-                  std::holds_alternative<rhi::RhiError>(device.GetGraphicsQueue().Begin()) &&
-                  !cancelled.GetRunRecord().point && intermediate.GetSnapshot() == committed,
-              "a failed return reset must keep the reserved batch without publishing or enqueuing");
+        origo::core::Require(
+            resetRetry && resetRetry->error.operation == "fake reset" &&
+                fixture.GetSubmitAttempts() == submitsBeforeFailure &&
+                std::holds_alternative<rhi::RhiError>(device.GetGraphicsQueue().Begin()) &&
+                !cancelled.GetRunRecord().point && intermediate.GetSnapshot() == committed,
+            "a failed return reset must keep the reserved batch without publishing or enqueuing");
         fixture.RejectNextSubmit();
         const auto rejected = cancelled.CancelWindow();
         const auto* retry = std::get_if<ReturnNotEnqueued>(&rejected);
-        Check(retry && retry->error.operation == "fake submit" &&
-                  std::holds_alternative<rhi::RhiError>(
-                      cancelled.SubmitWindow(readbacks, submittedCaptures)) &&
-                  fixture.GetSubmitAttempts() == submitsBeforeFailure + 1 &&
-                  fixture.GetLastSubmittedValue() == outputSubmission.point.GetValue() &&
-                  fixture.GetPresentAttempts() == presentsBeforeFailure,
-              "a failed return must keep both tokens in the original cancel-only batch");
+        origo::core::Require(
+            retry && retry->error.operation == "fake submit" &&
+                std::holds_alternative<rhi::RhiError>(
+                    cancelled.SubmitWindow(readbacks, submittedCaptures)) &&
+                fixture.GetSubmitAttempts() == submitsBeforeFailure + 1 &&
+                fixture.GetLastSubmittedValue() == outputSubmission.point.GetValue() &&
+                fixture.GetPresentAttempts() == presentsBeforeFailure,
+            "a failed return must keep both tokens in the original cancel-only batch");
         auto returned = std::get<rhi::ReturnedImage>(cancelled.CancelWindow());
-        Check(Take(swapchain.Present(std::move(returned.image))) == rhi::PresentStatus::Presented &&
-                  returned.point.GetValue() == outputSubmission.point.GetValue() + 1 &&
-                  fixture.GetSubmitAttempts() == submitsBeforeFailure + 2 &&
-                  fixture.GetPresentAttempts() == presentsBeforeFailure + 1 &&
-                  !cancelled.GetRunRecord().point && intermediate.GetSnapshot() == committed &&
-                  intermediate.GetLastUse()->GetValue() == outputSubmission.point.GetValue(),
-              "return-only work must not settle a business capture or import");
+        origo::core::Require(
+            Take(swapchain.Present(std::move(returned.image))) == rhi::PresentStatus::Presented &&
+                returned.point.GetValue() == outputSubmission.point.GetValue() + 1 &&
+                fixture.GetSubmitAttempts() == submitsBeforeFailure + 2 &&
+                fixture.GetPresentAttempts() == presentsBeforeFailure + 1 &&
+                !cancelled.GetRunRecord().point && intermediate.GetSnapshot() == committed &&
+                intermediate.GetLastUse()->GetValue() == outputSubmission.point.GetValue(),
+            "return-only work must not settle a business capture or import");
         fixture.Complete(returned.point);
         const auto generation = swapchain.GetInfo().generation;
-        Check(Take(swapchain.Rebuild({})) == rhi::RebuildStatus::Deferred &&
-                  Take(swapchain.Rebuild({40, 24})) == rhi::RebuildStatus::Rebuilt &&
-                  swapchain.GetInfo().generation > generation && !fixture.HasBackendViolations(),
-              "window recreation must be possible after settling the old acquire");
+        origo::core::Require(Take(swapchain.Rebuild({})) == rhi::RebuildStatus::Deferred &&
+                                 Take(swapchain.Rebuild({40, 24})) == rhi::RebuildStatus::Rebuilt &&
+                                 swapchain.GetInfo().generation > generation &&
+                                 !fixture.HasBackendViolations(),
+                             "window recreation must be possible after settling the old acquire");
     }
 
     enum class CopyRecording
@@ -633,7 +663,8 @@ namespace
         {
             expected[index] = static_cast<std::byte>(index + 3);
         }
-        Check(!device.WriteBuffer(upload.GetHandle(), 0, expected), "CPU upload failed");
+        origo::core::Require(!device.WriteBuffer(upload.GetHandle(), 0, expected),
+                             "CPU upload failed");
 
         ImportedResource source(upload.GetHandle(), {.ranges = {{kBytes, 1}}});
         ImportedResource middle(work.GetHandle());
@@ -698,29 +729,31 @@ namespace
             const bool failed = batch.GetRecordingError().has_value();
             const bool cannotSubmit = std::holds_alternative<rhi::RhiError>(batch.Submit());
             const bool cancelled = !batch.Cancel();
-            Check(failed && cannotSubmit && cancelled && !fixture.GetSubmitAttempts() &&
-                      !middle.GetLastUse() && !host.GetLastUse(),
-                  "failed coverage or an ignored context error poisons the entire batch");
+            origo::core::Require(
+                failed && cannotSubmit && cancelled && !fixture.GetSubmitAttempts() &&
+                    !middle.GetLastUse() && !host.GetLastUse(),
+                "failed coverage or an ignored context error poisons the entire batch");
             return;
         }
         const auto result = Take(batch.Submit());
         fixture.Complete(result.point);
         auto mapping =
             Take(device.MapReadback(readback.GetHandle(), result.readbacks.at(0).record));
-        Check(std::ranges::equal(expected, mapping.GetBytes()) &&
-                  host.GetSnapshot().ranges.size() == 1,
-              "two disjoint copies establish the complete expected range");
+        origo::core::Require(std::ranges::equal(expected, mapping.GetBytes()) &&
+                                 host.GetSnapshot().ranges.size() == 1,
+                             "two disjoint copies establish the complete expected range");
         constexpr rhi::AccessScope copyRead{rhi::PipelineStage::Copy, rhi::Access::CopyRead};
-        Check(
+        origo::core::Require(
             source.GetSnapshot().ranges[0].contentRevision == 1 &&
                 source.GetSnapshot().ranges[0].lastAccess == copyRead &&
                 source.GetSnapshot().stateRevision > 1,
             "a read publishes its scope and advances state while preserving the content revision");
-        Check(!fixture.HasBackendViolations(), "the fake backend observed no lifetime violation");
+        origo::core::Require(!fixture.HasBackendViolations(),
+                             "the fake backend observed no lifetime violation");
 
         const auto stale = RecordOffscreen(plan, device, imports, callbacks);
-        Check(std::holds_alternative<rhi::RhiError>(stale),
-              "an expired import snapshot must fail preflight");
+        origo::core::Require(std::holds_alternative<rhi::RhiError>(stale),
+                             "an expired import snapshot must fail preflight");
     }
 
     void TestPool()
@@ -747,18 +780,20 @@ namespace
 
             auto first = record(true, kColor);
             const auto allocations = first.GetTransientAllocations();
-            Check(allocations.size() == 2 && allocations[0].allocation != allocations[1].allocation,
-                  "different transient resources in one batch must not alias");
+            origo::core::Require(allocations.size() == 2 &&
+                                     allocations[0].allocation != allocations[1].allocation,
+                                 "different transient resources in one batch must not alias");
             const auto firstId = allocations[0].allocation;
             const auto releasedWhileRecording = Take(pool.Trim());
             const auto submitted = Take(first.Submit());
-            Check(releasedWhileRecording == 0 && Take(pool.Trim()) == 0,
-                  "trim cannot release pending or in-flight objects");
+            origo::core::Require(releasedWhileRecording == 0 && Take(pool.Trim()) == 0,
+                                 "trim cannot release pending or in-flight objects");
 
             auto second = record(false, kColor);
             const auto secondId = second.GetTransientAllocations().front().allocation;
-            Check(secondId != firstId && secondId != allocations[1].allocation && !second.Cancel(),
-                  "an incomplete point cannot make an allocation available");
+            origo::core::Require(secondId != firstId && secondId != allocations[1].allocation &&
+                                     !second.Cancel(),
+                                 "an incomplete point cannot make an allocation available");
             fixture.Complete(submitted.point);
 
             auto renamed = kColor;
@@ -766,22 +801,25 @@ namespace
             auto retry = record(false, renamed);
             const auto barrier = retry.GetSynchronization().barriers.front();
             const auto reused = retry.GetTransientAllocations().front().allocation;
-            Check(!retry.Cancel(), "cancel did not release its lease");
-            Check(reused == firstId && barrier.texture &&
-                      barrier.texture->before == rhi::ImageLayout::ColorAttachment,
-                  "completed storage retains its layout when reused under a different debug name");
+            origo::core::Require(!retry.Cancel(), "cancel did not release its lease");
+            origo::core::Require(
+                reused == firstId && barrier.texture &&
+                    barrier.texture->before == rhi::ImageLayout::ColorAttachment,
+                "completed storage retains its layout when reused under a different debug name");
 
             Graph fresh;
             const auto contents = fresh.CreateTexture("Reused storage", kColor);
             const auto read = fresh.AddPass("Copy old data", PassKind::Copy);
             static_cast<void>(fresh.Read(read, contents, {Usage::CopySource}, TextureRange{}));
             const auto invalid = std::get<GraphDiagnostic>(fresh.Compile());
-            Check(invalid.code == DiagnosticCode::UndefinedRead,
-                  "old storage contents cannot initialize a new transient graph version");
-            Check(Take(pool.Trim()) == 3, "completed and cancelled allocations were not reclaimed");
+            origo::core::Require(
+                invalid.code == DiagnosticCode::UndefinedRead,
+                "old storage contents cannot initialize a new transient graph version");
+            origo::core::Require(Take(pool.Trim()) == 3,
+                                 "completed and cancelled allocations were not reclaimed");
         }
-        Check(!std::move(device).Shutdown() && !fixture.HasBackendViolations(),
-              "destroy the pool before device shutdown");
+        origo::core::Require(!std::move(device).Shutdown() && !fixture.HasBackendViolations(),
+                             "destroy the pool before device shutdown");
     }
 
     void TestCpuWritePublication()
@@ -813,14 +851,15 @@ namespace
                                                            read, written.token, {8, 0, 16}));
                                                    }}};
         };
-        Check(!owner.WriteBuffer(device, 0, std::span{data}.first(16)), "publish partial CPU data");
+        origo::core::Require(!owner.WriteBuffer(device, 0, std::span{data}.first(16)),
+                             "publish partial CPU data");
         Graph incomplete;
         static_cast<void>(compile(incomplete, owner.GetSnapshot()));
         const auto gap = std::get<GraphDiagnostic>(incomplete.Compile());
-        Check(gap.code == DiagnosticCode::UndefinedRead &&
-                  gap.range == ResourceRange{rhi::BufferRange{16, 8}},
-              "CPU byte validity must be exact");
-        Check(!owner.WriteBuffer(device, 16, data), "publish remaining CPU data");
+        origo::core::Require(gap.code == DiagnosticCode::UndefinedRead &&
+                                 gap.range == ResourceRange{rhi::BufferRange{16, 8}},
+                             "CPU byte validity must be exact");
+        origo::core::Require(!owner.WriteBuffer(device, 16, data), "publish remaining CPU data");
 
         const auto [plan, callbacks] = [&]
         {
@@ -832,16 +871,17 @@ namespace
         const auto published = owner.GetSnapshot();
         auto pending = Take(RecordOffscreen(plan, device, imports, callbacks));
         const auto busy = owner.WriteBuffer(device, 0, std::span{data}.first(4));
-        Check(busy && busy->kind == rhi::RhiErrorKind::InvalidUsage && !pending.Cancel() &&
-                  owner.GetSnapshot() == published,
-              "pending rejection and cancellation must preserve the CPU publication");
+        origo::core::Require(
+            busy && busy->kind == rhi::RhiErrorKind::InvalidUsage && !pending.Cancel() &&
+                owner.GetSnapshot() == published,
+            "pending rejection and cancellation must preserve the CPU publication");
         auto inFlight = Take(RecordOffscreen(plan, device, imports, callbacks));
         const auto submitted = Take(inFlight.Submit());
         const auto before = owner.GetSnapshot();
         const auto queued = owner.WriteBuffer(device, 0, std::span{data}.first(4));
-        Check(queued && queued->kind == rhi::RhiErrorKind::InvalidUsage &&
-                  owner.GetSnapshot() == before,
-              "in-flight rejection cannot change the snapshot");
+        origo::core::Require(queued && queued->kind == rhi::RhiErrorKind::InvalidUsage &&
+                                 owner.GetSnapshot() == before,
+                             "in-flight rejection cannot change the snapshot");
         fixture.Complete(submitted.point);
 
         fixture.FailNextWrite(rhi::RhiErrorKind::Backend);
@@ -849,18 +889,19 @@ namespace
         Graph damaged;
         static_cast<void>(compile(damaged, owner.GetSnapshot()));
         const auto invalid = std::get<GraphDiagnostic>(damaged.Compile());
-        Check(failure && failure->kind == rhi::RhiErrorKind::Backend &&
-                  invalid.code == DiagnosticCode::UndefinedRead && invalid.range == gap.range &&
-                  owner.GetSnapshot().stateRevision > before.stateRevision,
-              "ambiguous host failure must invalidate only the attempted bytes");
-        Check(!owner.WriteBuffer(device, 16, std::span{data}.first(8)),
-              "rewrite the invalidated bytes");
+        origo::core::Require(failure && failure->kind == rhi::RhiErrorKind::Backend &&
+                                 invalid.code == DiagnosticCode::UndefinedRead &&
+                                 invalid.range == gap.range &&
+                                 owner.GetSnapshot().stateRevision > before.stateRevision,
+                             "ambiguous host failure must invalidate only the attempted bytes");
+        origo::core::Require(!owner.WriteBuffer(device, 16, std::span{data}.first(8)),
+                             "rewrite the invalidated bytes");
         Graph repaired;
         static_cast<void>(compile(repaired, owner.GetSnapshot()));
         static_cast<void>(Take(repaired.Compile()));
-        Check(std::holds_alternative<rhi::RhiError>(
-                  RecordOffscreen(plan, device, imports, callbacks)),
-              "a graph compiled before the CPU publication cannot record with it");
+        origo::core::Require(std::holds_alternative<rhi::RhiError>(
+                                 RecordOffscreen(plan, device, imports, callbacks)),
+                             "a graph compiled before the CPU publication cannot record with it");
     }
 
     void TestTerminalCpuWrite(rhi::RhiErrorKind kind)
@@ -870,15 +911,15 @@ namespace
         auto buffer = Take(device.CreateBuffer(kUpload));
         ImportedResource owner(buffer.GetHandle());
         const std::array<std::byte, 4> data{};
-        Check(!owner.WriteBuffer(device, 0, data),
-              "publish successful CPU writes before the fault");
+        origo::core::Require(!owner.WriteBuffer(device, 0, data),
+                             "publish successful CPU writes before the fault");
         const auto before = owner.GetSnapshot();
         fixture.FailNextWrite(kind);
         const auto error = owner.WriteBuffer(device, 0, data);
         const auto retry = owner.WriteBuffer(device, 0, data);
-        Check(error && error->kind == kind && retry && retry->kind == kind &&
-                  owner.GetSnapshot() == before,
-              "terminal CPU failure cannot publish or recover through a rewrite");
+        origo::core::Require(error && error->kind == kind && retry && retry->kind == kind &&
+                                 owner.GetSnapshot() == before,
+                             "terminal CPU failure cannot publish or recover through a rewrite");
     }
 
     void TestReadViewReuse()
@@ -918,8 +959,9 @@ namespace
         TransientPool pool(device);
         auto input = Take(device.CreateBuffer(inputDesc));
         ImportedResource owner(input.GetHandle());
-        Check(!owner.WriteBuffer(device, 0, std::array<std::byte, kBytes.sizeBytes>{}),
-              "publish the shader-readable buffer");
+        origo::core::Require(
+            !owner.WriteBuffer(device, 0, std::array<std::byte, kBytes.sizeBytes>{}),
+            "publish the shader-readable buffer");
         const auto graphics = Take(device.CreateGraphicsPipeline(
             {shader(rhi::ShaderStage::Vertex), shader(rhi::ShaderStage::Fragment)}));
         const auto compute =
@@ -999,47 +1041,54 @@ namespace
             {
                 view = Take(extra());
             }
-            Check(full(), "all user descriptor slots must be reusable after settlement");
+            origo::core::Require(full(),
+                                 "all user descriptor slots must be reusable after settlement");
         };
         const auto checkCommands = [&](size_t first)
         {
             const auto bindings = fixture.GetRecordedDescriptorIndices();
-            Check(bindings.size() == first + kDrawCount + kDispatchCount,
-                  "every draw and dispatch must bind its descriptor references");
+            origo::core::Require(bindings.size() == first + kDrawCount + kDispatchCount,
+                                 "every draw and dispatch must bind its descriptor references");
             const auto commands = std::span{bindings}.subspan(first);
             const auto& drawViews = commands.front();
             const auto& dispatchViews = commands[kDrawCount];
-            Check(drawViews.size() == 2 && dispatchViews.size() == 2 &&
-                      std::ranges::all_of(commands.first(kDrawCount),
-                                          [&](const auto& view) { return view == drawViews; }) &&
-                      std::ranges::all_of(commands.subspan(kDrawCount),
-                                          [&](const auto& view) { return view == dispatchViews; }),
-                  "each command must register both reused descriptor indices");
+            origo::core::Require(
+                drawViews.size() == 2 && dispatchViews.size() == 2 &&
+                    std::ranges::all_of(commands.first(kDrawCount),
+                                        [&](const auto& view) { return view == drawViews; }) &&
+                    std::ranges::all_of(commands.subspan(kDrawCount),
+                                        [&](const auto& view) { return view == dispatchViews; }),
+                "each command must register both reused descriptor indices");
             std::array indices{drawViews[0], drawViews[1], dispatchViews[0], dispatchViews[1]};
             std::ranges::sort(indices);
-            Check(std::ranges::adjacent_find(indices) == indices.end(),
-                  "each pass and descriptor kind must get its own physical view");
+            origo::core::Require(std::ranges::adjacent_find(indices) == indices.end(),
+                                 "each pass and descriptor kind must get its own physical view");
         };
 
         auto cancelled = record();
         const auto cancelError = cancelled.GetRecordingError();
         const bool heldWhileRecording = full();
-        Check(!cancelled.Cancel() && !cancelError && heldWhileRecording && !owner.GetLastUse() &&
-                  fixture.GetSubmitAttempts() == 0,
-              "the pending batch must hold four slots and cancel without publishing");
+        origo::core::Require(
+            !cancelled.Cancel() && !cancelError && heldWhileRecording && !owner.GetLastUse() &&
+                fixture.GetSubmitAttempts() == 0,
+            "the pending batch must hold four slots and cancel without publishing");
         checkCommands(0);
         checkReclaimed();
 
         auto submitted = record();
-        Check(!submitted.GetRecordingError(), "record the same pass views after cancellation");
+        origo::core::Require(!submitted.GetRecordingError(),
+                             "record the same pass views after cancellation");
         const auto point = Take(submitted.Submit()).point;
-        Check(full(), "submitted descriptors must stay reserved before GPU completion");
+        origo::core::Require(full(),
+                             "submitted descriptors must stay reserved before GPU completion");
         checkCommands(kDrawCount + kDispatchCount);
         fixture.Complete(point);
-        Check(Take(device.GetGraphicsQueue().Query(point)) == rhi::CompletionStatus::Completed,
-              "observe completion before reclaiming descriptor slots");
+        origo::core::Require(Take(device.GetGraphicsQueue().Query(point)) ==
+                                 rhi::CompletionStatus::Completed,
+                             "observe completion before reclaiming descriptor slots");
         checkReclaimed();
-        Check(!fixture.HasBackendViolations(), "reused descriptors must stay live for GPU work");
+        origo::core::Require(!fixture.HasBackendViolations(),
+                             "reused descriptors must stay live for GPU work");
     }
 
     enum class ComputeRecording
@@ -1149,27 +1198,30 @@ namespace
         const auto recorded = batch.GetRecordingError();
         if (recording == ComputeRecording::DisjointWrites)
         {
-            Check(!recorded && batch.GetRunRecord().commands.size() == 2,
-                  "disjoint dispatch writes must collectively cover the declared range");
+            origo::core::Require(
+                !recorded && batch.GetRunRecord().commands.size() == 2,
+                "disjoint dispatch writes must collectively cover the declared range");
             fixture.Complete(Take(batch.Submit()).point);
             return;
         }
         const bool rejected = std::holds_alternative<rhi::RhiError>(batch.Submit());
         const auto cancelled = batch.Cancel();
         const auto expected = recording == ComputeRecording::Alias ? "dispatch" : "record graph";
-        Check(recorded && recorded->operation == expected && rejected && !cancelled &&
-                  fixture.GetSubmitAttempts() == 0,
-              "missing output or same-buffer UAV alias must poison the graph batch");
+        origo::core::Require(recorded && recorded->operation == expected && rejected &&
+                                 !cancelled && fixture.GetSubmitAttempts() == 0,
+                             "missing output or same-buffer UAV alias must poison the graph batch");
         if (recording == ComputeRecording::PartialWrite)
         {
-            Check(recorded->message == "pass did not cover its full-overwrite declaration",
-                  "a partial UAV write must not publish a full overwrite");
+            origo::core::Require(recorded->message ==
+                                     "pass did not cover its full-overwrite declaration",
+                                 "a partial UAV write must not publish a full overwrite");
         }
         if (recording == ComputeRecording::OverlappingWrites)
         {
-            Check(recorded->message == "unordered view overlaps an earlier write in this pass" &&
-                      batch.GetRunRecord().commands.size() == 1,
-                  "an overlapping UAV write must be rejected before recording a second command");
+            origo::core::Require(
+                recorded->message == "unordered view overlaps an earlier write in this pass" &&
+                    batch.GetRunRecord().commands.size() == 1,
+                "an overlapping UAV write must be rejected before recording a second command");
         }
     }
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <origo/render/SceneSession.h>
+#include <origo/rhi/RhiError.h>
 
 #include <format>
 #include <stdexcept>
@@ -10,7 +11,7 @@
 
 namespace origo::viewer
 {
-    inline std::string Describe(const render::SceneError& error)
+    inline std::string FormatError(const render::SceneError& error)
     {
         auto text = std::format("{}: {} (scene error {})", error.operation, error.field,
                                 static_cast<int>(error.kind));
@@ -22,24 +23,19 @@ namespace origo::viewer
         return text;
     }
 
-    inline std::string Describe(const rhi::RhiError& error)
-    {
-        return std::format("{}: {}", error.operation, error.message);
-    }
-
-    inline std::string Describe(const rendergraph::GraphDiagnostic& error)
+    inline std::string FormatError(const rendergraph::GraphDiagnostic& error)
     {
         return std::format("graph diagnostic {} (layer {})", static_cast<int>(error.code),
                            static_cast<int>(error.layer));
     }
 
-    inline std::string Describe(const rendergraph::CaptureDiagnostic& error)
+    inline std::string FormatError(const rendergraph::CaptureDiagnostic& error)
     {
         return std::format("capture diagnostic {} (request {})", static_cast<int>(error.code),
                            error.request);
     }
 
-    inline std::string Describe(const render::SceneSessionError& error)
+    inline std::string FormatError(const render::SceneSessionError& error)
     {
         using Kind = render::SceneSessionErrorKind;
         const auto kind = error.kind == Kind::Retry                 ? "retry"
@@ -47,7 +43,7 @@ namespace origo::viewer
                           : error.kind == Kind::InvalidWork         ? "invalid work"
                                                                     : "terminal";
         const auto cause =
-            std::visit([](const auto& value) { return Describe(value); }, error.cause);
+            std::visit([](const auto& value) { return FormatError(value); }, error.cause);
         const auto query = error.queryIndex ? std::format(" (probe {})", *error.queryIndex) : "";
         return std::format("{}: {}{}", kind, cause, query);
     }
@@ -63,7 +59,7 @@ namespace origo::viewer
                 }
                 else
                 {
-                    throw std::runtime_error(Describe(value));
+                    throw std::runtime_error(FormatError(value));
                 }
             },
             std::move(result));

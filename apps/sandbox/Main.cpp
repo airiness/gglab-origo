@@ -7,6 +7,7 @@
 #include <origo/core/Platform.h>
 #include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Instance.h>
+#include <origo/rhi/RhiError.h>
 
 #include <iostream>
 #include <utility>
@@ -19,12 +20,7 @@ namespace
 
     ExitCode PrintError(const rhi::RhiError& error)
     {
-        std::cerr << error.operation << ": " << error.message;
-        if (error.backendCode)
-        {
-            std::cerr << " (" << error.backendCode->text << ')';
-        }
-        std::cerr << '\n';
+        std::cerr << rhi::FormatError(error) << '\n';
         return ExitCode::Failure;
     }
 

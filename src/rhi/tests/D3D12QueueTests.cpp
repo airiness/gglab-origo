@@ -8,6 +8,7 @@
 #include "RhiTestAccess.h"
 
 #include <origo/core/Require.h>
+#include <origo/rhi/RhiError.h>
 
 #include <iostream>
 #include <stdexcept>
@@ -33,8 +34,7 @@ namespace
 
     void CheckError(const rhi::RhiError& error)
     {
-        throw std::runtime_error(error.operation + ": " + error.message +
-                                 (error.backendCode ? " (" + error.backendCode->text + ')' : ""));
+        throw std::runtime_error(rhi::FormatError(error));
     }
 
     void Check(const std::optional<rhi::RhiError>& error)

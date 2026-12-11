@@ -8,6 +8,7 @@
 #include <origo/core/Require.h>
 #include <origo/devtools/GraphInspector.h>
 #include <origo/devtools/ImGuiInput.h>
+#include <origo/rhi/RhiError.h>
 
 #include <iostream>
 #include <utility>
@@ -22,7 +23,7 @@ namespace origo::sandbox
         {
             if (error)
             {
-                throw std::runtime_error(error->operation + ": " + error->message);
+                throw std::runtime_error(rhi::FormatError(*error));
             }
         }
 
@@ -70,8 +71,7 @@ namespace origo::sandbox
         ImGui::StyleColorsDark();
         if (const auto* error = std::get_if<rhi::RhiError>(&triangleShader))
         {
-            std::cout << "Triangle unavailable: " << error->operation << ": " << error->message
-                      << std::endl;
+            std::cout << "Triangle unavailable: " << rhi::FormatError(*error) << std::endl;
         }
         Composition frame;
         const auto staging = renderer.AddFontUpload(frame.ImGuiView(), *io.Fonts);

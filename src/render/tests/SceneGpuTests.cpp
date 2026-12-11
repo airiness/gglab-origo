@@ -6,6 +6,7 @@
 #include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
+#include <origo/rhi/RhiError.h>
 #include <origo/shader/ShaderContainerWriter.h>
 
 #ifdef ORIGO_SCENE_FAKE_TESTS
@@ -34,7 +35,7 @@ namespace
     {
         if (error)
         {
-            throw std::runtime_error(error->operation + ": " + error->message);
+            throw std::runtime_error(rhi::FormatError(*error));
         }
     }
 
@@ -50,11 +51,11 @@ namespace
                 }
                 else if constexpr (std::is_same_v<Value, rhi::RhiError>)
                 {
-                    throw std::runtime_error(value.operation + ": " + value.message);
+                    throw std::runtime_error(rhi::FormatError(value));
                 }
                 else if constexpr (std::is_same_v<Value, rg::SubmitNotEnqueued>)
                 {
-                    throw std::runtime_error(value.error.operation + ": " + value.error.message);
+                    throw std::runtime_error(rhi::FormatError(value.error));
                 }
                 else if constexpr (std::is_same_v<Value, rg::GraphDiagnostic>)
                 {

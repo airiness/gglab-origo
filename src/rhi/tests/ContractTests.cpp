@@ -2,6 +2,7 @@
 
 #include <origo/core/Require.h>
 #include <origo/core/Platform.h>
+#include <origo/rhi/RhiError.h>
 
 #include <iostream>
 
@@ -286,6 +287,22 @@ namespace
         RequireRetained(gpu, 2);
     }
 
+    void CheckErrorFormatting()
+    {
+        rhi::RhiError error{"create buffer", "invalid size", {}, RhiErrorKind::InvalidUsage};
+        origo::core::Require(rhi::FormatError(error) == "create buffer: invalid size",
+                             "errors without a native code must have no suffix");
+
+        error.backendCode = rhi::BackendCode{"VkResult", -4, "VkResult -4"};
+        origo::core::Require(rhi::FormatError(error) == "create buffer: invalid size (VkResult -4)",
+                             "expected the backend's decimal code text");
+
+        error.backendCode = rhi::BackendCode{"HRESULT", -2147024809, "HRESULT 0x80070057"};
+        origo::core::Require(rhi::FormatError(error) ==
+                                 "create buffer: invalid size (HRESULT 0x80070057)",
+                             "expected the backend's hexadecimal code text");
+    }
+
     struct ContractCase
     {
         std::string_view name;
@@ -294,6 +311,7 @@ namespace
 
     constexpr ContractCase kCases[] = {
         {"smoke", CheckSmoke},
+        {"error-format", CheckErrorFormatting},
         {"queue-identity", CheckQueueIdentity},
         {"submit-not-enqueued", CheckSubmitRetry},
         {"cancel-rejected-submit", CheckCancelRejectedSubmit},
