@@ -5,6 +5,7 @@
 #include "ViewerError.h"
 #include "ViewerScene.h"
 
+#include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
 
 #include <algorithm>
@@ -207,26 +208,28 @@ namespace origo::viewer
                 Take(rg::RecordOffscreen(plan, device, imports, {}, nullptr, captures, requests));
             const auto point = SubmitOutput(batch, readbacks, captured);
             const auto& run = batch.GetRunRecord();
-            Require(point.GetValue() == sceneSubmission.point.GetValue() + 1 && run.point &&
-                        run.point->GetValue() == point.GetValue() && run.passes.size() == 1 &&
-                        plan.GetPasses()[run.passes.front()].name == "Clear Viewer background" &&
-                        run.captures.size() == 1 &&
-                        run.captures.front().readbackDestination.access == rhi::Access::HostRead &&
-                        captured.size() == 1,
-                    "Output submission must record the background clear and HostRead capture "
-                    "directly after scene submission");
+            core::Require(
+                point.GetValue() == sceneSubmission.point.GetValue() + 1 && run.point &&
+                    run.point->GetValue() == point.GetValue() && run.passes.size() == 1 &&
+                    plan.GetPasses()[run.passes.front()].name == "Clear Viewer background" &&
+                    run.captures.size() == 1 &&
+                    run.captures.front().readbackDestination.access == rhi::Access::HostRead &&
+                    captured.size() == 1,
+                "Output submission must record the background clear and HostRead capture "
+                "directly after scene submission");
             Wait(device.GetGraphicsQueue(), point);
             const auto readback = Take(captured.front().Read());
             constexpr auto pixelCount = kExtent.width * kExtent.height;
-            Require(readback.point.GetValue() == point.GetValue() && readback.extent &&
-                        readback.extent->width == kExtent.width &&
-                        readback.extent->height == kExtent.height &&
-                        readback.bytes.size() == pixelCount * kBackground.size(),
-                    "unexpected output submission capture identity, extent or row layout");
+            core::Require(readback.point.GetValue() == point.GetValue() && readback.extent &&
+                              readback.extent->width == kExtent.width &&
+                              readback.extent->height == kExtent.height &&
+                              readback.bytes.size() == pixelCount * kBackground.size(),
+                          "unexpected output submission capture identity, extent or row layout");
             for (size_t index = 0; index < readback.bytes.size(); ++index)
             {
-                Require(readback.bytes[index] == std::byte{kBackground[index % kBackground.size()]},
-                        "Output submission background pixel did not match RGBA8(16,24,32,255)");
+                core::Require(
+                    readback.bytes[index] == std::byte{kBackground[index % kBackground.size()]},
+                    "Output submission background pixel did not match RGBA8(16,24,32,255)");
             }
             Emit({{"event", "output"},
                   {"scene", sceneSubmission.sceneId},
@@ -253,21 +256,23 @@ namespace origo::viewer
             const auto* diagnostics =
                 std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
                     &receipt.graphDiagnostics);
-            Require(receipt.sceneId == state.sceneId && receipt.revision == revision &&
-                        state.acceptedRevision == revision && state.publishedRevision == revision &&
-                        receipt.sequence == sequence && state.sequence == sequence &&
-                        receipt.probeStatus == render::SceneProbeStatus::Submitted &&
-                        receipt.uploadCounts == counts &&
-                        (bytes ? receipt.uploadBytes == *bytes : receipt.uploadBytes > 0),
-                    "scene submission receipt did not match the accepted revision, probe budget or "
-                    "upload counts");
-            Require(diagnostics && *diagnostics && (*diagnostics)->run.point &&
-                        (*diagnostics)->run.point->GetValue() == receipt.point.GetValue() &&
-                        std::ranges::any_of(
-                            (*diagnostics)->run.barriers, [](const rg::RecordedBarrier& entry)
-                            { return entry.barrier.destination.access == rhi::Access::HostRead; }),
-                    "scene submission graph does not record the probe's HostRead dependency at the "
-                    "submitted point");
+            core::Require(
+                receipt.sceneId == state.sceneId && receipt.revision == revision &&
+                    state.acceptedRevision == revision && state.publishedRevision == revision &&
+                    receipt.sequence == sequence && state.sequence == sequence &&
+                    receipt.probeStatus == render::SceneProbeStatus::Submitted &&
+                    receipt.uploadCounts == counts &&
+                    (bytes ? receipt.uploadBytes == *bytes : receipt.uploadBytes > 0),
+                "scene submission receipt did not match the accepted revision, probe budget or "
+                "upload counts");
+            core::Require(
+                diagnostics && *diagnostics && (*diagnostics)->run.point &&
+                    (*diagnostics)->run.point->GetValue() == receipt.point.GetValue() &&
+                    std::ranges::any_of(
+                        (*diagnostics)->run.barriers, [](const rg::RecordedBarrier& entry)
+                        { return entry.barrier.destination.access == rhi::Access::HostRead; }),
+                "scene submission graph does not record the probe's HostRead dependency at the "
+                "submitted point");
             Emit({{"event", "publication"},
                   {"step", step},
                   {"scene", receipt.sceneId},
@@ -283,22 +288,23 @@ namespace origo::viewer
                          std::span<const render::SceneProbeResult> probes, float rightX)
         {
             const auto requests = scene.GetProbeRequests();
-            Require(probes.size() == requests.size(),
-                    "expected four probes for one scene submission");
+            core::Require(probes.size() == requests.size(),
+                          "expected four probes for one scene submission");
             for (size_t index = 0; index < probes.size(); ++index)
             {
                 const auto& probe = probes[index];
                 const auto* instance = scene.FindInstance(probe.request.instance);
                 const auto section = probe.request.sectionIndex;
                 const auto& publication = probe.publication;
-                Require(instance && publication.sceneId == sceneSubmission.sceneId &&
-                            publication.sequence == sceneSubmission.sequence &&
-                            publication.revision == sceneSubmission.revision &&
-                            publication.point.GetValue() == sceneSubmission.point.GetValue() &&
-                            probe.request.instance == requests[index].instance &&
-                            section == requests[index].sectionIndex,
-                        "probe was not delivered with the expected original scene submission and "
-                        "instance identity");
+                core::Require(
+                    instance && publication.sceneId == sceneSubmission.sceneId &&
+                        publication.sequence == sceneSubmission.sequence &&
+                        publication.revision == sceneSubmission.revision &&
+                        publication.point.GetValue() == sceneSubmission.point.GetValue() &&
+                        probe.request.instance == requests[index].instance &&
+                        section == requests[index].sectionIndex,
+                    "probe was not delivered with the expected original scene submission and "
+                    "instance identity");
                 if (const auto* error = std::get_if<render::SceneSessionError>(&probe.value))
                 {
                     throw std::runtime_error("read scene submission probe: " + Describe(*error));
@@ -308,12 +314,13 @@ namespace origo::viewer
                     section == 0 ? glm::vec4(1, 0, 0, 1) : glm::vec4(0, 1, 0, 1);
                 const glm::vec4 transformed(
                     instance->id == scene.GetFixture().left ? -1.0f : rightX, 2, 3, 1);
-                Require(value.geometry == instance->geometry &&
-                            value.material == scene.GetMaterials()[section].id &&
-                            value.IsRasterEnabled() && value.baseColor == color &&
-                            value.transformedPoint == transformed,
-                        "GPU probe returned unexpected geometry, material, raster flag, color or "
-                        "transformed point");
+                core::Require(
+                    value.geometry == instance->geometry &&
+                        value.material == scene.GetMaterials()[section].id &&
+                        value.IsRasterEnabled() && value.baseColor == color &&
+                        value.transformedPoint == transformed,
+                    "GPU probe returned unexpected geometry, material, raster flag, color or "
+                    "transformed point");
                 Emit({{"event", "probe"},
                       {"sequence", sceneSubmission.sequence},
                       {"revision", sceneSubmission.revision},
@@ -340,9 +347,10 @@ namespace origo::viewer
             CheckOutput(device, first);
 
             const auto right = scene.GetFixture().right;
-            Require(scene.Select(right), "the Right action did not select the right instance");
+            core::Require(scene.Select(right),
+                          "the Right action did not select the right instance");
             const auto selected = scene.GetSelected().id;
-            Require(selected == right, "the selected identity does not match Right");
+            core::Require(selected == right, "the selected identity does not match Right");
             if (const auto error = scene.SetSelectedTranslation({5, 0, 0}))
             {
                 throw std::runtime_error(Describe(*error));
@@ -356,8 +364,8 @@ namespace origo::viewer
                              112);
             Wait(queue, moved.point);
             Collect(session, probes);
-            Require(probes.size() == 8,
-                    "expected the original and moved probe groups after the edit");
+            core::Require(probes.size() == 8,
+                          "expected the original and moved probe groups after the edit");
             CheckProbes(scene, first, std::span(probes).first(4), 3);
             CheckProbes(scene, moved, std::span(probes).subspan(4), 6);
             probes.clear();
@@ -435,8 +443,8 @@ namespace origo::viewer
             const auto output = Take(session.AddCompositePass(
                 graph, imports, callbacks, frame.color, {texture, extent, desc.format, encoding}));
             const auto producer = imports.back().state.get().GetLastUse();
-            Require(producer && producer->GetValue() == frame.publication.point.GetValue(),
-                    "Output color must have been produced by the scene submission");
+            core::Require(producer && producer->GetValue() == frame.publication.point.GetValue(),
+                          "Output color must have been produced by the scene submission");
             const std::array capture{
                 rg::CaptureRequest{output.token, rg::PassBoundary::After, rg::TextureRange{}}};
             const auto footprint = Take(device.GetCopyFootprint(desc));
@@ -444,26 +452,27 @@ namespace origo::viewer
             const auto plan = Take(graph.Compile({.attachmentLoadStore = true}));
             const auto imported =
                 std::ranges::find(plan.GetResources(), "Scene Color", &rg::PlannedResource::name);
-            Require(imported != plan.GetResources().end() && imported->initial.ranges.size() == 1 &&
-                        imported->initial.ranges.front().contentRevision == revision,
-                    "Output graph must import the exact scene color version from the receipt");
+            core::Require(
+                imported != plan.GetResources().end() && imported->initial.ranges.size() == 1 &&
+                    imported->initial.ranges.front().contentRevision == revision,
+                "Output graph must import the exact scene color version from the receipt");
             std::vector<rg::RecordedReadback> readbacks;
             std::vector<rg::CaptureReadback> captured;
             auto batch =
                 Take(rg::RecordOffscreen(plan, device, imports, callbacks, nullptr, pool, capture));
             const auto point = SubmitOutput(batch, readbacks, captured);
             const auto& run = batch.GetRunRecord();
-            Require(point.GetValue() > frame.publication.point.GetValue() &&
-                        run.passes.size() == 1 &&
-                        plan.GetPasses()[run.passes.front()].name == "Composite scene color" &&
-                        captured.size() == 1 && run.captures.size() == 1 &&
-                        run.captures.front().readbackDestination.access == rhi::Access::HostRead,
-                    "Output submission did not composite and capture the published scene color");
+            core::Require(
+                point.GetValue() > frame.publication.point.GetValue() && run.passes.size() == 1 &&
+                    plan.GetPasses()[run.passes.front()].name == "Composite scene color" &&
+                    captured.size() == 1 && run.captures.size() == 1 &&
+                    run.captures.front().readbackDestination.access == rhi::Access::HostRead,
+                "Output submission did not composite and capture the published scene color");
             Wait(device.GetGraphicsQueue(), point);
             auto pixels = Take(captured.front().Read());
-            Require(pixels.point.GetValue() == point.GetValue() && pixels.extent == extent &&
-                        pixels.bytes.size() == size_t{extent.width} * extent.height * 4,
-                    "Wrong output capture identity or size");
+            core::Require(pixels.point.GetValue() == point.GetValue() && pixels.extent == extent &&
+                              pixels.bytes.size() == size_t{extent.width} * extent.height * 4,
+                          "Wrong output capture identity or size");
             return {std::move(pixels),
                     describeGraph
                         ? DescribeGraph(rg::SnapshotGraph(plan, batch.GetSynchronization()), run)
@@ -482,33 +491,34 @@ namespace origo::viewer
             const auto* diagnostics =
                 std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
                     &publication.graphDiagnostics);
-            Require(diagnostics && *diagnostics &&
-                        frame.raster.geometryUploads == geometryUploads &&
-                        frame.raster.draws == draws && revision != 0,
-                    "Unexpected geometry submission statistics or color version");
+            core::Require(diagnostics && *diagnostics &&
+                              frame.raster.geometryUploads == geometryUploads &&
+                              frame.raster.draws == draws && revision != 0,
+                          "Unexpected geometry submission statistics or color version");
             const auto& sceneGraph = (*diagnostics)->graph;
             const auto depth =
                 std::ranges::find(sceneGraph.resources, "Scene Depth", &rg::PlannedResource::name);
             const auto geometryPass =
                 std::ranges::find(sceneGraph.passes, "Geometry Pass", &rg::PlannedPass::name);
-            Require(depth != sceneGraph.resources.end() &&
-                        std::get<rhi::TextureDesc>(depth->spec).format ==
-                            rhi::TextureFormat::D32Float &&
-                        geometryPass != sceneGraph.passes.end() &&
-                        std::ranges::any_of(geometryPass->accesses,
-                                            [](const rg::PlannedAccess& access)
-                                            {
-                                                return access.use.usage ==
-                                                           rg::Usage::DepthAttachment &&
-                                                       access.attachment &&
-                                                       access.attachment->clearDepth ==
-                                                           rhi::kReverseZClearDepth;
-                                            }),
-                    "Scene graph must declare and clear reverse-Z depth");
+            core::Require(depth != sceneGraph.resources.end() &&
+                              std::get<rhi::TextureDesc>(depth->spec).format ==
+                                  rhi::TextureFormat::D32Float &&
+                              geometryPass != sceneGraph.passes.end() &&
+                              std::ranges::any_of(geometryPass->accesses,
+                                                  [](const rg::PlannedAccess& access)
+                                                  {
+                                                      return access.use.usage ==
+                                                                 rg::Usage::DepthAttachment &&
+                                                             access.attachment &&
+                                                             access.attachment->clearDepth ==
+                                                                 rhi::kReverseZClearDepth;
+                                                  }),
+                          "Scene graph must declare and clear reverse-Z depth");
             const auto& commands = (*diagnostics)->run.commands;
-            Require(static_cast<uint64_t>(std::ranges::count(commands, "Draw geometry section",
-                                                             &rg::RecordedCommand::name)) == draws,
-                    "Geometry draw statistics differ from recorded commands");
+            core::Require(
+                static_cast<uint64_t>(std::ranges::count(commands, "Draw geometry section",
+                                                         &rg::RecordedCommand::name)) == draws,
+                "Geometry draw statistics differ from recorded commands");
 
             const auto capture = CaptureComposite(device, session, frame, view.extent,
                                                   render::SceneOutputEncoding::Linear, false);
@@ -531,13 +541,13 @@ namespace origo::viewer
                 records.push_back({{"x", sample.x}, {"y", sample.y}, {"rgba", actual}});
             }
             auto polled = session.Poll();
-            Require(!polled.settlement.diagnostic && polled.probes.size() == probes.size(),
-                    "Scene probes did not settle with the rendered publication");
+            core::Require(!polled.settlement.diagnostic && polled.probes.size() == probes.size(),
+                          "Scene probes did not settle with the rendered publication");
             for (const auto& probe : polled.probes)
             {
-                Require(probe.publication.sequence == publication.sequence &&
-                            std::holds_alternative<render::SceneProbeValue>(probe.value),
-                        "Rendered scene probe reported another publication");
+                core::Require(probe.publication.sequence == publication.sequence &&
+                                  std::holds_alternative<render::SceneProbeValue>(probe.value),
+                              "Rendered scene probe reported another publication");
             }
             Emit({{"event", "world-frame"},
                   {"step", step},
@@ -599,9 +609,9 @@ namespace origo::viewer
             const auto initial = CheckWorldFrame(
                 device, session, view, "shared",
                 {{40, 54, kRed}, {40, 42, kGreen}, {88, 54, kRed}, {88, 42, kBlue}}, 1, 4, probes);
-            Require(initial.revision == pure.revision && initial.uploadBytes == 0,
-                    "Rendering a previously published scene must leave table writes at zero");
-            Require(!scene.SetTransform(right, PlaceQuad(4, -4)), "Could not move Right");
+            core::Require(initial.revision == pure.revision && initial.uploadBytes == 0,
+                          "Rendering a previously published scene must leave table writes at zero");
+            core::Require(!scene.SetTransform(right, PlaceQuad(4, -4)), "Could not move Right");
             const auto moved = CheckWorldFrame(device, session, view, "moved",
                                                {{40, 54, kRed},
                                                 {40, 42, kGreen},
@@ -610,36 +620,37 @@ namespace origo::viewer
                                                 {112, 54, kRed},
                                                 {112, 42, kBlue}},
                                                0, 4, probes);
-            Require(moved.uploadCounts == std::array<uint64_t, 4>{1, 0, 0, 0} &&
-                        moved.uploadBytes == 112,
-                    "Right movement must upload one instance table update");
-            Require(!scene.SetMaterialOverride(right, 1, std::nullopt), "Could not clear override");
+            core::Require(moved.uploadCounts == std::array<uint64_t, 4>{1, 0, 0, 0} &&
+                              moved.uploadBytes == 112,
+                          "Right movement must upload one instance table update");
+            core::Require(!scene.SetMaterialOverride(right, 1, std::nullopt),
+                          "Could not clear override");
             const auto restored = CheckWorldFrame(device, session, view, "default-material",
                                                   {{112, 42, kGreen}}, 0, 4);
-            Require(restored.uploadCounts == std::array<uint64_t, 4>{0, 0, 0, 1},
-                    "Restoring the default must only update the material map");
-            Require(!scene.SetRasterEnabled(right, false), "Could not hide Right");
+            core::Require(restored.uploadCounts == std::array<uint64_t, 4>{0, 0, 0, 1},
+                          "Restoring the default must only update the material map");
+            core::Require(!scene.SetRasterEnabled(right, false), "Could not hide Right");
             const auto hidden = CheckWorldFrame(device, session, view, "hidden",
                                                 {{40, 42, kGreen}, {112, 42, kBackground}}, 0, 2);
             auto movedCamera = view;
             movedCamera.worldToView[3].x = -1;
             const auto camera = CheckWorldFrame(device, session, movedCamera, "camera",
                                                 {{28, 42, kGreen}, {40, 42, kBackground}}, 0, 2);
-            Require(camera.revision == hidden.revision && camera.uploadBytes == 0 &&
-                        camera.sequence > hidden.sequence,
-                    "Camera movement must produce new color without editing scene tables");
+            core::Require(camera.revision == hidden.revision && camera.uploadBytes == 0 &&
+                              camera.sequence > hidden.sequence,
+                          "Camera movement must produce new color without editing scene tables");
 
             const auto replacement = MakeWorldQuad(scene, cyan, cyan);
-            Require(!scene.SetInstanceGeometry(left, replacement), "Could not rebind Left");
+            core::Require(!scene.SetInstanceGeometry(left, replacement), "Could not rebind Left");
             const auto inUse = scene.DestroyGeometry(shared);
-            Require(inUse && inUse->kind == render::SceneErrorKind::InUse,
-                    "Hidden Right must retain its geometry reference");
-            Require(!scene.SetInstanceGeometry(right, replacement) &&
-                        !scene.DestroyGeometry(shared),
-                    "Could not retire the old shared geometry");
+            core::Require(inUse && inUse->kind == render::SceneErrorKind::InUse,
+                          "Hidden Right must retain its geometry reference");
+            core::Require(!scene.SetInstanceGeometry(right, replacement) &&
+                              !scene.DestroyGeometry(shared),
+                          "Could not retire the old shared geometry");
             CheckWorldFrame(device, session, view, "rebind", {{40, 42, kCyan}}, 1, 2);
 
-            Require(!scene.SetRasterEnabled(left, false), "Could not hide Left");
+            core::Require(!scene.SetRasterEnabled(left, false), "Could not hide Left");
             const auto near = Take(scene.CreateInstance({replacement, PlaceQuad(0, -4, 0.5f)}));
             const std::array farOverride{render::MaterialOverride{0, magenta},
                                          render::MaterialOverride{1, magenta}};
@@ -648,20 +659,21 @@ namespace origo::viewer
             const std::initializer_list<PixelSample> depth{
                 {65, 50, kCyan}, {73, 48, kMagenta}, {80, 48, kBackground}};
             CheckWorldFrame(device, session, view, "near-first", depth, 0, 4);
-            Require(!scene.SetTransform(near, PlaceQuad(0, -8, 2)) &&
-                        !scene.SetTransform(far, PlaceQuad(0, -4, 0.5f)),
-                    "Could not reverse depth draw order");
+            core::Require(!scene.SetTransform(near, PlaceQuad(0, -8, 2)) &&
+                              !scene.SetTransform(far, PlaceQuad(0, -4, 0.5f)),
+                          "Could not reverse depth draw order");
             for (const auto& material : farOverride)
             {
-                Require(
+                core::Require(
                     !scene.SetMaterialOverride(near, material.sectionIndex, material.material) &&
                         !scene.SetMaterialOverride(far, material.sectionIndex, std::nullopt),
                     "Could not exchange depth materials");
             }
             CheckWorldFrame(device, session, view, "far-first", depth, 0, 4);
 
-            Require(!scene.SetRasterEnabled(near, false) && !scene.SetRasterEnabled(far, false),
-                    "Could not empty the view");
+            core::Require(!scene.SetRasterEnabled(near, false) &&
+                              !scene.SetRasterEnabled(far, false),
+                          "Could not empty the view");
             const std::array metadataSections{render::GeometrySection{0, 1, red}};
             const auto metadata = Take(scene.CreateGeometry({3, 1, {}, {}, metadataSections}));
             const auto missing = Take(scene.CreateInstance({metadata}));
@@ -669,14 +681,15 @@ namespace origo::viewer
             const auto rejected = session.SubmitView(view);
             const auto* error = std::get_if<render::SceneSessionError>(&rejected);
             const auto* cause = error ? std::get_if<render::SceneError>(&error->cause) : nullptr;
-            Require(cause && error->kind == ErrorKind::InvalidWork &&
-                        cause->field == "geometryData" &&
-                        std::get<render::GeometryId>(cause->object) == metadata &&
-                        session.GetState().acceptedRevision == before.acceptedRevision &&
-                        session.GetState().sequence == before.sequence &&
-                        session.GetState().publishedRevision == before.publishedRevision,
-                    "Missing geometry payload must reject work before enqueue");
-            Require(!scene.DestroyInstance(missing), "Could not remove the metadata instance");
+            core::Require(cause && error->kind == ErrorKind::InvalidWork &&
+                              cause->field == "geometryData" &&
+                              std::get<render::GeometryId>(cause->object) == metadata &&
+                              session.GetState().acceptedRevision == before.acceptedRevision &&
+                              session.GetState().sequence == before.sequence &&
+                              session.GetState().publishedRevision == before.publishedRevision,
+                          "Missing geometry payload must reject work before enqueue");
+            core::Require(!scene.DestroyInstance(missing),
+                          "Could not remove the metadata instance");
 
             {
                 auto first = SubmitView(session, queue, view);
@@ -684,10 +697,10 @@ namespace origo::viewer
                 Wait(queue, second.publication.point);
                 const auto blocked = session.SubmitView(view);
                 const auto* full = std::get_if<render::SceneSessionError>(&blocked);
-                Require(full && full->kind == ErrorKind::Retry &&
-                            std::get<render::SceneError>(full->cause).field == "colorSlots" &&
-                            session.GetState().sequence == second.publication.sequence,
-                        "Color leases must prevent reuse until returned");
+                core::Require(full && full->kind == ErrorKind::Retry &&
+                                  std::get<render::SceneError>(full->cause).field == "colorSlots" &&
+                                  session.GetState().sequence == second.publication.sequence,
+                              "Color leases must prevent reuse until returned");
             }
             CheckWorldFrame(device, session, view, "background",
                             {{65, 50, kBackground}, {88, 42, kBackground}}, 0, 0);
@@ -728,18 +741,18 @@ namespace origo::viewer
             const auto relit = CheckWorldFrame(
                 device, session, view, "relight-mirrored",
                 {{40, 48, kAmbient}, {88, 48, kFacing}, {64, 48, kBackground}}, 0, 2);
-            Require(relit.revision == lit.revision && relit.uploadBytes == 0,
-                    "Changing the view light must not publish scene edits");
+            core::Require(relit.revision == lit.revision && relit.uploadBytes == 0,
+                          "Changing the view light must not publish scene edits");
 
             constexpr glm::vec3 kFacingX(1, 0, 0);
             constexpr glm::vec3 kFacingZ(0, 0, 1);
             constexpr std::array smoothNormals{kFacingX, kFacingZ, kFacingZ, kFacingX};
             const auto smooth =
                 Take(scene.CreateGeometry(desc, {positions, indices, smoothNormals}));
-            Require(!scene.SetInstanceGeometry(left, smooth) &&
-                        !scene.SetTransform(left, PlaceQuad(0, -4)) &&
-                        !scene.SetRasterEnabled(right, false),
-                    "Could not switch to interpolated normals");
+            core::Require(!scene.SetInstanceGeometry(left, smooth) &&
+                              !scene.SetTransform(left, PlaceQuad(0, -4)) &&
+                              !scene.SetRasterEnabled(right, false),
+                          "Could not switch to interpolated normals");
             view.directionalLight->towardLight.x = 1;
             // Interpolate normals and normalize at the fragment, rather than interpolating color.
             CheckWorldFrame(device, session, view, "lit-smooth",
@@ -810,16 +823,17 @@ namespace origo::viewer
                     const auto* diagnostics =
                         std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
                             &receipt.graphDiagnostics);
-                    Require(diagnostics && *diagnostics, "Missing scene graph snapshot");
+                    core::Require(diagnostics && *diagnostics, "Missing scene graph snapshot");
                     auto capture = CaptureComposite(device, session, frame, view.extent,
                                                     render::SceneOutputEncoding::Srgb, true);
                     if (repeat)
                     {
-                        Require(revision == receipt.revision && receipt.uploadBytes == 0 &&
-                                    frame.raster.geometryUploadBytes == 0 &&
-                                    capture.pixels.bytes == reference,
-                                "The unchanged courtyard must produce identical pixels without "
-                                "uploads");
+                        core::Require(
+                            revision == receipt.revision && receipt.uploadBytes == 0 &&
+                                frame.raster.geometryUploadBytes == 0 &&
+                                capture.pixels.bytes == reference,
+                            "The unchanged courtyard must produce identical pixels without "
+                            "uploads");
                     }
                     else
                     {
@@ -853,7 +867,7 @@ namespace origo::viewer
         rgb.reserve(reference.size() / 4 * 3);
         for (size_t i = 0; i < reference.size(); i += 4)
         {
-            Require(reference[i + 3] == std::byte{255}, "Courtyard capture must be opaque");
+            core::Require(reference[i + 3] == std::byte{255}, "Courtyard capture must be opaque");
             rgb.push_back(reference[i]);
             rgb.push_back(reference[i + 1]);
             rgb.push_back(reference[i + 2]);

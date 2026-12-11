@@ -4,6 +4,7 @@
 #include "ContractTestSupport.h"
 #include "RhiTestAccess.h"
 
+#include <origo/core/Require.h>
 #include <origo/rhi/Surface.h>
 #include <origo/rhi/Swapchain.h>
 #include <origo/shader/ShaderContainer.h>
@@ -21,7 +22,6 @@ namespace origo::rhi::test
     namespace
     {
         using tests::Check;
-        using tests::Require;
         using tests::Take;
 
         constexpr uint64_t kWaitNs = 5'000'000'000;
@@ -48,22 +48,22 @@ namespace origo::rhi::test
             defaultKey.binding = shader::BindingStrategy::Default;
             const auto defaultResult = container.FindEntry(expected, defaultKey);
             const auto* defaultError = std::get_if<shader::ContainerError>(&defaultResult);
-            Require(defaultError && *defaultError == shader::ContainerError::EntryNotFound,
-                    "bindless container accepted a default binding key");
+            core::Require(defaultError && *defaultError == shader::ContainerError::EntryNotFound,
+                          "bindless container accepted a default binding key");
             const auto wrongLayout =
                 container.FindEntry({expected.programId, expected.layoutSignature ^ 1}, key);
             const auto* layoutError = std::get_if<shader::ContainerError>(&wrongLayout);
-            Require(layoutError && *layoutError == shader::ContainerError::LayoutMismatch,
-                    "bindless container accepted a different shared layout");
+            core::Require(layoutError && *layoutError == shader::ContainerError::LayoutMismatch,
+                          "bindless container accepted a different shared layout");
             const auto result = container.FindEntry(expected, key);
             if (const auto* error = std::get_if<shader::ContainerError>(&result))
             {
                 throw std::runtime_error(std::string(shader::DescribeContainerError(*error)));
             }
             const auto& entry = std::get<shader::ShaderEntry>(result);
-            Require(entry.threadGroupSize == std::array<uint32_t, 3>{kLaneCount, 1, 1} &&
-                        entry.bytecode.size() % sizeof(uint32_t) == 0,
-                    "unexpected compute artifact metadata");
+            core::Require(entry.threadGroupSize == std::array<uint32_t, 3>{kLaneCount, 1, 1} &&
+                              entry.bytecode.size() % sizeof(uint32_t) == 0,
+                          "unexpected compute artifact metadata");
             const PipelineShader shader{ShaderStage::Compute,
                                         vulkan ? ShaderProfile::VulkanSpirv16
                                                : ShaderProfile::D3d12Sm66,
@@ -101,8 +101,8 @@ namespace origo::rhi::test
                     constexpr auto excessive = std::numeric_limits<uint32_t>::max();
                     const auto rejected = Take<AdapterRejection>(instance.CreateDevice(
                         candidate.id, {.bindless = BindlessDesc{excessive, excessive}}));
-                    Require(!rejected.reasons.empty(),
-                            "device creation failed to recheck bindless limits");
+                    core::Require(!rejected.reasons.empty(),
+                                  "device creation failed to recheck bindless limits");
                 }
                 auto device = Take(instance.CreateDevice(
                     candidate.id, {.presentation = surface, .bindless = request}));
@@ -114,10 +114,10 @@ namespace origo::rhi::test
                 const auto strategy = instance.GetBackendKind() == BackendKind::Vulkan
                                           ? BindlessStrategy::VulkanMutableV1
                                           : BindlessStrategy::D3d12DirectV1;
-                Require(info && info->strategy == strategy &&
-                            info->resourceCapacity == request.resourceCapacity &&
-                            info->samplerCapacity == request.samplerCapacity,
-                        "enabled device did not report the requested bindless storage");
+                core::Require(info && info->strategy == strategy &&
+                                  info->resourceCapacity == request.resourceCapacity &&
+                                  info->samplerCapacity == request.samplerCapacity,
+                              "enabled device did not report the requested bindless storage");
                 std::cout << "Adapter " << candidate.adapter.name << ", resource slots "
                           << info->resourceCapacity << ", sampler slots " << info->samplerCapacity
                           << ", storage alignment " << info->storageOffsetAlignmentBytes
@@ -163,17 +163,18 @@ namespace origo::rhi::test
                   samplerB(Take(device.GetBuiltinSampler(BuiltinSampler::LinearClamp)))
             {
                 Check(device.WriteBuffer(input.GetHandle(), 0, fixture.upload));
-                Require(Take(device.GetBindlessIndex(samplerA)).GetValue() == 1 &&
-                            Take(device.GetBindlessIndex(samplerB)).GetValue() == 2,
-                        "incorrect built-in sampler slots");
+                core::Require(Take(device.GetBindlessIndex(samplerA)).GetValue() == 1 &&
+                                  Take(device.GetBindlessIndex(samplerB)).GetValue() == 2,
+                              "incorrect built-in sampler slots");
                 for (size_t index = 0; index < kTableViews.size(); ++index)
                 {
                     const auto& view = kTableViews[index];
                     tables[index] = Take(device.CreateStructuredBufferSrv(
                         input.GetHandle(), {view.offset, view.size}, view.stride));
-                    Require(Take(device.GetBindlessIndex(tables[index].GetHandle())).GetValue() ==
-                                view.slot,
-                            "incorrect table slot");
+                    core::Require(
+                        Take(device.GetBindlessIndex(tables[index].GetHandle())).GetValue() ==
+                            view.slot,
+                        "incorrect table slot");
                 }
                 for (uint32_t index = 0; index < textures.size(); ++index)
                 {
@@ -182,25 +183,27 @@ namespace origo::rhi::test
                          TextureUsage::Sampled | TextureUsage::CopyDestination, "probe texture"}));
                     sampled[index] =
                         Take(device.CreateSampledTextureView(textures[index].GetHandle()));
-                    Require(Take(device.GetBindlessIndex(sampled[index].GetHandle())).GetValue() ==
-                                kFirstTextureSlot + index,
-                            "incorrect sampled texture slot");
+                    core::Require(
+                        Take(device.GetBindlessIndex(sampled[index].GetHandle())).GetValue() ==
+                            kFirstTextureSlot + index,
+                        "incorrect sampled texture slot");
                 }
                 for (size_t index = 0; index < kRawInputViews.size(); ++index)
                 {
                     const auto& view = kRawInputViews[index];
                     raw[index] = Take(
                         device.CreateRawBufferSrv(input.GetHandle(), {view.offset, view.size}));
-                    Require(Take(device.GetBindlessIndex(raw[index].GetHandle())).GetValue() ==
-                                view.slot,
-                            "incorrect raw buffer slot");
+                    core::Require(
+                        Take(device.GetBindlessIndex(raw[index].GetHandle())).GetValue() ==
+                            view.slot,
+                        "incorrect raw buffer slot");
                 }
                 for (size_t index = 0; index < kStructuredInputViews.size(); ++index)
                 {
                     const auto& view = kStructuredInputViews[index];
                     structured[index] = Take(device.CreateStructuredBufferSrv(
                         input.GetHandle(), {view.offset, view.size}, view.stride));
-                    Require(
+                    core::Require(
                         Take(device.GetBindlessIndex(structured[index].GetHandle())).GetValue() ==
                             view.slot,
                         "incorrect structured buffer slot");
@@ -208,8 +211,9 @@ namespace origo::rhi::test
                 uav = Take(device.CreateStructuredBufferUav(
                     output.GetHandle(), {kOutputOffset, kLaneCount * sizeof(Record)},
                     sizeof(Record)));
-                Require(Take(device.GetBindlessIndex(uav.GetHandle())).GetValue() == kOutputSlot,
-                        "incorrect output slot");
+                core::Require(Take(device.GetBindlessIndex(uav.GetHandle())).GetValue() ==
+                                  kOutputSlot,
+                              "incorrect output slot");
             }
 
             void RewriteSlots(Device& device, Capacity capacity)
@@ -221,7 +225,7 @@ namespace origo::rhi::test
                 sampled[0].Reset();
                 auto replacement = Take(device.CreateRawBufferSrv(
                     input.GetHandle(), {inputView.offset, inputView.size}));
-                Require(
+                core::Require(
                     Take(device.GetBindlessIndex(replacement.GetHandle())).GetValue() ==
                             textureIndex &&
                         std::holds_alternative<RhiError>(device.GetBindlessIndex(retiredTexture)),
@@ -229,9 +233,9 @@ namespace origo::rhi::test
                 // Assigning the replacement retires the original raw slot so the sampled view can use it.
                 raw[0] = std::move(replacement);
                 sampled[0] = Take(device.CreateSampledTextureView(textures[0].GetHandle()));
-                Require(Take(device.GetBindlessIndex(sampled[0].GetHandle())).GetValue() ==
-                            rawIndex,
-                        "raw slot was not reused by the sampled view");
+                core::Require(Take(device.GetBindlessIndex(sampled[0].GetHandle())).GetValue() ==
+                                  rawIndex,
+                              "raw slot was not reused by the sampled view");
                 if (capacity.samplers > 3)
                 {
                     repeat = Take(device.AcquireSampler({.addressU = SamplerAddress::Repeat}));
@@ -320,8 +324,8 @@ namespace origo::rhi::test
             auto list = Take(queue.Begin());
             const auto record = scene.RecordDispatch(queue, list, compute, fixture);
             const auto point = Take(queue.Submit(std::move(list)));
-            Require(Take(queue.Wait(point, kWaitNs)) == CompletionStatus::Completed,
-                    "readback did not complete");
+            core::Require(Take(queue.Wait(point, kWaitNs)) == CompletionStatus::Completed,
+                          "readback did not complete");
             const auto mapped = Take(device.MapReadback(scene.readback.GetHandle(), record));
             return {mapped.GetBytes().begin(), mapped.GetBytes().end()};
         }
@@ -329,8 +333,8 @@ namespace origo::rhi::test
 
     void ComputeDispatch::Dispatch(Queue& queue)
     {
-        tests::Require(detail::RhiTestAccess::BindPipeline(queue, m_Pipeline.GetHandle()),
-                       "compute pipeline failed to resolve");
+        core::Require(detail::RhiTestAccess::BindPipeline(queue, m_Pipeline.GetHandle()),
+                      "compute pipeline failed to resolve");
         RecordTestDispatch(queue);
     }
 
@@ -351,7 +355,7 @@ namespace origo::rhi::test
         const auto window =
             CreateWindowExW(0, L"STATIC", L"Origo Draw binding replacement", WS_POPUP, 0, 0,
                             extent.width, extent.height, nullptr, nullptr, module, nullptr);
-        Require(window, std::format("CreateWindowExW failed: {}", GetLastError()));
+        core::Require(window, std::format("CreateWindowExW failed: {}", GetLastError()));
         const std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)> owner(
             window, DestroyWindow);
         auto instance =
@@ -447,8 +451,8 @@ namespace origo::rhi::test
                 Scene scene(device, fixture);
                 expected = Readback(device, scene, *compute, fixture);
                 scene.RewriteSlots(device, capacity);
-                Require(Readback(device, scene, *compute, fixture) == expected,
-                        "readback changed after cross-type reuse and command storage reset");
+                core::Require(Readback(device, scene, *compute, fixture) == expected,
+                              "readback changed after cross-type reuse and command storage reset");
             }
             compute.reset();
             Check(std::move(device).Shutdown());
@@ -474,14 +478,14 @@ namespace origo::rhi::test
         auto list = Take(queue.Begin());
         static_cast<void>(scene->RecordDispatch(queue, list, *compute, fixture));
         const auto point = Take(queue.Submit(std::move(list)));
-        Require(Take(queue.Query(point)) == CompletionStatus::Pending,
-                "queue gate did not keep the dispatch in flight");
+        core::Require(Take(queue.Query(point)) == CompletionStatus::Pending,
+                      "queue gate did not keep the dispatch in flight");
         const auto fault = detail::RhiTestAccess::MarkCompletionUnknown(device);
         scene.reset();
         compute.reset();
         tests::RequireShutdownError(device, fault, point.GetValue(), 0);
-        Require(gate->Finish(point.GetValue()) == expected,
-                "retained native work returned different bytes after shutdown");
+        core::Require(gate->Finish(point.GetValue()) == expected,
+                      "retained native work returned different bytes after shutdown");
         std::cout << "Gated dispatch completed after quarantine with identical readback\n";
         return expected;
     }

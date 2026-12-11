@@ -2,6 +2,8 @@
 
 #include "ContractTestSupport.h"
 
+#include <origo/core/Require.h>
+
 #include <array>
 #include <iostream>
 
@@ -25,7 +27,7 @@ namespace origo::rhi::tests
 
         void RequireInvalidUsage(const std::optional<RhiError>& error, const char* message)
         {
-            Require(error && error->kind == RhiErrorKind::InvalidUsage, message);
+            core::Require(error && error->kind == RhiErrorKind::InvalidUsage, message);
         }
 
         ReadbackRecord RecordCopy(CommandList& list, const FrameSlot& slot,
@@ -43,10 +45,10 @@ namespace origo::rhi::tests
                         std::span<const std::byte> expected)
         {
             const auto mapped = Take(device.MapReadback(result.GetHandle(), record));
-            Require(mapped.GetOffsetBytes() == kReadbackOffset && !mapped.GetTextureCopy(),
-                    "Dynamic readback returned the wrong byte range");
-            Require(std::ranges::equal(mapped.GetBytes(), expected),
-                    "GPU read different bytes from the Dynamic buffer");
+            core::Require(mapped.GetOffsetBytes() == kReadbackOffset && !mapped.GetTextureCopy(),
+                          "Dynamic readback returned the wrong byte range");
+            core::Require(std::ranges::equal(mapped.GetBytes(), expected),
+                          "GPU read different bytes from the Dynamic buffer");
         }
     }
 
@@ -66,9 +68,9 @@ namespace origo::rhi::tests
                 device.CreateBuffer({kBufferSize, MemoryUsage::Dynamic, BufferUsage::CopySource}));
             const auto handle = slots[index].dynamicBuffer.GetHandle();
             const auto desc = Take(device.GetBufferDesc(handle));
-            Require(desc.memoryUsage == MemoryUsage::Dynamic &&
-                        desc.usage == BufferUsage::CopySource,
-                    "Dynamic buffer description lost its memory usage");
+            core::Require(desc.memoryUsage == MemoryUsage::Dynamic &&
+                              desc.usage == BufferUsage::CopySource,
+                          "Dynamic buffer description lost its memory usage");
             hooks.inspect(index, handle);
         }
         auto& first = slots[0];
@@ -89,9 +91,9 @@ namespace origo::rhi::tests
         Check(device.WriteBuffer(otherBuffer, kSourceOffset, unusedByte));
         hooks.block();
         first.lastUse = Take(queue.Submit(std::move(firstList)));
-        Require(Take(queue.Query(*first.lastUse)) == CompletionStatus::Pending &&
-                    Take(queue.Wait(*first.lastUse, 0)) == CompletionStatus::Timeout,
-                "The native gate did not keep the first frame in flight");
+        core::Require(Take(queue.Query(*first.lastUse)) == CompletionStatus::Pending &&
+                          Take(queue.Wait(*first.lastUse, 0)) == CompletionStatus::Timeout,
+                      "The native gate did not keep the first frame in flight");
         RequireInvalidUsage(device.WriteBuffer(firstBuffer, kOtherRangeOffset, unusedByte),
                             "The in-flight frame allowed an overwrite of another range");
         Check(device.WriteBuffer(otherBuffer, kSourceOffset, firstBytes));
@@ -103,29 +105,30 @@ namespace origo::rhi::tests
         static_cast<void>(RecordCopy(cancelled, other, otherResult, otherBytes.size()));
         RequireInvalidUsage(device.WriteBuffer(otherBuffer, kOtherRangeOffset, unusedByte),
                             "The pending second slot allowed an overwrite");
-        Require(!Take(queue.Cancel(std::move(cancelled))), "Cancelling the list published a point");
-        Require(Take(queue.Query(*first.lastUse)) == CompletionStatus::Pending,
-                "The earlier frame escaped the gate during cancellation");
+        core::Require(!Take(queue.Cancel(std::move(cancelled))),
+                      "Cancelling the list published a point");
+        core::Require(Take(queue.Query(*first.lastUse)) == CompletionStatus::Pending,
+                      "The earlier frame escaped the gate during cancellation");
         RequireInvalidUsage(device.WriteBuffer(firstBuffer, kOtherRangeOffset, unusedByte),
                             "Cancel released the earlier in-flight reference");
         Check(device.WriteBuffer(otherBuffer, kOtherRangeOffset, unusedByte));
         Check(device.WriteBuffer(otherBuffer, kSourceOffset, otherBytes));
         const auto cancelledError =
             Take<RhiError>(device.MapReadback(cancelledResult.GetHandle(), cancelledRecord));
-        Require(cancelledError.kind == RhiErrorKind::InvalidUsage,
-                "The cancelled Dynamic copy could still be mapped");
+        core::Require(cancelledError.kind == RhiErrorKind::InvalidUsage,
+                      "The cancelled Dynamic copy could still be mapped");
 
         auto otherList = Take(queue.Begin());
         const auto otherRecord = RecordCopy(otherList, other, otherResult, otherBytes.size());
         other.lastUse = Take(queue.Submit(std::move(otherList)));
-        Require(other.lastUse->GetValue() == first.lastUse->GetValue() + 1,
-                "The cancelled list consumed a completion point");
+        core::Require(other.lastUse->GetValue() == first.lastUse->GetValue() + 1,
+                      "The cancelled list consumed a completion point");
         hooks.release();
-        Require(Take(queue.Wait(*first.lastUse, kWaitNs)) == CompletionStatus::Completed,
-                "The first frame did not complete after the gate was released");
+        core::Require(Take(queue.Wait(*first.lastUse, kWaitNs)) == CompletionStatus::Completed,
+                      "The first frame did not complete after the gate was released");
         CheckBytes(device, firstResult, firstRecord, firstBytes);
-        Require(Take(queue.Wait(*other.lastUse, kWaitNs)) == CompletionStatus::Completed,
-                "The second frame did not complete after the gate was released");
+        core::Require(Take(queue.Wait(*other.lastUse, kWaitNs)) == CompletionStatus::Completed,
+                      "The second frame did not complete after the gate was released");
         CheckBytes(device, otherResult, otherRecord, otherBytes);
 
         Check(device.WriteBuffer(firstBuffer, kOtherRangeOffset, unusedByte));
@@ -133,10 +136,10 @@ namespace origo::rhi::tests
         auto reused = Take(queue.Begin());
         const auto reusedRecord = RecordCopy(reused, first, reusedResult, reusedBytes.size());
         first.lastUse = Take(queue.Submit(std::move(reused)));
-        Require(first.lastUse->GetValue() == other.lastUse->GetValue() + 1,
-                "The reused slot did not save a new completion point");
-        Require(Take(queue.Wait(*first.lastUse, kWaitNs)) == CompletionStatus::Completed,
-                "The reused slot did not complete");
+        core::Require(first.lastUse->GetValue() == other.lastUse->GetValue() + 1,
+                      "The reused slot did not save a new completion point");
+        core::Require(Take(queue.Wait(*first.lastUse, kWaitNs)) == CompletionStatus::Completed,
+                      "The reused slot did not complete");
         CheckBytes(device, reusedResult, reusedRecord, reusedBytes);
         std::cout << "Dynamic frame slots: passed (pending, in flight, cancelled, completed and "
                      "reused)\n";

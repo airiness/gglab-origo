@@ -1,8 +1,9 @@
+#include <origo/core/Require.h>
 #include <origo/rhi/AdapterSelection.h>
 
+#include <exception>
 #include <iostream>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,14 +19,6 @@ namespace
     // A LowPart of 0x0000ea89 and a HighPart of zero.
     constexpr rhi::AdapterLuid kLuidA{0x89, 0xea, 0, 0, 0, 0, 0, 0};
     constexpr rhi::AdapterLuid kLuidB{0x1c, 0xea, 0x01, 0, 0, 0, 0, 0};
-
-    void Require(bool condition, const std::string& message)
-    {
-        if (!condition)
-        {
-            throw std::runtime_error(message);
-        }
-    }
 
     rhi::AdapterCandidate Candidate(std::string name, AdapterKind kind,
                                     std::optional<rhi::AdapterUuid> uuid,
@@ -63,25 +56,30 @@ namespace
     void RequireFailure(const rhi::AdapterSelection& selection, const std::string& message)
     {
         const auto error = rhi::DescribeSelectionFailure(selection, "test device");
-        Require(error.message == message, "failure message: " + error.message);
+        origo::core::Require(error.message == message, "failure message: " + error.message);
     }
 
     void CheckRequestText()
     {
         const std::string uuid = "0a000000-0000-0000-0000-000000000001";
         const auto parsedUuid = rhi::ParseAdapterRequest(uuid);
-        Require(parsedUuid && *parsedUuid == rhi::AdapterRequest{kUuidA}, "UUID request");
-        Require(rhi::FormatAdapterRequest(*parsedUuid) == uuid, "UUID request round trip");
+        origo::core::Require(parsedUuid && *parsedUuid == rhi::AdapterRequest{kUuidA},
+                             "UUID request");
+        origo::core::Require(rhi::FormatAdapterRequest(*parsedUuid) == uuid,
+                             "UUID request round trip");
 
         const auto parsedLuid = rhi::ParseAdapterRequest("luid:89ea000000000000");
-        Require(parsedLuid && *parsedLuid == rhi::AdapterRequest{kLuidA}, "LUID request");
-        Require(rhi::FormatAdapterRequest(*parsedLuid) == "luid:89ea000000000000",
-                "LUID request round trip");
-        Require(rhi::FormatAdapterLuid(kLuidB) == "1cea010000000000", "LUID byte layout");
+        origo::core::Require(parsedLuid && *parsedLuid == rhi::AdapterRequest{kLuidA},
+                             "LUID request");
+        origo::core::Require(rhi::FormatAdapterRequest(*parsedLuid) == "luid:89ea000000000000",
+                             "LUID request round trip");
+        origo::core::Require(rhi::FormatAdapterLuid(kLuidB) == "1cea010000000000",
+                             "LUID byte layout");
 
         // Uppercase digits are accepted and written back in lowercase.
         const auto upper = rhi::ParseAdapterRequest("luid:89EA000000000000");
-        Require(upper && *upper == rhi::AdapterRequest{kLuidA}, "uppercase LUID request");
+        origo::core::Require(upper && *upper == rhi::AdapterRequest{kLuidA},
+                             "uppercase LUID request");
 
         for (const char* text :
              {"", "luid:", "luid:89ea00000000000", "luid:89ea0000000000000",
@@ -90,7 +88,8 @@ namespace
               "0a000000-0000-0000-0000-0000000000011", "0a000000-0000-0000-00000-00000000001",
               "0a000000 0000-0000-0000-000000000001"})
         {
-            Require(!rhi::ParseAdapterRequest(text), std::string("accepted request: ") + text);
+            origo::core::Require(!rhi::ParseAdapterRequest(text),
+                                 std::string("accepted request: ") + text);
         }
     }
 
@@ -105,9 +104,10 @@ namespace
             Candidate("discrete-a1", AdapterKind::Discrete, kUuidA, kLuidB),
             Candidate("discrete-a2", AdapterKind::Discrete, kUuidA, {}),
         });
-        Require(Names(vulkan) == "discrete-a1 discrete-a2 discrete-b integrated other",
-                "UUID order: " + Names(vulkan));
-        Require(Attempts(vulkan) == Names(vulkan), "automatic attempts: " + Attempts(vulkan));
+        origo::core::Require(Names(vulkan) == "discrete-a1 discrete-a2 discrete-b integrated other",
+                             "UUID order: " + Names(vulkan));
+        origo::core::Require(Attempts(vulkan) == Names(vulkan),
+                             "automatic attempts: " + Attempts(vulkan));
 
         // D3D12 candidates have no UUID and sort by LUID bytes within a kind.
         auto d3d12 = rhi::SelectAdapters({
@@ -115,7 +115,8 @@ namespace
             Candidate("discrete-a", AdapterKind::Discrete, {}, kLuidA),
             Candidate("discrete-b", AdapterKind::Discrete, {}, kLuidB),
         });
-        Require(Names(d3d12) == "discrete-b discrete-a integrated", "LUID order: " + Names(d3d12));
+        origo::core::Require(Names(d3d12) == "discrete-b discrete-a integrated",
+                             "LUID order: " + Names(d3d12));
     }
 
     void CheckRequests()
@@ -128,28 +129,29 @@ namespace
 
         // A UUID request keeps every adapter with that UUID.
         const auto byUuid = rhi::SelectAdapters(candidates, kUuidA);
-        Require(Attempts(byUuid) == "first second", "UUID attempts: " + Attempts(byUuid));
+        origo::core::Require(Attempts(byUuid) == "first second",
+                             "UUID attempts: " + Attempts(byUuid));
 
         // A LUID request skips an adapter whose driver reports no valid LUID.
         const auto byLuid = rhi::SelectAdapters(candidates, kLuidA);
-        Require(Attempts(byLuid) == "first", "LUID attempts: " + Attempts(byLuid));
+        origo::core::Require(Attempts(byLuid) == "first", "LUID attempts: " + Attempts(byLuid));
 
         const auto missing = rhi::SelectAdapters(candidates, rhi::AdapterLuid{1});
-        Require(missing.attempts.empty(), "missing LUID has attempts");
+        origo::core::Require(missing.attempts.empty(), "missing LUID has attempts");
         RequireFailure(missing, "requested adapter LUID not found");
 
         // An ambiguous LUID request tries no adapter, even one that would pass.
         auto duplicated = candidates;
         duplicated[1].adapter.deviceLuid = kLuidA;
         const auto ambiguous = rhi::SelectAdapters(duplicated, kLuidA);
-        Require(ambiguous.attempts.empty(), "ambiguous LUID has attempts");
+        origo::core::Require(ambiguous.attempts.empty(), "ambiguous LUID has attempts");
         RequireFailure(ambiguous, "requested adapter LUID matches more than one adapter");
 
         // A rejected adapter still matches the request but is not attempted.
         auto rejected = candidates;
         rejected[2].rejectionReasons.push_back("no graphics queue");
         const auto byRejected = rhi::SelectAdapters(rejected, kLuidB);
-        Require(byRejected.attempts.empty(), "rejected LUID has attempts");
+        origo::core::Require(byRejected.attempts.empty(), "rejected LUID has attempts");
         RequireFailure(byRejected, "requested adapter does not meet the test device requirements");
     }
 }

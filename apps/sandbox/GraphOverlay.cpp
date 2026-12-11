@@ -5,6 +5,7 @@
 #include "shaders/GraphCompositeAbi.h"
 
 #include <SandboxOverlay/Composite.h>
+#include <origo/core/Require.h>
 #include <origo/devtools/GraphInspector.h>
 #include <origo/devtools/ImGuiInput.h>
 
@@ -17,14 +18,6 @@ namespace origo::sandbox
     {
         constexpr uint64_t kWaitNs = 5'000'000'000;
 
-        void Require(bool success, const char* message)
-        {
-            if (!success)
-            {
-                throw std::runtime_error(message);
-            }
-        }
-
         void Check(const std::optional<rhi::RhiError>& error)
         {
             if (error)
@@ -35,9 +28,9 @@ namespace origo::sandbox
 
         void Wait(rhi::Device& device, rhi::SyncPoint point)
         {
-            Require(Take(device.GetGraphicsQueue().Wait(point, kWaitNs)) ==
-                        rhi::CompletionStatus::Completed,
-                    "graph overlay frame did not complete");
+            core::Require(Take(device.GetGraphicsQueue().Wait(point, kWaitNs)) ==
+                              rhi::CompletionStatus::Completed,
+                          "graph overlay frame did not complete");
         }
 
     }

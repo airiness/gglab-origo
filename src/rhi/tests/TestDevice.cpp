@@ -1,3 +1,4 @@
+#include <origo/core/Require.h>
 #include <origo/rhi/test/TestDevice.h>
 
 #include "ContractTestSupport.h"
@@ -32,7 +33,7 @@ namespace origo::rhi::test
     Swapchain TestDevice::MakeSwapchain(Extent2D extent)
     {
         auto& impl = *m_Impl;
-        tests::Require(impl.surface.has_value(), "presentation is disabled on this test device");
+        core::Require(impl.surface.has_value(), "presentation is disabled on this test device");
         return tests::Take(Swapchain::Create(impl.device, impl.device.GetGraphicsQueue(),
                                              *impl.surface, {extent}));
     }

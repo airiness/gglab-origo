@@ -3,6 +3,7 @@
 #include "ReverseZShared.h"
 
 #include <BindlessProbe/ReverseZ.h>
+#include <origo/core/Require.h>
 #include <origo/math/Math.h>
 
 #include <bit>
@@ -23,7 +24,6 @@ namespace origo::rhi::test
         using drawprobe::Pixel;
         using drawprobe::TakeShader;
         using tests::Check;
-        using tests::Require;
         using tests::Take;
         namespace ids = shader::ids::BindlessProbe::ReverseZ;
 
@@ -104,7 +104,7 @@ namespace origo::rhi::test
             const auto depth = std::bit_cast<float>(bits);
             const auto result =
                 std::format("GPU {} depth ({},{}) = {} (0x{:08x})", label, x, y, depth, bits);
-            Require(depth == expected, result + " did not match the expected depth");
+            core::Require(depth == expected, result + " did not match the expected depth");
             std::cout << result << '\n';
         }
     }
@@ -117,8 +117,9 @@ namespace origo::rhi::test
         const auto farClip = projection * glm::vec4{0, 0, -kFar, 1};
         const float nearDepth = nearClip.z / nearClip.w;
         const float farDepth = farClip.z / farClip.w;
-        Require(nearClip.w == kNear && farClip.w == kFar && nearDepth == 1.0f && farDepth == 0.25f,
-                "reverse-Z projection did not map the near and far samples");
+        core::Require(nearClip.w == kNear && farClip.w == kFar && nearDepth == 1.0f &&
+                          farDepth == 0.25f,
+                      "reverse-Z projection did not map the near and far samples");
         std::cout << "CPU reverse-Z depths: near " << nearDepth << ", far " << farDepth << '\n';
         const ReverseZPass pass{
             std::bit_cast<shader::ColumnMajorFloat4x4>(math::ToColumnMajorArray(projection))};
@@ -204,9 +205,9 @@ namespace origo::rhi::test
             records.push_back(result.Copy(list, layout));
         }
         const auto point = Take(queue.Submit(std::move(list)));
-        Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
-                    CompletionStatus::Completed,
-                "reverse-Z probe timed out");
+        core::Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
+                          CompletionStatus::Completed,
+                      "reverse-Z probe timed out");
 
         for (size_t index = 0; index < cases.size(); ++index)
         {

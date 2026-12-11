@@ -2,6 +2,8 @@
 #include "BindlessProbeShared.h"
 #include "DrawProbeSupport.h"
 
+#include <origo/core/Require.h>
+
 #include <BindlessProbe/DrawGeneratedVertices.h>
 #include <BindlessProbe/GenerateVertices.h>
 #include <vector>
@@ -19,7 +21,6 @@ namespace origo::rhi::test
         using drawprobe::Pixel;
         using drawprobe::TakeShader;
         using tests::Check;
-        using tests::Require;
         using tests::Take;
         namespace generate = shader::ids::BindlessProbe::GenerateVertices;
         namespace draw = shader::ids::BindlessProbe::DrawGeneratedVertices;
@@ -129,9 +130,9 @@ namespace origo::rhi::test
         }
         const std::array records{targets[0].Copy(list, layout), targets[1].Copy(list, layout)};
         const auto point = Take(queue.Submit(std::move(list)));
-        Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
-                    CompletionStatus::Completed,
-                "generated vertices probe timed out");
+        core::Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
+                          CompletionStatus::Completed,
+                      "generated vertices probe timed out");
         std::cout << "Dispatch A -> Draw A -> Dispatch B -> Draw B completed at graphics timeline "
                   << point.GetValue() << '\n';
         constexpr Pixel cyan{0, 255, 255, 255};
@@ -231,9 +232,9 @@ namespace origo::rhi::test
             records.push_back(targets[index].Copy(list, layout));
         }
         const auto point = Take(queue.Submit(std::move(list)));
-        Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
-                    CompletionStatus::Completed,
-                "vertex pulling probe timed out");
+        core::Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
+                          CompletionStatus::Completed,
+                      "vertex pulling probe timed out");
         std::array<size_t, cases.size()> coverage{};
         for (size_t index = 0; index < cases.size(); ++index)
         {
@@ -257,23 +258,23 @@ namespace origo::rhi::test
                     const bool covered = std::ranges::equal(pixel, red);
                     if (covered)
                     {
-                        Require(x >= clip.x && x < clip.x + clip.width && y >= clip.y &&
-                                    y < clip.y + clip.height,
-                                "vertex pulling produced coverage outside the scissor");
+                        core::Require(x >= clip.x && x < clip.x + clip.width && y >= clip.y &&
+                                          y < clip.y + clip.height,
+                                      "vertex pulling produced coverage outside the scissor");
                         ++coverage[index];
                     }
                     else
                     {
-                        Require(std::ranges::equal(pixel, black),
-                                "vertex pulling produced an unexpected color");
+                        core::Require(std::ranges::equal(pixel, black),
+                                      "vertex pulling produced an unexpected color");
                     }
                 }
             }
             std::cout << raster.label << " covered pixels: " << coverage[index] << '\n';
         }
         const auto [forwardCoverage, reversedCoverage, scissoredCoverage, movedCoverage] = coverage;
-        Require(reversedCoverage == 0 && scissoredCoverage > 0 &&
-                    scissoredCoverage < forwardCoverage && movedCoverage == forwardCoverage,
-                "vertex pulling coverage did not match culling, clipping or translation");
+        core::Require(reversedCoverage == 0 && scissoredCoverage > 0 &&
+                          scissoredCoverage < forwardCoverage && movedCoverage == forwardCoverage,
+                      "vertex pulling coverage did not match culling, clipping or translation");
     }
 }

@@ -52,14 +52,6 @@ namespace origo::viewer
         return std::format("{}: {}{}", kind, cause, query);
     }
 
-    inline void Require(bool condition, const char* message)
-    {
-        if (!condition)
-        {
-            throw std::runtime_error(message);
-        }
-    }
-
     template <typename Value, typename... Errors> Value Take(std::variant<Value, Errors...> result)
     {
         return std::visit(

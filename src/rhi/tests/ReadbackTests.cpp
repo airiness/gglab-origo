@@ -1,5 +1,6 @@
 #include "TestExitCode.h"
 
+#include <origo/core/Require.h>
 #include <origo/rhi/Instance.h>
 
 #include <algorithm>
@@ -35,14 +36,6 @@ namespace
     constexpr AccessScope kCopyWrite{PipelineStage::Copy, Access::CopyWrite};
     constexpr AccessScope kHostRead{PipelineStage::Host, Access::HostRead};
 
-    void Require(bool condition, const char* message)
-    {
-        if (!condition)
-        {
-            throw std::runtime_error(message);
-        }
-    }
-
     void Check(const std::optional<rhi::RhiError>& error)
     {
         if (error)
@@ -64,13 +57,15 @@ namespace
     void RequireUsageError(const std::variant<Results...>& result, const char* message)
     {
         const auto* error = std::get_if<rhi::RhiError>(&result);
-        Require(error && error->kind == rhi::RhiErrorKind::InvalidUsage, message);
+        origo::core::Require(error && error->kind == rhi::RhiErrorKind::InvalidUsage, message);
     }
 
     void Wait(rhi::Queue& queue, rhi::SyncPoint point)
     {
-        Require(Take(queue.Wait(point, kWaitNs)) == CompletionStatus::Completed, "Wait timed out");
-        Require(Take(queue.Query(point)) == CompletionStatus::Completed, "Point was not completed");
+        origo::core::Require(Take(queue.Wait(point, kWaitNs)) == CompletionStatus::Completed,
+                             "Wait timed out");
+        origo::core::Require(Take(queue.Query(point)) == CompletionStatus::Completed,
+                             "Point was not completed");
     }
 
     rhi::ReadbackRecord Copy(rhi::CommandList& list, rhi::TextureHandle target,
@@ -85,25 +80,25 @@ namespace
     {
         constexpr std::array red{std::byte{255}, std::byte{0}, std::byte{0}, std::byte{255}};
         const auto layout = mapped.GetLayout();
-        Require(layout.offsetBytes == expected.offsetBytes &&
-                    layout.rowPitchBytes == expected.rowPitchBytes,
-                "Mapped layout differs from recorded copy");
+        origo::core::Require(layout.offsetBytes == expected.offsetBytes &&
+                                 layout.rowPitchBytes == expected.rowPitchBytes,
+                             "Mapped layout differs from recorded copy");
         const auto bytes = mapped.GetBytes();
         const auto desc = mapped.GetTextureDesc();
         const auto textureCopy = mapped.GetTextureCopy();
-        Require(mapped.GetOffsetBytes() == expected.offsetBytes && textureCopy &&
-                    textureCopy->layout.offsetBytes == layout.offsetBytes &&
-                    textureCopy->layout.rowPitchBytes == layout.rowPitchBytes &&
-                    textureCopy->texture.width == desc.width &&
-                    textureCopy->texture.height == desc.height,
-                "Texture metadata differs from the compatibility accessors");
+        origo::core::Require(mapped.GetOffsetBytes() == expected.offsetBytes && textureCopy &&
+                                 textureCopy->layout.offsetBytes == layout.offsetBytes &&
+                                 textureCopy->layout.rowPitchBytes == layout.rowPitchBytes &&
+                                 textureCopy->texture.width == desc.width &&
+                                 textureCopy->texture.height == desc.height,
+                             "Texture metadata differs from the compatibility accessors");
         for (size_t row = 0; row < desc.height; ++row)
         {
             for (size_t col = 0; col < desc.width; ++col)
             {
                 const size_t offset = row * layout.rowPitchBytes + col * red.size();
-                Require(std::ranges::equal(bytes.subspan(offset, red.size()), red),
-                        "Padded readback did not contain the clear color");
+                origo::core::Require(std::ranges::equal(bytes.subspan(offset, red.size()), red),
+                                     "Padded readback did not contain the clear color");
             }
         }
     }
@@ -128,7 +123,7 @@ namespace
         RequireUsageError(device.MapReadback(buffer.GetHandle(), red),
                           "Unsubmitted copy could be mapped");
         auto point = Take(queue.Submit(std::move(list)));
-        Require(point.GetValue() == 1, "First submitted point was not 1");
+        origo::core::Require(point.GetValue() == 1, "First submitted point was not 1");
         Wait(queue, point);
         RequireUsageError(device.MapReadback(other.GetHandle(), red),
                           "Record from another buffer was accepted");
@@ -139,7 +134,8 @@ namespace
             auto next = Take(queue.Begin());
             RequireUsageError(next.CopyTextureToBuffer(target, buffer.GetHandle(), layout),
                               "Copy into a mapped buffer was accepted");
-            Require(!Take(queue.Cancel(std::move(next))), "Unused reservation was submitted");
+            origo::core::Require(!Take(queue.Cancel(std::move(next))),
+                                 "Unused reservation was submitted");
         }
 
         {
@@ -149,10 +145,11 @@ namespace
             Check(pending.Barrier(buffer.GetHandle(), kCopyWrite, kHostRead));
             const auto denied = device.MapReadback(buffer.GetHandle(), red);
             RequireUsageError(denied, "A buffer used by a pending list could be mapped");
-            Require(std::get<rhi::RhiError>(denied).message ==
-                        "buffer is referenced by a pending list",
-                    "The pending buffer use was not reported");
-            Require(!Take(queue.Cancel(std::move(pending))), "Barrier-only list was submitted");
+            origo::core::Require(std::get<rhi::RhiError>(denied).message ==
+                                     "buffer is referenced by a pending list",
+                                 "The pending buffer use was not reported");
+            origo::core::Require(!Take(queue.Cancel(std::move(pending))),
+                                 "Barrier-only list was submitted");
             CheckPixels(Take(device.MapReadback(buffer.GetHandle(), red)), layout);
         }
 
@@ -160,7 +157,7 @@ namespace
         const auto newer = Copy(next, target, buffer.GetHandle(), layout);
         RequireUsageError(device.MapReadback(buffer.GetHandle(), red),
                           "Old record was accepted after a newer copy was recorded");
-        Require(!Take(queue.Cancel(std::move(next))), "Cancel submitted a signal");
+        origo::core::Require(!Take(queue.Cancel(std::move(next))), "Cancel submitted a signal");
         RequireUsageError(device.MapReadback(buffer.GetHandle(), newer),
                           "Cancelled copy could be mapped");
         RequireUsageError(device.MapReadback(buffer.GetHandle(), red),
@@ -183,7 +180,7 @@ namespace
                           "The logically destroyed texture accepted a new copy");
         std::cout << "Retirement submit: owner dropped" << std::endl;
         const auto submitted = Take(queue.Submit(std::move(list)));
-        Require(submitted.GetValue() == 2, "Unused reservations were not released");
+        origo::core::Require(submitted.GetValue() == 2, "Unused reservations were not released");
         Wait(queue, submitted);
         std::cout << "Retirement submit: completion observed" << std::endl;
         {
@@ -224,18 +221,20 @@ namespace
             // Nothing polls the queue between this query and the cancel.
             inFlightAtCancel = Take(queue.Query(earlierPoint)) == CompletionStatus::Pending;
             buffer.reset();
-            Require(!Take(queue.Cancel(std::move(cancelled))), "Cancel submitted a signal");
+            origo::core::Require(!Take(queue.Cancel(std::move(cancelled))),
+                                 "Cancel submitted a signal");
             std::cout << "Retirement cancel: owner dropped, earlier use "
                       << (inFlightAtCancel ? "pending" : "completed") << std::endl;
             Wait(queue, earlierPoint);
             std::cout << "Retirement cancel: completion observed" << std::endl;
             auto next = Take(queue.Begin());
             const auto released = Take(queue.Submit(std::move(next)));
-            Require(released.GetValue() == earlierPoint.GetValue() + 1,
-                    "Cancel did not release its reservation");
+            origo::core::Require(released.GetValue() == earlierPoint.GetValue() + 1,
+                                 "Cancel did not release its reservation");
             Wait(queue, released);
         }
-        Require(inFlightAtCancel, "The earlier submission completed before every cancel");
+        origo::core::Require(inFlightAtCancel,
+                             "The earlier submission completed before every cancel");
     }
 
     void CheckLinearBytes(rhi::Device& device, rhi::BufferHandle buffer,
@@ -243,9 +242,10 @@ namespace
                           std::span<const std::byte> expected)
     {
         const auto mapping = Take(device.MapReadback(buffer, record));
-        Require(mapping.GetOffsetBytes() == offset && !mapping.GetTextureCopy(),
-                "Linear mapping metadata differs from the recorded range");
-        Require(std::ranges::equal(mapping.GetBytes(), expected), "Linear readback bytes differ");
+        origo::core::Require(mapping.GetOffsetBytes() == offset && !mapping.GetTextureCopy(),
+                             "Linear mapping metadata differs from the recorded range");
+        origo::core::Require(std::ranges::equal(mapping.GetBytes(), expected),
+                             "Linear readback bytes differ");
     }
 
     void CheckLinearReadback(rhi::Device& device)
@@ -331,20 +331,22 @@ namespace
     {
         const auto mapping = Take(device.MapReadback(buffer, record));
         const auto copy = mapping.GetTextureCopy();
-        Require(copy && copy->texture.width == kTransferTarget.width &&
-                    copy->texture.height == kTransferTarget.height &&
-                    copy->texture.format == kTransferTarget.format &&
-                    copy->layout.offsetBytes == layout.offsetBytes &&
-                    copy->layout.rowPitchBytes == layout.rowPitchBytes &&
-                    mapping.GetOffsetBytes() == layout.offsetBytes &&
-                    mapping.GetBytes().size() == expected.size(),
-                "Texture transfer readback metadata differs from its recorded footprint");
+        origo::core::Require(
+            copy && copy->texture.width == kTransferTarget.width &&
+                copy->texture.height == kTransferTarget.height &&
+                copy->texture.format == kTransferTarget.format &&
+                copy->layout.offsetBytes == layout.offsetBytes &&
+                copy->layout.rowPitchBytes == layout.rowPitchBytes &&
+                mapping.GetOffsetBytes() == layout.offsetBytes &&
+                mapping.GetBytes().size() == expected.size(),
+            "Texture transfer readback metadata differs from its recorded footprint");
         for (size_t row = 0; row < kTransferTarget.height; ++row)
         {
             const auto offset = row * layout.rowPitchBytes;
-            Require(std::ranges::equal(mapping.GetBytes().subspan(offset, kTransferRowBytes),
-                                       expected.subspan(offset, kTransferRowBytes)),
-                    "Texture transfer returned different texels");
+            origo::core::Require(
+                std::ranges::equal(mapping.GetBytes().subspan(offset, kTransferRowBytes),
+                                   expected.subspan(offset, kTransferRowBytes)),
+                "Texture transfer returned different texels");
         }
     }
 
@@ -358,8 +360,9 @@ namespace
                                                   footprint.rowPitchBytes};
         const rhi::BufferImageLayout readbackLayout{uint64_t{2} * footprint.offsetAlignment,
                                                     footprint.rowPitchBytes};
-        Require(uploadLayout.offsetBytes && footprint.rowPitchBytes > kTransferRowBytes,
-                "Expected a nonzero offset and padded rows");
+        origo::core::Require(uploadLayout.offsetBytes &&
+                                 footprint.rowPitchBytes > kTransferRowBytes,
+                             "Expected a nonzero offset and padded rows");
         const rhi::BufferDesc uploadDesc{uploadLayout.offsetBytes + footprint.sizeBytes,
                                          MemoryUsage::Upload, BufferUsage::CopySource};
         auto original = Take(device.CreateBuffer(uploadDesc));
@@ -400,8 +403,9 @@ namespace
         Check(consumer.Barrier(target, toSource));
         const auto finalRecord = Copy(consumer, target, finalResult.GetHandle(), readbackLayout);
         const auto consumed = Take(queue.Submit(std::move(consumer)));
-        Require(consumed.GetValue() == produced.GetValue() + 1,
-                "Texture transfer did not use consecutive submissions on the graphics queue");
+        origo::core::Require(
+            consumed.GetValue() == produced.GetValue() + 1,
+            "Texture transfer did not use consecutive submissions on the graphics queue");
         Wait(queue, consumed);
         CheckTexturePayload(device, finalResult.GetHandle(), finalRecord, readbackLayout, after);
         std::cout << "Texture transfer: passed (65x3 RGBA8, upload offset "
@@ -455,8 +459,8 @@ namespace
         Check(list.Barrier(data, computeVertex, computePixel));
         Check(list.Barrier(data, computePixel, constant));
         const auto illegal = list.Barrier(data, {stages, Access::ShaderReadWrite}, sampled);
-        Require(illegal && illegal->kind == rhi::RhiErrorKind::InvalidUsage,
-                "mixed shader stages accepted unordered writes");
+        origo::core::Require(illegal && illegal->kind == rhi::RhiErrorKind::InvalidUsage,
+                             "mixed shader stages accepted unordered writes");
         Check(list.Barrier(data, constant, kCopyWrite));
         Wait(queue, Take(queue.Submit(std::move(list))));
         CheckTexturePayload(device, readback.GetHandle(), record, layout, payload);
@@ -530,9 +534,10 @@ namespace
         {
             auto owned = Take(device.CreateBuffer(desc));
             const auto saved = Take(device.GetBufferDesc(owned.GetHandle()));
-            Require(saved.sizeBytes == desc.sizeBytes && saved.memoryUsage == desc.memoryUsage &&
-                        saved.usage == desc.usage && saved.debugName == desc.debugName,
-                    "Buffer description differs from its creation fields");
+            origo::core::Require(saved.sizeBytes == desc.sizeBytes &&
+                                     saved.memoryUsage == desc.memoryUsage &&
+                                     saved.usage == desc.usage && saved.debugName == desc.debugName,
+                                 "Buffer description differs from its creation fields");
         }
         for (const auto usage :
              {rhi::TextureUsage::ColorAttachment, rhi::TextureUsage::CopySource,
@@ -544,10 +549,10 @@ namespace
             desc.debugName = "Single-usage offscreen texture";
             auto owned = Take(device.CreateTexture(desc));
             const auto saved = Take(device.GetTextureDesc(owned.GetHandle()));
-            Require(saved.width == desc.width && saved.height == desc.height &&
-                        saved.format == desc.format && saved.usage == usage &&
-                        saved.debugName == desc.debugName,
-                    "Texture description differs from its creation fields");
+            origo::core::Require(saved.width == desc.width && saved.height == desc.height &&
+                                     saved.format == desc.format && saved.usage == usage &&
+                                     saved.debugName == desc.debugName,
+                                 "Texture description differs from its creation fields");
         }
     }
 
@@ -561,11 +566,12 @@ namespace
         auto& queue = other.GetGraphicsQueue();
         auto list = Take(queue.Begin());
         const auto invalid = list.BeginRendering(source.GetHandle(), {1.0f, 0.0f, 0.0f, 1.0f});
-        Require(invalid && invalid->kind == rhi::RhiErrorKind::InvalidUsage,
-                "A second device on the same adapter recorded with a foreign handle");
-        Require(!Take(queue.Cancel(std::move(list))), "Unused reservation was submitted");
-        Require(Take(other.GetTextureDesc(target.GetHandle())).width == kTarget.width,
-                "The new device rejected its own handle");
+        origo::core::Require(invalid && invalid->kind == rhi::RhiErrorKind::InvalidUsage,
+                             "A second device on the same adapter recorded with a foreign handle");
+        origo::core::Require(!Take(queue.Cancel(std::move(list))),
+                             "Unused reservation was submitted");
+        origo::core::Require(Take(other.GetTextureDesc(target.GetHandle())).width == kTarget.width,
+                             "The new device rejected its own handle");
         target.Reset();
         Check(std::move(other).Shutdown());
     }
@@ -608,7 +614,8 @@ int main(int argc, char** argv)
             else if (arg == "--adapter" && index + 1 < argc)
             {
                 adapter = rhi::ParseAdapterRequest(argv[++index]);
-                Require(adapter.has_value(), "Expected an adapter UUID or luid:<16 hex digits>");
+                origo::core::Require(adapter.has_value(),
+                                     "Expected an adapter UUID or luid:<16 hex digits>");
             }
             else
             {

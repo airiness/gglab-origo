@@ -2,6 +2,8 @@
 
 #include "ViewerError.h"
 
+#include <origo/core/Require.h>
+
 #include <iostream>
 
 namespace origo::viewer
@@ -18,7 +20,7 @@ namespace origo::viewer
                               bool inspect, devtools::ImGuiRenderer* renderer,
                               const ImDrawData* draws)
     {
-        Require(!IsPending(), "Output submission still holds a swapchain image");
+        core::Require(!IsPending(), "Output submission still holds a swapchain image");
         const auto& publication = view.publication;
         m_SceneSequenceWithoutOutput = publication.sequence;
         m_AcquireStatus.reset();
@@ -36,8 +38,8 @@ namespace origo::viewer
             {target, info.extent, info.format, render::SceneOutputEncoding::Srgb}));
         const auto source = imports.front();
         const auto producer = source.state.get().GetLastUse();
-        Require(producer && producer->GetValue() == publication.point.GetValue(),
-                "Output source point does not match its scene submission");
+        core::Require(producer && producer->GetValue() == publication.point.GetValue(),
+                      "Output source point does not match its scene submission");
         std::optional<devtools::ImGuiDrawPass> overlay;
         if (renderer && draws)
         {
@@ -52,9 +54,9 @@ namespace origo::viewer
         graph.Export(color.version, {rg::Usage::Present}, rg::TextureRange{});
         const auto plan = Take(graph.Compile(kAttachments));
         const auto& ranges = plan.GetResources()[source.resource].initial.ranges;
-        Require(ranges.size() == 1 && ranges.front().contentRevision &&
-                    *ranges.front().contentRevision == view.color.GetContentRevision(),
-                "Output did not import the submitted Scene Color revision");
+        core::Require(ranges.size() == 1 && ranges.front().contentRevision &&
+                          *ranges.front().contentRevision == view.color.GetContentRevision(),
+                      "Output did not import the submitted Scene Color revision");
         auto pending = std::make_unique<OutputSubmission>(
             OutputSubmission{publication.sceneId,
                              publication.sequence,

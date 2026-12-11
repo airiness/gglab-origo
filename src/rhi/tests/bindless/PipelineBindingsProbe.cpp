@@ -4,6 +4,7 @@
 #include "RhiTestAccess.h"
 
 #include <BindlessProbe/PipelineBindings.h>
+#include <origo/core/Require.h>
 #include <origo/shader/ShaderContainer.h>
 
 #include <cstring>
@@ -14,7 +15,6 @@ namespace origo::rhi::test
     namespace
     {
         using tests::Check;
-        using tests::Require;
         using tests::Take;
         namespace ids = shader::ids::BindlessProbe::PipelineBindings;
         static_assert(ids::kDefaultFragmentPassSizeBytes == sizeof(BindlessProbeAbi::PassData) &&
@@ -121,8 +121,8 @@ namespace origo::rhi::test
                 const auto [pass, push, srv] = input.markers;
                 const auto expected =
                     uint32_t{pass} | (uint32_t{push} << 8) | (uint32_t{srv} << 16);
-                Require(actual == expected,
-                        std::format("{} expected 0x{:06x}, got 0x{:06x}", label, expected, actual));
+                core::Require(actual == expected, std::format("{} expected 0x{:06x}, got 0x{:06x}",
+                                                              label, expected, actual));
                 input.Print(label);
             }
 
@@ -178,10 +178,11 @@ namespace origo::rhi::test
                     {
                         const size_t offset =
                             size_t{y} * footprint.rowPitchBytes + x * expected.size();
-                        Require(std::ranges::equal(
-                                    mapped.GetBytes().subspan(offset, expected.size()), expected),
-                                std::format("{} pixel ({},{}) differs from ({},{},{},255)", label,
-                                            x, y, pass, push, srv));
+                        core::Require(
+                            std::ranges::equal(mapped.GetBytes().subspan(offset, expected.size()),
+                                               expected),
+                            std::format("{} pixel ({},{}) differs from ({},{},{},255)", label, x, y,
+                                        pass, push, srv));
                     }
                 }
                 input.Print(label);
@@ -196,9 +197,9 @@ namespace origo::rhi::test
         void SubmitAndWait(Queue& queue, CommandList&& list, std::string_view sequence)
         {
             const auto point = Take(queue.Submit(std::move(list)));
-            Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
-                        CompletionStatus::Completed,
-                    std::format("{} timed out", sequence));
+            core::Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
+                              CompletionStatus::Completed,
+                          std::format("{} timed out", sequence));
             std::cout << sequence << " completed at graphics timeline " << point.GetValue() << '\n';
         }
     }
@@ -258,8 +259,8 @@ namespace origo::rhi::test
         b.Verify(device, resultB, "Dispatch B");
 
         auto second = Take(queue.Begin());
-        Require(&detail::RhiTestAccess::GetCommands(queue) == storage,
-                "Second list did not reuse the completed command storage");
+        core::Require(&detail::RhiTestAccess::GetCommands(queue) == storage,
+                      "Second list did not reuse the completed command storage");
         const auto pixelsC = drawC.Record(second, graphics.GetHandle());
         const auto resultC = c.Record(second, compute.GetHandle());
         const auto pixelsD = drawD.Record(second, graphics.GetHandle());

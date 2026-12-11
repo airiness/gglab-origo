@@ -1,5 +1,7 @@
 #include "SceneTestSupport.h"
 
+#include <origo/core/Require.h>
+
 #include <array>
 #include <limits>
 
@@ -36,8 +38,8 @@ namespace origo::render::test
         {
             auto& state = RenderSceneTestAccess::Edit(scene);
             const auto candidate = Take(state.Freeze(), "Freeze failed before submission");
-            Require(!state.Settle(candidate, {Status::Submitted, {kGraphics, value}}),
-                    "Scene submission failed");
+            core::Require(!state.Settle(candidate, {Status::Submitted, {kGraphics, value}}),
+                          "Scene submission failed");
         }
 
         template <typename Result> bool HasError(const Result& result, SceneErrorKind kind)
@@ -50,8 +52,8 @@ namespace origo::render::test
                         uint32_t free)
         {
             const auto stats = allocator.GetStats();
-            Require(stats.live == live && stats.retiring == retiring && stats.free == free,
-                    "Live, retiring and free ranges must partition the map once");
+            core::Require(stats.live == live && stats.retiring == retiring && stats.free == free,
+                          "Live, retiring and free ranges must partition the map once");
         }
 
         // Reserve the two blockers around the three possible mappings of one instance.
@@ -70,7 +72,8 @@ namespace origo::render::test
                 MakeInstance(scene, single);                 // Blocker [1, 2)
                 const auto hole = MakeInstance(scene, pair); // Temporarily occupy [2, 4)
                 MakeInstance(scene, single);                 // Blocker [4, 5)
-                Require(!scene.DestroyInstance(hole), "The unpublished range must be relinquished");
+                core::Require(!scene.DestroyInstance(hole),
+                              "The unpublished range must be relinquished");
                 Submit(scene, 1);
             }
         };
@@ -86,95 +89,101 @@ namespace origo::render::test
             const auto blue = Take(scene.CreateMaterial({{0, 0, 1, 1}}), "Blue creation failed");
             const auto geometry = MakeGeometry(scene, {red, red});
             const auto instance = MakeInstance(scene, geometry);
-            Require(HasError(state.BorrowPublished(), SceneErrorKind::InvalidScene),
-                    "There must be no readable publication before the first admission");
+            core::Require(HasError(state.BorrowPublished(), SceneErrorKind::InvalidScene),
+                          "There must be no readable publication before the first admission");
             glm::mat4 transform{1.0f};
             for (float x : {1.0f, 2.0f, 3.0f})
             {
                 transform[3][0] = x;
-                Require(!scene.SetTransform(instance, transform), "Pre-freeze edit failed");
+                core::Require(!scene.SetTransform(instance, transform), "Pre-freeze edit failed");
             }
-            Require(!scene.SetMaterialOverride(instance, 0, blue), "Blue override failed");
+            core::Require(!scene.SetMaterialOverride(instance, 0, blue), "Blue override failed");
             const auto frozenRevision = state.acceptedRevision;
             const auto candidate = Take(state.Freeze(), "First freeze failed");
             const auto& update = candidate.Get();
-            Require(update.revision == frozenRevision && update.instances.size() == 1 &&
-                        update.instances[0].record.objectToWorld[3][0] == 3 &&
-                        update.materialMaps.size() == 2 && update.materialMaps[0].slot == 0 &&
-                        update.materialMaps[0].materialSlot == blue.GetSlot(),
-                    "Freeze must coalesce edits and record the latest value and physical target");
-            Require(HasError(state.Freeze(), SceneErrorKind::InUse),
-                    "A scene must have at most one pending candidate");
+            core::Require(
+                update.revision == frozenRevision && update.instances.size() == 1 &&
+                    update.instances[0].record.objectToWorld[3][0] == 3 &&
+                    update.materialMaps.size() == 2 && update.materialMaps[0].slot == 0 &&
+                    update.materialMaps[0].materialSlot == blue.GetSlot(),
+                "Freeze must coalesce edits and record the latest value and physical target");
+            core::Require(HasError(state.Freeze(), SceneErrorKind::InUse),
+                          "A scene must have at most one pending candidate");
 
             transform[3][0] = 4;
-            Require(!scene.SetTransform(instance, transform) &&
-                        !scene.SetMaterialOverride(instance, 0, red),
-                    "Post-freeze edit failed");
+            core::Require(!scene.SetTransform(instance, transform) &&
+                              !scene.SetMaterialOverride(instance, 0, red),
+                          "Post-freeze edit failed");
             const auto nextRevision = state.acceptedRevision;
             const auto& slot = state.instances[instance.GetSlot()];
             const auto newObjectStamp = slot.dirtyRevision;
             const auto newSectionStamp = slot.value->sections[0].dirtyRevision;
-            Require(update.instances[0].record.objectToWorld[3][0] == 3 &&
-                        update.materialMaps[0].materialSlot == blue.GetSlot(),
-                    "Editing the accepted scene must not change the frozen payload");
+            core::Require(update.instances[0].record.objectToWorld[3][0] == 3 &&
+                              update.materialMaps[0].materialSlot == blue.GetSlot(),
+                          "Editing the accepted scene must not change the frozen payload");
 
             if (outcome == Status::NotEnqueued)
             {
-                Require(!state.Settle(candidate, {outcome}) && !state.published &&
-                            state.sceneSubmissionSequence == 0 &&
-                            HasError(state.Freeze(), SceneErrorKind::InUse),
-                        "A retry must retain the original unpublished candidate");
+                core::Require(!state.Settle(candidate, {outcome}) && !state.published &&
+                                  state.sceneSubmissionSequence == 0 &&
+                                  HasError(state.Freeze(), SceneErrorKind::InUse),
+                              "A retry must retain the original unpublished candidate");
             }
             if (outcome == Status::Cancelled)
             {
-                Require(
+                core::Require(
                     !state.Settle(candidate, {Status::CancelOnly}) &&
                         state.Settle(candidate, {Status::Submitted, {kGraphics, 1}}).has_value(),
                     "A close failure must allow cancellation only");
-                Require(!state.Settle(candidate, {Status::CancelPending, {kGraphics, 9}}) &&
-                            HasError(state.Freeze(), SceneErrorKind::InUse),
-                        "A cancellation signal awaiting confirmation must keep the candidate");
-                Require(!state.Settle(candidate, {outcome, {kGraphics, 9}}) && !state.published &&
-                            state.sceneSubmissionSequence == 0,
-                        "Cancellation must not publish the candidate or advance the sequence");
+                core::Require(
+                    !state.Settle(candidate, {Status::CancelPending, {kGraphics, 9}}) &&
+                        HasError(state.Freeze(), SceneErrorKind::InUse),
+                    "A cancellation signal awaiting confirmation must keep the candidate");
+                core::Require(
+                    !state.Settle(candidate, {outcome, {kGraphics, 9}}) && !state.published &&
+                        state.sceneSubmissionSequence == 0,
+                    "Cancellation must not publish the candidate or advance the sequence");
             }
             else
             {
-                Require(!state.Settle(candidate, {Status::Submitted, {kGraphics, 1}}) &&
-                            state.published && state.published->revision == frozenRevision &&
-                            state.sceneSubmissionSequence == 1 &&
-                            slot.value->sections[1].dirtyRevision == 0,
-                        "Admission must publish the frozen revision and clear matching stamps");
+                core::Require(
+                    !state.Settle(candidate, {Status::Submitted, {kGraphics, 1}}) &&
+                        state.published && state.published->revision == frozenRevision &&
+                        state.sceneSubmissionSequence == 1 &&
+                        slot.value->sections[1].dirtyRevision == 0,
+                    "Admission must publish the frozen revision and clear matching stamps");
             }
-            Require(slot.dirtyRevision == newObjectStamp &&
-                        slot.value->sections[0].dirtyRevision == newSectionStamp,
-                    "New object and section stamps must survive settlement of the older candidate");
+            core::Require(
+                slot.dirtyRevision == newObjectStamp &&
+                    slot.value->sections[0].dirtyRevision == newSectionStamp,
+                "New object and section stamps must survive settlement of the older candidate");
 
             const auto next = Take(state.Freeze(), "Freeze after settlement failed");
-            Require(state.Settle(candidate, {Status::Cancelled}).has_value(),
-                    "A retired candidate must not settle again or cancel a newer one");
-            Require(next.Get().revision == nextRevision && next.Get().instances.size() == 1 &&
-                        next.Get().instances[0].record.objectToWorld[3][0] == 4 &&
-                        !next.Get().materialMaps.empty() &&
-                        next.Get().materialMaps[0].materialSlot == red.GetSlot(),
-                    "The next freeze must capture the post-freeze edits");
-            Require(!state.Settle(next, {Status::Submitted, {kGraphics, 2}}),
-                    "The newer candidate must publish");
+            core::Require(state.Settle(candidate, {Status::Cancelled}).has_value(),
+                          "A retired candidate must not settle again or cancel a newer one");
+            core::Require(next.Get().revision == nextRevision && next.Get().instances.size() == 1 &&
+                              next.Get().instances[0].record.objectToWorld[3][0] == 4 &&
+                              !next.Get().materialMaps.empty() &&
+                              next.Get().materialMaps[0].materialSlot == red.GetSlot(),
+                          "The next freeze must capture the post-freeze edits");
+            core::Require(!state.Settle(next, {Status::Submitted, {kGraphics, 2}}),
+                          "The newer candidate must publish");
 
-            Require(!scene.SetMaterialOverride(instance, 0, std::nullopt), "Clear override failed");
+            core::Require(!scene.SetMaterialOverride(instance, 0, std::nullopt),
+                          "Clear override failed");
             const auto unchanged = Take(state.Freeze(), "Freeze with no new writes failed");
             const auto sequence = state.sceneSubmissionSequence;
-            Require(
+            core::Require(
                 unchanged.Get().revision == nextRevision + 1 && unchanged.Get().instances.empty() &&
                     unchanged.Get().materialMaps.empty() &&
                     !state.Settle(unchanged, {Status::Submitted, {kGraphics, 3}}) &&
                     state.sceneSubmissionSequence == sequence + 1,
                 "Equivalent effective material must publish a new revision without writing a map");
             const auto empty = Take(state.Freeze(), "Freeze without edits failed");
-            Require(empty.Get().revision == state.published->revision &&
-                        !state.Settle(empty, {Status::Submitted, {kGraphics, 4}}) &&
-                        state.sceneSubmissionSequence == sequence + 2,
-                    "An empty Scene submission must advance just the submission sequence");
+            core::Require(empty.Get().revision == state.published->revision &&
+                              !state.Settle(empty, {Status::Submitted, {kGraphics, 4}}) &&
+                              state.sceneSubmissionSequence == sequence + 2,
+                          "An empty Scene submission must advance just the submission sequence");
         }
     }
 
@@ -190,66 +199,68 @@ namespace origo::render::test
             const auto c = MaterialMapRange{5, 3};
             const auto initialRevision = state.published->revision;
             Completion completed{.graphics = 1};
-            Require(!state.CollectCompleted(completed), "Initial completion failed");
-            Require(!scene.SetInstanceGeometry(setup.instance, setup.pair),
-                    "Migration to B failed");
+            core::Require(!state.CollectCompleted(completed), "Initial completion failed");
+            core::Require(!scene.SetInstanceGeometry(setup.instance, setup.pair),
+                          "Migration to B failed");
             const auto candidate = Take(state.Freeze(), "Freeze B failed");
-            Require(candidate.Get().materialMaps.size() == 2 &&
-                        candidate.Get().materialMaps.front().slot == b.base,
-                    "B must freeze the range [2, 4)");
+            core::Require(candidate.Get().materialMaps.size() == 2 &&
+                              candidate.Get().materialMaps.front().slot == b.base,
+                          "B must freeze the range [2, 4)");
             const auto oldRead = Take(state.BorrowPublished(), "Published A must be readable");
             const auto blocked = state.Admit(candidate);
-            Require(HasError(blocked, SceneErrorKind::InUse) &&
-                        state.published->revision == initialRevision,
-                    "An unsettled old reader must prevent submitting the replacement");
-            Require(!state.SettleRead(oldRead, {Status::Submitted, {kCopy, 2}}),
-                    "Reader of A must submit before B");
-            Require(!scene.SetInstanceGeometry(setup.instance, setup.triple),
-                    "Migration to C failed");
+            core::Require(HasError(blocked, SceneErrorKind::InUse) &&
+                              state.published->revision == initialRevision,
+                          "An unsettled old reader must prevent submitting the replacement");
+            core::Require(!state.SettleRead(oldRead, {Status::Submitted, {kCopy, 2}}),
+                          "Reader of A must submit before B");
+            core::Require(!scene.SetInstanceGeometry(setup.instance, setup.triple),
+                          "Migration to C failed");
             const auto& instance = *state.instances[setup.instance.GetSlot()].value;
-            Require(instance.materialMap == c && instance.sections[0].dirtyRevision != 0,
-                    "C must remain accepted and dirty");
+            core::Require(instance.materialMap == c && instance.sections[0].dirtyRevision != 0,
+                          "C must remain accepted and dirty");
             CheckStats(state.materialMaps, 5, 3, 0);
 
             if (outcome == Status::NotEnqueued)
             {
-                Require(!state.Settle(candidate, {outcome}) &&
-                            state.published->revision == initialRevision &&
-                            state.published->references->materialMaps.front() == a &&
-                            HasError(state.BorrowPublished(), SceneErrorKind::InUse),
-                        "Retry must protect A and B and keep the original publication");
+                core::Require(!state.Settle(candidate, {outcome}) &&
+                                  state.published->revision == initialRevision &&
+                                  state.published->references->materialMaps.front() == a &&
+                                  HasError(state.BorrowPublished(), SceneErrorKind::InUse),
+                              "Retry must protect A and B and keep the original publication");
                 CheckStats(state.materialMaps, 5, 3, 0);
             }
             if (outcome == Status::Cancelled)
             {
                 completed.copy = 2;
-                Require(!state.CollectCompleted(completed), "Completion of A's reader failed");
+                core::Require(!state.CollectCompleted(completed),
+                              "Completion of A's reader failed");
                 CheckStats(state.materialMaps, 5, 3, 0);
-                Require(!state.Settle(candidate, {outcome, {kGraphics, 20}}) &&
-                            state.published->revision == initialRevision &&
-                            state.published->references->materialMaps.front() == a,
-                        "Cancelling B must leave A published despite its reader completion");
+                core::Require(!state.Settle(candidate, {outcome, {kGraphics, 20}}) &&
+                                  state.published->revision == initialRevision &&
+                                  state.published->references->materialMaps.front() == a,
+                              "Cancelling B must leave A published despite its reader completion");
                 CheckStats(state.materialMaps, 5, 1, 2);
-                Require(state.materialMaps.Find(2) == b, "B must become free as soon as cancelled");
+                core::Require(state.materialMaps.Find(2) == b,
+                              "B must become free as soon as cancelled");
                 Submit(scene, 2);
                 CheckStats(state.materialMaps, 5, 0, 3);
             }
             else
             {
-                Require(!state.Settle(candidate, {Status::Submitted, {kGraphics, 2}}) &&
-                            state.published->references->materialMaps.front().base == 1 &&
-                            state.published->references->materialMaps[1] == b &&
-                            instance.sections[0].dirtyRevision != 0,
-                        "Submitting B must preserve C's pending writes");
+                core::Require(!state.Settle(candidate, {Status::Submitted, {kGraphics, 2}}) &&
+                                  state.published->references->materialMaps.front().base == 1 &&
+                                  state.published->references->materialMaps[1] == b &&
+                                  instance.sections[0].dirtyRevision != 0,
+                              "Submitting B must preserve C's pending writes");
                 CheckStats(state.materialMaps, 5, 3, 0);
                 if (outcome == Status::NotEnqueued)
                 {
                     completed.graphics = 2;
-                    Require(!state.CollectCompleted(completed), "Graphics completion failed");
+                    core::Require(!state.CollectCompleted(completed), "Graphics completion failed");
                     CheckStats(state.materialMaps, 5, 3, 0);
                 }
                 completed.copy = 2;
-                Require(
+                core::Require(
                     !state.CollectCompleted(completed) && state.materialMaps.Find(1) == a,
                     "A must be returned only after the old reader on the other queue completes");
                 CheckStats(state.materialMaps, 5, 2, 1);
@@ -258,34 +269,39 @@ namespace origo::render::test
                 {
                     CheckStats(state.materialMaps, 5, 2, 1);
                     completed.graphics = 2;
-                    Require(!state.CollectCompleted(completed), "B's graphics completion failed");
+                    core::Require(!state.CollectCompleted(completed),
+                                  "B's graphics completion failed");
                 }
                 CheckStats(state.materialMaps, 5, 0, 3);
-                Require(state.materialMaps.Find(2) == b, "B must be returned after publishing C");
+                core::Require(state.materialMaps.Find(2) == b,
+                              "B must be returned after publishing C");
             }
-            Require(!state.CollectCompleted(completed), "Repeated completion must be harmless");
+            core::Require(!state.CollectCompleted(completed),
+                          "Repeated completion must be harmless");
             CheckStats(state.materialMaps, 5, 0, 3);
         }
 
         RangeScene unpublished;
         auto& scene = unpublished.scene;
         auto& state = RenderSceneTestAccess::Edit(scene);
-        Require(!scene.SetInstanceGeometry(unpublished.instance, unpublished.pair) &&
-                    !scene.SetInstanceGeometry(unpublished.instance, unpublished.triple),
-                "Migrations through an unpublished range failed");
+        core::Require(!scene.SetInstanceGeometry(unpublished.instance, unpublished.pair) &&
+                          !scene.SetInstanceGeometry(unpublished.instance, unpublished.triple),
+                      "Migrations through an unpublished range failed");
         const auto newOccupant =
             MakeInstance(scene, MakeGeometry(scene, {unpublished.red, unpublished.red}));
-        Require(state.instances[newOccupant.GetSlot()].value->materialMap == MaterialMapRange{2, 2},
-                "An unborrowed and unpublished range must be immediately reusable");
+        core::Require(state.instances[newOccupant.GetSlot()].value->materialMap ==
+                          MaterialMapRange{2, 2},
+                      "An unborrowed and unpublished range must be immediately reusable");
         const auto next = Take(state.Freeze(), "Freeze after same-address reuse failed");
-        Require(next.Get().materialMaps.size() == 5 && next.Get().materialMaps[0].slot == 2 &&
-                    next.Get().materialMaps[1].slot == 3 &&
-                    next.Get().materialMaps[0].instanceSlot == newOccupant.GetSlot() &&
-                    next.Get().materialMaps[1].instanceSlot == newOccupant.GetSlot() &&
-                    next.Get().materialMaps[0].materialSlot == unpublished.red.GetSlot() &&
-                    next.Get().materialMaps[1].materialSlot == unpublished.red.GetSlot(),
-                "Only the new owner must supply dirty writes after same-address reuse");
-        Require(!state.Settle(next, {Status::Cancelled}), "Cancel after same-address test failed");
+        core::Require(next.Get().materialMaps.size() == 5 && next.Get().materialMaps[0].slot == 2 &&
+                          next.Get().materialMaps[1].slot == 3 &&
+                          next.Get().materialMaps[0].instanceSlot == newOccupant.GetSlot() &&
+                          next.Get().materialMaps[1].instanceSlot == newOccupant.GetSlot() &&
+                          next.Get().materialMaps[0].materialSlot == unpublished.red.GetSlot() &&
+                          next.Get().materialMaps[1].materialSlot == unpublished.red.GetSlot(),
+                      "Only the new owner must supply dirty writes after same-address reuse");
+        core::Require(!state.Settle(next, {Status::Cancelled}),
+                      "Cancel after same-address test failed");
 
         auto shrinking = MakeScene(3);
         auto& shrinkState = RenderSceneTestAccess::Edit(shrinking);
@@ -295,18 +311,18 @@ namespace origo::render::test
         const auto three = MakeGeometry(shrinking, {material, material, material});
         const auto instance = MakeInstance(shrinking, two);
         Submit(shrinking, 1);
-        Require(!shrinking.SetInstanceGeometry(instance, three) &&
-                    !shrinking.SetInstanceGeometry(instance, one),
-                "Growing and shortening a published prefix must succeed");
+        core::Require(!shrinking.SetInstanceGeometry(instance, three) &&
+                          !shrinking.SetInstanceGeometry(instance, one),
+                      "Growing and shortening a published prefix must succeed");
         CheckStats(shrinkState.materialMaps, 1, 1, 1);
-        Require(shrinkState.materialMaps.Find(1) == MaterialMapRange{2, 1},
-                "An unpublished suffix can return even while the published suffix is held");
+        core::Require(shrinkState.materialMaps.Find(1) == MaterialMapRange{2, 1},
+                      "An unpublished suffix can return even while the published suffix is held");
         Submit(shrinking, 2);
-        Require(!shrinkState.CollectCompleted(Completion{.graphics = 1}),
-                "Old prefix completion failed");
+        core::Require(!shrinkState.CollectCompleted(Completion{.graphics = 1}),
+                      "Old prefix completion failed");
         CheckStats(shrinkState.materialMaps, 1, 0, 2);
-        Require(shrinkState.materialMaps.Find(2) == MaterialMapRange{1, 2},
-                "The returned published suffix must merge with adjacent free storage");
+        core::Require(shrinkState.materialMaps.Find(2) == MaterialMapRange{1, 2},
+                      "The returned published suffix must merge with adjacent free storage");
 
         auto fragmented = MakeScene(12);
         auto& fragmentedState = RenderSceneTestAccess::Edit(fragmented);
@@ -318,28 +334,30 @@ namespace origo::render::test
         const auto gap = MakeInstance(fragmented, pair);
         const auto middle = MakeInstance(fragmented, four);
         const auto last = MakeInstance(fragmented, four);
-        Require(fragmentedState.instances[gap.GetSlot()].value->materialMap.base == 2 &&
-                    fragmentedState.instances[middle.GetSlot()].value->materialMap.base == 4 &&
-                    fragmentedState.instances[last.GetSlot()].value->materialMap.base == 8,
-                "The fixture must place consecutive allocations at 0, 2, 4 and 8");
+        core::Require(fragmentedState.instances[gap.GetSlot()].value->materialMap.base == 2 &&
+                          fragmentedState.instances[middle.GetSlot()].value->materialMap.base ==
+                              4 &&
+                          fragmentedState.instances[last.GetSlot()].value->materialMap.base == 8,
+                      "The fixture must place consecutive allocations at 0, 2, 4 and 8");
         Submit(fragmented, 1);
-        Require(!fragmented.DestroyInstance(gap) && !fragmented.DestroyInstance(last),
-                "Deleting the fragmented ranges failed");
+        core::Require(!fragmented.DestroyInstance(gap) && !fragmented.DestroyInstance(last),
+                      "Deleting the fragmented ranges failed");
         Submit(fragmented, 2);
-        Require(!fragmentedState.CollectCompleted(Completion{.graphics = 2}),
-                "Fragment retirement failed");
+        core::Require(!fragmentedState.CollectCompleted(Completion{.graphics = 2}),
+                      "Fragment retirement failed");
         CheckStats(fragmentedState.materialMaps, 6, 0, 6);
         const auto before = fragmentedState.materialMaps;
-        Require(before.GetStats().largestFreeRange == 4 && before.GetStats().highWater == 12 &&
-                    HasError(fragmented.CreateInstance({.geometry = five}),
-                             SceneErrorKind::OutOfCapacity) &&
-                    fragmentedState.materialMaps == before,
-                "Six fragmented entries must not satisfy a contiguous five-entry request");
-        Require(!fragmented.DestroyInstance(middle), "Deleting the middle range failed");
+        core::Require(before.GetStats().largestFreeRange == 4 &&
+                          before.GetStats().highWater == 12 &&
+                          HasError(fragmented.CreateInstance({.geometry = five}),
+                                   SceneErrorKind::OutOfCapacity) &&
+                          fragmentedState.materialMaps == before,
+                      "Six fragmented entries must not satisfy a contiguous five-entry request");
+        core::Require(!fragmented.DestroyInstance(middle), "Deleting the middle range failed");
         Submit(fragmented, 3);
-        Require(!fragmentedState.CollectCompleted(Completion{.graphics = 3}) &&
-                    fragmentedState.materialMaps.Find(10) == MaterialMapRange{2, 10},
-                "The middle range must coalesce with both free neighbors on retirement");
+        core::Require(!fragmentedState.CollectCompleted(Completion{.graphics = 3}) &&
+                          fragmentedState.materialMaps.Find(10) == MaterialMapRange{2, 10},
+                      "The middle range must coalesce with both free neighbors on retirement");
     }
 
     void CheckSlotRetirement()
@@ -351,42 +369,45 @@ namespace origo::render::test
         const auto first = MakeInstance(scene, geometry);
         const auto second = MakeInstance(scene, geometry);
         Submit(scene, 1);
-        Require(!scene.DestroyInstance(second), "Second instance deletion failed");
-        Require(
+        core::Require(!scene.DestroyInstance(second), "Second instance deletion failed");
+        core::Require(
             HasError(scene.CreateInstance({.geometry = geometry}), SceneErrorKind::OutOfCapacity),
             "An accepted but unpublished tombstone must not free a slot");
         const auto deletion = Take(state.Freeze(), "Freeze deletion failed");
-        Require(deletion.Get().instances.size() == 1 &&
-                    deletion.Get().instances[0].slot == second.GetSlot() &&
-                    deletion.Get().instances[0].record == SceneInstanceRecord{},
-                "Deletion must generate exactly one all-zero logical tombstone for the slot");
-        Require(!state.Settle(deletion, {Status::Cancelled, {kGraphics, 2}}) &&
-                    !state.CollectCompleted(Completion{.graphics = 1}) &&
-                    HasError(scene.CreateInstance({.geometry = geometry}),
-                             SceneErrorKind::OutOfCapacity),
-                "Cancelling a deletion must leave its slot pending publication");
+        core::Require(deletion.Get().instances.size() == 1 &&
+                          deletion.Get().instances[0].slot == second.GetSlot() &&
+                          deletion.Get().instances[0].record == SceneInstanceRecord{},
+                      "Deletion must generate exactly one all-zero logical tombstone for the slot");
+        core::Require(!state.Settle(deletion, {Status::Cancelled, {kGraphics, 2}}) &&
+                          !state.CollectCompleted(Completion{.graphics = 1}) &&
+                          HasError(scene.CreateInstance({.geometry = geometry}),
+                                   SceneErrorKind::OutOfCapacity),
+                      "Cancelling a deletion must leave its slot pending publication");
         Submit(scene, 2);
-        Require(!scene.DestroyInstance(first), "First instance deletion failed");
+        core::Require(!scene.DestroyInstance(first), "First instance deletion failed");
         Submit(scene, 3);
-        Require(
+        core::Require(
             HasError(scene.CreateInstance({.geometry = geometry}), SceneErrorKind::OutOfCapacity),
             "Admission alone must not make tombstoned slots reusable");
         const auto stale = scene.DestroyInstance(first);
-        Require(stale && stale->kind == SceneErrorKind::StaleId,
-                "Deleted IDs must be immediately stale");
-        Require(!state.CollectCompleted(Completion{.graphics = 2}), "First retirement failed");
-        Require(!state.CollectCompleted(Completion{.graphics = 3}), "Second retirement failed");
+        core::Require(stale && stale->kind == SceneErrorKind::StaleId,
+                      "Deleted IDs must be immediately stale");
+        core::Require(!state.CollectCompleted(Completion{.graphics = 2}),
+                      "First retirement failed");
+        core::Require(!state.CollectCompleted(Completion{.graphics = 3}),
+                      "Second retirement failed");
         const auto recycledFirst = MakeInstance(scene, geometry);
         const auto recycledSecond = MakeInstance(scene, geometry);
-        Require(recycledFirst.GetSlot() == second.GetSlot() &&
-                    recycledSecond.GetSlot() == first.GetSlot() &&
-                    recycledFirst.GetGeneration() == second.GetGeneration() + 1 &&
-                    recycledSecond.GetGeneration() == first.GetGeneration() + 1,
-                "Only completed slots must be reused, in retirement order and with incremented "
-                "generations");
+        core::Require(
+            recycledFirst.GetSlot() == second.GetSlot() &&
+                recycledSecond.GetSlot() == first.GetSlot() &&
+                recycledFirst.GetGeneration() == second.GetGeneration() + 1 &&
+                recycledSecond.GetGeneration() == first.GetGeneration() + 1,
+            "Only completed slots must be reused, in retirement order and with incremented "
+            "generations");
         const auto oldId = scene.SetRasterEnabled(second, false);
-        Require(oldId && oldId->kind == SceneErrorKind::StaleId,
-                "Reuse must never restore the old ID");
+        core::Require(oldId && oldId->kind == SceneErrorKind::StaleId,
+                      "Reuse must never restore the old ID");
 
         auto held = Take(RenderScene::Create({1, 1, 1, 1}), "Scene creation failed");
         auto& heldState = RenderSceneTestAccess::Edit(held);
@@ -395,48 +416,52 @@ namespace origo::render::test
         const auto heldInstance = MakeInstance(held, heldGeometry);
         Submit(held, 1);
         const auto reader = Take(heldState.BorrowPublished(), "Read lease could not be acquired");
-        Require(!heldState.SettleRead(reader, {Status::Submitted, {kCopy, 4}}),
-                "Old identities must be visible to the reader");
-        Require(!held.DestroyInstance(heldInstance) && !held.DestroyGeometry(heldGeometry) &&
-                    !held.DestroyMaterial(heldMaterial),
-                "All three object types must accept deletion after logical references are removed");
+        core::Require(!heldState.SettleRead(reader, {Status::Submitted, {kCopy, 4}}),
+                      "Old identities must be visible to the reader");
+        core::Require(
+            !held.DestroyInstance(heldInstance) && !held.DestroyGeometry(heldGeometry) &&
+                !held.DestroyMaterial(heldMaterial),
+            "All three object types must accept deletion after logical references are removed");
         Submit(held, 2);
-        Require(!heldState.CollectCompleted(Completion{.graphics = 2}) &&
-                    !heldState.instances.CanInsert(1) && !heldState.geometries.CanInsert(1) &&
-                    !heldState.materials.CanInsert(1),
-                "Completed tombstone writes must not release slots still visible on another queue");
-        Require(!heldState.CollectCompleted(Completion{.graphics = 2, .copy = 4}),
-                "The reader's completion must release its slot protections");
+        core::Require(
+            !heldState.CollectCompleted(Completion{.graphics = 2}) &&
+                !heldState.instances.CanInsert(1) && !heldState.geometries.CanInsert(1) &&
+                !heldState.materials.CanInsert(1),
+            "Completed tombstone writes must not release slots still visible on another queue");
+        core::Require(!heldState.CollectCompleted(Completion{.graphics = 2, .copy = 4}),
+                      "The reader's completion must release its slot protections");
         const auto newMaterial = Take(held.CreateMaterial({}), "Material slot did not retire");
         const auto newGeometry = MakeGeometry(held, {newMaterial});
         const auto newInstance = MakeInstance(held, newGeometry);
-        Require(newMaterial.GetSlot() == heldMaterial.GetSlot() &&
-                    newGeometry.GetSlot() == heldGeometry.GetSlot() &&
-                    newInstance.GetSlot() == heldInstance.GetSlot() &&
-                    newMaterial.GetGeneration() == heldMaterial.GetGeneration() + 1 &&
-                    newGeometry.GetGeneration() == heldGeometry.GetGeneration() + 1 &&
-                    newInstance.GetGeneration() == heldInstance.GetGeneration() + 1,
-                "Each object table must recycle its slot with a new generation after retirement");
+        core::Require(
+            newMaterial.GetSlot() == heldMaterial.GetSlot() &&
+                newGeometry.GetSlot() == heldGeometry.GetSlot() &&
+                newInstance.GetSlot() == heldInstance.GetSlot() &&
+                newMaterial.GetGeneration() == heldMaterial.GetGeneration() + 1 &&
+                newGeometry.GetGeneration() == heldGeometry.GetGeneration() + 1 &&
+                newInstance.GetGeneration() == heldInstance.GetGeneration() + 1,
+            "Each object table must recycle its slot with a new generation after retirement");
 
         auto exhausted = MakeScene(1, 1);
         auto& exhaustedState = RenderSceneTestAccess::Edit(exhausted);
         const auto color = Take(exhausted.CreateMaterial({}), "Material creation failed");
         const auto mesh = MakeGeometry(exhausted, {color});
         const auto original = MakeInstance(exhausted, mesh);
-        Require(!exhausted.DestroyInstance(original), "Deletion before initial publication failed");
+        core::Require(!exhausted.DestroyInstance(original),
+                      "Deletion before initial publication failed");
         Submit(exhausted, 1);
-        Require(!exhaustedState.CollectCompleted(Completion{.graphics = 1}),
-                "Initial retirement failed");
+        core::Require(!exhaustedState.CollectCompleted(Completion{.graphics = 1}),
+                      "Initial retirement failed");
         constexpr auto lastGeneration = std::numeric_limits<uint32_t>::max();
         exhaustedState.instances[original.GetSlot()].generation = lastGeneration - 1;
         const auto last = MakeInstance(exhausted, mesh);
-        Require(last.GetGeneration() == lastGeneration && !exhausted.DestroyInstance(last),
-                "The last representable generation must be usable");
+        core::Require(last.GetGeneration() == lastGeneration && !exhausted.DestroyInstance(last),
+                      "The last representable generation must be usable");
         Submit(exhausted, 2);
-        Require(!exhaustedState.CollectCompleted(Completion{.graphics = 2}) &&
-                    HasError(exhausted.CreateInstance({.geometry = mesh}),
-                             SceneErrorKind::OutOfCapacity),
-                "A slot at the last generation must be permanently exhausted");
+        core::Require(!exhaustedState.CollectCompleted(Completion{.graphics = 2}) &&
+                          HasError(exhausted.CreateInstance({.geometry = mesh}),
+                                   SceneErrorKind::OutOfCapacity),
+                      "A slot at the last generation must be permanently exhausted");
 
         auto unknown = MakeScene(1, 1);
         auto& unknownState = RenderSceneTestAccess::Edit(unknown);
@@ -444,15 +469,17 @@ namespace origo::render::test
         const auto unknownGeometry = MakeGeometry(unknown, {unknownMaterial});
         const auto unknownInstance = MakeInstance(unknown, unknownGeometry);
         Submit(unknown, 1);
-        Require(!unknown.DestroyInstance(unknownInstance), "Deletion before execution loss failed");
+        core::Require(!unknown.DestroyInstance(unknownInstance),
+                      "Deletion before execution loss failed");
         const auto lost = Take(unknownState.Freeze(), "Freeze before execution loss failed");
         const auto error = unknownState.Settle(lost, {Status::ExecutionUnknown});
-        Require(error && error->kind == SceneErrorKind::ExecutionUnknown &&
-                    unknownState.published->revision < unknownState.acceptedRevision &&
-                    HasError(unknownState.Freeze(), SceneErrorKind::ExecutionUnknown) &&
-                    HasError(unknownState.BorrowPublished(), SceneErrorKind::ExecutionUnknown) &&
-                    unknownState.CollectCompleted(Completion{.graphics = 10}).has_value(),
-                "Unknown execution must isolate retained state and prevent further retirement");
+        core::Require(
+            error && error->kind == SceneErrorKind::ExecutionUnknown &&
+                unknownState.published->revision < unknownState.acceptedRevision &&
+                HasError(unknownState.Freeze(), SceneErrorKind::ExecutionUnknown) &&
+                HasError(unknownState.BorrowPublished(), SceneErrorKind::ExecutionUnknown) &&
+                unknownState.CollectCompleted(Completion{.graphics = 10}).has_value(),
+            "Unknown execution must isolate retained state and prevent further retirement");
         CheckStats(unknownState.materialMaps, 0, 1, 0);
     }
 }

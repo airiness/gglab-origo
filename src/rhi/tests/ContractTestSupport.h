@@ -2,6 +2,8 @@
 
 #include "FakeBackend.h"
 
+#include <origo/core/Require.h>
+
 #include <algorithm>
 #include <format>
 #include <initializer_list>
@@ -29,14 +31,6 @@ namespace origo::rhi::tests
     bool RunBindlessContract(std::string_view name);
     bool RunPipelineContract(std::string_view name);
     bool RunCommandRecordingContract(std::string_view name);
-
-    inline void Require(bool condition, const std::string& message)
-    {
-        if (!condition)
-        {
-            throw std::runtime_error(message);
-        }
-    }
 
     [[noreturn]] inline void CheckError(const rhi::RhiError& error)
     {
@@ -71,8 +65,8 @@ namespace origo::rhi::tests
     {
         const auto candidates =
             Take(instance.EnumerateAdapters({.surface = surface, .bindless = bindless}));
-        Require(candidates.size() == 1 && candidates.front().rejectionReasons.empty(),
-                "the fake adapter is not usable");
+        core::Require(candidates.size() == 1 && candidates.front().rejectionReasons.empty(),
+                      "the fake adapter is not usable");
         return Take(instance.CreateDevice(candidates.front().id,
                                           {.presentation = surface, .bindless = bindless}));
     }
@@ -89,10 +83,11 @@ namespace origo::rhi::tests
     {
         RequireNoViolations(gpu);
         const auto& live = gpu.live;
-        Require(!live.instances && !live.devices && !live.storages && !live.textures &&
-                    !live.buffers && !live.surfaces && !live.swapchains && !live.swapchainImages &&
-                    !live.bindless && !live.descriptors && !live.pipelines,
-                "native objects remained after teardown");
+        core::Require(!live.instances && !live.devices && !live.storages && !live.textures &&
+                          !live.buffers && !live.surfaces && !live.swapchains &&
+                          !live.swapchainImages && !live.bindless && !live.descriptors &&
+                          !live.pipelines,
+                      "native objects remained after teardown");
     }
 
     inline void RequireCalls(const fake::Gpu& gpu, Operation operation,
@@ -102,22 +97,22 @@ namespace origo::rhi::tests
         { return call.operation == operation; };
         auto values =
             gpu.calls | std::views::filter(matches) | std::views::transform(&fake::Call::value);
-        Require(std::ranges::equal(values, expected), message);
+        core::Require(std::ranges::equal(values, expected), message);
     }
 
     inline void RequireError(const rhi::RhiError& actual, const rhi::RhiError& expected)
     {
-        Require(actual.kind == expected.kind && actual.operation == expected.operation &&
-                    actual.message == expected.message,
-                std::format("expected {}: {}, got {}: {}", expected.operation, expected.message,
-                            actual.operation, actual.message));
+        core::Require(actual.kind == expected.kind && actual.operation == expected.operation &&
+                          actual.message == expected.message,
+                      std::format("expected {}: {}, got {}: {}", expected.operation,
+                                  expected.message, actual.operation, actual.message));
     }
 
     inline void RequireShutdownError(rhi::Device& device, rhi::RhiError expected,
                                      uint64_t submitted, uint64_t confirmed)
     {
         const auto error = std::move(device).Shutdown();
-        Require(error.has_value(), "device shutdown did not report the fault");
+        core::Require(error.has_value(), "device shutdown did not report the fault");
         expected.message += std::format("; last submitted timeline {}, last confirmed timeline {}",
                                         submitted, confirmed);
         RequireError(*error, expected);

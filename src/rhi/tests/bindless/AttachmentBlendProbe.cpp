@@ -1,6 +1,8 @@
 #include "BindlessRhiProbe.h"
 #include "DrawProbeSupport.h"
 
+#include <origo/core/Require.h>
+
 #include <BindlessProbe/AttachmentBlend.h>
 
 namespace origo::rhi::test
@@ -12,7 +14,6 @@ namespace origo::rhi::test
         using drawprobe::OffscreenResult;
         using drawprobe::Pixel;
         using tests::Check;
-        using tests::Require;
         using tests::Take;
 
         const TextureDesc kTarget{8, 6};
@@ -40,7 +41,7 @@ namespace origo::rhi::test
 
         void Reject(const std::optional<RhiError>& error, const char* reason)
         {
-            Require(error && error->kind == RhiErrorKind::InvalidUsage, reason);
+            core::Require(error && error->kind == RhiErrorKind::InvalidUsage, reason);
         }
 
         void Draw(CommandList& list, GraphicsPipelineHandle pipeline, Scissor region,
@@ -188,8 +189,8 @@ namespace origo::rhi::test
         const auto depthRead = Copy(list, depthResult, footprint, kColorWrite);
 
         auto submitted = Take(queue.Submit(std::move(list)));
-        Require(Take(queue.Wait(submitted, kWaitNs)) == CompletionStatus::Completed,
-                "attachment probe timed out");
+        core::Require(Take(queue.Wait(submitted, kWaitNs)) == CompletionStatus::Completed,
+                      "attachment probe timed out");
         Compare(device, blendResult, blendRead, "RGBA8 background, single layers, and overlap",
                 [](uint32_t x, uint32_t y)
                 {

@@ -6,6 +6,7 @@
 #include "../ViewerScene.h"
 #include "../WindowOutput.h"
 
+#include <origo/core/Require.h>
 #include <origo/devtools/GraphInspector.h>
 #include <origo/devtools/ImGuiInput.h>
 
@@ -66,7 +67,7 @@ namespace origo::viewer
                 throw std::runtime_error("cannot open Viewer overlay shader " + path.string());
             }
             std::vector<char> bytes(std::istreambuf_iterator<char>{file}, {});
-            Require(!bytes.empty(), "Viewer overlay shader is empty");
+            core::Require(!bytes.empty(), "Viewer overlay shader is empty");
             return bytes;
         }
 
@@ -545,7 +546,7 @@ namespace origo::viewer
                 }
                 const auto [id, edit] = *m_Edit;
                 m_Edit.reset();
-                Require(m_Scene.Select(id), "Cannot edit an unknown Viewer instance");
+                core::Require(m_Scene.Select(id), "Cannot edit an unknown Viewer instance");
                 const auto revision = m_Session->GetState().acceptedRevision;
                 std::optional<render::SceneError> error;
                 if (const auto* translation = std::get_if<glm::vec3>(&edit))
@@ -833,8 +834,8 @@ namespace origo::viewer
                 if (ImGui::Selectable(instance.label, m_Scene.GetSelected().id == instance.id,
                                       ImGuiSelectableFlags_None, size))
                 {
-                    Require(m_Scene.Select(instance.id),
-                            "Cannot select an unknown Viewer instance");
+                    core::Require(m_Scene.Select(instance.id),
+                                  "Cannot select an unknown Viewer instance");
                     m_Draft = instance.GetTranslation();
                     m_EditError.reset();
                     if (!m_Scene.IsFixture())

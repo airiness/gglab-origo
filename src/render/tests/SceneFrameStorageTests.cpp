@@ -1,6 +1,7 @@
 #include "SceneFrameStorage.h"
 #include "consumer/SceneTestSupport.h"
 
+#include <origo/core/Require.h>
 #include <origo/rhi/test/TestDevice.h>
 
 #include <cstring>
@@ -22,7 +23,6 @@ namespace
 {
     using namespace origo::render;
     using namespace origo::render::detail;
-    using origo::render::test::Require;
     namespace rg = origo::rendergraph;
     namespace rhi = origo::rhi;
 
@@ -43,8 +43,8 @@ namespace
               view(Take(rg::ImportedStructuredView::Create(device, buffer.GetHandle(), {0, bytes},
                                                            stride)))
         {
-            Require(!owner.WriteBuffer(device, 0, std::vector<std::byte>(bytes)),
-                    "Initialize the test input buffer");
+            origo::core::Require(!owner.WriteBuffer(device, 0, std::vector<std::byte>(bytes)),
+                                 "Initialize the test input buffer");
         }
 
         rg::AccessToken Read(rg::Graph& graph, rg::PassHandle pass,
@@ -97,102 +97,109 @@ namespace
         const Tables tables(device, storage->GetTables());
         const auto descriptors = tables.Views();
         const auto first = std::get<PreparedSceneFrame>(storage->Prepare(update, descriptors, 1));
-        Require(first.updates && first.root.GetBuffer() != first.updates->handle,
-                "The root and scatter input must be physically separate");
+        origo::core::Require(first.updates && first.root.GetBuffer() != first.updates->handle,
+                             "The root and scatter input must be physically separate");
         const auto rootDesc =
             std::get<rhi::BufferDesc>(device.GetBufferDesc(first.root.GetBuffer()));
         const auto inputDesc =
             std::get<rhi::BufferDesc>(device.GetBufferDesc(first.updates->handle));
-        Require(rootDesc.memoryUsage == rhi::MemoryUsage::Dynamic &&
-                    rootDesc.usage == rhi::BufferUsage::ConstantBuffer &&
-                    inputDesc.memoryUsage == rhi::MemoryUsage::Dynamic &&
-                    inputDesc.usage == rhi::BufferUsage::ShaderRead,
-                "Each frame buffer must use its corresponding dynamic RHI type");
+        origo::core::Require(rootDesc.memoryUsage == rhi::MemoryUsage::Dynamic &&
+                                 rootDesc.usage == rhi::BufferUsage::ConstantBuffer &&
+                                 inputDesc.memoryUsage == rhi::MemoryUsage::Dynamic &&
+                                 inputDesc.usage == rhi::BufferUsage::ShaderRead,
+                             "Each frame buffer must use its corresponding dynamic RHI type");
         const auto before = first.root.GetSnapshot();
         rg::Graph rootGraph;
         std::vector<rg::ImportBinding> rootImports;
         static_cast<void>(first.root.Import(rootGraph, rootImports));
         const auto& input = first.updates->imported.get().GetSnapshot();
-        Require(before.stateRevision == 1 && before.ranges.size() == 1 &&
-                    std::get<rhi::BufferRange>(before.ranges[0].range) == first.root.GetSlice() &&
-                    input.stateRevision == 2 && input.ranges.size() == 2,
-                "Every range must appear in the final snapshot for its own physical buffer");
+        origo::core::Require(
+            before.stateRevision == 1 && before.ranges.size() == 1 &&
+                std::get<rhi::BufferRange>(before.ranges[0].range) == first.root.GetSlice() &&
+                input.stateRevision == 2 && input.ranges.size() == 2,
+            "Every range must appear in the final snapshot for its own physical buffer");
         for (std::size_t i = 0; i < input.ranges.size(); ++i)
         {
             const auto& batch = first.scatter.batches[i];
-            Require(std::get<rhi::BufferRange>(input.ranges[i].range) ==
-                        rhi::BufferRange{batch.offsetBytes, batch.sizeBytes},
-                    "Inter-batch padding must stay outside the imported upload ranges");
+            origo::core::Require(
+                std::get<rhi::BufferRange>(input.ranges[i].range) ==
+                    rhi::BufferRange{batch.offsetBytes, batch.sizeBytes},
+                "Inter-batch padding must stay outside the imported upload ranges");
         }
 
         const FrozenSceneUpdate readOnly{.revision = 1};
         const auto second =
             std::get<PreparedSceneFrame>(storage->Prepare(readOnly, descriptors, 2));
-        Require(second.root.GetBuffer() != first.root.GetBuffer() && !second.updates,
-                "An outstanding root must occupy its own slot and read-only work has no scatter");
+        origo::core::Require(
+            second.root.GetBuffer() != first.root.GetBuffer() && !second.updates,
+            "An outstanding root must occupy its own slot and read-only work has no scatter");
         const auto checkInUse = [&]
         {
             const auto result = storage->Prepare(update, descriptors, 3);
             const auto* error = std::get_if<SceneError>(&result);
-            Require(error && error->kind == SceneErrorKind::InUse,
-                    "Occupied slots must return InUse");
-            Require(rootImports.front().state.get().GetSnapshot() == before,
-                    "Backpressure must preserve the original prepared contents");
+            origo::core::Require(error && error->kind == SceneErrorKind::InUse,
+                                 "Occupied slots must return InUse");
+            origo::core::Require(rootImports.front().state.get().GetSnapshot() == before,
+                                 "Backpressure must preserve the original prepared contents");
         };
         checkInUse();
-        Require(storage->Settle(first.token, SceneSubmitStatus::NotEnqueued),
-                "A retryable submission must keep the frame lease");
+        origo::core::Require(storage->Settle(first.token, SceneSubmitStatus::NotEnqueued),
+                             "A retryable submission must keep the frame lease");
         checkInUse();
-        Require(storage->Settle(second.token, SceneSubmitStatus::CancelOnly) &&
-                    storage->Settle(second.token, SceneSubmitStatus::CancelPending),
-                "Cancel-only and pending cancellation must keep the frame lease");
+        origo::core::Require(storage->Settle(second.token, SceneSubmitStatus::CancelOnly) &&
+                                 storage->Settle(second.token, SceneSubmitStatus::CancelPending),
+                             "Cancel-only and pending cancellation must keep the frame lease");
         const std::array<std::byte, 4> overwrite{};
-        Require(rootImports.front().state.get().WriteBuffer(device, 0, overwrite).has_value(),
-                "A frozen root cannot be overwritten through its import owner");
+        origo::core::Require(
+            rootImports.front().state.get().WriteBuffer(device, 0, overwrite).has_value(),
+            "A frozen root cannot be overwritten through its import owner");
         checkInUse();
 
         auto& queue = device.GetGraphicsQueue();
         auto list = std::get<rhi::CommandList>(queue.Begin());
         const auto point = std::get<rhi::SyncPoint>(queue.Submit(std::move(list)));
-        Require(!storage->CanSubmit(second.token) &&
-                    !storage->Settle(second.token, SceneSubmitStatus::Submitted, point) &&
-                    !storage->Settle(second.token, SceneSubmitStatus::NotEnqueued),
-                "A cancel-only frame cannot accept a point or return to submit retry");
-        Require(storage->Settle(first.token, SceneSubmitStatus::Submitted, point),
-                "A successful submission must record its completion point");
+        origo::core::Require(
+            !storage->CanSubmit(second.token) &&
+                !storage->Settle(second.token, SceneSubmitStatus::Submitted, point) &&
+                !storage->Settle(second.token, SceneSubmitStatus::NotEnqueued),
+            "A cancel-only frame cannot accept a point or return to submit retry");
+        origo::core::Require(storage->Settle(first.token, SceneSubmitStatus::Submitted, point),
+                             "A successful submission must record its completion point");
         checkInUse();
         fixture.Complete(point);
         const auto recycled =
             std::get<PreparedSceneFrame>(storage->Prepare(update, descriptors, 3));
-        Require(recycled.root.GetBuffer() == first.root.GetBuffer() &&
-                    recycled.token != first.token &&
-                    !storage->Settle(first.token, SceneSubmitStatus::Cancelled),
-                "Completion enables reuse with a fresh token and rejects stale settlement");
+        origo::core::Require(
+            recycled.root.GetBuffer() == first.root.GetBuffer() && recycled.token != first.token &&
+                !storage->Settle(first.token, SceneSubmitStatus::Cancelled),
+            "Completion enables reuse with a fresh token and rejects stale settlement");
 
-        Require(storage->Settle(second.token, SceneSubmitStatus::Cancelled),
-                "Confirmed cancellation must release the other slot");
+        origo::core::Require(storage->Settle(second.token, SceneSubmitStatus::Cancelled),
+                             "Confirmed cancellation must release the other slot");
         const auto cancelled =
             std::get<PreparedSceneFrame>(storage->Prepare(readOnly, descriptors, 4));
-        Require(cancelled.root.GetBuffer() == second.root.GetBuffer() &&
-                    cancelled.token != second.token,
-                "A cancelled slot can be immediately reused");
-        Require(storage->Settle(cancelled.token, SceneSubmitStatus::ExecutionUnknown) &&
-                    storage->Settle(recycled.token, SceneSubmitStatus::Cancelled),
-                "Unknown execution quarantines its frame slot");
+        origo::core::Require(cancelled.root.GetBuffer() == second.root.GetBuffer() &&
+                                 cancelled.token != second.token,
+                             "A cancelled slot can be immediately reused");
+        origo::core::Require(
+            storage->Settle(cancelled.token, SceneSubmitStatus::ExecutionUnknown) &&
+                storage->Settle(recycled.token, SceneSubmitStatus::Cancelled),
+            "Unknown execution quarantines its frame slot");
         const auto last = std::get<PreparedSceneFrame>(storage->Prepare(readOnly, descriptors, 5));
-        Require(last.root.GetBuffer() == recycled.root.GetBuffer() &&
-                    std::holds_alternative<SceneError>(storage->Prepare(update, descriptors, 6)) &&
-                    storage->Settle(last.token, SceneSubmitStatus::Cancelled),
-                "A quarantined slot must never be reused");
+        origo::core::Require(
+            last.root.GetBuffer() == recycled.root.GetBuffer() &&
+                std::holds_alternative<SceneError>(storage->Prepare(update, descriptors, 6)) &&
+                storage->Settle(last.token, SceneSubmitStatus::Cancelled),
+            "A quarantined slot must never be reused");
 
         auto other = std::get<std::unique_ptr<SceneFrameStorage>>(
             SceneFrameStorage::Create(device, {5, 2, 2, 2}, 1));
         const auto foreign = std::get<PreparedSceneFrame>(other->Prepare(readOnly, descriptors, 6));
-        Require(!other->Settle(first.token, SceneSubmitStatus::Cancelled) &&
-                    other->Settle(foreign.token, SceneSubmitStatus::Cancelled),
-                "An otherwise matching token belongs to its original frame storage");
-        Require(!fixture.HasBackendViolations(),
-                "Frame storage must honor dynamic buffer lifetimes");
+        origo::core::Require(!other->Settle(first.token, SceneSubmitStatus::Cancelled) &&
+                                 other->Settle(foreign.token, SceneSubmitStatus::Cancelled),
+                             "An otherwise matching token belongs to its original frame storage");
+        origo::core::Require(!fixture.HasBackendViolations(),
+                             "Frame storage must honor dynamic buffer lifetimes");
     }
 
     enum class Recording
@@ -246,19 +253,21 @@ namespace
         const auto b = Take(storage->Prepare(update, otherViews, 1));
         if (recording == ReleasedRoot)
         {
-            Require(storage->Settle(a.token, SceneSubmitStatus::Cancelled),
-                    "Confirm cancellation before attempting to reuse the root binding");
+            origo::core::Require(
+                storage->Settle(a.token, SceneSubmitStatus::Cancelled),
+                "Confirm cancellation before attempting to reuse the root binding");
         }
         std::optional<PreparedSceneFrame> rewritten;
         if (recording == StaleRoot)
         {
-            Require(storage->Settle(a.token, SceneSubmitStatus::Cancelled),
-                    "Release the first root before rewriting its slot");
+            origo::core::Require(storage->Settle(a.token, SceneSubmitStatus::Cancelled),
+                                 "Release the first root before rewriting its slot");
             rewritten.emplace(Take(storage->Prepare(update, views, 2)));
-            Require(rewritten->root.GetBuffer() == a.root.GetBuffer() &&
-                        rewritten->root.GetSlice() == a.root.GetSlice() &&
-                        rewritten->root.GetSnapshot() != a.root.GetSnapshot(),
-                    "Only the captured snapshot should differ after rewriting the same slice");
+            origo::core::Require(
+                rewritten->root.GetBuffer() == a.root.GetBuffer() &&
+                    rewritten->root.GetSlice() == a.root.GetSlice() &&
+                    rewritten->root.GetSnapshot() != a.root.GetSnapshot(),
+                "Only the captured snapshot should differ after rewriting the same slice");
         }
         const auto& frame = useSecondRoot ? b : a;
         auto& tableSet = useSecondRoot ? otherTables : tables;
@@ -371,63 +380,71 @@ namespace
             if (!result)
             {
                 const auto cancelled = batch.Cancel();
-                Require(!cancelled && result,
-                        error ? error->message : "Both fully bound dispatches must submit");
+                origo::core::Require(!cancelled && result,
+                                     error ? error->message
+                                           : "Both fully bound dispatches must submit");
             }
-            Require(storage->Settle(frame.token, SceneSubmitStatus::Submitted, result->point),
-                    "Settle the frame on the recorded point");
+            origo::core::Require(
+                storage->Settle(frame.token, SceneSubmitStatus::Submitted, result->point),
+                "Settle the frame on the recorded point");
             fixture.Complete(result->point);
-            Require(nativeDispatches == 2 && commands.size() == 2 && nativeBindings.size() == 2 &&
-                        commands[0].accesses == std::vector<size_t>{0, 1, 2, 3, 4, 5} &&
-                        commands[1].accesses == std::vector<size_t>{0, 1, 2, 3, 4, 6} &&
-                        nativeBindings[0].size() == 5 && nativeBindings[1].size() == 5 &&
-                        nativeBindings[0].back() != nativeBindings[1].back(),
-                    "Both dispatches must read the four tables and write distinct outputs");
+            origo::core::Require(
+                nativeDispatches == 2 && commands.size() == 2 && nativeBindings.size() == 2 &&
+                    commands[0].accesses == std::vector<size_t>{0, 1, 2, 3, 4, 5} &&
+                    commands[1].accesses == std::vector<size_t>{0, 1, 2, 3, 4, 6} &&
+                    nativeBindings[0].size() == 5 && nativeBindings[1].size() == 5 &&
+                    nativeBindings[0].back() != nativeBindings[1].back(),
+                "Both dispatches must read the four tables and write distinct outputs");
             for (size_t dispatch = 0; dispatch < nativeBindings.size(); ++dispatch)
             {
                 const auto bytes = fixture.GetRecordedConstantBytes(dispatch);
-                Require(bytes.size() == frame.root.GetSlice().sizeBytes &&
-                            bytes.size() >= sizeof(SceneAbi::SceneRoot),
-                        "The recorded constants must match the whole frozen slice");
+                origo::core::Require(bytes.size() == frame.root.GetSlice().sizeBytes &&
+                                         bytes.size() >= sizeof(SceneAbi::SceneRoot),
+                                     "The recorded constants must match the whole frozen slice");
                 SceneAbi::SceneRoot rootBytes;
                 std::memcpy(&rootBytes, bytes.data(), sizeof(rootBytes));
                 const std::array encoded{rootBytes.instances, rootBytes.geometries,
                                          rootBytes.materials, rootBytes.materialMaps};
                 for (size_t i = 0; i < expectedViews.size(); ++i)
                 {
-                    Require(encoded[i] == expectedViews[i].GetIndex().GetValue() &&
-                                nativeBindings[dispatch][i] == encoded[i],
-                            "The exact SRV encoded into the frozen root must reach each dispatch");
+                    origo::core::Require(
+                        encoded[i] == expectedViews[i].GetIndex().GetValue() &&
+                            nativeBindings[dispatch][i] == encoded[i],
+                        "The exact SRV encoded into the frozen root must reach each dispatch");
                 }
             }
         }
         else
         {
-            Require(!batch.Cancel(), "Recording failure must leave a cancellable batch");
-            Require(error && error->operation == "record graph" &&
-                        error->message.find(diagnostic) != std::string::npos,
-                    error ? error->message : "The recording error must identify the mismatch");
+            origo::core::Require(!batch.Cancel(),
+                                 "Recording failure must leave a cancellable batch");
+            origo::core::Require(error && error->operation == "record graph" &&
+                                     error->message.find(diagnostic) != std::string::npos,
+                                 error ? error->message
+                                       : "The recording error must identify the mismatch");
             const size_t expected =
                 recording == MissingView || recording == MissingManifest ? 1 : 0;
-            Require(std::holds_alternative<rhi::RhiError>(submitted) &&
-                        fixture.GetSubmitAttempts() == 0 && nativeDispatches == expected &&
-                        commands.size() == expected && nativeBindings.size() == expected &&
-                        (commands.empty() || commands.front().name == "first"),
-                    "Only successfully bound commands may reach the backend or graph run record");
+            origo::core::Require(
+                std::holds_alternative<rhi::RhiError>(submitted) &&
+                    fixture.GetSubmitAttempts() == 0 && nativeDispatches == expected &&
+                    commands.size() == expected && nativeBindings.size() == expected &&
+                    (commands.empty() || commands.front().name == "first"),
+                "Only successfully bound commands may reach the backend or graph run record");
             const auto token = rewritten ? rewritten->token : frame.token;
-            Require(recording == ReleasedRoot ||
-                        storage->Settle(token, SceneSubmitStatus::Cancelled),
-                    "Confirmed cancellation releases the frame");
-            Require(
+            origo::core::Require(recording == ReleasedRoot ||
+                                     storage->Settle(token, SceneSubmitStatus::Cancelled),
+                                 "Confirmed cancellation releases the frame");
+            origo::core::Require(
                 !state.Settle(candidate, {SceneSubmitStatus::Cancelled}) && !state.published &&
                     state.sceneSubmissionSequence == 0 &&
                     state.materials[material.GetSlot()].dirtyRevision == revision,
                 "Cancellation must preserve the dirty material and leave publication unchanged");
         }
-        Require(storage->Settle(useSecondRoot ? a.token : b.token, SceneSubmitStatus::Cancelled),
-                "Release the unused root");
-        Require(!fixture.HasBackendViolations(),
-                "The fake backend must accept the recorded lifetimes");
+        origo::core::Require(
+            storage->Settle(useSecondRoot ? a.token : b.token, SceneSubmitStatus::Cancelled),
+            "Release the unused root");
+        origo::core::Require(!fixture.HasBackendViolations(),
+                             "The fake backend must accept the recorded lifetimes");
     }
 }
 
@@ -467,7 +484,7 @@ int main(int argc, char** argv)
         }
         else
         {
-            Require(false, "Unknown scene frame test");
+            origo::core::Require(false, "Unknown scene frame test");
         }
         return 0;
     }

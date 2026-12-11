@@ -1,5 +1,4 @@
-#include "../../ViewerError.h"
-
+#include <origo/core/Require.h>
 #include <origo/devtools/ImGuiInput.h>
 #include <origo/platform/Win32Window.h>
 
@@ -14,11 +13,10 @@ int main()
 try
 {
     using namespace origo;
-    using viewer::Require;
     auto opened =
         platform::Win32Window::Create({L"OrigoWindowInputTest", L"Wheel input", {64, 64}});
-    Require(std::holds_alternative<std::unique_ptr<platform::Win32Window>>(opened),
-            "could not create the hidden input test window");
+    core::Require(std::holds_alternative<std::unique_ptr<platform::Win32Window>>(opened),
+                  "could not create the hidden input test window");
     auto& window = *std::get<std::unique_ptr<platform::Win32Window>>(opened);
     const auto handle = static_cast<HWND>(window.GetNativeHandle().hwnd);
     struct WheelInput
@@ -36,39 +34,39 @@ try
     for (const auto& input : inputs)
     {
         POINT position{input.expected.x, input.expected.y};
-        Require(ClientToScreen(handle, &position) != 0, "could not place the wheel event");
-        Require(PostMessageW(handle, input.message, MAKEWPARAM(0, input.delta),
-                             MAKELPARAM(position.x, position.y)) != 0,
-                "could not post a wheel message");
+        core::Require(ClientToScreen(handle, &position) != 0, "could not place the wheel event");
+        core::Require(PostMessageW(handle, input.message, MAKEWPARAM(0, input.delta),
+                                   MAKELPARAM(position.x, position.y)) != 0,
+                      "could not post a wheel message");
     }
     auto result = window.PumpEvents();
-    Require(std::holds_alternative<std::span<const platform::WindowEvent>>(result),
-            "could not pump wheel messages");
+    core::Require(std::holds_alternative<std::span<const platform::WindowEvent>>(result),
+                  "could not pump wheel messages");
 
     const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(
         ImGui::CreateContext(), ImGui::DestroyContext);
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.DisplaySize = {64, 64};
-    Require(io.Fonts->Build(), "could not build the test font atlas");
+    core::Require(io.Fonts->Build(), "could not build the test font atlas");
     size_t index = 0;
     for (const auto& event : std::get<std::span<const platform::WindowEvent>>(result))
     {
         if (const auto* wheel = std::get_if<platform::PointerScrolled>(&event))
         {
-            Require(index < inputs.size(), "duplicate wheel event");
+            core::Require(index < inputs.size(), "duplicate wheel event");
             const auto expected = inputs[index++].expected;
-            Require(wheel->deltaX == expected.deltaX && wheel->deltaY == expected.deltaY &&
-                        wheel->x == expected.x && wheel->y == expected.y,
-                    "wheel event lost its axis, sign, precision, order or client position");
+            core::Require(wheel->deltaX == expected.deltaX && wheel->deltaY == expected.deltaY &&
+                              wheel->x == expected.x && wheel->y == expected.y,
+                          "wheel event lost its axis, sign, precision, order or client position");
             devtools::AddImGuiMouseWheelEvent(io, wheel->deltaX, wheel->deltaY);
             ImGui::NewFrame();
-            Require(io.MouseWheelH == -expected.deltaX && io.MouseWheel == expected.deltaY,
-                    "wheel event did not reach ImGui with its axis and direction");
+            core::Require(io.MouseWheelH == -expected.deltaX && io.MouseWheel == expected.deltaY,
+                          "wheel event did not reach ImGui with its axis and direction");
             ImGui::EndFrame();
         }
     }
-    Require(index == inputs.size(), "missing wheel events");
+    core::Require(index == inputs.size(), "missing wheel events");
     return 0;
 }
 catch (const std::exception& error)

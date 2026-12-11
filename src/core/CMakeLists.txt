@@ -8,6 +8,7 @@ target_sources(origo_core PUBLIC
         include/origo/core/DevAssert.h
         include/origo/core/EnumFlags.h
         include/origo/core/Platform.h
+        include/origo/core/Require.h
 )
 target_compile_definitions(origo_core INTERFACE "ORIGO_DEVELOPMENT_BUILD=$<CONFIG:Debug,Develop>")
 origo_source_tree(origo_core .)

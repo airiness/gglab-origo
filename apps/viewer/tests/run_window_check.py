@@ -513,7 +513,9 @@ def run(args):
         env[D3D12_DEBUG_ENV] = "1"
     command = [str(viewer), "--backend", args.backend, "--window-diagnostics"]
     if args.courtyard:
-        command.extend(("--courtyard", "--animation-time", "0"))
+        command.extend(("--animation-time", "0"))
+    else:
+        command.append("--raster-fixture")
     if args.adapter:
         command.extend(["--adapter", args.adapter])
     path = output / "native.log"
@@ -555,7 +557,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="new evidence directory")
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
     parser.add_argument("--window-pixels", action="store_true", help="verify pixels captured from the window")
-    parser.add_argument("--courtyard", action="store_true", help="verify the First World courtyard preset")
+    parser.add_argument("--courtyard", action="store_true", help="verify the default First World courtyard")
     args = parser.parse_args()
     try:
         run(args)

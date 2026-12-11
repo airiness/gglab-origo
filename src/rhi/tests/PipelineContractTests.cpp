@@ -1,5 +1,7 @@
 #include "BindlessContractSupport.h"
 
+#include <origo/core/Require.h>
+
 namespace origo::rhi::tests
 {
     namespace
@@ -69,19 +71,19 @@ namespace origo::rhi::tests
                     });
                 rejectGraphics([](auto& d) { d.colorFormat = static_cast<TextureFormat>(255); });
                 rejectGraphics([](auto& d) { d.cullMode = static_cast<CullMode>(255); });
-                Require(gpu.CountCalls(Operation::CreatePipeline) == 0,
-                        "invalid descriptions reached native creation");
+                core::Require(gpu.CountCalls(Operation::CreatePipeline) == 0,
+                              "invalid descriptions reached native creation");
                 const RhiError fault{"fake pipeline creation", "native allocation failed"};
                 gpu.Plan(Operation::CreatePipeline, 1, fault);
                 RequireError(Take<RhiError>(device.CreateGraphicsPipeline(graphics)), fault);
-                Require(gpu.live.pipelines == 0, "failed creation published a pipeline");
+                core::Require(gpu.live.pipelines == 0, "failed creation published a pipeline");
                 auto compatible = graphics;
                 compatible.vertex.passSizeBytes = 16;
                 compatible.fragment.pushSizeBytes = 64;
                 auto owner = Take(device.CreateGraphicsPipeline(compatible));
                 OwnedGraphicsPipeline moved = std::move(owner);
-                Require(owner.GetHandle() == GraphicsPipelineHandle{},
-                        "moved owner kept its handle");
+                core::Require(owner.GetHandle() == GraphicsPipelineHandle{},
+                              "moved owner kept its handle");
                 RequireKind(std::move(device).Shutdown(), RhiErrorKind::InvalidUsage);
                 moved.Reset();
                 for (const std::array<uint32_t, 3> group :
@@ -127,23 +129,23 @@ namespace origo::rhi::tests
                 view.Reset();
                 pipeline.Reset();
                 RequireKind(list.Dispatch(handle, {}, {1, 1, 1}), RhiErrorKind::InvalidUsage);
-                Require(gpu.live.pipelines == 1 && gpu.live.buffers == 1 &&
-                            gpu.live.descriptors == 3,
-                        "recording lost a retired reference");
+                core::Require(gpu.live.pipelines == 1 && gpu.live.buffers == 1 &&
+                                  gpu.live.descriptors == 3,
+                              "recording lost a retired reference");
                 auto rejected = Take<NotEnqueued>(queue.Submit(std::move(list)));
                 RequireError(rejected.error, rejection);
-                Require(gpu.live.pipelines == 1,
-                        "submission rejection released a recorded pipeline");
+                core::Require(gpu.live.pipelines == 1,
+                              "submission rejection released a recorded pipeline");
                 if (retry)
                 {
                     const auto point = Take(queue.Submit(std::move(rejected.list)));
-                    Require(Take(queue.Query(point)) == CompletionStatus::Pending &&
-                                gpu.live.pipelines == 1 && gpu.live.buffers == 1 &&
-                                gpu.live.descriptors == 3 && gpu.dispatches.size() == 1,
-                            "submission retry lost a pending reference or recorded twice");
+                    core::Require(Take(queue.Query(point)) == CompletionStatus::Pending &&
+                                      gpu.live.pipelines == 1 && gpu.live.buffers == 1 &&
+                                      gpu.live.descriptors == 3 && gpu.dispatches.size() == 1,
+                                  "submission retry lost a pending reference or recorded twice");
                     const auto before = gpu.calls.size();
                     Check(std::move(device).Shutdown());
-                    Require(
+                    core::Require(
                         CallIndex(gpu, Operation::DestroyStorage, before) <
                                 CallIndex(gpu, Operation::DestroyResource, before) &&
                             CallIndex(gpu, Operation::DestroyResource, before) <
@@ -153,11 +155,12 @@ namespace origo::rhi::tests
                 else
                 {
                     Take(queue.Cancel(std::move(rejected.list)));
-                    Require(gpu.live.pipelines == 0 && gpu.live.buffers == 0 &&
-                                gpu.live.descriptors == 2,
-                            "cancellation kept retired dispatch references");
+                    core::Require(gpu.live.pipelines == 0 && gpu.live.buffers == 0 &&
+                                      gpu.live.descriptors == 2,
+                                  "cancellation kept retired dispatch references");
                     auto fresh = Take(device.CreateComputePipeline(desc));
-                    Require(fresh.GetHandle() != handle, "recycled pipeline reused a generation");
+                    core::Require(fresh.GetHandle() != handle,
+                                  "recycled pipeline reused a generation");
                     auto next = Take(queue.Begin());
                     RequireKind(next.Dispatch(handle, {}, {1, 1, 1}), RhiErrorKind::InvalidUsage);
                     RequireKind(

@@ -4,6 +4,7 @@
 
 #include <BindlessProbe/OtherTriangle.h>
 #include <BindlessProbe/PipelineStages.h>
+#include <origo/core/Require.h>
 #include <origo/shader/ShaderContainer.h>
 
 #include <cstring>
@@ -20,7 +21,6 @@ namespace origo::rhi::test
                       other::kDefaultFragmentPushSizeBytes == ids::kDefaultFragmentPushSizeBytes);
         using detail::RhiTestAccess;
         using tests::Check;
-        using tests::Require;
         using tests::Take;
         struct Pipelines
         {
@@ -32,11 +32,11 @@ namespace origo::rhi::test
         {
             std::ifstream stream(file, std::ios::binary | std::ios::ate);
             const auto size = static_cast<std::streamoff>(stream.tellg());
-            Require(size > 0, "cannot open " + file.string());
+            core::Require(size > 0, "cannot open " + file.string());
             std::vector<std::byte> storage(static_cast<size_t>(size) + offset);
             const auto bytes = std::span(storage).subspan(offset);
-            Require(bool(stream.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size)),
-                    "cannot read pipeline container");
+            core::Require(bool(stream.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size)),
+                          "cannot read pipeline container");
             const auto opened = shader::ShaderContainer::Open(bytes);
             if (const auto* error = std::get_if<shader::ContainerError>(&opened))
             {
@@ -55,13 +55,13 @@ namespace origo::rhi::test
             auto wrong = key;
             wrong.stage = shader::ShaderStage::Fragment;
             wrong.variantId = other::kDefaultVariantId;
-            Require(std::get<shader::ContainerError>(container.FindEntry(expected, wrong)) ==
-                        shader::ContainerError::EntryNotFound,
-                    "accepted a different program's variant");
-            Require(std::get<shader::ContainerError>(
-                        container.FindEntry({other::kProgramId, other::kLayoutSignature}, wrong)) ==
-                        shader::ContainerError::ProgramMismatch,
-                    "accepted a different program with the same expected layout");
+            core::Require(std::get<shader::ContainerError>(container.FindEntry(expected, wrong)) ==
+                              shader::ContainerError::EntryNotFound,
+                          "accepted a different program's variant");
+            core::Require(std::get<shader::ContainerError>(container.FindEntry(
+                              {other::kProgramId, other::kLayoutSignature}, wrong)) ==
+                              shader::ContainerError::ProgramMismatch,
+                          "accepted a different program with the same expected layout");
             const auto entry = [&](shader::ShaderStage stage)
             {
                 auto query = key;
@@ -74,9 +74,10 @@ namespace origo::rhi::test
                                              std::string(shader::DescribeContainerError(*error)));
                 }
                 auto result = std::get<shader::ShaderEntry>(found);
-                Require(reinterpret_cast<uintptr_t>(result.bytecode.data()) % alignof(uint32_t) ==
-                            offset,
-                        "unexpected shader view alignment");
+                core::Require(reinterpret_cast<uintptr_t>(result.bytecode.data()) %
+                                      alignof(uint32_t) ==
+                                  offset,
+                              "unexpected shader view alignment");
                 return result;
             };
             const auto stage = [&](const shader::ShaderEntry& input, ShaderStage shaderStage,
@@ -106,9 +107,10 @@ namespace origo::rhi::test
                 auto& queue = device.GetGraphicsQueue();
                 const auto before = RhiTestAccess::PipelineCount<ComputePipelineHandle>(queue);
                 CheckPipelineRollback(device, graphics, compute);
-                Require(RhiTestAccess::PipelineCount<GraphicsPipelineHandle>(queue) == 0 &&
-                            RhiTestAccess::PipelineCount<ComputePipelineHandle>(queue) == before,
-                        "failed creation published a native pipeline");
+                core::Require(RhiTestAccess::PipelineCount<GraphicsPipelineHandle>(queue) == 0 &&
+                                  RhiTestAccess::PipelineCount<ComputePipelineHandle>(queue) ==
+                                      before,
+                              "failed creation published a native pipeline");
             }
             Pipelines result{Take(device.CreateGraphicsPipeline(graphics)),
                              Take(device.CreateComputePipeline(compute))};
@@ -140,8 +142,8 @@ namespace origo::rhi::test
         auto output = Take(device.CreateBuffer(
             {4, MemoryUsage::GpuOnly, BufferUsage::ShaderReadWrite | BufferUsage::CopySource}));
         auto uav = Take(device.CreateStructuredBufferUav(output.GetHandle(), {0, 4}, 4));
-        Require(Take(device.GetBindlessIndex(uav.GetHandle())).GetValue() == 1,
-                "expected the first writable slot");
+        core::Require(Take(device.GetBindlessIndex(uav.GetHandle())).GetValue() == 1,
+                      "expected the first writable slot");
         auto readback = Take(device.CreateReadbackBuffer(kOutputSize));
         const std::array<DescriptorReference, 1> reachable{uav.GetHandle()};
         for (size_t offset : {0u, 1u})
@@ -174,46 +176,46 @@ namespace origo::rhi::test
                 texture.GetHandle(), imageReadback.GetHandle(), {0, footprint.rowPitchBytes}));
             Check(list.Barrier(imageReadback.GetHandle(), copied, host));
             const auto submitted = Take(queue.Submit(std::move(list)));
-            Require(Take(queue.Query(submitted)) == CompletionStatus::Pending,
-                    "expected gated submission");
+            core::Require(Take(queue.Query(submitted)) == CompletionStatus::Pending,
+                          "expected gated submission");
             pipelines.graphics.Reset();
             pipelines.compute.Reset();
             auto next = Take(queue.Begin());
             const auto rejected = next.Dispatch(compute, {.descriptors = reachable}, {1, 1, 1});
-            Require(rejected && rejected->kind == RhiErrorKind::InvalidUsage,
-                    "retired compute handle accepted new work");
+            core::Require(rejected && rejected->kind == RhiErrorKind::InvalidUsage,
+                          "retired compute handle accepted new work");
             Check(next.Barrier(texture.GetHandle(), {ImageLayout::CopySource,
                                                      ImageLayout::ColorAttachment, copy, color}));
             Check(next.BeginRendering(texture.GetHandle(), {0, 0, 0, 1}));
             const auto rejectedDraw = next.Draw(graphics, {}, draw);
-            Require(rejectedDraw && rejectedDraw->kind == RhiErrorKind::InvalidUsage,
-                    "retired graphics handle accepted new work");
+            core::Require(rejectedDraw && rejectedDraw->kind == RhiErrorKind::InvalidUsage,
+                          "retired graphics handle accepted new work");
             Check(next.EndRendering());
             Take(queue.Cancel(std::move(next)));
-            Require(RhiTestAccess::PipelineCount<GraphicsPipelineHandle>(queue) == 1 &&
-                        RhiTestAccess::PipelineCount<ComputePipelineHandle>(queue) ==
-                            existingCompute + 1,
-                    "in-flight pipeline was released");
-            Require(NativePipelineDestructions() == std::array{0u, 0u},
-                    "destroyed a pending native pipeline");
+            core::Require(RhiTestAccess::PipelineCount<GraphicsPipelineHandle>(queue) == 1 &&
+                              RhiTestAccess::PipelineCount<ComputePipelineHandle>(queue) ==
+                                  existingCompute + 1,
+                          "in-flight pipeline was released");
+            core::Require(NativePipelineDestructions() == std::array{0u, 0u},
+                          "destroyed a pending native pipeline");
             gate->Release();
-            Require(Take(queue.Wait(submitted, 5'000'000'000)) == CompletionStatus::Completed,
-                    "pipeline submission timed out");
-            Require(RhiTestAccess::PipelineCount<GraphicsPipelineHandle>(queue) == 0 &&
-                        RhiTestAccess::PipelineCount<ComputePipelineHandle>(queue) ==
-                            existingCompute,
-                    "completed retired pipeline remained");
-            Require(NativePipelineDestructions() == std::array{1u, 1u},
-                    "expected one native destruction per pipeline");
+            core::Require(Take(queue.Wait(submitted, 5'000'000'000)) == CompletionStatus::Completed,
+                          "pipeline submission timed out");
+            core::Require(RhiTestAccess::PipelineCount<GraphicsPipelineHandle>(queue) == 0 &&
+                              RhiTestAccess::PipelineCount<ComputePipelineHandle>(queue) ==
+                                  existingCompute,
+                          "completed retired pipeline remained");
+            core::Require(NativePipelineDestructions() == std::array{1u, 1u},
+                          "expected one native destruction per pipeline");
             const auto data = Take(device.MapReadback(readback.GetHandle(), number));
             uint32_t value;
             std::memcpy(&value, data.GetBytes().data(), sizeof(value));
-            Require(value == 0x12345678, "unexpected pipeline dispatch output");
+            core::Require(value == 0x12345678, "unexpected pipeline dispatch output");
             const auto pixels = Take(device.MapReadback(imageReadback.GetHandle(), image));
             const std::array green{std::byte{0}, std::byte{255}, std::byte{0}, std::byte{255}};
-            Require(std::ranges::equal(pixels.GetBytes().subspan(footprint.rowPitchBytes + 4, 4),
-                                       green),
-                    "unexpected pipeline draw pixel");
+            core::Require(std::ranges::equal(
+                              pixels.GetBytes().subspan(footprint.rowPitchBytes + 4, 4), green),
+                          "unexpected pipeline draw pixel");
             std::cout << "Pipeline container offset " << offset
                       << ": public Draw green pixel with nonzero first, compute 0x12345678, both "
                          "retired after completion\n";

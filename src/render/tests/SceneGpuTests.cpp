@@ -3,6 +3,7 @@
 #include "shaders/TableReadbackLayout.h"
 
 #include <SceneTestShaders/ReadSceneTableWords.h>
+#include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
 #include <origo/shader/ShaderContainerWriter.h>
@@ -28,7 +29,6 @@ namespace
     namespace shader = origo::shader;
     using namespace origo::render;
     using namespace origo::render::detail;
-    using test::Require;
 
     void Check(const std::optional<rhi::RhiError>& error)
     {
@@ -97,20 +97,21 @@ namespace
 
     void Wait(rhi::Device& device, rhi::SyncPoint point)
     {
-        Require(Take(device.GetGraphicsQueue().Wait(point, 5'000'000'000)) ==
-                    rhi::CompletionStatus::Completed,
-                "Timed out waiting for scene readback");
+        origo::core::Require(Take(device.GetGraphicsQueue().Wait(point, 5'000'000'000)) ==
+                                 rhi::CompletionStatus::Completed,
+                             "Timed out waiting for scene readback");
     }
 
     std::vector<std::byte> Load(const std::filesystem::path& path)
     {
         std::ifstream stream(path, std::ios::binary | std::ios::ate);
         const auto size = stream.tellg();
-        Require(size > 0, "Missing scene shader artifact " + path.string());
+        origo::core::Require(size > 0, "Missing scene shader artifact " + path.string());
         std::vector<std::byte> bytes(static_cast<size_t>(size));
         stream.seekg(0);
-        Require(static_cast<bool>(stream.read(reinterpret_cast<char*>(bytes.data()), size)),
-                "Could not load " + path.string());
+        origo::core::Require(
+            static_cast<bool>(stream.read(reinterpret_cast<char*>(bytes.data()), size)),
+            "Could not load " + path.string());
         return bytes;
     }
 
@@ -121,8 +122,8 @@ namespace
     {
         namespace ids = shader::ids::SceneTestShaders::ReadSceneTableWords;
         const auto opened = shader::ShaderContainer::Open(bytes);
-        Require(std::holds_alternative<shader::ShaderContainer>(opened),
-                "Invalid test table reader shader container");
+        origo::core::Require(std::holds_alternative<shader::ShaderContainer>(opened),
+                             "Invalid test table reader shader container");
         const auto entry = std::get<shader::ShaderContainer>(opened).FindEntry(
             {ids::kProgramId, ids::kLayoutSignature},
             {vulkan ? shader::TargetProfile::VulkanSpirv16 : shader::TargetProfile::D3d12Sm66,
@@ -130,8 +131,8 @@ namespace
                     : shader::BindingStrategy::D3d12DirectV1,
              ids::kDefaultVariantId, shader::ShaderStage::Compute});
         const auto* program = std::get_if<shader::ShaderEntry>(&entry);
-        Require(program && MatchesSceneTableGroup(program->threadGroupSize),
-                "Invalid test table reader shader entry");
+        origo::core::Require(program && MatchesSceneTableGroup(program->threadGroupSize),
+                             "Invalid test table reader shader entry");
         return Take(device.CreateComputePipeline(
             {{rhi::ShaderStage::Compute,
               vulkan ? rhi::ShaderProfile::VulkanSpirv16 : rhi::ShaderProfile::D3d12Sm66,
@@ -145,12 +146,13 @@ namespace
     {
         const auto& read = sceneSubmission.data->probes.records.at(probe);
         // The copied output itself is the authoritative source for this query's result.
-        Require(read.buffer == sceneSubmission.data->probes.buffers.at(probe).GetHandle(),
-                "Unexpected readback order");
+        origo::core::Require(read.buffer ==
+                                 sceneSubmission.data->probes.buffers.at(probe).GetHandle(),
+                             "Unexpected readback order");
         const auto mapping = Take(device.MapReadback(read.buffer, read.record));
         const auto bytes = mapping.GetBytes();
         SceneAbi::ProbeResult result;
-        Require(bytes.size() == sizeof(result), "Incorrect probe readback byte size");
+        origo::core::Require(bytes.size() == sizeof(result), "Incorrect probe readback byte size");
         std::memcpy(&result, bytes.data(), sizeof(result));
         return result;
     }
@@ -337,19 +339,21 @@ namespace origo::render::detail
             }
             const auto& result = std::get<rg::SubmittedGraph>(submission);
             Wait(device, result.point);
-            Require(result.readbacks.size() == tableCount, "Expected a readback per table");
+            origo::core::Require(result.readbacks.size() == tableCount,
+                                 "Expected a readback per table");
             for (size_t i = 0; i < result.readbacks.size(); ++i)
             {
                 const auto& read = result.readbacks[i];
                 const auto mapping = Take(device.MapReadback(read.buffer, read.record));
                 const auto bytes = mapping.GetBytes();
                 const auto name = DescribeSceneTable(kSceneTables[i]).name;
-                Require(bytes.size() == gpu.m_Tables[i]->desc.sizeBytes,
-                        "Table readback size differs");
+                origo::core::Require(bytes.size() == gpu.m_Tables[i]->desc.sizeBytes,
+                                     "Table readback size differs");
                 const auto mismatch =
                     std::ranges::find_if(bytes, [expected](std::byte b) { return b != expected; });
-                Require(mismatch == bytes.end(), std::format("Table pattern: {} differs at byte {}",
-                                                             name, mismatch - bytes.begin()));
+                origo::core::Require(mismatch == bytes.end(),
+                                     std::format("Table pattern: {} differs at byte {}", name,
+                                                 mismatch - bytes.begin()));
                 std::cout << std::format("{}: {} all {} bytes = {:02X}\n", label, name,
                                          bytes.size(), std::to_integer<unsigned>(expected));
             }
@@ -422,38 +426,40 @@ namespace
             65 * sizeof(SceneAbi::InstanceRecord), 65 * sizeof(SceneAbi::GeometryRecord),
             65 * sizeof(SceneAbi::MaterialRecord), 65 * sizeof(SceneAbi::MaterialMapRecord)};
         rg::CapturePool pool(device, {sizes.size(), sizes[0] + sizes[1] + sizes[2] + sizes[3]});
-        Require(HasSceneError(gpu->PrepareRead(queries), SceneErrorKind::InvalidScene),
-                "Uninitialized scene must have no readable publication");
+        origo::core::Require(HasSceneError(gpu->PrepareRead(queries), SceneErrorKind::InvalidScene),
+                             "Uninitialized scene must have no readable publication");
         auto cancelled = Take(SceneGpuTestAccess::PrepareClearCapture(*gpu, queries, pool));
         CheckWork(cancelled->Record());
         Check(cancelled->Cancel());
-        Require(HasSceneError(gpu->PrepareRead(queries), SceneErrorKind::InvalidScene),
-                "Cancelling first scene submission must leave the scene unpublished");
+        origo::core::Require(HasSceneError(gpu->PrepareRead(queries), SceneErrorKind::InvalidScene),
+                             "Cancelling first scene submission must leave the scene unpublished");
         SceneGpuTestAccess::CheckTableBytes(*gpu, reader, "After cancelled first scene submission",
                                             std::byte{0xa5});
         auto rebuilt = Take(SceneGpuTestAccess::PrepareClearCapture(*gpu, queries, pool));
         CheckWork(rebuilt->Record());
         auto first = Take(rebuilt->Submit());
         Wait(device, first.point);
-        Require(first.sequence == 1 && first.revision == 0 && first.clearDispatches == 4 &&
-                    first.scatterDispatches == 0 && first.uploadBytes == 0,
-                "An empty first scene submission must still clear all four tables");
+        origo::core::Require(first.sequence == 1 && first.revision == 0 &&
+                                 first.clearDispatches == 4 && first.scatterDispatches == 0 &&
+                                 first.uploadBytes == 0,
+                             "An empty first scene submission must still clear all four tables");
         for (size_t i = 0; i < queries.size(); ++i)
         {
             CheckProbe(ReadProbe(device, first, i), EmptyProbe(first));
         }
-        Require(first.data->clearedTables.size() == sizes.size(),
-                "Expected four cleared table captures");
+        origo::core::Require(first.data->clearedTables.size() == sizes.size(),
+                             "Expected four cleared table captures");
         for (size_t i = 0; i < sizes.size(); ++i)
         {
             const auto captured = Take(first.data->clearedTables[i].Read());
             const auto name = DescribeSceneTable(kSceneTables[i]).name;
-            Require(captured.bytes.size() == sizes[i], "Cleared table readback size differs");
+            origo::core::Require(captured.bytes.size() == sizes[i],
+                                 "Cleared table readback size differs");
             const auto mismatch = std::ranges::find_if(captured.bytes, [](std::byte value)
                                                        { return value != std::byte{0}; });
-            Require(mismatch == captured.bytes.end(),
-                    std::format("Clear: {} differs at byte {}", name,
-                                mismatch - captured.bytes.begin()));
+            origo::core::Require(mismatch == captured.bytes.end(),
+                                 std::format("Clear: {} differs at byte {}", name,
+                                             mismatch - captured.bytes.begin()));
             std::cout << std::format("First clear: {} all {} bytes, entries 0 through 64\n", name,
                                      captured.bytes.size());
         }
@@ -461,9 +467,9 @@ namespace
         SceneGpuTestAccess::CheckTableBytes(*gpu, reader, "First clear compute read", std::byte{0});
         const auto unchanged = Take(gpu->Publish(queries));
         Wait(device, unchanged.point);
-        Require(unchanged.clearDispatches == 0 && unchanged.scatterDispatches == 0 &&
-                    unchanged.revision == first.revision && unchanged.sequence == 2,
-                "Empty published tables must not be cleared again");
+        origo::core::Require(unchanged.clearDispatches == 0 && unchanged.scatterDispatches == 0 &&
+                                 unchanged.revision == first.revision && unchanged.sequence == 2,
+                             "Empty published tables must not be cleared again");
         CheckProbe(ReadProbe(device, unchanged, 1), EmptyProbe(unchanged));
     }
 
@@ -603,11 +609,12 @@ namespace
         {
             counts[table] = slots[table].size();
         }
-        Require(sceneSubmission.uploads == counts && sceneSubmission.data->uploadSlots == slots &&
-                    sceneSubmission.uploadBytes == bytes &&
-                    sceneSubmission.scatterDispatches == scatters &&
-                    sceneSubmission.clearDispatches == clears,
-                "Unexpected physical upload slots, bytes or dispatch counts");
+        origo::core::Require(sceneSubmission.uploads == counts &&
+                                 sceneSubmission.data->uploadSlots == slots &&
+                                 sceneSubmission.uploadBytes == bytes &&
+                                 sceneSubmission.scatterDispatches == scatters &&
+                                 sceneSubmission.clearDispatches == clears,
+                             "Unexpected physical upload slots, bytes or dispatch counts");
     }
 
     void CancelOutput(rhi::Device& device)
@@ -618,7 +625,8 @@ namespace
         static_cast<void>(output.UseAttachment(pass, color, {}, {}));
         rg::TransientPool pool(device);
         auto batch = Take(rg::RecordOffscreen(Take(output.Compile()), device, {}, {}, &pool));
-        Require(!batch.GetRecordingError(), "Record independent output before cancelling");
+        origo::core::Require(!batch.GetRecordingError(),
+                             "Record independent output before cancelling");
         Check(batch.Cancel());
     }
 
@@ -629,7 +637,8 @@ namespace
         const auto gpu = Take(SceneGpu::Create(scene, device, artifacts));
         const auto first =
             PublishChecked(device, *gpu, setup.queries, "Public 1: first publication", true);
-        Require(first.sequence == 1 && first.revision == 8, "Wrong first publication identity");
+        origo::core::Require(first.sequence == 1 && first.revision == 8,
+                             "Wrong first publication identity");
         CheckUploads(first, {{{0, 1}, {0, 1}, {0, 1, 2}, {0, 1, 2, 3}}}, 656, 4, 4);
         CheckSharedLeft(device, first, setup);
         const auto oldRight0 =
@@ -643,7 +652,8 @@ namespace
         CheckEdit(scene.SetInstanceGeometry(setup.right, setup.triangle));
         const auto rebound =
             PublishChecked(device, *gpu, setup.queries, "Public 2: move and rebind right", true);
-        Require(rebound.sequence == 2 && rebound.revision == 10, "Wrong rebinding identity");
+        origo::core::Require(rebound.sequence == 2 && rebound.revision == 10,
+                             "Wrong rebinding identity");
         CheckUploads(rebound, {{{1}, {}, {}, {2}}}, 144, 2);
         CheckSharedLeft(device, rebound, setup);
         VerifyProbe(device, rebound, 2,
@@ -655,12 +665,13 @@ namespace
         auto cancelled = Take(gpu->PrepareSceneSubmission(setup.queries));
         CheckWork(cancelled->Record());
         Check(cancelled->Cancel());
-        Require(HasSceneError(scene.CreateInstance({.geometry = setup.quad}),
-                              SceneErrorKind::OutOfCapacity),
-                "Cancelling the tombstone must not free its instance slot");
+        origo::core::Require(HasSceneError(scene.CreateInstance({.geometry = setup.quad}),
+                                           SceneErrorKind::OutOfCapacity),
+                             "Cancelling the tombstone must not free its instance slot");
         const auto deleted =
             PublishChecked(device, *gpu, setup.queries, "Public 3: delete right", true);
-        Require(deleted.sequence == 3 && deleted.revision == 11, "Wrong deletion identity");
+        origo::core::Require(deleted.sequence == 3 && deleted.revision == 11,
+                             "Wrong deletion identity");
         CheckUploads(deleted, {{{1}, {}, {}, {}}}, 112, 1);
         CheckSharedLeft(device, deleted, setup);
         VerifyProbe(device, deleted, 2, EmptyProbe(deleted));
@@ -668,15 +679,15 @@ namespace
 
         CheckWork(gpu->CollectCompleted());
         const auto replacement = Take(scene.CreateInstance({.geometry = setup.quad}));
-        Require(replacement.GetSlot() == setup.right.GetSlot() &&
-                    replacement.GetGeneration() == setup.right.GetGeneration() + 1,
-                "Retired instance slot must be reused with a new generation");
+        origo::core::Require(replacement.GetSlot() == setup.right.GetSlot() &&
+                                 replacement.GetGeneration() == setup.right.GetGeneration() + 1,
+                             "Retired instance slot must be reused with a new generation");
         const auto stale = scene.SetRasterEnabled(setup.right, false);
-        Require(stale && stale->kind == SceneErrorKind::StaleId,
-                "Old handle must be rejected after same-slot reuse");
+        origo::core::Require(stale && stale->kind == SceneErrorKind::StaleId,
+                             "Old handle must be rejected after same-slot reuse");
         const auto reused =
             PublishChecked(device, *gpu, setup.queries, "Public 4: reuse retired slot", true);
-        Require(reused.sequence == 4 && reused.revision == 12, "Wrong reuse identity");
+        origo::core::Require(reused.sequence == 4 && reused.revision == 12, "Wrong reuse identity");
         CheckUploads(reused, {{{1}, {}, {}, {2, 3}}}, 176, 2);
         CheckSharedLeft(device, reused, setup);
         VerifyProbe(
@@ -709,7 +720,8 @@ namespace
         CheckEdit(scene.SetTransform(setup.right, TranslateX(5)));
         CheckEdit(scene.SetMaterialColor(setup.red, {1, 1, 0, 1}));
         const auto shared = PublishChecked(device, *gpu, setup.queries, "Coalesced move and color");
-        Require(shared.revision == first.revision + 4, "All accepted edits must advance revision");
+        origo::core::Require(shared.revision == first.revision + 4,
+                             "All accepted edits must advance revision");
         CheckUploads(shared, {{{1}, {}, {0}, {}}}, 160, 2);
         CheckSharedLeft(device, shared, setup, kYellow);
         VerifyProbe(device, shared, 2,
@@ -720,8 +732,9 @@ namespace
                                   {{6, 2, 3, 1}}, true));
         const auto unchanged = PublishChecked(device, *gpu, setup.queries, "No accepted edit");
         CheckUploads(unchanged, {}, 0, 0);
-        Require(unchanged.revision == shared.revision && unchanged.sequence == shared.sequence + 1,
-                "No-edit scene submission advances sequence only");
+        origo::core::Require(unchanged.revision == shared.revision &&
+                                 unchanged.sequence == shared.sequence + 1,
+                             "No-edit scene submission advances sequence only");
         CheckSharedLeft(device, unchanged, setup, kYellow);
         VerifyProbe(device, unchanged, 2,
                     ExpectedProbe(unchanged, setup.right, setup.quad, setup.red, kYellow, 2,
@@ -736,8 +749,8 @@ namespace
         CheckWork(old->Record());
         const auto kept = Take(old->Submit());
         Wait(device, kept.point);
-        Require(kept.revision == blue.revision && kept.sequence == blue.sequence,
-                "Cancelled rebind changed publication identity");
+        origo::core::Require(kept.revision == blue.revision && kept.sequence == blue.sequence,
+                             "Cancelled rebind changed publication identity");
         CheckSharedLeft(device, kept, setup, kYellow);
         VerifyProbe(device, kept, 3,
                     ExpectedProbe(kept, setup.right, setup.quad, setup.blue, kBlue, 2,
@@ -747,8 +760,9 @@ namespace
                                  setup.queries[3], SceneProbeQuery{setup.right.GetSlot(), 2}};
         const auto retried = PublishChecked(device, *gpu, queries, "Rebuild cancelled rebind");
         CheckUploads(retried, {{{1}, {}, {}, {2}}}, 144, 2);
-        Require(retried.revision == kept.revision + 2 && retried.sequence == kept.sequence + 1,
-                "Retry must publish both accepted edits once");
+        origo::core::Require(retried.revision == kept.revision + 2 &&
+                                 retried.sequence == kept.sequence + 1,
+                             "Retry must publish both accepted edits once");
         CheckSharedLeft(device, retried, setup, kYellow);
         VerifyProbe(device, retried, 2,
                     ExpectedProbe(retried, setup.right, setup.triangle, setup.green, kGreen, 2,
@@ -760,9 +774,9 @@ namespace
         CheckWork(read->Record());
         const auto afterOutput = Take(read->Submit());
         Wait(device, afterOutput.point);
-        Require(afterOutput.sequence == retried.sequence &&
-                    afterOutput.revision == retried.revision,
-                "Cancelled output must retain the rebind publication");
+        origo::core::Require(afterOutput.sequence == retried.sequence &&
+                                 afterOutput.revision == retried.revision,
+                             "Cancelled output must retain the rebind publication");
         Report("Read J after cancelling output", afterOutput);
         VerifyProbe(device, afterOutput, 2,
                     ExpectedProbe(afterOutput, setup.right, setup.triangle, setup.green, kGreen, 2,
@@ -777,9 +791,9 @@ namespace
         auto& right = *state.instances[setup.right.GetSlot()].value;
         // Both ranges are freshly allocated, equally sized and still unreferenced by any scene submission.
         std::swap(left.materialMap, right.materialMap);
-        Require(left.materialMap == MaterialMapRange{2, 2} &&
-                    right.materialMap == MaterialMapRange{0, 2},
-                "Could not install the fixed map ranges");
+        origo::core::Require(left.materialMap == MaterialMapRange{2, 2} &&
+                                 right.materialMap == MaterialMapRange{0, 2},
+                             "Could not install the fixed map ranges");
         const auto gpu = Take(SceneGpu::Create(setup.scene, device, artifacts));
         const std::array queries{setup.queries[0], setup.queries[1], setup.queries[2],
                                  setup.queries[3], SceneProbeQuery{setup.right.GetSlot(), 2}};
@@ -796,8 +810,8 @@ namespace
         CheckEdit(setup.scene.SetInstanceGeometry(setup.right, setup.triangle));
         // The fixture deliberately chooses the last physical map entry for the relocated instance.
         constexpr MaterialMapRange last{4, 1};
-        Require(state.materialMaps.Find(1) == last && state.materialMaps.ReserveEdit(),
-                "Last map slot must be free");
+        origo::core::Require(state.materialMaps.Find(1) == last && state.materialMaps.ReserveEdit(),
+                             "Last map slot must be free");
         state.materialMaps.Resize(right.materialMap, last);
         right.materialMap = last;
         auto cancelled = Take(gpu->PrepareSceneSubmission(setup.queries));
@@ -838,7 +852,7 @@ namespace
         {
             instances.push_back(Take(scene.CreateInstance({.geometry = geometry})));
             queries.push_back({slot, 0});
-            Require(instances.back().GetSlot() == slot, "Unexpected instance slot");
+            origo::core::Require(instances.back().GetSlot() == slot, "Unexpected instance slot");
         }
         const auto gpu = Take(SceneGpu::Create(scene, device, artifacts));
         static_cast<void>(PublishChecked(device, *gpu, {}, "Scatter split fixture first"));
@@ -873,21 +887,22 @@ namespace
                                      i, batch.offsetBytes, batch.sizeBytes, batch.count,
                                      batch.dispatch.groupsX, batch.dispatch.tailThreads);
         }
-        Require(split.data->scatterBatches.size() == 2, "Expected exactly two scatter input views");
+        origo::core::Require(split.data->scatterBatches.size() == 2,
+                             "Expected exactly two scatter input views");
         const auto& first = split.data->scatterBatches[0];
         const auto& last = split.data->scatterBatches[1];
-        Require(first.table == SceneTable::Instance && first.firstUpdate == 0 &&
-                    first.count == firstCount && first.offsetBytes == 0 &&
-                    first.sizeBytes == firstSize && first.dispatch.groupsX == 1 &&
-                    first.dispatch.tailThreads == firstCount &&
-                    last.table == SceneTable::Instance && last.firstUpdate == firstCount &&
-                    last.count == 1 && last.offsetBytes == nextOffset &&
-                    last.sizeBytes == sizeof(Update) && last.dispatch.groupsX == 1 &&
-                    last.dispatch.tailThreads == 1,
-                "Scatter dispatches must use the largest legal batch and aligned input slices");
+        origo::core::Require(
+            first.table == SceneTable::Instance && first.firstUpdate == 0 &&
+                first.count == firstCount && first.offsetBytes == 0 &&
+                first.sizeBytes == firstSize && first.dispatch.groupsX == 1 &&
+                first.dispatch.tailThreads == firstCount && last.table == SceneTable::Instance &&
+                last.firstUpdate == firstCount && last.count == 1 &&
+                last.offsetBytes == nextOffset && last.sizeBytes == sizeof(Update) &&
+                last.dispatch.groupsX == 1 && last.dispatch.tailThreads == 1,
+            "Scatter dispatches must use the largest legal batch and aligned input slices");
         if (rangeLimit && SceneGpuTestAccess::GetAlignment(*gpu) == 256)
         {
-            Require(nextOffset == 1792, "Unexpected offset at 256 B alignment");
+            origo::core::Require(nextOffset == 1792, "Unexpected offset at 256 B alignment");
         }
         for (uint32_t slot = 0; slot < count; ++slot)
         {
@@ -927,13 +942,13 @@ namespace
         CheckEdit(scene.SetInstanceGeometry(moved, pair));
         const auto& state = RenderSceneTestAccess::Read(scene);
         const auto& mapping = state.instances[moved.GetSlot()].value->materialMap;
-        Require(mapping == MaterialMapRange{2, 2}, "Intermediate B must occupy [2,4)");
+        origo::core::Require(mapping == MaterialMapRange{2, 2}, "Intermediate B must occupy [2,4)");
         CheckEdit(scene.SetInstanceGeometry(moved, triple));
         const auto replacement = test::MakeInstance(scene, replacementPair);
-        Require(mapping == MaterialMapRange{5, 3} &&
-                    state.instances[replacement.GetSlot()].value->materialMap ==
-                        MaterialMapRange{2, 2},
-                "Final candidate must use C and give B's address to its new owner");
+        origo::core::Require(mapping == MaterialMapRange{5, 3} &&
+                                 state.instances[replacement.GetSlot()].value->materialMap ==
+                                     MaterialMapRange{2, 2},
+                             "Final candidate must use C and give B's address to its new owner");
         const std::array queries{
             SceneProbeQuery{moved.GetSlot(), 0}, SceneProbeQuery{moved.GetSlot(), 1},
             SceneProbeQuery{moved.GetSlot(), 2}, SceneProbeQuery{replacement.GetSlot(), 0},
@@ -989,23 +1004,24 @@ namespace
         CheckEdit(scene.SetMaterialOverride(right, 0, std::nullopt));
         CheckEdit(scene.DestroyInstance(left));
         const auto stillDefault = scene.DestroyMaterial(shared);
-        Require(stillDefault && stillDefault->kind == SceneErrorKind::InUse,
-                "An unused geometry still references its default material");
+        origo::core::Require(stillDefault && stillDefault->kind == SceneErrorKind::InUse,
+                             "An unused geometry still references its default material");
         CheckEdit(scene.DestroyGeometry(leftGeometry));
         CheckEdit(scene.DestroyMaterial(shared));
         const auto deleted = PublishChecked(device, *gpu, queries, "Delete shared material");
         CheckUploads(deleted, {{{0}, {0}, {0}, {1}}}, 272, 4);
         VerifyProbe(device, deleted, 0, EmptyProbe(deleted));
         VerifyProbe(device, deleted, 1, expected(deleted, right, rightGeometry, green, kGreen, 1));
-        Require(HasSceneError(scene.CreateMaterial({}), SceneErrorKind::OutOfCapacity),
-                "The tombstone must be collected before allocation");
+        origo::core::Require(HasSceneError(scene.CreateMaterial({}), SceneErrorKind::OutOfCapacity),
+                             "The tombstone must be collected before allocation");
         CheckWork(gpu->CollectCompleted());
         const auto blue = Take(scene.CreateMaterial({{0, 0, 1, 1}}));
-        Require(blue.GetSlot() == shared.GetSlot() &&
-                    blue.GetGeneration() == shared.GetGeneration() + 1,
-                "Reused material must advance generation");
+        origo::core::Require(blue.GetSlot() == shared.GetSlot() &&
+                                 blue.GetGeneration() == shared.GetGeneration() + 1,
+                             "Reused material must advance generation");
         const auto stale = scene.SetMaterialColor(shared, {1, 0, 0, 1});
-        Require(stale && stale->kind == SceneErrorKind::StaleId, "Old material handle survived");
+        origo::core::Require(stale && stale->kind == SceneErrorKind::StaleId,
+                             "Old material handle survived");
         CheckEdit(scene.SetMaterialOverride(right, 0, blue));
         const auto reused = PublishChecked(device, *gpu, queries, "Reuse shared material slot");
         CheckUploads(reused, {{{}, {}, {0}, {1}}}, 80, 2);
@@ -1023,16 +1039,16 @@ namespace
                                             3);
         const auto read = PublishChecked(device, *gpu, queries, "Read empty scene again");
         CheckUploads(read, {}, 0, 0);
-        Require(read.sequence == empty.sequence + 1 && read.revision == empty.revision,
-                "Empty scene submission must still advance the sequence");
+        origo::core::Require(read.sequence == empty.sequence + 1 && read.revision == empty.revision,
+                             "Empty scene submission must still advance the sequence");
         VerifyProbe(device, read, 0, EmptyProbe(read));
         VerifyProbe(device, read, 1, EmptyProbe(read));
         CheckWork(gpu->CollectCompleted());
         const auto& state = RenderSceneTestAccess::Read(scene);
-        Require(state.instances.CanInsert(2) && state.geometries.CanInsert(2) &&
-                    state.materials.CanInsert(2) &&
-                    state.materialMaps.Find(2) == MaterialMapRange{0, 2},
-                "All object slots and one coalesced map range must be available");
+        origo::core::Require(state.instances.CanInsert(2) && state.geometries.CanInsert(2) &&
+                                 state.materials.CanInsert(2) &&
+                                 state.materialMaps.Find(2) == MaterialMapRange{0, 2},
+                             "All object slots and one coalesced map range must be available");
         std::cout << "All object slots reusable and map free range=[0,2)\n";
     }
 
@@ -1055,8 +1071,8 @@ namespace
                                                      .sections = triangleSections})));
         const auto left = Take(scene.CreateInstance({.geometry = quad}));
         const auto right = Take(scene.CreateInstance({.geometry = quad}));
-        Require(!scene.SetMaterialOverride(right, 1, blue),
-                "Could not set the right material override");
+        origo::core::Require(!scene.SetMaterialOverride(right, 1, blue),
+                             "Could not set the right material override");
         const std::array queries{
             SceneProbeQuery{left.GetSlot(), 0}, SceneProbeQuery{left.GetSlot(), 1},
             SceneProbeQuery{right.GetSlot(), 0}, SceneProbeQuery{right.GetSlot(), 1}};
@@ -1064,8 +1080,8 @@ namespace
             [&](const SceneSubmission& sceneSubmission, float x, Float4 sharedColor = kRed)
         {
             Wait(device, sceneSubmission.point);
-            Require(sceneSubmission.data->probes.records.size() == queries.size(),
-                    "Expected one output for each probe query");
+            origo::core::Require(sceneSubmission.data->probes.records.size() == queries.size(),
+                                 "Expected one output for each probe query");
             const std::array ids{left, left, right, right};
             const std::array materials{red, green, red, blue};
             const std::array colors{sharedColor, kGreen, sharedColor, kBlue};
@@ -1093,61 +1109,67 @@ namespace
         };
 
         const auto first = Take(gpu->Publish(queries));
-        Require(first.sequence == 1 && first.revision == 8 && first.clearDispatches == 4 &&
-                    first.scatterDispatches == 4 &&
-                    first.uploads == SceneUpdateCounts{2, 2, 3, 4} && first.uploadBytes == 656,
-                "Unexpected first scene submission upload totals");
+        origo::core::Require(first.sequence == 1 && first.revision == 8 &&
+                                 first.clearDispatches == 4 && first.scatterDispatches == 4 &&
+                                 first.uploads == SceneUpdateCounts{2, 2, 3, 4} &&
+                                 first.uploadBytes == 656,
+                             "Unexpected first scene submission upload totals");
         check(first, 1.0f);
         Report("Initial shared scene", first);
 
         glm::mat4 transform{1.0f};
         transform[3][0] = 5.0f;
-        Require(!scene.SetTransform(right, transform), "Could not move the right instance");
+        origo::core::Require(!scene.SetTransform(right, transform),
+                             "Could not move the right instance");
         const auto moved = Take(gpu->Publish(queries));
-        Require(moved.sequence == 2 && moved.revision == first.revision + 1 &&
-                    moved.clearDispatches == 0 && moved.scatterDispatches == 1 &&
-                    moved.uploads == SceneUpdateCounts{1, 0, 0, 0} && moved.uploadBytes == 112,
-                "Moving only R must upload exactly one 112-byte record");
+        origo::core::Require(moved.sequence == 2 && moved.revision == first.revision + 1 &&
+                                 moved.clearDispatches == 0 && moved.scatterDispatches == 1 &&
+                                 moved.uploads == SceneUpdateCounts{1, 0, 0, 0} &&
+                                 moved.uploadBytes == 112,
+                             "Moving only R must upload exactly one 112-byte record");
         check(moved, 6.0f);
         Report("Move right instance (left x=1, right x=6)", moved);
 
         const auto unchanged = Take(gpu->Publish(queries));
-        Require(unchanged.sequence == 3 && unchanged.revision == moved.revision &&
-                    unchanged.clearDispatches == 0 && unchanged.scatterDispatches == 0 &&
-                    unchanged.uploads == SceneUpdateCounts{} && unchanged.uploadBytes == 0,
-                "An unchanged scene submission must keep the revision, advance the sequence and "
-                "upload zero bytes");
+        origo::core::Require(
+            unchanged.sequence == 3 && unchanged.revision == moved.revision &&
+                unchanged.clearDispatches == 0 && unchanged.scatterDispatches == 0 &&
+                unchanged.uploads == SceneUpdateCounts{} && unchanged.uploadBytes == 0,
+            "An unchanged scene submission must keep the revision, advance the sequence and "
+            "upload zero bytes");
         check(unchanged, 6.0f);
         check(first, 1.0f);
-        Require(first.data->probes.records.front().buffer !=
-                        moved.data->probes.records.front().buffer &&
-                    moved.data->probes.records.front().buffer !=
-                        unchanged.data->probes.records.front().buffer,
-                "Each scene submission must hold independent readback storage");
+        origo::core::Require(first.data->probes.records.front().buffer !=
+                                     moved.data->probes.records.front().buffer &&
+                                 moved.data->probes.records.front().buffer !=
+                                     unchanged.data->probes.records.front().buffer,
+                             "Each scene submission must hold independent readback storage");
         Report("No scene edits (left x=1, right x=6)", unchanged);
 
         transform[3][0] = 7.0f;
-        Require(!scene.SetTransform(right, transform), "Could not stage the next right transform");
+        origo::core::Require(!scene.SetTransform(right, transform),
+                             "Could not stage the next right transform");
         CheckEdit(scene.SetMaterialColor(red, {1, 1, 0, 1}));
         const auto next = Take(gpu->PrepareSceneSubmission(queries));
         CheckWork(next->Build());
         const auto oldStates = SceneGpuTestAccess::StateRevisions(*gpu);
         const auto oldReader = Take(gpu->PrepareRead(queries));
         CheckWork(oldReader->Record());
-        Require(HasSceneError(next->Record(), SceneErrorKind::InUse),
-                "A recorded old reader must hold the graphics list");
+        origo::core::Require(HasSceneError(next->Record(), SceneErrorKind::InUse),
+                             "A recorded old reader must hold the graphics list");
         const auto old = Take(oldReader->Submit());
         const auto readStates = SceneGpuTestAccess::StateRevisions(*gpu);
         for (size_t i = 0; i < oldStates.size(); ++i)
         {
-            Require(readStates[i] > oldStates[i], "A reader must advance each table snapshot");
+            origo::core::Require(readStates[i] > oldStates[i],
+                                 "A reader must advance each table snapshot");
             std::cout << std::format("  old reader table {} state revision {} -> {}\n", i,
                                      oldStates[i], readStates[i]);
         }
         const auto stale = next->Record();
         const auto* staleError = std::get_if<rhi::RhiError>(&stale);
-        Require(staleError && staleError->message.find("stale") != std::string::npos,
-                "The prior plan must reject snapshots advanced by the old reader");
+        origo::core::Require(staleError && staleError->message.find("stale") != std::string::npos,
+                             "The prior plan must reject snapshots advanced by the old reader");
         CheckWork(next->Record());
         const auto& sync = *next->GetSynchronization();
         const auto hasBarrier = [&](auto condition)
@@ -1160,37 +1182,37 @@ namespace
                                                { return condition(sync.hazards[index]); });
                                        });
         };
-        Require(hasBarrier(
+        origo::core::Require(
+            hasBarrier(
+                [](const rg::GpuHazard& hazard)
+                {
+                    return hazard.resource == 0 && hazard.kind == rg::HazardKind::WriteAfterRead &&
+                           hazard.earlier.boundary == rg::Boundary::Import;
+                }) &&
+                hasBarrier(
                     [](const rg::GpuHazard& hazard)
                     {
                         return hazard.resource == 0 &&
-                               hazard.kind == rg::HazardKind::WriteAfterRead &&
-                               hazard.earlier.boundary == rg::Boundary::Import;
+                               hazard.kind == rg::HazardKind::ReadAfterWrite &&
+                               hazard.earlier.boundary == rg::Boundary::Pass &&
+                               hazard.later.boundary == rg::Boundary::Pass;
                     }) &&
-                    hasBarrier(
-                        [](const rg::GpuHazard& hazard)
-                        {
-                            return hazard.resource == 0 &&
-                                   hazard.kind == rg::HazardKind::ReadAfterWrite &&
-                                   hazard.earlier.boundary == rg::Boundary::Pass &&
-                                   hazard.later.boundary == rg::Boundary::Pass;
-                        }) &&
-                    std::ranges::any_of(sync.barriers,
-                                        [](const rg::PlannedBarrier& barrier)
-                                        {
-                                            return barrier.source.stage ==
-                                                       rhi::PipelineStage::Copy &&
-                                                   barrier.destination.stage ==
-                                                       rhi::PipelineStage::Host;
-                                        }),
-                "Expected old reader to scatter, scatter to probe, and copy to host barriers");
+                std::ranges::any_of(sync.barriers,
+                                    [](const rg::PlannedBarrier& barrier)
+                                    {
+                                        return barrier.source.stage == rhi::PipelineStage::Copy &&
+                                               barrier.destination.stage ==
+                                                   rhi::PipelineStage::Host;
+                                    }),
+            "Expected old reader to scatter, scatter to probe, and copy to host barriers");
         SceneGpuTestAccess::Dump(*next);
         const auto latest = Take(next->Submit());
-        Require(old.point.GetValue() < latest.point.GetValue() &&
-                    old.sequence == unchanged.sequence && old.revision == unchanged.revision &&
-                    old.uploadBytes == 0 && latest.sequence == old.sequence + 1 &&
-                    latest.revision == old.revision + 2 && latest.uploadBytes == 160,
-                "A read must preserve the publication and its replacement must strictly follow it");
+        origo::core::Require(
+            old.point.GetValue() < latest.point.GetValue() && old.sequence == unchanged.sequence &&
+                old.revision == unchanged.revision && old.uploadBytes == 0 &&
+                latest.sequence == old.sequence + 1 && latest.revision == old.revision + 2 &&
+                latest.uploadBytes == 160,
+            "A read must preserve the publication and its replacement must strictly follow it");
         check(old, 6.0f);
         check(latest, 8.0f, kYellow);
         Report("Read A without waiting before B (right x=6)", old);
@@ -1198,33 +1220,37 @@ namespace
 
         const auto staleRead = Take(gpu->PrepareRead(queries));
         const auto sameRevision = Take(gpu->Publish(queries));
-        Require(sameRevision.revision == latest.revision &&
-                    sameRevision.sequence == latest.sequence + 1,
-                "An unchanged scene submission must still invalidate reads selected at the "
-                "previous sequence");
-        Require(HasSceneError(staleRead->Record(), SceneErrorKind::StaleId),
-                "An unrecorded read from the previous scene submission must become stale");
-        Require(gpu->Close().has_value(), "A stale but borrowed root must block Close");
+        origo::core::Require(
+            sameRevision.revision == latest.revision &&
+                sameRevision.sequence == latest.sequence + 1,
+            "An unchanged scene submission must still invalidate reads selected at the "
+            "previous sequence");
+        origo::core::Require(
+            HasSceneError(staleRead->Record(), SceneErrorKind::StaleId),
+            "An unrecorded read from the previous scene submission must become stale");
+        origo::core::Require(gpu->Close().has_value(),
+                             "A stale but borrowed root must block Close");
         Check(staleRead->Cancel());
         CancelOutput(device);
         check(sameRevision, 8.0f, kYellow);
         const auto afterOutput = Take(gpu->PrepareRead(queries));
         CheckWork(afterOutput->Record());
         const auto stillPublished = Take(afterOutput->Submit());
-        Require(stillPublished.revision == sameRevision.revision &&
-                    stillPublished.sequence == sameRevision.sequence,
-                "Cancelling the output must leave the successful scene submission published");
+        origo::core::Require(
+            stillPublished.revision == sameRevision.revision &&
+                stillPublished.sequence == sameRevision.sequence,
+            "Cancelling the output must leave the successful scene submission published");
         check(stillPublished, 8.0f, kYellow);
         Report("Read latest scene submission after cancelling output", stillPublished);
-        Require(!gpu->Close(), "Close should succeed once holds are settled");
+        origo::core::Require(!gpu->Close(), "Close should succeed once holds are settled");
     }
 
 #ifdef ORIGO_SCENE_FAKE_TESTS
     void CheckThreadGroupRejection(const SceneShaderArtifacts& artifacts)
     {
         const auto opened = shader::ShaderContainer::Open(artifacts.clear);
-        Require(std::holds_alternative<shader::ShaderContainer>(opened),
-                "Clear shader container could not be decoded");
+        origo::core::Require(std::holds_alternative<shader::ShaderContainer>(opened),
+                             "Clear shader container could not be decoded");
         const auto& container = std::get<shader::ShaderContainer>(opened);
         std::vector<shader::ShaderEntry> entries;
         for (size_t i = 0; i < container.GetEntryCount(); ++i)
@@ -1235,23 +1261,23 @@ namespace
         }
         const auto encoded = shader::EncodeShaderContainer(container.GetIdentity(),
                                                            container.GetProvenance(), entries);
-        Require(std::holds_alternative<std::vector<std::byte>>(encoded),
-                "Invalid test fixture container");
+        origo::core::Require(std::holds_alternative<std::vector<std::byte>>(encoded),
+                             "Invalid test fixture container");
         rhi::test::TestDevice fixture(rhi::BindlessDesc{64, 8});
         fixture.FailNextPipeline();
         const auto rejected = SceneGpuPrograms::Create(
             fixture.GetDevice(),
             {std::get<std::vector<std::byte>>(encoded), artifacts.scatter, artifacts.probe});
         const auto* error = std::get_if<rhi::RhiError>(&rejected);
-        Require(error && error->kind == rhi::RhiErrorKind::InvalidUsage &&
-                    error->message.find("unexpected compute thread-group size") !=
-                        std::string::npos,
-                "Mismatched reflected group must be rejected");
+        origo::core::Require(error && error->kind == rhi::RhiErrorKind::InvalidUsage &&
+                                 error->message.find("unexpected compute thread-group size") !=
+                                     std::string::npos,
+                             "Mismatched reflected group must be rejected");
         const auto next = SceneGpuPrograms::Create(fixture.GetDevice(), artifacts);
-        Require(std::holds_alternative<rhi::RhiError>(next) &&
-                    std::holds_alternative<SceneGpuPrograms>(
-                        SceneGpuPrograms::Create(fixture.GetDevice(), artifacts)),
-                "Bad reflection must leave the next native pipeline call untouched");
+        origo::core::Require(std::holds_alternative<rhi::RhiError>(next) &&
+                                 std::holds_alternative<SceneGpuPrograms>(
+                                     SceneGpuPrograms::Create(fixture.GetDevice(), artifacts)),
+                             "Bad reflection must leave the next native pipeline call untouched");
         std::cout << "Reflected (32,1,1) group rejected before first pipeline call\n";
     }
 
@@ -1267,7 +1293,7 @@ namespace
         const auto& state = RenderSceneTestAccess::Read(setup.scene);
         const auto requireOccupied = [&]
         {
-            Require(
+            origo::core::Require(
                 HasSceneError(setup.scene.CreateInstance({.geometry = setup.quad}),
                               SceneErrorKind::OutOfCapacity) &&
                     HasSceneError(setup.scene.CreateMaterial({}), SceneErrorKind::OutOfCapacity),
@@ -1275,22 +1301,23 @@ namespace
         };
         CheckWork(gpu->CollectCompleted());
         requireOccupied();
-        Require(!state.materialMaps.Find(2) && state.materialMaps.GetStats().retiring == 2,
-                "The in-flight original read must hold the retired range");
+        origo::core::Require(!state.materialMaps.Find(2) &&
+                                 state.materialMaps.GetStats().retiring == 2,
+                             "The in-flight original read must hold the retired range");
         fixture.Complete(first.point);
         CheckWork(gpu->CollectCompleted());
         requireOccupied();
-        Require(state.materialMaps.Find(2) == MaterialMapRange{2, 2},
-                "The last old read has completed and released its range");
+        origo::core::Require(state.materialMaps.Find(2) == MaterialMapRange{2, 2},
+                             "The last old read has completed and released its range");
         fixture.Complete(tombstone.point);
         CheckWork(gpu->CollectCompleted());
         const auto right = Take(setup.scene.CreateInstance({.geometry = setup.quad}));
         const auto blue = Take(setup.scene.CreateMaterial({{0, 0, 1, 1}}));
-        Require(right.GetSlot() == setup.right.GetSlot() &&
-                    right.GetGeneration() == setup.right.GetGeneration() + 1 &&
-                    blue.GetSlot() == setup.blue.GetSlot() &&
-                    blue.GetGeneration() == setup.blue.GetGeneration() + 1,
-                "Completion must release both tombstoned slots with new generations");
+        origo::core::Require(right.GetSlot() == setup.right.GetSlot() &&
+                                 right.GetGeneration() == setup.right.GetGeneration() + 1 &&
+                                 blue.GetSlot() == setup.blue.GetSlot() &&
+                                 blue.GetGeneration() == setup.blue.GetGeneration() + 1,
+                             "Completion must release both tombstoned slots with new generations");
         std::cout << "Controlled completion: old map read and both tombstone slots respected\n";
     }
 
@@ -1307,32 +1334,34 @@ namespace
         CheckWork(work->Record());
         fixture.FailNextEnd();
         const auto attempts = fixture.GetSubmitAttempts();
-        Require(std::holds_alternative<rhi::RhiError>(work->Submit()) &&
-                    HasSceneError(work->Submit(), SceneErrorKind::InvalidScene) &&
-                    fixture.GetSubmitAttempts() == attempts &&
-                    HasSceneError(gpu->PrepareRead(setup.queries), SceneErrorKind::InUse),
-                "End failure must retain its lease without attempting native submit");
+        origo::core::Require(
+            std::holds_alternative<rhi::RhiError>(work->Submit()) &&
+                HasSceneError(work->Submit(), SceneErrorKind::InvalidScene) &&
+                fixture.GetSubmitAttempts() == attempts &&
+                HasSceneError(gpu->PrepareRead(setup.queries), SceneErrorKind::InUse),
+            "End failure must retain its lease without attempting native submit");
         CheckEdit(scene.SetTransform(setup.right, TranslateX(7)));
         Check(work->Cancel());
         const auto& right = state.instances[setup.right.GetSlot()];
-        Require(state.published->revision == first.revision &&
-                    state.sceneSubmissionSequence == first.sequence &&
-                    right.dirtyRevision == state.acceptedRevision &&
-                    right.value->sections.front().dirtyRevision != 0,
-                "Both accepted edits must survive confirmed cancellation");
+        origo::core::Require(state.published->revision == first.revision &&
+                                 state.sceneSubmissionSequence == first.sequence &&
+                                 right.dirtyRevision == state.acceptedRevision &&
+                                 right.value->sections.front().dirtyRevision != 0,
+                             "Both accepted edits must survive confirmed cancellation");
         auto rebuilt = Take(gpu->PrepareSceneSubmission(setup.queries));
         const auto& frozen = SceneGpuTestAccess::Frozen(*rebuilt);
-        Require(frozen.instances.size() == 1 && frozen.materialMaps.size() == 1 &&
-                    frozen.instances.front().record.geometrySlot == setup.triangle.GetSlot() &&
-                    frozen.instances.front().record.objectToWorld[3][0] == 7 &&
-                    frozen.materialMaps.front().materialSlot == setup.green.GetSlot(),
-                "Refrozen payload must use J, x=7 and the default green material");
+        origo::core::Require(frozen.instances.size() == 1 && frozen.materialMaps.size() == 1 &&
+                                 frozen.instances.front().record.geometrySlot ==
+                                     setup.triangle.GetSlot() &&
+                                 frozen.instances.front().record.objectToWorld[3][0] == 7 &&
+                                 frozen.materialMaps.front().materialSlot == setup.green.GetSlot(),
+                             "Refrozen payload must use J, x=7 and the default green material");
         CheckWork(rebuilt->Record());
         const auto latest = Take(rebuilt->Submit());
-        Require(latest.sequence == first.sequence + 1 &&
-                    latest.revision == state.acceptedRevision &&
-                    fixture.GetSubmitAttempts() == attempts + 1,
-                "Recovered submission must publish latest revision exactly once");
+        origo::core::Require(latest.sequence == first.sequence + 1 &&
+                                 latest.revision == state.acceptedRevision &&
+                                 fixture.GetSubmitAttempts() == attempts + 1,
+                             "Recovered submission must publish latest revision exactly once");
         fixture.Complete(latest.point);
         CheckWork(gpu->CollectCompleted());
         std::cout
@@ -1348,17 +1377,17 @@ namespace
         const auto gpu = Take(SceneGpu::Create(scene, device, artifacts));
         const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
         const std::array queries{SceneProbeQuery{0, 0}};
-        Require(HasSceneError(gpu->PrepareRead(queries), SceneErrorKind::InvalidScene),
-                "An uninitialized scene must reject read borrows");
+        origo::core::Require(HasSceneError(gpu->PrepareRead(queries), SceneErrorKind::InvalidScene),
+                             "An uninitialized scene must reject read borrows");
         const auto abandoned = Take(gpu->PrepareSceneSubmission(queries));
-        Require(gpu->Close().has_value(), "A CPU-frozen candidate must block Close");
+        origo::core::Require(gpu->Close().has_value(), "A CPU-frozen candidate must block Close");
         CheckWork(abandoned->Record());
         Check(abandoned->Cancel());
-        Require(!state.published && state.sceneSubmissionSequence == 0,
-                "Cancellation cannot initialize the scene");
+        origo::core::Require(!state.published && state.sceneSubmissionSequence == 0,
+                             "Cancellation cannot initialize the scene");
         const auto initial = Take(gpu->Publish(queries));
-        Require(initial.clearDispatches == 4,
-                "Rebuilding a cancelled first scene submission must clear all tables");
+        origo::core::Require(initial.clearDispatches == 4,
+                             "Rebuilding a cancelled first scene submission must clear all tables");
         fixture.Complete(initial.point);
 
         const auto outdatedRead = Take(gpu->PrepareRead(queries));
@@ -1369,85 +1398,95 @@ namespace
         const auto beforeStale = fixture.GetBeginAttempts();
         const auto stale = outdatedRead->Record();
         const auto* staleError = std::get_if<rhi::RhiError>(&stale);
-        Require(staleError && staleError->message.find("stale") != std::string::npos &&
-                    state.sceneSubmissionSequence == initial.sequence &&
-                    fixture.GetBeginAttempts() == beforeStale,
-                "A read with stale table state must fail before borrowing the list at the same "
-                "scene submission");
+        origo::core::Require(
+            staleError && staleError->message.find("stale") != std::string::npos &&
+                state.sceneSubmissionSequence == initial.sequence &&
+                fixture.GetBeginAttempts() == beforeStale,
+            "A read with stale table state must fail before borrowing the list at the same "
+            "scene submission");
         Check(outdatedRead->Cancel());
         const auto onlyReader = Take(gpu->PrepareRead(queries));
         CheckWork(onlyReader->Record());
-        Require(gpu->Close().has_value(), "A recorded read borrow alone must block Close");
+        origo::core::Require(gpu->Close().has_value(),
+                             "A recorded read borrow alone must block Close");
         Check(onlyReader->Cancel());
 
         const auto a = Take(gpu->PrepareRead(queries));
         const auto b = Take(gpu->PrepareRead(queries));
-        Require(!scene.SetMaterialColor(material, {0, 1, 0, 1}), "Stage green material");
+        origo::core::Require(!scene.SetMaterialColor(material, {0, 1, 0, 1}),
+                             "Stage green material");
         const auto replacement = Take(gpu->PrepareSceneSubmission(queries));
         const auto snapshot = std::array{fixture.GetBeginAttempts(), fixture.GetWriteAttempts(),
                                          fixture.GetWaitAttempts()};
-        Require(HasSceneError(replacement->Build(), SceneErrorKind::InUse) &&
-                    HasSceneError(gpu->PrepareRead(queries), SceneErrorKind::InUse) &&
-                    fixture.GetBeginAttempts() == snapshot[0] &&
-                    fixture.GetWriteAttempts() == snapshot[1] &&
-                    fixture.GetWaitAttempts() == snapshot[2] && gpu->Close().has_value(),
-                "Two borrowed roots must block without writing, waiting or beginning another list");
+        origo::core::Require(
+            HasSceneError(replacement->Build(), SceneErrorKind::InUse) &&
+                HasSceneError(gpu->PrepareRead(queries), SceneErrorKind::InUse) &&
+                fixture.GetBeginAttempts() == snapshot[0] &&
+                fixture.GetWriteAttempts() == snapshot[1] &&
+                fixture.GetWaitAttempts() == snapshot[2] && gpu->Close().has_value(),
+            "Two borrowed roots must block without writing, waiting or beginning another list");
         Check(a->Cancel());
         CheckWork(replacement->Record());
 
         const auto borrowed = Take(state.BorrowPublished());
         const auto beforeBlocked = fixture.GetSubmitAttempts();
-        Require(HasSceneError(replacement->Submit(), SceneErrorKind::InUse) &&
-                    fixture.GetSubmitAttempts() == beforeBlocked &&
-                    state.sceneSubmissionSequence == initial.sequence,
-                "An unsettled old borrow must reject admission before native submit");
-        Require(!state.SettleRead(borrowed, {SceneSubmitStatus::Cancelled}),
-                "Release the old borrow");
+        origo::core::Require(HasSceneError(replacement->Submit(), SceneErrorKind::InUse) &&
+                                 fixture.GetSubmitAttempts() == beforeBlocked &&
+                                 state.sceneSubmissionSequence == initial.sequence,
+                             "An unsettled old borrow must reject admission before native submit");
+        origo::core::Require(!state.SettleRead(borrowed, {SceneSubmitStatus::Cancelled}),
+                             "Release the old borrow");
         const auto dispatches = fixture.GetDispatchAttempts();
         fixture.RejectNextSubmit();
-        Require(std::holds_alternative<rg::SubmitNotEnqueued>(replacement->Submit()) &&
-                    state.sceneSubmissionSequence == initial.sequence && gpu->Close().has_value(),
-                "The same recorded replacement must retain its lease after a definite rejection");
-        Require(!scene.SetMaterialColor(material, {0, 0, 1, 1}),
-                "Edit while the first update is frozen");
+        origo::core::Require(
+            std::holds_alternative<rg::SubmitNotEnqueued>(replacement->Submit()) &&
+                state.sceneSubmissionSequence == initial.sequence && gpu->Close().has_value(),
+            "The same recorded replacement must retain its lease after a definite rejection");
+        origo::core::Require(!scene.SetMaterialColor(material, {0, 0, 1, 1}),
+                             "Edit while the first update is frozen");
         const auto green = Take(replacement->Submit());
-        Require(green.revision + 1 == state.acceptedRevision &&
-                    state.published->revision == green.revision &&
-                    state.materials[material.GetSlot()].dirtyRevision == state.acceptedRevision &&
-                    fixture.GetDispatchAttempts() == dispatches &&
-                    green.sequence == initial.sequence + 1,
-                "Retry must submit the original batch once and preserve the later edit");
-        Require(HasSceneError(b->Record(), SceneErrorKind::StaleId),
-                "The second root held during retry must remain bound to the old publication");
+        origo::core::Require(
+            green.revision + 1 == state.acceptedRevision &&
+                state.published->revision == green.revision &&
+                state.materials[material.GetSlot()].dirtyRevision == state.acceptedRevision &&
+                fixture.GetDispatchAttempts() == dispatches &&
+                green.sequence == initial.sequence + 1,
+            "Retry must submit the original batch once and preserve the later edit");
+        origo::core::Require(
+            HasSceneError(b->Record(), SceneErrorKind::StaleId),
+            "The second root held during retry must remain bound to the old publication");
         Check(b->Cancel());
 
         const auto failed = Take(gpu->PrepareSceneSubmission(queries));
         CheckWork(failed->Record());
         fixture.FailNextEnd();
         const auto beforeEnd = fixture.GetSubmitAttempts();
-        Require(std::holds_alternative<rhi::RhiError>(failed->Submit()) &&
-                    HasSceneError(failed->Submit(), SceneErrorKind::InvalidScene) &&
-                    fixture.GetSubmitAttempts() == beforeEnd &&
-                    state.sceneSubmissionSequence == green.sequence && gpu->Close().has_value(),
-                "End failure must leave cancel-only work without admitting GPU commands");
-        Require(HasSceneError(gpu->PrepareRead(queries), SceneErrorKind::InUse),
-                "An in-flight frame and cancel-only frame must both retain their slots");
-        Require(!scene.SetMaterialColor(material, {1, 1, 0, 1}),
-                "Edit before confirming cancellation");
+        origo::core::Require(
+            std::holds_alternative<rhi::RhiError>(failed->Submit()) &&
+                HasSceneError(failed->Submit(), SceneErrorKind::InvalidScene) &&
+                fixture.GetSubmitAttempts() == beforeEnd &&
+                state.sceneSubmissionSequence == green.sequence && gpu->Close().has_value(),
+            "End failure must leave cancel-only work without admitting GPU commands");
+        origo::core::Require(
+            HasSceneError(gpu->PrepareRead(queries), SceneErrorKind::InUse),
+            "An in-flight frame and cancel-only frame must both retain their slots");
+        origo::core::Require(!scene.SetMaterialColor(material, {1, 1, 0, 1}),
+                             "Edit before confirming cancellation");
         Check(failed->Cancel());
         Check(failed->Cancel());
         const auto latest = Take(gpu->Publish(queries));
-        Require(latest.sequence == green.sequence + 1 &&
-                    latest.revision == state.acceptedRevision &&
-                    latest.uploads == SceneUpdateCounts{0, 0, 1, 0} &&
-                    state.materials[material.GetSlot()].dirtyRevision == 0 &&
-                    fixture.GetWaitAttempts() == snapshot[2],
-                "The rebuilt submission must publish only the latest edit without CPU waits");
-        Require(!gpu->Close(), "Close must allow already submitted work to retire asynchronously");
+        origo::core::Require(
+            latest.sequence == green.sequence + 1 && latest.revision == state.acceptedRevision &&
+                latest.uploads == SceneUpdateCounts{0, 0, 1, 0} &&
+                state.materials[material.GetSlot()].dirtyRevision == 0 &&
+                fixture.GetWaitAttempts() == snapshot[2],
+            "The rebuilt submission must publish only the latest edit without CPU waits");
+        origo::core::Require(!gpu->Close(),
+                             "Close must allow already submitted work to retire asynchronously");
         fixture.Complete(latest.point);
         CheckWork(gpu->CollectCompleted());
-        Require(!fixture.HasBackendViolations(),
-                "No held resource may be reused before completion");
+        origo::core::Require(!fixture.HasBackendViolations(),
+                             "No held resource may be reused before completion");
         std::cout << "Rejected admission, two held roots, first cancellation, exact batch retry, "
                      "End failure and delayed retirement passed\n";
     }
@@ -1463,7 +1502,7 @@ namespace
         fixture.RejectNextSubmit();
         const auto rejected = gpu->Publish({});
         const auto* rejection = std::get_if<rg::SubmitNotEnqueued>(&rejected);
-        Require(
+        origo::core::Require(
             rejection && rejection->error.operation == "fake submit" && !state.published &&
                 state.sceneSubmissionSequence == 0 && fixture.GetSubmitAttempts() == 1,
             "Publish must report the rejection and cancel the unsubmitted first scene submission");
@@ -1472,20 +1511,23 @@ namespace
         fixture.FailNextEnd();
         const auto unfinished = gpu->Publish({});
         const auto* endError = std::get_if<rhi::RhiError>(&unfinished);
-        Require(endError && endError->operation == "fake end" && !state.published &&
-                    state.sceneSubmissionSequence == 0 && fixture.GetSubmitAttempts() == 1,
-                "Publish must cancel after End fails without attempting native submission");
+        origo::core::Require(
+            endError && endError->operation == "fake end" && !state.published &&
+                state.sceneSubmissionSequence == 0 && fixture.GetSubmitAttempts() == 1,
+            "Publish must cancel after End fails without attempting native submission");
 
         CheckEdit(scene.SetMaterialColor(material, {0, 0, 1, 1}));
         const auto published = Take(gpu->Publish({}));
-        Require(published.sequence == 1 && published.revision == state.acceptedRevision &&
-                    published.clearDispatches == 4 &&
-                    published.uploads == SceneUpdateCounts{0, 0, 1, 0} &&
-                    fixture.GetSubmitAttempts() == 2,
-                "Publish must rebuild from the latest edit and still initialize the tables");
+        origo::core::Require(
+            published.sequence == 1 && published.revision == state.acceptedRevision &&
+                published.clearDispatches == 4 &&
+                published.uploads == SceneUpdateCounts{0, 0, 1, 0} &&
+                fixture.GetSubmitAttempts() == 2,
+            "Publish must rebuild from the latest edit and still initialize the tables");
         fixture.Complete(published.point);
         CheckWork(gpu->CollectCompleted());
-        Require(!fixture.HasBackendViolations(), "Publish must release its cancelled work");
+        origo::core::Require(!fixture.HasBackendViolations(),
+                             "Publish must release its cancelled work");
         std::cout << "Publish cancelled rejected and unfinished batches before rebuilding scene "
                      "submission\n";
     }
@@ -1501,13 +1543,14 @@ namespace
         const auto result = work->Submit();
         const auto* error = std::get_if<rhi::RhiError>(&result);
         const auto& state = RenderSceneTestAccess::Read(scene);
-        Require(
+        origo::core::Require(
             error && error->kind == rhi::RhiErrorKind::ExecutionUnknown && !state.published &&
                 state.sceneSubmissionSequence == 0 &&
                 HasSceneError(gpu->PrepareSceneSubmission({}), SceneErrorKind::ExecutionUnknown) &&
                 HasSceneError(gpu->PrepareRead({}), SceneErrorKind::ExecutionUnknown),
             "Execution uncertainty must isolate the frame and stop all new scene work");
-        Require(!gpu->Close(), "A terminal outcome settles the pending batch for teardown");
+        origo::core::Require(!gpu->Close(),
+                             "A terminal outcome settles the pending batch for teardown");
         std::cout << "Execution-unknown quarantine passed\n";
     }
 #endif
@@ -1516,8 +1559,9 @@ namespace
 int wmain(int argc, wchar_t** argv)
 try
 {
-    Require(argc == 3 || argc == 4,
-            "usage: render-scene-gpu vulkan|d3d12|fake <shader directory> [test shader directory]");
+    origo::core::Require(
+        argc == 3 || argc == 4,
+        "usage: render-scene-gpu vulkan|d3d12|fake <shader directory> [test shader directory]");
     const std::wstring_view backend = argv[1];
     const std::filesystem::path directory(argv[2]);
     const auto clear = Load(directory / "ClearSceneTable.orsc");
@@ -1536,7 +1580,7 @@ try
         return 0;
     }
 #endif
-    Require(backend == L"vulkan" || backend == L"d3d12", "Unknown backend");
+    origo::core::Require(backend == L"vulkan" || backend == L"d3d12", "Unknown backend");
     auto instance = Take(rhi::Instance::Create(
         {backend == L"vulkan" ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12}));
     const rhi::BindlessDesc bindless{256, 8};
@@ -1555,7 +1599,7 @@ try
         std::cout << detail.label << ": " << detail.value << '\n';
     }
 
-    Require(argc == 4, "Native tests require the test shader directory");
+    origo::core::Require(argc == 4, "Native tests require the test shader directory");
     const auto readWords = Load(std::filesystem::path(argv[3]) / "ReadSceneTableWords.orsc");
     {
         const auto tableReader = CreateTableReader(device, readWords, backend == L"vulkan");

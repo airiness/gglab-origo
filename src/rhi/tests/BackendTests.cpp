@@ -1,3 +1,4 @@
+#include <origo/core/Require.h>
 #include <origo/rhi/Instance.h>
 
 #define WIN32_LEAN_AND_MEAN
@@ -19,14 +20,6 @@
 namespace
 {
     namespace rhi = origo::rhi;
-
-    void Require(bool condition, const std::string& message)
-    {
-        if (!condition)
-        {
-            throw std::runtime_error(message);
-        }
-    }
 
     template <typename T> T Take(std::variant<T, rhi::RhiError> result)
     {
@@ -52,7 +45,8 @@ namespace
     Enumeration Enumerate(rhi::BackendKind backend)
     {
         auto instance = Take(rhi::Instance::Create({.backend = backend}));
-        Require(instance.GetBackendKind() == backend, "instance reports another backend");
+        origo::core::Require(instance.GetBackendKind() == backend,
+                             "instance reports another backend");
         auto candidates = Take(instance.EnumerateAdapters());
         return {instance.GetBackendDetails(), std::move(candidates)};
     }
@@ -61,7 +55,7 @@ namespace
                                      std::string_view key)
     {
         const auto detail = std::ranges::find(details, key, &rhi::BackendDetail::key);
-        Require(detail != details.end(), "missing detail " + std::string(key));
+        origo::core::Require(detail != details.end(), "missing detail " + std::string(key));
         return detail->value;
     }
 
@@ -71,7 +65,7 @@ namespace
         std::wstring path(kMaxModulePathChars, L'\0');
         const DWORD length =
             GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-        Require(length != 0 && length < path.size(), "executable path unavailable");
+        origo::core::Require(length != 0 && length < path.size(), "executable path unavailable");
         path.resize(length);
         return std::filesystem::path(path).parent_path();
     }
@@ -83,12 +77,12 @@ namespace
         const auto& core = RequireDetail(details, "corePath");
         std::cout << "D3D12SDKVersion requested " << requested << ", loaded " << loaded << " from "
                   << core << '\n';
-        Require(requested != "none" && requested == loaded,
-                "the loaded runtime differs from the requested D3D12SDKVersion");
+        origo::core::Require(requested != "none" && requested == loaded,
+                             "the loaded runtime differs from the requested D3D12SDKVersion");
         const std::filesystem::path loadedPath(reinterpret_cast<const char8_t*>(core.c_str()));
-        Require(std::filesystem::equivalent(loadedPath,
-                                            GetExecutableDirectory() / "D3D12" / "D3D12Core.dll"),
-                "D3D12Core.dll did not come from this executable's deployment");
+        origo::core::Require(std::filesystem::equivalent(loadedPath, GetExecutableDirectory() /
+                                                                         "D3D12" / "D3D12Core.dll"),
+                             "D3D12Core.dll did not come from this executable's deployment");
     }
 
     const char* FormatKind(rhi::AdapterKind kind)
@@ -111,8 +105,9 @@ namespace
         for (const auto& candidate : d3d12)
         {
             const auto& adapter = candidate.adapter;
-            Require(!adapter.deviceUuid, "D3D12 reported a UUID for " + adapter.name);
-            Require(adapter.deviceLuid.has_value(), "D3D12 reported no LUID for " + adapter.name);
+            origo::core::Require(!adapter.deviceUuid, "D3D12 reported a UUID for " + adapter.name);
+            origo::core::Require(adapter.deviceLuid.has_value(),
+                                 "D3D12 reported no LUID for " + adapter.name);
             const auto luid = rhi::FormatAdapterLuid(*adapter.deviceLuid);
             std::vector<const rhi::AdapterInfo*> matches;
             for (const auto& other : vulkan)
@@ -147,8 +142,8 @@ int main()
         const auto vulkanAgain = Enumerate(rhi::BackendKind::Vulkan);
         std::cout << "Vulkan adapters: " << vulkan.candidates.size()
                   << ", D3D12 adapters: " << d3d12.candidates.size() << '\n';
-        Require(vulkanAgain.candidates.size() == vulkan.candidates.size(),
-                "Vulkan lists other adapters after the D3D12 instance closed");
+        origo::core::Require(vulkanAgain.candidates.size() == vulkan.candidates.size(),
+                             "Vulkan lists other adapters after the D3D12 instance closed");
         CheckRuntime(d3d12.details);
         CompareLuids(vulkan.candidates, d3d12.candidates);
         return 0;

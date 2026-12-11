@@ -2,6 +2,8 @@
 
 #include "ContractTestSupport.h"
 
+#include <origo/core/Require.h>
+
 #include <array>
 #include <cstddef>
 #include <span>
@@ -18,14 +20,14 @@ namespace origo::rhi::tests
 
     inline void RequireKind(const std::optional<rhi::RhiError>& error, RhiErrorKind kind)
     {
-        Require(error && error->kind == kind, "unexpected optional RHI error for bindless");
+        core::Require(error && error->kind == kind, "unexpected optional RHI error for bindless");
     }
 
     template <typename... Results>
     void RequireKind(const std::variant<Results...>& result, RhiErrorKind kind)
     {
         const auto* error = std::get_if<rhi::RhiError>(&result);
-        Require(error && error->kind == kind, "unexpected RHI result for bindless");
+        core::Require(error && error->kind == kind, "unexpected RHI result for bindless");
     }
 
     inline size_t CallIndex(const fake::Gpu& gpu, Operation operation, size_t after = 0)
@@ -44,8 +46,8 @@ namespace origo::rhi::tests
                                             rhi::BindlessDesc desc = kSmall)
     {
         const auto candidates = Take(instance.EnumerateAdapters({.bindless = desc}));
-        Require(candidates.size() == 1 && candidates.front().rejectionReasons.empty(),
-                "the fake adapter did not qualify for bindless");
+        core::Require(candidates.size() == 1 && candidates.front().rejectionReasons.empty(),
+                      "the fake adapter did not qualify for bindless");
         return Take(instance.CreateDevice(candidates.front().id, {.bindless = desc}));
     }
 

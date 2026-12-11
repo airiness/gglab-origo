@@ -2,6 +2,8 @@
 #include "ContractTestSupport.h"
 #include "RhiTestAccess.h"
 
+#include <origo/core/Require.h>
+
 #include <iostream>
 
 namespace origo::rhi::test
@@ -10,7 +12,6 @@ namespace origo::rhi::test
     {
         using detail::RhiTestAccess;
         using tests::Check;
-        using tests::Require;
         using tests::Take;
 
         constexpr uint32_t kExtent = 8;
@@ -25,14 +26,14 @@ namespace origo::rhi::test
 
         void Reject(const std::optional<RhiError>& error)
         {
-            Require(error && error->kind == RhiErrorKind::InvalidUsage,
-                    "invalid depth operation was accepted");
+            core::Require(error && error->kind == RhiErrorKind::InvalidUsage,
+                          "invalid depth operation was accepted");
         }
     }
 
     void CheckDepthClear(Device& device)
     {
-        Require(!device.GetBindlessInfo(), "depth clear requires a device without bindless");
+        core::Require(!device.GetBindlessInfo(), "depth clear requires a device without bindless");
         for (const auto usage : {TextureUsage::None, TextureUsage::ColorAttachment,
                                  TextureUsage::DepthAttachment | TextureUsage::ColorAttachment,
                                  TextureUsage::DepthAttachment | TextureUsage::CopySource,
@@ -50,9 +51,9 @@ namespace origo::rhi::test
         auto pipeline = GraphicsPipelineDesc{};
         pipeline.depthFormat = TextureFormat::D32Float;
         const auto rejectedPipeline = Take<RhiError>(device.CreateGraphicsPipeline(pipeline));
-        Require(rejectedPipeline.kind == RhiErrorKind::InvalidUsage &&
-                    rejectedPipeline.message == "bindless is not enabled",
-                "depth support bypassed the pipeline bindless requirement");
+        core::Require(rejectedPipeline.kind == RhiErrorKind::InvalidUsage &&
+                          rejectedPipeline.message == "bindless is not enabled",
+                      "depth support bypassed the pipeline bindless requirement");
 
         const auto color = Take(device.CreateTexture(kColor));
         const auto depth = Take(device.CreateTexture(kDepth));
@@ -75,8 +76,8 @@ namespace origo::rhi::test
                                 ImageLayout::ColorAttachment,
                                 {PipelineStage::VertexShader, Access::None},
                                 kColorWrite}));
-        Require(RhiTestAccess::GetRecordingState(queue) == before,
-                "rejected barriers disturbed the batch");
+        core::Require(RhiTestAccess::GetRecordingState(queue) == before,
+                      "rejected barriers disturbed the batch");
 
         Check(list.Barrier(
             c, {ImageLayout::Undefined, ImageLayout::ColorAttachment, {}, kColorWrite}));
@@ -103,9 +104,9 @@ namespace origo::rhi::test
         Check(list.BeginRendering(c, black, z));
         Check(list.EndRendering());
         const auto point = Take(queue.Submit(std::move(list)));
-        Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
-                    CompletionStatus::Completed,
-                "D32 clear without bindless timed out");
+        core::Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
+                          CompletionStatus::Completed,
+                      "D32 clear without bindless timed out");
         std::cout << "D32 clear, same-layout and discard barriers without bindless passed\n";
     }
 
@@ -119,28 +120,28 @@ namespace origo::rhi::test
         const auto allocations = NativeAllocationTotals(device);
         ArmDepthViewFailure();
         const auto error = Take<RhiError>(device.CreateTexture(kDepth));
-        Require(error.kind == RhiErrorKind::Backend && error.backendCode &&
-                    error.operation == (GetProbeBackend() == BackendKind::Vulkan
-                                            ? "vkCreateImageView"
-                                            : "ID3D12Device::CreateDescriptorHeap"),
-                "D32 failure did not reach native attachment view allocation");
-        Require(RhiTestAccess::GetTextureRegistryState(device) == baseline,
-                "D32 view allocation failure left a reserved slot or owner");
-        Require(NativeAllocationTotals(device) == allocations,
-                "D32 view allocation failure leaked the native image allocation");
+        core::Require(error.kind == RhiErrorKind::Backend && error.backendCode &&
+                          error.operation == (GetProbeBackend() == BackendKind::Vulkan
+                                                  ? "vkCreateImageView"
+                                                  : "ID3D12Device::CreateDescriptorHeap"),
+                      "D32 failure did not reach native attachment view allocation");
+        core::Require(RhiTestAccess::GetTextureRegistryState(device) == baseline,
+                      "D32 view allocation failure left a reserved slot or owner");
+        core::Require(NativeAllocationTotals(device) == allocations,
+                      "D32 view allocation failure leaked the native image allocation");
         std::cout << error.operation << " failed as planned. Allocator totals restored to "
                   << allocations.count << " allocations and " << allocations.bytes << " bytes\n";
         {
             const auto retry = Take(device.CreateTexture(kDepth));
             const auto live = RhiTestAccess::GetTextureRegistryState(device);
-            Require(live.slots == baseline.slots && live.occupied == baseline.occupied + 1 &&
-                        live.liveChildren == baseline.liveChildren + 1 &&
-                        NativeAllocationTotals(device).count == allocations.count + 1,
-                    "D32 retry did not reuse the released slot and allocate a new image");
+            core::Require(live.slots == baseline.slots && live.occupied == baseline.occupied + 1 &&
+                              live.liveChildren == baseline.liveChildren + 1 &&
+                              NativeAllocationTotals(device).count == allocations.count + 1,
+                          "D32 retry did not reuse the released slot and allocate a new image");
         }
-        Require(RhiTestAccess::GetTextureRegistryState(device) == baseline &&
-                    NativeAllocationTotals(device) == allocations,
-                "D32 retry leaked an attachment");
+        core::Require(RhiTestAccess::GetTextureRegistryState(device) == baseline &&
+                          NativeAllocationTotals(device) == allocations,
+                      "D32 retry leaked an attachment");
         std::cout << "D32 attachment retry reused the slot and released its allocation\n";
     }
 }

@@ -6,6 +6,7 @@
 #include <BindlessProbe/VertexSampling.h>
 #include <BindlessProbe/ReverseZ.h>
 #include <BindlessProbe/ShiftGeneratedVertices.h>
+#include <origo/core/Require.h>
 #include <origo/rendergraph/Execution.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
@@ -49,14 +50,6 @@ namespace
         .scissor = {0, 0, kTarget.width, kTarget.height}};
     constexpr uint64_t kWaitNs = 5'000'000'000;
 
-    void Require(bool condition, const char* message)
-    {
-        if (!condition)
-        {
-            throw std::runtime_error(message);
-        }
-    }
-
     void Check(const std::optional<rhi::RhiError>& error)
     {
         if (error)
@@ -91,15 +84,15 @@ namespace
         static std::string Read(const std::filesystem::path& path)
         {
             std::ifstream stream(path, std::ios::binary);
-            Require(static_cast<bool>(stream), "could not open shader artifact");
+            core::Require(static_cast<bool>(stream), "could not open shader artifact");
             return {std::istreambuf_iterator<char>{stream}, {}};
         }
 
         shader::ShaderEntry Entry(shader::ShaderStage stage) const
         {
             const auto data = shader::ShaderContainer::Open(std::as_bytes(std::span(bytes)));
-            Require(std::holds_alternative<shader::ShaderContainer>(data),
-                    "invalid shader container");
+            core::Require(std::holds_alternative<shader::ShaderContainer>(data),
+                          "invalid shader container");
             const bool vulkan = strategy == rhi::BindlessStrategy::VulkanMutableV1;
             const auto entry = std::get<shader::ShaderContainer>(data).FindEntry(
                 identity,
@@ -107,7 +100,8 @@ namespace
                  vulkan ? shader::BindingStrategy::VulkanMutableV1
                         : shader::BindingStrategy::D3d12DirectV1,
                  variant, stage});
-            Require(std::holds_alternative<shader::ShaderEntry>(entry), "missing shader stage");
+            core::Require(std::holds_alternative<shader::ShaderEntry>(entry),
+                          "missing shader stage");
             return std::get<shader::ShaderEntry>(entry);
         }
 
@@ -269,9 +263,9 @@ namespace
             auto sent = std::get<SubmittedGraph>(std::move(submitted));
             if (wait)
             {
-                Require(Take(device.GetGraphicsQueue().Wait(sent.point, kWaitNs)) ==
-                            rhi::CompletionStatus::Completed,
-                        "graph GPU work timed out");
+                core::Require(Take(device.GetGraphicsQueue().Wait(sent.point, kWaitNs)) ==
+                                  rhi::CompletionStatus::Completed,
+                              "graph GPU work timed out");
             }
             run = batch.GetRunRecord();
             return {std::move(sent), batch.GetSynchronization()};
@@ -282,7 +276,7 @@ namespace
             auto mapping = Take(device.MapReadback(image.buffer, image.record));
             const auto bytes = mapping.GetBytes().subspan(
                 y * mapping.GetLayout().rowPitchBytes + x * sizeof(Pixel), sizeof(Pixel));
-            Require(std::ranges::equal(bytes, Bytes(expect)), "graph pixel did not match");
+            core::Require(std::ranges::equal(bytes, Bytes(expect)), "graph pixel did not match");
         }
 
         rhi::Device& device;
@@ -383,25 +377,25 @@ namespace
                                                     item.later.boundary != Boundary::Observation;
                                          });
         };
-        Require(hazards(HazardKind::ReadAfterWrite) == 2 &&
-                    hazards(HazardKind::WriteAfterRead) == 1,
-                "expected two compute-to-vertex and one vertex-to-compute dependency");
+        core::Require(hazards(HazardKind::ReadAfterWrite) == 2 &&
+                          hazards(HazardKind::WriteAfterRead) == 1,
+                      "expected two compute-to-vertex and one vertex-to-compute dependency");
         fixture.PixelAt(output.readbacks.at(0), 5, 5, kRed);
         fixture.PixelAt(output.readbacks.at(0), 21, 5, kBlack);
         fixture.PixelAt(output.readbacks.at(1), 5, 5, kBlack);
         fixture.PixelAt(output.readbacks.at(1), 21, 5, kCyan);
         std::cout << "48-byte vertices: A red/black, B black/cyan\n";
-        Require(fixture.run.point && fixture.run.point->GetValue() == output.point.GetValue() &&
-                    fixture.run.commands.size() == 4 &&
-                    fixture.run.commands[1].accesses.size() == 2,
-                "runtime command, binding, and submission evidence is incomplete");
+        core::Require(
+            fixture.run.point && fixture.run.point->GetValue() == output.point.GetValue() &&
+                fixture.run.commands.size() == 4 && fixture.run.commands[1].accesses.size() == 2,
+            "runtime command, binding, and submission evidence is incomplete");
         if (observe)
         {
-            Require(output.captures.size() == 3 && fixture.run.captures.size() == 3 &&
-                        fixture.run.captures.front().capture.requests.size() == 2 &&
-                        fixture.run.captures.front().capture.requests ==
-                            output.captures.front().GetCapture().requests,
-                    "capture requests did not share only the identical copy");
+            core::Require(output.captures.size() == 3 && fixture.run.captures.size() == 3 &&
+                              fixture.run.captures.front().capture.requests.size() == 2 &&
+                              fixture.run.captures.front().capture.requests ==
+                                  output.captures.front().GetCapture().requests,
+                          "capture requests did not share only the identical copy");
             const auto producedA = Take(output.captures[0].Read());
             const auto drawnA = Take(output.captures[1].Read());
             const auto producedB = Take(output.captures[2].Read());
@@ -409,21 +403,21 @@ namespace
                                    1.0f,    0.0f,  -0.875f, -0.75f, 1.0f,    0.0f};
             constexpr std::array b{0.125f, 0.75f, 0.0f,   1.0f,   0.875f, 0.75f,
                                    0.0f,   1.0f,  0.125f, -0.75f, 0.0f,   1.0f};
-            Require(producedA.bytes == drawnA.bytes &&
-                        std::ranges::equal(producedA.bytes, Bytes(a)) &&
-                        std::ranges::equal(producedB.bytes, Bytes(b)) &&
-                        producedA.capture.version == drawnA.capture.version &&
-                        producedA.capture.version != producedB.capture.version &&
-                        producedB.point.GetValue() == output.point.GetValue(),
-                    "pass observations disagreed with the reference versions or vertex bytes");
+            core::Require(
+                producedA.bytes == drawnA.bytes && std::ranges::equal(producedA.bytes, Bytes(a)) &&
+                    std::ranges::equal(producedB.bytes, Bytes(b)) &&
+                    producedA.capture.version == drawnA.capture.version &&
+                    producedA.capture.version != producedB.capture.version &&
+                    producedB.point.GetValue() == output.point.GetValue(),
+                "pass observations disagreed with the reference versions or vertex bytes");
             std::cout << "Capture verified 48 bytes at after(Generate A), before(Draw A), and "
                          "after(Generate B)\n";
         }
         else
         {
-            Require(output.captures.empty() && fixture.run.captures.empty() &&
-                        sync.observations.empty(),
-                    "disabled capture inserted observation work");
+            core::Require(output.captures.empty() && fixture.run.captures.empty() &&
+                              sync.observations.empty(),
+                          "disabled capture inserted observation work");
         }
     }
 
@@ -482,22 +476,22 @@ namespace
         auto [output, sync] = fixture.Run(&captures, requests);
         const auto before = Take(output.captures.at(0).Read());
         const auto after = Take(output.captures.at(1).Read());
-        Require(before.bytes.size() == range.sizeBytes && after.bytes.size() == range.sizeBytes &&
-                    before.capture.version.version + 1 == after.capture.version.version &&
-                    before.point.GetValue() == after.point.GetValue() &&
-                    before.bytes != after.bytes,
-                "before/after observations did not preserve separate contents and receipts");
+        core::Require(
+            before.bytes.size() == range.sizeBytes && after.bytes.size() == range.sizeBytes &&
+                before.capture.version.version + 1 == after.capture.version.version &&
+                before.point.GetValue() == after.point.GetValue() && before.bytes != after.bytes,
+            "before/after observations did not preserve separate contents and receipts");
         std::array<float, 12> expected{};
         std::memcpy(expected.data(), before.bytes.data(), before.bytes.size());
         for (size_t vertex = 0; vertex < 3; ++vertex)
         {
             expected[vertex * 4] += 1.0f;
         }
-        Require(std::ranges::equal(after.bytes, Bytes(expected)) &&
-                    std::get<rhi::BufferDesc>(fixture.run.allocations.front().spec).usage ==
-                        (BufferUsage::ShaderReadWrite | BufferUsage::CopySource) &&
-                    sync.observations.size() == 2,
-                "in-place GPU update or observation allocation was incorrect");
+        core::Require(std::ranges::equal(after.bytes, Bytes(expected)) &&
+                          std::get<rhi::BufferDesc>(fixture.run.allocations.front().spec).usage ==
+                              (BufferUsage::ShaderReadWrite | BufferUsage::CopySource) &&
+                          sync.observations.size() == 2,
+                      "in-place GPU update or observation allocation was incorrect");
         std::cout << "In-place before/after copies verified against the same submission\n";
     }
 
@@ -589,7 +583,7 @@ namespace
                        barrier.texture->before == rhi::ImageLayout::CopyDestination &&
                        barrier.texture->after == rhi::ImageLayout::CopyDestination;
             });
-        Require(multi && same, "missing reader scope or same-layout write dependency");
+        core::Require(multi && same, "missing reader scope or same-layout write dependency");
         fixture.PixelAt(output.readbacks.at(0), 5, 5, {0, 255, 0, 255});
         fixture.PixelAt(output.readbacks.at(0), 21, 5, kBlack);
         fixture.PixelAt(output.readbacks.at(1), 5, 5, kBlack);
@@ -646,9 +640,9 @@ namespace
 
         auto [output, sync] = fixture.Run(&captures, observations);
         const auto observed = Take(output.captures.at(0).Read());
-        Require(observed.extent == rhi::Extent2D{desc.width, desc.height} &&
-                    observed.bytes.size() == size_t{desc.width} * desc.height * sizeof(Pixel),
-                "texture capture did not strip row pitch padding");
+        core::Require(observed.extent == rhi::Extent2D{desc.width, desc.height} &&
+                          observed.bytes.size() == size_t{desc.width} * desc.height * sizeof(Pixel),
+                      "texture capture did not strip row pitch padding");
         using Layout = rhi::ImageLayout;
         const auto rangeWas = [&](PassIndex pass, TextureRange range, Layout before, Layout after)
         {
@@ -661,12 +655,12 @@ namespace
                            barrier.texture->before == before && barrier.texture->after == after;
                 });
         };
-        Require(rangeWas(1, sampledMip, Layout::ColorAttachment, Layout::ShaderReadOnly) &&
-                    rangeWas(1, targetMip, Layout::Undefined, Layout::ColorAttachment),
-                "draw barriers did not preserve distinct mip layouts");
-        Require(std::ranges::count_if(sync.barriers, [](const PlannedBarrier& barrier)
-                                      { return barrier.resource == 0; }) == 4,
-                "unexpected mip chain barrier");
+        core::Require(rangeWas(1, sampledMip, Layout::ColorAttachment, Layout::ShaderReadOnly) &&
+                          rangeWas(1, targetMip, Layout::Undefined, Layout::ColorAttachment),
+                      "draw barriers did not preserve distinct mip layouts");
+        core::Require(std::ranges::count_if(sync.barriers, [](const PlannedBarrier& barrier)
+                                            { return barrier.resource == 0; }) == 4,
+                      "unexpected mip chain barrier");
         fixture.PixelAt(output.readbacks.at(0), 5, 5, {0, 255, 0, 255});
         fixture.PixelAt(output.readbacks.at(0), 21, 5, kBlack);
         const auto pixels =
@@ -674,10 +668,11 @@ namespace
         const size_t rowBytes = desc.width * sizeof(Pixel);
         for (uint32_t row = 0; row < desc.height; ++row)
         {
-            Require(std::ranges::equal(std::span{observed.bytes}.subspan(row * rowBytes, rowBytes),
-                                       pixels.GetBytes().subspan(
-                                           row * pixels.GetLayout().rowPitchBytes, rowBytes)),
-                    "pass capture and business readback disagreed");
+            core::Require(
+                std::ranges::equal(
+                    std::span{observed.bytes}.subspan(row * rowBytes, rowBytes),
+                    pixels.GetBytes().subspan(row * pixels.GetLayout().rowPitchBytes, rowBytes)),
+                "pass capture and business readback disagreed");
         }
         std::cout << "Texture graph barriers:\n" << DumpSynchronization(sync);
     }
@@ -728,24 +723,24 @@ namespace
         const auto [output, sync] = produce.Run();
         produce.PixelAt(output.readbacks.at(0), 4, 2, kRed);
         produce.PixelAt(output.readbacks.at(1), 1, 0, kCyan);
-        Require(std::ranges::any_of(sync.barriers,
-                                    [&](const PlannedBarrier& barrier)
-                                    {
-                                        return barrier.resource == 0 && barrier.beforePass == 2 &&
-                                               barrier.physicalRange == ResourceRange{second} &&
-                                               barrier.texture &&
-                                               barrier.texture->after ==
-                                                   rhi::ImageLayout::CopyDestination;
-                                    }),
-                "selected mip and layer did not get the upload barrier");
+        core::Require(std::ranges::any_of(
+                          sync.barriers,
+                          [&](const PlannedBarrier& barrier)
+                          {
+                              return barrier.resource == 0 && barrier.beforePass == 2 &&
+                                     barrier.physicalRange == ResourceRange{second} &&
+                                     barrier.texture &&
+                                     barrier.texture->after == rhi::ImageLayout::CopyDestination;
+                          }),
+                      "selected mip and layer did not get the upload barrier");
         const auto published = state.GetSnapshot();
         for (const auto& range : {first, second})
         {
             const auto piece =
                 std::ranges::find(published.ranges, ResourceRange{range}, &ImportedRange::range);
-            Require(piece != published.ranges.end() && piece->contentRevision &&
-                        piece->layout == rhi::ImageLayout::CopySource,
-                    "selected subresource did not publish its copy layout and contents");
+            core::Require(piece != published.ranges.end() && piece->contentRevision &&
+                              piece->layout == rhi::ImageLayout::CopySource,
+                          "selected subresource did not publish its copy layout and contents");
         }
 
         Fixture consume(device);
@@ -753,9 +748,9 @@ namespace
         consume.Capture(imported, desc, second);
         consume.Capture(imported, desc, first);
         const auto [again, reimported] = consume.Run();
-        Require(std::ranges::none_of(reimported.barriers, [](const PlannedBarrier& barrier)
-                                     { return barrier.resource == 0; }),
-                "reimport changed the published physical layout of a copied subresource");
+        core::Require(std::ranges::none_of(reimported.barriers, [](const PlannedBarrier& barrier)
+                                           { return barrier.resource == 0; }),
+                      "reimport changed the published physical layout of a copied subresource");
         consume.PixelAt(again.readbacks.at(0), 1, 0, kCyan);
         consume.PixelAt(again.readbacks.at(1), 4, 2, kRed);
 
@@ -766,9 +761,9 @@ namespace
         static_cast<void>(negative.Read(read, sparse, {Usage::CopySource}, unwritten));
         const auto failure =
             std::get<GraphDiagnostic>(negative.Compile({.textureSubresources = true}));
-        Require(failure.code == DiagnosticCode::UndefinedRead &&
-                    failure.range == ResourceRange{unwritten},
-                "an untouched mip borrowed another layer's contents");
+        core::Require(failure.code == DiagnosticCode::UndefinedRead &&
+                          failure.range == ResourceRange{unwritten},
+                      "an untouched mip borrowed another layer's contents");
         std::cout << "Layered graph barriers:\n" << DumpSynchronization(sync);
     }
 
@@ -906,27 +901,27 @@ namespace
 
         auto [first, aSync] = a.Run(&captures, std::span{&request, 1}, false);
         const auto& observed = aSync.observations.at(0);
-        Require(a.run.captures.size() == 1 && first.captures.size() == 1 &&
-                    state.GetSnapshot().ranges.at(0).layout == layout &&
-                    state.GetLastUse()->GetValue() == first.point.GetValue(),
-                "capture must publish the source's business layout at its submission point");
+        core::Require(a.run.captures.size() == 1 && first.captures.size() == 1 &&
+                          state.GetSnapshot().ranges.at(0).layout == layout &&
+                          state.GetLastUse()->GetValue() == first.point.GetValue(),
+                      "capture must publish the source's business layout at its submission point");
         if (layout == Layout::CopySource)
         {
-            Require(observed.beforeCopy.empty() && observed.afterCopy.empty(),
-                    "capture can share an already established copy-source layout");
+            core::Require(observed.beforeCopy.empty() && observed.afterCopy.empty(),
+                          "capture can share an already established copy-source layout");
         }
         else
         {
             const auto& before = observed.beforeCopy.at(0);
             const auto& after = observed.afterCopy.at(0);
-            Require(observed.beforeCopy.size() == 1 && observed.afterCopy.size() == 1 &&
-                        before.texture && before.texture->before == layout &&
-                        before.texture->after == Layout::CopySource && before.source == scope &&
-                        before.destination == copyRead && after.texture &&
-                        after.texture->before == Layout::CopySource &&
-                        after.texture->after == layout && after.source == copyRead &&
-                        after.destination == scope,
-                    "observation barriers must order copy reads and restore the business scope");
+            core::Require(
+                observed.beforeCopy.size() == 1 && observed.afterCopy.size() == 1 &&
+                    before.texture && before.texture->before == layout &&
+                    before.texture->after == Layout::CopySource && before.source == scope &&
+                    before.destination == copyRead && after.texture &&
+                    after.texture->before == Layout::CopySource && after.texture->after == layout &&
+                    after.source == copyRead && after.destination == scope,
+                "observation barriers must order copy reads and restore the business scope");
         }
 
         Fixture b(device);
@@ -934,16 +929,17 @@ namespace
         b.Capture(overwritten.version, kIntermediate);
         const auto [last, bSync] = b.Run();
         const auto& overwrite = bSync.barriers.at(0);
-        Require(last.point.GetValue() == first.point.GetValue() + 1 && overwrite.resource == 0 &&
-                    overwrite.beforePass == 0 && overwrite.texture &&
-                    overwrite.texture->before == layout &&
-                    overwrite.texture->after == Layout::ColorAttachment &&
-                    overwrite.source == scope && overwrite.destination == colorWrite,
-                "the next submission must order the source scope before overwriting the image");
+        core::Require(
+            last.point.GetValue() == first.point.GetValue() + 1 && overwrite.resource == 0 &&
+                overwrite.beforePass == 0 && overwrite.texture &&
+                overwrite.texture->before == layout &&
+                overwrite.texture->after == Layout::ColorAttachment && overwrite.source == scope &&
+                overwrite.destination == colorWrite,
+            "the next submission must order the source scope before overwriting the image");
         const auto captured = Take(first.captures.at(0).Read());
         constexpr Pixel green{0, 255, 0, 255};
-        Require(std::ranges::equal(captured.bytes, Bytes(green)),
-                "capture must still contain the pre-overwrite pixel");
+        core::Require(std::ranges::equal(captured.bytes, Bytes(green)),
+                      "capture must still contain the pre-overwrite pixel");
         b.PixelAt(last.readbacks.at(0), 0, 0, kRed);
         std::cout << "Cross-graph capture handoff passed: " << DumpSynchronization(aSync);
     }
@@ -973,10 +969,10 @@ namespace
         const auto [first, aSync] = a.Run(nullptr, {}, false);
         const auto published = state.GetSnapshot();
         const auto& initial = *published.ranges.front().gpu;
-        Require(initial.readers.size() == 1 &&
-                    initial.readers.front().stage == Stage::VertexShader &&
-                    initial.visible.size() == 1 && initial.visible.front().stage == advertised,
-                "advertising visibility recorded a reader that never ran");
+        core::Require(
+            initial.readers.size() == 1 && initial.readers.front().stage == Stage::VertexShader &&
+                initial.visible.size() == 1 && initial.visible.front().stage == advertised,
+            "advertising visibility recorded a reader that never ran");
 
         Fixture b(device);
         const auto input = b.Import("Intermediate", image.GetHandle(), kIntermediate, state);
@@ -990,10 +986,10 @@ namespace
             const auto issue = std::get<GraphDiagnostic>(PlanSynchronization(plan));
             const auto failed = RecordOffscreen(plan, device, b.imports, b.callbacks, &b.pool);
             const auto* error = std::get_if<rhi::RhiError>(&failed);
-            Require(issue.code == DiagnosticCode::MissingVisibility && issue.missingScope &&
-                        issue.missingScope->stage == Stage::FragmentShader && error &&
-                        error->message.find("Fragment") != std::string::npos,
-                    "an imported fragment read without visibility was accepted");
+            core::Require(issue.code == DiagnosticCode::MissingVisibility && issue.missingScope &&
+                              issue.missingScope->stage == Stage::FragmentShader && error &&
+                              error->message.find("Fragment") != std::string::npos,
+                          "an imported fragment read without visibility was accepted");
         }
         else if (outcome == ReaderOutcome::Cancelled)
         {
@@ -1005,20 +1001,20 @@ namespace
         else
         {
             auto [submitted, sync] = b.Run(nullptr, {}, false);
-            Require(std::ranges::none_of(sync.barriers, [](const auto& barrier)
-                                         { return barrier.resource == 0; }) &&
-                        state.GetSnapshot().ranges.front().contentRevision ==
-                            published.ranges.front().contentRevision &&
-                        state.GetSnapshot().stateRevision == published.stateRevision + 1 &&
-                        state.GetLastUse()->GetValue() == submitted.point.GetValue(),
-                    "a read-only graph should only publish its actual access and use point");
+            core::Require(std::ranges::none_of(sync.barriers, [](const auto& barrier)
+                                               { return barrier.resource == 0; }) &&
+                              state.GetSnapshot().ranges.front().contentRevision ==
+                                  published.ranges.front().contentRevision &&
+                              state.GetSnapshot().stateRevision == published.stateRevision + 1 &&
+                              state.GetLastUse()->GetValue() == submitted.point.GetValue(),
+                          "a read-only graph should only publish its actual access and use point");
             second.emplace(std::move(submitted));
         }
         if (!second)
         {
-            Require(state.GetSnapshot() == published &&
-                        state.GetLastUse()->GetValue() == first.point.GetValue(),
-                    "unsubmitted reader changed the import snapshot");
+            core::Require(state.GetSnapshot() == published &&
+                              state.GetLastUse()->GetValue() == first.point.GetValue(),
+                          "unsubmitted reader changed the import snapshot");
         }
 
         Fixture c(device);
@@ -1033,9 +1029,9 @@ namespace
                 return barrier.resource == 0 && barrier.texture &&
                        barrier.texture->after == rhi::ImageLayout::ColorAttachment;
             });
-        Require(overwrite != cSync.barriers.end() && overwrite->source.stage == sources &&
-                    last.point.GetValue() == first.point.GetValue() + (second ? 2u : 1u),
-                "the overwrite did not order exactly the submitted readers");
+        core::Require(overwrite != cSync.barriers.end() && overwrite->source.stage == sources &&
+                          last.point.GetValue() == first.point.GetValue() + (second ? 2u : 1u),
+                      "the overwrite did not order exactly the submitted readers");
         a.PixelAt(first.readbacks.at(0), 5, 5, kCyan);
         if (second)
         {
@@ -1100,19 +1096,19 @@ namespace
         t1.Reset();
         Fixture b(device);
         const auto [current, currentSync] = draw(b, t2.GetHandle(), second);
-        Require(Take(queue.Wait(current.point, kWaitNs)) == rhi::CompletionStatus::Completed,
-                "external publication timed out");
+        core::Require(Take(queue.Wait(current.point, kWaitNs)) == rhi::CompletionStatus::Completed,
+                      "external publication timed out");
         for (const auto* sync : {&oldSync, &currentSync})
         {
-            Require(std::ranges::none_of(sync->barriers,
-                                         [](const auto& barrier) { return barrier.resource == 0; }),
-                    "first graph sample should use the upload's established visibility");
+            core::Require(std::ranges::none_of(sync->barriers, [](const auto& barrier)
+                                               { return barrier.resource == 0; }),
+                          "first graph sample should use the upload's established visibility");
         }
-        Require(first.GetLastUse()->GetValue() == old.point.GetValue() &&
-                    second.GetLastUse()->GetValue() == current.point.GetValue() &&
-                    first.GetSnapshot().ranges.front().contentRevision == 1 &&
-                    second.GetSnapshot().ranges.front().contentRevision == 2,
-                "replacing a publication changed an earlier graph's read");
+        core::Require(first.GetLastUse()->GetValue() == old.point.GetValue() &&
+                          second.GetLastUse()->GetValue() == current.point.GetValue() &&
+                          first.GetSnapshot().ranges.front().contentRevision == 1 &&
+                          second.GetSnapshot().ranges.front().contentRevision == 2,
+                      "replacing a publication changed an earlier graph's read");
         a.PixelAt(old.readbacks.at(0), 5, 5, {0, 255, 0, 255});
         b.PixelAt(current.readbacks.at(0), 5, 5, {0, 64, 0, 255});
         std::cout << "Externally uploaded T1/T2 sampled without CPU waits\n";
@@ -1136,9 +1132,9 @@ namespace
                 continue;
             }
             const auto status = Take(std::move(presented));
-            Require(status == rhi::PresentStatus::Presented ||
-                        status == rhi::PresentStatus::Suboptimal,
-                    "window presentation was not accepted");
+            core::Require(status == rhi::PresentStatus::Presented ||
+                              status == rhi::PresentStatus::Suboptimal,
+                          "window presentation was not accepted");
             return;
         }
     }
@@ -1172,7 +1168,7 @@ namespace
         const TestWindow window{CreateWindowExW(0, L"STATIC", L"Origo graph handoff", WS_POPUP, 0,
                                                 0, initial.width, initial.height, nullptr, nullptr,
                                                 module, nullptr)};
-        Require(window.handle != nullptr, "could not create the graph test window");
+        core::Require(window.handle != nullptr, "could not create the graph test window");
         ShowWindow(window.handle, SW_SHOWNOACTIVATE);
         auto surface = Take(rhi::Surface::Create(instance, {window.handle, module}));
         const rhi::BindlessDesc bindings{8, 4};
@@ -1228,8 +1224,8 @@ namespace
                 {
                     PresentWindow(swapchain, std::move(returnedImage->image));
                 }
-                Require(!std::holds_alternative<CaptureDiagnostic>(recorded),
-                        "window capture preflight rejected a non-acquired resource");
+                core::Require(!std::holds_alternative<CaptureDiagnostic>(recorded),
+                              "window capture preflight rejected a non-acquired resource");
             }
             return Take(std::move(recorded));
         };
@@ -1260,27 +1256,28 @@ namespace
             }
             auto submitted = Take(std::move(submission));
             const auto point = submitted.point;
-            Require(point.GetValue() == sceneSubmission.GetValue() + 1 &&
-                        state.GetLastUse()->GetValue() == point.GetValue() &&
-                        state.GetSnapshot().ranges.front().layout ==
-                            rhi::ImageLayout::ShaderReadOnly,
-                    "Output submission must extend the frame's last use exactly once");
+            core::Require(point.GetValue() == sceneSubmission.GetValue() + 1 &&
+                              state.GetLastUse()->GetValue() == point.GetValue() &&
+                              state.GetSnapshot().ranges.front().layout ==
+                                  rhi::ImageLayout::ShaderReadOnly,
+                          "Output submission must extend the frame's last use exactly once");
             PresentWindow(swapchain, std::move(submitted.image));
-            Require(Take(queue.Wait(point, kWaitNs)) == rhi::CompletionStatus::Completed &&
-                        captured.size() == 2,
-                    "Output submission must complete with both requested captures");
+            core::Require(Take(queue.Wait(point, kWaitNs)) == rhi::CompletionStatus::Completed &&
+                              captured.size() == 2,
+                          "Output submission must complete with both requested captures");
             const auto after = Take(captured[0].Read());
             const auto before = Take(captured[1].Read());
-            Require(after.point.GetValue() == point.GetValue() &&
-                        after.capture.position == PassBoundary::After &&
-                        after.capture.requests == std::vector<size_t>{0} &&
-                        std::ranges::equal(after.bytes, Bytes(kCyan)) &&
-                        before.point.GetValue() == point.GetValue() &&
-                        before.capture.position == PassBoundary::Before &&
-                        before.capture.requests == std::vector<size_t>{1} &&
-                        std::ranges::equal(before.bytes, Bytes(green)),
-                    "Output submission captures must contain the transient clear and original "
-                    "imported texel");
+            core::Require(
+                after.point.GetValue() == point.GetValue() &&
+                    after.capture.position == PassBoundary::After &&
+                    after.capture.requests == std::vector<size_t>{0} &&
+                    std::ranges::equal(after.bytes, Bytes(kCyan)) &&
+                    before.point.GetValue() == point.GetValue() &&
+                    before.capture.position == PassBoundary::Before &&
+                    before.capture.requests == std::vector<size_t>{1} &&
+                    std::ranges::equal(before.bytes, Bytes(green)),
+                "Output submission captures must contain the transient clear and original "
+                "imported texel");
         };
         {
             Fixture frame(device);
@@ -1291,40 +1288,42 @@ namespace
                 CaptureRequest{intermediate.token, PassBoundary::After, TextureRange{}}};
             auto [sceneSubmission, sync] = frame.Run(&captures, requests, false);
             presentOutput(sceneSubmission.point);
-            Require(std::ranges::equal(Take(sceneSubmission.captures.front().Read()).bytes,
-                                       Bytes(green)) &&
-                        state.GetSnapshot().ranges.front().contentRevision == 1 &&
-                        state.GetSnapshot().stateRevision == 2,
-                    "window scene and output submissions disagree with the intermediate content");
+            core::Require(
+                std::ranges::equal(Take(sceneSubmission.captures.front().Read()).bytes,
+                                   Bytes(green)) &&
+                    state.GetSnapshot().ranges.front().contentRevision == 1 &&
+                    state.GetSnapshot().stateRevision == 2,
+                "window scene and output submissions disagree with the intermediate content");
         }
         const auto generation = swapchain.GetInfo().generation;
         ShowWindow(window.handle, SW_SHOWMINNOACTIVE);
-        Require(Take(swapchain.Rebuild({})) == rhi::RebuildStatus::Deferred,
-                "the minimized window must defer rebuilding");
+        core::Require(Take(swapchain.Rebuild({})) == rhi::RebuildStatus::Deferred,
+                      "the minimized window must defer rebuilding");
         Fixture skipped(device);
         static_cast<void>(
             Produce(skipped, texture.GetHandle(), state, {0, 0, 0, 1}, Stage::FragmentShader));
         const auto [sceneSubmission, sync] = skipped.Run(nullptr, {}, false);
-        Require(state.GetLastUse()->GetValue() == sceneSubmission.point.GetValue() &&
-                    state.GetSnapshot().stateRevision == 3,
-                "an unavailable output must leave the frame settled at scene submission alone");
+        core::Require(
+            state.GetLastUse()->GetValue() == sceneSubmission.point.GetValue() &&
+                state.GetSnapshot().stateRevision == 3,
+            "an unavailable output must leave the frame settled at scene submission alone");
 
         ShowWindow(window.handle, SW_SHOWNOACTIVATE);
         constexpr rhi::Extent2D resized{80, 56};
-        Require(SetWindowPos(window.handle, nullptr, 0, 0, resized.width, resized.height,
-                             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != 0,
-                "could not resize the graph test window");
-        Require(Take(swapchain.Rebuild(resized)) == rhi::RebuildStatus::Rebuilt &&
-                    swapchain.GetInfo().generation > generation,
-                "the resumed window must have a new swapchain generation");
+        core::Require(SetWindowPos(window.handle, nullptr, 0, 0, resized.width, resized.height,
+                                   SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != 0,
+                      "could not resize the graph test window");
+        core::Require(Take(swapchain.Rebuild(resized)) == rhi::RebuildStatus::Rebuilt &&
+                          swapchain.GetInfo().generation > generation,
+                      "the resumed window must have a new swapchain generation");
         {
             auto pipeline = MakeSamplingPipeline(device, shaders, Stage::FragmentShader,
                                                  swapchain.GetInfo().format);
             auto acquired = Take(swapchain.Acquire(kWaitNs));
             auto cancelled = recordOutput(std::move(acquired), pipeline.GetHandle());
             CancelWindow(swapchain, cancelled);
-            Require(!cancelled.GetRunRecord().point && state.GetSnapshot().stateRevision == 3,
-                    "window cancellation published an output submission");
+            core::Require(!cancelled.GetRunRecord().point && state.GetSnapshot().stateRevision == 3,
+                          "window cancellation published an output submission");
         }
         Fixture resumed(device);
         static_cast<void>(
@@ -1383,8 +1382,8 @@ namespace
             const auto plan = std::get<ExecutionPlan>(clear.graph.Compile());
             const PassIndex blendIndex = overwrite ? 1 : 0;
             const auto& attachment = plan.GetPasses()[blendIndex].accesses.front();
-            Require(attachment.mode == AccessMode::Write && attachment.sources.empty(),
-                    "clear with blending must not consume the previous version");
+            core::Require(attachment.mode == AccessMode::Write && attachment.sources.empty(),
+                          "clear with blending must not consume the previous version");
             const auto [submitted, sync] = clear.Run();
             const auto barrier =
                 std::ranges::find_if(sync.barriers,
@@ -1395,11 +1394,11 @@ namespace
                                      });
             const auto hazard =
                 overwrite ? HazardKind::WriteAfterWrite : HazardKind::LayoutTransition;
-            Require(barrier != sync.barriers.end() &&
-                        barrier->destination.access == rhi::Access::ColorAttachmentWrite &&
-                        barrier->hazards.size() == 1 &&
-                        sync.hazards[barrier->hazards.front()].kind == hazard,
-                    "the clear must synchronize the initial layout or the previous writer");
+            core::Require(barrier != sync.barriers.end() &&
+                              barrier->destination.access == rhi::Access::ColorAttachmentWrite &&
+                              barrier->hazards.size() == 1 &&
+                              sync.hazards[barrier->hazards.front()].kind == hazard,
+                          "the clear must synchronize the initial layout or the previous writer");
             clear.PixelAt(submitted.readbacks.front(), 2, 2, {170, 0, 85, 187});
             clear.PixelAt(submitted.readbacks.front(), 0, 0, {0, 0, 255, 51});
         }
@@ -1419,7 +1418,8 @@ namespace
                               error->operation == "draw" && batch.GetRunRecord().commands.empty() &&
                               std::holds_alternative<rhi::RhiError>(batch.Submit());
         Check(batch.Cancel());
-        Require(rejected, "Discard with alpha blending must reject the draw during recording");
+        core::Require(rejected,
+                      "Discard with alpha blending must reject the draw during recording");
         std::cout << "Color blend: first-use and overwrite Clear match pixels without input "
                      "dependencies; Discard is rejected\n";
     }
@@ -1497,14 +1497,14 @@ namespace
             fixture.Capture(out.version);
         }
         const auto [output, sync] = fixture.Run();
-        Require(std::ranges::count_if(sync.barriers,
-                                      [](const PlannedBarrier& barrier)
-                                      {
-                                          return barrier.texture &&
-                                                 barrier.texture->after ==
-                                                     rhi::ImageLayout::DepthAttachment;
-                                      }) == 2,
-                "expected two depth-attachment transitions");
+        core::Require(std::ranges::count_if(sync.barriers,
+                                            [](const PlannedBarrier& barrier)
+                                            {
+                                                return barrier.texture &&
+                                                       barrier.texture->after ==
+                                                           rhi::ImageLayout::DepthAttachment;
+                                            }) == 2,
+                      "expected two depth-attachment transitions");
         fixture.PixelAt(output.readbacks.at(0), 10, 5, kRed);
         fixture.PixelAt(output.readbacks.at(1), 10, 5, kRed);
         std::cout << "D32 reverse-Z: near geometry wins in both orders\n";
@@ -1514,9 +1514,9 @@ namespace
 int wmain(int argc, wchar_t** argv)
 try
 {
-    Require(argc == 3, "usage: origo-graph-pass-tests vulkan|d3d12 <shader directory>");
+    core::Require(argc == 3, "usage: origo-graph-pass-tests vulkan|d3d12 <shader directory>");
     const std::wstring_view backend = argv[1];
-    Require(backend == L"vulkan" || backend == L"d3d12", "unknown backend");
+    core::Require(backend == L"vulkan" || backend == L"d3d12", "unknown backend");
     auto instance = Take(rhi::Instance::Create(
         {backend == L"vulkan" ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12}));
     const rhi::BindlessDesc bindless{32, 4};
