@@ -4,12 +4,13 @@
 
 #include <BindlessProbe/OtherTriangle.h>
 #include <BindlessProbe/PipelineStages.h>
+#include <origo/core/BinaryFile.h>
 #include <origo/core/Require.h>
 #include <origo/shader/ShaderContainer.h>
 
 #include <cstring>
-#include <fstream>
 #include <iostream>
+#include <utility>
 
 namespace origo::rhi::test
 {
@@ -30,13 +31,15 @@ namespace origo::rhi::test
 
         Pipelines LoadPipelines(Device& device, const std::filesystem::path& file, size_t offset)
         {
-            std::ifstream stream(file, std::ios::binary | std::ios::ate);
-            const auto size = static_cast<std::streamoff>(stream.tellg());
-            core::Require(size > 0, "cannot open " + file.string());
-            std::vector<std::byte> storage(static_cast<size_t>(size) + offset);
-            const auto bytes = std::span(storage).subspan(offset);
-            core::Require(bool(stream.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size)),
+            auto loaded = core::ReadBinaryFile(file);
+            const auto* readError = std::get_if<core::BinaryFileError>(&loaded);
+            core::Require(!readError || *readError != core::BinaryFileError::Read,
                           "cannot read pipeline container");
+            auto* data = std::get_if<std::vector<std::byte>>(&loaded);
+            core::Require(data && !data->empty(), "cannot open " + file.string());
+            auto storage = std::move(*data);
+            storage.insert(storage.begin(), offset, std::byte{});
+            const auto bytes = std::span(storage).subspan(offset);
             const auto opened = shader::ShaderContainer::Open(bytes);
             if (const auto* error = std::get_if<shader::ContainerError>(&opened))
             {

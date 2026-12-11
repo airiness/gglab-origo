@@ -60,6 +60,7 @@ endfunction()
 
 function(add_bindless_probe target source bytecode)
     add_executable(${target} ${commonSources} ${source} ${ARGN})
+    target_link_libraries(${target} PRIVATE origo::core)
     set(shaderArgument "${bytecode}")
     if(bytecode STREQUAL container)
         target_compile_definitions(${target} PRIVATE ORIGO_BINDLESS_DEVICE_PROBE)

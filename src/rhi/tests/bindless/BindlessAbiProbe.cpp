@@ -2,11 +2,14 @@
 
 #include "BindlessAbiProbe.h"
 
+#include <origo/core/BinaryFile.h>
+
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <string>
+#include <type_traits>
+#include <utility>
 
 namespace origo::rhi::test
 {
@@ -52,18 +55,27 @@ namespace origo::rhi::test
         template <typename Element>
         std::vector<Element> LoadShader(const std::filesystem::path& path)
         {
-            std::ifstream file(path, std::ios::binary | std::ios::ate);
-            const auto size = static_cast<std::streamoff>(file.tellg());
-            if (size <= 0 || size % sizeof(Element) != 0)
-            {
-                throw std::runtime_error("Invalid shader bytecode size: " + path.string());
-            }
-            std::vector<Element> words(static_cast<size_t>(size) / sizeof(Element));
-            if (!file.seekg(0).read(reinterpret_cast<char*>(words.data()), size))
+            auto loaded = core::ReadBinaryFile(path);
+            if (const auto* error = std::get_if<core::BinaryFileError>(&loaded);
+                error && *error == core::BinaryFileError::Read)
             {
                 throw std::runtime_error("Cannot read shader bytecode: " + path.string());
             }
-            return words;
+            auto* bytes = std::get_if<std::vector<std::byte>>(&loaded);
+            if (!bytes || bytes->empty() || bytes->size() % sizeof(Element) != 0)
+            {
+                throw std::runtime_error("Invalid shader bytecode size: " + path.string());
+            }
+            if constexpr (std::is_same_v<Element, std::byte>)
+            {
+                return std::move(*bytes);
+            }
+            else
+            {
+                std::vector<Element> words(bytes->size() / sizeof(Element));
+                std::memcpy(words.data(), bytes->data(), bytes->size());
+                return words;
+            }
         }
 
         void CheckReadback(std::span<const std::byte> bytes)
