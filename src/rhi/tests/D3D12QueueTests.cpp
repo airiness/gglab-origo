@@ -5,6 +5,7 @@
 #include "../d3d12/D3D12Resources.h"
 #include "../d3d12/D3D12Results.h"
 #include "DynamicBufferTests.h"
+#include "ResultTestSupport.h"
 #include "RhiTestAccess.h"
 
 #include <origo/core/Require.h>
@@ -32,37 +33,11 @@ namespace
         return static_cast<d3d12::Device&>(RhiTestAccess::GetDeviceBackend(device));
     }
 
-    void CheckError(const rhi::RhiError& error)
-    {
-        throw std::runtime_error(rhi::FormatError(error));
-    }
-
-    void Check(const std::optional<rhi::RhiError>& error)
-    {
-        if (error)
-        {
-            CheckError(*error);
-        }
-    }
-
-    template <typename T, typename... Results> T Take(std::variant<T, Results...> result)
-    {
-        if (const auto* error = std::get_if<rhi::RhiError>(&result))
-        {
-            CheckError(*error);
-        }
-        if (auto* value = std::get_if<T>(&result))
-        {
-            return std::move(*value);
-        }
-        throw std::runtime_error("unexpected RHI result");
-    }
-
     void Check(HRESULT result, const char* operation)
     {
         if (FAILED(result))
         {
-            CheckError({operation, "queue test", d3d12::Code(result)});
+            rhi::tests::CheckError({operation, "queue test", d3d12::Code(result)});
         }
     }
 
@@ -117,7 +92,7 @@ namespace
 
     void CheckClassification()
     {
-        origo::core::Require(Take(d3d12::InterpretCompletedValue(7, S_OK)) == 7,
+        origo::core::Require(rhi::tests::Take(d3d12::InterpretCompletedValue(7, S_OK)) == 7,
                              "normal fence completion was not returned");
         const auto removed = std::get<rhi::RhiError>(
             d3d12::InterpretCompletedValue(UINT64_MAX, DXGI_ERROR_DEVICE_HUNG));
@@ -143,15 +118,15 @@ namespace
     void CheckStorageReset(rhi::Device& device)
     {
         auto& native = GetNativeDevice(device);
-        auto storage = Take(native.graphics.CreateStorage());
+        auto storage = rhi::tests::Take(native.graphics.CreateStorage());
         const rhi::TextureDesc target{2, 2};
         constexpr rhi::AccessScope color{rhi::PipelineStage::ColorAttachmentOutput,
                                          rhi::Access::ColorAttachmentWrite};
         for (int round = 0; round < 2; ++round)
         {
-            Check(storage->Reset());
-            Check(storage->Begin());
-            auto texture = Take(native.CreateTexture(target));
+            rhi::tests::Check(storage->Reset());
+            rhi::tests::Check(storage->Begin());
+            auto texture = rhi::tests::Take(native.CreateTexture(target));
             storage->Barrier(
                 *texture,
                 {rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, color});
@@ -160,15 +135,15 @@ namespace
             {
                 storage->EndRendering();
             }
-            Check(storage->Reset());
+            rhi::tests::Check(storage->Reset());
         }
-        Check(storage->Begin());
-        Check(storage->End());
+        rhi::tests::Check(storage->Begin());
+        rhi::tests::Check(storage->End());
     }
 
     rhi::SyncPoint SubmitEmpty(rhi::Queue& queue)
     {
-        return Take(queue.Submit(Take(queue.Begin())));
+        return rhi::tests::Take(queue.Submit(rhi::tests::Take(queue.Begin())));
     }
 
     void CheckCancelAfterCloseFailure(rhi::Device& device)
@@ -176,7 +151,7 @@ namespace
         const auto& messages = GetNativeDevice(device).diagnostics.messages;
         origo::core::Require(messages.Get() != nullptr,
                              "the close failure test requires the Debug Layer");
-        auto texture = Take(device.CreateTexture({2, 2}));
+        auto texture = rhi::tests::Take(device.CreateTexture({2, 2}));
         auto& queue = device.GetGraphicsQueue();
 
         // The Debug Layer rejects copy access in a render-target layout and makes Close fail.
@@ -185,7 +160,7 @@ namespace
             rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, copyRead};
         for (const bool submitBeforeCancel : {false, true})
         {
-            auto list = Take(queue.Begin());
+            auto list = rhi::tests::Take(queue.Begin());
             const auto messageIndex = messages->GetNumStoredMessagesAllowedByRetrievalFilter();
             const auto rejected = list.Barrier(texture.GetHandle(), invalid);
             origo::core::Require(rejected && rejected->kind == RhiErrorKind::InvalidUsage,
@@ -202,7 +177,7 @@ namespace
                                          failed->operation == "ID3D12GraphicsCommandList::Close",
                                      "the invalid native list did not fail at Close");
             }
-            origo::core::Require(!Take(queue.Cancel(std::move(list))),
+            origo::core::Require(!rhi::tests::Take(queue.Cancel(std::move(list))),
                                  "cancelling the invalid list submitted work");
 
             SIZE_T size = 0;
@@ -218,7 +193,8 @@ namespace
         const auto point = SubmitEmpty(queue);
         origo::core::Require(point.GetValue() == 1,
                              "cancelling the invalid list consumed a reservation");
-        origo::core::Require(Take(queue.Wait(point, kWaitNs)) == CompletionStatus::Completed,
+        origo::core::Require(rhi::tests::Take(queue.Wait(point, kWaitNs)) ==
+                                 CompletionStatus::Completed,
                              "the first batch after cancellation did not complete");
     }
 
@@ -226,52 +202,58 @@ namespace
     {
         auto& queue = device.GetGraphicsQueue();
         const rhi::TextureDesc target{2, 2};
-        const auto footprint = Take(device.GetCopyFootprint(target));
-        auto texture = Take(device.CreateTexture(target));
-        auto buffer = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
+        const auto footprint = rhi::tests::Take(device.GetCopyFootprint(target));
+        auto texture = rhi::tests::Take(device.CreateTexture(target));
+        auto buffer = rhi::tests::Take(device.CreateReadbackBuffer(footprint.sizeBytes));
         QueueGate gate(device);
         gate.Block();
         const auto first = SubmitEmpty(queue);
         gate.Block();
-        auto list = Take(queue.Begin());
+        auto list = rhi::tests::Take(queue.Begin());
         constexpr rhi::AccessScope color{rhi::PipelineStage::ColorAttachmentOutput,
                                          rhi::Access::ColorAttachmentWrite};
         constexpr rhi::AccessScope copyRead{rhi::PipelineStage::Copy, rhi::Access::CopyRead};
         constexpr rhi::AccessScope copyWrite{rhi::PipelineStage::Copy, rhi::Access::CopyWrite};
         constexpr rhi::AccessScope hostRead{rhi::PipelineStage::Host, rhi::Access::HostRead};
-        Check(list.Barrier(
+        rhi::tests::Check(list.Barrier(
             texture.GetHandle(),
             {rhi::ImageLayout::Undefined, rhi::ImageLayout::ColorAttachment, {}, color}));
-        Check(list.BeginRendering(texture.GetHandle(), {1.0f, 0.0f, 0.0f, 1.0f}));
-        Check(list.EndRendering());
-        Check(list.Barrier(texture.GetHandle(), {rhi::ImageLayout::ColorAttachment,
-                                                 rhi::ImageLayout::CopySource, color, copyRead}));
-        const auto record = Take(list.CopyTextureToBuffer(texture.GetHandle(), buffer.GetHandle(),
-                                                          {0, footprint.rowPitchBytes}));
-        Check(list.Barrier(buffer.GetHandle(), copyWrite, hostRead));
+        rhi::tests::Check(list.BeginRendering(texture.GetHandle(), {1.0f, 0.0f, 0.0f, 1.0f}));
+        rhi::tests::Check(list.EndRendering());
+        rhi::tests::Check(
+            list.Barrier(texture.GetHandle(), {rhi::ImageLayout::ColorAttachment,
+                                               rhi::ImageLayout::CopySource, color, copyRead}));
+        const auto record = rhi::tests::Take(list.CopyTextureToBuffer(
+            texture.GetHandle(), buffer.GetHandle(), {0, footprint.rowPitchBytes}));
+        rhi::tests::Check(list.Barrier(buffer.GetHandle(), copyWrite, hostRead));
         texture.Reset();
-        const auto second = Take(queue.Submit(std::move(list)));
+        const auto second = rhi::tests::Take(queue.Submit(std::move(list)));
         origo::core::Require(first.GetValue() + 1 == second.GetValue(),
                              "graphics fence did not advance");
-        origo::core::Require(Take(queue.Wait(first, 0)) == CompletionStatus::Timeout,
+        origo::core::Require(rhi::tests::Take(queue.Wait(first, 0)) == CompletionStatus::Timeout,
                              "zero timeout did not report pending work");
-        origo::core::Require(Take(queue.Wait(first, kShortWaitNs)) == CompletionStatus::Timeout,
+        origo::core::Require(rhi::tests::Take(queue.Wait(first, kShortWaitNs)) ==
+                                 CompletionStatus::Timeout,
                              "first gated point did not time out");
-        origo::core::Require(Take(queue.Wait(second, kShortWaitNs)) == CompletionStatus::Timeout,
+        origo::core::Require(rhi::tests::Take(queue.Wait(second, kShortWaitNs)) ==
+                                 CompletionStatus::Timeout,
                              "second gated point did not time out");
         gate.Release();
-        origo::core::Require(Take(queue.Wait(first, kWaitNs)) == CompletionStatus::Completed,
+        origo::core::Require(rhi::tests::Take(queue.Wait(first, kWaitNs)) ==
+                                 CompletionStatus::Completed,
                              "retry could not confirm the original point");
         const auto unready = device.MapReadback(buffer.GetHandle(), record);
         origo::core::Require(std::get<rhi::RhiError>(unready).kind == RhiErrorKind::InvalidUsage,
                              "the earlier completion allowed a pending copy to be mapped");
-        origo::core::Require(Take(queue.Wait(second, kShortWaitNs)) == CompletionStatus::Timeout,
+        origo::core::Require(rhi::tests::Take(queue.Wait(second, kShortWaitNs)) ==
+                                 CompletionStatus::Timeout,
                              "notification for the earlier point completed the wrong point");
         gate.Release();
-        origo::core::Require(Take(queue.Wait(second, kWaitNs)) == CompletionStatus::Completed,
+        origo::core::Require(rhi::tests::Take(queue.Wait(second, kWaitNs)) ==
+                                 CompletionStatus::Completed,
                              "second gated point did not complete");
         origo::core::Require(
-            Take(device.MapReadback(buffer.GetHandle(), record)).GetBytes().size() ==
+            rhi::tests::Take(device.MapReadback(buffer.GetHandle(), record)).GetBytes().size() ==
                 footprint.sizeBytes,
             "the completed copy did not map the recorded range");
         // The gate fence must outlive the native waits queued on it.
@@ -300,7 +282,7 @@ namespace
                                      latched.message == removed.message,
                                  "the first device fault was not latched");
             const auto healthy = SubmitEmpty(otherQueue);
-            origo::core::Require(Take(otherQueue.Wait(healthy, kWaitNs)) ==
+            origo::core::Require(rhi::tests::Take(otherQueue.Wait(healthy, kWaitNs)) ==
                                      CompletionStatus::Completed,
                                  "device removal affected another device on the same adapter");
         }
@@ -331,14 +313,17 @@ int main(int argc, char** argv)
             CheckClassification();
             return 0;
         }
-        auto instance = Take(rhi::Instance::Create({.backend = rhi::BackendKind::D3D12}));
+        // Keep the native error code intact in the MSVC Debug build.
+        auto instanceResult = rhi::Instance::Create({.backend = rhi::BackendKind::D3D12});
+        auto instance = rhi::tests::Take(std::move(instanceResult));
         size_t tested = 0;
-        const auto selection = rhi::SelectAdapters(Take(instance.EnumerateAdapters()), requested);
+        const auto selection =
+            rhi::SelectAdapters(rhi::tests::Take(instance.EnumerateAdapters()), requested);
         for (const size_t index : selection.attempts)
         {
             const auto& candidate = selection.candidates[index];
             std::cout << "Adapter: " << candidate.adapter.name << '\n';
-            auto device = Take(instance.CreateDevice(candidate.id));
+            auto device = rhi::tests::Take(instance.CreateDevice(candidate.id));
             if (mode == "waits" || mode == "storage" || mode == "cancel-close-error" ||
                 mode == "dynamic")
             {
@@ -360,17 +345,17 @@ int main(int argc, char** argv)
                 }
                 if (const auto error = std::move(device).Shutdown())
                 {
-                    CheckError(*error);
+                    rhi::tests::CheckError(*error);
                 }
             }
 #if ORIGO_DEVELOPMENT_BUILD
             else if (mode == "removal")
             {
-                auto other = Take(instance.CreateDevice(candidate.id));
+                auto other = rhi::tests::Take(instance.CreateDevice(candidate.id));
                 CheckRemoval(device, other);
                 if (const auto error = std::move(other).Shutdown())
                 {
-                    CheckError(*error);
+                    rhi::tests::CheckError(*error);
                 }
             }
 #endif

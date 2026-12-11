@@ -1,7 +1,8 @@
+#include "ResultTestSupport.h"
+
 #include <origo/core/Require.h>
 #include <origo/platform/ExecutableDirectory.h>
 #include <origo/rhi/Instance.h>
-#include <origo/rhi/RhiError.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -19,15 +20,6 @@ namespace
 {
     namespace rhi = origo::rhi;
 
-    template <typename T> T Take(std::variant<T, rhi::RhiError> result)
-    {
-        if (const auto* error = std::get_if<rhi::RhiError>(&result))
-        {
-            throw std::runtime_error(rhi::FormatError(*error));
-        }
-        return std::get<T>(std::move(result));
-    }
-
     struct Enumeration
     {
         std::vector<rhi::BackendDetail> details;
@@ -37,10 +29,10 @@ namespace
     // The instance is closed before this returns.
     Enumeration Enumerate(rhi::BackendKind backend)
     {
-        auto instance = Take(rhi::Instance::Create({.backend = backend}));
+        auto instance = rhi::tests::Take(rhi::Instance::Create({.backend = backend}));
         origo::core::Require(instance.GetBackendKind() == backend,
                              "instance reports another backend");
-        auto candidates = Take(instance.EnumerateAdapters());
+        auto candidates = rhi::tests::Take(instance.EnumerateAdapters());
         return {instance.GetBackendDetails(), std::move(candidates)};
     }
 

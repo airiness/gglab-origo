@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FakeBackend.h"
+#include "ResultTestSupport.h"
 
 #include <origo/core/Require.h>
 #include <origo/rhi/RhiError.h>
@@ -13,7 +14,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -32,34 +32,6 @@ namespace origo::rhi::tests
     bool RunBindlessContract(std::string_view name);
     bool RunPipelineContract(std::string_view name);
     bool RunCommandRecordingContract(std::string_view name);
-
-    [[noreturn]] inline void CheckError(const rhi::RhiError& error)
-    {
-        throw std::runtime_error(rhi::FormatError(error));
-    }
-
-    inline void Check(const std::optional<rhi::RhiError>& error)
-    {
-        if (error)
-        {
-            CheckError(*error);
-        }
-    }
-
-    template <typename Expected = void, typename First, typename... Results>
-    auto Take(std::variant<First, Results...> result)
-    {
-        using Value = std::conditional_t<std::is_void_v<Expected>, First, Expected>;
-        if (auto* value = std::get_if<Value>(&result))
-        {
-            return std::move(*value);
-        }
-        if (const auto* error = std::get_if<rhi::RhiError>(&result))
-        {
-            CheckError(*error);
-        }
-        throw std::runtime_error("unexpected RHI result");
-    }
 
     inline rhi::Device CreateDevice(rhi::Instance& instance, const rhi::Surface* surface = nullptr,
                                     std::optional<rhi::BindlessDesc> bindless = {})

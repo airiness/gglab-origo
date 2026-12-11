@@ -18,6 +18,7 @@ origo_source_tree(origo-rhi-adapter-selection-tests .)
 add_library(origo_rhi_test_support STATIC EXCLUDE_FROM_ALL
     FakeBackend.cpp
     FakeBackend.h
+    ResultTestSupport.h
     TestDevice.cpp
 )
 target_sources(origo_rhi_test_support PUBLIC FILE_SET HEADERS
