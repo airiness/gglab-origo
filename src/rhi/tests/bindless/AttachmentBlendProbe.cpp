@@ -1,6 +1,7 @@
 #include "BindlessRhiProbe.h"
 #include "DrawProbeSupport.h"
 
+#include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 
 #include <BindlessProbe/AttachmentBlend.h>
@@ -47,7 +48,7 @@ namespace origo::rhi::test
         void Draw(CommandList& list, GraphicsPipelineHandle pipeline, Scissor region,
                   const AttachmentBlendDraw& colorAndDepth)
         {
-            Check(list.Draw(pipeline, {.push = std::as_bytes(std::span{&colorAndDepth, 1})},
+            Check(list.Draw(pipeline, {.push = core::Bytes(colorAndDepth)},
                             {.vertexCount = 3,
                              .viewport = {0, 0, static_cast<float>(kTarget.width),
                                           static_cast<float>(kTarget.height)},

@@ -1,6 +1,7 @@
 #include "shaders/SceneLayout.h"
 
 #include <origo/core/BinaryFile.h>
+#include <origo/core/Bytes.h>
 #include <origo/render/SceneSession.h>
 #include <origo/rhi/test/AllocationCounter.h>
 #include <origo/rhi/test/TestDevice.h>
@@ -84,7 +85,7 @@ namespace
         value.flags = SceneAbi::kRasterEnabled;
         value.baseColor = {{1, 0, 0, 1}};
         value.transformedPoint = {{1, 2, 3, 1}};
-        backend.SetNextReadbackBytes(std::as_bytes(std::span(&value, 1)));
+        backend.SetNextReadbackBytes(core::Bytes(value));
         backend.Complete(first.point);
         const auto completed = session->Poll();
         Require(completed.probes.size() == 1 && backend.GetMapAttempts() == 1,

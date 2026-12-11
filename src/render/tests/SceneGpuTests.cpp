@@ -4,6 +4,7 @@
 
 #include <SceneTestShaders/ReadSceneTableWords.h>
 #include <origo/core/BinaryFile.h>
+#include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
@@ -163,8 +164,8 @@ namespace
     {
         if (std::memcmp(&actual, &expected, sizeof(actual)) != 0)
         {
-            const auto a = std::as_bytes(std::span{&actual, 1});
-            const auto e = std::as_bytes(std::span{&expected, 1});
+            const auto a = origo::core::Bytes(actual);
+            const auto e = origo::core::Bytes(expected);
             const auto difference = std::ranges::mismatch(a, e);
             throw std::runtime_error(
                 std::format("probe instance {} map base {} revision {} scene submission {} "
@@ -298,18 +299,17 @@ namespace origo::render::detail
                     rg::ViewBinding{output.token, rhi::DescriptorKind::StructuredBufferUav,
                                     offsetof(TableWords, destination), range, sizeof(uint32_t)}};
                 callbacks.push_back(
-                    {pass,
-                     rg::ComputeCallback{
-                         [reader, bindings,
-                          words = static_cast<uint32_t>(range.sizeBytes / sizeof(uint32_t))](
-                             rg::ComputeContext& context)
-                         {
-                             const TableWords push{.wordCount = words};
-                             static_cast<void>(context.Dispatch(
-                                 reader, {PlanSceneDispatch(words).groupsX, 1, 1},
-                                 {.push = std::as_bytes(std::span{&push, 1}), .views = bindings},
-                                 "Read scene table words"));
-                         }}});
+                    {pass, rg::ComputeCallback{
+                               [reader, bindings,
+                                words = static_cast<uint32_t>(range.sizeBytes / sizeof(uint32_t))](
+                                   rg::ComputeContext& context)
+                               {
+                                   const TableWords push{.wordCount = words};
+                                   static_cast<void>(context.Dispatch(
+                                       reader, {PlanSceneDispatch(words).groupsX, 1, 1},
+                                       {.push = core::Bytes(push), .views = bindings},
+                                       "Read scene table words"));
+                               }}});
                 const auto host = import({range.sizeBytes, rhi::MemoryUsage::Readback,
                                           rhi::BufferUsage::CopyDestination, "Table readback"},
                                          {});

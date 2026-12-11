@@ -5,6 +5,7 @@
 #include "shaders/GraphCompositeAbi.h"
 
 #include <SandboxOverlay/Composite.h>
+#include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 #include <origo/devtools/GraphInspector.h>
 #include <origo/devtools/ImGuiInput.h>
@@ -154,17 +155,17 @@ namespace origo::sandbox
         const auto color = frame.graph.UseAttachment(pass, out, {}, {});
         frame.callbacks.push_back(
             {pass,
-             rg::GraphicsCallback{[=, this](rg::GraphicsContext& commands)
-                                  {
-                                      const CompositePush push{};
-                                      const std::array views{
-                                          rg::ViewBinding{sampled, Kind::SampledTexture,
-                                                          offsetof(CompositePush, textureIndex)}};
-                                      static_cast<void>(commands.Draw(
-                                          color.token, compositePipeline.GetHandle(),
-                                          Draw(3, extent, {0, 0, extent.width, extent.height}),
-                                          {{}, Bytes(push), views, {}}, "Composite background"));
-                                  }}});
+             rg::GraphicsCallback{
+                 [=, this](rg::GraphicsContext& commands)
+                 {
+                     const CompositePush push{};
+                     const std::array views{rg::ViewBinding{sampled, Kind::SampledTexture,
+                                                            offsetof(CompositePush, textureIndex)}};
+                     static_cast<void>(
+                         commands.Draw(color.token, compositePipeline.GetHandle(),
+                                       Draw(3, extent, {0, 0, extent.width, extent.height}),
+                                       {{}, core::Bytes(push), views, {}}, "Composite background"));
+                 }}});
         return color;
     }
 

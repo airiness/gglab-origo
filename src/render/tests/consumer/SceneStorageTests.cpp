@@ -2,6 +2,7 @@
 
 #include "SceneGpuEncoding.h"
 
+#include <origo/core/Bytes.h>
 #include <origo/core/CheckedArithmetic.h>
 #include <origo/core/Require.h>
 
@@ -31,6 +32,16 @@ namespace origo::render::test
         static_assert(core::TryAlignUp(kMaxBytes - 1, 3) == kMaxBytes);
         static_assert(core::TryAlignUp(kMaxBytes, 3) == kMaxBytes);
         static_assert(!core::TryAlignUp(kMaxBytes, 2));
+
+        void CheckObjectBytes()
+        {
+            std::byte payload[]{std::byte{1}, std::byte{2}, std::byte{3}};
+            const auto view = core::Bytes(payload);
+            core::Require(view.data() == payload && view.size() == sizeof(payload),
+                          "The byte view must borrow the entire object");
+            payload[1] = std::byte{4};
+            core::Require(view[1] == payload[1], "The byte view must reflect writes to its object");
+        }
 
         void CheckTableCapacity()
         {
@@ -237,6 +248,7 @@ namespace origo::render::test
 
     void CheckSceneStoragePlan()
     {
+        CheckObjectBytes();
         CheckTableCapacity();
         CheckScatterGroups();
         CheckRecordEncoding();

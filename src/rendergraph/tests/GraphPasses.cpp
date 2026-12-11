@@ -7,6 +7,7 @@
 #include <BindlessProbe/ReverseZ.h>
 #include <BindlessProbe/ShiftGeneratedVertices.h>
 #include <origo/core/BinaryFile.h>
+#include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 #include <origo/rendergraph/Execution.h>
 #include <origo/rhi/Device.h>
@@ -66,11 +67,6 @@ namespace
             Check(*error);
         }
         return std::get<T>(std::move(result));
-    }
-
-    template <typename T> auto Bytes(const T& data)
-    {
-        return std::as_bytes(std::span{&data, 1});
     }
 
     struct Program
@@ -282,7 +278,8 @@ namespace
             auto mapping = Take(device.MapReadback(image.buffer, image.record));
             const auto bytes = mapping.GetBytes().subspan(
                 y * mapping.GetLayout().rowPitchBytes + x * sizeof(Pixel), sizeof(Pixel));
-            core::Require(std::ranges::equal(bytes, Bytes(expect)), "graph pixel did not match");
+            core::Require(std::ranges::equal(bytes, core::Bytes(expect)),
+                          "graph pixel did not match");
         }
 
         rhi::Device& device;
@@ -333,17 +330,17 @@ namespace
             requests.push_back({write.token, PassBoundary::After, range});
             const auto computeHandle = compute.GetHandle();
             fixture.callbacks.push_back(
-                {generate,
-                 ComputeCallback{[=](ComputeContext& context)
-                                 {
-                                     const Push push{.triangleIndex = index};
-                                     const std::array views{ViewBinding{
-                                         write.token, Kind::StructuredBufferUav,
-                                         offsetof(Push, descriptorIndex), range, stride}};
-                                     Check(context.Dispatch(computeHandle, {1, 1, 1},
-                                                            {.push = Bytes(push), .views = views},
-                                                            "Generate triangle"));
-                                 }}});
+                {generate, ComputeCallback{[=](ComputeContext& context)
+                                           {
+                                               const Push push{.triangleIndex = index};
+                                               const std::array views{ViewBinding{
+                                                   write.token, Kind::StructuredBufferUav,
+                                                   offsetof(Push, descriptorIndex), range, stride}};
+                                               Check(context.Dispatch(
+                                                   computeHandle, {1, 1, 1},
+                                                   {.push = core::Bytes(push), .views = views},
+                                                   "Generate triangle"));
+                                           }}});
 
             const auto target = fixture.Texture("Color", kTarget);
             const auto draw = graph.AddPass(index == 0 ? "Draw A" : "Draw B", PassKind::Graphics);
@@ -364,7 +361,7 @@ namespace
                                                                   offsetof(Push, descriptorIndex),
                                                                   range, stride}};
                                Check(context.Draw(color.token, graphicsHandle, kDraw,
-                                                  {.push = Bytes(push), .views = views},
+                                                  {.push = core::Bytes(push), .views = views},
                                                   "Draw triangle"));
                            }}});
             fixture.Capture(color.version);
@@ -410,8 +407,9 @@ namespace
             constexpr std::array b{0.125f, 0.75f, 0.0f,   1.0f,   0.875f, 0.75f,
                                    0.0f,   1.0f,  0.125f, -0.75f, 0.0f,   1.0f};
             core::Require(
-                producedA.bytes == drawnA.bytes && std::ranges::equal(producedA.bytes, Bytes(a)) &&
-                    std::ranges::equal(producedB.bytes, Bytes(b)) &&
+                producedA.bytes == drawnA.bytes &&
+                    std::ranges::equal(producedA.bytes, core::Bytes(a)) &&
+                    std::ranges::equal(producedB.bytes, core::Bytes(b)) &&
                     producedA.capture.version == drawnA.capture.version &&
                     producedA.capture.version != producedB.capture.version &&
                     producedB.point.GetValue() == output.point.GetValue(),
@@ -471,7 +469,7 @@ namespace
                                                                   offsetof(Push, descriptorIndex),
                                                                   range, stride}};
                                Check(context.Dispatch(shader, {1, 1, 1},
-                                                      {.push = Bytes(push), .views = views}));
+                                                      {.push = core::Bytes(push), .views = views}));
                            }}});
         };
         record(initial, written.token, populate.GetHandle());
@@ -493,7 +491,7 @@ namespace
         {
             expected[vertex * 4] += 1.0f;
         }
-        core::Require(std::ranges::equal(after.bytes, Bytes(expected)) &&
+        core::Require(std::ranges::equal(after.bytes, core::Bytes(expected)) &&
                           std::get<rhi::BufferDesc>(fixture.run.allocations.front().spec).usage ==
                               (BufferUsage::ShaderReadWrite | BufferUsage::CopySource) &&
                           sync.observations.size() == 2,
@@ -523,7 +521,7 @@ namespace
         std::vector<std::byte> data(static_cast<size_t>(slot * pixels.size()));
         for (size_t index = 0; index < pixels.size(); ++index)
         {
-            const auto bytes = Bytes(pixels[index]);
+            const auto bytes = core::Bytes(pixels[index]);
             std::ranges::copy(bytes, data.data() + index * slot);
         }
         const auto staging = fixture.Import(
@@ -554,18 +552,19 @@ namespace
             const auto sampler = Take(device.GetBuiltinSampler(rhi::BuiltinSampler::PointClamp));
             const auto pipeline = graphics.GetHandle();
             fixture.callbacks.push_back(
-                {pass, GraphicsCallback{
-                           [=](GraphicsContext& context)
-                           {
-                               const Push push{};
-                               const std::array views{ViewBinding{read, Kind::SampledTexture,
-                                                                  offsetof(Push, textureIndex)}};
-                               const std::array samplers{
-                                   SamplerBinding{sampler, offsetof(Push, samplerIndex)}};
-                               Check(context.Draw(
-                                   color.token, pipeline, kDraw,
-                                   {.push = Bytes(push), .views = views, .samplers = samplers}));
-                           }}});
+                {pass,
+                 GraphicsCallback{
+                     [=](GraphicsContext& context)
+                     {
+                         const Push push{};
+                         const std::array views{
+                             ViewBinding{read, Kind::SampledTexture, offsetof(Push, textureIndex)}};
+                         const std::array samplers{
+                             SamplerBinding{sampler, offsetof(Push, samplerIndex)}};
+                         Check(context.Draw(
+                             color.token, pipeline, kDraw,
+                             {.push = core::Bytes(push), .views = views, .samplers = samplers}));
+                     }}});
             fixture.Capture(color.version);
         };
         upload(0);
@@ -628,18 +627,18 @@ namespace
         const auto sampler = Take(device.GetBuiltinSampler(rhi::BuiltinSampler::PointClamp));
         const auto pipeline = graphics.GetHandle();
         fixture.callbacks.push_back(
-            {draw,
-             GraphicsCallback{[=](GraphicsContext& context)
-                              {
-                                  const Push push{};
-                                  const std::array views{ViewBinding{sample, Kind::SampledTexture,
-                                                                     offsetof(Push, textureIndex)}};
-                                  const std::array samplers{
-                                      SamplerBinding{sampler, offsetof(Push, samplerIndex)}};
-                                  Check(context.Draw(
-                                      color.token, pipeline, kDraw,
-                                      {.push = Bytes(push), .views = views, .samplers = samplers}));
-                              }}});
+            {draw, GraphicsCallback{
+                       [=](GraphicsContext& context)
+                       {
+                           const Push push{};
+                           const std::array views{ViewBinding{sample, Kind::SampledTexture,
+                                                              offsetof(Push, textureIndex)}};
+                           const std::array samplers{
+                               SamplerBinding{sampler, offsetof(Push, samplerIndex)}};
+                           Check(context.Draw(
+                               color.token, pipeline, kDraw,
+                               {.push = core::Bytes(push), .views = views, .samplers = samplers}));
+                       }}});
         fixture.Capture(color.version, desc, targetMip);
         const std::array observations{CaptureRequest{color.token, PassBoundary::After, targetMip}};
         CapturePool captures(device, {1, Take(device.GetCopyFootprint(desc)).sizeBytes});
@@ -818,22 +817,22 @@ namespace
         const auto sampler =
             Take(fixture.device.GetBuiltinSampler(rhi::BuiltinSampler::PointClamp));
         fixture.callbacks.push_back(
-            {pass,
-             GraphicsCallback{[=](GraphicsContext& context)
-                              {
-                                  const Push push{};
-                                  const std::array views{ViewBinding{read, Kind::SampledTexture,
-                                                                     offsetof(Push, textureIndex)}};
-                                  const std::array samplers{
-                                      SamplerBinding{sampler, offsetof(Push, samplerIndex)}};
-                                  const rhi::DrawArguments draw{
-                                      .vertexCount = 3,
-                                      .viewport = {0, 0, float(extent.width), float(extent.height)},
-                                      .scissor = {0, 0, extent.width, extent.height}};
-                                  Check(context.Draw(
-                                      target.token, pipeline, draw,
-                                      {.push = Bytes(push), .views = views, .samplers = samplers}));
-                              }}});
+            {pass, GraphicsCallback{
+                       [=](GraphicsContext& context)
+                       {
+                           const Push push{};
+                           const std::array views{ViewBinding{read, Kind::SampledTexture,
+                                                              offsetof(Push, textureIndex)}};
+                           const std::array samplers{
+                               SamplerBinding{sampler, offsetof(Push, samplerIndex)}};
+                           const rhi::DrawArguments draw{
+                               .vertexCount = 3,
+                               .viewport = {0, 0, float(extent.width), float(extent.height)},
+                               .scissor = {0, 0, extent.width, extent.height}};
+                           Check(context.Draw(
+                               target.token, pipeline, draw,
+                               {.push = core::Bytes(push), .views = views, .samplers = samplers}));
+                       }}});
         return {read, target};
     }
 
@@ -944,7 +943,7 @@ namespace
             "the next submission must order the source scope before overwriting the image");
         const auto captured = Take(first.captures.at(0).Read());
         constexpr Pixel green{0, 255, 0, 255};
-        core::Require(std::ranges::equal(captured.bytes, Bytes(green)),
+        core::Require(std::ranges::equal(captured.bytes, core::Bytes(green)),
                       "capture must still contain the pre-overwrite pixel");
         b.PixelAt(last.readbacks.at(0), 0, 0, kRed);
         std::cout << "Cross-graph capture handoff passed: " << DumpSynchronization(aSync);
@@ -1066,7 +1065,7 @@ namespace
         {
             auto source = Take(device.CreateBuffer(
                 {footprint.sizeBytes, MemoryUsage::Upload, BufferUsage::CopySource}));
-            Check(device.WriteBuffer(source.GetHandle(), 0, Bytes(pixel)));
+            Check(device.WriteBuffer(source.GetHandle(), 0, core::Bytes(pixel)));
             auto list = Take(queue.Begin());
             Check(list.Barrier(
                 texture,
@@ -1277,11 +1276,11 @@ namespace
                 after.point.GetValue() == point.GetValue() &&
                     after.capture.position == PassBoundary::After &&
                     after.capture.requests == std::vector<size_t>{0} &&
-                    std::ranges::equal(after.bytes, Bytes(kCyan)) &&
+                    std::ranges::equal(after.bytes, core::Bytes(kCyan)) &&
                     before.point.GetValue() == point.GetValue() &&
                     before.capture.position == PassBoundary::Before &&
                     before.capture.requests == std::vector<size_t>{1} &&
-                    std::ranges::equal(before.bytes, Bytes(green)),
+                    std::ranges::equal(before.bytes, core::Bytes(green)),
                 "Output submission captures must contain the transient clear and original "
                 "imported texel");
         };
@@ -1296,7 +1295,7 @@ namespace
             presentOutput(sceneSubmission.point);
             core::Require(
                 std::ranges::equal(Take(sceneSubmission.captures.front().Read()).bytes,
-                                   Bytes(green)) &&
+                                   core::Bytes(green)) &&
                     state.GetSnapshot().ranges.front().contentRevision == 1 &&
                     state.GetSnapshot().stateRevision == 2,
                 "window scene and output submissions disagree with the intermediate content");
@@ -1365,7 +1364,7 @@ namespace
                                             auto arguments = kDraw;
                                             arguments.scissor = {1, 1, 5, 4};
                                             Check(context.Draw(color, pipeline, arguments,
-                                                               {.push = Bytes(red)}));
+                                                               {.push = core::Bytes(red)}));
                                         }}});
         };
 
@@ -1455,12 +1454,12 @@ namespace
             Vertex{{{-0.75f, -0.75f, 0.25f, 1.0f}}}, Vertex{{{0.75f, 0.75f, 0.25f, 1.0f}}}};
         constexpr std::array<float, 16> identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
         std::array<std::byte, kConstantBytes> constants{};
-        std::ranges::copy(Bytes(identity), constants.begin());
+        std::ranges::copy(core::Bytes(identity), constants.begin());
         Fixture fixture(device);
         auto& graph = fixture.graph;
         const auto input = fixture.Import(
             "Vertex upload", {sizeof(vertices), MemoryUsage::Upload, BufferUsage::CopySource},
-            Bytes(vertices));
+            core::Bytes(vertices));
         const auto cb = fixture.Import(
             "Identity", {kConstantBytes, MemoryUsage::Dynamic, BufferUsage::ConstantBuffer},
             constants);
@@ -1495,7 +1494,7 @@ namespace
                                        vertexBytes, sizeof(Vertex)}};
                                    Check(context.Draw(out.token, pipeline, kDraw,
                                                       {ConstantBinding{passData, constantBytes},
-                                                       Bytes(push),
+                                                       core::Bytes(push),
                                                        views,
                                                        {}}));
                                }

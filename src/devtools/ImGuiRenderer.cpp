@@ -4,6 +4,7 @@
 
 #include <DevtoolsOverlay/ImGui.h>
 #include <imgui.h>
+#include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/RhiError.h>
@@ -358,10 +359,8 @@ namespace origo::devtools
                              .viewport = {0, 0, static_cast<float>(extent.width),
                                           static_cast<float>(extent.height)},
                              .scissor = draw.scissor};
-                         if (commands.Draw(
-                                 color.token, pipeline, arguments,
-                                 {{}, std::as_bytes(std::span{&push, 1}), views, samplers},
-                                 "ImGui"))
+                         if (commands.Draw(color.token, pipeline, arguments,
+                                           {{}, core::Bytes(push), views, samplers}, "ImGui"))
                          {
                              break;
                          }

@@ -4,6 +4,7 @@
 #include "RhiTestAccess.h"
 
 #include <BindlessProbe/PipelineBindings.h>
+#include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 #include <origo/shader/ShaderContainer.h>
 
@@ -60,18 +61,16 @@ namespace origo::rhi::test
             {
                 const BindlessProbeAbi::PassData pass{
                     Take(device.GetBindlessIndex(srv.GetHandle())).GetValue(), 0, markers.pass, 0};
-                Check(device.WriteBuffer(constants.GetHandle(), 0,
-                                         std::as_bytes(std::span{&pass, 1})));
+                Check(device.WriteBuffer(constants.GetHandle(), 0, core::Bytes(pass)));
                 const uint32_t value = markers.srv;
-                Check(
-                    device.WriteBuffer(values.GetHandle(), 0, std::as_bytes(std::span{&value, 1})));
+                Check(device.WriteBuffer(values.GetHandle(), 0, core::Bytes(value)));
             }
 
             BindingArguments Bindings(const BindlessProbeAbi::PushData& push,
                                       std::span<const DescriptorReference> descriptors) const
             {
-                return {PassConstants{constants.GetHandle(), 0, kPassSize},
-                        std::as_bytes(std::span{&push, 1}), descriptors};
+                return {PassConstants{constants.GetHandle(), 0, kPassSize}, core::Bytes(push),
+                        descriptors};
             }
 
             void Print(std::string_view label) const

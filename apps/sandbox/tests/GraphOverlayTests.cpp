@@ -2,6 +2,7 @@
 #include "GraphOverlayImpl.h"
 #include "OffscreenBatch.h"
 
+#include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Instance.h>
@@ -414,7 +415,7 @@ namespace origo::sandbox::tests
                 const auto hidden = ReadOutput(*overlay.m_Impl, pool, extent, true);
                 overlay.m_Impl->menu.showInspector = true;
                 const auto with = ReadOutput(*overlay.m_Impl, pool, extent, true);
-                const auto expected = Bytes(kBackground);
+                const auto expected = core::Bytes(kBackground);
                 core::Require(without.size() ==
                                       size_t{extent.width} * extent.height * expected.size() &&
                                   hidden.size() == without.size() && with.size() == without.size(),

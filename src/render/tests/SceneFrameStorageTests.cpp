@@ -1,6 +1,7 @@
 #include "SceneFrameStorage.h"
 #include "consumer/SceneTestSupport.h"
 
+#include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/test/TestDevice.h>
 #include <origo/rhi/RhiError.h>
@@ -319,7 +320,7 @@ namespace
                                   rg::ViewBinding{output, rhi::DescriptorKind::StructuredBufferUav,
                                                   0, outputBytes, sizeof(uint32_t)}};
                               auto bindings = SceneRootCommandTestAccess::Bindings(
-                                  command, std::as_bytes(std::span{&push, 1}), pushViews);
+                                  command, origo::core::Bytes(push), pushViews);
                               auto registered = std::array{bindings.frozenConstants->views[0],
                                                            bindings.frozenConstants->views[1],
                                                            bindings.frozenConstants->views[2],

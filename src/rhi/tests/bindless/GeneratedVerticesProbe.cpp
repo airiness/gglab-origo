@@ -2,6 +2,7 @@
 #include "BindlessProbeShared.h"
 #include "DrawProbeSupport.h"
 
+#include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 
 #include <BindlessProbe/DrawGeneratedVertices.h>
@@ -97,8 +98,7 @@ namespace origo::rhi::test
         const std::array<DescriptorReference, 1> writes{uav.GetHandle()};
         const std::array<DescriptorReference, 1> reads{srv.GetHandle()};
         const GeneratedVerticesPush drawPush{.descriptorIndex = srvIndex};
-        const BindingArguments drawBindings{.push = std::as_bytes(std::span{&drawPush, 1}),
-                                            .descriptors = reads};
+        const BindingArguments drawBindings{.push = core::Bytes(drawPush), .descriptors = reads};
 
         const auto footprint = Take(device.GetCopyFootprint(kTarget));
         const BufferImageLayout layout{0, footprint.rowPitchBytes};
@@ -116,10 +116,9 @@ namespace origo::rhi::test
             }
             const GeneratedVerticesPush dispatchPush{.descriptorIndex = uavIndex,
                                                      .triangleIndex = index};
-            Check(list.Dispatch(
-                compute.GetHandle(),
-                {.push = std::as_bytes(std::span{&dispatchPush, 1}), .descriptors = writes},
-                {1, 1, 1}));
+            Check(list.Dispatch(compute.GetHandle(),
+                                {.push = core::Bytes(dispatchPush), .descriptors = writes},
+                                {1, 1, 1}));
             Check(list.Barrier(buffer, kComputeWrite, kVertexRead));
             const auto target = targets[index].texture.GetHandle();
             Check(list.Barrier(
@@ -197,8 +196,7 @@ namespace origo::rhi::test
         const GeneratedVerticesPush push{
             .descriptorIndex = Take(device.GetBindlessIndex(srv.GetHandle())).GetValue()};
         const std::array<DescriptorReference, 1> reads{srv.GetHandle()};
-        const BindingArguments bindings{.push = std::as_bytes(std::span{&push, 1}),
-                                        .descriptors = reads};
+        const BindingArguments bindings{.push = core::Bytes(push), .descriptors = reads};
 
         const auto footprint = Take(device.GetCopyFootprint(kColorTarget));
         const BufferImageLayout layout{0, footprint.rowPitchBytes};

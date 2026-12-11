@@ -4,6 +4,7 @@
 #include "RhiTestAccess.h"
 
 #include <BindlessProbe/PipelineBindings.h>
+#include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/Swapchain.h>
 
@@ -57,18 +58,15 @@ namespace origo::rhi::test
             {
                 const BindlessProbeAbi::PassData pass{index, 0, kPassMarker, 0};
                 const BindlessProbeAbi::PassData updated{index, 0, kUpdatedPassMarker, 0};
-                Check(
-                    device.WriteBuffer(buffer.GetHandle(), 0, std::as_bytes(std::span{&pass, 1})));
-                Check(device.WriteBuffer(buffer.GetHandle(), kPassSize,
-                                         std::as_bytes(std::span{&updated, 1})));
-                Check(device.WriteBuffer(buffer.GetHandle(), kTableOffset,
-                                         std::as_bytes(std::span{&marker, 1})));
+                Check(device.WriteBuffer(buffer.GetHandle(), 0, core::Bytes(pass)));
+                Check(device.WriteBuffer(buffer.GetHandle(), kPassSize, core::Bytes(updated)));
+                Check(device.WriteBuffer(buffer.GetHandle(), kTableOffset, core::Bytes(marker)));
             }
 
             BindingArguments Bindings(uint32_t passOffset = 0) const
             {
                 return {PassConstants{buffer.GetHandle(), passOffset, kPassSize},
-                        std::as_bytes(std::span{&kPush, 1}), descriptors};
+                        core::Bytes(kPush), descriptors};
             }
 
             void Reset()

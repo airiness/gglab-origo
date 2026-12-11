@@ -1,5 +1,6 @@
 #include "SceneProbe.h"
 
+#include <origo/core/Bytes.h>
 #include <origo/rhi/Device.h>
 
 namespace origo::render::detail
@@ -78,23 +79,22 @@ namespace origo::render::detail
             graph.Export(target.version, {rg::Usage::HostRead}, kProbeBytes);
         }
         callbacks.push_back(
-            {probe, rg::ComputeCallback{[pipeline, command, queries,
-                                         outputs = std::move(outputs)](rg::ComputeContext& context)
-                                        {
-                                            for (size_t i = 0; i < queries.size(); ++i)
-                                            {
-                                                const SceneAbi::ProbeIndices push{
-                                                    .instanceSlot = queries[i].instanceSlot,
-                                                    .sectionIndex = queries[i].sectionIndex};
-                                                if (command.Dispatch(
-                                                        context, pipeline, {1, 1, 1},
-                                                        std::as_bytes(std::span{&push, 1}),
-                                                        std::span{&outputs[i], 1}, "Probe scene"))
-                                                {
-                                                    return;
-                                                }
-                                            }
-                                        }}});
+            {probe,
+             rg::ComputeCallback{
+                 [pipeline, command, queries,
+                  outputs = std::move(outputs)](rg::ComputeContext& context)
+                 {
+                     for (size_t i = 0; i < queries.size(); ++i)
+                     {
+                         const SceneAbi::ProbeIndices push{.instanceSlot = queries[i].instanceSlot,
+                                                           .sectionIndex = queries[i].sectionIndex};
+                         if (command.Dispatch(context, pipeline, {1, 1, 1}, core::Bytes(push),
+                                              std::span{&outputs[i], 1}, "Probe scene"))
+                         {
+                             return;
+                         }
+                     }
+                 }}});
         return {};
     }
 

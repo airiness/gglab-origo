@@ -3,6 +3,7 @@
 #include "ReverseZShared.h"
 
 #include <BindlessProbe/ReverseZ.h>
+#include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 #include <origo/math/Math.h>
 
@@ -125,7 +126,7 @@ namespace origo::rhi::test
             std::bit_cast<shader::ColumnMajorFloat4x4>(math::ToColumnMajorArray(projection))};
         const auto constants = Take(
             device.CreateBuffer({kPassSize, MemoryUsage::Dynamic, BufferUsage::ConstantBuffer}));
-        Check(device.WriteBuffer(constants.GetHandle(), 0, std::as_bytes(std::span{&pass, 1})));
+        Check(device.WriteBuffer(constants.GetHandle(), 0, core::Bytes(pass)));
 
         // The third triangle is coplanar with the first and extends to its right.
         const std::array vertices{MakeTriangle(projection, kNear, 7, 5, 27, 22),
@@ -196,7 +197,7 @@ namespace origo::rhi::test
                                         uint32_t{scenario.encodeDepth}};
                 Check(list.Draw(pipeline.GetHandle(),
                                 {PassConstants{constants.GetHandle(), 0, kPassSize},
-                                 std::as_bytes(std::span{&push, 1}), descriptors},
+                                 core::Bytes(push), descriptors},
                                 {.vertexCount = kVertexCount,
                                  .viewport = {0, 0, kExtent, kExtent},
                                  .scissor = scenario.clip}));

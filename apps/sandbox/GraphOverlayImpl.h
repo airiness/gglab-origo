@@ -11,7 +11,6 @@
 #include <origo/rhi/Device.h>
 
 #include <array>
-#include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -48,11 +47,6 @@ namespace origo::sandbox
                 }
             }
             return std::get<T>(std::move(value));
-        }
-
-        template <typename T> auto Bytes(const T& input)
-        {
-            return std::as_bytes(std::span{&input, 1});
         }
 
         void Wait(rhi::Device& device, rhi::SyncPoint point);

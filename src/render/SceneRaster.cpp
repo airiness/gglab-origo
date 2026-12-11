@@ -3,6 +3,7 @@
 #include <SceneShaders/Composite.h>
 #include <SceneShaders/Geometry.h>
 
+#include <origo/core/Bytes.h>
 #include <origo/core/CheckedArithmetic.h>
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
@@ -49,11 +50,6 @@ namespace origo::render::detail
         constexpr std::array kOutputFormats{
             rhi::TextureFormat::Rgba8Unorm, rhi::TextureFormat::Bgra8Unorm,
             rhi::TextureFormat::Rgba8Srgb, rhi::TextureFormat::Bgra8Srgb};
-
-        template <typename T> auto Bytes(const T& value)
-        {
-            return std::as_bytes(std::span{&value, 1});
-        }
 
         struct RasterProgram
         {
@@ -578,7 +574,7 @@ namespace origo::render::detail
                            for (const auto& draw : draws)
                            {
                                if (rootCommand.Draw(commands, color, pipeline, draw.arguments,
-                                                    Bytes(draw.indices),
+                                                    core::Bytes(draw.indices),
                                                     std::span{&draw.geometry, 1}))
                                {
                                    break;
@@ -627,7 +623,7 @@ namespace origo::render::detail
                                                    offsetof(SceneAbi::CompositeIndices, color)};
                      static_cast<void>(
                          commands.Draw(output.token, pipeline, DrawArguments(target.extent, 3),
-                                       {.push = Bytes(push), .views = std::span{&binding, 1}},
+                                       {.push = core::Bytes(push), .views = std::span{&binding, 1}},
                                        "Composite scene color"));
                  }}});
         color.m_Staged = true;

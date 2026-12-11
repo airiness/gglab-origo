@@ -1,5 +1,6 @@
 #include <ToolchainSample/WriteBuffer.h>
 #include <origo/core/BinaryFile.h>
+#include <origo/core/Bytes.h>
 #include <origo/math/Math.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
@@ -43,11 +44,6 @@ namespace
             Check(*error);
         }
         return std::get<T>(std::move(result));
-    }
-
-    template <typename T> auto Bytes(const T& object)
-    {
-        return std::as_bytes(std::span{&object, 1});
     }
 
     std::array<rhi::OwnedComputePipeline, 2> LoadPipelines(rhi::Device& device,
@@ -227,9 +223,11 @@ namespace
                                          offsetof(ToolchainAbi::WriteBufferIndices, nested),
                                          {0, nested.size()},
                                          sizeof(ToolchainAbi::Nested)}};
-                         Check(context.Dispatch(
-                             pipeline, {1, 1, 1},
-                             {ConstantBinding{cb, constantBytes}, Bytes(indices), views, {}}));
+                         Check(context.Dispatch(pipeline, {1, 1, 1},
+                                                {ConstantBinding{cb, constantBytes},
+                                                 core::Bytes(indices),
+                                                 views,
+                                                 {}}));
                      }}});
             const auto download = graph.AddPass("Readback", PassKind::Copy);
             const auto read =
@@ -329,7 +327,8 @@ namespace
         if (graph)
         {
 #if ORIGO_WRITE_BUFFER_HAS_RENDERGRAPH
-            CheckGraphWriteBuffer(device, pipelines, pass, Bytes(records), Bytes(nested));
+            CheckGraphWriteBuffer(device, pipelines, pass, core::Bytes(records),
+                                  core::Bytes(nested));
             return;
 #else
             throw std::runtime_error("RenderGraph is not enabled in this build");
@@ -343,9 +342,9 @@ namespace
             {sizeof(nested), rhi::MemoryUsage::GpuOnly, CopyDestination | ShaderRead}));
         auto constants =
             Take(device.CreateBuffer({kPassRangeBytes, rhi::MemoryUsage::Dynamic, ConstantBuffer}));
-        Check(device.WriteBuffer(staging.GetHandle(), 0, Bytes(records)));
-        Check(device.WriteBuffer(staging.GetHandle(), sizeof(records), Bytes(nested)));
-        Check(device.WriteBuffer(constants.GetHandle(), 0, Bytes(pass)));
+        Check(device.WriteBuffer(staging.GetHandle(), 0, core::Bytes(records)));
+        Check(device.WriteBuffer(staging.GetHandle(), sizeof(records), core::Bytes(nested)));
+        Check(device.WriteBuffer(constants.GetHandle(), 0, core::Bytes(pass)));
         auto srvA = Take(device.CreateStructuredBufferSrv(inputA.GetHandle(), {0, sizeof(records)},
                                                           sizeof(records[0])));
         auto srvB = Take(device.CreateStructuredBufferSrv(inputB.GetHandle(), {0, sizeof(nested)},
@@ -393,8 +392,8 @@ namespace
             Check(list.Barrier(readbacks[i].GetHandle(), copied, host));
             return copyRecord;
         };
-        const auto defaultCopy = dispatch(0, {passRange, Bytes(indices(0)), descriptors(0)});
-        const auto boostedCopy = dispatch(1, {passRange, Bytes(indices(1)), descriptors(1)});
+        const auto defaultCopy = dispatch(0, {passRange, core::Bytes(indices(0)), descriptors(0)});
+        const auto boostedCopy = dispatch(1, {passRange, core::Bytes(indices(1)), descriptors(1)});
         const auto submitted = Take(queue.Submit(std::move(list)));
         if (Take(queue.Wait(submitted, kTimeoutNs)) != rhi::CompletionStatus::Completed)
         {

@@ -2,6 +2,7 @@
 #include "BindlessProbeShared.h"
 #include "DrawProbeSupport.h"
 
+#include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 
 #include <BindlessProbe/DualStageSampling.h>
@@ -142,7 +143,7 @@ namespace origo::rhi::test
                     target,
                     {ImageLayout::Undefined, ImageLayout::ColorAttachment, {}, kColorWrite}));
                 Check(list.BeginRendering(target, {0, 0, 0, 1}));
-                Check(list.Draw(pipeline, {{}, std::as_bytes(std::span{&push, 1}), descriptors},
+                Check(list.Draw(pipeline, {{}, core::Bytes(push), descriptors},
                                 {.vertexCount = 3,
                                  .viewport = {0, 0, static_cast<float>(kColorTarget.width),
                                               static_cast<float>(kColorTarget.height)},
@@ -370,7 +371,7 @@ namespace origo::rhi::test
                 const SampledTextureIndices push{Take(device.GetBindlessIndex(view)).GetValue(),
                                                  samplerIndex, 0, 0};
                 const std::array<DescriptorReference, 2> descriptors{view, sampler};
-                return list.Draw(pipeline, {{}, std::as_bytes(std::span{&push, 1}), descriptors},
+                return list.Draw(pipeline, {{}, core::Bytes(push), descriptors},
                                  {.vertexCount = 3,
                                   .viewport = {0, 0, static_cast<float>(desc.width),
                                                static_cast<float>(desc.height)},

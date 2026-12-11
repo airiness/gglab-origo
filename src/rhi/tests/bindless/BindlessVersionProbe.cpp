@@ -2,6 +2,7 @@
 
 #include "ContractTestSupport.h"
 
+#include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 
 #include <algorithm>
@@ -92,8 +93,7 @@ namespace origo::rhi::test
                     Take(device.GetBindlessIndex(shared.raw.GetHandle())).GetValue(),
                     Take(device.GetBindlessIndex(shared.structured.GetHandle())).GetValue()};
                 const std::array tableContents{material, material};
-                Check(
-                    device.WriteBuffer(buffer.GetHandle(), 0, std::as_bytes(std::span(&pass, 1))));
+                Check(device.WriteBuffer(buffer.GetHandle(), 0, core::Bytes(pass)));
                 Check(device.WriteBuffer(buffer.GetHandle(), kMaterialOffset,
                                          std::as_bytes(std::span(tableContents))));
             }
@@ -161,8 +161,8 @@ namespace origo::rhi::test
                                     RhiErrorKind::InvalidUsage};
                 }
                 const BindingArguments arguments{
-                    PassConstants{version.buffer.GetHandle(), 0, kPassSize},
-                    std::as_bytes(std::span(&push, 1)), references};
+                    PassConstants{version.buffer.GetHandle(), 0, kPassSize}, core::Bytes(push),
+                    references};
                 return detail::BindingAccess::RecordCompute(list, arguments, kProbeLayout);
             }
 

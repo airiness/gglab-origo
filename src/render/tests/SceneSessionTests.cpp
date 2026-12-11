@@ -3,6 +3,7 @@
 #include "SceneGpu.h"
 
 #include <origo/core/BinaryFile.h>
+#include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/test/TestDevice.h>
 
@@ -120,7 +121,7 @@ namespace
             data.flags = SceneAbi::kRasterEnabled;
             data.baseColor = {{0.25f, 0.5f, 0.75f, 1.0f}};
             data.transformedPoint = {{x, 2, 3, 1}};
-            device.SetNextReadbackBytes(std::as_bytes(std::span(&data, 1)));
+            device.SetNextReadbackBytes(core::Bytes(data));
             device.Complete(publication.point);
         }
 

@@ -3,6 +3,7 @@
 
 #include "shaders/GraphCompositeAbi.h"
 
+#include <origo/core/Bytes.h>
 #include <origo/rhi/RhiError.h>
 
 #include <SandboxOverlay/Composite.h>
@@ -235,7 +236,7 @@ namespace origo::sandbox
                                        0, extent.width / 2, extent.height / 2, 0};
                                    static_cast<void>(commands.Draw(
                                        output.token, quadrantPipeline->GetHandle(), draw,
-                                       {{}, Bytes(push)}, "Orientation quadrants"));
+                                       {{}, core::Bytes(push)}, "Orientation quadrants"));
                                }
                            }}});
         }

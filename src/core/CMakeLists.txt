@@ -6,6 +6,7 @@ target_sources(origo_core PUBLIC
     BASE_DIRS include
     FILES
         include/origo/core/BinaryFile.h
+        include/origo/core/Bytes.h
         include/origo/core/CheckedArithmetic.h
         include/origo/core/DevAssert.h
         include/origo/core/EnumFlags.h
