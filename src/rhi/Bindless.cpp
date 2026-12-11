@@ -2,6 +2,8 @@
 #include "BindlessLimits.h"
 #include "RhiImpl.h"
 
+#include <origo/core/CheckedArithmetic.h>
+
 #include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
@@ -190,8 +192,9 @@ namespace origo::rhi
             const auto info = registry.GetInfo();
             auto* buffer = resources.buffers.Find(constants.buffer);
             if (!buffer || !core::HasAnyFlags(buffer->desc.usage, BufferUsage::ConstantBuffer) ||
-                !IsBufferRange(buffer->desc.sizeBytes, constants.offsetBytes,
-                               constants.sizeBytes) ||
+                constants.sizeBytes == 0 ||
+                !core::ContainsByteRange(buffer->desc.sizeBytes, constants.offsetBytes,
+                                         constants.sizeBytes) ||
                 constants.offsetBytes % info.constantOffsetAlignmentBytes ||
                 constants.sizeBytes % kPassConstantRangeGranularityBytes ||
                 constants.sizeBytes > info.maxConstantRangeBytes ||

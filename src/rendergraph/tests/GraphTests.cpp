@@ -1,3 +1,4 @@
+#include <origo/core/CheckedArithmetic.h>
 #include <origo/rendergraph/Capture.h>
 #include <origo/rendergraph/Synchronization.h>
 
@@ -65,6 +66,14 @@ namespace
     constexpr rhi::BufferRange kRest{16, 32};
     constexpr auto kBufferUsage = rhi::BufferUsage::CopySource | rhi::BufferUsage::CopyDestination |
                                   rhi::BufferUsage::ShaderRead | rhi::BufferUsage::ShaderReadWrite;
+    constexpr auto kMaxBytes = std::numeric_limits<uint64_t>::max();
+
+    static_assert(origo::core::ContainsByteRange(0, 0, 0));
+    static_assert(origo::core::ContainsByteRange(kMaxBytes, kMaxBytes, 0));
+    static_assert(!origo::core::ContainsByteRange(0, 1, 0));
+    static_assert(origo::core::ContainsByteRange(kMaxBytes, kMaxBytes - 1, 1));
+    static_assert(!origo::core::ContainsByteRange(kMaxBytes, kMaxBytes - 1, 2));
+    static_assert(!origo::core::ContainsByteRange(16, kMaxBytes, 1));
 
     void Check(bool condition, std::string_view message,
                std::source_location where = std::source_location::current())
@@ -657,13 +666,12 @@ namespace
             Check(std::get<CaptureDiagnostic>(captures).code == CaptureErrorCode::InvalidAccess,
                   "a rejected declaration cannot capture the other graph's attachment");
         }
-        for (const auto range : {rhi::BufferRange{0, 0},
-                                 rhi::BufferRange{std::numeric_limits<uint64_t>::max() - 1, 4}})
+        for (const auto range : {rhi::BufferRange{0, 0}, rhi::BufferRange{kMaxBytes, 0},
+                                 rhi::BufferRange{kMaxBytes - 1, 4}})
         {
             Graph graph;
-            const auto buffer =
-                graph.CreateBuffer("Buffer", {.sizeBytes = std::numeric_limits<uint64_t>::max(),
-                                              .usage = rhi::BufferUsage::CopyDestination});
+            const auto buffer = graph.CreateBuffer(
+                "Buffer", {.sizeBytes = kMaxBytes, .usage = rhi::BufferUsage::CopyDestination});
             const auto pass = graph.AddPass("Write", PassKind::Copy);
             static_cast<void>(graph.Write(pass, buffer, kCopyDestination, range, kFull));
             ExpectError(graph.Compile(),
@@ -696,6 +704,19 @@ namespace
             static_cast<void>(graph.Read(pass, buffer, kComputeRead, kRest));
             ExpectError(graph.Compile(),
                         {Layer::Semantic, Code::RangeOutsideBorrow, 0, VersionId{0, 0}, kRest, {}});
+        }
+        {
+            Graph graph;
+            auto initial = Defined(kRest);
+            initial.borrowedRange = kRest;
+            const auto buffer = Import(graph, 8, initial);
+            const auto pass = graph.AddPass("Read", PassKind::Compute);
+            static_cast<void>(graph.Read(pass, buffer, kComputeRead, {32, 16}));
+            ExpectPlan(graph.Compile());
+            static_cast<void>(graph.Read(pass, buffer, kComputeRead, kFirstPart));
+            ExpectError(
+                graph.Compile(),
+                {Layer::Semantic, Code::RangeOutsideBorrow, 0, VersionId{0, 0}, kFirstPart, {}});
         }
     }
 

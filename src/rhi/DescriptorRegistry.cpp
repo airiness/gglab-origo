@@ -2,6 +2,8 @@
 
 #include "BindlessLimits.h"
 
+#include <origo/core/CheckedArithmetic.h>
+
 #include <algorithm>
 #include <format>
 #include <utility>
@@ -190,7 +192,8 @@ namespace origo::rhi::detail
             return UsageError(operation, "unsupported structured buffer stride");
         }
         const auto elementBytes = raw ? sizeof(uint32_t) : strideBytes;
-        if (!IsBufferRange(buffer->desc.sizeBytes, range.offsetBytes, range.sizeBytes) ||
+        if (range.sizeBytes == 0 ||
+            !core::ContainsByteRange(buffer->desc.sizeBytes, range.offsetBytes, range.sizeBytes) ||
             range.offsetBytes % m_Info.storageOffsetAlignmentBytes ||
             range.offsetBytes % (raw ? kRawViewOffsetAlignmentBytes : elementBytes) ||
             range.sizeBytes % elementBytes || range.sizeBytes > m_Info.maxStorageRangeBytes ||

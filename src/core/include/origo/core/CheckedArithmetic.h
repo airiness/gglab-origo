@@ -36,4 +36,12 @@ namespace origo::core
         const auto remainder = value % alignment;
         return TryAdd(value, remainder == 0 ? 0 : alignment - remainder);
     }
+
+    // The offset is relative to the containing range. An empty range may start at the end.
+    [[nodiscard]] constexpr bool ContainsByteRange(std::uint64_t capacityBytes,
+                                                   std::uint64_t offsetBytes,
+                                                   std::uint64_t sizeBytes) noexcept
+    {
+        return offsetBytes <= capacityBytes && sizeBytes <= capacityBytes - offsetBytes;
+    }
 }

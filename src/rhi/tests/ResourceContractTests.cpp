@@ -489,10 +489,11 @@ namespace origo::rhi::tests
                 const auto source = upload.GetHandle();
                 const auto local = target.GetHandle();
                 const auto result = readback.GetHandle();
-                RequireUsage(device.WriteBuffer(source, 0, {}), "empty buffer write was accepted");
-                RequireUsage(device.WriteBuffer(source, 63, data),
-                             "out-of-range write was accepted");
-                RequireUsage(device.WriteBuffer(source, UINT64_MAX, data), "write offset wrapped");
+                const RhiError invalidWrite{
+                    "write buffer", "invalid write range", {}, RhiErrorKind::InvalidUsage};
+                RequireError(device.WriteBuffer(source, 0, {}).value(), invalidWrite);
+                RequireError(device.WriteBuffer(source, 63, data).value(), invalidWrite);
+                RequireError(device.WriteBuffer(source, UINT64_MAX, data).value(), invalidWrite);
                 RequireUsage(device.WriteBuffer(local, 0, data), "GPU buffer accepted CPU writes");
                 RequireUsage(device.WriteBuffer(result, 0, data), "readback accepted CPU writes");
                 RequireUsage(device.WriteBuffer(foreign.GetHandle(), 0, data),
@@ -506,11 +507,12 @@ namespace origo::rhi::tests
 
                 auto& queue = device.GetGraphicsQueue();
                 auto list = Take(queue.Begin());
-                RequireUsage(list.CopyBuffer(source, local, {0, 0, 0}), "zero copy was recorded");
-                RequireUsage(list.CopyBuffer(source, local, {63, 0, 2}),
-                             "source overflow was accepted");
-                RequireUsage(list.CopyBuffer(source, local, {0, 63, UINT64_MAX}),
-                             "copy size wrapped");
+                const RhiError invalidCopy{
+                    "copy buffer", "invalid copy range", {}, RhiErrorKind::InvalidUsage};
+                RequireError(list.CopyBuffer(source, local, {0, 0, 0}).value(), invalidCopy);
+                RequireError(list.CopyBuffer(source, local, {63, 0, 2}).value(), invalidCopy);
+                RequireError(list.CopyBuffer(source, local, {0, 63, UINT64_MAX}).value(),
+                             invalidCopy);
                 RequireUsage(list.CopyBuffer(local, local, region), "self copy was recorded");
                 RequireUsage(list.CopyBuffer(foreign.GetHandle(), local, region),
                              "foreign buffer was copied");
