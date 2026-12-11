@@ -1,11 +1,11 @@
 #include "ContainerFiles.h"
 
+#include <origo/core/BinaryFile.h>
 #include <origo/shader/ShaderContainer.h>
 
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -30,25 +30,6 @@ namespace origo::shaderc
         }
     }
 
-    std::vector<std::byte> ReadFile(const fs::path& path)
-    {
-        std::ifstream stream(path, std::ios::binary | std::ios::ate);
-        const auto size = static_cast<std::streamoff>(stream.tellg());
-        if (size < 0 || size > (std::numeric_limits<std::streamsize>::max)() ||
-            static_cast<std::uintmax_t>(size) > std::vector<std::byte>{}.max_size())
-        {
-            throw std::runtime_error("Cannot read file: " + path.string());
-        }
-        stream.seekg(0);
-        std::vector<std::byte> bytes(static_cast<std::size_t>(size));
-        if (size != 0 &&
-            !stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size)))
-        {
-            throw std::runtime_error("Cannot read file: " + path.string());
-        }
-        return bytes;
-    }
-
     void WriteFile(const fs::path& path, std::string_view contents)
     {
         const auto temporary = fs::path(path).concat(L".tmp");
@@ -62,7 +43,12 @@ namespace origo::shaderc
     void DumpContainer(const fs::path& path, const fs::path& extractDir)
     {
         using namespace shader;
-        const auto bytes = ReadFile(path);
+        const auto loaded = core::ReadBinaryFile(path);
+        if (std::holds_alternative<core::BinaryFileError>(loaded))
+        {
+            throw std::runtime_error("Cannot read file: " + path.string());
+        }
+        const auto& bytes = std::get<std::vector<std::byte>>(loaded);
         const auto parsed = ShaderContainer::Open(bytes);
         if (const auto* error = std::get_if<ContainerError>(&parsed))
         {

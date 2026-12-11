@@ -6,6 +6,7 @@
 #include "../ViewerScene.h"
 #include "../WindowOutput.h"
 
+#include <origo/core/BinaryFile.h>
 #include <origo/core/Require.h>
 #include <origo/devtools/GraphInspector.h>
 #include <origo/devtools/ImGuiInput.h>
@@ -15,7 +16,6 @@
 #include <chrono>
 #include <cfloat>
 #include <cstdlib>
-#include <fstream>
 #include <thread>
 
 #include <imgui.h>
@@ -60,16 +60,19 @@ namespace origo::viewer
             std::_Exit(EXIT_FAILURE);
         }
 
-        std::vector<char> ReadShader(const std::filesystem::path& path)
+        std::vector<std::byte> ReadOverlayShader(const std::filesystem::path& path)
         {
-            std::ifstream file(path, std::ios::binary);
-            if (!file)
+            auto loaded = core::ReadBinaryFile(path);
+            if (const auto* error = std::get_if<core::BinaryFileError>(&loaded))
             {
-                throw std::runtime_error("cannot open Viewer overlay shader " + path.string());
+                const char* message = *error == core::BinaryFileError::Open
+                                          ? "cannot open Viewer overlay shader "
+                                          : "cannot read Viewer overlay shader ";
+                throw std::runtime_error(message + path.string());
             }
-            std::vector<char> bytes(std::istreambuf_iterator<char>{file}, {});
+            auto& bytes = std::get<std::vector<std::byte>>(loaded);
             core::Require(!bytes.empty(), "Viewer overlay shader is empty");
-            return bytes;
+            return std::move(bytes);
         }
 
         void UploadFont(rhi::Device& device, devtools::ImGuiRenderer& renderer)
@@ -1286,9 +1289,9 @@ namespace origo::viewer
                                                      {{extent.width, extent.height}}));
         try
         {
-            const auto imgui = options.shot ? std::vector<char>{} : ReadShader(imguiShader);
-            Host(window, device, swapchain, sceneShaders, std::as_bytes(std::span(imgui)), options)
-                .Run();
+            const auto imgui =
+                options.shot ? std::vector<std::byte>{} : ReadOverlayShader(imguiShader);
+            Host(window, device, swapchain, sceneShaders, imgui, options).Run();
         }
         catch (...)
         {

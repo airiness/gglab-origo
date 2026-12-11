@@ -1,43 +1,47 @@
 #include "SceneShaders.h"
 
-#include <fstream>
+#include <origo/core/BinaryFile.h>
+
 #include <stdexcept>
+#include <utility>
 
 namespace origo::viewer
 {
     namespace
     {
-        std::vector<std::byte> ReadShader(const std::filesystem::path& path)
+        std::vector<std::byte> ReadSceneShader(const std::filesystem::path& path)
         {
-            std::ifstream stream(path, std::ios::binary | std::ios::ate);
-            if (!stream)
+            auto loaded = core::ReadBinaryFile(path);
+            if (auto* bytes = std::get_if<std::vector<std::byte>>(&loaded);
+                bytes && !bytes->empty())
             {
-                throw std::runtime_error("cannot open required scene shader: " + path.string());
+                return std::move(*bytes);
             }
-            const auto length = static_cast<std::streamoff>(stream.tellg());
-            if (length <= 0)
+            if (const auto* error = std::get_if<core::BinaryFileError>(&loaded))
             {
-                throw std::runtime_error("missing shader contents: " + path.string());
+                switch (*error)
+                {
+                case core::BinaryFileError::Open:
+                    throw std::runtime_error("cannot open required scene shader: " + path.string());
+                case core::BinaryFileError::Read:
+                    throw std::runtime_error("cannot read required scene shader: " + path.string());
+                case core::BinaryFileError::Size:
+                    break;
+                }
             }
-            std::vector<std::byte> bytes(static_cast<size_t>(length));
-            stream.seekg(0);
-            if (!stream.read(reinterpret_cast<char*>(bytes.data()), length))
-            {
-                throw std::runtime_error("cannot read required scene shader: " + path.string());
-            }
-            return bytes;
+            throw std::runtime_error("missing shader contents: " + path.string());
         }
     }
 
     SceneShaders SceneShaders::Load(const std::filesystem::path& directory, bool includeView)
     {
-        SceneShaders result{ReadShader(directory / "ClearSceneTable.orsc"),
-                            ReadShader(directory / "ScatterSceneTable.orsc"),
-                            ReadShader(directory / "ProbeScene.orsc")};
+        SceneShaders result{ReadSceneShader(directory / "ClearSceneTable.orsc"),
+                            ReadSceneShader(directory / "ScatterSceneTable.orsc"),
+                            ReadSceneShader(directory / "ProbeScene.orsc")};
         if (includeView)
         {
-            result.geometry = ReadShader(directory / "Geometry.orsc");
-            result.composite = ReadShader(directory / "Composite.orsc");
+            result.geometry = ReadSceneShader(directory / "Geometry.orsc");
+            result.composite = ReadSceneShader(directory / "Composite.orsc");
         }
         return result;
     }

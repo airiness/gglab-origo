@@ -6,6 +6,7 @@
 #include "Manifest.h"
 #include "PathEncoding.h"
 #include "ShaderCompiler.h"
+#include <origo/core/BinaryFile.h>
 #include <origo/shader/ShaderContainerWriter.h>
 
 #include <algorithm>
@@ -179,7 +180,12 @@ namespace origo::shaderc
             depfile += EscapeDepfilePath(path);
             const auto relative = path.lexically_relative(declaration.source.parent_path());
             HashField(sourceHash, ToUtf8(relative.empty() ? path : relative));
-            HashField(sourceHash, ReadFile(path));
+            const auto loaded = core::ReadBinaryFile(path);
+            if (std::holds_alternative<core::BinaryFileError>(loaded))
+            {
+                throw std::runtime_error("Cannot read file: " + path.string());
+            }
+            HashField(sourceHash, std::get<std::vector<std::byte>>(loaded));
         }
         depfile += '\n';
 
