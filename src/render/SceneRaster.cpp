@@ -1,4 +1,5 @@
 #include "SceneRaster.h"
+#include "SceneShaderTarget.h"
 
 #include <SceneShaders/Composite.h>
 #include <SceneShaders/Geometry.h>
@@ -57,7 +58,7 @@ namespace origo::render::detail
             rhi::PipelineShader fragment;
         };
 
-        std::variant<RasterProgram, rhi::RhiError> LoadProgram(rhi::BindlessStrategy strategy,
+        std::variant<RasterProgram, rhi::RhiError> LoadProgram(SceneShaderTarget target,
                                                                std::span<const std::byte> bytes,
                                                                shader::ShaderIdentity identity,
                                                                uint64_t variant, uint32_t passBytes,
@@ -75,18 +76,11 @@ namespace origo::render::detail
             {
                 return invalid(*error);
             }
-            const bool vulkan = strategy == rhi::BindlessStrategy::VulkanMutableV1;
             const auto& file = std::get<shader::ShaderContainer>(container);
-            const auto find = [&](shader::ShaderStage stage)
-            {
-                return file.FindEntry(identity, {vulkan ? shader::TargetProfile::VulkanSpirv16
-                                                        : shader::TargetProfile::D3d12Sm66,
-                                                 vulkan ? shader::BindingStrategy::VulkanMutableV1
-                                                        : shader::BindingStrategy::D3d12DirectV1,
-                                                 variant, stage});
-            };
-            const auto vertex = find(shader::ShaderStage::Vertex);
-            const auto fragment = find(shader::ShaderStage::Fragment);
+            const auto vertex =
+                file.FindEntry(identity, target.MakeKey(variant, shader::ShaderStage::Vertex));
+            const auto fragment =
+                file.FindEntry(identity, target.MakeKey(variant, shader::ShaderStage::Fragment));
             if (const auto* error = std::get_if<shader::ContainerError>(&vertex))
             {
                 return invalid(*error);
@@ -95,20 +89,10 @@ namespace origo::render::detail
             {
                 return invalid(*error);
             }
-            const auto make = [&](const shader::ShaderEntry& entry, rhi::ShaderStage stage)
-            {
-                return rhi::PipelineShader{
-                    stage,
-                    vulkan ? rhi::ShaderProfile::VulkanSpirv16 : rhi::ShaderProfile::D3d12Sm66,
-                    strategy,
-                    entry.entryPoint,
-                    entry.bytecode,
-                    passBytes,
-                    pushBytes};
-            };
             return RasterProgram{
-                make(std::get<shader::ShaderEntry>(vertex), rhi::ShaderStage::Vertex),
-                make(std::get<shader::ShaderEntry>(fragment), rhi::ShaderStage::Fragment)};
+                target.DescribeStage(std::get<shader::ShaderEntry>(vertex), passBytes, pushBytes),
+                target.DescribeStage(std::get<shader::ShaderEntry>(fragment), passBytes,
+                                     pushBytes)};
         }
 
         rhi::DrawArguments DrawArguments(rhi::Extent2D extent, uint32_t count)
@@ -235,19 +219,19 @@ namespace origo::render::detail
     {
         const auto bindless = device.GetBindlessInfo();
         ORIGO_DEV_ASSERT(bindless);
+        const auto target = GetSceneShaderTarget(bindless->strategy);
         using namespace shader::ids::SceneShaders;
         const auto geometry = LoadProgram(
-            bindless->strategy, artifacts.geometry,
-            {Geometry::kProgramId, Geometry::kLayoutSignature}, Geometry::kDefaultVariantId,
-            sizeof(SceneAbi::SceneViewConstants), sizeof(SceneAbi::GeometryDrawIndices));
+            target, artifacts.geometry, {Geometry::kProgramId, Geometry::kLayoutSignature},
+            Geometry::kDefaultVariantId, sizeof(SceneAbi::SceneViewConstants),
+            sizeof(SceneAbi::GeometryDrawIndices));
         if (const auto* error = std::get_if<rhi::RhiError>(&geometry))
         {
             return *error;
         }
-        const auto composite =
-            LoadProgram(bindless->strategy, artifacts.composite,
-                        {Composite::kProgramId, Composite::kLayoutSignature},
-                        Composite::kDefaultVariantId, 0, sizeof(SceneAbi::CompositeIndices));
+        const auto composite = LoadProgram(
+            target, artifacts.composite, {Composite::kProgramId, Composite::kLayoutSignature},
+            Composite::kDefaultVariantId, 0, sizeof(SceneAbi::CompositeIndices));
         if (const auto* error = std::get_if<rhi::RhiError>(&composite))
         {
             return *error;

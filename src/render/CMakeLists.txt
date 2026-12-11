@@ -42,7 +42,8 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
     target_compile_definitions(origo_render PRIVATE ORIGO_RENDER_SCENE_SHADERS)
     if(TARGET origo_rhi AND TARGET origo_rendergraph)
         target_sources(origo_render PRIVATE SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp
-            SceneGpuPrograms.cpp SceneProbe.cpp SceneProbe.h SceneRaster.cpp SceneRaster.h)
+            SceneGpuPrograms.cpp SceneProbe.cpp SceneProbe.h SceneRaster.cpp SceneRaster.h
+            SceneShaderTarget.h)
         # The session test supplies CancelBatch at link time. Keep it in its own archive member.
         set_source_files_properties(SceneGpuCancellation.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
         add_library(origo_render_session STATIC SceneSession.cpp SceneSessionImpl.h)
@@ -59,7 +60,7 @@ endif()
 if(NOT (sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE)
         AND TARGET origo_rhi AND TARGET origo_rendergraph))
     origo_exclude_sources(SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp SceneGpuPrograms.cpp
-        SceneProbe.cpp SceneProbe.h SceneRaster.cpp SceneRaster.h)
+        SceneProbe.cpp SceneProbe.h SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
     origo_exclude_sources(SceneSession.cpp SceneSessionImpl.h
         include/origo/render/SceneGraphDiagnostics.h include/origo/render/SceneSession.h
         include/origo/render/SceneView.h)
