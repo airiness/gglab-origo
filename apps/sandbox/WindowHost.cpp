@@ -1,5 +1,6 @@
 #include "WindowHost.h"
 
+#include "AdapterDiagnostics.h"
 #include "ClearCapture.h"
 #include "CommandLine.h"
 #include "DrawTriangle.h"
@@ -14,6 +15,7 @@
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/Surface.h>
 #include <origo/rhi/Swapchain.h>
+#include <origo/rhi/RhiError.h>
 
 #include <chrono>
 #include <cstdlib>
@@ -93,12 +95,7 @@ namespace origo::sandbox
 
         ExitCode PrintWindowError(const rhi::RhiError& error)
         {
-            std::cerr << error.operation << ": " << error.message;
-            if (error.backendCode)
-            {
-                std::cerr << " (" << error.backendCode->text << ')';
-            }
-            std::cerr << '\n';
+            std::cerr << rhi::FormatError(error) << '\n';
             return ExitCode::Failure;
         }
 
@@ -494,15 +491,7 @@ namespace origo::sandbox
                 return rhiInstance.CreateDevice(adapter,
                                                 {.presentation = &surface, .bindless = bindless});
             });
-        for (const auto& candidate : selection.candidates)
-        {
-            std::cout << "Candidate: " << FormatAdapterIdentity(candidate.adapter) << " ("
-                      << candidate.adapter.name << ")\n";
-            for (const auto& reason : candidate.rejectionReasons)
-            {
-                std::cout << "  Rejected: " << reason << '\n';
-            }
-        }
+        PrintAdapterCandidates(selection.candidates);
         if (const auto* error = std::get_if<rhi::RhiError>(&result))
         {
             return PrintWindowError(*error);

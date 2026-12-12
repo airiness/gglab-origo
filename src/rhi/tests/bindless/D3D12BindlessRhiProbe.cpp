@@ -8,6 +8,9 @@
 #include "D3D12Results.h"
 #include "RhiTestAccess.h"
 
+#include <origo/core/Require.h>
+#include <origo/rhi/RhiError.h>
+
 #include <D3D12MemAlloc.h>
 
 #include <atomic>
@@ -76,7 +79,7 @@ namespace origo::rhi::test
                 {
                     if (const auto error = diagnostics.Start(*m_Native))
                     {
-                        throw std::runtime_error(error->operation + ": " + error->message);
+                        throw std::runtime_error(FormatError(*error));
                     }
                 }
                 std::vector<std::byte> bytes(kOutputSize);
@@ -114,8 +117,8 @@ namespace origo::rhi::test
         const auto& messages = native.diagnostics.messages;
         if (messages)
         {
-            tests::Require(messages->GetNumStoredMessages() == 0,
-                           "unexpected diagnostics before PSO failure");
+            core::Require(messages->GetNumStoredMessages() == 0,
+                          "unexpected diagnostics before PSO failure");
         }
         // Valid DXIL from the wrong stage reaches the driver's synchronous PSO validation.
         auto wrongGraphics = graphics;
@@ -125,15 +128,15 @@ namespace origo::rhi::test
         const auto graphicsError =
             tests::Take<RhiError>(device.CreateGraphicsPipeline(wrongGraphics));
         const auto computeError = tests::Take<RhiError>(device.CreateComputePipeline(wrongCompute));
-        tests::Require(graphicsError.backendCode &&
-                           graphicsError.operation == "ID3D12Device::CreateGraphicsPipelineState" &&
-                           computeError.backendCode &&
-                           computeError.operation == "ID3D12Device::CreateComputePipelineState",
-                       "wrong native PSO failure");
+        core::Require(graphicsError.backendCode &&
+                          graphicsError.operation == "ID3D12Device::CreateGraphicsPipelineState" &&
+                          computeError.backendCode &&
+                          computeError.operation == "ID3D12Device::CreateComputePipelineState",
+                      "wrong native PSO failure");
         if (messages)
         {
             const auto count = messages->GetNumStoredMessages();
-            tests::Require(count >= 2, "expected native PSO diagnostics");
+            core::Require(count >= 2, "expected native PSO diagnostics");
             for (UINT64 i = 0; i < count; ++i)
             {
                 SIZE_T size = 0;
@@ -141,7 +144,7 @@ namespace origo::rhi::test
                 std::vector<std::byte> bytes(size);
                 auto* message = reinterpret_cast<D3D12_MESSAGE*>(bytes.data());
                 CheckHr(messages->GetMessage(i, message, &size), "read PSO failure");
-                tests::Require(
+                core::Require(
                     message->ID == D3D12_MESSAGE_ID_CREATEPIXELSHADER_INVALIDSHADERTYPE ||
                         message->ID == D3D12_MESSAGE_ID_CREATECOMPUTEPIPELINESTATE_INVALID_SHADER ||
                         message->ID == D3D12_MESSAGE_ID_CREATECOMPUTESHADER_INVALIDSHADERBYTECODE,

@@ -1,5 +1,7 @@
 #include "SceneTestSupport.h"
 
+#include <origo/core/Require.h>
+
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -27,10 +29,11 @@ namespace origo::render::test
             {
                 const auto result = scene.CreateGeometry(invalidDesc, invalidData);
                 const auto* error = std::get_if<SceneError>(&result);
-                Require(error && error->kind == kind && error->field == field, field);
-                Require(state.acceptedRevision == revision && state.geometries == geometries &&
-                            state.materials == materials && state.instances == instances,
-                        "Rejected geometry changed the accepted scene");
+                core::Require(error && error->kind == kind && error->field == field, field);
+                core::Require(state.acceptedRevision == revision &&
+                                  state.geometries == geometries && state.materials == materials &&
+                                  state.instances == instances,
+                              "Rejected geometry changed the accepted scene");
             };
 
             const GeometryDataView valid{kPositions, kIndices, kNormals};
@@ -107,47 +110,49 @@ namespace origo::render::test
         const auto candidate = Take(state.Freeze(), "Freeze of geometry data failed");
         const auto& geometryWrite = candidate.Get().geometries.front().record;
         const auto& stored = state.geometries[original.GetSlot()].value;
-        Require(geometryWrite.data && stored->data == geometryWrite.data &&
-                    stored->sections[0] == sections[0] &&
-                    std::ranges::equal(geometryWrite.data->positions, kPositions) &&
-                    std::ranges::equal(geometryWrite.data->triangleIndices, kIndices) &&
-                    std::ranges::equal(geometryWrite.data->normals, kNormals),
-                "Frozen geometry must keep the original owned streams and copied sections");
+        core::Require(geometryWrite.data && stored->data == geometryWrite.data &&
+                          stored->sections[0] == sections[0] &&
+                          std::ranges::equal(geometryWrite.data->positions, kPositions) &&
+                          std::ranges::equal(geometryWrite.data->triangleIndices, kIndices) &&
+                          std::ranges::equal(geometryWrite.data->normals, kNormals),
+                      "Frozen geometry must keep the original owned streams and copied sections");
 
         const GeometryDataView noNormals{kPositions, kIndices, {}};
         const auto replacement = Take(scene.CreateGeometry(desc, noNormals),
                                       "Geometry without optional normals must be accepted");
-        Require(!scene.SetInstanceGeometry(left, replacement), "Left geometry rebind failed");
+        core::Require(!scene.SetInstanceGeometry(left, replacement), "Left geometry rebind failed");
         const auto inUse = scene.DestroyGeometry(original);
-        Require(inUse && inUse->kind == SceneErrorKind::InUse,
-                "Right must keep the shared original alive");
-        Require(!scene.SetInstanceGeometry(right, replacement) && !scene.DestroyGeometry(original),
-                "Original geometry must be removable after both instances rebind");
-        Require(!state.geometries[original.GetSlot()].value &&
-                    std::ranges::equal(geometryWrite.data->positions, kPositions),
-                "Deleting the original must preserve its frozen data");
-        Require(!state.Settle(candidate, {SceneSubmitStatus::Submitted, {1, 1}}),
-                "Original candidate settlement failed");
+        core::Require(inUse && inUse->kind == SceneErrorKind::InUse,
+                      "Right must keep the shared original alive");
+        core::Require(!scene.SetInstanceGeometry(right, replacement) &&
+                          !scene.DestroyGeometry(original),
+                      "Original geometry must be removable after both instances rebind");
+        core::Require(!state.geometries[original.GetSlot()].value &&
+                          std::ranges::equal(geometryWrite.data->positions, kPositions),
+                      "Deleting the original must preserve its frozen data");
+        core::Require(!state.Settle(candidate, {SceneSubmitStatus::Submitted, {1, 1}}),
+                      "Original candidate settlement failed");
 
         const auto next = Take(state.Freeze(), "Replacement freeze failed");
-        Require(next.Get().geometries.size() == 2 && !next.Get().geometries[0].record.data &&
-                    next.Get().geometries[1].record.data &&
-                    next.Get().geometries[1].record.data->normals.empty(),
-                "Replacement publication must contain an empty tombstone and the new payload");
-        Require(!state.Settle(next, {SceneSubmitStatus::Submitted, {1, 2}}),
-                "Replacement candidate settlement failed");
+        core::Require(
+            next.Get().geometries.size() == 2 && !next.Get().geometries[0].record.data &&
+                next.Get().geometries[1].record.data &&
+                next.Get().geometries[1].record.data->normals.empty(),
+            "Replacement publication must contain an empty tombstone and the new payload");
+        core::Require(!state.Settle(next, {SceneSubmitStatus::Submitted, {1, 2}}),
+                      "Replacement candidate settlement failed");
         const auto full = scene.CreateGeometry(desc, noNormals);
         const auto* capacity = std::get_if<SceneError>(&full);
-        Require(capacity && capacity->kind == SceneErrorKind::OutOfCapacity,
-                "An in-flight geometry slot must remain unavailable");
+        core::Require(capacity && capacity->kind == SceneErrorKind::OutOfCapacity,
+                      "An in-flight geometry slot must remain unavailable");
 
-        Require(!state.CollectCompleted([](SceneCompletionPoint)
-                                        { return SceneCompletionStatus::Completed; }),
-                "Geometry slot retirement failed");
+        core::Require(!state.CollectCompleted([](SceneCompletionPoint)
+                                              { return SceneCompletionStatus::Completed; }),
+                      "Geometry slot retirement failed");
         const auto recycled = Take(scene.CreateGeometry(desc, noNormals), "Geometry reuse failed");
-        Require(recycled.GetSlot() == original.GetSlot() &&
-                    recycled.GetGeneration() == original.GetGeneration() + 1 &&
-                    std::ranges::equal(geometryWrite.data->triangleIndices, kIndices),
-                "Slot reuse must advance its generation and preserve older frozen records");
+        core::Require(recycled.GetSlot() == original.GetSlot() &&
+                          recycled.GetGeneration() == original.GetGeneration() + 1 &&
+                          std::ranges::equal(geometryWrite.data->triangleIndices, kIndices),
+                      "Slot reuse must advance its generation and preserve older frozen records");
     }
 }

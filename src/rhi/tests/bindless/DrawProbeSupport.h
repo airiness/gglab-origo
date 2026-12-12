@@ -2,6 +2,7 @@
 
 #include "ContractTestSupport.h"
 
+#include <origo/core/Require.h>
 #include <origo/shader/ShaderContainer.h>
 
 #include <iostream>
@@ -63,8 +64,8 @@ namespace origo::rhi::test::drawprobe
             std::format("{} pixel ({},{}) = #{:02x}{:02x}{:02x}{:02x}", label, x, y,
                         std::to_integer<unsigned>(actual[0]), std::to_integer<unsigned>(actual[1]),
                         std::to_integer<unsigned>(actual[2]), std::to_integer<unsigned>(actual[3]));
-        tests::Require(std::ranges::equal(actual, expected),
-                       result + " did not match the expected color");
+        core::Require(std::ranges::equal(actual, expected),
+                      result + " did not match the expected color");
         std::cout << result << '\n';
     }
 

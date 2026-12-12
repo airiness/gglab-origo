@@ -37,6 +37,20 @@ function(origo_enable_math)
     endif()
 endfunction()
 
+function(origo_enable_platform_process)
+    if(NOT TARGET origo_platform_process)
+        add_subdirectory("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/src/platform/process"
+                         "${PROJECT_BINARY_DIR}/src/platform/process")
+    endif()
+endfunction()
+
+function(origo_enable_platform_file_version)
+    if(NOT TARGET origo_platform_file_version)
+        add_subdirectory("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/src/platform/file_version"
+                         "${PROJECT_BINARY_DIR}/src/platform/file_version")
+    endif()
+endfunction()
+
 add_subdirectory(src/core)
 option(ORIGO_BUILD_MATH "Build the math module even without a built-in consumer" OFF)
 if(ORIGO_BUILD_MATH)
@@ -90,6 +104,9 @@ if(TARGET origo_render AND (ORIGO_BUILD_VIEWER OR (PROJECT_IS_TOP_LEVEL AND BUIL
 endif()
 if(WIN32 AND (ORIGO_BUILD_SANDBOX OR ORIGO_BUILD_VIEWER))
     add_subdirectory(src/platform)
+else()
+    origo_exclude_sources(src/platform/include/origo/platform/Win32Window.h
+        src/platform/win32/Win32Window.cpp)
 endif()
 if(ORIGO_BUILD_SANDBOX)
     if(NOT TARGET origo_rhi)
@@ -116,8 +133,9 @@ if(ORIGO_BUILD_VIEWER)
         message(FATAL_ERROR "ORIGO_BUILD_VIEWER requires scene shaders; enable ORIGO_BUILD_SHADERC or set ORIGO_SHADERC_EXECUTABLE")
     endif()
     get_property(viewerProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
-    if((ORIGO_ENABLE_VULKAN AND NOT "spirv_1_6" IN_LIST viewerProfiles) OR
-       (ORIGO_ENABLE_D3D12 AND NOT "sm_6_6" IN_LIST viewerProfiles))
+    origo_get_shader_backends(viewerShaderBackends "${viewerProfiles}")
+    if((ORIGO_ENABLE_VULKAN AND NOT "vulkan" IN_LIST viewerShaderBackends) OR
+       (ORIGO_ENABLE_D3D12 AND NOT "d3d12" IN_LIST viewerShaderBackends))
         message(FATAL_ERROR "ORIGO_BUILD_VIEWER requires spirv_1_6 for Vulkan and sm_6_6 for D3D12; set ORIGO_SHADER_PROFILES accordingly or leave it empty")
     endif()
     if(NOT TARGET origo_imgui_renderer)
@@ -158,7 +176,7 @@ if(PROJECT_IS_TOP_LEVEL)
     if(TARGET origo-sandbox)
         set_property(TARGET origo-sandbox PROPERTY FOLDER "Apps/Sandbox")
     endif()
-    foreach(library IN ITEMS origo_core origo_math origo_platform)
+    foreach(library IN ITEMS origo_core origo_math origo_platform origo_platform_process)
         if(TARGET ${library})
             set_property(TARGET ${library} PROPERTY FOLDER "Engine/Foundation")
         endif()
@@ -181,5 +199,15 @@ endif()
 
 # Check platform sources on Windows, where the Win32 file lists are active.
 if(PROJECT_IS_TOP_LEVEL AND WIN32)
+    if(NOT TARGET origo_platform_process)
+        origo_exclude_sources(src/platform/include/origo/platform/ExecutableDirectory.h
+            src/platform/process/Win32ExecutableDirectory.cpp
+            src/platform/process/LinuxExecutableDirectory.cpp
+            src/platform/process/UnsupportedExecutableDirectory.cpp)
+    endif()
+    if(NOT TARGET origo_platform_file_version)
+        origo_exclude_sources(src/platform/include/origo/platform/Win32FileVersion.h
+            src/platform/file_version/Win32FileVersion.cpp)
+    endif()
     origo_check_source_trees()
 endif()

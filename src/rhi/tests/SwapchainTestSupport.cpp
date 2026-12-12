@@ -1,5 +1,7 @@
 #include "SwapchainTestSupport.h"
 
+#include <origo/rhi/RhiError.h>
+
 #include <iostream>
 #include <utility>
 
@@ -87,12 +89,7 @@ namespace origo::rhi::tests
 
     ExitCode PrintWindowError(const RhiError& error)
     {
-        std::cerr << error.operation << ": " << error.message;
-        if (error.backendCode)
-        {
-            std::cerr << " (" << error.backendCode->text << ')';
-        }
-        std::cerr << '\n';
+        std::cerr << rhi::FormatError(error) << '\n';
         return ExitCode::Failure;
     }
 

@@ -2,6 +2,8 @@
 #include "BindingArguments.h"
 #include "DescriptorRegistry.h"
 
+#include <origo/core/Require.h>
+
 #include <limits>
 
 namespace origo::rhi::tests
@@ -32,10 +34,11 @@ namespace origo::rhi::tests
             {
                 auto instance = fake::CreateInstance(gpu);
                 auto device = CreateDevice(instance);
-                Require(!device.GetBindlessInfo(), "bindless was enabled by default");
-                Require(gpu.CountCalls(Operation::CheckBindless) == 0 &&
-                            gpu.CountCalls(Operation::CreateBindless) == 0 && gpu.bindings.empty(),
-                        "an ordinary device performed bindless work");
+                core::Require(!device.GetBindlessInfo(), "bindless was enabled by default");
+                core::Require(gpu.CountCalls(Operation::CheckBindless) == 0 &&
+                                  gpu.CountCalls(Operation::CreateBindless) == 0 &&
+                                  gpu.bindings.empty(),
+                              "an ordinary device performed bindless work");
                 auto buffer = Take(device.CreateBuffer(
                     {256, rhi::MemoryUsage::Dynamic, rhi::BufferUsage::CopySource}));
                 Check(device.WriteBuffer(buffer.GetHandle(), 0, kBytes));
@@ -56,8 +59,8 @@ namespace origo::rhi::tests
                                          {rhi::PipelineStage::Copy, rhi::Access::CopyRead}),
                             RhiErrorKind::InvalidUsage);
                 const auto point = Take(queue.Submit(std::move(list)));
-                Require(point.GetValue() == 1 && gpu.bindings.empty(),
-                        "bindless rejection disturbed ordinary submission");
+                core::Require(point.GetValue() == 1 && gpu.bindings.empty(),
+                              "bindless rejection disturbed ordinary submission");
                 buffer.Reset();
                 Check(std::move(device).Shutdown());
 
@@ -65,21 +68,21 @@ namespace origo::rhi::tests
                 RequireKind(instance.EnumerateAdapters({.bindless = invalid}),
                             RhiErrorKind::InvalidUsage);
                 const auto candidates = Take(instance.EnumerateAdapters({.bindless = kSmall}));
-                Require(candidates.front().rejectionReasons.empty() && gpu.live.bindless == 0,
-                        "query allocated bindless storage");
+                core::Require(candidates.front().rejectionReasons.empty() && gpu.live.bindless == 0,
+                              "query allocated bindless storage");
                 RequireKind(instance.CreateDevice(candidates.front().id, {.bindless = invalid}),
                             RhiErrorKind::InvalidUsage);
                 const rhi::BindlessDesc excessive{gpu.bindlessLimits.resourceCapacity + 1,
                                                   gpu.bindlessLimits.samplerCapacity + 1};
                 const auto rejected = Take<rhi::AdapterRejection>(
                     instance.CreateDevice(candidates.front().id, {.bindless = excessive}));
-                Require(rejected.reasons.size() == 2 &&
-                            gpu.CountCalls(Operation::CreateBindless) == 0,
-                        "creation did not recheck both capacity limits");
+                core::Require(rejected.reasons.size() == 2 &&
+                                  gpu.CountCalls(Operation::CreateBindless) == 0,
+                              "creation did not recheck both capacity limits");
                 gpu.supportsBindless = false;
                 const auto unsupported = Take(instance.EnumerateAdapters({.bindless = kSmall}));
-                Require(unsupported.front().rejectionReasons.size() == 1,
-                        "missing feature was not reported");
+                core::Require(unsupported.front().rejectionReasons.size() == 1,
+                              "missing feature was not reported");
                 Take<rhi::AdapterRejection>(
                     instance.CreateDevice(unsupported.front().id, {.bindless = kSmall}));
                 gpu.supportsBindless = true;
@@ -95,19 +98,20 @@ namespace origo::rhi::tests
                 RequireError(Take<rhi::RhiError>(instance.CreateDevice(unsupported.front().id,
                                                                        {.bindless = kSmall})),
                              noSampler);
-                Require(gpu.live.devices == 0 && gpu.live.descriptors == 0 &&
-                            gpu.live.bindless == 0 && gpu.descriptorUses.empty(),
-                        "device creation published partial storage or samplers");
+                core::Require(gpu.live.devices == 0 && gpu.live.descriptors == 0 &&
+                                  gpu.live.bindless == 0 && gpu.descriptorUses.empty(),
+                              "device creation published partial storage or samplers");
                 auto ready = CreateBindlessDevice(instance, {});
                 const auto info = ready.GetBindlessInfo();
-                Require(info && info->strategy == rhi::BindlessStrategy::VulkanMutableV1 &&
-                            info->resourceCapacity == 65'536 && info->samplerCapacity == 2'048 &&
-                            info->storageOffsetAlignmentBytes == 64 &&
-                            info->maxStorageRangeBytes == 64 * 1024 &&
-                            info->constantOffsetAlignmentBytes == 512 &&
-                            info->maxConstantRangeBytes == 65'536,
-                        "device did not report the enabled strategy, capacity and effective view "
-                        "limits");
+                core::Require(
+                    info && info->strategy == rhi::BindlessStrategy::VulkanMutableV1 &&
+                        info->resourceCapacity == 65'536 && info->samplerCapacity == 2'048 &&
+                        info->storageOffsetAlignmentBytes == 64 &&
+                        info->maxStorageRangeBytes == 64 * 1024 &&
+                        info->constantOffsetAlignmentBytes == 512 &&
+                        info->maxConstantRangeBytes == 65'536,
+                    "device did not report the enabled strategy, capacity and effective view "
+                    "limits");
                 Check(std::move(ready).Shutdown());
             }
             RequireClean(gpu);
@@ -115,7 +119,7 @@ namespace origo::rhi::tests
 
         void CheckViews()
         {
-            Require(RawIndex{}.GetValue() == 0, "the invalid shader index is not zero");
+            core::Require(RawIndex{}.GetValue() == 0, "the invalid shader index is not zero");
             fake::Gpu gpu;
             {
                 auto instance = fake::CreateInstance(gpu);
@@ -130,8 +134,8 @@ namespace origo::rhi::tests
                 auto& device = *movedDevice;
                 const auto aIndex = Take(device.GetBindlessIndex(borrowed)).GetValue();
                 const auto bIndex = Take(device.GetBindlessIndex(b.GetHandle())).GetValue();
-                Require(aIndex == 1 && bIndex == 2,
-                        "fixed pool did not allocate independent nonzero slots");
+                core::Require(aIndex == 1 && bIndex == 2,
+                              "fixed pool did not allocate independent nonzero slots");
                 Check(device.WriteBuffer(handle, 0, kBytes));
                 const auto written = gpu.CountCalls(Operation::WriteDescriptor);
                 RequireKind(device.CreateRawBufferSrv(handle, {16, 4}), RhiErrorKind::InvalidUsage);
@@ -147,8 +151,8 @@ namespace origo::rhi::tests
                             RhiErrorKind::InvalidUsage);
                 RequireKind(device.CreateRawBufferSrv(handle, kView),
                             RhiErrorKind::OutOfDescriptors);
-                Require(gpu.CountCalls(Operation::WriteDescriptor) == written,
-                        "invalid/exhausted allocation wrote a native slot");
+                core::Require(gpu.CountCalls(Operation::WriteDescriptor) == written,
+                              "invalid/exhausted allocation wrote a native slot");
                 {
                     fake::Gpu otherGpu;
                     auto otherInstance = fake::CreateInstance(otherGpu);
@@ -161,31 +165,32 @@ namespace origo::rhi::tests
 
                 buffer.Reset();
                 RequireKind(device.GetBindlessIndex(borrowed), RhiErrorKind::InvalidUsage);
-                Require(gpu.live.buffers == 1 && gpu.live.descriptors == 4,
-                        "an unrecorded view did not pin its logically retired resource");
+                core::Require(gpu.live.buffers == 1 && gpu.live.descriptors == 4,
+                              "an unrecorded view did not pin its logically retired resource");
 #if ORIGO_DEVELOPMENT_BUILD
                 const auto* registry = BindingAccess::GetRegistry(device);
                 const auto stats = registry->GetStats(false);
                 const auto snapshot = registry->Inspect(false, bIndex);
-                Require(stats.capacity == 3 && stats.reserved == 1 && stats.free == 0 &&
-                            stats.active == 2 && stats.retiring == 0 && stats.peak == 2 &&
-                            stats.exhaustions == 1 && snapshot &&
-                            snapshot->kind == rhi::DescriptorKind::StructuredBufferSrv &&
-                            snapshot->debugName == "records" && snapshot->resourceName == "table" &&
-                            snapshot->resourceRetiring && snapshot->resourcePins == 2,
-                        "bindless diagnostic snapshot did not identify the pinned resource");
+                core::Require(stats.capacity == 3 && stats.reserved == 1 && stats.free == 0 &&
+                                  stats.active == 2 && stats.retiring == 0 && stats.peak == 2 &&
+                                  stats.exhaustions == 1 && snapshot &&
+                                  snapshot->kind == rhi::DescriptorKind::StructuredBufferSrv &&
+                                  snapshot->debugName == "records" &&
+                                  snapshot->resourceName == "table" && snapshot->resourceRetiring &&
+                                  snapshot->resourcePins == 2,
+                              "bindless diagnostic snapshot did not identify the pinned resource");
 #endif
                 RawView moved = std::move(a);
                 a.Reset();
                 moved.Reset();
                 moved.Reset();
-                Require(gpu.live.buffers == 1 && gpu.live.descriptors == 3,
-                        "releasing one view cleared the other pin");
+                core::Require(gpu.live.buffers == 1 && gpu.live.descriptors == 3,
+                              "releasing one view cleared the other pin");
                 const size_t before = gpu.calls.size();
                 b.Reset();
-                Require(CallIndex(gpu, Operation::DestroyDescriptor, before) <
-                            CallIndex(gpu, Operation::DestroyResource, before),
-                        "resource destruction preceded its final view");
+                core::Require(CallIndex(gpu, Operation::DestroyDescriptor, before) <
+                                  CallIndex(gpu, Operation::DestroyResource, before),
+                              "resource destruction preceded its final view");
                 auto replacement = MakeDynamic(device);
                 const auto beforeFailure = gpu.CountCalls(Operation::WriteDescriptor);
                 const rhi::RhiError fail{"fake write descriptor", "view encoding failed"};
@@ -195,13 +200,13 @@ namespace origo::rhi::tests
                     fail);
                 const auto afterFailure = gpu.calls.size();
                 replacement.Reset();
-                Require(gpu.live.buffers == 0 && CallIndex(gpu, Operation::DestroyResource,
-                                                           afterFailure) == afterFailure,
-                        "a failed view left a pin on its resource");
+                core::Require(gpu.live.buffers == 0 && CallIndex(gpu, Operation::DestroyResource,
+                                                                 afterFailure) == afterFailure,
+                              "a failed view left a pin on its resource");
                 auto sampled = Take(device.CreateTexture(
                     {4, 4, rhi::TextureFormat::Rgba8Unorm, rhi::TextureUsage::Sampled}));
                 auto view = Take(device.CreateSampledTextureView(sampled.GetHandle()));
-                Require(
+                core::Require(
                     Take(device.GetBindlessIndex(view.GetHandle())).GetValue() == bIndex &&
                         gpu.CountCalls(Operation::WriteDescriptor) == beforeFailure + 2,
                     "failed creation did not return its physical slot for a different view kind");
@@ -222,23 +227,23 @@ namespace origo::rhi::tests
                 const auto point = Take(device.GetBuiltinSampler(rhi::BuiltinSampler::PointClamp));
                 const auto linear =
                     Take(device.GetBuiltinSampler(rhi::BuiltinSampler::LinearClamp));
-                Require(Take(device.GetBindlessIndex(point)).GetValue() == 1 &&
-                            Take(device.GetBindlessIndex(linear)).GetValue() == 2,
-                        "wrong built-in sampler slots");
+                core::Require(Take(device.GetBindlessIndex(point)).GetValue() == 1 &&
+                                  Take(device.GetBindlessIndex(linear)).GetValue() == 2,
+                              "wrong built-in sampler slots");
                 auto builtin = Take(device.AcquireSampler({}));
-                Require(builtin.GetHandle() == point,
-                        "explicit acquisition did not share the built-in sampler");
+                core::Require(builtin.GetHandle() == point,
+                              "explicit acquisition did not share the built-in sampler");
                 RequireKind(std::move(device).Shutdown(), RhiErrorKind::InvalidUsage);
                 builtin.Reset();
-                Require(Take(device.GetBindlessIndex(point)).GetValue() == 1,
-                        "reset retired a built-in sampler");
+                core::Require(Take(device.GetBindlessIndex(point)).GetValue() == 1,
+                              "reset retired a built-in sampler");
 
                 auto first = Take(device.AcquireSampler(kRepeat));
                 auto second = Take(device.AcquireSampler(kRepeat));
                 const auto shared = first.GetHandle();
-                Require(shared == second.GetHandle() &&
-                            gpu.CountCalls(Operation::WriteDescriptor) == 3,
-                        "deduplication changed identity or rewrote a published sampler");
+                core::Require(shared == second.GetHandle() &&
+                                  gpu.CountCalls(Operation::WriteDescriptor) == 3,
+                              "deduplication changed identity or rewrote a published sampler");
                 RequireKind(device.AcquireSampler({.addressV = rhi::SamplerAddress::Repeat}),
                             RhiErrorKind::OutOfDescriptors);
                 auto owner = std::move(first);
@@ -254,12 +259,12 @@ namespace origo::rhi::tests
                 const auto used = Take(queue.Submit(std::move(list)));
                 RequireKind(device.AcquireSampler(kRepeat), RhiErrorKind::OutOfDescriptors);
                 gpu.Complete(used.GetValue());
-                Require(Take(queue.Query(used)) == CompletionStatus::Completed,
-                        "sampler use did not settle");
+                core::Require(Take(queue.Query(used)) == CompletionStatus::Completed,
+                              "sampler use did not settle");
                 auto fresh = Take(device.AcquireSampler(kRepeat));
-                Require(fresh.GetHandle() != shared &&
-                            Take(device.GetBindlessIndex(fresh.GetHandle())).GetValue() == 3,
-                        "reacquisition resurrected the retired sampler identity");
+                core::Require(fresh.GetHandle() != shared &&
+                                  Take(device.GetBindlessIndex(fresh.GetHandle())).GetValue() == 3,
+                              "reacquisition resurrected the retired sampler identity");
                 fresh.Reset();
                 Check(std::move(device).Shutdown());
             }
@@ -301,20 +306,20 @@ namespace origo::rhi::tests
                     RequireKind(device.CreateRawBufferSrv(replacement.GetHandle(), kView),
                                 RhiErrorKind::OutOfDescriptors);
                     RequireKind(device.AcquireSampler(kRepeat), RhiErrorKind::OutOfDescriptors);
-                    Require(gpu.calls.size() == calls && gpu.live.descriptors == 4 &&
-                                gpu.live.buffers == 2,
-                            "exhaustion queried completion or reused a protected slot");
+                    core::Require(gpu.calls.size() == calls && gpu.live.descriptors == 4 &&
+                                      gpu.live.buffers == 2,
+                                  "exhaustion queried completion or reused a protected slot");
                 };
                 exhausted();
                 if (retry)
                 {
                     gpu.Complete(first.GetValue());
-                    Require(Take(queue.Query(first)) == CompletionStatus::Completed,
-                            "earlier completion was not observed");
+                    core::Require(Take(queue.Query(first)) == CompletionStatus::Completed,
+                                  "earlier completion was not observed");
                     exhausted();
                     const auto retried = Take(queue.Submit(std::move(notEnqueued.list)));
-                    Require(retried.GetValue() == first.GetValue() + 1,
-                            "retry changed the reservation");
+                    core::Require(retried.GetValue() == first.GetValue() + 1,
+                                  "retry changed the reservation");
                     RequireCalls(gpu, Operation::Submit, {1, 2, 2},
                                  "retry did not use the original native batch and value");
                     RequireCalls(gpu, Operation::End, {0, 0}, "retry finalized commands again");
@@ -325,27 +330,28 @@ namespace origo::rhi::tests
                 else
                 {
                     const size_t before = gpu.calls.size();
-                    Require(!Take(queue.Cancel(std::move(notEnqueued.list))),
-                            "cancelling bindless work returned a point");
+                    core::Require(!Take(queue.Cancel(std::move(notEnqueued.list))),
+                                  "cancelling bindless work returned a point");
                     const auto reset = CallIndex(gpu, Operation::Reset, before);
                     exhausted();
                     gpu.Complete(first.GetValue());
-                    Require(Take(queue.Query(first)) == CompletionStatus::Completed,
-                            "cancelled work hid the earlier completion");
+                    core::Require(Take(queue.Query(first)) == CompletionStatus::Completed,
+                                  "cancelled work hid the earlier completion");
                     const auto descriptor = CallIndex(gpu, Operation::DestroyDescriptor, before);
                     const auto resource = CallIndex(gpu, Operation::DestroyResource, before);
-                    Require(reset < descriptor && descriptor < resource &&
-                                gpu.submitted == first.GetValue(),
-                            "cancelling did not reset commands before freeing descriptors and "
-                            "resources");
+                    core::Require(
+                        reset < descriptor && descriptor < resource &&
+                            gpu.submitted == first.GetValue(),
+                        "cancelling did not reset commands before freeing descriptors and "
+                        "resources");
                 }
-                Require(gpu.bindings.size() == 2 && gpu.live.descriptors == 2 &&
-                            gpu.live.buffers == 1,
-                        "settlement rerecorded bindings or retained completed view borrows");
+                core::Require(gpu.bindings.size() == 2 && gpu.live.descriptors == 2 &&
+                                  gpu.live.buffers == 1,
+                              "settlement rerecorded bindings or retained completed view borrows");
                 auto fresh = Take(device.CreateRawBufferSrv(replacement.GetHandle(), kView));
-                Require(fresh.GetHandle() != borrowed &&
-                            Take(device.GetBindlessIndex(fresh.GetHandle())).GetValue() == 1,
-                        "completed physical slot was not returned with a fresh CPU identity");
+                core::Require(fresh.GetHandle() != borrowed &&
+                                  Take(device.GetBindlessIndex(fresh.GetHandle())).GetValue() == 1,
+                              "completed physical slot was not returned with a fresh CPU identity");
                 fresh.Reset();
                 replacement.Reset();
                 Check(std::move(device).Shutdown());
@@ -371,17 +377,19 @@ namespace origo::rhi::tests
                 view.Reset();
                 RequireError(Take<rhi::RhiError>(queue.Submit(std::move(list))), close);
                 RequireKind(queue.Submit(std::move(list)), RhiErrorKind::InvalidUsage);
-                Require(gpu.live.descriptors == 3 && gpu.live.buffers == 1 && gpu.submitted == 0,
-                        "command close failure settled its unsubmitted bindings");
+                core::Require(gpu.live.descriptors == 3 && gpu.live.buffers == 1 &&
+                                  gpu.submitted == 0,
+                              "command close failure settled its unsubmitted bindings");
                 const auto before = gpu.calls.size();
-                Require(!Take(queue.Cancel(std::move(list))),
-                        "cancelling a failed close published a point");
-                Require(CallIndex(gpu, Operation::DestroyStorage, before) <
-                                CallIndex(gpu, Operation::DestroyDescriptor, before) &&
-                            CallIndex(gpu, Operation::DestroyDescriptor, before) <
-                                CallIndex(gpu, Operation::DestroyResource, before),
-                        "failed reset did not destroy the recording before its descriptor and "
-                        "resource");
+                core::Require(!Take(queue.Cancel(std::move(list))),
+                              "cancelling a failed close published a point");
+                core::Require(
+                    CallIndex(gpu, Operation::DestroyStorage, before) <
+                            CallIndex(gpu, Operation::DestroyDescriptor, before) &&
+                        CallIndex(gpu, Operation::DestroyDescriptor, before) <
+                            CallIndex(gpu, Operation::DestroyResource, before),
+                    "failed reset did not destroy the recording before its descriptor and "
+                    "resource");
                 Check(std::move(device).Shutdown());
             }
             RequireClean(gpu);
@@ -411,31 +419,32 @@ namespace origo::rhi::tests
                 }
                 RequireKind(device.CreateRawBufferSrv(buffers.back().GetHandle(), kView),
                             RhiErrorKind::OutOfDescriptors);
-                Require(gpu.live.buffers == 80 && gpu.live.descriptors == 82,
-                        "resource or descriptor storage did not survive registry growth");
+                core::Require(gpu.live.buffers == 80 && gpu.live.descriptors == 82,
+                              "resource or descriptor storage did not survive registry growth");
                 if (submit)
                 {
                     const auto point = Take(queue.Submit(std::move(list)));
-                    Require(Take(queue.Query(point)) == CompletionStatus::Pending &&
-                                gpu.live.buffers == 80,
-                            "growth invalidated the submitted references");
+                    core::Require(Take(queue.Query(point)) == CompletionStatus::Pending &&
+                                      gpu.live.buffers == 80,
+                                  "growth invalidated the submitted references");
                     gpu.Complete(point.GetValue());
-                    Require(Take(queue.Query(point)) == CompletionStatus::Completed,
-                            "growth batch did not complete");
+                    core::Require(Take(queue.Query(point)) == CompletionStatus::Completed,
+                                  "growth batch did not complete");
                 }
                 else
                 {
-                    Require(!Take(queue.Cancel(std::move(list))),
-                            "cancelling growth batch published a point");
+                    core::Require(!Take(queue.Cancel(std::move(list))),
+                                  "cancelling growth batch published a point");
                 }
                 auto reused = Take(device.CreateRawBufferSrv(buffers.front().GetHandle(), kView));
-                Require(Take(device.GetBindlessIndex(reused.GetHandle())).GetValue() == 1 &&
-                            reused.GetHandle() != old && gpu.live.buffers == 79 &&
-                            gpu.live.descriptors == 82 &&
-                            gpu.CountCalls(Operation::DestroyDescriptor) == 1 &&
-                            gpu.CountCalls(Operation::DestroyResource) == 1,
-                        "settlement after growth did not recycle exactly the original retired slot "
-                        "and resource");
+                core::Require(
+                    Take(device.GetBindlessIndex(reused.GetHandle())).GetValue() == 1 &&
+                        reused.GetHandle() != old && gpu.live.buffers == 79 &&
+                        gpu.live.descriptors == 82 &&
+                        gpu.CountCalls(Operation::DestroyDescriptor) == 1 &&
+                        gpu.CountCalls(Operation::DestroyResource) == 1,
+                    "settlement after growth did not recycle exactly the original retired slot "
+                    "and resource");
                 RequireKind(device.GetBindlessIndex(old), RhiErrorKind::InvalidUsage);
             }
             RequireClean(gpu);
@@ -473,23 +482,24 @@ namespace origo::rhi::tests
                     const auto descriptor = CallIndex(gpu, Operation::DestroyDescriptor, before);
                     const auto buffer =
                         CallIndex(gpu, Operation::DestroyResource, destroyedPipeline + 1);
-                    Require(storage < destroyedPipeline && destroyedPipeline < descriptor &&
-                                descriptor < buffer,
-                            "device loss did not unwind commands, pipeline, views and buffers in "
-                            "order");
+                    core::Require(
+                        storage < destroyedPipeline && destroyedPipeline < descriptor &&
+                            descriptor < buffer,
+                        "device loss did not unwind commands, pipeline, views and buffers in "
+                        "order");
                 }
                 RequireShutdownError(device, fault, 0, 0);
             }
             if (kind == RhiErrorKind::ExecutionUnknown)
             {
-                Require(gpu.retainDevice && gpu.live.bindless == 1 && gpu.live.descriptors == 4 &&
-                            gpu.live.buffers == 1 && gpu.live.storages == 1 &&
-                            gpu.live.pipelines == 1 && gpu.live.devices == 1 &&
-                            gpu.live.instances == 1 &&
-                            gpu.CountCalls(Operation::RetainBindless) == 1 &&
-                            gpu.CountCalls(Operation::DestroyDescriptor) == 0 &&
-                            gpu.CountCalls(Operation::DestroyResource) == 0,
-                        "unknown execution destroyed or reused part of the protected native chain");
+                core::Require(
+                    gpu.retainDevice && gpu.live.bindless == 1 && gpu.live.descriptors == 4 &&
+                        gpu.live.buffers == 1 && gpu.live.storages == 1 &&
+                        gpu.live.pipelines == 1 && gpu.live.devices == 1 &&
+                        gpu.live.instances == 1 && gpu.CountCalls(Operation::RetainBindless) == 1 &&
+                        gpu.CountCalls(Operation::DestroyDescriptor) == 0 &&
+                        gpu.CountCalls(Operation::DestroyResource) == 0,
+                    "unknown execution destroyed or reused part of the protected native chain");
                 RequireNoViolations(gpu);
             }
             else
@@ -528,23 +538,23 @@ namespace origo::rhi::tests
                     const auto destroyedStorage = CallIndex(gpu, Operation::DestroyStorage);
                     const auto destroyedView = CallIndex(gpu, Operation::DestroyDescriptor);
                     const auto destroyedResource = CallIndex(gpu, Operation::DestroyResource);
-                    Require(CallIndex(gpu, Operation::ShutdownWait) < destroyedStorage &&
-                                destroyedStorage < destroyedView &&
-                                destroyedView < destroyedResource &&
-                                destroyedResource < CallIndex(gpu, Operation::DestroyBindless),
-                            "shutdown did not settle the timeline and destroy the native chain in "
-                            "order");
+                    core::Require(
+                        CallIndex(gpu, Operation::ShutdownWait) < destroyedStorage &&
+                            destroyedStorage < destroyedView && destroyedView < destroyedResource &&
+                            destroyedResource < CallIndex(gpu, Operation::DestroyBindless),
+                        "shutdown did not settle the timeline and destroy the native chain in "
+                        "order");
                 }
             }
             if (timeout)
             {
-                Require(CallIndex(gpu, Operation::ShutdownWait) <
-                                CallIndex(gpu, Operation::RetainBindless) &&
-                            gpu.live.bindless == 1 && gpu.live.descriptors == 3 &&
-                            gpu.live.buffers == 1 && gpu.live.storages == 1 &&
-                            gpu.CountCalls(Operation::DestroyDescriptor) == 0 &&
-                            gpu.CountCalls(Operation::DestroyResource) == 0,
-                        "unconfirmed shutdown destroyed part of the protected native chain");
+                core::Require(CallIndex(gpu, Operation::ShutdownWait) <
+                                      CallIndex(gpu, Operation::RetainBindless) &&
+                                  gpu.live.bindless == 1 && gpu.live.descriptors == 3 &&
+                                  gpu.live.buffers == 1 && gpu.live.storages == 1 &&
+                                  gpu.CountCalls(Operation::DestroyDescriptor) == 0 &&
+                                  gpu.CountCalls(Operation::DestroyResource) == 0,
+                              "unconfirmed shutdown destroyed part of the protected native chain");
                 RequireNoViolations(gpu);
             }
             else

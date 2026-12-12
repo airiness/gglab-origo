@@ -23,10 +23,11 @@ if(NOT WIN32 OR CMAKE_CROSSCOMPILING OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(AM
 endif()
 
 get_property(shaderProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
-if(ORIGO_ENABLE_VULKAN AND NOT "spirv_1_6" IN_LIST shaderProfiles)
+origo_get_shader_backends(shaderBackends "${shaderProfiles}")
+if(ORIGO_ENABLE_VULKAN AND NOT "vulkan" IN_LIST shaderBackends)
     message(FATAL_ERROR "The Vulkan bindless probe requires spirv_1_6 in ORIGO_SHADER_PROFILES.")
 endif()
-if(ORIGO_ENABLE_D3D12 AND NOT "sm_6_6" IN_LIST shaderProfiles)
+if(ORIGO_ENABLE_D3D12 AND NOT "d3d12" IN_LIST shaderBackends)
     message(FATAL_ERROR "The D3D12 bindless probe requires sm_6_6 in ORIGO_SHADER_PROFILES.")
 endif()
 
@@ -60,6 +61,7 @@ endfunction()
 
 function(add_bindless_probe target source bytecode)
     add_executable(${target} ${commonSources} ${source} ${ARGN})
+    target_link_libraries(${target} PRIVATE origo::core)
     set(shaderArgument "${bytecode}")
     if(bytecode STREQUAL container)
         target_compile_definitions(${target} PRIVATE ORIGO_BINDLESS_DEVICE_PROBE)

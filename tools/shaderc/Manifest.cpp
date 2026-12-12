@@ -1,6 +1,6 @@
 #include "Manifest.h"
 
-#include "Fnv1a.h"
+#include <origo/core/Fnv1a.h>
 
 #include <nlohmann/json.hpp>
 
@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iterator>
 #include <set>
+#include <span>
 #include <stdexcept>
 
 namespace origo::shaderc
@@ -85,11 +86,8 @@ namespace origo::shaderc
 
         std::uint64_t StableId(std::string_view name)
         {
-            std::uint64_t id = kFnv1aOffsetBasis;
-            for (const auto ch : name)
-            {
-                AppendFnv1aByte(id, static_cast<unsigned char>(ch));
-            }
+            std::uint64_t id = core::kFnv1aOffsetBasis;
+            core::AppendFnv1aBytes(id, std::as_bytes(std::span{name}));
             return id;
         }
 

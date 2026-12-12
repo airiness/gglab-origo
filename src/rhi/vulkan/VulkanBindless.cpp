@@ -71,7 +71,8 @@ namespace origo::rhi::vulkan
             {&VkPhysicalDeviceVulkan12Features::runtimeDescriptorArray, "runtimeDescriptorArray"},
         };
 
-        void Require(bool available, const char* feature, std::vector<std::string>& reasons)
+        void RecordMissingFeature(bool available, const char* feature,
+                                  std::vector<std::string>& reasons)
         {
             if (!available)
             {
@@ -209,13 +210,14 @@ namespace origo::rhi::vulkan
         {
             return Error("vkEnumerateDeviceExtensionProperties", "bindless extensions", result);
         }
-        Require(std::ranges::any_of(extensions,
-                                    [](const VkExtensionProperties& extension)
-                                    {
-                                        return std::string_view(extension.extensionName) ==
-                                               VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME;
-                                    }),
-                VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME, reasons);
+        RecordMissingFeature(
+            std::ranges::any_of(extensions,
+                                [](const VkExtensionProperties& extension)
+                                {
+                                    return std::string_view(extension.extensionName) ==
+                                           VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME;
+                                }),
+            VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME, reasons);
 
         BindlessFeatures additional;
         additional.features14.pNext = &additional.mutableType;
@@ -227,21 +229,22 @@ namespace origo::rhi::vulkan
         vkGetPhysicalDeviceFeatures2(gpu, &features);
         for (const auto& feature : kRequiredCore)
         {
-            Require(features.features.*feature.member, feature.name, reasons);
+            RecordMissingFeature(features.features.*feature.member, feature.name, reasons);
         }
         for (const auto& feature : kRequiredIndexing)
         {
-            Require(indexing.*feature.member, feature.name, reasons);
+            RecordMissingFeature(indexing.*feature.member, feature.name, reasons);
         }
-        Require(additional.features14.pushDescriptor, "pushDescriptor", reasons);
-        Require(additional.mutableType.mutableDescriptorType, "mutableDescriptorType", reasons);
+        RecordMissingFeature(additional.features14.pushDescriptor, "pushDescriptor", reasons);
+        RecordMissingFeature(additional.mutableType.mutableDescriptorType, "mutableDescriptorType",
+                             reasons);
 
         VkFormatProperties format{};
         vkGetPhysicalDeviceFormatProperties(gpu, kSampledFormat, &format);
         constexpr auto required =
             VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-        Require((format.optimalTilingFeatures & required) == required,
-                "RGBA8 sampling and linear filtering", reasons);
+        RecordMissingFeature((format.optimalTilingFeatures & required) == required,
+                             "RGBA8 sampling and linear filtering", reasons);
 
         VkPhysicalDevicePushDescriptorProperties push{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES};

@@ -308,19 +308,6 @@ namespace origo::sandbox
                                 color, draw);
     }
 
-    std::string FormatAdapterIdentity(const rhi::AdapterInfo& adapter)
-    {
-        if (adapter.deviceUuid)
-        {
-            return rhi::FormatAdapterUuid(*adapter.deviceUuid);
-        }
-        if (adapter.deviceLuid)
-        {
-            return rhi::FormatAdapterRequest(*adapter.deviceLuid);
-        }
-        return "no UUID or LUID";
-    }
-
     void ReportCaptureError(const rhi::RhiError& error, std::optional<size_t> frameIndex)
     {
         const auto& code = error.backendCode;

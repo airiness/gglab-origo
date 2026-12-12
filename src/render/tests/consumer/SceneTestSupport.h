@@ -2,9 +2,9 @@
 
 #include "RenderSceneImpl.h"
 
+#include <origo/core/Require.h>
+
 #include <initializer_list>
-#include <stdexcept>
-#include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -21,17 +21,9 @@ namespace origo::render::detail
 
 namespace origo::render::test
 {
-    inline void Require(bool condition, std::string_view message)
-    {
-        if (!condition)
-        {
-            throw std::runtime_error(std::string(message));
-        }
-    }
-
     template <typename T> T Take(std::variant<T, SceneError> result, std::string_view message)
     {
-        Require(std::holds_alternative<T>(result), message);
+        core::Require(std::holds_alternative<T>(result), message);
         return std::get<T>(std::move(result));
     }
 

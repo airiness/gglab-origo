@@ -1,4 +1,4 @@
-#include "ExecutableDirectory.h"
+#include <origo/platform/ExecutableDirectory.h>
 
 #include <string>
 
@@ -6,24 +6,21 @@
 #define NOMINMAX
 #include <windows.h>
 
-namespace origo::sandbox
+namespace origo::platform
 {
-    std::filesystem::path GetExecutableDirectory(std::error_code& error)
+    std::variant<std::filesystem::path, std::error_code> GetExecutableDirectory()
     {
         constexpr DWORD kMaxModulePathChars = 32'768;
         std::wstring path(kMaxModulePathChars, L'\0');
         const DWORD length = GetModuleFileNameW(nullptr, path.data(), kMaxModulePathChars);
         if (length == 0)
         {
-            error = std::error_code(static_cast<int>(GetLastError()), std::system_category());
-            return {};
+            return std::error_code(static_cast<int>(GetLastError()), std::system_category());
         }
         if (length >= kMaxModulePathChars)
         {
-            error = std::make_error_code(std::errc::filename_too_long);
-            return {};
+            return std::make_error_code(std::errc::filename_too_long);
         }
-        error.clear();
         path.resize(length);
         return std::filesystem::path(path).parent_path();
     }

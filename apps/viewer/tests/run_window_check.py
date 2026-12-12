@@ -5,7 +5,6 @@ import ctypes as c
 from ctypes import wintypes as w
 import json
 import math
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -15,9 +14,8 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sandbox" / "tests"))
 from win32_sandbox_window import SandboxWindow, bind, check
 
-from run_offscreen_check import (
-    PREFIX, D3D12_DEBUG_ENV, artifact_hashes, check_layers, d3d12_evidence, layer_environment,
-    layer_settings, require,
+from viewer_test_support import (
+    PREFIX, artifact_hashes, require, validation_environment, validation_evidence,
 )
 
 
@@ -506,14 +504,12 @@ def run(args):
     viewer = args.viewer.resolve()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    env = os.environ.copy()
-    if args.backend == "vulkan":
-        env = layer_environment(layer_settings("sync"))
-    else:
-        env[D3D12_DEBUG_ENV] = "1"
+    env = validation_environment(args.backend, strict=True)
     command = [str(viewer), "--backend", args.backend, "--window-diagnostics"]
     if args.courtyard:
-        command.extend(("--courtyard", "--animation-time", "0"))
+        command.extend(("--animation-time", "0"))
+    else:
+        command.append("--raster-fixture")
     if args.adapter:
         command.extend(["--adapter", args.adapter])
     path = output / "native.log"
@@ -533,11 +529,7 @@ def run(args):
                         child.kill()
                         child.wait()
     text = path.read_text(encoding="utf-8", errors="replace")
-    if args.backend == "vulkan":
-        validation = {"status": "passed", "mode": "sync", "layers": check_layers(text, "sync")}
-    else:
-        validation = d3d12_evidence(text, allowed_warnings=())
-        require(validation["status"] == "passed", validation.get("error", "D3D12 validation failed"))
+    validation = validation_evidence(text, args.backend, strict=True)
     manifest = {"backend": args.backend, "validation": validation, "windowPixels": driver.samples,
                 "sha256": artifact_hashes(viewer, overlay=True),
                 "records": [record for record in driver.records if record["event"] != "control"]}
@@ -555,7 +547,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="new evidence directory")
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
     parser.add_argument("--window-pixels", action="store_true", help="verify pixels captured from the window")
-    parser.add_argument("--courtyard", action="store_true", help="verify the First World courtyard preset")
+    parser.add_argument("--courtyard", action="store_true", help="verify the default First World courtyard")
     args = parser.parse_args()
     try:
         run(args)

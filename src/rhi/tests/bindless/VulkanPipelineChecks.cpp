@@ -4,6 +4,8 @@
 #include "VulkanDevice.h"
 #include "VulkanResources.h"
 
+#include <origo/core/Require.h>
+
 #include <vk_mem_alloc.h>
 
 namespace
@@ -181,11 +183,10 @@ namespace origo::rhi::test
     void CheckPipelineRollback(Device& device, const GraphicsPipelineDesc& graphics,
                                const ComputePipelineDesc& compute)
     {
-        using tests::Require;
         using tests::Take;
         auto& native =
             static_cast<vulkan::Device&>(detail::RhiTestAccess::GetDeviceBackend(device));
-        Require(native.shaderDrawParameters, "logical device lacks shaderDrawParameters");
+        core::Require(native.shaderDrawParameters, "logical device lacks shaderDrawParameters");
         const auto capacity = device.GetBindlessInfo()->resourceCapacity;
         const auto originalPerStage = native.maxPerStageResources;
         const auto originalUpdate = native.maxPerStageUpdateAfterBindResources;
@@ -195,9 +196,9 @@ namespace origo::rhi::test
         modules = {};
         native.shaderDrawParameters = false;
         auto rejected = Take<RhiError>(device.CreateGraphicsPipeline(graphics));
-        Require(rejected.kind == RhiErrorKind::InvalidUsage &&
-                    rejected.message.find("shaderDrawParameters") != std::string::npos,
-                "missing graphics feature was accepted");
+        core::Require(rejected.kind == RhiErrorKind::InvalidUsage &&
+                          rejected.message.find("shaderDrawParameters") != std::string::npos,
+                      "missing graphics feature was accepted");
         Take(device.CreateComputePipeline(compute));
         auto target = Take(device.CreateTexture({1, 1}));
         auto& queue = device.GetGraphicsQueue();
@@ -210,20 +211,20 @@ namespace origo::rhi::test
         tests::Check(list.BeginRendering(target.GetHandle(), {}));
         tests::Check(list.EndRendering());
         const auto cleared = Take(queue.Submit(std::move(list)));
-        Require(Take(queue.Wait(cleared, 5'000'000'000)) == CompletionStatus::Completed,
-                "clear requires shader draw parameters");
+        core::Require(Take(queue.Wait(cleared, 5'000'000'000)) == CompletionStatus::Completed,
+                      "clear requires shader draw parameters");
         native.shaderDrawParameters = true;
         for (bool ordinary : {true, false})
         {
             native.maxPerStageResources = ordinary ? 1 : 2;
             native.maxPerStageUpdateAfterBindResources = capacity + (ordinary ? 2 : 1);
-            Require(Take<RhiError>(device.CreateGraphicsPipeline(graphics)).kind ==
-                        RhiErrorKind::InvalidUsage,
-                    "fragment resource limit was exceeded");
+            core::Require(Take<RhiError>(device.CreateGraphicsPipeline(graphics)).kind ==
+                              RhiErrorKind::InvalidUsage,
+                          "fragment resource limit was exceeded");
             Take(device.CreateComputePipeline(compute));
         }
-        Require(modules.created == 3 && modules.destroyed == 3,
-                "a rejected graphics configuration reached shader module creation");
+        core::Require(modules.created == 3 && modules.destroyed == 3,
+                      "a rejected graphics configuration reached shader module creation");
         native.maxPerStageResources = originalPerStage;
         native.maxPerStageUpdateAfterBindResources = originalUpdate;
         for (const auto fault : {Failure::FragmentModule, Failure::Graphics, Failure::Compute})
@@ -235,14 +236,14 @@ namespace origo::rhi::test
                              : Take<RhiError>(device.CreateGraphicsPipeline(graphics));
             failure = Failure::None;
             const auto expected = fault == Failure::Graphics ? 2u : 1u;
-            Require(error.backendCode && error.kind == RhiErrorKind::Backend &&
-                        error.operation ==
-                            (fault == Failure::FragmentModule ? "vkCreateShaderModule"
-                             : fault == Failure::Graphics     ? "vkCreateGraphicsPipelines"
-                                                              : "vkCreateComputePipelines"),
-                    "wrong native failure");
-            Require(modules.created == expected && modules.destroyed == expected,
-                    "native failure leaked a temporary shader module");
+            core::Require(error.backendCode && error.kind == RhiErrorKind::Backend &&
+                              error.operation ==
+                                  (fault == Failure::FragmentModule ? "vkCreateShaderModule"
+                                   : fault == Failure::Graphics     ? "vkCreateGraphicsPipelines"
+                                                                    : "vkCreateComputePipelines"),
+                          "wrong native failure");
+            core::Require(modules.created == expected && modules.destroyed == expected,
+                          "native failure leaked a temporary shader module");
         }
     }
 }

@@ -21,6 +21,7 @@ add_library(origo_rhi STATIC
     Queue.cpp
     ResourceRegistry.h
     Resources.cpp
+    RhiError.cpp
     RhiImpl.h
     Swapchain.cpp
 )
@@ -152,7 +153,9 @@ if(ORIGO_ENABLE_D3D12)
     target_include_directories(origo_rhi_d3d12 SYSTEM BEFORE PRIVATE "${ORIGO_AGILITY_NATIVE}/include")
     target_include_directories(origo_rhi_d3d12 SYSTEM PRIVATE "${origo_d3d12ma_SOURCE_DIR}/include")
     target_compile_definitions(origo_rhi_d3d12 PRIVATE ORIGO_AGILITY_PACKAGE_VERSION="${ORIGO_AGILITY_PACKAGE_VERSION}")
-    target_link_libraries(origo_rhi_d3d12 PRIVATE origo::core d3d12 dxcore dxgi dxguid user32 version)
+    origo_enable_platform_file_version()
+    target_link_libraries(origo_rhi_d3d12 PRIVATE
+        origo::core origo::platform_file_version d3d12 dxcore dxgi dxguid user32)
     target_link_libraries(origo_rhi PRIVATE origo_rhi_d3d12)
     origo_source_tree(origo_rhi_d3d12 .)
 else()

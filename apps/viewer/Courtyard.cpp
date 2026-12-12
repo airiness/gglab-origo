@@ -4,6 +4,8 @@
 #include "ViewerError.h"
 #include "geometry/ProceduralGeometry.h"
 
+#include <origo/core/Require.h>
+
 #include <glm/ext/matrix_transform.hpp>
 
 #include <initializer_list>
@@ -22,9 +24,9 @@ namespace origo::viewer
         Mesh AddMesh(render::RenderScene& scene, std::optional<ProceduralGeometry> mesh,
                      std::initializer_list<render::MaterialId> materials)
         {
-            Require(mesh.has_value(), "Could not generate courtyard mesh");
-            Require(mesh->sections.size() == materials.size(),
-                    "Courtyard material list must cover every mesh section");
+            core::Require(mesh.has_value(), "Could not generate courtyard mesh");
+            core::Require(mesh->sections.size() == materials.size(),
+                          "Courtyard material list must cover every mesh section");
             std::vector<render::GeometrySection> sections;
             sections.reserve(materials.size());
             auto material = materials.begin();
@@ -56,13 +58,14 @@ namespace origo::viewer
         if (shot == CourtyardShot::ReverseEdited)
         {
             const auto selected = courtyard.GetSelected().id;
-            Require(courtyard.Select(courtyard.m_Spin->instance), "Missing Amber block for shot");
+            core::Require(courtyard.Select(courtyard.m_Spin->instance),
+                          "Missing Amber block for shot");
             // Move the rotating block off its plinth and onto the paving without changing its pose.
             if (const auto error = courtyard.SetSelectedTranslation({-3.4f, 0.749f, 1.85f}))
             {
-                throw std::runtime_error(Describe(*error));
+                throw std::runtime_error(FormatError(*error));
             }
-            Require(courtyard.Select(selected), "Could not restore courtyard selection");
+            core::Require(courtyard.Select(selected), "Could not restore courtyard selection");
         }
         return courtyard;
     }
@@ -136,7 +139,7 @@ namespace origo::viewer
         courtyard.m_Spin.emplace(SculptureSpin{amber, amberTransform});
         if (const auto error = courtyard.SetAnimationTime(animationTime))
         {
-            throw std::runtime_error(Describe(*error));
+            throw std::runtime_error(FormatError(*error));
         }
         return courtyard;
     }

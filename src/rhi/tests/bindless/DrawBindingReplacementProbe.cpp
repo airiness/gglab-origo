@@ -4,6 +4,8 @@
 #include "RhiTestAccess.h"
 
 #include <BindlessProbe/PipelineBindings.h>
+#include <origo/core/Bytes.h>
+#include <origo/core/Require.h>
 #include <origo/rhi/Swapchain.h>
 
 namespace origo::rhi::test
@@ -20,7 +22,6 @@ namespace origo::rhi::test
         using drawprobe::ReadPixel;
         using drawprobe::TakeShader;
         using tests::Check;
-        using tests::Require;
         using tests::Take;
         namespace ids = shader::ids::BindlessProbe::PipelineBindings;
 
@@ -57,18 +58,15 @@ namespace origo::rhi::test
             {
                 const BindlessProbeAbi::PassData pass{index, 0, kPassMarker, 0};
                 const BindlessProbeAbi::PassData updated{index, 0, kUpdatedPassMarker, 0};
-                Check(
-                    device.WriteBuffer(buffer.GetHandle(), 0, std::as_bytes(std::span{&pass, 1})));
-                Check(device.WriteBuffer(buffer.GetHandle(), kPassSize,
-                                         std::as_bytes(std::span{&updated, 1})));
-                Check(device.WriteBuffer(buffer.GetHandle(), kTableOffset,
-                                         std::as_bytes(std::span{&marker, 1})));
+                Check(device.WriteBuffer(buffer.GetHandle(), 0, core::Bytes(pass)));
+                Check(device.WriteBuffer(buffer.GetHandle(), kPassSize, core::Bytes(updated)));
+                Check(device.WriteBuffer(buffer.GetHandle(), kTableOffset, core::Bytes(marker)));
             }
 
             BindingArguments Bindings(uint32_t passOffset = 0) const
             {
                 return {PassConstants{buffer.GetHandle(), passOffset, kPassSize},
-                        std::as_bytes(std::span{&kPush, 1}), descriptors};
+                        core::Bytes(kPush), descriptors};
             }
 
             void Reset()
@@ -93,32 +91,34 @@ namespace origo::rhi::test
                                 device.GetGraphicsQueue())
                                 .Find(handle))
             {
-                Require(descriptor && descriptor->buffer == &buffer,
-                        "could not identify the recorded table descriptor");
+                core::Require(descriptor && descriptor->buffer == &buffer,
+                              "could not identify the recorded table descriptor");
             }
 
             void CheckUse(uint64_t lastUse, bool pending) const
             {
                 const std::array<const detail::ResourceUse*, 3> uses{&buffer, descriptor,
                                                                      &pipeline};
-                Require(std::ranges::all_of(uses,
-                                            [&](const auto* use)
-                                            {
-                                                return use->state == ResourceState::Retiring &&
-                                                       use->lastSubmittedUse == lastUse &&
-                                                       use->pending == pending;
-                                            }) &&
-                            descriptor->buffer == &buffer && buffer.descriptorPins == 1 &&
-                            buffer.backend && pipeline.backend,
-                        "retiring Draw bindings lost their recorded or submitted use");
+                core::Require(std::ranges::all_of(uses,
+                                                  [&](const auto* use)
+                                                  {
+                                                      return use->state ==
+                                                                 ResourceState::Retiring &&
+                                                             use->lastSubmittedUse == lastUse &&
+                                                             use->pending == pending;
+                                                  }) &&
+                                  descriptor->buffer == &buffer && buffer.descriptorPins == 1 &&
+                                  buffer.backend && pipeline.backend,
+                              "retiring Draw bindings lost their recorded or submitted use");
             }
 
             void CheckReclaimed() const
             {
-                Require(buffer.state == ResourceState::Vacant && !buffer.backend &&
-                            descriptor->state == ResourceState::Vacant && !descriptor->buffer &&
-                            pipeline.state == ResourceState::Vacant && !pipeline.backend,
-                        "a retired Draw binding was not reclaimed");
+                core::Require(buffer.state == ResourceState::Vacant && !buffer.backend &&
+                                  descriptor->state == ResourceState::Vacant &&
+                                  !descriptor->buffer && pipeline.state == ResourceState::Vacant &&
+                                  !pipeline.backend,
+                              "a retired Draw binding was not reclaimed");
             }
 
             const detail::BufferSlot& buffer;
@@ -196,23 +196,23 @@ namespace origo::rhi::test
             {
                 for (uint32_t x = 0; x < kTarget.width; ++x)
                 {
-                    Require(std::ranges::equal(ReadPixel(pixels, x, y), expected),
-                            std::format("{} differed at ({},{})", label, x, y));
+                    core::Require(std::ranges::equal(ReadPixel(pixels, x, y), expected),
+                                  std::format("{} differed at ({},{})", label, x, y));
                 }
             }
         }
 
         void Wait(Queue& queue, SyncPoint point)
         {
-            Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
-                        CompletionStatus::Completed,
-                    "binding replacement probe timed out");
+            core::Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
+                              CompletionStatus::Completed,
+                          "binding replacement probe timed out");
         }
 
         void Present(Swapchain& swapchain, PresentableImage&& image)
         {
-            Require(Take(swapchain.Present(std::move(image))) != PresentStatus::OutOfDate,
-                    "binding replacement probe window became out of date");
+            core::Require(Take(swapchain.Present(std::move(image))) != PresentStatus::OutOfDate,
+                          "binding replacement probe window became out of date");
         }
 
         void CheckRecordedVersions(Device& device, GraphicsPipelineHandle regular,
@@ -243,10 +243,10 @@ namespace origo::rhi::test
             const auto recording = RhiTestAccess::GetRecordingState(queue);
             const auto reject = [&](auto error, std::string_view message)
             {
-                Require(error && error->kind == RhiErrorKind::InvalidUsage &&
-                            error->message == message &&
-                            RhiTestAccess::GetRecordingState(queue) == recording,
-                        std::format("old Draw handle did not fail atomically: {}", message));
+                core::Require(error && error->kind == RhiErrorKind::InvalidUsage &&
+                                  error->message == message &&
+                                  RhiTestAccess::GetRecordingState(queue) == recording,
+                              std::format("old Draw handle did not fail atomically: {}", message));
             };
             reject(list.Draw(oldPipeline, bindings, kOffscreenDraw),
                    "graphics pipeline is not live on this device");
@@ -319,10 +319,10 @@ namespace origo::rhi::test
         pipelineA.Reset();
         discardedTable.Reset();
         discardPipeline.Reset();
-        Require(Take(queue.Query(point)) == CompletionStatus::Pending &&
-                    NativePipelineDestructions()[0] == 0 &&
-                    NativeAllocationTotals(device) == allocations,
-                "owner release reclaimed a recorded or submitted object");
+        core::Require(Take(queue.Query(point)) == CompletionStatus::Pending &&
+                          NativePipelineDestructions()[0] == 0 &&
+                          NativeAllocationTotals(device) == allocations,
+                      "owner release reclaimed a recorded or submitted object");
         retained.CheckUse(point.GetValue(), true);
         discarded.CheckUse(0, true);
         const auto bindings = tableB.Bindings(kPassSize);
@@ -340,8 +340,8 @@ namespace origo::rhi::test
         if (GetProbeBackend() == BackendKind::Vulkan)
         {
             returned.emplace(Take(std::move(cancel)));
-            Require(returned->point.GetValue() == reservation,
-                    "Vulkan return did not reuse the cancelled reservation");
+            core::Require(returned->point.GetValue() == reservation,
+                          "Vulkan return did not reuse the cancelled reservation");
         }
         else
         {
@@ -351,22 +351,23 @@ namespace origo::rhi::test
         discarded.CheckReclaimed();
         retained.CheckUse(point.GetValue(), false);
         const auto afterCancel = NativeAllocationTotals(device);
-        Require(afterCancel.count + 1 == allocations.count &&
-                    NativePipelineDestructions()[0] == 0 &&
-                    Take(queue.Query(point)) == CompletionStatus::Pending,
-                "cancellation reclaimed more than the cancelled-only table");
-        Require(Take<RhiError>(device.MapReadback(abandoned.readback.GetHandle(), abandonedCopy))
-                        .kind == RhiErrorKind::InvalidUsage,
-                "cancelled Draw copy was published");
+        core::Require(afterCancel.count + 1 == allocations.count &&
+                          NativePipelineDestructions()[0] == 0 &&
+                          Take(queue.Query(point)) == CompletionStatus::Pending,
+                      "cancellation reclaimed more than the cancelled-only table");
+        core::Require(
+            Take<RhiError>(device.MapReadback(abandoned.readback.GetHandle(), abandonedCopy))
+                    .kind == RhiErrorKind::InvalidUsage,
+            "cancelled Draw copy was published");
         const auto recycled = Take(
             device.CreateStructuredBufferSrv(tableB.buffer.GetHandle(), kTableRange, kTableSize));
-        Require(Take(device.GetBindlessIndex(recycled.GetHandle())).GetValue() ==
-                    discardedTable.index,
-                "cancelled-only descriptor did not become reusable");
-        Require(Take<RhiError>(device.CreateStructuredBufferSrv(tableB.buffer.GetHandle(),
-                                                                kTableRange, kTableSize))
-                        .kind == RhiErrorKind::OutOfDescriptors,
-                "a submitted descriptor was reissued while its point was pending");
+        core::Require(Take(device.GetBindlessIndex(recycled.GetHandle())).GetValue() ==
+                          discardedTable.index,
+                      "cancelled-only descriptor did not become reusable");
+        core::Require(Take<RhiError>(device.CreateStructuredBufferSrv(tableB.buffer.GetHandle(),
+                                                                      kTableRange, kTableSize))
+                              .kind == RhiErrorKind::OutOfDescriptors,
+                      "a submitted descriptor was reissued while its point was pending");
         std::cout << (returned ? "Vulkan return submission " : "DXGI release of reservation ")
                   << reservation << ", retained use " << point.GetValue()
                   << " still pending, only cancelled descriptor " << discardedTable.index
@@ -375,17 +376,18 @@ namespace origo::rhi::test
         gate->Release();
         Wait(queue, point);
         retained.CheckReclaimed();
-        Require(NativePipelineDestructions()[0] == 1 &&
-                    NativeAllocationTotals(device).count + 1 == afterCancel.count,
-                "retained native table and pipeline did not release at completion");
+        core::Require(NativePipelineDestructions()[0] == 1 &&
+                          NativeAllocationTotals(device).count + 1 == afterCancel.count,
+                      "retained native table and pipeline did not release at completion");
         VerifyImage(device, inFlight, g, "G submitted before cancellation", kFirstColor);
         const auto newView = Take(
             device.CreateStructuredBufferSrv(tableB.buffer.GetHandle(), kTableRange, kTableSize));
-        Require(Take(device.GetBindlessIndex(newView.GetHandle())).GetValue() == tableA.index &&
-                    newView.GetHandle() != oldTable &&
-                    Take<RhiError>(device.GetBindlessIndex(oldTable)).kind ==
-                        RhiErrorKind::InvalidUsage,
-                "completed slot did not reject its previous descriptor handle");
+        core::Require(Take(device.GetBindlessIndex(newView.GetHandle())).GetValue() ==
+                              tableA.index &&
+                          newView.GetHandle() != oldTable &&
+                          Take<RhiError>(device.GetBindlessIndex(oldTable)).kind ==
+                              RhiErrorKind::InvalidUsage,
+                      "completed slot did not reject its previous descriptor handle");
         std::cout << "Completion " << point.GetValue()
                   << ": native table allocation and pipeline released, descriptor " << tableA.index
                   << " reused with a new handle\n";
@@ -396,22 +398,24 @@ namespace origo::rhi::test
             Wait(queue, returned->point);
         }
         auto reacquired = Take(swapchain.Acquire(detail::kGraphicsWaitTimeoutNs));
-        Require(returned || reacquired.GetImageIndex() == imageIndex,
-                "DXGI advanced the back buffer on cancellation");
+        core::Require(returned || reacquired.GetImageIndex() == imageIndex,
+                      "DXGI advanced the back buffer on cancellation");
         auto next = Take(queue.Begin());
         const auto nextCopy =
             RecordOffscreen(next, replacement, layout, pipelineB.GetHandle(), bindings);
         RecordWindow(next, reacquired, info.extent, replacementPipeline.GetHandle(), bindings);
         auto frame = Take(queue.Submit(std::move(next), std::move(reacquired)));
-        Require(frame.point.GetValue() == reservation + static_cast<uint64_t>(returned.has_value()),
-                "replacement frame used the wrong reservation");
+        core::Require(frame.point.GetValue() ==
+                          reservation + static_cast<uint64_t>(returned.has_value()),
+                      "replacement frame used the wrong reservation");
         Present(swapchain, std::move(frame.image));
         Wait(queue, frame.point);
         VerifyImage(device, replacement, nextCopy, "Replacement list after reacquire",
                     kSwizzledColor);
-        Require(Take<RhiError>(device.MapReadback(abandoned.readback.GetHandle(), abandonedCopy))
-                        .kind == RhiErrorKind::InvalidUsage,
-                "cancelled Draw copy became visible after the replacement frame");
+        core::Require(
+            Take<RhiError>(device.MapReadback(abandoned.readback.GetHandle(), abandonedCopy))
+                    .kind == RhiErrorKind::InvalidUsage,
+            "cancelled Draw copy became visible after the replacement frame");
         std::cout << "Replacement frame presented at " << frame.point.GetValue()
                   << ", cancelled readback unavailable\n";
     }

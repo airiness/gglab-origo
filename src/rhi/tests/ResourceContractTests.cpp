@@ -1,6 +1,8 @@
 #include "ContractTestSupport.h"
 #include "ResourceRegistry.h"
 
+#include <origo/core/Require.h>
+
 #include <limits>
 #include <vector>
 
@@ -43,12 +45,12 @@ namespace origo::rhi::tests
         void RequireUsage(const std::variant<Results...>& result, const char* message)
         {
             const auto* error = std::get_if<RhiError>(&result);
-            Require(error && error->kind == RhiErrorKind::InvalidUsage, message);
+            core::Require(error && error->kind == RhiErrorKind::InvalidUsage, message);
         }
 
         void RequireUsage(const std::optional<RhiError>& error, const char* message)
         {
-            Require(error && error->kind == RhiErrorKind::InvalidUsage, message);
+            core::Require(error && error->kind == RhiErrorKind::InvalidUsage, message);
         }
 
         void CheckGenerationExhaustion()
@@ -56,19 +58,20 @@ namespace origo::rhi::tests
             detail::ResourceRegistry<TextureHandle, detail::TextureSlot> registry(1);
             const auto index = registry.Reserve();
             registry.Discard(index);
-            Require(registry.Reserve() == index, "discarded slot was not returned to the table");
+            core::Require(registry.Reserve() == index,
+                          "discarded slot was not returned to the table");
             const auto stale = registry.Publish(index, {});
             registry.Retire(stale);
             registry.Collect(0);
-            Require(registry.Reserve() == index, "completed slot was not reused");
+            core::Require(registry.Reserve() == index, "completed slot was not reused");
             detail::ResourceRegistryAccess::SetLastGeneration(registry, index);
             const auto last = registry.Publish(index, {});
-            Require(!registry.Find(stale) && registry.Find(last),
-                    "reissued slot accepted its previous generation");
+            core::Require(!registry.Find(stale) && registry.Find(last),
+                          "reissued slot accepted its previous generation");
             registry.Retire(last);
             registry.Collect(0);
-            Require(!registry.Find(last) && registry.Reserve() != index,
-                    "the exhausted slot was reused");
+            core::Require(!registry.Find(last) && registry.Reserve() != index,
+                          "the exhausted slot was reused");
         }
 
         void CheckIdentity()
@@ -86,29 +89,29 @@ namespace origo::rhi::tests
                 auto otherDevice = CreateDevice(otherInstance);
                 RequireError(Take<RhiError>(device.CreateTexture(kTarget)), creationFailed);
                 RequireError(Take<RhiError>(device.CreateReadbackBuffer(64)), creationFailed);
-                Require(!gpu.live.textures && !gpu.live.buffers,
-                        "failed creation left a live payload");
+                core::Require(!gpu.live.textures && !gpu.live.buffers,
+                              "failed creation left a live payload");
                 auto owner = Take(device.CreateTexture(kTarget));
                 auto replaced = Take(device.CreateTexture(kTarget));
                 const auto first = owner.GetHandle();
                 const auto dropped = replaced.GetHandle();
                 auto moved = std::move(device);
-                Require(Take(moved.GetTextureDesc(first)).width == kTarget.width,
-                        "moving a device invalidated its handle");
+                core::Require(Take(moved.GetTextureDesc(first)).width == kTarget.width,
+                              "moving a device invalidated its handle");
                 replaced = std::move(owner);
-                Require(owner.GetHandle() == TextureHandle{} && replaced.GetHandle() == first &&
-                            gpu.live.textures == 1,
-                        "move assignment did not transfer exactly one ownership");
+                core::Require(owner.GetHandle() == TextureHandle{} &&
+                                  replaced.GetHandle() == first && gpu.live.textures == 1,
+                              "move assignment did not transfer exactly one ownership");
                 auto* same = &replaced;
                 replaced = std::move(*same);
-                Require(replaced.GetHandle() == first, "self-move changed ownership");
+                core::Require(replaced.GetHandle() == first, "self-move changed ownership");
                 RequireUsage(moved.GetTextureDesc(dropped), "a retired handle was queried");
                 RequireUsage(moved.GetTextureDesc({}), "an empty handle was queried");
                 RequireUsage(otherDevice.GetTextureDesc(first), "a foreign handle was queried");
                 auto list = Take(otherDevice.GetGraphicsQueue().Begin());
                 RequireUsage(list.Barrier(first, kToColor), "a foreign handle was recorded");
-                Require(!otherGpu.CountCalls(Operation::RecordResource),
-                        "foreign validation reached the backend");
+                core::Require(!otherGpu.CountCalls(Operation::RecordResource),
+                              "foreign validation reached the backend");
                 Take(otherDevice.GetGraphicsQueue().Cancel(std::move(list)));
                 RequireUsage(std::move(moved).Shutdown(), "shutdown accepted a live owner");
                 replaced.Reset();
@@ -119,9 +122,9 @@ namespace origo::rhi::tests
                 auto fresh = Take(replacement.CreateTexture(kTarget));
                 RequireUsage(replacement.GetTextureDesc(first),
                              "a new device on the same adapter accepted the old handle");
-                Require(Take(replacement.GetTextureDesc(fresh.GetHandle())).height ==
-                            kTarget.height,
-                        "the new device could not use its own resource");
+                core::Require(Take(replacement.GetTextureDesc(fresh.GetHandle())).height ==
+                                  kTarget.height,
+                              "the new device could not use its own resource");
                 fresh.Reset();
                 Check(std::move(replacement).Shutdown());
                 Check(std::move(otherDevice).Shutdown());
@@ -147,17 +150,17 @@ namespace origo::rhi::tests
                 texture.Reset();
                 RequireUsage(second.Barrier(handle, kToColor),
                              "a retired handle still recorded in its original batch");
-                Require(gpu.CountCalls(Operation::RecordResource) == 2,
-                        "retired validation reached the backend");
+                core::Require(gpu.CountCalls(Operation::RecordResource) == 2,
+                              "retired validation reached the backend");
                 const auto secondPoint = Take(queue.Submit(std::move(second)));
                 gpu.Complete(firstPoint.GetValue());
-                Require(Take(queue.Query(firstPoint)) == CompletionStatus::Completed &&
-                            gpu.live.textures == 1,
-                        "completing the first submission retired the second one's texture");
+                core::Require(Take(queue.Query(firstPoint)) == CompletionStatus::Completed &&
+                                  gpu.live.textures == 1,
+                              "completing the first submission retired the second one's texture");
                 gpu.Complete(secondPoint.GetValue());
-                Require(Take(queue.Query(secondPoint)) == CompletionStatus::Completed &&
-                            !gpu.live.textures,
-                        "the texture was not retired at the last submitted point");
+                core::Require(Take(queue.Query(secondPoint)) == CompletionStatus::Completed &&
+                                  !gpu.live.textures,
+                              "the texture was not retired at the last submitted point");
 
                 auto replacement = Take(device.CreateTexture(kTarget));
                 auto discarded = Take(queue.Begin());
@@ -166,11 +169,13 @@ namespace origo::rhi::tests
                 Check(discarded.Barrier(replacement.GetHandle(), kToColor));
                 replacement.Reset();
                 const auto beforeCancel = gpu.calls.size();
-                Require(!Take(queue.Cancel(std::move(discarded))), "cancel published a point");
-                Require(!gpu.live.textures && gpu.calls.size() == beforeCancel + 2 &&
-                            gpu.calls[beforeCancel].operation == Operation::Reset &&
-                            gpu.calls[beforeCancel + 1].operation == Operation::DestroyResource,
-                        "cancel did not discard native commands before retiring their texture");
+                core::Require(!Take(queue.Cancel(std::move(discarded))),
+                              "cancel published a point");
+                core::Require(
+                    !gpu.live.textures && gpu.calls.size() == beforeCancel + 2 &&
+                        gpu.calls[beforeCancel].operation == Operation::Reset &&
+                        gpu.calls[beforeCancel + 1].operation == Operation::DestroyResource,
+                    "cancel did not discard native commands before retiring their texture");
                 Check(std::move(device).Shutdown());
             }
             RequireClean(gpu);
@@ -205,8 +210,8 @@ namespace origo::rhi::tests
                 Check(initialize.EndRendering());
                 const auto initialized = Take(queue.Submit(std::move(initialize)));
                 gpu.Complete(initialized.GetValue());
-                Require(Take(queue.Query(initialized)) == CompletionStatus::Completed,
-                        "texture initialization did not complete");
+                core::Require(Take(queue.Query(initialized)) == CompletionStatus::Completed,
+                              "texture initialization did not complete");
 
                 constexpr TextureTransition kToCopySource{ImageLayout::ColorAttachment,
                                                           ImageLayout::CopySource,
@@ -234,30 +239,30 @@ namespace origo::rhi::tests
                 {
                     texture.Reset();
                     RequireUsage(device.GetTextureDesc(target), "retired texture remained live");
-                    Require(gpu.live.textures == kGrowthCount + 1,
-                            "the pending batch did not protect the retired texture");
+                    core::Require(gpu.live.textures == kGrowthCount + 1,
+                                  "the pending batch did not protect the retired texture");
                     const auto point = Take(queue.Submit(std::move(pending)));
-                    Require(Take(queue.Query(point)) == CompletionStatus::Pending &&
-                                gpu.live.textures == kGrowthCount + 1,
-                            "submit retired the texture before GPU completion");
+                    core::Require(Take(queue.Query(point)) == CompletionStatus::Pending &&
+                                      gpu.live.textures == kGrowthCount + 1,
+                                  "submit retired the texture before GPU completion");
                     RequireUsage(device.MapReadback(result, record),
                                  "in-flight readback was mapped after registry growth");
                     gpu.Complete(point.GetValue());
-                    Require(Take(queue.Query(point)) == CompletionStatus::Completed &&
-                                gpu.live.textures == kGrowthCount,
-                            "GPU completion did not reclaim the retired texture");
+                    core::Require(Take(queue.Query(point)) == CompletionStatus::Completed &&
+                                      gpu.live.textures == kGrowthCount,
+                                  "GPU completion did not reclaim the retired texture");
                     const auto mapping = Take(device.MapReadback(result, record));
                     const auto copy = mapping.GetTextureCopy();
-                    Require(mapping.GetOffsetBytes() == layout.offsetBytes &&
-                                mapping.GetBytes().size() == footprint.sizeBytes && copy &&
-                                copy->layout.rowPitchBytes == layout.rowPitchBytes &&
-                                copy->texture.debugName == desc.debugName,
-                            "registry growth corrupted readback metadata");
+                    core::Require(mapping.GetOffsetBytes() == layout.offsetBytes &&
+                                      mapping.GetBytes().size() == footprint.sizeBytes && copy &&
+                                      copy->layout.rowPitchBytes == layout.rowPitchBytes &&
+                                      copy->texture.debugName == desc.debugName,
+                                  "registry growth corrupted readback metadata");
                 }
                 else
                 {
-                    Require(!Take(queue.Cancel(std::move(pending))),
-                            "cancelled batch published a sync point");
+                    core::Require(!Take(queue.Cancel(std::move(pending))),
+                                  "cancelled batch published a sync point");
                     RequireError(Take<RhiError>(device.MapReadback(result, record)),
                                  {"map readback",
                                   "record is not this buffer's current copy",
@@ -271,8 +276,8 @@ namespace origo::rhi::tests
 
                 texture.Reset();
                 readback.Reset();
-                Require(gpu.live.textures == kGrowthCount && gpu.live.buffers == kGrowthCount,
-                        "settlement did not release the old slots after registry growth");
+                core::Require(gpu.live.textures == kGrowthCount && gpu.live.buffers == kGrowthCount,
+                              "settlement did not release the old slots after registry growth");
                 grownTextures.clear();
                 grownBuffers.clear();
                 Check(std::move(device).Shutdown());
@@ -321,13 +326,19 @@ namespace origo::rhi::tests
                 RequireUsage(device.CreateTexture(badExtent), "an oversized texture was accepted");
                 RequireUsage(device.GetCopyFootprint(badExtent),
                              "an oversized readback texture had a valid footprint");
-                RequireUsage(device.GetCopyFootprint(kTarget, 3),
-                             "a non-power-of-two row alignment was accepted");
+                for (const auto alignment : {0u, 3u})
+                {
+                    RequireError(Take<RhiError>(device.GetCopyFootprint(kTarget, alignment)),
+                                 {"query copy footprint",
+                                  "row alignment must be a nonzero power of two",
+                                  {},
+                                  RhiErrorKind::InvalidUsage});
+                }
                 RequireUsage(device.CreateReadbackBuffer(std::numeric_limits<uint64_t>::max()),
                              "an oversized readback buffer was accepted");
-                Require(!gpu.CountCalls(Operation::CreateBuffer) &&
-                            !gpu.CountCalls(Operation::CreateTexture),
-                        "invalid descriptions reached the backend");
+                core::Require(!gpu.CountCalls(Operation::CreateBuffer) &&
+                                  !gpu.CountCalls(Operation::CreateTexture),
+                              "invalid descriptions reached the backend");
 
                 BufferDesc uploadDesc{kBufferSize, MemoryUsage::Upload, BufferUsage::CopySource,
                                       "Resource description upload buffer"};
@@ -335,29 +346,30 @@ namespace origo::rhi::tests
                 auto upload = Take(device.CreateBuffer(uploadDesc));
                 uploadDesc.debugName.clear();
                 auto described = Take(device.GetBufferDesc(upload.GetHandle()));
-                Require(described.sizeBytes == kBufferSize &&
-                            described.memoryUsage == MemoryUsage::Upload &&
-                            described.usage == BufferUsage::CopySource &&
-                            described.debugName == originalName,
-                        "the upload description did not retain its creation fields");
+                core::Require(described.sizeBytes == kBufferSize &&
+                                  described.memoryUsage == MemoryUsage::Upload &&
+                                  described.usage == BufferUsage::CopySource &&
+                                  described.debugName == originalName,
+                              "the upload description did not retain its creation fields");
                 described.debugName.clear();
-                Require(Take(device.GetBufferDesc(upload.GetHandle())).debugName == originalName,
-                        "the returned description could modify the registry");
+                core::Require(Take(device.GetBufferDesc(upload.GetHandle())).debugName ==
+                                  originalName,
+                              "the returned description could modify the registry");
                 auto readback = Take(device.CreateReadbackBuffer(kBufferSize));
                 const auto readbackDesc = Take(device.GetBufferDesc(readback.GetHandle()));
-                Require(readbackDesc.sizeBytes == kBufferSize &&
-                            readbackDesc.memoryUsage == MemoryUsage::Readback &&
-                            readbackDesc.usage == BufferUsage::CopyDestination,
-                        "the readback convenience API did not declare its memory and usage");
+                core::Require(readbackDesc.sizeBytes == kBufferSize &&
+                                  readbackDesc.memoryUsage == MemoryUsage::Readback &&
+                                  readbackDesc.usage == BufferUsage::CopyDestination,
+                              "the readback convenience API did not declare its memory and usage");
 
                 auto colorDesc = kTarget;
                 colorDesc.usage = TextureUsage::ColorAttachment;
                 colorDesc.debugName = "Resource description color attachment";
                 auto color = Take(device.CreateTexture(colorDesc));
                 const auto savedColor = Take(device.GetTextureDesc(color.GetHandle()));
-                Require(savedColor.usage == colorDesc.usage &&
-                            savedColor.debugName == colorDesc.debugName,
-                        "the texture description did not retain its usage and name");
+                core::Require(savedColor.usage == colorDesc.usage &&
+                                  savedColor.debugName == colorDesc.debugName,
+                              "the texture description did not retain its usage and name");
                 auto copyDesc = kTarget;
                 copyDesc.usage = TextureUsage::CopySource;
                 auto source = Take(device.CreateTexture(copyDesc));
@@ -384,8 +396,8 @@ namespace origo::rhi::tests
                              "a GPU-only buffer was accepted as a readback destination");
                 RequireUsage(list.Barrier(upload.GetHandle(), kCopyWrite, kHostRead),
                              "an upload buffer allowed a readback barrier");
-                Require(!gpu.CountCalls(Operation::RecordResource),
-                        "unsupported resource uses reached recording");
+                core::Require(!gpu.CountCalls(Operation::RecordResource),
+                              "unsupported resource uses reached recording");
                 Take(queue.Cancel(std::move(list)));
                 const auto stale = upload.GetHandle();
                 upload.Reset();
@@ -432,16 +444,16 @@ namespace origo::rhi::tests
                     RequireUsage(device.MapReadback(handle, copy), "a retired buffer was mapped");
                     RequireUsage(std::move(device).Shutdown(), "shutdown accepted a live mapping");
                     const auto mappedDesc = moved.GetTextureDesc();
-                    Require(
+                    core::Require(
                         gpu.live.buffers == 1 && moved.GetBytes().size() == footprint.sizeBytes &&
                             mappedDesc.height == desc.height && mappedDesc.usage == desc.usage &&
                             mappedDesc.debugName == desc.debugName,
                         "the live mapping did not protect its buffer and metadata");
                 }
-                Require(!gpu.live.buffers && gpu.CountCalls(Operation::Unmap) == 1 &&
-                            gpu.calls[gpu.calls.size() - 2].operation == Operation::Unmap &&
-                            gpu.calls.back().operation == Operation::DestroyResource,
-                        "releasing a mapping did not unmap before retirement");
+                core::Require(!gpu.live.buffers && gpu.CountCalls(Operation::Unmap) == 1 &&
+                                  gpu.calls[gpu.calls.size() - 2].operation == Operation::Unmap &&
+                                  gpu.calls.back().operation == Operation::DestroyResource,
+                              "releasing a mapping did not unmap before retirement");
                 auto replacement = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
                 RequireUsage(device.MapReadback(replacement.GetHandle(), copy),
                              "a record from a previous generation was accepted");
@@ -477,28 +489,30 @@ namespace origo::rhi::tests
                 const auto source = upload.GetHandle();
                 const auto local = target.GetHandle();
                 const auto result = readback.GetHandle();
-                RequireUsage(device.WriteBuffer(source, 0, {}), "empty buffer write was accepted");
-                RequireUsage(device.WriteBuffer(source, 63, data),
-                             "out-of-range write was accepted");
-                RequireUsage(device.WriteBuffer(source, UINT64_MAX, data), "write offset wrapped");
+                const RhiError invalidWrite{
+                    "write buffer", "invalid write range", {}, RhiErrorKind::InvalidUsage};
+                RequireError(device.WriteBuffer(source, 0, {}).value(), invalidWrite);
+                RequireError(device.WriteBuffer(source, 63, data).value(), invalidWrite);
+                RequireError(device.WriteBuffer(source, UINT64_MAX, data).value(), invalidWrite);
                 RequireUsage(device.WriteBuffer(local, 0, data), "GPU buffer accepted CPU writes");
                 RequireUsage(device.WriteBuffer(result, 0, data), "readback accepted CPU writes");
                 RequireUsage(device.WriteBuffer(foreign.GetHandle(), 0, data),
                              "foreign upload accepted CPU writes");
-                Require(!gpu.CountCalls(Operation::WriteBuffer),
-                        "invalid writes reached the backend");
+                core::Require(!gpu.CountCalls(Operation::WriteBuffer),
+                              "invalid writes reached the backend");
                 const auto failure = device.WriteBuffer(source, 3, data);
-                Require(failure.has_value(), "native write error was lost");
+                core::Require(failure.has_value(), "native write error was lost");
                 RequireError(*failure, writeFailed);
                 Check(device.WriteBuffer(source, 3, data));
 
                 auto& queue = device.GetGraphicsQueue();
                 auto list = Take(queue.Begin());
-                RequireUsage(list.CopyBuffer(source, local, {0, 0, 0}), "zero copy was recorded");
-                RequireUsage(list.CopyBuffer(source, local, {63, 0, 2}),
-                             "source overflow was accepted");
-                RequireUsage(list.CopyBuffer(source, local, {0, 63, UINT64_MAX}),
-                             "copy size wrapped");
+                const RhiError invalidCopy{
+                    "copy buffer", "invalid copy range", {}, RhiErrorKind::InvalidUsage};
+                RequireError(list.CopyBuffer(source, local, {0, 0, 0}).value(), invalidCopy);
+                RequireError(list.CopyBuffer(source, local, {63, 0, 2}).value(), invalidCopy);
+                RequireError(list.CopyBuffer(source, local, {0, 63, UINT64_MAX}).value(),
+                             invalidCopy);
                 RequireUsage(list.CopyBuffer(local, local, region), "self copy was recorded");
                 RequireUsage(list.CopyBuffer(foreign.GetHandle(), local, region),
                              "foreign buffer was copied");
@@ -514,8 +528,8 @@ namespace origo::rhi::tests
                              "Copy/None target accepted");
                 RequireUsage(list.Barrier(local, kCopyWrite, kHostRead),
                              "GPU buffer used host access");
-                Require(!gpu.CountCalls(Operation::RecordResource),
-                        "invalid commands reached the backend");
+                core::Require(!gpu.CountCalls(Operation::RecordResource),
+                              "invalid commands reached the backend");
 
                 Check(list.CopyBuffer(source, local, region));
                 Check(list.Barrier(local, kCopyWrite, kCopyRead));
@@ -546,15 +560,15 @@ namespace origo::rhi::tests
 
                 {
                     const auto mapping = Take(device.MapReadback(result, first));
-                    Require(!mapping.GetTextureCopy() && mapping.GetOffsetBytes() == 5 &&
-                                mapping.GetBytes().size() == 11,
-                            "linear mapping did not return the exact byte range");
+                    core::Require(!mapping.GetTextureCopy() && mapping.GetOffsetBytes() == 5 &&
+                                      mapping.GetBytes().size() == 11,
+                                  "linear mapping did not return the exact byte range");
                     auto blocked = Take(queue.Begin());
                     const auto commands = gpu.CountCalls(Operation::RecordResource);
                     RequireUsage(blocked.CopyBufferToReadback(local, result, region),
                                  "GPU wrote to a CPU-mapped readback");
-                    Require(gpu.CountCalls(Operation::RecordResource) == commands,
-                            "the rejected copy reached the backend");
+                    core::Require(gpu.CountCalls(Operation::RecordResource) == commands,
+                                  "the rejected copy reached the backend");
                     Take(queue.Cancel(std::move(blocked)));
                 }
                 auto barrierOnly = Take(queue.Begin());
@@ -565,9 +579,9 @@ namespace origo::rhi::tests
                 auto next = Take(queue.Begin());
                 const auto second = Take(next.CopyBufferToReadback(source, result, region));
                 const auto expired = Take<RhiError>(device.MapReadback(result, first));
-                Require(expired.kind == RhiErrorKind::InvalidUsage &&
-                            expired.message == "record is not this buffer's current copy",
-                        "record was not replaced at recording time");
+                core::Require(expired.kind == RhiErrorKind::InvalidUsage &&
+                                  expired.message == "record is not this buffer's current copy",
+                              "record was not replaced at recording time");
                 Take(queue.Cancel(std::move(next)));
                 RequireUsage(device.MapReadback(result, first), "cancel restored the old copy");
                 RequireUsage(device.MapReadback(result, second), "cancel left a new copy record");
@@ -646,8 +660,8 @@ namespace origo::rhi::tests
                              "uploaded from readback memory");
                 RequireUsage(list.CopyTextureToBuffer(destinationOnly.GetHandle(), result, layout),
                              "read back a destination-only texture");
-                Require(!gpu.CountCalls(Operation::RecordResource),
-                        "invalid uses reached the backend");
+                core::Require(!gpu.CountCalls(Operation::RecordResource),
+                              "invalid uses reached the backend");
 
                 Check(list.Barrier(target, toDestination));
                 const auto beforeUpload = gpu.CountCalls(Operation::RecordResource);
@@ -668,8 +682,8 @@ namespace origo::rhi::tests
                     RequireUsage(list.CopyBufferToTexture(source, target, bad),
                                  "upload accepted an invalid footprint");
                 }
-                Require(gpu.CountCalls(Operation::RecordResource) == beforeUpload,
-                        "invalid upload or barrier reached native recording");
+                core::Require(gpu.CountCalls(Operation::RecordResource) == beforeUpload,
+                              "invalid upload or barrier reached native recording");
                 Check(list.CopyBufferToTexture(source, target, layout));
                 constexpr std::array bytes{std::byte{7}};
                 RequireUsage(device.WriteBuffer(source, 0, bytes),
@@ -683,8 +697,8 @@ namespace origo::rhi::tests
                     RequireUsage(list.CopyTextureToBuffer(target, result, bad),
                                  "readback accepted an invalid footprint");
                 }
-                Require(gpu.CountCalls(Operation::RecordResource) == beforeReadback,
-                        "invalid readback reached native recording");
+                core::Require(gpu.CountCalls(Operation::RecordResource) == beforeReadback,
+                              "invalid readback reached native recording");
                 const auto first = Take(list.CopyTextureToBuffer(target, result, layout));
                 Check(list.Barrier(result, kCopyWrite, kHostRead));
                 const auto point = Take(queue.Submit(std::move(list)));
@@ -700,17 +714,18 @@ namespace origo::rhi::tests
                                         {ImageLayout::CopySource, ImageLayout::CopyDestination,
                                          kCopyRead, kCopyWrite}));
                 const auto expired = Take<RhiError>(device.MapReadback(result, first));
-                Require(expired.kind == RhiErrorKind::InvalidUsage &&
-                            expired.message == "record is not this buffer's current copy",
-                        "the old readback was not replaced at recording time");
-                Require(!Take(queue.Cancel(std::move(cancelled))), "cancel published a point");
+                core::Require(expired.kind == RhiErrorKind::InvalidUsage &&
+                                  expired.message == "record is not this buffer's current copy",
+                              "the old readback was not replaced at recording time");
+                core::Require(!Take(queue.Cancel(std::move(cancelled))),
+                              "cancel published a point");
                 RequireUsage(device.MapReadback(result, first), "cancel restored the old record");
                 RequireUsage(device.MapReadback(result, second), "cancel kept the new record");
                 auto inherited = Take(queue.Begin());
                 Check(inherited.Barrier(target, {ImageLayout::CopySource, ImageLayout::CopySource,
                                                  kCopyRead, kCopyRead}));
-                Require(!Take(queue.Cancel(std::move(inherited))),
-                        "a cancelled layout leaked into the next batch");
+                core::Require(!Take(queue.Cancel(std::move(inherited))),
+                              "a cancelled layout leaked into the next batch");
             }
             RequireClean(gpu);
         }
@@ -746,14 +761,15 @@ namespace origo::rhi::tests
                 constexpr std::array bytes{std::byte{1}};
                 RequireError(device.WriteBuffer(uploadHandle, 0, bytes).value(), fault);
                 readback.Reset();
-                Require(gpu.submitted == 1 && !gpu.completed && gpu.retainDevice &&
-                            gpu.live.buffers == 3,
-                        "faulted copies did not protect possibly in-flight buffers");
+                core::Require(gpu.submitted == 1 && !gpu.completed && gpu.retainDevice &&
+                                  gpu.live.buffers == 3,
+                              "faulted copies did not protect possibly in-flight buffers");
                 RequireShutdownError(device, fault, 0, 0);
             }
             RequireNoViolations(gpu);
-            Require(gpu.live.devices == 1 && gpu.live.storages == 1 && gpu.live.buffers == 3,
-                    "execution-unknown teardown did not retain native storage and allocations");
+            core::Require(
+                gpu.live.devices == 1 && gpu.live.storages == 1 && gpu.live.buffers == 3,
+                "execution-unknown teardown did not retain native storage and allocations");
         }
     }
 

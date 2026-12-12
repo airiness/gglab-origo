@@ -4,9 +4,10 @@
 #include "D3D12Device.h"
 #include "D3D12Results.h"
 
+#include <origo/platform/Win32FileVersion.h>
+
 #include <bit>
 #include <cstdio>
-#include <format>
 #include <utility>
 
 namespace origo::rhi
@@ -48,23 +49,12 @@ namespace origo::rhi
                                 d3d12::Code(HRESULT_FROM_WIN32(GetLastError()))};
             }
             path.resize(length);
-            DWORD unused = 0;
-            const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &unused);
-            std::vector<std::byte> versionInfo(size);
-            void* fixed = nullptr;
-            UINT fixedSize = 0;
-            if (size == 0 || !GetFileVersionInfoW(path.c_str(), 0, size, versionInfo.data()) ||
-                !VerQueryValueW(versionInfo.data(), L"\\", &fixed, &fixedSize) ||
-                fixedSize < sizeof(VS_FIXEDFILEINFO))
+            auto version = platform::ReadWin32FileVersion(path.c_str());
+            if (!version)
             {
                 return RhiError{"GetFileVersionInfoW", "D3D12Core.dll file version", {}};
             }
-            const auto& version = *static_cast<const VS_FIXEDFILEINFO*>(fixed);
-            details.push_back(
-                {"coreVersion", "D3D12Core version",
-                 std::format("{}.{}.{}.{}", HIWORD(version.dwFileVersionMS),
-                             LOWORD(version.dwFileVersionMS), HIWORD(version.dwFileVersionLS),
-                             LOWORD(version.dwFileVersionLS))});
+            details.push_back({"coreVersion", "D3D12Core version", std::move(*version)});
             details.push_back({"corePath", "D3D12Core path", d3d12::ToUtf8(path.c_str())});
             return {};
         }

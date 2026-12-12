@@ -4,7 +4,10 @@
 
 #include <DevtoolsOverlay/ImGui.h>
 #include <imgui.h>
+#include <origo/core/Bytes.h>
+#include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
+#include <origo/rhi/RhiError.h>
 #include <origo/shader/ShaderContainer.h>
 
 #include <algorithm>
@@ -27,24 +30,11 @@ namespace origo::devtools
         using ImGuiAbi::PackedOverlayVertex;
         constexpr ImTextureID kFontTextureId = 1;
 
-        void Require(bool condition, const char* message)
-        {
-            if (!condition)
-            {
-                throw std::runtime_error(message);
-            }
-        }
-
-        [[noreturn]] void Throw(const rhi::RhiError& error)
-        {
-            throw std::runtime_error(error.operation + ": " + error.message);
-        }
-
         template <typename T> T Take(std::variant<T, rhi::RhiError> result)
         {
             if (const auto* error = std::get_if<rhi::RhiError>(&result))
             {
-                Throw(*error);
+                throw std::runtime_error(rhi::FormatError(*error));
             }
             return std::get<T>(std::move(result));
         }
@@ -149,18 +139,19 @@ namespace origo::devtools
             {
                 for (const auto& cmd : list->CmdBuffer)
                 {
-                    Require(!cmd.UserCallback, "ImGui renderer does not support draw callbacks");
+                    core::Require(!cmd.UserCallback,
+                                  "ImGui renderer does not support draw callbacks");
                     const auto scissor = ClipScissor(cmd.ClipRect, data, extent);
                     if (cmd.ElemCount == 0 || !scissor)
                     {
                         continue;
                     }
-                    Require(cmd.GetTexID() == kFontTextureId,
-                            "ImGui renderer only supports draws using the font atlas");
+                    core::Require(cmd.GetTexID() == kFontTextureId,
+                                  "ImGui renderer only supports draws using the font atlas");
                     constexpr auto kMaxVertexCount =
                         std::numeric_limits<uint32_t>::max() / sizeof(PackedOverlayVertex);
-                    Require(cmd.ElemCount <= kMaxVertexCount - stream.vertices.size(),
-                            "ImGui vertex stream is too large");
+                    core::Require(cmd.ElemCount <= kMaxVertexCount - stream.vertices.size(),
+                                  "ImGui vertex stream is too large");
                     stream.draws.push_back(
                         {static_cast<uint32_t>(stream.vertices.size()), cmd.ElemCount, *scissor});
                     for (uint32_t index = 0; index < cmd.ElemCount; ++index)
@@ -186,7 +177,7 @@ namespace origo::devtools
         {
             if (auto error = state.WriteBuffer(device, 0, bytes))
             {
-                Throw(*error);
+                throw std::runtime_error(rhi::FormatError(*error));
             }
         }
 
@@ -217,7 +208,7 @@ namespace origo::devtools
               fontSampler(Take(device.GetBuiltinSampler(rhi::BuiltinSampler::LinearClamp)))
         {
             const auto binding = device.GetBindlessInfo();
-            Require(binding.has_value(), "ImGui renderer requires bindless bindings");
+            core::Require(binding.has_value(), "ImGui renderer requires bindless bindings");
             const auto result = shader::ShaderContainer::Open(shaderBytes);
             if (const auto* error = std::get_if<shader::ContainerError>(&result))
             {
@@ -264,21 +255,22 @@ namespace origo::devtools
     ImGuiBufferLease ImGuiRenderer::AddFontUpload(ImGuiGraph frame, ImFontAtlas& atlas)
     {
         auto& impl = *m_Impl;
-        Require(!impl.font || !impl.font->state.GetLastUse(), "ImGui font is already uploaded");
+        core::Require(!impl.font || !impl.font->state.GetLastUse(),
+                      "ImGui font is already uploaded");
         unsigned char* pixels = nullptr;
         int width = 0;
         int height = 0;
         atlas.GetTexDataAsRGBA32(&pixels, &width, &height);
-        Require(pixels && width > 0 && height > 0, "ImGui font atlas is empty");
+        core::Require(pixels && width > 0 && height > 0, "ImGui font atlas is empty");
         if (!impl.font)
         {
             impl.font.emplace(impl.device, static_cast<uint32_t>(width),
                               static_cast<uint32_t>(height));
         }
         auto& font = *impl.font;
-        Require(font.desc.width == static_cast<uint32_t>(width) &&
-                    font.desc.height == static_cast<uint32_t>(height),
-                "ImGui font size changed during upload");
+        core::Require(font.desc.width == static_cast<uint32_t>(width) &&
+                          font.desc.height == static_cast<uint32_t>(height),
+                      "ImGui font size changed during upload");
         const auto footprint = Take(impl.device.GetCopyFootprint(font.desc));
         const auto rowBytes = static_cast<size_t>(rhi::GetRgba8RowBytes(font.desc.width));
         std::vector<std::byte> bytes(footprint.sizeBytes);
@@ -323,7 +315,8 @@ namespace origo::devtools
         }
 
         auto& impl = *m_Impl;
-        Require(impl.font && impl.font->state.GetLastUse(), "ImGui font upload was not submitted");
+        core::Require(impl.font && impl.font->state.GetLastUse(),
+                      "ImGui font upload was not submitted");
         const auto pipeline = impl.GetPipeline(format);
         const auto bytes = std::as_bytes(std::span(stream.vertices));
         auto vertices = std::make_unique<ImGuiBufferLease::Impl>(
@@ -366,10 +359,8 @@ namespace origo::devtools
                              .viewport = {0, 0, static_cast<float>(extent.width),
                                           static_cast<float>(extent.height)},
                              .scissor = draw.scissor};
-                         if (commands.Draw(
-                                 color.token, pipeline, arguments,
-                                 {{}, std::as_bytes(std::span{&push, 1}), views, samplers},
-                                 "ImGui"))
+                         if (commands.Draw(color.token, pipeline, arguments,
+                                           {{}, core::Bytes(push), views, samplers}, "ImGui"))
                          {
                              break;
                          }

@@ -2,6 +2,9 @@
 #include "BindlessProbeShared.h"
 #include "DrawProbeSupport.h"
 
+#include <origo/core/Bytes.h>
+#include <origo/core/Require.h>
+
 #include <BindlessProbe/DualStageSampling.h>
 
 namespace origo::rhi::test
@@ -17,7 +20,6 @@ namespace origo::rhi::test
         using drawprobe::ReadPixel;
         using drawprobe::TakeShader;
         using tests::Check;
-        using tests::Require;
         using tests::Take;
         namespace ids = shader::ids::BindlessProbe::DualStageSampling;
 
@@ -95,9 +97,9 @@ namespace origo::rhi::test
                 for (uint32_t x = 0; x < kColorTarget.width; ++x)
                 {
                     const auto pixel = ReadPixel(pixels, x, y);
-                    Require(std::ranges::equal(pixel, expected) ||
-                                std::ranges::equal(pixel, background),
-                            "dual-stage sampling image contained an unexpected color");
+                    core::Require(std::ranges::equal(pixel, expected) ||
+                                      std::ranges::equal(pixel, background),
+                                  "dual-stage sampling image contained an unexpected color");
                 }
             }
         }
@@ -141,7 +143,7 @@ namespace origo::rhi::test
                     target,
                     {ImageLayout::Undefined, ImageLayout::ColorAttachment, {}, kColorWrite}));
                 Check(list.BeginRendering(target, {0, 0, 0, 1}));
-                Check(list.Draw(pipeline, {{}, std::as_bytes(std::span{&push, 1}), descriptors},
+                Check(list.Draw(pipeline, {{}, core::Bytes(push), descriptors},
                                 {.vertexCount = 3,
                                  .viewport = {0, 0, static_cast<float>(kColorTarget.width),
                                               static_cast<float>(kColorTarget.height)},
@@ -193,15 +195,16 @@ namespace origo::rhi::test
             const auto point = Take(queue.Submit(std::move(list)));
             if (split)
             {
-                Require(submitted[1] == submitted[0] + 1 && submitted[2] == submitted[1] + 1 &&
-                            point.GetValue() == submitted[2] + 1,
-                        "expected four consecutive graphics submissions");
+                core::Require(submitted[1] == submitted[0] + 1 &&
+                                  submitted[2] == submitted[1] + 1 &&
+                                  point.GetValue() == submitted[2] + 1,
+                              "expected four consecutive graphics submissions");
                 std::cout << std::format("A/B/C/D submitted at {}/{}/{}/{}\n", submitted[0],
                                          submitted[1], submitted[2], point.GetValue());
             }
-            Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
-                        CompletionStatus::Completed,
-                    "dual-stage sampling probe timed out");
+            core::Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
+                              CompletionStatus::Completed,
+                          "dual-stage sampling probe timed out");
 
             VerifyImage(device, oldResult, oldRecord, split ? "Four batches B" : "Same list B",
                         Texel::Old);
@@ -220,12 +223,12 @@ namespace origo::rhi::test
         {
             if constexpr (std::is_same_v<std::remove_cvref_t<Result>, std::optional<RhiError>>)
             {
-                Require(result && result->kind == RhiErrorKind::InvalidUsage, message);
+                core::Require(result && result->kind == RhiErrorKind::InvalidUsage, message);
             }
             else
             {
                 const auto* error = std::get_if<RhiError>(&result);
-                Require(error && error->kind == RhiErrorKind::InvalidUsage, message);
+                core::Require(error && error->kind == RhiErrorKind::InvalidUsage, message);
             }
         }
 
@@ -322,24 +325,26 @@ namespace origo::rhi::test
                     Take(list.CopyTextureToBuffer(image, selections[i], buffer, layout)));
                 Check(list.Barrier(buffer, kCopyWrite, kHostRead));
             }
-            Require(Take(queue.Wait(Take(queue.Submit(std::move(list))),
-                                    detail::kGraphicsWaitTimeoutNs)) == CompletionStatus::Completed,
-                    "subresource transfer timed out");
+            core::Require(Take(queue.Wait(Take(queue.Submit(std::move(list))),
+                                          detail::kGraphicsWaitTimeoutNs)) ==
+                              CompletionStatus::Completed,
+                          "subresource transfer timed out");
             for (size_t i = 0; i < selections.size(); ++i)
             {
                 const auto pixels = Take(device.MapReadback(readbacks[i].GetHandle(), records[i]));
                 const auto copy = pixels.GetTextureCopy();
                 const auto extent = selections[i].mip ? Extent2D{2, 1} : Extent2D{5, 3};
-                Require(copy && copy->subresource == selections[i] && copy->extent == extent &&
-                            copy->texture.mipCount == 2 && copy->texture.layerCount == 2,
-                        "incorrect readback subresource metadata");
+                core::Require(copy && copy->subresource == selections[i] &&
+                                  copy->extent == extent && copy->texture.mipCount == 2 &&
+                                  copy->texture.layerCount == 2,
+                              "incorrect readback subresource metadata");
                 for (uint32_t y = 0; y < extent.height; ++y)
                 {
                     for (uint32_t x = 0; x < extent.width; ++x)
                     {
-                        Require(std::ranges::equal(ReadPixel(pixels, x, y),
-                                                   std::as_bytes(std::span{expected[i]})),
-                                "subresource readback had an unexpected pixel");
+                        core::Require(std::ranges::equal(ReadPixel(pixels, x, y),
+                                                         std::as_bytes(std::span{expected[i]})),
+                                      "subresource readback had an unexpected pixel");
                     }
                 }
                 std::cout << std::format("Isolated mip {}, layer {}: {} x {} verified\n",
@@ -366,7 +371,7 @@ namespace origo::rhi::test
                 const SampledTextureIndices push{Take(device.GetBindlessIndex(view)).GetValue(),
                                                  samplerIndex, 0, 0};
                 const std::array<DescriptorReference, 2> descriptors{view, sampler};
-                return list.Draw(pipeline, {{}, std::as_bytes(std::span{&push, 1}), descriptors},
+                return list.Draw(pipeline, {{}, core::Bytes(push), descriptors},
                                  {.vertexCount = 3,
                                   .viewport = {0, 0, static_cast<float>(desc.width),
                                                static_cast<float>(desc.height)},
@@ -395,9 +400,10 @@ namespace origo::rhi::test
             const auto record = Take(list.CopyTextureToBuffer(image, TextureSubresource{}, buffer,
                                                               {0, footprint.rowPitchBytes}));
             Check(list.Barrier(buffer, kCopyWrite, kHostRead));
-            Require(Take(queue.Wait(Take(queue.Submit(std::move(list))),
-                                    detail::kGraphicsWaitTimeoutNs)) == CompletionStatus::Completed,
-                    "subresource draw timed out");
+            core::Require(Take(queue.Wait(Take(queue.Submit(std::move(list))),
+                                          detail::kGraphicsWaitTimeoutNs)) ==
+                              CompletionStatus::Completed,
+                          "subresource draw timed out");
             const auto pixels = Take(device.MapReadback(buffer, record));
             CheckPixel(pixels, "Mip 1 sampled into mip 0", kSampleX.front(), kSampleY,
                        {0, 255, 0, 255});

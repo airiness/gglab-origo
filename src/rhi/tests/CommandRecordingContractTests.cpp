@@ -2,6 +2,8 @@
 #include "BindingArguments.h"
 #include "RhiTestAccess.h"
 
+#include <origo/core/Require.h>
+
 #include <limits>
 #include <tuple>
 
@@ -41,8 +43,8 @@ namespace origo::rhi::tests
                 {
                     const auto before = gpu.calls.size();
                     RequireKind(list.Dispatch(handle, bindings, size), RhiErrorKind::InvalidUsage);
-                    Require(gpu.calls.size() == before && gpu.dispatches.empty(),
-                            "rejected dispatch reached native recording");
+                    core::Require(gpu.calls.size() == before && gpu.dispatches.empty(),
+                                  "rejected dispatch reached native recording");
                 };
                 constexpr std::array<uint32_t, 3> boundary{17, 11, 3};
                 for (size_t axis = 0; axis < boundary.size(); ++axis)
@@ -69,21 +71,22 @@ namespace origo::rhi::tests
                 reject(good, boundary);
                 Check(list.EndRendering());
                 srv.Reset();
-                Require(gpu.live.descriptors == 3, "failed dispatch retained its unused view");
+                core::Require(gpu.live.descriptors == 3,
+                              "failed dispatch retained its unused view");
                 Check(list.Dispatch(handle, good, boundary));
-                Require(gpu.dispatches == std::vector{boundary} && gpu.bindings.size() == 1 &&
-                            CallIndex(gpu, Operation::RecordBindings) <
-                                CallIndex(gpu, Operation::Dispatch),
-                        "dispatch changed group counts or did not bind parameters first");
+                core::Require(gpu.dispatches == std::vector{boundary} && gpu.bindings.size() == 1 &&
+                                  CallIndex(gpu, Operation::RecordBindings) <
+                                      CallIndex(gpu, Operation::Dispatch),
+                              "dispatch changed group counts or did not bind parameters first");
                 pipeline.Reset();
                 const auto point = Take(queue.Submit(std::move(list)));
-                Require(Take(queue.Query(point)) == CompletionStatus::Pending &&
-                            gpu.live.pipelines == 1,
-                        "in-flight dispatch lost its pipeline");
+                core::Require(Take(queue.Query(point)) == CompletionStatus::Pending &&
+                                  gpu.live.pipelines == 1,
+                              "in-flight dispatch lost its pipeline");
                 gpu.Complete(point.GetValue());
-                Require(Take(queue.Query(point)) == CompletionStatus::Completed &&
-                            gpu.live.pipelines == 0,
-                        "completion did not collect the retired pipeline");
+                core::Require(Take(queue.Query(point)) == CompletionStatus::Completed &&
+                                  gpu.live.pipelines == 0,
+                              "completion did not collect the retired pipeline");
             }
             RequireClean(gpu);
         }
@@ -129,8 +132,8 @@ namespace origo::rhi::tests
                 {
                     const auto before = gpu.calls.size();
                     RequireKind(list.Draw(requested, bindings, arguments), invalid);
-                    Require(gpu.calls.size() == before && gpu.draws.empty(),
-                            "rejected Draw reached native recording");
+                    core::Require(gpu.calls.size() == before && gpu.draws.empty(),
+                                  "rejected Draw reached native recording");
                 };
                 reject(handle, {}, draw);
                 Check(list.BeginRendering(RenderingDesc{TextureAttachment{color, {}},
@@ -172,9 +175,10 @@ namespace origo::rhi::tests
                 sampled.Reset();
                 Check(list.Draw(handle, {}, draw));
                 const auto& recorded = gpu.draws.back();
-                Require(recorded.firstVertex == UINT32_MAX && recorded.vertexCount == 1 &&
-                            recorded.firstInstance == UINT32_MAX && recorded.instanceCount == 1,
-                        "the native draw did not receive the original range");
+                core::Require(recorded.firstVertex == UINT32_MAX && recorded.vertexCount == 1 &&
+                                  recorded.firstInstance == UINT32_MAX &&
+                                  recorded.instanceCount == 1,
+                              "the native draw did not receive the original range");
                 Check(list.EndRendering());
                 RequireKind(list.BeginRendering(color, {}), invalid);
                 RequireKind(
@@ -186,12 +190,12 @@ namespace origo::rhi::tests
                     invalid);
                 pipeline.Reset();
                 const auto point = Take(queue.Submit(std::move(list)));
-                Require(gpu.live.textures == 1 && gpu.live.pipelines == 3,
-                        "active color attachment or pipeline was released before completion");
+                core::Require(gpu.live.textures == 1 && gpu.live.pipelines == 3,
+                              "active color attachment or pipeline was released before completion");
                 gpu.Complete(point.GetValue());
                 Take(queue.Query(point));
-                Require(gpu.live.textures == 0 && gpu.live.pipelines == 2,
-                        "retired color attachment or pipeline survived completion");
+                core::Require(gpu.live.textures == 0 && gpu.live.pipelines == 2,
+                              "retired color attachment or pipeline survived completion");
             }
             RequireClean(gpu);
         }
@@ -245,8 +249,8 @@ namespace origo::rhi::tests
                 {
                     const auto submitted = Take(queue.Submit(std::move(list)));
                     gpu.Complete(submitted.GetValue());
-                    Require(Take(queue.Query(submitted)) == CompletionStatus::Completed,
-                            "initial layout submission did not complete");
+                    core::Require(Take(queue.Query(submitted)) == CompletionStatus::Completed,
+                                  "initial layout submission did not complete");
                 };
                 const auto establish = [&](const TextureTransition& transition)
                 {
@@ -264,7 +268,8 @@ namespace origo::rhi::tests
                 {
                     const auto before = state();
                     RequireKind(record(), RhiErrorKind::InvalidUsage);
-                    Require(state() == before, std::format("{} changed the recording", label));
+                    core::Require(state() == before,
+                                  std::format("{} changed the recording", label));
                 };
 
                 const DrawArguments draw{.vertexCount = 3,
@@ -295,12 +300,12 @@ namespace origo::rhi::tests
                     const auto draws = gpu.draws.size();
                     const auto dispatches = gpu.dispatches.size();
                     Check(use(arguments));
-                    Require(gpu.bindings.size() == bindings + 1 &&
-                                gpu.draws.size() == draws + static_cast<size_t>(graphics) &&
-                                gpu.dispatches.size() ==
-                                    dispatches + static_cast<size_t>(!graphics) &&
-                                slot(target).pendingLayout == sampled,
-                            "sampling did not record the shader binding and command");
+                    core::Require(gpu.bindings.size() == bindings + 1 &&
+                                      gpu.draws.size() == draws + static_cast<size_t>(graphics) &&
+                                      gpu.dispatches.size() ==
+                                          dispatches + static_cast<size_t>(!graphics) &&
+                                      slot(target).pendingLayout == sampled,
+                                  "sampling did not record the shader binding and command");
                 };
 
                 auto first = Take(queue.Begin());
@@ -315,8 +320,8 @@ namespace origo::rhi::tests
                 finish(std::move(first));
 
                 auto render = Take(queue.Begin());
-                Require(!slot(target).pendingLayout && !slot(target).pending,
-                        "a submitted layout remained in the next batch");
+                core::Require(!slot(target).pendingLayout && !slot(target).pending,
+                              "a submitted layout remained in the next batch");
                 sample(
                     render, [&](const auto& use)
                     { reject("invalid binding", [&] { return use({.descriptors = invalid}); }); });
@@ -331,21 +336,23 @@ namespace origo::rhi::tests
                            });
                 }
                 Check(render.EndRendering());
-                Require(slot(target).pendingLayout == color, "EndRendering lost the color layout");
+                core::Require(slot(target).pendingLayout == color,
+                              "EndRendering lost the color layout");
                 sample(render,
                        [&](const auto& use)
                        {
                            reject("sampling a color target",
                                   [&] { return use({.descriptors = missingBarrier}); });
                        });
-                Require(!slot(extra.GetHandle()).pendingLayout && !slot(extra.GetHandle()).pending,
-                        "failed binding left a layout or reference on a validated prefix view");
+                core::Require(
+                    !slot(extra.GetHandle()).pendingLayout && !slot(extra.GetHandle()).pending,
+                    "failed binding left a layout or reference on a validated prefix view");
                 const auto liveBeforeRelease = gpu.live;
                 extraView.Reset();
                 extra.Reset();
-                Require(gpu.live.descriptors + 1 == liveBeforeRelease.descriptors &&
-                            gpu.live.textures + 1 == liveBeforeRelease.textures,
-                        "failed binding kept a prefix view alive");
+                core::Require(gpu.live.descriptors + 1 == liveBeforeRelease.descriptors &&
+                                  gpu.live.textures + 1 == liveBeforeRelease.textures,
+                              "failed binding kept a prefix view alive");
                 reject(
                     "barrier from the wrong layout", [&]
                     { return render.Barrier(target, {sampled, color, shaderRead, colorWrite}); });
@@ -355,9 +362,9 @@ namespace origo::rhi::tests
 
                 auto afterCancel = Take(queue.Begin());
                 const auto reset = detail::RhiTestAccess::GetRecordingState(queue);
-                Require(!slot(target).pendingLayout && !slot(target).pending &&
-                            reset.layouts.empty() && reset.references.empty(),
-                        "cancel preserved layout or reference facts in a fresh list");
+                core::Require(!slot(target).pendingLayout && !slot(target).pending &&
+                                  reset.layouts.empty() && reset.references.empty(),
+                              "cancel preserved layout or reference facts in a fresh list");
                 Check(afterCancel.BeginRendering(target, {}));
                 Check(afterCancel.EndRendering());
                 Take(queue.Cancel(std::move(afterCancel)));
@@ -395,8 +402,8 @@ namespace origo::rhi::tests
                     lastAccess = copyAccess;
                     auto copy = Take(queue.Begin());
                     Check(recordUse(copy, copyLayout));
-                    Require(slot(target).pendingLayout == copyLayout,
-                            "copy did not record the required layout");
+                    core::Require(slot(target).pendingLayout == copyLayout,
+                                  "copy did not record the required layout");
                     sample(copy, [&](const auto& use)
                            { reject("sampling a copy resource", [&] { return use(arguments); }); });
                     Check(copy.Barrier(target, {copyLayout, sampled, copyAccess, shaderRead}));
@@ -416,9 +423,9 @@ namespace origo::rhi::tests
                         sampleFirst.Barrier(target, {sampled, nextLayout, shaderRead, nextAccess}));
                     const auto uses = gpu.CountCalls(Operation::RecordResource);
                     Check(recordUse(sampleFirst, nextLayout));
-                    Require(gpu.CountCalls(Operation::RecordResource) ==
-                                uses + (nextLayout == color ? 1 : 2),
-                            "converted texture did not reach native clear or copy recording");
+                    core::Require(gpu.CountCalls(Operation::RecordResource) ==
+                                      uses + (nextLayout == color ? 1 : 2),
+                                  "converted texture did not reach native clear or copy recording");
                     Take(queue.Cancel(std::move(sampleFirst)));
                 }
             }
@@ -461,37 +468,39 @@ namespace origo::rhi::tests
                 const auto calls = gpu.calls.size();
                 RequireKind(list.Barrier(target, {color, copySource, colorWrite, copyRead}),
                             RhiErrorKind::InvalidUsage);
-                Require(detail::RhiTestAccess::GetRecordingState(queue) == before &&
-                            gpu.calls.size() == calls && gpu.textureBarriers.size() == 2 &&
-                            slot.PendingLayout({0, 0}) == color &&
-                            slot.PendingLayout({1, 0}) == color && !slot.PendingLayout({0, 1}) &&
-                            slot.PendingLayout(selected) == copyDestination,
-                        "a conflicting range must leave every mip and layer unchanged");
+                core::Require(detail::RhiTestAccess::GetRecordingState(queue) == before &&
+                                  gpu.calls.size() == calls && gpu.textureBarriers.size() == 2 &&
+                                  slot.PendingLayout({0, 0}) == color &&
+                                  slot.PendingLayout({1, 0}) == color &&
+                                  !slot.PendingLayout({0, 1}) &&
+                                  slot.PendingLayout(selected) == copyDestination,
+                              "a conflicting range must leave every mip and layer unchanged");
 
                 const auto& recordedRange = gpu.textureBarriers.back().range;
-                Require(recordedRange.firstMip == selected.mip && recordedRange.mipCount == 1 &&
-                            recordedRange.firstLayer == selected.layer &&
-                            recordedRange.layerCount == 1,
-                        "the nonzero mip and layer range did not reach the backend");
+                core::Require(
+                    recordedRange.firstMip == selected.mip && recordedRange.mipCount == 1 &&
+                        recordedRange.firstLayer == selected.layer && recordedRange.layerCount == 1,
+                    "the nonzero mip and layer range did not reach the backend");
                 Check(list.Barrier(target, firstLayer, {color, copySource, colorWrite, copyRead}));
                 const TextureAttachment attachment{target, selected};
                 RequireKind(list.BeginRendering(attachment, {}), RhiErrorKind::InvalidUsage);
-                Require(gpu.renderings.empty(), "the wrong attachment layout reached the backend");
+                core::Require(gpu.renderings.empty(),
+                              "the wrong attachment layout reached the backend");
                 Check(
                     list.Barrier(target, lastMip, {copyDestination, color, copyWrite, colorWrite}));
                 Check(list.BeginRendering(attachment, {}));
                 Check(list.EndRendering());
-                Require(gpu.renderings.size() == 1 &&
-                            gpu.renderings[0].colorSubresource == selected &&
-                            slot.PendingLayout({0, 0}) == copySource &&
-                            slot.PendingLayout({1, 0}) == copySource &&
-                            !slot.PendingLayout({0, 1}) && slot.PendingLayout(selected) == color,
-                        "rendering one mip and layer must leave the sibling layouts alone");
+                core::Require(
+                    gpu.renderings.size() == 1 && gpu.renderings[0].colorSubresource == selected &&
+                        slot.PendingLayout({0, 0}) == copySource &&
+                        slot.PendingLayout({1, 0}) == copySource && !slot.PendingLayout({0, 1}) &&
+                        slot.PendingLayout(selected) == color,
+                    "rendering one mip and layer must leave the sibling layouts alone");
                 Take(queue.Cancel(std::move(list)));
-                Require(!slot.pending && !slot.PendingLayout({0, 0}) &&
-                            !slot.PendingLayout({1, 0}) && !slot.PendingLayout({0, 1}) &&
-                            !slot.PendingLayout(selected),
-                        "cancelling the batch must release all pending subresource layouts");
+                core::Require(!slot.pending && !slot.PendingLayout({0, 0}) &&
+                                  !slot.PendingLayout({1, 0}) && !slot.PendingLayout({0, 1}) &&
+                                  !slot.PendingLayout(selected),
+                              "cancelling the batch must release all pending subresource layouts");
             }
             RequireClean(gpu);
         }
@@ -539,7 +548,7 @@ namespace origo::rhi::tests
                 const std::array<DescriptorReference, 1> alias{mip0.GetHandle()};
                 const auto error =
                     list.Draw(pipeline.GetHandle(), {.descriptors = alias}, kDraw4x4);
-                Require(
+                core::Require(
                     error && error->kind == RhiErrorKind::InvalidUsage &&
                         error->message ==
                             "graphics bindings cannot use the active attachment or a UAV" &&
@@ -550,7 +559,7 @@ namespace origo::rhi::tests
                 Check(list.Draw(pipeline.GetHandle(), {.descriptors = disjoint}, kDraw4x4));
                 const auto index = Take(device.GetBindlessIndex(mip1.GetHandle())).GetValue();
                 const auto& slot = detail::RhiTestAccess::GetTextureSlot(device, target);
-                Require(
+                core::Require(
                     gpu.draws.size() == 1 && gpu.bindings.size() == 1 &&
                         gpu.bindings[0].descriptors.size() == 1 &&
                         gpu.bindings[0].descriptors[0].index == index &&
@@ -617,9 +626,9 @@ namespace origo::rhi::tests
                         target.texture,
                         {ImageLayout::Undefined, ImageLayout::CopySource, {}, colorReadWrite}),
                     RhiErrorKind::InvalidUsage);
-                Require(gpu.textureBarriers.empty() &&
-                            gpu.CountCalls(Operation::RecordResource) == 0,
-                        "invalid color read/write scopes reached the backend");
+                core::Require(gpu.textureBarriers.empty() &&
+                                  gpu.CountCalls(Operation::RecordResource) == 0,
+                              "invalid color read/write scopes reached the backend");
 
                 Check(
                     list.Barrier(target.texture, {ImageLayout::Undefined, color, {}, colorWrite}));
@@ -651,32 +660,33 @@ namespace origo::rhi::tests
                                                            AttachmentStoreOp::Discard}}));
                 const auto calls = gpu.calls.size();
                 RequireKind(list.Draw(alpha.GetHandle(), {}, kDraw4x4), RhiErrorKind::InvalidUsage);
-                Require(gpu.calls.size() == calls && gpu.draws.size() == 2,
-                        "alpha blending on a discarded target reached the backend");
+                core::Require(gpu.calls.size() == calls && gpu.draws.size() == 2,
+                              "alpha blending on a discarded target reached the backend");
                 Check(list.Draw(opaque.GetHandle(), {}, kDraw4x4));
                 Check(list.EndRendering());
 
                 const auto& transition = gpu.textureBarriers.at(2).transition;
-                Require(transition.before == color && transition.after == color &&
-                            transition.source == colorWrite &&
-                            transition.destination == colorReadWrite,
-                        "the same-layout color read/write barrier changed before native recording");
-                Require(gpu.renderings.size() == 3 && gpu.draws.size() == 3 &&
-                            gpu.boundColorBlends == std::vector{ColorBlendMode::Alpha,
-                                                                ColorBlendMode::Alpha,
-                                                                ColorBlendMode::Opaque},
-                        "Clear, Load and Discard did not bind the expected graphics pipelines");
+                core::Require(
+                    transition.before == color && transition.after == color &&
+                        transition.source == colorWrite && transition.destination == colorReadWrite,
+                    "the same-layout color read/write barrier changed before native recording");
+                core::Require(
+                    gpu.renderings.size() == 3 && gpu.draws.size() == 3 &&
+                        gpu.boundColorBlends == std::vector{ColorBlendMode::Alpha,
+                                                            ColorBlendMode::Alpha,
+                                                            ColorBlendMode::Opaque},
+                    "Clear, Load and Discard did not bind the expected graphics pipelines");
                 const auto checkOps = [&](size_t index, AttachmentLoadOp load,
                                           AttachmentStoreOp colorStore,
                                           AttachmentStoreOp depthStore)
                 {
                     const auto& rendering = gpu.renderings[index];
-                    Require(rendering.color.load == load && rendering.color.store == colorStore &&
-                                rendering.depth &&
-                                rendering.depth->subresource == depthTarget.subresource &&
-                                rendering.depth->load == load &&
-                                rendering.depth->store == depthStore,
-                            "the backend did not receive the declared color and depth operations");
+                    core::Require(
+                        rendering.color.load == load && rendering.color.store == colorStore &&
+                            rendering.depth &&
+                            rendering.depth->subresource == depthTarget.subresource &&
+                            rendering.depth->load == load && rendering.depth->store == depthStore,
+                        "the backend did not receive the declared color and depth operations");
                 };
                 checkOps(0, AttachmentLoadOp::Clear, AttachmentStoreOp::Store,
                          AttachmentStoreOp::Store);
@@ -684,9 +694,9 @@ namespace origo::rhi::tests
                          AttachmentStoreOp::Store);
                 checkOps(2, AttachmentLoadOp::Discard, AttachmentStoreOp::Store,
                          AttachmentStoreOp::Discard);
-                Require(gpu.renderings[0].color.clearColor == clearColor &&
-                            gpu.renderings[0].depth->clearDepth == clearDepth,
-                        "the backend did not receive the declared clear values");
+                core::Require(gpu.renderings[0].color.clearColor == clearColor &&
+                                  gpu.renderings[0].depth->clearDepth == clearDepth,
+                              "the backend did not receive the declared clear values");
                 Take(queue.Cancel(std::move(list)));
             }
             RequireClean(gpu);
@@ -736,7 +746,7 @@ namespace origo::rhi::tests
                 Check(valid.Barrier(data, sampled, constant));
                 Check(valid.Barrier(data, constant, copy));
                 const auto recorded = gpu.CountCalls(Operation::RecordResource);
-                Require(recorded == 7, "expected one native command per barrier");
+                core::Require(recorded == 7, "expected one native command per barrier");
                 Take(queue.Cancel(std::move(valid)));
 
                 auto list = Take(queue.Begin());
@@ -774,16 +784,16 @@ namespace origo::rhi::tests
                     RequireKind(list.Barrier(copyBuffer.GetHandle(), copy, scope),
                                 RhiErrorKind::InvalidUsage);
                 }
-                Require(gpu.CountCalls(Operation::RecordResource) == recorded,
-                        "a rejected barrier reached native recording");
+                core::Require(gpu.CountCalls(Operation::RecordResource) == recorded,
+                              "a rejected barrier reached native recording");
 
                 // Releasing the owners during recording exposes any leaked batch references.
                 copyTexture.Reset();
                 copyBuffer.Reset();
                 texture.Reset();
                 buffer.Reset();
-                Require(gpu.live.textures == 0 && gpu.live.buffers == 0,
-                        "a rejected barrier retained a resource");
+                core::Require(gpu.live.textures == 0 && gpu.live.buffers == 0,
+                              "a rejected barrier retained a resource");
                 Take(queue.Cancel(std::move(list)));
             }
             RequireClean(gpu);
@@ -846,7 +856,7 @@ namespace origo::rhi::tests
                             RhiErrorKind::InvalidUsage);
                 Check(device.WriteBuffer(dataB.GetHandle(), 0, kBytes));
                 Check(device.WriteBuffer(passB.GetHandle(), 0, kBytes));
-                Require(gpu.bindings.size() == 1, "invalid arguments added native commands");
+                core::Require(gpu.bindings.size() == 1, "invalid arguments added native commands");
 
                 const rhi::AccessScope copy{rhi::PipelineStage::Copy, rhi::Access::CopyWrite};
                 const rhi::AccessScope shader{rhi::PipelineStage::ComputeShader,
@@ -872,20 +882,20 @@ namespace origo::rhi::tests
 
                 const auto& recordedA = gpu.bindings[0];
                 const auto& recordedB = gpu.bindings[1];
-                Require(recordedA.constants && recordedB.constants &&
-                            recordedA.constants->resource != recordedB.constants->resource &&
-                            recordedA.constants->range.sizeBytes == 256 &&
-                            recordedB.constants->range.offsetBytes == 512 &&
-                            recordedA.descriptors.size() == 1 &&
-                            recordedB.descriptors.size() == 3 &&
-                            recordedA.descriptors[0].index != recordedB.descriptors[0].index &&
-                            std::ranges::all_of(recordedA.push, [](auto value)
-                                                { return value == std::byte{0xAA}; }) &&
-                            std::ranges::equal(std::span(recordedB.push).first(kBytes.size()),
-                                               kBytes) &&
-                            std::ranges::all_of(std::span(recordedB.push).subspan(kBytes.size()),
-                                                [](auto value) { return value == std::byte{}; }),
-                        "successive native commands shared or inherited binding argument storage");
+                core::Require(
+                    recordedA.constants && recordedB.constants &&
+                        recordedA.constants->resource != recordedB.constants->resource &&
+                        recordedA.constants->range.sizeBytes == 256 &&
+                        recordedB.constants->range.offsetBytes == 512 &&
+                        recordedA.descriptors.size() == 1 && recordedB.descriptors.size() == 3 &&
+                        recordedA.descriptors[0].index != recordedB.descriptors[0].index &&
+                        std::ranges::all_of(recordedA.push,
+                                            [](auto value) { return value == std::byte{0xAA}; }) &&
+                        std::ranges::equal(std::span(recordedB.push).first(kBytes.size()),
+                                           kBytes) &&
+                        std::ranges::all_of(std::span(recordedB.push).subspan(kBytes.size()),
+                                            [](auto value) { return value == std::byte{}; }),
+                    "successive native commands shared or inherited binding argument storage");
 
                 const std::array writable{dataA.GetHandle(), dataB.GetHandle(), passA.GetHandle(),
                                           passB.GetHandle()};

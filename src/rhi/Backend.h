@@ -46,11 +46,6 @@ namespace origo::rhi::detail
         }
     }
 
-    [[nodiscard]] inline bool IsBufferRange(uint64_t capacity, uint64_t offset, uint64_t size)
-    {
-        return size != 0 && offset <= capacity && size <= capacity - offset;
-    }
-
     struct TextureBackend
     {
         virtual ~TextureBackend() = default;

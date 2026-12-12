@@ -1,8 +1,9 @@
 #include "CompilerLibraries.h"
 
-#include <cstddef>
+#include <origo/platform/Win32FileVersion.h>
+
 #include <stdexcept>
-#include <vector>
+#include <utility>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -10,20 +11,6 @@
 
 namespace origo::shaderc
 {
-    std::filesystem::path GetHostToolDirectory()
-    {
-        constexpr DWORD kMaxModulePathChars = 32'768;
-        std::wstring path(kMaxModulePathChars, L'\0');
-        const DWORD length =
-            GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-        if (length == 0 || length >= path.size())
-        {
-            throw std::runtime_error("Cannot locate the shaderc executable");
-        }
-        path.resize(length);
-        return std::filesystem::path(path).parent_path();
-    }
-
     void CheckCompilerLibrary(const std::filesystem::path& path, std::string_view component,
                               const char* entryPoint)
     {
@@ -60,21 +47,11 @@ namespace origo::shaderc
 
     std::string ReadDxcVersion(const std::filesystem::path& compiler)
     {
-        DWORD ignored = 0;
-        const DWORD size = GetFileVersionInfoSizeW(compiler.c_str(), &ignored);
-        std::vector<std::byte> version(size);
-        void* fixedInfo = nullptr;
-        UINT length = 0;
-        if (size == 0 || !GetFileVersionInfoW(compiler.c_str(), 0, size, version.data()) ||
-            !VerQueryValueW(version.data(), L"\\", &fixedInfo, &length) ||
-            length < sizeof(VS_FIXEDFILEINFO))
+        auto version = platform::ReadWin32FileVersion(compiler.c_str());
+        if (!version)
         {
             throw std::runtime_error("Cannot read the loaded DXC compiler version");
         }
-        const auto& info = *static_cast<const VS_FIXEDFILEINFO*>(fixedInfo);
-        return std::to_string(HIWORD(info.dwFileVersionMS)) + "." +
-               std::to_string(LOWORD(info.dwFileVersionMS)) + "." +
-               std::to_string(HIWORD(info.dwFileVersionLS)) + "." +
-               std::to_string(LOWORD(info.dwFileVersionLS));
+        return std::move(*version);
     }
 }

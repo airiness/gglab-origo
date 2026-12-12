@@ -2,6 +2,8 @@
 
 #include "ViewerError.h"
 
+#include <origo/core/Require.h>
+
 #include <glm/ext/matrix_transform.hpp>
 
 #include <algorithm>
@@ -80,14 +82,14 @@ namespace origo::viewer
     const SceneInstance& ViewerScene::GetSelected() const
     {
         const auto* instance = FindInstance(m_Selected);
-        Require(instance, "Viewer selection must name a live instance");
+        core::Require(instance, "Viewer selection must name a live instance");
         return *instance;
     }
 
     SceneInstance& ViewerScene::EditInstance(render::InstanceId id)
     {
         const auto found = std::ranges::find(m_Instances, id, &SceneInstance::id);
-        Require(found != m_Instances.end(), "Viewer edit must name a live instance");
+        core::Require(found != m_Instances.end(), "Viewer edit must name a live instance");
         return *found;
     }
 
@@ -103,9 +105,9 @@ namespace origo::viewer
 
     std::optional<render::SceneError> ViewerScene::SetAnimationTime(double seconds)
     {
-        Require(m_Spin.has_value(), "This scene has no sculpture animation");
-        Require(std::isfinite(seconds) && seconds >= 0,
-                "Animation time must be finite and nonnegative");
+        core::Require(m_Spin.has_value(), "This scene has no sculpture animation");
+        core::Require(std::isfinite(seconds) && seconds >= 0,
+                      "Animation time must be finite and nonnegative");
         const double phase = std::fmod(seconds, kSpinPeriodSeconds);
         auto& spin = *m_Spin;
         if (phase == spin.phaseSeconds)
@@ -132,8 +134,8 @@ namespace origo::viewer
         {
             return {};
         }
-        Require(std::isfinite(elapsedSeconds) && elapsedSeconds >= 0,
-                "Animation step must be finite and nonnegative");
+        core::Require(std::isfinite(elapsedSeconds) && elapsedSeconds >= 0,
+                      "Animation step must be finite and nonnegative");
         return SetAnimationTime(m_Spin->phaseSeconds +
                                 std::fmod(elapsedSeconds, kSpinPeriodSeconds));
     }

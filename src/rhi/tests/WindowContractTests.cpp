@@ -2,6 +2,8 @@
 #include "BindingArguments.h"
 #include "RhiTestAccess.h"
 
+#include <origo/core/Require.h>
+
 namespace origo::rhi::tests
 {
     namespace
@@ -59,8 +61,8 @@ namespace origo::rhi::tests
         {
             auto image = Take(window.swapchain.Acquire(kWaitTimeoutNs));
             Check(window.swapchain.ValidateAcquiredImage(window.queue, image));
-            Require(image.GetGeneration() == window.swapchain.GetInfo().generation,
-                    "the acquisition does not match the current swapchain generation");
+            core::Require(image.GetGeneration() == window.swapchain.GetInfo().generation,
+                          "the acquisition does not match the current swapchain generation");
 
             constexpr rhi::AccessScope kColorWrite{rhi::PipelineStage::ColorAttachmentOutput,
                                                    rhi::Access::ColorAttachmentWrite};
@@ -77,15 +79,15 @@ namespace origo::rhi::tests
 
         void Present(Window& window, rhi::PresentableImage&& image)
         {
-            Require(Take(window.swapchain.Present(std::move(image))) ==
-                        rhi::PresentStatus::Presented,
-                    "expected a successful presentation");
+            core::Require(Take(window.swapchain.Present(std::move(image))) ==
+                              rhi::PresentStatus::Presented,
+                          "expected a successful presentation");
         }
 
         void Confirm(rhi::Queue& queue, rhi::SyncPoint point)
         {
-            Require(Take(queue.Wait(point, kWaitTimeoutNs)) == CompletionStatus::Completed,
-                    "the submitted frame did not complete");
+            core::Require(Take(queue.Wait(point, kWaitTimeoutNs)) == CompletionStatus::Completed,
+                          "the submitted frame did not complete");
         }
 
         rhi::SyncPoint PresentFrame(Window& window, const Color& color)
@@ -99,7 +101,7 @@ namespace origo::rhi::tests
         void WarmUp(Window& window)
         {
             const auto first = PresentFrame(window, kRed);
-            Require(first.GetValue() == kWarmup.point, "unexpected first frame point");
+            core::Require(first.GetValue() == kWarmup.point, "unexpected first frame point");
             Confirm(window.queue, first);
         }
 
@@ -111,16 +113,16 @@ namespace origo::rhi::tests
 
         void RequireFrames(const fake::Gpu& gpu, std::initializer_list<fake::PresentedFrame> frames)
         {
-            Require(std::ranges::equal(gpu.presented, frames),
-                    "unexpected native image, point or clear in the presentation sequence");
+            core::Require(std::ranges::equal(gpu.presented, frames),
+                          "unexpected native image, point or clear in the presentation sequence");
         }
 
         void RequireCompletedPair(const fake::Gpu& gpu, const fake::PresentedFrame& target)
         {
             RequireFrames(gpu, {kWarmup, target});
-            Require(gpu.CountCalls(Operation::Acquire) == 2, "expected two native acquires");
-            Require(gpu.CountCalls(Operation::CreateStorage) == 1,
-                    "the confirmed first frame's command storage was not reused");
+            core::Require(gpu.CountCalls(Operation::Acquire) == 2, "expected two native acquires");
+            core::Require(gpu.CountCalls(Operation::CreateStorage) == 1,
+                          "the confirmed first frame's command storage was not reused");
             RequireCalls(gpu, Operation::Wait, {kWarmup.point, target.point},
                          "work waits did not confirm the two frames in order");
             RequireCalls(gpu, Operation::ShutdownWait, {target.point, target.point},
@@ -136,7 +138,7 @@ namespace origo::rhi::tests
                                    uint64_t outstandingPoint = 0)
         {
             const auto error = std::move(window.swapchain).Shutdown();
-            Require(error.has_value(), "swapchain shutdown did not report the failure");
+            core::Require(error.has_value(), "swapchain shutdown did not report the failure");
             expected.message += std::format(
                 "; last submitted timeline {}, last confirmed timeline {}", submitted, confirmed);
             if (outstanding)
@@ -156,12 +158,13 @@ namespace origo::rhi::tests
 
         void RequireRetainedWindow(const fake::Gpu& gpu)
         {
-            Require(gpu.live.instances == 1, "the native instance did not survive teardown");
-            Require(gpu.live.surfaces == 1, "the native surface did not survive teardown");
-            Require(gpu.live.devices == 1, "the native device did not survive teardown");
-            Require(gpu.live.swapchains == 1 && gpu.live.swapchainImages == 2,
-                    "the native swapchain or its images did not survive teardown");
-            Require(gpu.live.storages == 1, "the native command storage did not survive teardown");
+            core::Require(gpu.live.instances == 1, "the native instance did not survive teardown");
+            core::Require(gpu.live.surfaces == 1, "the native surface did not survive teardown");
+            core::Require(gpu.live.devices == 1, "the native device did not survive teardown");
+            core::Require(gpu.live.swapchains == 1 && gpu.live.swapchainImages == 2,
+                          "the native swapchain or its images did not survive teardown");
+            core::Require(gpu.live.storages == 1,
+                          "the native command storage did not survive teardown");
             RequireNoViolations(gpu);
         }
 
@@ -170,8 +173,8 @@ namespace origo::rhi::tests
             const auto calls = gpu.calls.size();
             RequireError(Take<rhi::RhiError>(window.swapchain.Acquire(kWaitTimeoutNs)), fault);
             RequireError(Take<rhi::RhiError>(window.queue.Begin()), fault);
-            Require(gpu.calls.size() == calls,
-                    "work reached the backend after a latched window fault");
+            core::Require(gpu.calls.size() == calls,
+                          "work reached the backend after a latched window fault");
         }
 
         const rhi::RhiError kRejectedSubmit{"fake submit", "work was not enqueued"};
@@ -188,15 +191,17 @@ namespace origo::rhi::tests
                 auto rejected = Take<rhi::ImageNotEnqueued>(
                     window.queue.Submit(std::move(frame.list), std::move(frame.image)));
                 RequireError(rejected.error, kRejectedSubmit);
-                Require(Identify(rejected.image) == identity,
-                        "submit retry changed the acquire token");
-                Require(gpu.submitted == kWarmup.point, "a rejected submit advanced the timeline");
+                core::Require(Identify(rejected.image) == identity,
+                              "submit retry changed the acquire token");
+                core::Require(gpu.submitted == kWarmup.point,
+                              "a rejected submit advanced the timeline");
 
                 auto sent =
                     Take(window.queue.Submit(std::move(rejected.list), std::move(rejected.image)));
-                Require(Identify(sent.image) == identity, "submit settled a different acquisition");
-                Require(sent.point.GetValue() == kTarget.point,
-                        "submit retry changed the reservation");
+                core::Require(Identify(sent.image) == identity,
+                              "submit settled a different acquisition");
+                core::Require(sent.point.GetValue() == kTarget.point,
+                              "submit retry changed the reservation");
                 Present(window, std::move(sent.image));
                 Confirm(window.queue, sent.point);
                 Close(window);
@@ -221,10 +226,10 @@ namespace origo::rhi::tests
                     auto rejected = Take<rhi::CancelNotEnqueued>(window.swapchain.CancelAcquired(
                         std::move(frame.image), std::move(frame.list)));
                     RequireError(rejected.error, kRejectedSubmit);
-                    Require(Identify(rejected.image) == identity,
-                            "return retry changed the acquire token");
-                    Require(gpu.submitted == kWarmup.point,
-                            "a rejected return advanced the timeline");
+                    core::Require(Identify(rejected.image) == identity,
+                                  "return retry changed the acquire token");
+                    core::Require(gpu.submitted == kWarmup.point,
+                                  "a rejected return advanced the timeline");
 
                     auto retried = window.swapchain.CancelAcquired(std::move(rejected.image),
                                                                    std::move(rejected.list));
@@ -232,16 +237,16 @@ namespace origo::rhi::tests
                     {
                         const auto again = Take<rhi::CancelNotEnqueued>(std::move(retried));
                         RequireError(again.error, kRejectedSubmit);
-                        Require(Identify(again.image) == identity,
-                                "the second failed return changed the acquire token");
+                        core::Require(Identify(again.image) == identity,
+                                      "the second failed return changed the acquire token");
                     }
                     else
                     {
                         auto returned = Take(std::move(retried));
-                        Require(returned.point.GetValue() == kTarget.point,
-                                "return retry changed the reservation");
-                        Require(Identify(returned.image) == identity,
-                                "return settled a different acquisition");
+                        core::Require(returned.point.GetValue() == kTarget.point,
+                                      "return retry changed the reservation");
+                        core::Require(Identify(returned.image) == identity,
+                                      "return settled a different acquisition");
                         Present(window, std::move(returned.image));
                         Confirm(window.queue, returned.point);
                     }
@@ -267,7 +272,8 @@ namespace origo::rhi::tests
             if (exhaust)
             {
                 RequireFrames(gpu, {kWarmup});
-                Require(gpu.CountCalls(Operation::Acquire) == 2, "expected two native acquires");
+                core::Require(gpu.CountCalls(Operation::Acquire) == 2,
+                              "expected two native acquires");
                 RequireCalls(gpu, Operation::ShutdownWait, {1, 1},
                              "teardown waited for a rejected return");
                 RequireClean(gpu);
@@ -301,8 +307,8 @@ namespace origo::rhi::tests
                 auto rejected =
                     Take<rhi::PresentNotEnqueued>(window.swapchain.Present(std::move(sent.image)));
                 RequireError(rejected.error, error);
-                Require(Identify(rejected.image) == identity,
-                        "present retry changed the image token");
+                core::Require(Identify(rejected.image) == identity,
+                              "present retry changed the image token");
                 RequireFrames(gpu, {kWarmup});
                 Present(window, std::move(rejected.image));
                 Confirm(window.queue, sent.point);
@@ -327,7 +333,7 @@ namespace origo::rhi::tests
             auto frame = RecordFrame(window, kCyan);
             const auto identity = Identify(frame.image);
             auto sent = Take(window.queue.Submit(std::move(frame.list), std::move(frame.image)));
-            Require(sent.point.GetValue() == kTarget.point, "unexpected target frame point");
+            core::Require(sent.point.GetValue() == kTarget.point, "unexpected target frame point");
             RequireError(Take<rhi::RhiError>(window.swapchain.Present(std::move(sent.image))),
                          error);
             return {identity, sent.point};
@@ -352,8 +358,8 @@ namespace origo::rhi::tests
                          "the failed present was retried");
             RequireCalls(gpu, Operation::ShutdownWait, {kTarget.point, kTarget.point},
                          "swapchain and device did not each wait for the last frame");
-            Require(gpu.CountCalls(Operation::DrainPresentation) == 1,
-                    "teardown did not drain the returned present");
+            core::Require(gpu.CountCalls(Operation::DrainPresentation) == 1,
+                          "teardown did not drain the returned present");
             RequireClean(gpu);
         }
 
@@ -380,8 +386,8 @@ namespace origo::rhi::tests
                          "the failed present was retried");
             RequireCalls(gpu, Operation::ShutdownWait, {},
                          "teardown waited after an unknown present");
-            Require(gpu.CountCalls(Operation::DrainPresentation) == 0,
-                    "teardown drained presentation after an unknown present");
+            core::Require(gpu.CountCalls(Operation::DrainPresentation) == 0,
+                          "teardown drained presentation after an unknown present");
             RequireRetainedWindow(gpu);
         }
 
@@ -393,15 +399,16 @@ namespace origo::rhi::tests
                 Window window(gpu);
                 WarmUp(window);
                 const auto point = PresentFrame(window, kCyan);
-                Require(Take(window.queue.Wait(point, kWaitTimeoutNs)) == CompletionStatus::Timeout,
-                        "the second frame did not report the scripted timeout");
-                Require(Take(window.queue.Query(point)) == CompletionStatus::Pending,
-                        "a timeout confirmed the second frame");
+                core::Require(Take(window.queue.Wait(point, kWaitTimeoutNs)) ==
+                                  CompletionStatus::Timeout,
+                              "the second frame did not report the scripted timeout");
+                core::Require(Take(window.queue.Query(point)) == CompletionStatus::Pending,
+                              "a timeout confirmed the second frame");
                 Confirm(window.queue, point);
                 Close(window);
             }
             RequireFrames(gpu, {kWarmup, kTarget});
-            Require(gpu.CountCalls(Operation::Acquire) == 2, "expected two native acquires");
+            core::Require(gpu.CountCalls(Operation::Acquire) == 2, "expected two native acquires");
             RequireCalls(gpu, Operation::Wait, {1, 2, 2}, "retry did not confirm the same frame");
             RequireCalls(gpu, Operation::ShutdownWait, {2, 2},
                          "swapchain and device did not each wait for the last frame");
@@ -434,11 +441,11 @@ namespace origo::rhi::tests
                 const auto point = PresentFrame(window, kCyan);
                 if (scenario == ShutdownScenario::AfterWorkTimeouts)
                 {
-                    Require(Take(window.queue.Wait(point, kWaitTimeoutNs)) ==
-                                    CompletionStatus::Timeout &&
-                                Take(window.queue.Wait(point, kWaitTimeoutNs)) ==
-                                    CompletionStatus::Timeout,
-                            "expected two timeouts on the second frame");
+                    core::Require(Take(window.queue.Wait(point, kWaitTimeoutNs)) ==
+                                          CompletionStatus::Timeout &&
+                                      Take(window.queue.Wait(point, kWaitTimeoutNs)) ==
+                                          CompletionStatus::Timeout,
+                                  "expected two timeouts on the second frame");
                     RequireCalls(gpu, Operation::Wait, {1, 2, 2},
                                  "work waited on the wrong points");
                 }
@@ -447,16 +454,17 @@ namespace origo::rhi::tests
                     kTarget.point, kWarmup.point);
                 RequireCalls(gpu, Operation::ShutdownWait, {2, 2},
                              "swapchain did not retry only the last point during teardown");
-                Require(gpu.CountCalls(Operation::Reset) == 1,
-                        "timed-out command storage was reset again");
-                Require(gpu.CountCalls(Operation::DrainPresentation) == (unconfirmed ? 0u : 1u),
-                        "presentation was drained without the required graphics confirmation");
-                Require(gpu.live.swapchains == (unconfirmed ? 1u : 0u),
-                        "the swapchain lifetime did not follow the fallback result");
+                core::Require(gpu.CountCalls(Operation::Reset) == 1,
+                              "timed-out command storage was reset again");
+                core::Require(
+                    gpu.CountCalls(Operation::DrainPresentation) == (unconfirmed ? 0u : 1u),
+                    "presentation was drained without the required graphics confirmation");
+                core::Require(gpu.live.swapchains == (unconfirmed ? 1u : 0u),
+                              "the swapchain lifetime did not follow the fallback result");
                 Check(std::move(window.device).Shutdown());
             }
             RequireFrames(gpu, {kWarmup, kTarget});
-            Require(gpu.CountCalls(Operation::Acquire) == 2, "expected two native acquires");
+            core::Require(gpu.CountCalls(Operation::Acquire) == 2, "expected two native acquires");
             RequireCalls(gpu, Operation::ShutdownWait, {2, 2, 2},
                          "device shutdown did not wait once on the last frame");
             if (unconfirmed)
@@ -488,14 +496,14 @@ namespace origo::rhi::tests
                 RequireShutdownError(window.device, fault, kWarmup.point, kWarmup.point);
             }
             RequireFrames(gpu, {kWarmup});
-            Require(gpu.CountCalls(Operation::Acquire) == 2, "expected two native acquires");
+            core::Require(gpu.CountCalls(Operation::Acquire) == 2, "expected two native acquires");
             RequireCalls(gpu, Operation::Submit, {1, 2}, "unexpected submits after terminal fault");
             if (kind == RhiErrorKind::ExecutionUnknown)
             {
                 RequireCalls(gpu, Operation::ShutdownWait, {},
                              "teardown waited on an unknown execution");
-                Require(gpu.CountCalls(Operation::DrainPresentation) == 0,
-                        "teardown drained presentation after unknown execution");
+                core::Require(gpu.CountCalls(Operation::DrainPresentation) == 0,
+                              "teardown drained presentation after unknown execution");
                 RequireRetainedWindow(gpu);
             }
             else
@@ -517,8 +525,8 @@ namespace origo::rhi::tests
                 WarmUp(window);
                 RequireError(Take<rhi::RhiError>(window.swapchain.Rebuild(kRebuiltExtent)), error);
                 const auto info = window.swapchain.GetInfo();
-                Require(info.generation == 2 && info.extent == kRebuiltExtent,
-                        "the published generation did not remain current");
+                core::Require(info.generation == 2 && info.extent == kRebuiltExtent,
+                              "the published generation did not remain current");
                 if (kind == RhiErrorKind::DeviceLost)
                 {
                     RequireWindowFault(window, gpu, error);
@@ -556,9 +564,9 @@ namespace origo::rhi::tests
                 Confirm(window.queue, release.point);
                 Confirm(window.queue, PresentFrame(window, kRed));
                 auto reacquired = Take(window.swapchain.Acquire(kWaitTimeoutNs));
-                Require(reacquired.GetImageIndex() == returnedIndex &&
-                            reacquired.GetAcquisitionId() != returned.GetAcquisitionId(),
-                        "the same back buffer was not acquired under a new identity");
+                core::Require(reacquired.GetImageIndex() == returnedIndex &&
+                                  reacquired.GetAcquisitionId() != returned.GetAcquisitionId(),
+                              "the same back buffer was not acquired under a new identity");
                 auto list = Take(window.queue.Begin());
                 const auto calls = gpu.CountCalls(Operation::RecordResource);
                 for (const auto* expired : {&frame.image, &returned})
@@ -569,11 +577,11 @@ namespace origo::rhi::tests
                                                 {},
                                                 {rhi::PipelineStage::ColorAttachmentOutput,
                                                  rhi::Access::ColorAttachmentWrite}});
-                    Require(error && error->kind == RhiErrorKind::InvalidUsage,
-                            "an expired acquisition could still record");
+                    core::Require(error && error->kind == RhiErrorKind::InvalidUsage,
+                                  "an expired acquisition could still record");
                 }
-                Require(gpu.CountCalls(Operation::RecordResource) == calls,
-                        "an expired acquisition reached native recording");
+                core::Require(gpu.CountCalls(Operation::RecordResource) == calls,
+                              "an expired acquisition reached native recording");
                 Take(window.queue.Cancel(std::move(list)));
                 auto cleanup = Take<rhi::ReturnedImage>(
                     window.swapchain.CancelAcquired(std::move(reacquired)));
@@ -615,30 +623,31 @@ namespace origo::rhi::tests
                 Check(
                     detail::BindingAccess::RecordCompute(frame.list, {.descriptors = references}));
                 const auto& slot = detail::RhiTestAccess::GetTextureSlot(window.device, target);
-                Require(slot.pendingLayout == sampled && slot.pending,
-                        "sampling did not register the texture in the window batch");
+                core::Require(slot.pendingLayout == sampled && slot.pending,
+                              "sampling did not register the texture in the window batch");
                 buffer.Reset();
                 view.Reset();
                 const auto firstReturnCall = gpu.calls.size();
                 auto returned = Take<rhi::ReturnedImage>(
                     window.swapchain.CancelAcquired(std::move(frame.image), std::move(frame.list)));
-                Require(returned.point.GetValue() == prepared.GetValue() + 1 &&
-                            gpu.live.descriptors == 3 && gpu.live.buffers == 0 &&
-                            gpu.bindings.size() == 1,
-                        "return commands retained the discarded bindless work");
-                Require(!slot.pendingLayout && !slot.pending &&
-                            slot.lastSubmittedUse == prepared.GetValue(),
-                        "image return kept the discarded texture recording");
+                core::Require(returned.point.GetValue() == prepared.GetValue() + 1 &&
+                                  gpu.live.descriptors == 3 && gpu.live.buffers == 0 &&
+                                  gpu.bindings.size() == 1,
+                              "return commands retained the discarded bindless work");
+                core::Require(!slot.pendingLayout && !slot.pending &&
+                                  slot.lastSubmittedUse == prepared.GetValue(),
+                              "image return kept the discarded texture recording");
 
                 const auto returnCalls = std::span(gpu.calls).subspan(firstReturnCall);
                 const auto firstCall = [&](Operation operation)
                 { return std::ranges::find(returnCalls, operation, &fake::Call::operation); };
-                Require(firstCall(Operation::Reset) < firstCall(Operation::DestroyDescriptor) &&
-                            firstCall(Operation::DestroyDescriptor) <
-                                firstCall(Operation::DestroyResource) &&
-                            firstCall(Operation::DestroyResource) < firstCall(Operation::Submit),
-                        "image return did not discard bindless references before reusing the "
-                        "reservation");
+                core::Require(
+                    firstCall(Operation::Reset) < firstCall(Operation::DestroyDescriptor) &&
+                        firstCall(Operation::DestroyDescriptor) <
+                            firstCall(Operation::DestroyResource) &&
+                        firstCall(Operation::DestroyResource) < firstCall(Operation::Submit),
+                    "image return did not discard bindless references before reusing the "
+                    "reservation");
                 Present(window, std::move(returned.image));
                 Confirm(window.queue, returned.point);
                 RequireFrames(gpu, {{1, 0, returned.point.GetValue(), kReturnColor}});

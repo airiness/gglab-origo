@@ -1,5 +1,7 @@
 #include "RhiImpl.h"
 
+#include <origo/core/CheckedArithmetic.h>
+
 #include <limits>
 #include <utility>
 
@@ -323,7 +325,8 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "buffer must use upload or dynamic memory");
         }
-        if (!detail::IsBufferRange(buffer->desc.sizeBytes, offsetBytes, bytes.size()))
+        if (bytes.empty() ||
+            !core::ContainsByteRange(buffer->desc.sizeBytes, offsetBytes, bytes.size()))
         {
             return detail::UsageError(operation, "invalid write range");
         }

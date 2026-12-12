@@ -14,7 +14,7 @@ namespace origo::viewer
     struct WindowOptions
     {
         bool diagnostics = false;
-        bool courtyard = false;
+        bool courtyard = true;
         std::optional<double> animationTime;
         std::optional<CourtyardShot> shot;
     };

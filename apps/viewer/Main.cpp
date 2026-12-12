@@ -1,10 +1,12 @@
 #include "OffscreenCheck.h"
 #include "SceneShaders.h"
 #include "ViewerError.h"
-#include "win32/ExecutableDirectory.h"
 #include "win32/WindowHost.h"
 
+#include <origo/core/Require.h>
+#include <origo/platform/ExecutableDirectory.h>
 #include <origo/rhi/Instance.h>
+#include <origo/rhi/RhiError.h>
 
 #include <charconv>
 #include <cmath>
@@ -43,27 +45,28 @@ namespace origo::viewer
         Options Parse(int argc, char** argv)
         {
             Options options;
+            bool courtyardRequested = false;
             for (int i = 1; i < argc; ++i)
             {
                 const std::string_view arg = argv[i];
                 if (arg == "--backend")
                 {
-                    Require(++i < argc, "expected --backend vulkan|d3d12");
+                    core::Require(++i < argc, "expected --backend vulkan|d3d12");
                     const std::string_view name = argv[i];
-                    Require(name == "vulkan" || name == "d3d12", "unknown backend");
+                    core::Require(name == "vulkan" || name == "d3d12", "unknown backend");
                     options.backend =
                         name == "vulkan" ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
                 }
                 else if (arg == "--adapter")
                 {
-                    Require(++i < argc, "expected an adapter UUID or luid:<hex>");
+                    core::Require(++i < argc, "expected an adapter UUID or luid:<hex>");
                     options.adapter = rhi::ParseAdapterRequest(argv[i]);
-                    Require(options.adapter.has_value(), "invalid adapter UUID or LUID");
+                    core::Require(options.adapter.has_value(), "invalid adapter UUID or LUID");
                 }
                 else if (arg == "--offscreen-check" || arg == "--world-check" ||
                          arg == "--list-adapters" || arg == "--help")
                 {
-                    Require(!options.action, "select only one Viewer action");
+                    core::Require(!options.action, "select only one Viewer action");
                     options.action = arg == "--offscreen-check" ? Action::Offscreen
                                      : arg == "--world-check"   ? Action::World
                                      : arg == "--list-adapters" ? Action::ListAdapters
@@ -75,12 +78,16 @@ namespace origo::viewer
                 }
                 else if (arg == "--courtyard")
                 {
-                    options.window.courtyard = true;
+                    courtyardRequested = true;
+                }
+                else if (arg == "--raster-fixture")
+                {
+                    options.window.courtyard = false;
                 }
                 else if (arg == "--courtyard-shot")
                 {
-                    Require(!options.window.shot && ++i < argc,
-                            "expected one --courtyard-shot overview|reverse|reverse-edited");
+                    core::Require(!options.window.shot && ++i < argc,
+                                  "expected one --courtyard-shot overview|reverse|reverse-edited");
                     const std::string_view name = argv[i];
                     for (const auto shot : {CourtyardShot::Overview, CourtyardShot::Reverse,
                                             CourtyardShot::ReverseEdited})
@@ -91,29 +98,28 @@ namespace origo::viewer
                             break;
                         }
                     }
-                    Require(options.window.shot.has_value(), "unknown courtyard shot");
-                    options.window.courtyard = true;
+                    core::Require(options.window.shot.has_value(), "unknown courtyard shot");
                 }
                 else if (arg == "--capture-offscreen")
                 {
-                    Require(!options.action && ++i < argc,
-                            "expected --capture-offscreen <image.ppm>");
+                    core::Require(!options.action && ++i < argc,
+                                  "expected --capture-offscreen <image.ppm>");
                     options.action = Action::Capture;
                     options.captureImage = argv[i];
-                    Require(options.captureImage.extension() == ".ppm",
-                            "capture image must end in .ppm");
+                    core::Require(options.captureImage.extension() == ".ppm",
+                                  "capture image must end in .ppm");
                 }
                 else if (arg == "--animation-time")
                 {
-                    Require(!options.window.animationTime && ++i < argc,
-                            "expected one --animation-time <seconds>");
+                    core::Require(!options.window.animationTime && ++i < argc,
+                                  "expected one --animation-time <seconds>");
                     const std::string_view text = argv[i];
                     const auto* end = text.data() + text.size();
                     double seconds = 0;
                     const auto parsed = std::from_chars(text.data(), end, seconds);
-                    Require(parsed.ec == std::errc{} && parsed.ptr == end &&
-                                std::isfinite(seconds) && seconds >= 0,
-                            "--animation-time requires finite, nonnegative seconds");
+                    core::Require(parsed.ec == std::errc{} && parsed.ptr == end &&
+                                      std::isfinite(seconds) && seconds >= 0,
+                                  "--animation-time requires finite, nonnegative seconds");
                     options.window.animationTime = seconds;
                 }
                 else
@@ -121,19 +127,24 @@ namespace origo::viewer
                     throw std::runtime_error(std::format("unknown option {}", arg));
                 }
             }
-            Require(!options.adapter || !options.action || options.action == Action::Offscreen ||
-                        options.action == Action::World || options.action == Action::Capture,
-                    "--adapter requires a window or an offscreen run");
-            Require(!options.window.diagnostics || !options.action,
-                    "--window-diagnostics requires a window");
-            Require(options.action != Action::Capture || options.window.shot,
-                    "--capture-offscreen requires --courtyard-shot");
-            Require(!options.window.courtyard || !options.action ||
-                        options.action == Action::Capture,
-                    "the courtyard requires a window or --capture-offscreen");
-            Require(!options.window.animationTime ||
-                        (options.window.courtyard && !options.window.shot),
-                    "--animation-time requires an interactive courtyard");
+            core::Require(!options.adapter || !options.action ||
+                              options.action == Action::Offscreen ||
+                              options.action == Action::World || options.action == Action::Capture,
+                          "--adapter requires a window or an offscreen run");
+            core::Require(!options.window.diagnostics || !options.action,
+                          "--window-diagnostics requires a window");
+            core::Require(options.action != Action::Capture || options.window.shot,
+                          "--capture-offscreen requires --courtyard-shot");
+            core::Require(options.window.courtyard ||
+                              (!options.action && !courtyardRequested && !options.window.shot),
+                          "--raster-fixture requires a window and cannot be combined with "
+                          "--courtyard or --courtyard-shot");
+            core::Require((!courtyardRequested && !options.window.shot) || !options.action ||
+                              options.action == Action::Capture,
+                          "the courtyard requires a window or --capture-offscreen");
+            core::Require(!options.window.animationTime ||
+                              (!options.action && options.window.courtyard && !options.window.shot),
+                          "--animation-time requires an interactive courtyard");
             return options;
         }
 
@@ -168,7 +179,8 @@ namespace origo::viewer
                        "[--backend vulkan|d3d12] "
                        "[--adapter <uuid|luid:hex>]\n"
                        "       origo-viewer --list-adapters [--backend vulkan|d3d12]\n"
-                       "       --courtyard opens the First World reference scene\n"
+                       "       --courtyard opens the First World sculpture courtyard (default)\n"
+                       "       --raster-fixture opens the two-instance raster fixture\n"
                        "       --animation-time <seconds> opens the courtyard paused at a "
                        "fixed pose\n"
                        "       --courtyard-shot overview|reverse|reverse-edited opens a fixed, "
@@ -204,7 +216,8 @@ namespace origo::viewer
             auto selection = rhi::SelectAdapters(std::move(candidates), options.adapter);
             if (selection.attempts.empty() && !options.adapter)
             {
-                std::cerr << Describe(rhi::DescribeSelectionFailure(selection, "Viewer device"))
+                std::cerr << rhi::FormatError(
+                                 rhi::DescribeSelectionFailure(selection, "Viewer device"))
                           << '\n';
                 return kNoAdapter;
             }
@@ -225,7 +238,16 @@ namespace origo::viewer
             std::cout << "ORIGO_VIEWER " << boot.dump() << std::endl;
             try
             {
-                const auto shaderDirectory = GetExecutableDirectory() / "shaders";
+                const auto directory = platform::GetExecutableDirectory();
+                if (const auto* error = std::get_if<std::error_code>(&directory))
+                {
+                    if (*error == std::make_error_code(std::errc::filename_too_long))
+                    {
+                        throw std::runtime_error("Viewer executable path is too long");
+                    }
+                    throw std::system_error(*error, "locate Viewer executable");
+                }
+                const auto shaderDirectory = std::get<std::filesystem::path>(directory) / "shaders";
                 const auto shaders =
                     SceneShaders::Load(shaderDirectory / "SceneShaders",
                                        window || options.action != Action::Offscreen);
@@ -252,13 +274,13 @@ namespace origo::viewer
             {
                 if (const auto error = std::move(device).Shutdown())
                 {
-                    std::cerr << "Viewer cleanup: " << Describe(*error) << '\n';
+                    std::cerr << "Viewer cleanup: " << rhi::FormatError(*error) << '\n';
                 }
                 throw;
             }
             if (const auto error = std::move(device).Shutdown())
             {
-                throw std::runtime_error(Describe(*error));
+                throw std::runtime_error(rhi::FormatError(*error));
             }
             std::cout << "ORIGO_VIEWER {\"event\":\"complete\",\"status\":\"passed\"}\n";
             return 0;

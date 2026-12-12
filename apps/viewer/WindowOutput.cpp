@@ -2,6 +2,9 @@
 
 #include "ViewerError.h"
 
+#include <origo/core/Require.h>
+#include <origo/rhi/RhiError.h>
+
 #include <iostream>
 
 namespace origo::viewer
@@ -18,7 +21,7 @@ namespace origo::viewer
                               bool inspect, devtools::ImGuiRenderer* renderer,
                               const ImDrawData* draws)
     {
-        Require(!IsPending(), "Output submission still holds a swapchain image");
+        core::Require(!IsPending(), "Output submission still holds a swapchain image");
         const auto& publication = view.publication;
         m_SceneSequenceWithoutOutput = publication.sequence;
         m_AcquireStatus.reset();
@@ -36,8 +39,8 @@ namespace origo::viewer
             {target, info.extent, info.format, render::SceneOutputEncoding::Srgb}));
         const auto source = imports.front();
         const auto producer = source.state.get().GetLastUse();
-        Require(producer && producer->GetValue() == publication.point.GetValue(),
-                "Output source point does not match its scene submission");
+        core::Require(producer && producer->GetValue() == publication.point.GetValue(),
+                      "Output source point does not match its scene submission");
         std::optional<devtools::ImGuiDrawPass> overlay;
         if (renderer && draws)
         {
@@ -52,9 +55,9 @@ namespace origo::viewer
         graph.Export(color.version, {rg::Usage::Present}, rg::TextureRange{});
         const auto plan = Take(graph.Compile(kAttachments));
         const auto& ranges = plan.GetResources()[source.resource].initial.ranges;
-        Require(ranges.size() == 1 && ranges.front().contentRevision &&
-                    *ranges.front().contentRevision == view.color.GetContentRevision(),
-                "Output did not import the submitted Scene Color revision");
+        core::Require(ranges.size() == 1 && ranges.front().contentRevision &&
+                          *ranges.front().contentRevision == view.color.GetContentRevision(),
+                      "Output did not import the submitted Scene Color revision");
         auto pending = std::make_unique<OutputSubmission>(
             OutputSubmission{publication.sceneId,
                              publication.sequence,
@@ -78,7 +81,7 @@ namespace origo::viewer
         }
         if (const auto* error = std::get_if<rhi::RhiError>(&acquired))
         {
-            throw std::runtime_error("acquire output submission: " + Describe(*error));
+            throw std::runtime_error("acquire output submission: " + rhi::FormatError(*error));
         }
         m_CancelImage.emplace(std::get<rhi::AcquiredImage>(std::move(acquired)));
         m_Color.emplace(std::move(view.color));
@@ -88,7 +91,7 @@ namespace origo::viewer
         if (const auto* error = std::get_if<rhi::RhiError>(&recorded))
         {
             // The acquisition remains ours on preflight failure.
-            throw std::runtime_error("record output submission: " + Describe(*error));
+            throw std::runtime_error("record output submission: " + rhi::FormatError(*error));
         }
 
         m_CancelImage.reset();
@@ -99,13 +102,14 @@ namespace origo::viewer
         }
         if (const auto& error = m_CancelBatch->GetRecordingError())
         {
-            throw std::runtime_error("record output submission: " + Describe(*error));
+            throw std::runtime_error("record output submission: " + rhi::FormatError(*error));
         }
         auto submission = m_CancelBatch->SubmitWindow(readbacks, captures);
         if (const auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&submission))
         {
             // Return the image through the original batch before recording another frame.
-            throw std::runtime_error("submit output submission: " + Describe(rejected->error));
+            throw std::runtime_error("submit output submission: " +
+                                     rhi::FormatError(rejected->error));
         }
         if (const auto* error = std::get_if<rhi::RhiError>(&submission))
         {
@@ -115,7 +119,7 @@ namespace origo::viewer
                 m_Vertices.reset();
                 m_Color.reset();
             }
-            throw std::runtime_error("submit output submission: " + Describe(*error));
+            throw std::runtime_error("submit output submission: " + rhi::FormatError(*error));
         }
         auto& submitted = std::get<rhi::SubmittedImage>(submission);
         m_Present.emplace(std::move(submitted.image));
@@ -149,7 +153,7 @@ namespace origo::viewer
         m_Present.reset();
         if (const auto* error = std::get_if<rhi::RhiError>(&result))
         {
-            throw std::runtime_error("present output submission: " + Describe(*error));
+            throw std::runtime_error("present output submission: " + rhi::FormatError(*error));
         }
         const auto status = std::get<rhi::PresentStatus>(result);
         m_Rebuild |= status != rhi::PresentStatus::Presented;
@@ -184,7 +188,7 @@ namespace origo::viewer
             }
             if (m_CancelBatch->HasPendingList())
             {
-                throw std::runtime_error(Describe(std::get<rhi::RhiError>(result)));
+                throw std::runtime_error(rhi::FormatError(std::get<rhi::RhiError>(result)));
             }
             m_CancelBatch.reset();
             m_Vertices.reset();
@@ -195,7 +199,7 @@ namespace origo::viewer
             }
             if (const auto* error = std::get_if<rhi::RhiError>(&result))
             {
-                throw std::runtime_error(Describe(*error));
+                throw std::runtime_error(rhi::FormatError(*error));
             }
         }
         else if (m_CancelImage)
@@ -214,12 +218,12 @@ namespace origo::viewer
                 if (error->kind != rhi::RhiErrorKind::DeviceLost &&
                     error->kind != rhi::RhiErrorKind::ExecutionUnknown)
                 {
-                    throw std::runtime_error(Describe(*error));
+                    throw std::runtime_error(rhi::FormatError(*error));
                 }
                 m_CancelImage.reset();
                 m_CancelList.reset();
                 m_Color.reset();
-                throw std::runtime_error(Describe(*error));
+                throw std::runtime_error(rhi::FormatError(*error));
             }
             m_CancelImage.reset();
             m_CancelList.reset();

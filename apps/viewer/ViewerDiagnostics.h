@@ -6,6 +6,11 @@
 
 #include <nlohmann/json.hpp>
 
+namespace origo::render
+{
+    struct SceneProbeValue;
+}
+
 namespace origo::viewer
 {
     inline void Emit(const nlohmann::json& record)
@@ -13,6 +18,7 @@ namespace origo::viewer
         std::cout << "ORIGO_VIEWER " << record.dump() << std::endl;
     }
 
+    [[nodiscard]] nlohmann::json DescribeProbeValue(const render::SceneProbeValue& value);
     [[nodiscard]] nlohmann::json DescribeView(const render::SceneViewDesc& view);
     [[nodiscard]] nlohmann::json DescribeGraph(const rendergraph::GraphSnapshot& graph,
                                                const rendergraph::GraphRunRecord& run);

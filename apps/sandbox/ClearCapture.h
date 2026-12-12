@@ -32,8 +32,6 @@ namespace origo::sandbox
                                                    const ClearColor& color,
                                                    const std::optional<ColorDraw>& draw);
 
-    // The UUID, or "luid:" and the LUID for an adapter without one.
-    std::string FormatAdapterIdentity(const rhi::AdapterInfo& adapter);
     void ReportCaptureError(const rhi::RhiError& error, std::optional<size_t> frameIndex = {});
     ExitCode CaptureFrames(const rhi::Instance& instance, rhi::Device& device,
                            std::span<const ClearColor> colors, uint32_t rowAlignment,

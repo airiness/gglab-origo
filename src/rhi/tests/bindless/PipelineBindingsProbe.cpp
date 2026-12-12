@@ -1,9 +1,12 @@
 #include "BindlessRhiProbe.h"
 #include "BindlessProbeShared.h"
 #include "ContractTestSupport.h"
+#include "DrawProbeSupport.h"
 #include "RhiTestAccess.h"
 
 #include <BindlessProbe/PipelineBindings.h>
+#include <origo/core/Bytes.h>
+#include <origo/core/Require.h>
 #include <origo/shader/ShaderContainer.h>
 
 #include <cstring>
@@ -13,8 +16,10 @@ namespace origo::rhi::test
 {
     namespace
     {
+        using drawprobe::DescribeStage;
+        using drawprobe::FindStage;
+        using drawprobe::TakeShader;
         using tests::Check;
-        using tests::Require;
         using tests::Take;
         namespace ids = shader::ids::BindlessProbe::PipelineBindings;
         static_assert(ids::kDefaultFragmentPassSizeBytes == sizeof(BindlessProbeAbi::PassData) &&
@@ -30,15 +35,6 @@ namespace origo::rhi::test
         constexpr AccessScope kCopyRead{PipelineStage::Copy, Access::CopyRead};
         constexpr AccessScope kCopyWrite{PipelineStage::Copy, Access::CopyWrite};
         constexpr AccessScope kHostRead{PipelineStage::Host, Access::HostRead};
-
-        template <typename T> T TakeShader(std::variant<T, shader::ContainerError> result)
-        {
-            if (const auto* error = std::get_if<shader::ContainerError>(&result))
-            {
-                throw std::runtime_error(std::string(shader::DescribeContainerError(*error)));
-            }
-            return std::get<T>(std::move(result));
-        }
 
         struct Markers
         {
@@ -60,18 +56,16 @@ namespace origo::rhi::test
             {
                 const BindlessProbeAbi::PassData pass{
                     Take(device.GetBindlessIndex(srv.GetHandle())).GetValue(), 0, markers.pass, 0};
-                Check(device.WriteBuffer(constants.GetHandle(), 0,
-                                         std::as_bytes(std::span{&pass, 1})));
+                Check(device.WriteBuffer(constants.GetHandle(), 0, core::Bytes(pass)));
                 const uint32_t value = markers.srv;
-                Check(
-                    device.WriteBuffer(values.GetHandle(), 0, std::as_bytes(std::span{&value, 1})));
+                Check(device.WriteBuffer(values.GetHandle(), 0, core::Bytes(value)));
             }
 
             BindingArguments Bindings(const BindlessProbeAbi::PushData& push,
                                       std::span<const DescriptorReference> descriptors) const
             {
-                return {PassConstants{constants.GetHandle(), 0, kPassSize},
-                        std::as_bytes(std::span{&push, 1}), descriptors};
+                return {PassConstants{constants.GetHandle(), 0, kPassSize}, core::Bytes(push),
+                        descriptors};
             }
 
             void Print(std::string_view label) const
@@ -121,8 +115,8 @@ namespace origo::rhi::test
                 const auto [pass, push, srv] = input.markers;
                 const auto expected =
                     uint32_t{pass} | (uint32_t{push} << 8) | (uint32_t{srv} << 16);
-                Require(actual == expected,
-                        std::format("{} expected 0x{:06x}, got 0x{:06x}", label, expected, actual));
+                core::Require(actual == expected, std::format("{} expected 0x{:06x}, got 0x{:06x}",
+                                                              label, expected, actual));
                 input.Print(label);
             }
 
@@ -178,10 +172,11 @@ namespace origo::rhi::test
                     {
                         const size_t offset =
                             size_t{y} * footprint.rowPitchBytes + x * expected.size();
-                        Require(std::ranges::equal(
-                                    mapped.GetBytes().subspan(offset, expected.size()), expected),
-                                std::format("{} pixel ({},{}) differs from ({},{},{},255)", label,
-                                            x, y, pass, push, srv));
+                        core::Require(
+                            std::ranges::equal(mapped.GetBytes().subspan(offset, expected.size()),
+                                               expected),
+                            std::format("{} pixel ({},{}) differs from ({},{},{},255)", label, x, y,
+                                        pass, push, srv));
                     }
                 }
                 input.Print(label);
@@ -196,9 +191,9 @@ namespace origo::rhi::test
         void SubmitAndWait(Queue& queue, CommandList&& list, std::string_view sequence)
         {
             const auto point = Take(queue.Submit(std::move(list)));
-            Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
-                        CompletionStatus::Completed,
-                    std::format("{} timed out", sequence));
+            core::Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
+                              CompletionStatus::Completed,
+                          std::format("{} timed out", sequence));
             std::cout << sequence << " completed at graphics timeline " << point.GetValue() << '\n';
         }
     }
@@ -207,37 +202,20 @@ namespace origo::rhi::test
     {
         const auto container = TakeShader(shader::ShaderContainer::Open(bytes));
         const auto strategy = device.GetBindlessInfo()->strategy;
-        const bool vulkan = strategy == BindlessStrategy::VulkanMutableV1;
+        constexpr shader::ShaderIdentity identity{ids::kProgramId, ids::kLayoutSignature};
         const auto find = [&](shader::ShaderStage stage)
-        {
-            return TakeShader(container.FindEntry(
-                {ids::kProgramId, ids::kLayoutSignature},
-                {vulkan ? shader::TargetProfile::VulkanSpirv16 : shader::TargetProfile::D3d12Sm66,
-                 vulkan ? shader::BindingStrategy::VulkanMutableV1
-                        : shader::BindingStrategy::D3d12DirectV1,
-                 ids::kDefaultVariantId, stage}));
-        };
-        const auto stage =
-            [&](const shader::ShaderEntry& entry, ShaderStage kind, uint32_t pass, uint32_t push)
-        {
-            return PipelineShader{kind,
-                                  vulkan ? ShaderProfile::VulkanSpirv16 : ShaderProfile::D3d12Sm66,
-                                  strategy,
-                                  entry.entryPoint,
-                                  entry.bytecode,
-                                  pass,
-                                  push};
-        };
+        { return FindStage(container, identity, ids::kDefaultVariantId, stage, strategy); };
         const auto cs = find(shader::ShaderStage::Compute);
         const auto compute = Take(device.CreateComputePipeline(
-            {stage(cs, ShaderStage::Compute, ids::kDefaultComputePassSizeBytes,
-                   ids::kDefaultComputePushSizeBytes),
+            {DescribeStage(cs, ShaderStage::Compute, strategy, ids::kDefaultComputePassSizeBytes,
+                           ids::kDefaultComputePushSizeBytes),
              cs.threadGroupSize}));
         const auto graphics = Take(device.CreateGraphicsPipeline(
-            {stage(find(shader::ShaderStage::Vertex), ShaderStage::Vertex,
-                   ids::kDefaultVertexPassSizeBytes, ids::kDefaultVertexPushSizeBytes),
-             stage(find(shader::ShaderStage::Fragment), ShaderStage::Fragment,
-                   ids::kDefaultFragmentPassSizeBytes, ids::kDefaultFragmentPushSizeBytes)}));
+            {DescribeStage(find(shader::ShaderStage::Vertex), ShaderStage::Vertex, strategy,
+                           ids::kDefaultVertexPassSizeBytes, ids::kDefaultVertexPushSizeBytes),
+             DescribeStage(find(shader::ShaderStage::Fragment), ShaderStage::Fragment, strategy,
+                           ids::kDefaultFragmentPassSizeBytes,
+                           ids::kDefaultFragmentPushSizeBytes)}));
 
         auto& queue = device.GetGraphicsQueue();
         const DispatchWork a(device, {17, 33, 65});
@@ -258,8 +236,8 @@ namespace origo::rhi::test
         b.Verify(device, resultB, "Dispatch B");
 
         auto second = Take(queue.Begin());
-        Require(&detail::RhiTestAccess::GetCommands(queue) == storage,
-                "Second list did not reuse the completed command storage");
+        core::Require(&detail::RhiTestAccess::GetCommands(queue) == storage,
+                      "Second list did not reuse the completed command storage");
         const auto pixelsC = drawC.Record(second, graphics.GetHandle());
         const auto resultC = c.Record(second, compute.GetHandle());
         const auto pixelsD = drawD.Record(second, graphics.GetHandle());

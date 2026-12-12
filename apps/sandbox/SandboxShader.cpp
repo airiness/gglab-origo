@@ -1,31 +1,32 @@
 #include "SandboxShader.h"
 
-#include "ExecutableDirectory.h"
+#include <origo/core/BinaryFile.h>
+#include <origo/platform/ExecutableDirectory.h>
 
-#include <fstream>
-#include <iterator>
+#include <utility>
 
 namespace origo::sandbox
 {
 #if ORIGO_SANDBOX_HAS_TRIANGLE
-    std::variant<std::shared_ptr<const std::string>, rhi::RhiError>
+    std::variant<std::shared_ptr<const std::vector<std::byte>>, rhi::RhiError>
     LoadShaderBytes(const std::filesystem::path& artifact)
     {
-        std::error_code error;
-        const auto directory = GetExecutableDirectory(error);
-        if (error)
+        const auto directory = platform::GetExecutableDirectory();
+        if (const auto* error = std::get_if<std::error_code>(&directory))
         {
-            return rhi::RhiError{"locate sandbox executable", error.message(), {}};
+            return rhi::RhiError{"locate sandbox executable", error->message(), {}};
         }
-        const auto path = directory / "shaders" / artifact;
+        const auto path = std::get<std::filesystem::path>(directory) / "shaders" / artifact;
         const auto operation = "load " + path.filename().string();
-        std::ifstream stream(path, std::ios::binary);
-        if (!stream)
+        auto loaded = core::ReadBinaryFile(path);
+        if (const auto* failure = std::get_if<core::BinaryFileError>(&loaded))
         {
-            return rhi::RhiError{operation, "cannot open " + path.string(), {}};
+            const char* message =
+                *failure == core::BinaryFileError::Open ? "cannot open " : "cannot read ";
+            return rhi::RhiError{operation, message + path.string(), {}};
         }
-        return std::make_shared<const std::string>(std::istreambuf_iterator<char>{stream},
-                                                   std::istreambuf_iterator<char>{});
+        return std::make_shared<const std::vector<std::byte>>(
+            std::get<std::vector<std::byte>>(std::move(loaded)));
     }
 
     std::variant<GraphicsShader, rhi::RhiError> LoadGraphicsShader(const ShaderProgram& program,
@@ -36,9 +37,10 @@ namespace origo::sandbox
         {
             return *error;
         }
-        auto bytes = std::get<std::shared_ptr<const std::string>>(std::move(loaded));
+        GraphicsShader result{
+            std::get<std::shared_ptr<const std::vector<std::byte>>>(std::move(loaded))};
         const auto operation = "load " + program.artifact.filename().string();
-        const auto opened = shader::ShaderContainer::Open(std::as_bytes(std::span(*bytes)));
+        const auto opened = shader::ShaderContainer::Open(*result.bytes);
         if (const auto* failure = std::get_if<shader::ContainerError>(&opened))
         {
             return rhi::RhiError{
@@ -46,7 +48,6 @@ namespace origo::sandbox
         }
         const bool vulkan = binding == rhi::BindlessStrategy::VulkanMutableV1;
         const auto& container = std::get<shader::ShaderContainer>(opened);
-        GraphicsShader result{std::move(bytes)};
         for (const bool vertex : {true, false})
         {
             const auto found = container.FindEntry(

@@ -1,6 +1,7 @@
 #include "RhiImpl.h"
 #include "BindingArguments.h"
 
+#include <origo/core/CheckedArithmetic.h>
 #include <origo/core/EnumFlags.h>
 
 #include <algorithm>
@@ -208,7 +209,7 @@ namespace origo::rhi
                 return detail::UsageError(operation, "unsupported offset or row pitch");
             }
             const uint64_t size = detail::GetCopySize(texture, layout.rowPitchBytes);
-            if (!detail::IsBufferRange(buffer.sizeBytes, layout.offsetBytes, size))
+            if (size == 0 || !core::ContainsByteRange(buffer.sizeBytes, layout.offsetBytes, size))
             {
                 return detail::UsageError(operation, "copy layout exceeds the buffer");
             }
@@ -642,10 +643,11 @@ namespace origo::rhi
                 return std::move(*error);
             }
         }
-        if (!detail::IsBufferRange(from->desc.sizeBytes, region.sourceOffsetBytes,
-                                   region.sizeBytes) ||
-            !detail::IsBufferRange(to->desc.sizeBytes, region.destinationOffsetBytes,
-                                   region.sizeBytes))
+        if (region.sizeBytes == 0 ||
+            !core::ContainsByteRange(from->desc.sizeBytes, region.sourceOffsetBytes,
+                                     region.sizeBytes) ||
+            !core::ContainsByteRange(to->desc.sizeBytes, region.destinationOffsetBytes,
+                                     region.sizeBytes))
         {
             return detail::UsageError(operation, "invalid copy range");
         }

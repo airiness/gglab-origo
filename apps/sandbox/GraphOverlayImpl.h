@@ -11,7 +11,6 @@
 #include <origo/rhi/Device.h>
 
 #include <array>
-#include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -28,7 +27,6 @@ namespace origo::sandbox
         inline constexpr std::array<uint8_t, 4> kBackground{32, 64, 96, 255};
         inline constexpr rg::ExecutionCapabilities kAttachments{.attachmentLoadStore = true};
 
-        void Require(bool success, const char* message);
         void Check(const std::optional<rhi::RhiError>& error);
 
         template <typename T, typename... Other> T Take(std::variant<T, Other...> value)
@@ -49,11 +47,6 @@ namespace origo::sandbox
                 }
             }
             return std::get<T>(std::move(value));
-        }
-
-        template <typename T> auto Bytes(const T& input)
-        {
-            return std::as_bytes(std::span{&input, 1});
         }
 
         void Wait(rhi::Device& device, rhi::SyncPoint point);

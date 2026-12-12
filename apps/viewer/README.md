@@ -1,28 +1,26 @@
 # Origo Viewer
 
-The standalone reference Viewer renders two instances of a shared mesh in a Win32 window.
-In the viewport, left-drag to orbit, middle- or right-drag to pan, and scroll to zoom.
-**Reset camera** restores the initial view. Pointer input over the property panel edits the UI
-instead of moving the camera.
+The standalone Viewer opens the First World sculpture courtyard in a Win32 window by default.
+The scene has a standing torus, blocks and spheres on three plinths, and a paved ground. The
+initial camera looks across the courtyard at an angle. Left-drag to orbit, middle- or right-drag
+to pan, and scroll to zoom. **Reset camera** restores the initial view. The property panel captures
+pointer input over its controls.
 
-Select **Right**, enter **5** in the **X** translation field, and choose **Apply**. The mesh moves,
-the last edit shows a 112-byte upload, and the GPU readback reports Right's transformed point
-at `(6, 2, 3, 1)` while Left stays at `(-1, 2, 3, 1)`. Use **Raster enabled** to hide the selected
-instance, or pick **Default**, **Red**, or **Green** for either section. **Read GPU** requests a
-fresh probe group. **Inspect graphs** shows both submissions; select **Output source** in the
-scene inspector to see which scene submission produced the color used by the last output.
-
-Pass `--courtyard` to open the First World sculpture courtyard instead of the two-instance
-fixture. The scene has a standing torus, blocks and spheres on three plinths, and a paved ground.
-Its initial camera is oblique. Select a sculpture in the list to edit its position, visibility or
-section colors. The courtyard uses ambient light and one shadowless directional light. Clear
-**Directional light** to compare against unlit base colors. The default two-instance fixture
-remains unlit.
+Select a sculpture in the list to edit its position, visibility, or section colors. The courtyard
+uses ambient light and one shadowless directional light. Clear **Directional light** to compare
+against unlit base colors. **Read GPU** requests a fresh probe group. In **Inspect graphs**, select
+**Output source** to see which scene submission produced the color used by the last output.
 
 The amber block makes one turn every 16 seconds. Selecting it holds its current pose so you can
 edit its translation; selecting another instance resumes playback from that pose. Clear
 **Animate sculpture** to keep it paused regardless of selection. To reproduce a pose, launch with
-`--courtyard --animation-time 2` (seconds). The Viewer starts paused; re-enable playback to resume.
+`--animation-time 2`. The Viewer starts paused at two seconds. Re-enable playback to resume.
+
+Pass `--raster-fixture` to open the unlit two-instance fixture. Select **Right**, enter **5** in the
+**X** translation field, and choose **Apply**. The mesh moves, the last edit shows a 112-byte upload,
+and the GPU readback reports Right's transformed point at `(6, 2, 3, 1)` while Left stays at
+`(-1, 2, 3, 1)`. Use **Raster enabled** to hide the selected instance, or pick **Default**, **Red**,
+or **Green** for either section.
 
 ## Build and run
 
@@ -33,9 +31,9 @@ cmake --preset windows-vs2026-x64 -B build/viewer-standalone `
     -DORIGO_BUILD_VIEWER=ON -DORIGO_BUILD_SANDBOX=OFF -DORIGO_BUILD_SHADER_SAMPLE=OFF `
     -DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON
 cmake --build build/viewer-standalone --config Develop --target origo-viewer
-.\build\viewer-standalone\Develop\origo-viewer.exe --backend vulkan
+.\build\viewer-standalone\Develop\origo-viewer.exe
 .\build\viewer-standalone\Develop\origo-viewer.exe --backend d3d12
-.\build\viewer-standalone\Develop\origo-viewer.exe --backend vulkan --courtyard
+.\build\viewer-standalone\Develop\origo-viewer.exe --raster-fixture
 ```
 
 Use the `windows-x64` configure preset for VS 2022. Run `open-vs.bat viewer` to open the
@@ -48,10 +46,11 @@ relative to the executable. Keep both directories next to the executable along w
 
 ## Verification
 
-The window checker drives the camera and property controls, compares GPU probes with their scene
-and output submissions, and exercises resize, minimize, restore, and close. It saves a native
-validation log and a JSON manifest with shader and executable hashes. Pass `--window-pixels` to
-also sample the Win32 window's composed client image. Each backend needs a new output directory.
+The window checker uses the two-instance fixture to drive the camera and property controls, compare
+GPU probes with their scene and output submissions, and exercise resize, minimize, restore, and
+close. It saves a native validation log and a JSON manifest with shader and executable hashes.
+Pass `--window-pixels` to also sample the Win32 window's composed client image. Each backend needs
+a new output directory.
 
 ```powershell
 python -B apps/viewer/tests/run_window_check.py `
@@ -63,10 +62,10 @@ python -B apps/viewer/tests/run_window_check.py `
 ctest --test-dir build/viewer-standalone -C Develop -R 'origo-viewer-(window-settlement|courtyard-(assembly|animation))' --output-on-failure
 ```
 
-Add `--courtyard` to either Python command, with a fresh output directory, to verify the courtyard
-instead. It starts at a fixed pose to check shared mesh residency, the ring opening, and lit and
-unlit section colors. Then it edits the amber block, plays and pauses the animation, and checks
-that the GPU pose follows the same instance without re-uploading geometry.
+Add `--courtyard` to either Python command, with a fresh output directory, to verify the default
+courtyard. The checker starts it at a fixed pose to check shared mesh residency, the ring opening,
+and lit and unlit section colors. Then it edits the amber block, plays and pauses the animation,
+and checks that the GPU pose follows the same instance without re-uploading geometry.
 
 Pass `--offscreen-check` to run the fixed GPU scene sequence without a window.
 

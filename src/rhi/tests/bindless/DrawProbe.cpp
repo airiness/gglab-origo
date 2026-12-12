@@ -4,6 +4,7 @@
 
 #include <BindlessProbe/DrawSystemValues.h>
 #include <BindlessProbe/DrawVertexCounts.h>
+#include <origo/core/Require.h>
 #include <origo/shader/ShaderContainer.h>
 
 #include <iostream>
@@ -14,7 +15,6 @@ namespace origo::rhi::test
     {
         using detail::RhiTestAccess;
         using tests::Check;
-        using tests::Require;
         using tests::Take;
         namespace counts = shader::ids::BindlessProbe::DrawVertexCounts;
         namespace systemValues = shader::ids::BindlessProbe::DrawSystemValues;
@@ -161,11 +161,11 @@ namespace origo::rhi::test
         {
             const auto recording = RhiTestAccess::GetRecordingState(queue);
             owner.Reset();
-            Require(RhiTestAccess::GetRecordingState(queue) == recording && slot.pending &&
-                        slot.pendingLayout == ImageLayout::ColorAttachment &&
-                        slot.state == detail::ResourceState::Retiring && slot.backend &&
-                        NativeColorAttachmentDestructions() == 0,
-                    "resetting the color owner disturbed its active recording interval");
+            core::Require(RhiTestAccess::GetRecordingState(queue) == recording && slot.pending &&
+                              slot.pendingLayout == ImageLayout::ColorAttachment &&
+                              slot.state == detail::ResourceState::Retiring && slot.backend &&
+                              NativeColorAttachmentDestructions() == 0,
+                          "resetting the color owner disturbed its active recording interval");
         }
 
         void RejectRetiredAttachment(Queue& queue, TextureHandle image, BufferHandle readback,
@@ -174,24 +174,24 @@ namespace origo::rhi::test
             auto list = Take(queue.Begin());
             const auto recording = RhiTestAccess::GetRecordingState(queue);
             const auto begin = list.BeginRendering(image, {});
-            Require(begin && begin->kind == RhiErrorKind::InvalidUsage &&
-                        begin->message == "texture handle or acquisition is invalid" &&
-                        RhiTestAccess::GetRecordingState(queue) == recording,
-                    "BeginRendering accepted the retired handle or changed the batch");
+            core::Require(begin && begin->kind == RhiErrorKind::InvalidUsage &&
+                              begin->message == "texture handle or acquisition is invalid" &&
+                              RhiTestAccess::GetRecordingState(queue) == recording,
+                          "BeginRendering accepted the retired handle or changed the batch");
             const auto barrier =
                 list.Barrier(image, {ImageLayout::ColorAttachment, ImageLayout::CopySource,
                                      kColorWrite, kCopyRead});
-            Require(barrier && barrier->kind == RhiErrorKind::InvalidUsage &&
-                        barrier->message == "texture handle or acquisition is invalid" &&
-                        RhiTestAccess::GetRecordingState(queue) == recording,
-                    "Barrier accepted the retired handle or changed the batch");
+            core::Require(barrier && barrier->kind == RhiErrorKind::InvalidUsage &&
+                              barrier->message == "texture handle or acquisition is invalid" &&
+                              RhiTestAccess::GetRecordingState(queue) == recording,
+                          "Barrier accepted the retired handle or changed the batch");
             const auto copy = Take<RhiError>(list.CopyTextureToBuffer(image, readback, layout));
-            Require(copy.kind == RhiErrorKind::InvalidUsage &&
-                        copy.message == "copy resource handle is invalid" &&
-                        RhiTestAccess::GetRecordingState(queue) == recording,
-                    "CopyTextureToBuffer accepted the retired handle or changed the batch");
-            Require(!Take(queue.Cancel(std::move(list))),
-                    "retired-handle rejection required a submission");
+            core::Require(copy.kind == RhiErrorKind::InvalidUsage &&
+                              copy.message == "copy resource handle is invalid" &&
+                              RhiTestAccess::GetRecordingState(queue) == recording,
+                          "CopyTextureToBuffer accepted the retired handle or changed the batch");
+            core::Require(!Take(queue.Cancel(std::move(list))),
+                          "retired-handle rejection required a submission");
             std::cout
                 << "Retired handle rejected by BeginRendering, Barrier, and CopyTextureToBuffer\n";
         }
@@ -199,10 +199,10 @@ namespace origo::rhi::test
         void CheckPendingColorAttachmentUse(Queue& queue, SyncPoint point,
                                             const detail::TextureSlot& slot)
         {
-            Require(Take(queue.Query(point)) == CompletionStatus::Pending && !slot.pending &&
-                        !slot.pendingLayout && slot.lastSubmittedUse == point.GetValue() &&
-                        slot.backend && NativeColorAttachmentDestructions() == 0,
-                    "the retired attachment did not keep only its submitted use");
+            core::Require(Take(queue.Query(point)) == CompletionStatus::Pending && !slot.pending &&
+                              !slot.pendingLayout && slot.lastSubmittedUse == point.GetValue() &&
+                              slot.backend && NativeColorAttachmentDestructions() == 0,
+                          "the retired attachment did not keep only its submitted use");
             std::cout << "Color attachment pending timeline " << point.GetValue()
                       << ", native destructions 0\n";
         }
@@ -211,11 +211,11 @@ namespace origo::rhi::test
                                         const detail::TextureSlot& slot)
         {
             gate.Release();
-            Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
-                        CompletionStatus::Completed,
-                    "timed out waiting for the last color attachment use");
-            Require(!slot.backend && NativeColorAttachmentDestructions() == 1,
-                    "the last completion did not destroy the native attachment exactly once");
+            core::Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
+                              CompletionStatus::Completed,
+                          "timed out waiting for the last color attachment use");
+            core::Require(!slot.backend && NativeColorAttachmentDestructions() == 1,
+                          "the last completion did not destroy the native attachment exactly once");
             std::cout << "Color attachment completed timeline " << point.GetValue()
                       << ", native destructions 1\n";
         }
@@ -267,8 +267,8 @@ namespace origo::rhi::test
             Check(earlier.Barrier(image, {ImageLayout::CopySource, ImageLayout::ColorAttachment,
                                           kCopyRead, kColorWrite}));
             const auto point = Take(queue.Submit(std::move(earlier)));
-            Require(Take(queue.Query(point)) == CompletionStatus::Pending,
-                    "the earlier attachment use bypassed the queue gate");
+            core::Require(Take(queue.Query(point)) == CompletionStatus::Pending,
+                          "the earlier attachment use bypassed the queue gate");
 
             auto current = Take(queue.Begin());
             Check(current.BeginRendering(image, {1, 0, 1, 1}));
@@ -278,8 +278,8 @@ namespace origo::rhi::test
                 Check(current.Draw(pipeline, {}, TriangleDraw(kVerticesPerTriangle)));
             }
             Check(current.EndRendering());
-            Require(!Take(queue.Cancel(std::move(current))),
-                    "cancelling an offscreen batch required a submission");
+            core::Require(!Take(queue.Cancel(std::move(current))),
+                          "cancelling an offscreen batch required a submission");
             CheckPendingColorAttachmentUse(queue, point, slot);
             RejectRetiredAttachment(queue, image, readback, layout);
             CompleteColorAttachmentUse(queue, *gate, point, slot);
@@ -307,9 +307,9 @@ namespace origo::rhi::test
                 Take(list.CopyTextureToBuffer(image, buffer, {0, footprint.rowPitchBytes}));
             Check(list.Barrier(buffer, kCopyWrite, kHostRead));
             const auto submitted = Take(queue.Submit(std::move(list)));
-            Require(Take(queue.Wait(submitted, detail::kGraphicsWaitTimeoutNs)) ==
-                        CompletionStatus::Completed,
-                    "draw system values probe timed out");
+            core::Require(Take(queue.Wait(submitted, detail::kGraphicsWaitTimeoutNs)) ==
+                              CompletionStatus::Completed,
+                          "draw system values probe timed out");
 
             struct Sample
             {
@@ -331,8 +331,8 @@ namespace origo::rhi::test
                     draw.firstVertex, draw.firstInstance, sample.x, sample.y,
                     std::to_integer<unsigned>(pixel[0]), std::to_integer<unsigned>(pixel[1]),
                     std::to_integer<unsigned>(pixel[2]), std::to_integer<unsigned>(pixel[3]));
-                Require(std::ranges::equal(pixel, std::as_bytes(std::span{sample.color})),
-                        result + " did not match the expected color");
+                core::Require(std::ranges::equal(pixel, std::as_bytes(std::span{sample.color})),
+                              result + " did not match the expected color");
                 std::cout << result << '\n';
             }
         }
@@ -372,9 +372,9 @@ namespace origo::rhi::test
             source = kCopyRead;
         }
         const auto submitted = Take(queue.Submit(std::move(list)));
-        Require(Take(queue.Wait(submitted, detail::kGraphicsWaitTimeoutNs)) ==
-                    CompletionStatus::Completed,
-                "vertex count probe timed out");
+        core::Require(Take(queue.Wait(submitted, detail::kGraphicsWaitTimeoutNs)) ==
+                          CompletionStatus::Completed,
+                      "vertex count probe timed out");
         for (uint32_t index = 0; index < kVertexCounts; ++index)
         {
             const auto mapping =
@@ -416,9 +416,9 @@ namespace origo::rhi::test
         auto pipelineDesc = LoadPipelineDesc(device, bytes, kVertexCountProgram);
         const auto colorOnly = Take(device.CreateGraphicsPipeline(pipelineDesc));
         pipelineDesc.depthFormat = TextureFormat::Rgba8Unorm;
-        Require(Take<RhiError>(device.CreateGraphicsPipeline(pipelineDesc)).kind ==
-                    RhiErrorKind::InvalidUsage,
-                "accepted a color format in the pipeline depth slot");
+        core::Require(Take<RhiError>(device.CreateGraphicsPipeline(pipelineDesc)).kind ==
+                          RhiErrorKind::InvalidUsage,
+                      "accepted a color format in the pipeline depth slot");
         pipelineDesc.depthFormat = TextureFormat::D32Float;
         const auto depthPipeline = Take(device.CreateGraphicsPipeline(pipelineDesc));
         pipelineDesc.colorFormat = TextureFormat::Bgra8Unorm;
@@ -433,9 +433,9 @@ namespace origo::rhi::test
         const auto wrongExtent = Take(device.CreateTexture(largerDepth));
         const auto image = target.GetHandle();
         const auto z = depth.GetHandle();
-        Require(Take<RhiError>(device.CreateSampledTextureView(z)).kind ==
-                    RhiErrorKind::InvalidUsage,
-                "created a sampled view of D32");
+        core::Require(Take<RhiError>(device.CreateSampledTextureView(z)).kind ==
+                          RhiErrorKind::InvalidUsage,
+                      "created a sampled view of D32");
 
         const auto footprint = Take(device.GetCopyFootprint(kTarget));
         const auto readback = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
@@ -449,10 +449,11 @@ namespace origo::rhi::test
         {
             const auto before = RhiTestAccess::GetRecordingState(queue);
             const auto error = attempt();
-            Require(error && error->kind == RhiErrorKind::InvalidUsage && error->message == message,
-                    std::string(message));
-            Require(RhiTestAccess::GetRecordingState(queue) == before,
-                    "rejected depth operation changed the recording state");
+            core::Require(error && error->kind == RhiErrorKind::InvalidUsage &&
+                              error->message == message,
+                          std::string(message));
+            core::Require(RhiTestAccess::GetRecordingState(queue) == before,
+                          "rejected depth operation changed the recording state");
         };
         rejected([&] { return list.BeginRendering(z, {}); },
                  "target must have color attachment usage");
@@ -463,10 +464,10 @@ namespace origo::rhi::test
         rejected([&] { return list.CopyBufferToTexture(upload.GetHandle(), z, layout); },
                  "unsupported buffer to texture copy usages");
         const auto before = RhiTestAccess::GetRecordingState(queue);
-        Require(Take<RhiError>(list.CopyTextureToBuffer(z, buffer, layout)).kind ==
-                        RhiErrorKind::InvalidUsage &&
-                    RhiTestAccess::GetRecordingState(queue) == before,
-                "D32 readback copy was accepted or changed the recording state");
+        core::Require(Take<RhiError>(list.CopyTextureToBuffer(z, buffer, layout)).kind ==
+                              RhiErrorKind::InvalidUsage &&
+                          RhiTestAccess::GetRecordingState(queue) == before,
+                      "D32 readback copy was accepted or changed the recording state");
 
         Check(list.Barrier(
             image, {ImageLayout::Undefined, ImageLayout::ColorAttachment, {}, kColorWrite}));
@@ -483,26 +484,27 @@ namespace origo::rhi::test
         Check(list.BeginRendering(image, {0, 0, 0, 1}, z));
         const auto active = RhiTestAccess::GetRecordingState(queue);
         const auto& depthSlot = RhiTestAccess::GetTextureSlot(device, z);
-        Require(active.depthAttachment == &depthSlot && depthSlot.pending &&
-                    depthSlot.pendingLayout == ImageLayout::DepthAttachment,
-                "D32 was not tracked as an active batch reference");
+        core::Require(active.depthAttachment == &depthSlot && depthSlot.pending &&
+                          depthSlot.pendingLayout == ImageLayout::DepthAttachment,
+                      "D32 was not tracked as an active batch reference");
         rejected([&] { return list.Draw(colorOnly.GetHandle(), {}, draw); },
                  "pipeline depth format differs from the active attachment");
         rejected([&] { return list.Draw(otherColor.GetHandle(), {}, draw); },
                  "pipeline format differs from the active attachment");
         Check(list.Draw(depthPipeline.GetHandle(), {}, draw));
         Check(list.EndRendering());
-        Require(!RhiTestAccess::GetRecordingState(queue).depthAttachment && depthSlot.pending &&
-                    depthSlot.pendingLayout == ImageLayout::DepthAttachment,
-                "EndRendering lost the batch depth reference or left an active attachment");
+        core::Require(!RhiTestAccess::GetRecordingState(queue).depthAttachment &&
+                          depthSlot.pending &&
+                          depthSlot.pendingLayout == ImageLayout::DepthAttachment,
+                      "EndRendering lost the batch depth reference or left an active attachment");
         Check(list.Barrier(image, {ImageLayout::ColorAttachment, ImageLayout::CopySource,
                                    kColorWrite, kCopyRead}));
         const auto record = Take(list.CopyTextureToBuffer(image, buffer, layout));
         Check(list.Barrier(buffer, kCopyWrite, kHostRead));
         const auto point = Take(queue.Submit(std::move(list)));
-        Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
-                    CompletionStatus::Completed,
-                "D32 draw timed out");
+        core::Require(Take(queue.Wait(point, detail::kGraphicsWaitTimeoutNs)) ==
+                          CompletionStatus::Completed,
+                      "D32 draw timed out");
         CheckPixels(Take(device.MapReadback(buffer, record)), kVerticesPerTriangle);
         std::cout << "D32 draw and attachment mismatch checks passed\n";
     }

@@ -1,11 +1,13 @@
 #include "SharedLayout.h"
 
-#include "Fnv1a.h"
-
 #include "Manifest.h"
 
-#include <limits>
+#include <origo/core/CheckedArithmetic.h>
+#include <origo/core/Fnv1a.h>
+#include <origo/core/Require.h>
+
 #include <optional>
+#include <span>
 #include <stdexcept>
 
 namespace origo::shaderc
@@ -15,6 +17,8 @@ namespace origo::shaderc
         using Kind = slang::TypeReflection::Kind;
         using Type = slang::TypeLayoutReflection;
         constexpr std::uint64_t kScalarSize = 4;
+        constexpr char kSizeOverflow[] = "Shared layout size overflows";
+        constexpr char kStrideOverflow[] = "Shared layout stride overflows";
 
         std::uint64_t FixedSize(std::size_t value, std::string_view path)
         {
@@ -23,24 +27,6 @@ namespace origo::shaderc
                 throw std::runtime_error(std::string(path) + " has an unknown or unbounded size");
             }
             return value;
-        }
-
-        std::uint64_t Add(std::uint64_t a, std::uint64_t b)
-        {
-            if (b > (std::numeric_limits<std::uint64_t>::max)() - a)
-            {
-                throw std::runtime_error("Shared layout size overflows");
-            }
-            return a + b;
-        }
-
-        std::uint64_t Multiply(std::uint64_t a, std::uint64_t b)
-        {
-            if (a != 0 && b > (std::numeric_limits<std::uint64_t>::max)() / a)
-            {
-                throw std::runtime_error("Shared layout stride overflows");
-            }
-            return a * b;
         }
 
         std::string Name(Type& type)
@@ -132,8 +118,12 @@ namespace origo::shaderc
                     throw std::runtime_error(path + " must be a column-major float4x4");
                 }
                 node.stride = FixedSize(vector->getStride(), path);
-                node.size = Multiply(node.columns, node.stride);
-                reflected.usedBytes = Add(Multiply(node.columns - 1, node.stride), 4 * kScalarSize);
+                const auto size = core::TryMultiply(node.columns, node.stride);
+                core::Require(size.has_value(), kStrideOverflow);
+                const auto usedBytes = core::TryAdd(*size - node.stride, 4 * kScalarSize);
+                core::Require(usedBytes.has_value(), kSizeOverflow);
+                node.size = *size;
+                reflected.usedBytes = *usedBytes;
                 break;
             }
             case Kind::Array:
@@ -149,8 +139,14 @@ namespace origo::shaderc
                                              " must be a fixed-size array with a byte stride");
                 }
                 auto element = Reflect(*elementType, path + "[]");
-                reflected.usedBytes = Add(Multiply(node.count - 1, node.stride), element.usedBytes);
-                node.size = Multiply(node.count, node.stride);
+                const auto lastOffset = core::TryMultiply(node.count - 1, node.stride);
+                core::Require(lastOffset.has_value(), kStrideOverflow);
+                const auto usedBytes = core::TryAdd(*lastOffset, element.usedBytes);
+                core::Require(usedBytes.has_value(), kSizeOverflow);
+                reflected.usedBytes = *usedBytes;
+                const auto size = core::TryMultiply(node.count, node.stride);
+                core::Require(size.has_value(), kStrideOverflow);
+                node.size = *size;
                 node.children.push_back(std::move(element.node));
                 break;
             }
@@ -179,17 +175,20 @@ namespace origo::shaderc
                     auto member = Reflect(*field->getTypeLayout(), fieldPath);
                     member.node.fieldName = fieldName;
                     member.node.fieldOffset = FixedSize(field->getOffset(), fieldPath);
-                    const auto end = Add(member.node.fieldOffset, member.usedBytes);
-                    if (end > reflected.usedBytes)
+                    const auto end = core::TryAdd(member.node.fieldOffset, member.usedBytes);
+                    core::Require(end.has_value(), kSizeOverflow);
+                    if (*end > reflected.usedBytes)
                     {
-                        reflected.usedBytes = end;
+                        reflected.usedBytes = *end;
                     }
                     node.children.push_back(std::move(member.node));
                 }
                 const auto padding =
                     (kSharedStructAlignment - reflected.usedBytes % kSharedStructAlignment) %
                     kSharedStructAlignment;
-                node.size = Add(reflected.usedBytes, padding);
+                const auto size = core::TryAdd(reflected.usedBytes, padding);
+                core::Require(size.has_value(), kSizeOverflow);
+                node.size = *size;
                 break;
             }
             default:
@@ -296,23 +295,14 @@ namespace origo::shaderc
 
         struct LayoutHash
         {
-            std::uint64_t value = kFnv1aOffsetBasis;
+            std::uint64_t value = core::kFnv1aOffsetBasis;
 
-            void Number(std::uint64_t number)
-            {
-                for (unsigned i = 0; i < 64; i += 8)
-                {
-                    AppendFnv1aByte(value, static_cast<unsigned char>(number >> i));
-                }
-            }
+            void Number(std::uint64_t number) { core::AppendFnv1aLittleEndian64(value, number); }
 
             void Text(std::string_view text)
             {
                 Number(text.size());
-                for (char byte : text)
-                {
-                    AppendFnv1aByte(value, static_cast<unsigned char>(byte));
-                }
+                core::AppendFnv1aBytes(value, std::as_bytes(std::span{text}));
             }
 
             void Node(const LayoutNode& node)

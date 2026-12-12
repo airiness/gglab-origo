@@ -3,8 +3,9 @@
 #include "ShaderContainerFormat.h"
 #include "ShaderVersions.h"
 
+#include <origo/core/CheckedArithmetic.h>
+
 #include <algorithm>
-#include <limits>
 
 namespace origo::shader
 {
@@ -182,11 +183,12 @@ namespace origo::shader
                 const ByteRange code = BytecodeRange(record);
                 for (const ByteRange range : {name, code})
                 {
-                    if (range.size > (std::numeric_limits<std::uint64_t>::max)() - range.offset)
+                    const auto end = core::TryAdd(range.offset, range.size);
+                    if (!end)
                     {
                         return ContainerError::RangeOverflow;
                     }
-                    if (range.offset + range.size > bytes.size())
+                    if (*end > bytes.size())
                     {
                         return ContainerError::OutOfBounds;
                     }

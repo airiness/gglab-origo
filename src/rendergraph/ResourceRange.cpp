@@ -1,16 +1,17 @@
 #include "ResourceRange.h"
 
+#include <origo/core/CheckedArithmetic.h>
+
 #include <algorithm>
 #include <functional>
-#include <limits>
 #include <tuple>
 
 namespace origo::rendergraph::detail
 {
     namespace
     {
-        template <typename UInt>
-        bool ContainsInterval(UInt first, UInt count, UInt innerFirst, UInt innerCount)
+        bool ContainsInterval(uint32_t first, uint32_t count, uint32_t innerFirst,
+                              uint32_t innerCount)
         {
             return innerFirst >= first && innerCount != 0 && innerCount <= count &&
                    innerFirst - first <= count - innerCount;
@@ -20,12 +21,11 @@ namespace origo::rendergraph::detail
         bool CoversProjectedBytes(std::span<const Range> ranges, rhi::BufferRange wanted,
                                   Projection bytes)
         {
-            if (wanted.sizeBytes == 0 ||
-                wanted.offsetBytes > std::numeric_limits<uint64_t>::max() - wanted.sizeBytes)
+            const auto wantedEnd = core::TryAdd(wanted.offsetBytes, wanted.sizeBytes);
+            if (wanted.sizeBytes == 0 || !wantedEnd)
             {
                 return false;
             }
-            const auto wantedEnd = BufferRangeEnd(wanted);
             auto cursor = wanted.offsetBytes;
             for (const auto& range : ranges)
             {
@@ -35,7 +35,7 @@ namespace origo::rendergraph::detail
                     return false;
                 }
                 cursor = std::max(cursor, BufferRangeEnd(current));
-                if (cursor >= wantedEnd)
+                if (cursor >= *wantedEnd)
                 {
                     return true;
                 }
@@ -89,8 +89,9 @@ namespace origo::rendergraph::detail
         }
         const auto& buffer = std::get<rhi::BufferRange>(outer);
         const auto* range = std::get_if<rhi::BufferRange>(&inner);
-        return range && ContainsInterval(buffer.offsetBytes, buffer.sizeBytes, range->offsetBytes,
-                                         range->sizeBytes);
+        return range && range->sizeBytes != 0 && range->offsetBytes >= buffer.offsetBytes &&
+               core::ContainsByteRange(buffer.sizeBytes, range->offsetBytes - buffer.offsetBytes,
+                                       range->sizeBytes);
     }
 
     bool RangeLess(const ResourceRange& left, const ResourceRange& right)

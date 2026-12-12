@@ -7,6 +7,8 @@
 #include "vulkan/VulkanResources.h"
 #include "vulkan/VulkanResults.h"
 
+#include <origo/core/Require.h>
+
 #include <vk_mem_alloc.h>
 
 #include <cstdio>
@@ -120,8 +122,8 @@ namespace
         vkGetPhysicalDeviceMemoryProperties(buffer.owner.gpu, &memory);
         const auto type = memory.memoryTypes[allocation.memoryType];
         const auto flags = type.propertyFlags;
-        Require((flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0,
-                "Dynamic Vulkan memory is not host visible");
+        origo::core::Require((flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0,
+                             "Dynamic Vulkan memory is not host visible");
         std::cout << "Dynamic slot " << index << " allocation: Vulkan memory type "
                   << allocation.memoryType << ", heap " << type.heapIndex << " of "
                   << memory.memoryHeapCount << ", flags=0x" << std::hex << flags << std::dec
@@ -140,11 +142,11 @@ int main(int argc, char** argv)
         if (argc == 3 && std::string_view(argv[1]) == "--adapter")
         {
             requested = rhi::ParseAdapterRequest(argv[2]);
-            Require(requested.has_value(), "Expected an adapter UUID or LUID");
+            origo::core::Require(requested.has_value(), "Expected an adapter UUID or LUID");
         }
         else
         {
-            Require(argc == 1, "Usage: origo-rhi-vulkan-queue-tests [--adapter ID]");
+            origo::core::Require(argc == 1, "Usage: origo-rhi-vulkan-queue-tests [--adapter ID]");
         }
         auto instance = Take(rhi::Instance::Create({.backend = rhi::BackendKind::Vulkan}));
         const auto selection = rhi::SelectAdapters(Take(instance.EnumerateAdapters()), requested);

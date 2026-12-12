@@ -1,7 +1,11 @@
 #include <ToolchainSample/WriteBuffer.h>
+#include <origo/core/BinaryFile.h>
+#include <origo/core/Bytes.h>
 #include <origo/math/Math.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
+#include <origo/rhi/RhiError.h>
+#include <origo/rhi/test/ResultTestSupport.h>
 #include <origo/shader/ShaderContainer.h>
 
 #if ORIGO_WRITE_BUFFER_HAS_RENDERGRAPH
@@ -12,29 +16,20 @@
 #include <bit>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <stdexcept>
 
 namespace
 {
     using namespace origo;
     namespace ids = shader::ids::ToolchainSample::WriteBuffer;
+    using rhi::tests::Check;
 
     constexpr uint64_t kPassRangeBytes = 256;
     constexpr size_t kThreadCount = 8;
     constexpr size_t kOutputWords = kThreadCount + 9;
     constexpr uint64_t kOutputBytes = kOutputWords * sizeof(uint32_t);
     constexpr uint64_t kTimeoutNs = 5'000'000'000;
-
-    void Check(const std::optional<rhi::RhiError>& error)
-    {
-        if (error)
-        {
-            throw std::runtime_error(error->operation + ": " + error->message);
-        }
-    }
 
     template <typename T, typename... Other> T Take(std::variant<T, Other...> result)
     {
@@ -45,21 +40,17 @@ namespace
         return std::get<T>(std::move(result));
     }
 
-    template <typename T> auto Bytes(const T& object)
-    {
-        return std::as_bytes(std::span{&object, 1});
-    }
-
     std::array<rhi::OwnedComputePipeline, 2> LoadPipelines(rhi::Device& device,
                                                            const std::filesystem::path& artifact)
     {
-        std::ifstream stream(artifact, std::ios::binary);
-        if (!stream)
+        const auto loaded = core::ReadBinaryFile(artifact);
+        if (const auto* error = std::get_if<core::BinaryFileError>(&loaded))
         {
-            throw std::runtime_error("cannot open WriteBuffer.orsc");
+            throw std::runtime_error(*error == core::BinaryFileError::Open
+                                         ? "cannot open WriteBuffer.orsc"
+                                         : "cannot read WriteBuffer.orsc");
         }
-        const std::string bytes{std::istreambuf_iterator<char>{stream}, {}};
-        const auto opened = shader::ShaderContainer::Open(std::as_bytes(std::span(bytes)));
+        const auto opened = shader::ShaderContainer::Open(std::get<std::vector<std::byte>>(loaded));
         if (const auto* error = std::get_if<shader::ContainerError>(&opened))
         {
             throw std::runtime_error(std::string(shader::DescribeContainerError(*error)));
@@ -226,9 +217,11 @@ namespace
                                          offsetof(ToolchainAbi::WriteBufferIndices, nested),
                                          {0, nested.size()},
                                          sizeof(ToolchainAbi::Nested)}};
-                         Check(context.Dispatch(
-                             pipeline, {1, 1, 1},
-                             {ConstantBinding{cb, constantBytes}, Bytes(indices), views, {}}));
+                         Check(context.Dispatch(pipeline, {1, 1, 1},
+                                                {ConstantBinding{cb, constantBytes},
+                                                 core::Bytes(indices),
+                                                 views,
+                                                 {}}));
                      }}});
             const auto download = graph.AddPass("Readback", PassKind::Copy);
             const auto read =
@@ -328,7 +321,8 @@ namespace
         if (graph)
         {
 #if ORIGO_WRITE_BUFFER_HAS_RENDERGRAPH
-            CheckGraphWriteBuffer(device, pipelines, pass, Bytes(records), Bytes(nested));
+            CheckGraphWriteBuffer(device, pipelines, pass, core::Bytes(records),
+                                  core::Bytes(nested));
             return;
 #else
             throw std::runtime_error("RenderGraph is not enabled in this build");
@@ -342,9 +336,9 @@ namespace
             {sizeof(nested), rhi::MemoryUsage::GpuOnly, CopyDestination | ShaderRead}));
         auto constants =
             Take(device.CreateBuffer({kPassRangeBytes, rhi::MemoryUsage::Dynamic, ConstantBuffer}));
-        Check(device.WriteBuffer(staging.GetHandle(), 0, Bytes(records)));
-        Check(device.WriteBuffer(staging.GetHandle(), sizeof(records), Bytes(nested)));
-        Check(device.WriteBuffer(constants.GetHandle(), 0, Bytes(pass)));
+        Check(device.WriteBuffer(staging.GetHandle(), 0, core::Bytes(records)));
+        Check(device.WriteBuffer(staging.GetHandle(), sizeof(records), core::Bytes(nested)));
+        Check(device.WriteBuffer(constants.GetHandle(), 0, core::Bytes(pass)));
         auto srvA = Take(device.CreateStructuredBufferSrv(inputA.GetHandle(), {0, sizeof(records)},
                                                           sizeof(records[0])));
         auto srvB = Take(device.CreateStructuredBufferSrv(inputB.GetHandle(), {0, sizeof(nested)},
@@ -392,8 +386,8 @@ namespace
             Check(list.Barrier(readbacks[i].GetHandle(), copied, host));
             return copyRecord;
         };
-        const auto defaultCopy = dispatch(0, {passRange, Bytes(indices(0)), descriptors(0)});
-        const auto boostedCopy = dispatch(1, {passRange, Bytes(indices(1)), descriptors(1)});
+        const auto defaultCopy = dispatch(0, {passRange, core::Bytes(indices(0)), descriptors(0)});
+        const auto boostedCopy = dispatch(1, {passRange, core::Bytes(indices(1)), descriptors(1)});
         const auto submitted = Take(queue.Submit(std::move(list)));
         if (Take(queue.Wait(submitted, kTimeoutNs)) != rhi::CompletionStatus::Completed)
         {

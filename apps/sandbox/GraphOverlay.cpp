@@ -5,8 +5,11 @@
 #include "shaders/GraphCompositeAbi.h"
 
 #include <SandboxOverlay/Composite.h>
+#include <origo/core/Bytes.h>
+#include <origo/core/Require.h>
 #include <origo/devtools/GraphInspector.h>
 #include <origo/devtools/ImGuiInput.h>
+#include <origo/rhi/RhiError.h>
 
 #include <iostream>
 #include <utility>
@@ -17,27 +20,19 @@ namespace origo::sandbox
     {
         constexpr uint64_t kWaitNs = 5'000'000'000;
 
-        void Require(bool success, const char* message)
-        {
-            if (!success)
-            {
-                throw std::runtime_error(message);
-            }
-        }
-
         void Check(const std::optional<rhi::RhiError>& error)
         {
             if (error)
             {
-                throw std::runtime_error(error->operation + ": " + error->message);
+                throw std::runtime_error(rhi::FormatError(*error));
             }
         }
 
         void Wait(rhi::Device& device, rhi::SyncPoint point)
         {
-            Require(Take(device.GetGraphicsQueue().Wait(point, kWaitNs)) ==
-                        rhi::CompletionStatus::Completed,
-                    "graph overlay frame did not complete");
+            core::Require(Take(device.GetGraphicsQueue().Wait(point, kWaitNs)) ==
+                              rhi::CompletionStatus::Completed,
+                          "graph overlay frame did not complete");
         }
 
     }
@@ -64,8 +59,7 @@ namespace origo::sandbox
 
     GraphOverlay::Impl::Impl(rhi::Device& device)
         : device(device), context(ImGui::CreateContext(), ImGui::DestroyContext),
-          renderer(device,
-                   std::as_bytes(std::span(*Take(LoadShaderBytes("DevtoolsOverlay/ImGui.orsc"))))),
+          renderer(device, *Take(LoadShaderBytes("DevtoolsOverlay/ImGui.orsc"))),
           triangleShader(LoadDrawTriangle(device, kGraphOverlayBindings))
     {
         ImGui::SetCurrentContext(context.get());
@@ -77,8 +71,7 @@ namespace origo::sandbox
         ImGui::StyleColorsDark();
         if (const auto* error = std::get_if<rhi::RhiError>(&triangleShader))
         {
-            std::cout << "Triangle unavailable: " << error->operation << ": " << error->message
-                      << std::endl;
+            std::cout << "Triangle unavailable: " << rhi::FormatError(*error) << std::endl;
         }
         Composition frame;
         const auto staging = renderer.AddFontUpload(frame.ImGuiView(), *io.Fonts);
@@ -162,17 +155,17 @@ namespace origo::sandbox
         const auto color = frame.graph.UseAttachment(pass, out, {}, {});
         frame.callbacks.push_back(
             {pass,
-             rg::GraphicsCallback{[=, this](rg::GraphicsContext& commands)
-                                  {
-                                      const CompositePush push{};
-                                      const std::array views{
-                                          rg::ViewBinding{sampled, Kind::SampledTexture,
-                                                          offsetof(CompositePush, textureIndex)}};
-                                      static_cast<void>(commands.Draw(
-                                          color.token, compositePipeline.GetHandle(),
-                                          Draw(3, extent, {0, 0, extent.width, extent.height}),
-                                          {{}, Bytes(push), views, {}}, "Composite background"));
-                                  }}});
+             rg::GraphicsCallback{
+                 [=, this](rg::GraphicsContext& commands)
+                 {
+                     const CompositePush push{};
+                     const std::array views{rg::ViewBinding{sampled, Kind::SampledTexture,
+                                                            offsetof(CompositePush, textureIndex)}};
+                     static_cast<void>(
+                         commands.Draw(color.token, compositePipeline.GetHandle(),
+                                       Draw(3, extent, {0, 0, extent.width, extent.height}),
+                                       {{}, core::Bytes(push), views, {}}, "Composite background"));
+                 }}});
         return color;
     }
 

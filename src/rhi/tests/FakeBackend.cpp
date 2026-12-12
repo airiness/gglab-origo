@@ -1,5 +1,7 @@
 #include "FakeBackend.h"
 
+#include <origo/core/CheckedArithmetic.h>
+
 #include <algorithm>
 #include <array>
 #include <format>
@@ -123,7 +125,7 @@ namespace origo::rhi::fake
                 {
                     gpu.RecordViolation("wrote a buffer that submitted work still uses");
                 }
-                if (!detail::IsBufferRange(memory.size(), offset, bytes.size()))
+                if (bytes.empty() || !core::ContainsByteRange(memory.size(), offset, bytes.size()))
                 {
                     gpu.RecordViolation("wrote past the end of a buffer");
                     return RhiError{"write buffer", "the range exceeds the fake buffer"};
@@ -145,7 +147,7 @@ namespace origo::rhi::fake
                 {
                     gpu.RecordViolation("mapped a readback buffer that submitted work still uses");
                 }
-                if (offset > memory.size() || size > memory.size() - offset)
+                if (!core::ContainsByteRange(memory.size(), offset, size))
                 {
                     gpu.RecordViolation("mapped past the end of a readback buffer");
                     return RhiError{"map readback", "the range exceeds the fake buffer"};

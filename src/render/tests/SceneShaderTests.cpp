@@ -4,11 +4,11 @@
 #include <SceneShaders/ProbeScene.h>
 #include <SceneShaders/ScatterSceneTable.h>
 
+#include <origo/core/BinaryFile.h>
 #include <origo/shader/ShaderContainer.h>
 
 #include <array>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -27,19 +27,17 @@ namespace
                       TargetProfile profile, BindingStrategy binding,
                       std::span<const uint64_t> variants, std::string_view entryPoint, bool table)
     {
-        std::ifstream stream(path, std::ios::binary | std::ios::ate);
-        const auto size = stream.tellg();
-        if (size <= 0)
+        const auto loaded = origo::core::ReadBinaryFile(path);
+        const auto* bytes = std::get_if<std::vector<std::byte>>(&loaded);
+        if (!bytes || bytes->empty())
         {
-            throw std::runtime_error("Missing shader artifact " + path.string());
+            const auto* error = std::get_if<origo::core::BinaryFileError>(&loaded);
+            const char* message = error && *error == origo::core::BinaryFileError::Read
+                                      ? "Could not read shader artifact "
+                                      : "Missing shader artifact ";
+            throw std::runtime_error(message + path.string());
         }
-        std::vector<std::byte> bytes(static_cast<std::size_t>(size));
-        stream.seekg(0);
-        if (!stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size)))
-        {
-            throw std::runtime_error("Could not read shader artifact " + path.string());
-        }
-        const auto container = std::get<ShaderContainer>(ShaderContainer::Open(bytes));
+        const auto container = std::get<ShaderContainer>(ShaderContainer::Open(*bytes));
         for (const auto variant : variants)
         {
             const auto entry = std::get<ShaderEntry>(

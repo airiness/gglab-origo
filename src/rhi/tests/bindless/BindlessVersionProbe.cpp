@@ -2,6 +2,9 @@
 
 #include "ContractTestSupport.h"
 
+#include <origo/core/Bytes.h>
+#include <origo/core/Require.h>
+
 #include <algorithm>
 #include <cstring>
 #include <iostream>
@@ -11,7 +14,6 @@ namespace origo::rhi::test
     namespace
     {
         using tests::Check;
-        using tests::Require;
         using tests::Take;
         using References = std::array<DescriptorReference, 7>;
 
@@ -91,8 +93,7 @@ namespace origo::rhi::test
                     Take(device.GetBindlessIndex(shared.raw.GetHandle())).GetValue(),
                     Take(device.GetBindlessIndex(shared.structured.GetHandle())).GetValue()};
                 const std::array tableContents{material, material};
-                Check(
-                    device.WriteBuffer(buffer.GetHandle(), 0, std::as_bytes(std::span(&pass, 1))));
+                Check(device.WriteBuffer(buffer.GetHandle(), 0, core::Bytes(pass)));
                 Check(device.WriteBuffer(buffer.GetHandle(), kMaterialOffset,
                                          std::as_bytes(std::span(tableContents))));
             }
@@ -160,8 +161,8 @@ namespace origo::rhi::test
                                     RhiErrorKind::InvalidUsage};
                 }
                 const BindingArguments arguments{
-                    PassConstants{version.buffer.GetHandle(), 0, kPassSize},
-                    std::as_bytes(std::span(&push, 1)), references};
+                    PassConstants{version.buffer.GetHandle(), 0, kPassSize}, core::Bytes(push),
+                    references};
                 return detail::BindingAccess::RecordCompute(list, arguments, kProbeLayout);
             }
 
@@ -189,16 +190,17 @@ namespace origo::rhi::test
             {
                 const auto mapping = Take(device.MapReadback(readback.GetHandle(), record));
                 const auto bytes = mapping.GetBytes();
-                Require(bytes.size() == kOutputSize, "unexpected version readback size");
+                core::Require(bytes.size() == kOutputSize, "unexpected version readback size");
                 for (uint32_t lane = 0; lane < kLaneCount; ++lane)
                 {
                     BindlessProbeAbi::Record value;
                     std::memcpy(&value, bytes.data() + kOutputOffset + lane * sizeof(value),
                                 sizeof(value));
-                    Require(std::ranges::equal(value.rgba.components, color) && value.raw == 401 &&
-                                value.structured == 603 && value.pass == passValue &&
-                                value.push == push.value,
-                            std::string(label) + " version readback lane " + std::to_string(lane));
+                    core::Require(std::ranges::equal(value.rgba.components, color) &&
+                                      value.raw == 401 && value.structured == 603 &&
+                                      value.pass == passValue && value.push == push.value,
+                                  std::string(label) + " version readback lane " +
+                                      std::to_string(lane));
                 }
                 std::cout << label << " rgba=" << unsigned(color[0]) << ',' << unsigned(color[1])
                           << ',' << unsigned(color[2]) << ',' << unsigned(color[3])
@@ -228,8 +230,8 @@ namespace origo::rhi::test
         cyan.Upload(list, inputs.buffer.GetHandle());
         const auto readB = b.Record(queue, list, compute, inputs, cyan);
         const auto point = Take(queue.Submit(std::move(list)));
-        Require(Take(queue.Wait(point, kWaitNs)) == CompletionStatus::Completed,
-                "independent bindings did not complete");
+        core::Require(Take(queue.Wait(point, kWaitNs)) == CompletionStatus::Completed,
+                      "independent bindings did not complete");
         a.CheckReadback(device, readA, kRed, kRedPassMarker, "Same list A red");
         b.CheckReadback(device, readB, kCyan, kCyanPassMarker, "Same list B cyan");
     }
@@ -249,18 +251,19 @@ namespace origo::rhi::test
         red->Upload(listG, inputs.buffer.GetHandle());
         const auto readG = g.Record(queue, listG, compute, inputs, *red);
         const auto pointG = Take(queue.Submit(std::move(listG)));
-        Require(Take(queue.Query(pointG)) == CompletionStatus::Pending,
-                "red reference dispatch must stay in flight");
+        core::Require(Take(queue.Query(pointG)) == CompletionStatus::Pending,
+                      "red reference dispatch must stay in flight");
 
         auto listA = Take(queue.Begin());
         const auto readA = a.Record(queue, listA, compute, inputs, *red);
         const auto write = device.WriteBuffer(red->buffer.GetHandle(), kMaterialOffset,
                                               std::as_bytes(std::span(kCyan)));
-        Require(write && write->kind == RhiErrorKind::InvalidUsage,
-                "an in-flight material table accepted a host write");
+        core::Require(write && write->kind == RhiErrorKind::InvalidUsage,
+                      "an in-flight material table accepted a host write");
         const MaterialVersion cyan(device, inputs, kCyanPassMarker,
                                    kTextureOffset + kViewAlignment);
-        Require(cyan.sampledIndex != red->sampledIndex, "cyan reused the live red descriptor");
+        core::Require(cyan.sampledIndex != red->sampledIndex,
+                      "cyan reused the live red descriptor");
 
         auto finalRedPoint = pointG;
         if (submitOld)
@@ -269,23 +272,23 @@ namespace origo::rhi::test
         }
         else
         {
-            Require(!Take<std::optional<SyncPoint>>(queue.Cancel(std::move(listA))),
-                    "cancelled material dispatch signaled a queue point");
-            Require(
+            core::Require(!Take<std::optional<SyncPoint>>(queue.Cancel(std::move(listA))),
+                          "cancelled material dispatch signaled a queue point");
+            core::Require(
                 std::holds_alternative<RhiError>(device.MapReadback(a.readback.GetHandle(), readA)),
                 "cancelled material dispatch produced a readback");
         }
 
         auto listB = Take(queue.Begin());
         const auto wrongVersion = b.Bind(listB, inputs, cyan, b.Reachable(inputs, *red));
-        Require(wrongVersion && wrongVersion->kind == RhiErrorKind::InvalidUsage,
-                "cyan table accepted the red descriptor set");
+        core::Require(wrongVersion && wrongVersion->kind == RhiErrorKind::InvalidUsage,
+                      "cyan table accepted the red descriptor set");
         const auto reachable = b.Reachable(inputs, cyan);
         auto incomplete = reachable;
         incomplete[2] = incomplete[0];
         const auto missingDescriptor = b.Bind(listB, inputs, cyan, std::span(incomplete));
-        Require(missingDescriptor && missingDescriptor->kind == RhiErrorKind::InvalidUsage,
-                "cyan table accepted a set missing its indirect texture");
+        core::Require(missingDescriptor && missingDescriptor->kind == RhiErrorKind::InvalidUsage,
+                      "cyan table accepted a set missing its indirect texture");
         cyan.Upload(listB, inputs.buffer.GetHandle());
         const auto readB = b.Record(queue, listB, compute, inputs, cyan);
         const auto pointB = Take(queue.Submit(std::move(listB)));
@@ -293,19 +296,19 @@ namespace origo::rhi::test
         red.reset();
         const auto premature = device.CreateSampledTextureView(cyan.texture.GetHandle());
         const auto* error = std::get_if<RhiError>(&premature);
-        Require(error && error->kind == RhiErrorKind::OutOfDescriptors,
-                "a retired red descriptor was reusable before the queue gate opened");
+        core::Require(error && error->kind == RhiErrorKind::OutOfDescriptors,
+                      "a retired red descriptor was reusable before the queue gate opened");
 
         gate->Release();
-        Require(Take(queue.Wait(finalRedPoint, kWaitNs)) == CompletionStatus::Completed,
-                "red work did not complete");
+        core::Require(Take(queue.Wait(finalRedPoint, kWaitNs)) == CompletionStatus::Completed,
+                      "red work did not complete");
         const auto reclaimed = Take(device.CreateSampledTextureView(cyan.texture.GetHandle()));
         const auto next = Take(device.CreateSampledTextureView(cyan.texture.GetHandle()));
-        Require(Take(device.GetBindlessIndex(reclaimed.GetHandle())).GetValue() == redSlot ||
-                    Take(device.GetBindlessIndex(next.GetHandle())).GetValue() == redSlot,
-                "red texture slot was not reclaimed after its final GPU use");
-        Require(Take(queue.Wait(pointB, kWaitNs)) == CompletionStatus::Completed,
-                "cyan work did not complete");
+        core::Require(Take(device.GetBindlessIndex(reclaimed.GetHandle())).GetValue() == redSlot ||
+                          Take(device.GetBindlessIndex(next.GetHandle())).GetValue() == redSlot,
+                      "red texture slot was not reclaimed after its final GPU use");
+        core::Require(Take(queue.Wait(pointB, kWaitNs)) == CompletionStatus::Completed,
+                      "cyan work did not complete");
         g.CheckReadback(device, readG, kRed, kRedPassMarker, "G red");
         if (submitOld)
         {
@@ -313,7 +316,7 @@ namespace origo::rhi::test
         }
         else
         {
-            Require(
+            core::Require(
                 std::holds_alternative<RhiError>(device.MapReadback(a.readback.GetHandle(), readA)),
                 "cancelled red readback became visible after later work");
             std::cout << "A cancelled without readback\n";

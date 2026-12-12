@@ -1,3 +1,4 @@
+#include "AdapterDiagnostics.h"
 #include "ClearCapture.h"
 #include "CommandLine.h"
 #include "DrawTriangle.h"
@@ -7,6 +8,7 @@
 #include <origo/core/Platform.h>
 #include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Instance.h>
+#include <origo/rhi/RhiError.h>
 
 #include <iostream>
 #include <utility>
@@ -15,16 +17,10 @@ namespace
 {
     namespace rhi = origo::rhi;
     using origo::sandbox::ExitCode;
-    using origo::sandbox::FormatAdapterIdentity;
 
     ExitCode PrintError(const rhi::RhiError& error)
     {
-        std::cerr << error.operation << ": " << error.message;
-        if (error.backendCode)
-        {
-            std::cerr << " (" << error.backendCode->text << ')';
-        }
-        std::cerr << '\n';
+        std::cerr << rhi::FormatError(error) << '\n';
         return ExitCode::Failure;
     }
 
@@ -112,15 +108,7 @@ namespace
         auto outcome = rhi::CreateOnSelectedAdapter<rhi::Device>(
             selection, "offscreen device", [&](const rhi::AdapterId& adapter)
             { return instance.CreateDevice(adapter, {.bindless = bindless}); });
-        for (const auto& candidate : selection.candidates)
-        {
-            std::cout << "Candidate: " << FormatAdapterIdentity(candidate.adapter) << " ("
-                      << candidate.adapter.name << ")\n";
-            for (const auto& reason : candidate.rejectionReasons)
-            {
-                std::cout << "  Rejected: " << reason << '\n';
-            }
-        }
+        origo::sandbox::PrintAdapterCandidates(selection.candidates);
         if (const auto* error = std::get_if<rhi::RhiError>(&outcome))
         {
             return fail(*error);

@@ -1,5 +1,6 @@
 #include "SceneGpu.h"
 
+#include <origo/core/Bytes.h>
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
 
@@ -19,11 +20,6 @@ namespace origo::render::detail
         constexpr uint64_t kSceneGraphicsQueue = 1;
         constexpr auto kClear = "Clear scene table";
         constexpr auto kScatter = "Scatter scene table";
-
-        template <typename T> auto Bytes(const T& data)
-        {
-            return std::as_bytes(std::span{&data, 1});
-        }
 
         bool ExecutionUnknown(const rhi::RhiError& error)
         {
@@ -209,7 +205,7 @@ namespace origo::render::detail
                          const SceneAbi::ClearIndices push{.capacity = capacity};
                          static_cast<void>(context.Dispatch(
                              pipeline, {groups, 1, 1},
-                             {.push = Bytes(push), .views = std::span{&write, 1}}, kClear));
+                             {.push = core::Bytes(push), .views = std::span{&write, 1}}, kClear));
                      }}});
         }
     }
@@ -255,7 +251,7 @@ namespace origo::render::detail
                                    const SceneAbi::ScatterIndices push{.count = count};
                                    static_cast<void>(context.Dispatch(
                                        pipeline, {groups, 1, 1},
-                                       {.push = Bytes(push), .views = bindings}, kScatter));
+                                       {.push = core::Bytes(push), .views = bindings}, kScatter));
                                }}});
             }
         }
