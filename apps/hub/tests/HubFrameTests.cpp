@@ -24,7 +24,9 @@ namespace origo::hub
             ui.BeginFrame(target.extent);
             if (!empty)
             {
-                Require(!DrawHub("Vulkan", "Test adapter", {}), "Hub auto-launched a window");
+                Preferences preferences;
+                HubUi panel(preferences, false);
+                Require(!panel.Draw("Vulkan", "Test adapter", {}), "Hub auto-launched a window");
             }
             ImGui::Render();
             return BuildFrame(target, ui.GetRenderer(), *ImGui::GetDrawData());
@@ -88,24 +90,98 @@ namespace origo::hub
             rhi::test::TestDevice fixture(kUiBindings, true);
             app::ImGuiSession ui(fixture.GetDevice(), shader);
             ui.UploadFont();
-            const LastRun last{Choice::Clear, {.exitCode = 0}};
+            Preferences preferences;
+            preferences.saved.last.choice = Choice::Clear;
+            HubUi panel(preferences, false);
+            const LastRun last{preferences.saved.last, {.exitCode = 0}};
             const auto draw = [&]
             {
-                ui.BeginFrame({640, 390});
-                const auto request = DrawHub("Vulkan", "Test adapter", last);
+                ui.BeginFrame({864, 584});
+                const auto request = panel.Draw("Vulkan", "Test adapter", last);
                 ImGui::Render();
                 return request;
             };
             Require(!draw() && !draw(), "returning to Hub must wait for input");
             ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
-            Require(draw() == Choice::Clear, "Enter must activate the restored selection");
+            Require(draw() == preferences.saved.last, "Enter must activate the restored selection");
+        }
+
+        void CheckCopy(const std::vector<std::byte>& shader)
+        {
+            std::string clipboard;
+            rhi::test::TestDevice fixture(kUiBindings, true);
+            app::ImGuiSession ui(fixture.GetDevice(), shader);
+            ui.UploadFont();
+            // Keep the test independent of the desktop and its clipboard contents.
+            auto& platform = ImGui::GetPlatformIO();
+            platform.Platform_ClipboardUserData = &clipboard;
+            platform.Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text)
+            {
+                *static_cast<std::string*>(ImGui::GetPlatformIO().Platform_ClipboardUserData) =
+                    text;
+            };
+            platform.Platform_GetClipboardTextFn = [](ImGuiContext*)
+            {
+                return static_cast<std::string*>(ImGui::GetPlatformIO().Platform_ClipboardUserData)
+                    ->c_str();
+            };
+            Preferences preferences;
+            preferences.directory = "C:/Origo's lab/Debug";
+            preferences.saved.last.choice = Choice::ReverseEdited;
+            HubUi panel(preferences, false);
+            const auto draw = [&]
+            {
+                ui.BeginFrame({864, 584});
+                Require(!panel.Draw("Vulkan", "Test adapter", {}), "Copy must not launch a window");
+                ImGui::Render();
+            };
+            draw();
+            auto& io = ImGui::GetIO();
+            io.AddMousePosEvent(315, 468);
+            io.AddMouseButtonEvent(0, true);
+            draw();
+            io.AddMouseButtonEvent(0, false);
+            draw();
+            Require(clipboard ==
+                        MakeCommand(preferences.saved.last).PowerShell(preferences.directory),
+                    "Copy did not receive the standalone launch command");
+        }
+
+        void CheckRecordingFailure(const std::vector<std::byte>& shader)
+        {
+            rhi::test::TestDevice fixture(kUiBindings, true, 4);
+            auto& device = fixture.GetDevice();
+            auto swapchain = fixture.MakeSwapchain({864, 584});
+            {
+                app::ImGuiSession ui(device, shader);
+                app::WindowSubmission output(device, swapchain, "Hub");
+                ui.UploadFont();
+                auto frame = Draw(ui, swapchain.GetInfo(), false);
+                Require(!output.Acquire(), "could not acquire an image");
+                bool failed = false;
+                try
+                {
+                    static_cast<void>(output.Submit(frame.plan, frame.imports, frame.callbacks,
+                                                    std::move(frame.overlay)));
+                }
+                catch (const std::runtime_error& error)
+                {
+                    failed = std::string_view(error.what()).starts_with("record output submission");
+                }
+                const bool pending = output.IsPending();
+                output.Settle();
+                Require(failed && pending && !output.IsPending(),
+                        "record failure lost the acquired image");
+            }
+            Require(!fixture.HasBackendViolations(), "unsafe cleanup after failed recording");
         }
 
         void CheckWindow(const std::vector<std::byte>& shader)
         {
-            rhi::test::TestDevice fixture(kUiBindings, true);
+            // The expanded panel's non-indexed vertex stream can exceed the fake's 64 KiB.
+            rhi::test::TestDevice fixture(kUiBindings, true, 1024 * 1024);
             auto& device = fixture.GetDevice();
-            auto swapchain = fixture.MakeSwapchain({640, 390});
+            auto swapchain = fixture.MakeSwapchain({864, 584});
             try
             {
                 app::ImGuiSession ui(device, shader);
@@ -172,6 +248,8 @@ try
     const auto shader = app::ReadImGuiShader(argv[1], "Hub");
     hub::CheckFontCancellation(shader);
     hub::CheckReturnFocus(shader);
+    hub::CheckCopy(shader);
+    hub::CheckRecordingFailure(shader);
     hub::CheckWindow(shader);
     return 0;
 }

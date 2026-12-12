@@ -303,6 +303,20 @@ namespace origo::viewer
         }
     }
 
+    std::string ValidateWindow(int argc, const char* const* argv)
+    {
+        try
+        {
+            const auto options = Parse(argc, argv);
+            core::Require(!options.action, "expected a Viewer window action");
+            return {};
+        }
+        catch (const std::exception& error)
+        {
+            return error.what();
+        }
+    }
+
     app::RunResult Run(int argc, const char* const* argv, app::RunMode mode)
     {
         std::optional<app::Window> window;

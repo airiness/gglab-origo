@@ -441,7 +441,7 @@ namespace origo::rhi::fake
                                  request.resourceCapacity,
                                  request.samplerCapacity,
                                  64,
-                                 64 * 1024,
+                                 gpu.maxStorageRangeBytes,
                                  512,
                                  128 * 1024}
             {

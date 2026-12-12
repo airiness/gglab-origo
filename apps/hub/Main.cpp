@@ -10,8 +10,6 @@
 #include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/RhiError.h>
-#include <origo/sandbox/Run.h>
-#include <origo/viewer/Run.h>
 
 #include <chrono>
 #include <cstdlib>
@@ -32,11 +30,6 @@ namespace origo::hub
                 ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
             std::optional<rhi::AdapterRequest> adapter;
             bool diagnostics = false;
-
-            const char* BackendName() const
-            {
-                return backend == rhi::BackendKind::Vulkan ? "Vulkan" : "D3D12";
-            }
         };
 
         Options Parse(int argc, char** argv)
@@ -134,30 +127,27 @@ namespace origo::hub
             }
         }
 
-        std::optional<Choice> RunWindow(app::Window& window, rhi::Device& device,
-                                        rhi::Swapchain& swapchain, const Options& options,
-                                        const char*& stage, const std::optional<LastRun>& last)
+        std::optional<Request> RunWindow(app::Window& window, rhi::Device& device,
+                                         rhi::Swapchain& swapchain, const Options& options,
+                                         const char*& stage, const std::optional<LastRun>& last,
+                                         Preferences& preferences)
         {
             stage = "shader";
-            const auto directory = platform::GetExecutableDirectory();
-            if (const auto* error = std::get_if<std::error_code>(&directory))
-            {
-                throw std::system_error(*error, "locate Hub executable");
-            }
-            const auto path =
-                std::get<std::filesystem::path>(directory) / "shaders/DevtoolsOverlay/ImGui.orsc";
+            const auto path = preferences.directory / "shaders/DevtoolsOverlay/ImGui.orsc";
+            HubUi panel(preferences, options.diagnostics);
             app::ImGuiSession ui(device, app::ReadImGuiShader(path, "Hub"));
             stage = "font";
             ui.UploadFont();
             const auto& adapter = device.GetAdapterInfo().name;
-            std::cout << "Origo Hub | " << options.BackendName() << " | " << adapter << std::endl;
+            std::cout << "Origo Hub | " << BackendName(options.backend) << " | " << adapter
+                      << std::endl;
             stage = "first frame";
             app::WindowSubmission submission(device, swapchain, "Hub");
             std::optional<rhi::SyncPoint> previous;
             bool rebuild = false;
             bool minimized = false;
             bool running = true;
-            std::optional<Choice> request;
+            std::optional<Request> request;
             std::exception_ptr failure;
             try
             {
@@ -217,7 +207,7 @@ namespace origo::hub
                     }
                     const auto target = swapchain.GetInfo();
                     ui.BeginFrame(target.extent);
-                    request = DrawHub(options.BackendName(), adapter.c_str(), last);
+                    request = panel.Draw(BackendName(options.backend), adapter.c_str(), last);
                     ImGui::Render();
                     if (request)
                     {
@@ -254,20 +244,21 @@ namespace origo::hub
             return request;
         }
 
-        std::optional<Choice> Run(const Options& options, const char*& stage,
-                                  const std::optional<LastRun>& last,
-                                  std::optional<platform::WindowPlacement>& placement)
+        std::optional<Request> Run(const Options& options, const char*& stage,
+                                   const std::optional<LastRun>& last,
+                                   std::optional<platform::WindowPlacement>& placement,
+                                   Preferences& preferences)
         {
-            std::cout << "Hub request backend=" << options.BackendName() << " adapter="
+            std::cout << "Hub request backend=" << BackendName(options.backend) << " adapter="
                       << (options.adapter ? rhi::FormatAdapterRequest(*options.adapter) : "auto")
                       << std::endl;
             stage = "window";
-            app::Window window({L"OrigoHubWindow", L"Origo Hub", {640, 390}, options.diagnostics});
+            app::Window window({L"OrigoHubWindow", L"Origo Hub", {864, 584}, options.diagnostics});
             if (placement)
             {
                 window.RestorePlacement(*placement);
             }
-            std::optional<Choice> request;
+            std::optional<Request> request;
             stage = "instance";
             auto instance = Take(rhi::Instance::Create({options.backend, true}));
             stage = "surface";
@@ -299,8 +290,9 @@ namespace origo::hub
                              WithShutdown(swapchain,
                                           [&]
                                           {
-                                              request = RunWindow(window, device, swapchain,
-                                                                  options, stage, last);
+                                              request =
+                                                  RunWindow(window, device, swapchain, options,
+                                                            stage, last, preferences);
                                               stage = "swapchain shutdown";
                                           });
                              stage = "device shutdown";
@@ -321,17 +313,6 @@ namespace origo::hub
             return request;
         }
 
-        app::RunResult RunTarget(Choice choice, bool diagnostics)
-        {
-            // Keep each application's own default backend and adapter policy.
-            if (choice == Choice::Courtyard)
-            {
-                const char* args[] = {"origo-viewer", "--courtyard", "--window-diagnostics"};
-                return viewer::Run(diagnostics ? 3 : 2, args, app::RunMode::WindowOnly);
-            }
-            const char* args[] = {"origo-sandbox", "--background"};
-            return sandbox::Run(diagnostics ? 2 : 1, args, app::RunMode::WindowOnly);
-        }
     }
 }
 
@@ -348,16 +329,36 @@ int main(int argc, char** argv)
     try
     {
         const auto options = Parse(argc, argv);
+        stage = "settings";
+        const auto directory = origo::platform::GetExecutableDirectory();
+        if (const auto* error = std::get_if<std::error_code>(&directory))
+        {
+            throw std::system_error(*error, "locate Hub executable");
+        }
+        Preferences preferences(std::get<std::filesystem::path>(directory));
+        if (!preferences.warning.empty())
+        {
+            std::cerr << preferences.warning << std::endl;
+        }
         std::optional<origo::platform::WindowPlacement> placement;
-        const auto exitCode = Dispatch([&](const std::optional<LastRun>& last)
-                                       { return Run(options, stage, last, placement); },
-                                       [&](Choice choice)
-                                       {
-                                           stage =
-                                               choice == Choice::Courtyard ? "Viewer" : "Sandbox";
-                                           return RunTarget(choice, options.diagnostics);
-                                       },
-                                       origo::app::Window::ConsumeThreadQuit);
+        const auto exitCode =
+            Dispatch([&](const std::optional<LastRun>& last)
+                     { return Run(options, stage, last, placement, preferences); },
+                     [&](const Request& request)
+                     {
+                         stage = "settings";
+                         preferences.saved.last = request;
+                         preferences.Save();
+                         if (!preferences.warning.empty())
+                         {
+                             std::cerr << preferences.warning << std::endl;
+                         }
+                         stage = IsViewer(request.choice) ? "Viewer" : "Sandbox";
+                         const auto command = MakeCommand(request, options.diagnostics);
+                         std::cout << "Hub launch " << command.Preview() << std::endl;
+                         return command.Run();
+                     },
+                     origo::app::Window::ConsumeThreadQuit);
         if (options.diagnostics)
         {
             std::cout << "Hub closed" << std::endl;

@@ -1,6 +1,7 @@
 """Exercise in-process window handoff on an interactive Windows desktop."""
 
 import argparse
+import json
 import ctypes as c
 from ctypes import wintypes as w
 from pathlib import Path
@@ -28,10 +29,16 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def verify_log(text, case, backend, strict):
+def verify_log(text, case, backend, strict, cross):
     apps = ["Hub", "Viewer", "Hub", "Sandbox", "Hub"] if case != "quit" else ["Hub", "Viewer"]
     if case == "return":
         apps.extend(("Sandbox", "Hub"))
+    if cross and case == "return":
+        apps.extend(("Viewer", "Hub"))
+        target = "D3D12" if backend == "vulkan" else "Vulkan"
+        require(text.count(f"end Viewer exit=0 threadQuit=0 cleanupFailed=0 backend={target}") == 2,
+                "Expected two Viewer runs on the opposite backend")
+        require(text.count("--courtyard-shot reverse-edited") == 2, "Lost the favorite camera")
     expected = []
     for number, app in enumerate(apps, 1):
         expected.append((str(number), "begin", app))
@@ -70,7 +77,7 @@ def verify_log(text, case, backend, strict):
                 "Unexpected Sandbox result")
 
 
-def drive(child, log, case, overlay):
+def drive(child, log, case, root, cross):
     previous = None
     thread = None
 
@@ -99,24 +106,47 @@ def drive(child, log, case, overlay):
         return rect.left, rect.top, current.client_extent()
 
     hub = window(1, "Hub", "passes 2")
-    hub.resize(760, 480)
-    wait(lambda text: "extent 760x480 passes 2" in text, "resized Hub")
+    hub.resize(808, 580)
+    wait(lambda text: "extent 808x580 passes 2" in text, "resized Hub")
     saved = placement(hub)
-    hub.click(190, 240)
+    if cross and case == "return":
+        # Launch a camera on the opposite backend and save the setup for a later double-click.
+        def select(x, y):
+            frames = log.read_text(errors="replace").count("passes 2")
+            hub.click(x, y)
+            wait(lambda text: text.count("passes 2") >= frames + 5, f"control at {x}, {y}")
+
+        select(65, 143)  # Fixed shot
+        select(455, 175)  # Vulkan
+        if cross == "d3d12":
+            select(686, 175)
+        select(484, 256)  # Camera
+        select(475, 326)  # Reverse Edited
+        select(450, 467)  # Add favorite
+    hub.click(694, 465)
     if case != "missing":
         viewer = window(2, "Viewer", '"status":"presented"')
+        if cross and case == "return":
+            saved_request = json.loads((root / "origo-hub.json").read_text())
+            require(saved_request["last"] == saved_request["favorites"][0]
+                    and saved_request["last"]["mode"] == "reverse-edited"
+                    and saved_request["last"]["backend"].lower() == cross, "Setup not saved before entry")
         if case == "quit":
             check(post_thread(thread, 0x0012, 0, 0), "PostThreadMessageW (WM_QUIT)")
             return
         viewer.close()
     hub = window(3, "Hub", "passes 2")
     require(placement(hub) == saved, "Hub placement changed after Viewer")
-    hub.click(570, 240)
+    if cross and case == "return":
+        hub.click(450 if cross == "d3d12" else 686, 175)  # Change the backend back before Clear.
+    hub.click(100, 247)  # Clear
+    hub.click(694, 465)
     sandbox = window(4, "Sandbox", "Swapchain generation 1:")
     sandbox.resize(700, 420)
     wait(lambda text: "Swapchain generation 2: 700x420" in text, "resized Sandbox")
     if case == "missing":
         # Only the temporary deployment is modified. The next Hub must stop on failure.
+        overlay = root / "shaders/DevtoolsOverlay/ImGui.orsc"
         overlay.rename(overlay.with_suffix(".missing"))
     sandbox.close()
     if case != "missing":
@@ -134,10 +164,17 @@ def drive(child, log, case, overlay):
              "Hub frames after held Enter")
         enter(False)
         window(6, "Sandbox", "Swapchain generation 1:").close()
-        window(7, "Hub", "passes 2").close()
+        hub = window(7, "Hub", "passes 2")
+        if cross:
+            hub.click(87, 385)
+            hub.click(87, 385)
+            window(8, "Viewer", '"status":"presented"').close()
+            hub = window(9, "Hub", "passes 2")
+        hub.close()
 
 
 def run(args, case):
+    cross = ("d3d12" if args.backend == "vulkan" else "vulkan") if args.cross_backend else None
     source = args.hub.parent
     log = args.output / f"{case}.log"
     env = None
@@ -156,13 +193,13 @@ def run(args, case):
         with log.open("wb") as stream, subprocess.Popen(
                 command, stdout=stream, stderr=subprocess.STDOUT, env=env, cwd=args.output) as child:
             try:
-                drive(child, log, case, root / "shaders/DevtoolsOverlay/ImGui.orsc")
+                drive(child, log, case, root, cross)
                 code = child.wait(timeout=25)
                 require(code == int(case == "missing"), f"Unexpected exit {code}, see {log}")
             finally:
                 if child.poll() is None:
                     child.kill()
-        verify_log(log.read_text(errors="replace"), case, args.backend, args.strict_validation)
+        verify_log(log.read_text(errors="replace"), case, args.backend, args.strict_validation, cross)
         print(f"Passed {case} ({args.backend}), PID {child.pid}, {log}")
 
 
@@ -172,6 +209,8 @@ if __name__ == "__main__":
     parser.add_argument("--backend", choices=("vulkan", "d3d12"), required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--strict-validation", action="store_true")
+    parser.add_argument("--cross-backend", action="store_true",
+                        help="also run a fixed camera and a favorite on the other backend")
     options = parser.parse_args()
     options.output = options.output.resolve()
     options.output.mkdir(parents=True, exist_ok=True)

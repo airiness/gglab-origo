@@ -161,6 +161,7 @@ namespace origo::rhi::fake
         bool retainDevice = false;
         bool supportsBindless = true;
         BindlessDesc bindlessLimits;
+        uint64_t maxStorageRangeBytes = 64 * 1024;
 
         struct Planned
         {

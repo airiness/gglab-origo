@@ -20,7 +20,7 @@ namespace origo::hub
                 return 0;
             }
 
-            const char* name = *request == Choice::Courtyard ? "Viewer" : "Sandbox";
+            const char* name = IsViewer(request->choice) ? "Viewer" : "Sandbox";
             std::cout << "Hub run " << ++sequence << " begin " << name << std::endl;
             last.emplace(*request, launch(*request));
             const auto& result = last->result;

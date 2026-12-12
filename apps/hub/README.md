@@ -4,10 +4,33 @@ Open the full Windows solution with `open-vs.bat all` and press F5 with no argum
 The default startup project is **origo-hub**. Choose it once if Visual Studio remembers
 a different project. You can also run `origo-hub.exe` directly.
 
-Click **Courtyard** for the interactive Viewer or **Clear** for the Sandbox clear window.
-Tab and Enter work from the keyboard. Close the application window to return to the Hub
-and press Enter to launch the same choice again. Close the Hub to end the session.
-The Hub remembers its window placement and selection for the lifetime of the process.
+Choose a mode on the left, edit the target settings and press **Run**. Double-click
+a mode or a favorite to launch it immediately. Close the application window to return
+to the Hub. Press Enter to repeat the last launch, including after a fresh F5.
+Close the Hub to end the session.
+
+| Mode | Options |
+|---|---|
+| Viewer / Courtyard | Start playing or pause at a nonnegative time in seconds. |
+| Viewer / Fixed shot | Overview, Reverse or Reverse Edited, without the editing panel. |
+| Viewer / Raster Fixture | Open the two-instance test scene. |
+| Sandbox / Clear | Clear red, then cyan. |
+| Sandbox / Triangle | Requires the triangle shaders for the target backend. |
+| Sandbox / Interactive Menu | Requires `ORIGO_BUILD_SANDBOX_OVERLAY=ON`. |
+
+**App backend** and **Adapter** configure the target. Open the adapter list or use
+**Refresh** to query the selected backend. Auto leaves selection to the application.
+An explicit GPU uses a unique UUID or LUID. Windows can change LUIDs after a reboot.
+Choose Auto or a current device if a saved identity is missing or ambiguous. The
+application checks presentation support against its own surface at startup.
+
+**Copy Command** places the standalone PowerShell invocation on the clipboard.
+**Add favorite** saves the current setup. Select a favorite to edit or remove it.
+The Hub writes favorites and the last launch to `origo-hub.json` beside the current
+executable. It saves the launch before calling the target, so stopping at a breakpoint
+still leaves the setup available. Startup never launches the saved application automatically.
+An unreadable or incompatible settings file is preserved. Move it aside to start fresh.
+Window placement lasts only for the current session.
 
 Breakpoints in all three applications work in one process on one thread. Each window owns
 its graphics device and finishes teardown before the next window starts. The log numbers
@@ -19,8 +42,8 @@ The Windows development presets enable `ORIGO_BUILD_HUB`. Other builds can opt i
 is optional. Building `origo-hub` also builds the standalone executables and deploys
 their shaders and runtime dependencies. The Hub calls the linked application entry points.
 
-Backend and adapter overrides apply only to the Hub. Viewer and Sandbox choose their
-own default backend and adapter and report the result when they return.
+The header reports the Hub's own backend and GPU. Command-line backend and adapter
+overrides apply only to the Hub. The footer reports the target's result.
 
 | Option | Behavior |
 |---|---|
@@ -29,11 +52,14 @@ own default backend and adapter and report the result when they return.
 | `--window-diagnostics` | Show all three windows without activation. Enable Hub frame logs and Viewer window diagnostics. |
 
 The `origo-hub-frame` CTest requires the SPIR-V shader profile and covers keyboard focus,
-font upload, color versions, presentation and cancellation. The `origo-hub-dispatch` CTest
-checks recovery, cleanup failure and thread quit without a GPU.
+copying, font upload, color versions, presentation and cancellation. The
+`origo-hub-dispatch` CTest checks arguments, settings, adapter identities, recovery,
+cleanup failure and thread quit without a GPU.
 
 On an interactive Windows desktop, run the following from the repository root. The check
 uses temporary deployments to exercise repeated launches, missing shaders and thread quit.
+With both backends enabled, add `--cross-backend` to save and replay a fixed camera
+on the opposite backend.
 Use separate output directories for each backend. Add `--strict-validation` to require
 Vulkan synchronization validation and the D3D12 Debug Layer for the respective runs.
 

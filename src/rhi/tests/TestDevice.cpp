@@ -7,8 +7,10 @@ namespace origo::rhi::test
 {
     struct TestDevice::Impl
     {
-        explicit Impl(std::optional<BindlessDesc> bindless, bool presentation)
-            : surface(presentation ? std::optional{tests::Take(Surface::Create(instance, {}))}
+        explicit Impl(std::optional<BindlessDesc> bindless, bool presentation,
+                      uint64_t maxStorageRangeBytes)
+            : gpu{.maxStorageRangeBytes = maxStorageRangeBytes},
+              surface(presentation ? std::optional{tests::Take(Surface::Create(instance, {}))}
                                    : std::nullopt),
               device(tests::CreateDevice(instance, surface ? &*surface : nullptr, bindless))
         {
@@ -19,8 +21,9 @@ namespace origo::rhi::test
         Device device;
     };
 
-    TestDevice::TestDevice(std::optional<BindlessDesc> bindless, bool presentation)
-        : m_Impl(std::make_unique<Impl>(bindless, presentation))
+    TestDevice::TestDevice(std::optional<BindlessDesc> bindless, bool presentation,
+                           uint64_t maxStorageRangeBytes)
+        : m_Impl(std::make_unique<Impl>(bindless, presentation, maxStorageRangeBytes))
     {
     }
     TestDevice::~TestDevice() = default;

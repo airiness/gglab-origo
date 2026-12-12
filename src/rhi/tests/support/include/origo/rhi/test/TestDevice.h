@@ -11,7 +11,8 @@ namespace origo::rhi::test
     class TestDevice
     {
     public:
-        explicit TestDevice(std::optional<BindlessDesc> bindless = {}, bool presentation = false);
+        explicit TestDevice(std::optional<BindlessDesc> bindless = {}, bool presentation = false,
+                            uint64_t maxStorageRangeBytes = 64 * 1024);
         ~TestDevice();
 
         [[nodiscard]] Device& GetDevice();

@@ -17,80 +17,28 @@ namespace origo::hub
 
         void DrawCourtyard(ImDrawList& draw, float x, float y)
         {
-            draw.AddEllipseFilled({x, y + 30}, {81, 8}, IM_COL32(14, 19, 25, 180));
-            draw.AddRectFilled({x - 59, y + 14}, {x + 59, y + 29}, IM_COL32(139, 123, 108, 255));
-            draw.AddQuadFilled({x - 59, y + 14}, {x - 38, y + 4}, {x + 77, y + 4}, {x + 59, y + 14},
+            draw.AddEllipseFilled({x, y + 23}, {59, 6}, IM_COL32(14, 19, 25, 180));
+            draw.AddRectFilled({x - 43, y + 12}, {x + 43, y + 23}, IM_COL32(139, 123, 108, 255));
+            draw.AddQuadFilled({x - 43, y + 12}, {x - 28, y + 4}, {x + 56, y + 4}, {x + 43, y + 12},
                                IM_COL32(224, 204, 179, 255));
-            draw.AddQuadFilled({x + 59, y + 14}, {x + 77, y + 4}, {x + 77, y + 19},
-                               {x + 59, y + 29}, IM_COL32(91, 80, 76, 255));
-            draw.AddCircle({x - 10, y - 18}, 23, IM_COL32(172, 95, 58, 255), 48, 12);
-            draw.AddCircle({x - 15, y - 18}, 23, kGold, 48, 11);
-            draw.AddCircleFilled({x + 30, y - 5}, 16, IM_COL32(196, 187, 172, 255));
-            draw.AddCircleFilled({x + 27, y - 8}, 13, IM_COL32(248, 238, 216, 255));
+            draw.AddQuadFilled({x + 43, y + 12}, {x + 56, y + 4}, {x + 56, y + 15},
+                               {x + 43, y + 23}, IM_COL32(91, 80, 76, 255));
+            draw.AddCircle({x - 7, y - 12}, 17, IM_COL32(172, 95, 58, 255), 40, 9);
+            draw.AddCircle({x - 11, y - 12}, 17, kGold, 40, 8);
+            draw.AddCircleFilled({x + 22, y - 4}, 12, IM_COL32(196, 187, 172, 255));
+            draw.AddCircleFilled({x + 19, y - 6}, 10, IM_COL32(248, 238, 216, 255));
         }
 
         void DrawLayers(ImDrawList& draw, float x, float y)
         {
             for (int layer = 2; layer >= 0; --layer)
             {
-                const auto h = y + 15 * layer - 19;
+                const auto h = y + 10 * layer - 10;
                 const ImU32 color = layer == 0   ? kMint
                                     : layer == 1 ? IM_COL32(45, 140, 143, 255)
                                                  : IM_COL32(42, 87, 108, 255);
-                draw.AddQuadFilled({x, h - 26}, {x + 64, h}, {x, h + 26}, {x - 64, h}, color);
+                draw.AddQuadFilled({x, h - 18}, {x + 46, h}, {x, h + 18}, {x - 46, h}, color);
             }
-        }
-
-        bool ChoiceButton(Choice choice, bool selected, float width, bool compact = false)
-        {
-            const bool courtyard = choice == Choice::Courtyard;
-            const auto accent = courtyard ? kGold : kMint;
-            const auto p = ImGui::GetCursorScreenPos();
-            const float height = compact ? 34.0f : 204.0f;
-            // The rounded card border is also the keyboard focus indicator.
-            ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32(0, 0, 0, 0));
-            const bool pressed = ImGui::InvisibleButton(
-                courtyard ? "Courtyard" : "Clear", {width, height}, ImGuiButtonFlags_EnableNav);
-            ImGui::PopStyleColor();
-            if (selected)
-            {
-                ImGui::SetItemDefaultFocus();
-            }
-            const bool focused = ImGui::IsItemFocused();
-            const bool hovered = ImGui::IsItemHovered();
-            auto& draw = *ImGui::GetWindowDrawList();
-            const ImVec2 end{p.x + width, p.y + height};
-            draw.AddRectFilled(
-                p, end,
-                (focused || hovered) ? IM_COL32(40, 48, 60, 255) : IM_COL32(30, 36, 47, 255), 9);
-            draw.AddRect(p, end,
-                         focused   ? accent
-                         : hovered ? kMuted
-                                   : IM_COL32(52, 61, 75, 255),
-                         9, 0, focused ? 2.0f : 1.0f);
-            if (compact)
-            {
-                draw.AddText({p.x + 12, p.y + 10}, focused ? accent : kInk,
-                             courtyard ? "Viewer / Courtyard" : "Sandbox / Clear");
-                return pressed;
-            }
-            if (selected)
-            {
-                draw.AddCircleFilled({end.x - 21, p.y + 21}, 4, accent);
-            }
-            const auto center = std::floor(p.x + width / 2);
-            if (courtyard)
-            {
-                DrawCourtyard(draw, center, p.y + 74);
-            }
-            else
-            {
-                DrawLayers(draw, center, p.y + 74);
-            }
-            draw.AddText({p.x + 20, p.y + 134}, accent, courtyard ? "VIEWER" : "SANDBOX");
-            draw.AddText(ImGui::GetFont(), 26, {p.x + 19, p.y + 154}, kInk,
-                         courtyard ? "Courtyard" : "Clear");
-            return pressed;
         }
 
         std::string FitStatus(const std::string& text, float width)
@@ -114,114 +62,506 @@ namespace origo::hub
             return std::string(text.c_str(), end) + suffix;
         }
 
-        void Status(const std::optional<LastRun>& last, float width)
+        constexpr ImU32 kLine = IM_COL32(48, 58, 72, 255);
+
+        ImVec2 At(float x, float y)
         {
-            if (!last)
+            const auto origin = ImGui::GetWindowPos();
+            return {origin.x + x - ImGui::GetScrollX(), origin.y + y - ImGui::GetScrollY()};
+        }
+
+        void Label(float x, float y, const char* text, ImU32 color = kMuted, float size = 13)
+        {
+            ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), size, At(x, y), color, text);
+        }
+
+        void Hint(const std::string& text)
+        {
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && ImGui::BeginTooltip())
             {
-                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kMuted), "Open a window");
-                constexpr const char* hint = "Tab + Enter";
-                ImGui::SameLine(width - ImGui::CalcTextSize(hint).x);
-                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kMuted), "%s", hint);
-                return;
-            }
-            const auto& result = last->result;
-            const auto name = last->choice == Choice::Courtyard ? "Viewer" : "Sandbox";
-            const auto text = result.exitCode ? std::format("{} failed ({})  {}", name,
-                                                            result.stage, result.error)
-                                              : std::format("{} closed   /   {}   /   {}", name,
-                                                            result.backend, result.adapter);
-            const auto start = ImGui::GetCursorScreenPos();
-            const auto end = ImVec2{start.x + width, start.y + ImGui::GetTextLineHeight()};
-            auto& draw = *ImGui::GetWindowDrawList();
-            draw.PushClipRect(start, end, true);
-            draw.AddText(start, result.exitCode ? kGold : kMuted, FitStatus(text, width).c_str());
-            draw.PopClipRect();
-            ImGui::Dummy({width, ImGui::GetTextLineHeight()});
-            if (ImGui::IsMouseHoveringRect(start, end) && ImGui::BeginTooltip())
-            {
-                ImGui::PushTextWrapPos(width);
+                ImGui::PushTextWrapPos(440);
                 ImGui::TextUnformatted(text.c_str());
                 ImGui::PopTextWrapPos();
                 ImGui::EndTooltip();
             }
         }
+
+        void Style()
+        {
+            auto& style = ImGui::GetStyle();
+            style.WindowPadding = {10, 9};
+            style.FramePadding = {10, 8};
+            style.FrameRounding = 5;
+            style.PopupRounding = 6;
+            style.ScrollbarSize = 10;
+            style.ItemSpacing = {8, 6};
+            auto& colors = style.Colors;
+            colors[ImGuiCol_Text] = ImGui::ColorConvertU32ToFloat4(kInk);
+            colors[ImGuiCol_TextDisabled] = ImGui::ColorConvertU32ToFloat4(kMuted);
+            colors[ImGuiCol_PopupBg] = {0.09f, 0.12f, 0.16f, 1};
+            colors[ImGuiCol_FrameBg] = colors[ImGuiCol_Button] = {0.16f, 0.20f, 0.26f, 1};
+            colors[ImGuiCol_Header] = {0.14f, 0.19f, 0.25f, 1};
+            colors[ImGuiCol_FrameBgHovered] = colors[ImGuiCol_ButtonHovered] =
+                colors[ImGuiCol_HeaderHovered] = {0.21f, 0.27f, 0.34f, 1};
+            colors[ImGuiCol_ButtonActive] = colors[ImGuiCol_HeaderActive] =
+                colors[ImGuiCol_FrameBgActive] = {0.16f, 0.35f, 0.38f, 1};
+            colors[ImGuiCol_CheckMark] = colors[ImGuiCol_NavCursor] =
+                ImGui::ColorConvertU32ToFloat4(kMint);
+        }
+
+        std::string ModeError(const Request& request)
+        {
+            if (!Available(request.backend))
+            {
+                return std::format("{} is not compiled into this build.",
+                                   BackendName(request.backend));
+            }
+            return MakeCommand(request).Error();
+        }
     }
 
-    std::optional<Choice> DrawHub(const char* backend, const char* adapter,
-                                  const std::optional<LastRun>& last)
+    HubUi::HubUi(Preferences& preferences, bool background)
+        : m_Preferences(preferences), m_Background(background),
+          m_OtherAdapter(preferences.saved.otherAdapter)
     {
-        std::optional<Choice> request;
-        const auto selected = last ? last->choice : Choice::Courtyard;
-        const auto size = ImGui::GetIO().DisplaySize;
-        ImGui::SetNextWindowPos({0, 0});
-        ImGui::SetNextWindowSize(size);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
-        if (ImGui::Begin("Origo Hub", nullptr,
-                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                             ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings |
-                             ImGuiWindowFlags_NoScrollWithMouse))
+        m_Draft.backend = preferences.saved.last.backend;
+        Select(preferences.saved.last);
+    }
+
+    void HubUi::ChangeBackend(rhi::BackendKind backend)
+    {
+        if (backend != m_Draft.backend)
         {
-            // ImGui gates Enter on a visible navigation cursor, even with a default focus.
-            if (ImGui::IsWindowAppearing())
-            {
-                ImGui::SetNavCursorVisible(true);
-            }
-            if (size.x < 416 || size.y < 340)
-            {
-                const auto width = std::max(1.0f, size.x - 24);
-                const auto top = std::max(6.0f, (size.y - 122) / 2);
-                ImGui::SetCursorPos({12, top});
-                ImGui::BeginGroup();
-                if (size.y >= 140)
-                {
-                    ImGui::Text("Origo Hub   /   %s", backend);
-                    ImGui::Spacing();
-                }
-                if (ChoiceButton(Choice::Courtyard, selected == Choice::Courtyard, width, true))
-                {
-                    request = Choice::Courtyard;
-                }
-                if (ChoiceButton(Choice::Clear, selected == Choice::Clear, width, true))
-                {
-                    request = Choice::Clear;
-                }
-                if (size.y >= 140)
-                {
-                    ImGui::Spacing();
-                    Status(last, width);
-                }
-                ImGui::EndGroup();
-                ImGui::End();
-                ImGui::PopStyleVar();
-                return request;
-            }
-            const auto width = std::min(size.x - 56, 660.0f);
-            const auto left = std::floor(std::max(12.0f, (size.x - width) / 2));
-            const auto top = std::floor(std::max(12.0f, (size.y - 310) / 2));
-            auto& draw = *ImGui::GetWindowDrawList();
-            draw.AddText(ImGui::GetFont(), 26, {left, top}, kInk, "Origo Hub");
-            const auto labelX = left + width - ImGui::CalcTextSize(backend).x;
-            draw.AddCircleFilled({labelX - 12, top + 13}, 3, kMint);
-            draw.AddText({labelX, top + 7}, kMuted, backend);
-            draw.AddText({left, top + 32}, kMuted, adapter);
-            const auto cardWidth = std::floor((width - 16) / 2);
-            ImGui::SetCursorScreenPos({left, top + 68});
-            if (ChoiceButton(Choice::Courtyard, selected == Choice::Courtyard, cardWidth))
-            {
-                request = Choice::Courtyard;
-            }
-            ImGui::SameLine(0, 16);
-            if (ChoiceButton(Choice::Clear, selected == Choice::Clear, cardWidth))
-            {
-                request = Choice::Clear;
-            }
-            ImGui::SetCursorScreenPos({left, top + 297});
-            ImGui::BeginGroup();
-            Status(last, width);
-            ImGui::EndGroup();
+            m_Draft.backend = backend;
+            std::swap(m_Draft.adapter, m_OtherAdapter);
+            m_Adapters.reset();
         }
-        ImGui::End();
-        ImGui::PopStyleVar();
+    }
+
+    void HubUi::Select(const Request& request)
+    {
+        ChangeBackend(request.backend);
+        m_Draft.choice = request.choice;
+        m_Draft.adapter = request.adapter;
+        if (IsShot(request.choice))
+        {
+            m_Shot = request.choice;
+        }
+        if (IsViewer(request.choice))
+        {
+            m_Draft.diagnostics = request.diagnostics;
+        }
+        if (request.choice == Choice::Courtyard)
+        {
+            m_Paused = request.animationTime.has_value();
+            if (m_Paused)
+            {
+                m_Seconds = *request.animationTime;
+            }
+        }
+    }
+
+    Request HubUi::Current() const
+    {
+        auto request = m_Draft;
+        if (request.choice == Choice::Courtyard && m_Paused)
+        {
+            request.animationTime = m_Seconds;
+        }
+        if (!IsViewer(request.choice))
+        {
+            request.diagnostics = false;
+        }
         return request;
+    }
+
+    bool HubUi::Navigation(float width, float height)
+    {
+        bool launch = false;
+        const auto item = [&](float y, Choice choice, const char* title)
+        {
+            ImGui::SetCursorPos({26, y});
+            const auto reason = ModeError({choice, m_Draft.backend});
+            const bool disabled = !reason.empty() && Available(m_Draft.backend);
+            ImGui::BeginDisabled(disabled);
+            if (ImGui::Selectable(title, m_Draft.choice == choice,
+                                  ImGuiSelectableFlags_AllowDoubleClick, {width, 26}))
+            {
+                m_Draft.choice = choice;
+                launch = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+            }
+            ImGui::EndDisabled();
+            if (disabled)
+            {
+                Label(width - 3, y + 7, "n/a");
+                Hint(reason);
+            }
+        };
+        Label(26, 78, "VIEWER", kGold);
+        item(102, Choice::Courtyard, "Courtyard");
+        item(134, m_Shot, "Fixed shot");
+        item(166, Choice::Fixture, "Raster Fixture");
+        Label(26, 211, "SANDBOX", kMint);
+        item(235, Choice::Clear, "Clear");
+        item(267, Choice::Triangle, "Triangle");
+        item(299, Choice::Menu, "Interactive Menu");
+        Label(26, 350, "FAVORITES");
+        ImGui::SetCursorPos({22, 371});
+        if (ImGui::BeginChild("Favorites", {width + 8, height - 441}))
+        {
+            const auto& favorites = m_Preferences.saved.favorites;
+            if (favorites.empty())
+            {
+                ImGui::TextDisabled("  Save a setup to reuse it.");
+            }
+            for (size_t i = 0; i < favorites.size(); ++i)
+            {
+                const auto& favorite = favorites[i];
+                const auto reason = ModeError(favorite);
+                ImGui::PushID(static_cast<int>(i));
+                std::string mode = Title(favorite.choice);
+                if (favorite.animationTime)
+                {
+                    mode += std::format(" {}s", *favorite.animationTime);
+                }
+                const auto label = std::format("{}{} / {}", reason.empty() ? "" : "! ", mode,
+                                               BackendName(favorite.backend));
+                if (ImGui::Selectable(label.c_str(), favorite == Current(),
+                                      ImGuiSelectableFlags_AllowDoubleClick, {0, 26}))
+                {
+                    Select(favorite);
+                    launch = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                }
+                Hint(reason.empty() ? MakeCommand(favorite).Preview() : reason);
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndChild();
+        return launch;
+    }
+
+    void HubUi::DeviceFields(float x, float width)
+    {
+        Label(x, 169, "App backend");
+        const float field = x + 120;
+        const float span = width - 120;
+        const float button = std::floor((span - 6) / 2);
+        for (const auto backend : {rhi::BackendKind::Vulkan, rhi::BackendKind::D3D12})
+        {
+            ImGui::SetCursorPos(
+                {field + (backend == rhi::BackendKind::Vulkan ? 0 : button + 6), 161});
+            const bool selected = backend == m_Draft.backend;
+            ImGui::BeginDisabled(!Available(backend));
+            if (selected)
+            {
+                ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(34, 79, 79, 255));
+                ImGui::PushStyleColor(ImGuiCol_Text, kMint);
+            }
+            if (ImGui::Button(BackendName(backend), {button, 30}))
+            {
+                ChangeBackend(backend);
+            }
+            if (selected)
+            {
+                ImGui::PopStyleColor(2);
+            }
+            ImGui::EndDisabled();
+            if (!Available(backend))
+            {
+                Hint("This backend is not compiled into this build.");
+            }
+        }
+
+        Label(x, 211, "Adapter");
+        ImGui::BeginDisabled(!Available(m_Draft.backend));
+        ImGui::SetCursorPos({x + width - 78, 203});
+        if (ImGui::Button("Refresh", {78, 29}) ||
+            (Available(m_Draft.backend) && m_Draft.adapter && !m_Adapters))
+        {
+            m_Adapters = QueryAdapters(m_Draft.backend);
+        }
+
+        auto& id = m_Draft.adapter;
+        const auto* match = id && m_Adapters ? m_Adapters->Match(*id) : nullptr;
+        const auto preview = match ? match->name : id ? rhi::FormatAdapterRequest(*id) : "Auto";
+        ImGui::SetCursorPos({field, 203});
+        ImGui::SetNextItemWidth(span - 86);
+        if (ImGui::BeginCombo("##adapter", preview.c_str()))
+        {
+            if (!m_Adapters)
+            {
+                m_Adapters = QueryAdapters(m_Draft.backend);
+            }
+            if (ImGui::Selectable("Auto", !id))
+            {
+                id.reset();
+            }
+            int index = 0;
+            for (const auto& item : m_Adapters->entries)
+            {
+                const auto identity = m_Adapters->Identity(item);
+                ImGui::PushID(index++);
+                ImGui::BeginDisabled(!identity);
+                if (ImGui::Selectable(item.name.c_str(), id && match == &item))
+                {
+                    id = identity;
+                }
+                ImGui::EndDisabled();
+                std::string detail =
+                    identity ? rhi::FormatAdapterRequest(*identity) : "No unique UUID or LUID";
+                if (!item.diagnostic.empty())
+                {
+                    detail += "\n" + item.diagnostic;
+                }
+                Hint(detail);
+                ImGui::PopID();
+            }
+            if (!m_Adapters->error.empty())
+            {
+                ImGui::TextWrapped("%s", m_Adapters->error.c_str());
+            }
+            ImGui::EndCombo();
+        }
+        else if (id)
+        {
+            Hint(rhi::FormatAdapterRequest(*id));
+        }
+        ImGui::EndDisabled();
+    }
+
+    std::string HubUi::Validate(const Command& command)
+    {
+        if (!Available(m_Draft.backend))
+        {
+            return ModeError(m_Draft);
+        }
+        if (m_Draft.adapter && (!m_Adapters || !m_Adapters->Match(*m_Draft.adapter)))
+        {
+            if (m_Adapters && !m_Adapters->error.empty())
+            {
+                return m_Adapters->error;
+            }
+            return "Adapter missing or ambiguous. Refresh or select another adapter.";
+        }
+        return command.Error();
+    }
+
+    void HubUi::ShowStatus(const std::optional<LastRun>& last, float width)
+    {
+        std::string text = "Enter to run   /   Double-click a mode or favorite to launch";
+        ImU32 color = kMuted;
+        if (last)
+        {
+            const auto& result = last->result;
+            const auto* mode = Title(last->request.choice);
+            text = result.exitCode
+                       ? std::format("{} failed ({})  {}", mode, result.stage, result.error)
+                       : std::format("Last run    {}   /   {}   /   {}   /   Closed", mode,
+                                     result.backend, result.adapter);
+            if (result.exitCode)
+            {
+                color = kGold;
+            }
+        }
+        if (ImGui::GetTime() < m_NoticeUntil)
+        {
+            color = kMint;
+            text = m_Notice;
+        }
+        if (m_Adapters && !m_Adapters->error.empty() && !m_Draft.adapter)
+        {
+            color = kGold;
+            text = "Adapter preview unavailable: " + m_Adapters->error;
+        }
+        if (!m_Preferences.warning.empty())
+        {
+            color = kGold;
+            text = m_Preferences.warning;
+        }
+        const auto start = ImGui::GetCursorScreenPos();
+        auto& draw = *ImGui::GetWindowDrawList();
+        draw.AddText(start, color, FitStatus(text, width).c_str());
+        ImGui::Dummy({width, ImGui::GetTextLineHeight()});
+        Hint(text);
+    }
+
+    std::optional<Request> HubUi::Draw(const char* backend, const char* adapter,
+                                       const std::optional<LastRun>& last)
+    {
+        const auto screen = ImGui::GetIO().DisplaySize;
+        const ImVec2 size{std::min(screen.x, 960.0f), std::min(screen.y, 650.0f)};
+        const float width = std::max(736.0f, size.x - (size.y < 564 ? 12.0f : 0.0f));
+        const float height = std::max(564.0f, size.y - (size.x < 736 ? 12.0f : 0.0f));
+        ImGui::SetNextWindowPos(
+            {std::floor((screen.x - size.x) / 2), std::floor((screen.y - size.y) / 2)});
+        ImGui::SetNextWindowSize(size);
+        ImGui::SetNextWindowContentSize({width, height});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+        const bool visible = ImGui::Begin(
+            "Origo Hub", nullptr,
+            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+                ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings |
+                ImGuiWindowFlags_HorizontalScrollbar);
+        ImGui::PopStyleVar();
+        if (!visible)
+        {
+            ImGui::End();
+            return {};
+        }
+        if (ImGui::IsWindowAppearing())
+        {
+            Style();
+            ImGui::SetNavCursorVisible(true);
+        }
+        auto& draw = *ImGui::GetWindowDrawList();
+        Label(24, 17, "Origo Hub", kInk, 26);
+        const auto host =
+            FitStatus(std::format("Hub   /   {}   /   {}", backend, adapter), width - 220);
+        const float hostX = width - 18 - ImGui::CalcTextSize(host.c_str()).x;
+        draw.AddCircleFilled(At(hostX - 12, 30), 3, kMint);
+        Label(hostX, 24, host.c_str());
+        draw.AddLine(At(24, 59), At(width - 24, 59), kLine);
+        draw.AddLine(At(24, height - 53), At(width - 24, height - 53), kLine);
+        ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, {0.03f, 0.5f});
+        // Mouse selection hides ImGui's keyboard cursor. Enter still runs the chosen
+        // setup unless a control or an open popup owns this key press.
+        bool launch = !ImGui::GetIO().NavVisible && !ImGui::IsAnyItemActive() &&
+                      !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) &&
+                      ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+        launch |= Navigation(184, height);
+        ImGui::PopStyleVar();
+
+        const float x = 256;
+        const float span = width - x - 48;
+        const float right = x + span;
+        draw.AddRectFilled(At(x - 24, 76), At(right + 24, height - 72), IM_COL32(30, 36, 47, 255),
+                           10);
+        const bool viewer = IsViewer(m_Draft.choice);
+        const auto art = At(right - 60, 118);
+        if (viewer)
+        {
+            DrawCourtyard(draw, art.x, art.y);
+        }
+        else
+        {
+            DrawLayers(draw, art.x, art.y - 2);
+        }
+        Label(x, 94, viewer ? "VIEWER" : "SANDBOX", viewer ? kGold : kMint);
+        Label(x, 113, IsShot(m_Draft.choice) ? "Fixed shot" : Title(m_Draft.choice), kInk, 25);
+
+        DeviceFields(x, span);
+        ImGui::SetCursorPos({x, 245});
+        if (m_Draft.choice == Choice::Courtyard)
+        {
+            ImGui::Checkbox("Pause at", &m_Paused);
+            ImGui::BeginDisabled(!m_Paused);
+            ImGui::SetCursorPos({x + 120, 245});
+            ImGui::SetNextItemWidth(span - 120);
+            ImGui::InputDouble("##seconds", &m_Seconds, 0.5, 5.0, "%.3f s");
+            ImGui::EndDisabled();
+        }
+        else if (IsShot(m_Draft.choice))
+        {
+            Label(x, 253, "Camera");
+            ImGui::SetCursorPos({x + 120, 245});
+            ImGui::SetNextItemWidth(span - 120);
+            if (ImGui::BeginCombo("##shot", Title(m_Shot)))
+            {
+                for (const auto shot : {Choice::Overview, Choice::Reverse, Choice::ReverseEdited})
+                {
+                    if (ImGui::Selectable(Title(shot), shot == m_Shot))
+                    {
+                        m_Shot = m_Draft.choice = shot;
+                    }
+                }
+                ImGui::EndCombo();
+            }
+        }
+        if (viewer)
+        {
+            ImGui::SetCursorPos({x, m_Draft.choice == Choice::Fixture ? 245.0f : 285.0f});
+            ImGui::BeginDisabled(m_Background);
+            bool diagnostics = m_Background || m_Draft.diagnostics;
+            if (ImGui::Checkbox("Window diagnostics", &diagnostics))
+            {
+                m_Draft.diagnostics = diagnostics;
+            }
+            ImGui::EndDisabled();
+        }
+        else
+        {
+            Label(x, 255,
+                  m_Draft.choice == Choice::Clear ? "Red for one second, then cyan."
+                  : m_Draft.choice == Choice::Triangle
+                      ? "Draw the shader sample in its own window."
+                      : "Choose a case and inspect the render graph in Sandbox.");
+        }
+
+        const auto request = Current();
+        const auto command = MakeCommand(request, m_Background);
+        const auto error = Validate(command);
+        const auto preview = command.Preview();
+        draw.AddLine(At(x, 329), At(right, 329), kLine);
+        Label(x, 346, error.empty() ? "COMMAND" : "UNAVAILABLE", error.empty() ? kMuted : kGold);
+        ImGui::SetCursorPos({x, 370});
+        const auto& description = error.empty() ? preview : error;
+        draw.PushClipRect(At(x, 370), At(right, height - 146), true);
+        draw.AddText(ImGui::GetFont(), 13, At(x, 370), error.empty() ? kInk : kGold,
+                     description.c_str(), nullptr, span);
+        draw.PopClipRect();
+        ImGui::Dummy({span, 46});
+        Hint(description);
+
+        auto& favorites = m_Preferences.saved.favorites;
+        const auto favorite = std::find(favorites.begin(), favorites.end(), request);
+        const bool selected = favorite != favorites.end();
+        const float y = height - 133;
+        ImGui::SetCursorPos({x, y});
+        ImGui::BeginDisabled(!error.empty());
+        if (ImGui::Button("Copy Command", {122, 38}))
+        {
+            const auto line = command.PowerShell(m_Preferences.directory);
+            ImGui::SetClipboardText(line.c_str());
+            const auto* copied = ImGui::GetClipboardText();
+            m_Notice =
+                copied && line == copied ? "PowerShell command copied" : "Clipboard unavailable";
+            m_NoticeUntil = ImGui::GetTime() + 3;
+        }
+        ImGui::EndDisabled();
+        ImGui::SetCursorPos({x + 132, y});
+        ImGui::BeginDisabled(!selected && !error.empty());
+        if (ImGui::Button(selected ? "Remove favorite" : "Add favorite", {132, 38}))
+        {
+            if (selected)
+            {
+                favorites.erase(favorite);
+            }
+            else
+            {
+                favorites.push_back(request);
+            }
+            m_Preferences.Save();
+        }
+        ImGui::EndDisabled();
+        ImGui::SetCursorPos({right - 130, y});
+        ImGui::BeginDisabled(!error.empty());
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(12, 31, 34, 255));
+        ImGui::PushStyleColor(ImGuiCol_Button, kMint);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(136, 234, 216, 255));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(75, 193, 173, 255));
+        launch |= ImGui::Button("Run    Enter", {130, 38});
+        ImGui::SetItemDefaultFocus();
+        ImGui::PopStyleColor(4);
+        ImGui::EndDisabled();
+        ImGui::SetCursorPos({24, height - 33});
+        ShowStatus(last, width - 48);
+        ImGui::End();
+
+        if (launch && error.empty())
+        {
+            m_Preferences.saved.otherAdapter = m_OtherAdapter;
+            return request;
+        }
+        return {};
     }
 }

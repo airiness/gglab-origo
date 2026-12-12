@@ -1,6 +1,13 @@
+add_library(origo-hub-launch STATIC Launch.h Launch.cpp Settings.h Settings.cpp)
+target_link_libraries(origo-hub-launch PUBLIC origo::app_entry origo::rhi
+    PRIVATE origo::viewer origo::sandbox nlohmann_json::nlohmann_json)
+origo_set_msvc_options(origo-hub-launch)
+set_property(TARGET origo-hub-launch PROPERTY FOLDER "Apps/Hub")
+origo_source_tree(origo-hub-launch .)
+
 add_executable(origo-hub Main.cpp Dispatch.cpp Dispatch.h HubFrame.cpp HubFrame.h HubUi.cpp HubUi.h)
 target_link_libraries(origo-hub PRIVATE origo::app_imgui origo::platform_process
-    origo::viewer origo::sandbox)
+    origo-hub-launch)
 origo_set_msvc_options(origo-hub)
 set_property(TARGET origo-hub PROPERTY FOLDER "Apps/Hub")
 # Deploy the same shaders and standalone entry points as a direct build of either app.
@@ -14,7 +21,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
     AND "spirv_1_6" IN_LIST viewerProfiles AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-hub-frame-tests tests/HubFrameTests.cpp HubFrame.cpp HubFrame.h
         HubUi.cpp HubUi.h)
-    target_link_libraries(origo-hub-frame-tests PRIVATE origo::app_entry origo::app_imgui origo_rhi_test_support)
+    target_link_libraries(origo-hub-frame-tests PRIVATE origo-hub-launch origo::app_imgui origo_rhi_test_support)
     origo_set_msvc_options(origo-hub-frame-tests)
     set_property(TARGET origo-hub-frame-tests PROPERTY FOLDER "Tests/Hub")
     origo_source_tree(origo-hub-frame-tests .)
@@ -28,7 +35,9 @@ endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-hub-dispatch-tests tests/DispatchTests.cpp Dispatch.cpp Dispatch.h)
-    target_link_libraries(origo-hub-dispatch-tests PRIVATE origo::app_entry)
+    target_link_libraries(origo-hub-dispatch-tests PRIVATE origo-hub-launch)
+    target_compile_definitions(origo-hub-dispatch-tests PRIVATE
+        ORIGO_HUB_TEST_OVERLAY=$<BOOL:${ORIGO_BUILD_SANDBOX_OVERLAY}>)
     origo_set_msvc_options(origo-hub-dispatch-tests)
     set_property(TARGET origo-hub-dispatch-tests PROPERTY FOLDER "Tests/Hub")
     origo_source_tree(origo-hub-dispatch-tests .)

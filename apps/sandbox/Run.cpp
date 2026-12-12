@@ -203,6 +203,29 @@ namespace
 
 namespace origo::sandbox
 {
+    std::string ValidateWindow(int argc, const char* const* argv)
+    {
+        const auto parsed = ParseCommandLine(argc, argv);
+        if (const auto* error = std::get_if<CommandLineError>(&parsed))
+        {
+            for (int i = 1; i < argc; ++i)
+            {
+                const std::string_view arg = argv[i];
+                if (arg == "--graph-overlay" && !ORIGO_SANDBOX_HAS_OVERLAY)
+                {
+                    return "Interactive Menu requires ORIGO_BUILD_SANDBOX_OVERLAY.";
+                }
+                if (arg == "--draw-triangle" && !kHasDrawTriangleShaders)
+                {
+                    return "Triangle requires the shader sample in this build.";
+                }
+            }
+            return std::string(error->message);
+        }
+        return std::holds_alternative<WindowOptions>(parsed) ? ""
+                                                             : "expected a Sandbox window action";
+    }
+
     app::RunResult Run(int argc, const char* const* argv, app::RunMode mode)
     {
         app::RunResult result;
