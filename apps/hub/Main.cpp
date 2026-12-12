@@ -1,0 +1,319 @@
+#include "HubFrame.h"
+#include "HubUi.h"
+
+#include <origo/app/ImGuiSession.h>
+#include <origo/app/Window.h>
+#include <origo/app/WindowSubmission.h>
+#include <origo/core/Require.h>
+#include <origo/platform/ExecutableDirectory.h>
+#include <origo/rhi/AdapterSelection.h>
+#include <origo/rhi/Instance.h>
+#include <origo/rhi/RhiError.h>
+
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <thread>
+
+#include <imgui.h>
+
+namespace origo::hub
+{
+    namespace
+    {
+        using Clock = std::chrono::steady_clock;
+
+        struct Options
+        {
+            rhi::BackendKind backend =
+                ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
+            std::optional<rhi::AdapterRequest> adapter;
+            bool diagnostics = false;
+        };
+
+        Options Parse(int argc, char** argv)
+        {
+            Options options;
+            for (int i = 1; i < argc; ++i)
+            {
+                const std::string_view arg = argv[i];
+                if (arg == "--backend")
+                {
+                    core::Require(++i < argc, "expected --backend vulkan|d3d12");
+                    const std::string_view name = argv[i];
+                    core::Require(name == "vulkan" || name == "d3d12", "unknown backend");
+                    options.backend =
+                        name == "vulkan" ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
+                }
+                else if (arg == "--adapter")
+                {
+                    core::Require(++i < argc, "expected --adapter <uuid|luid:hex>");
+                    options.adapter = rhi::ParseAdapterRequest(argv[i]);
+                    core::Require(options.adapter.has_value(), "invalid adapter identity");
+                }
+                else if (arg == "--window-diagnostics")
+                {
+                    options.diagnostics = true;
+                }
+                else
+                {
+                    throw std::runtime_error("unknown Hub argument: " + std::string(arg));
+                }
+            }
+            return options;
+        }
+
+        template <typename T> T Take(std::variant<T, rhi::RhiError> result)
+        {
+            if (const auto* error = std::get_if<rhi::RhiError>(&result))
+            {
+                throw std::runtime_error(rhi::FormatError(*error));
+            }
+            return std::get<T>(std::move(result));
+        }
+
+        // Keep the original failure if shutdown reports an additional error.
+        template <typename T, typename Run> void WithShutdown(T& owner, Run run)
+        {
+            try
+            {
+                run();
+            }
+            catch (...)
+            {
+                if (const auto error = std::move(owner).Shutdown())
+                {
+                    std::cerr << "Hub cleanup: " << rhi::FormatError(*error) << '\n';
+                }
+                throw;
+            }
+            if (const auto error = std::move(owner).Shutdown())
+            {
+                throw std::runtime_error("shutdown: " + rhi::FormatError(*error));
+            }
+        }
+
+        void Drain(app::WindowSubmission& submission, std::exception_ptr& failure)
+        {
+            const auto deadline = Clock::now() + std::chrono::seconds(5);
+            while (submission.IsPending())
+            {
+                try
+                {
+                    submission.Settle();
+                }
+                catch (const std::exception& error)
+                {
+                    if (!failure)
+                    {
+                        failure = std::current_exception();
+                    }
+                    else
+                    {
+                        std::cerr << "Hub cleanup: " << error.what() << '\n';
+                    }
+                }
+                if (submission.IsPending())
+                {
+                    if (Clock::now() >= deadline)
+                    {
+                        // Never destroy GPU owners with a live batch or image credential.
+                        std::cerr << "Hub shutdown timed out settling a window image" << std::endl;
+                        std::_Exit(EXIT_FAILURE);
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            }
+        }
+
+        void RunWindow(app::Window& window, rhi::Device& device, rhi::Swapchain& swapchain,
+                       const Options& options, const char*& stage)
+        {
+            stage = "shader";
+            const auto directory = platform::GetExecutableDirectory();
+            if (const auto* error = std::get_if<std::error_code>(&directory))
+            {
+                throw std::system_error(*error, "locate Hub executable");
+            }
+            const auto path =
+                std::get<std::filesystem::path>(directory) / "shaders/DevtoolsOverlay/ImGui.orsc";
+            app::ImGuiSession ui(device, app::ReadImGuiShader(path, "Hub"));
+            stage = "font";
+            ui.UploadFont();
+            const char* backend = options.backend == rhi::BackendKind::Vulkan ? "Vulkan" : "D3D12";
+            const auto& adapter = device.GetAdapterInfo().name;
+            std::cout << "Origo Hub | " << backend << " | " << adapter << std::endl;
+            stage = "first frame";
+            app::WindowSubmission submission(device, swapchain, "Hub");
+            std::optional<rhi::SyncPoint> previous;
+            bool rebuild = false;
+            bool minimized = false;
+            bool running = true;
+            Choice selected = Choice::Courtyard;
+            std::exception_ptr failure;
+            try
+            {
+                window.Show();
+                while (running)
+                {
+                    for (const auto& event : window.PumpEvents())
+                    {
+                        if (std::holds_alternative<platform::WindowCloseRequested>(event) ||
+                            std::holds_alternative<platform::WindowThreadQuit>(event))
+                        {
+                            running = false;
+                            break;
+                        }
+                        rebuild |= std::holds_alternative<platform::WindowMinimized>(event);
+                        app::FeedImGuiInput(ImGui::GetIO(), event);
+                    }
+                    if (!running)
+                    {
+                        break;
+                    }
+                    if (submission.IsPending())
+                    {
+                        submission.Settle();
+                    }
+                    const auto extent = window.GetClientExtent();
+                    const bool paused = !extent.width || !extent.height;
+                    if (paused != minimized && options.diagnostics)
+                    {
+                        std::cout << (paused ? "Minimized" : "Restored") << std::endl;
+                    }
+                    minimized = paused;
+                    if (minimized && !submission.IsPending())
+                    {
+                        window.WaitForEvents();
+                        continue;
+                    }
+                    if (minimized || submission.IsPending() ||
+                        (previous && Take(device.GetGraphicsQueue().Query(*previous)) !=
+                                         rhi::CompletionStatus::Completed))
+                    {
+                        window.WaitForEvents(5);
+                        continue;
+                    }
+                    const auto current = swapchain.GetInfo().extent;
+                    if (rebuild || submission.NeedsRebuild() || extent.width != current.width ||
+                        extent.height != current.height)
+                    {
+                        if (Take(swapchain.Rebuild({extent.width, extent.height})) ==
+                            rhi::RebuildStatus::Deferred)
+                        {
+                            window.WaitForEvents(16);
+                            continue;
+                        }
+                        submission.OnRebuilt();
+                        rebuild = false;
+                    }
+                    const auto target = swapchain.GetInfo();
+                    ui.BeginFrame(target.extent);
+                    const auto before = selected;
+                    DrawHub(backend, adapter.c_str(), selected);
+                    ImGui::Render();
+                    if (options.diagnostics && before != selected)
+                    {
+                        std::cout << "Selected "
+                                  << (selected == Choice::Courtyard ? "Courtyard" : "Clear")
+                                  << std::endl;
+                    }
+                    auto frame = BuildFrame(target, ui.GetRenderer(), *ImGui::GetDrawData());
+                    if (!submission.Acquire())
+                    {
+                        previous = submission.Submit(frame.plan, frame.imports, frame.callbacks,
+                                                     std::move(frame.overlay));
+                        submission.Settle();
+                        if (options.diagnostics)
+                        {
+                            std::cout << "Frame " << previous->GetValue() << " generation "
+                                      << target.generation << " extent " << target.extent.width
+                                      << 'x' << target.extent.height << " passes "
+                                      << frame.plan.GetPasses().size() << std::endl;
+                        }
+                        stage = "frame";
+                    }
+                    window.WaitForEvents(16);
+                }
+            }
+            catch (...)
+            {
+                failure = std::current_exception();
+            }
+            Drain(submission, failure);
+            if (failure)
+            {
+                std::rethrow_exception(failure);
+            }
+        }
+
+        void Run(const Options& options, const char*& stage)
+        {
+            stage = "window";
+            app::Window window({L"OrigoHubWindow", L"Origo Hub", {640, 390}, options.diagnostics});
+            stage = "instance";
+            auto instance = Take(rhi::Instance::Create({options.backend, true}));
+            stage = "surface";
+            auto surface = Take(window.CreateSurface(instance));
+            stage = "adapter";
+            auto selection = rhi::SelectAdapters(
+                Take(instance.EnumerateAdapters({&surface, kUiBindings})), options.adapter);
+            if (selection.attempts.empty())
+            {
+                throw std::runtime_error(
+                    rhi::FormatError(rhi::DescribeSelectionFailure(selection, "Hub device")));
+            }
+            stage = "device";
+            auto device = Take(rhi::CreateOnSelectedAdapter<rhi::Device>(
+                selection, "Hub device",
+                [&](const rhi::AdapterId& id)
+                {
+                    return instance.CreateDevice(
+                        id, {.presentation = &surface, .bindless = kUiBindings});
+                }));
+            WithShutdown(device,
+                         [&]
+                         {
+                             stage = "swapchain";
+                             const auto extent = window.GetClientExtent();
+                             auto swapchain = Take(
+                                 rhi::Swapchain::Create(device, device.GetGraphicsQueue(), surface,
+                                                        {{extent.width, extent.height}}));
+                             WithShutdown(swapchain,
+                                          [&]
+                                          {
+                                              RunWindow(window, device, swapchain, options, stage);
+                                              stage = "swapchain shutdown";
+                                          });
+                             stage = "device shutdown";
+                         });
+        }
+    }
+}
+
+int main(int argc, char** argv)
+{
+    using namespace origo::hub;
+    if (argc == 2 && std::string_view(argv[1]) == "--help")
+    {
+        std::cout << "Usage: origo-hub [--backend vulkan|d3d12] [--adapter <uuid|luid:hex>] "
+                     "[--window-diagnostics]\n";
+        return 0;
+    }
+    const char* stage = "arguments";
+    try
+    {
+        const auto options = Parse(argc, argv);
+        Run(options, stage);
+        if (options.diagnostics)
+        {
+            std::cout << "Hub closed" << std::endl;
+        }
+        return 0;
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << "Origo Hub (" << stage << "): " << error.what() << '\n';
+        return 1;
+    }
+}

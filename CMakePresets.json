@@ -15,7 +15,8 @@
         "ORIGO_BUILD_BINDLESS_ABI_PROBE": "ON",
         "ORIGO_BUILD_SHADERC": "ON",
         "ORIGO_BUILD_SHADER_SAMPLE": "ON",
-        "ORIGO_BUILD_VIEWER": "ON"
+        "ORIGO_BUILD_VIEWER": "ON",
+        "ORIGO_BUILD_HUB": "ON"
       },
       "binaryDir": "${sourceDir}/build/${presetName}",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }

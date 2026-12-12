@@ -22,8 +22,8 @@ add_library(origo-viewer-runtime STATIC
     WindowOutput.cpp
     WindowOutput.h
 )
-target_link_libraries(origo-viewer-runtime PRIVATE origo::render_session origo::app origo::platform_process
-    origo::imgui_renderer origo::graph_inspector origo_viewer_geometry nlohmann_json::nlohmann_json)
+target_link_libraries(origo-viewer-runtime PRIVATE origo::render_session origo::platform_process
+    origo::app_imgui origo::graph_inspector origo_viewer_geometry nlohmann_json::nlohmann_json)
 target_compile_definitions(origo-viewer-runtime PRIVATE ORIGO_VIEWER_BUILD_CONFIGURATION="$<CONFIG>")
 add_library(origo::viewer ALIAS origo-viewer-runtime)
 target_sources(origo-viewer-runtime PUBLIC
@@ -86,7 +86,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
         Courtyard.cpp SceneShaders.cpp SceneShaders.h ViewerScene.cpp ViewerScene.h
         ViewerError.h WindowOutput.cpp WindowOutput.h)
     target_link_libraries(origo-viewer-window-tests PRIVATE origo::render_session
-        origo::imgui_renderer origo_rhi_test_support origo_viewer_geometry)
+        origo::app_imgui origo_rhi_test_support origo_viewer_geometry)
     origo_set_msvc_options(origo-viewer-window-tests)
     set_property(TARGET origo-viewer-window-tests PROPERTY FOLDER "Tests/Viewer")
     origo_source_tree(origo-viewer-window-tests .)
@@ -107,7 +107,7 @@ if(WIN32 AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING
     add_executable(origo-viewer-window-input-tests)
     target_sources(origo-viewer-window-input-tests PRIVATE tests/win32/WindowInputTests.cpp)
     target_link_libraries(origo-viewer-window-input-tests PRIVATE
-        origo::app origo::imgui_renderer origo::render_session user32)
+        origo::app_imgui user32)
     origo_set_msvc_options(origo-viewer-window-input-tests)
     set_property(TARGET origo-viewer-window-input-tests PROPERTY FOLDER "Tests/Viewer")
     origo_source_tree(origo-viewer-window-input-tests .)

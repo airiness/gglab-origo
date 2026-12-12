@@ -1,6 +1,6 @@
+#include <origo/app/ImGuiSession.h>
 #include <origo/app/Window.h>
 #include <origo/core/Require.h>
-#include <origo/devtools/ImGuiInput.h>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -10,6 +10,8 @@
 #include <iostream>
 #include <memory>
 #include <string>
+
+#include <imgui.h>
 
 int main()
 try
@@ -57,14 +59,38 @@ try
             core::Require(wheel->deltaX == expected.deltaX && wheel->deltaY == expected.deltaY &&
                               wheel->x == expected.x && wheel->y == expected.y,
                           "wheel event lost its axis, sign, precision, order or client position");
-            devtools::AddImGuiMouseWheelEvent(io, wheel->deltaX, wheel->deltaY);
+            app::FeedImGuiInput(io, event);
             ImGui::NewFrame();
+            core::Require(io.MousePos.x == static_cast<float>(expected.x) &&
+                              io.MousePos.y == static_cast<float>(expected.y),
+                          "wheel coordinates did not reach ImGui");
+            // With input trickling, ImGui defers a wheel event after a position change.
+            if (io.MouseWheelH == 0 && io.MouseWheel == 0)
+            {
+                ImGui::EndFrame();
+                ImGui::NewFrame();
+            }
             core::Require(io.MouseWheelH == -expected.deltaX && io.MouseWheel == expected.deltaY,
                           "wheel event did not reach ImGui with its axis and direction");
             ImGui::EndFrame();
         }
     }
     core::Require(index == inputs.size(), "missing wheel events");
+
+    app::FeedImGuiInput(io, platform::KeyChanged{platform::Key::Enter, true});
+    ImGui::NewFrame();
+    core::Require(ImGui::IsKeyPressed(ImGuiKey_Enter), "missing Enter press");
+    ImGui::EndFrame();
+    app::FeedImGuiInput(io, platform::FocusChanged{false});
+    ImGui::NewFrame();
+    core::Require(!ImGui::IsKeyDown(ImGuiKey_Enter), "lost focus left Enter held");
+    ImGui::EndFrame();
+    app::FeedImGuiInput(io, platform::FocusChanged{true});
+    app::FeedImGuiInput(io, platform::TextInput{u'9'});
+    ImGui::NewFrame();
+    core::Require(io.InputQueueCharacters.Size == 1 && io.InputQueueCharacters[0] == '9',
+                  "text input did not resume after focus change");
+    ImGui::EndFrame();
 
     core::Require(PostMessageW(handle, WM_KEYDOWN, VK_ESCAPE, 1) &&
                       PostMessageW(handle, WM_KEYUP, VK_ESCAPE, 1) &&

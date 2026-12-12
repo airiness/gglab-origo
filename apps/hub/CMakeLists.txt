@@ -1,0 +1,25 @@
+add_executable(origo-hub Main.cpp HubFrame.cpp HubFrame.h HubUi.cpp HubUi.h)
+target_link_libraries(origo-hub PRIVATE origo::app_imgui origo::platform_process)
+origo_set_msvc_options(origo-hub)
+set_property(TARGET origo-hub PROPERTY FOLDER "Apps/Hub")
+add_dependencies(origo-hub origo-imgui-runtime-shader)
+if(ORIGO_ENABLE_D3D12)
+    origo_deploy_agility_sdk(origo-hub)
+endif()
+origo_source_tree(origo-hub .)
+
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
+    AND "spirv_1_6" IN_LIST viewerProfiles AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(origo-hub-frame-tests tests/HubFrameTests.cpp HubFrame.cpp HubFrame.h
+        HubUi.cpp HubUi.h)
+    target_link_libraries(origo-hub-frame-tests PRIVATE origo::app_imgui origo_rhi_test_support)
+    origo_set_msvc_options(origo-hub-frame-tests)
+    set_property(TARGET origo-hub-frame-tests PROPERTY FOLDER "Tests/Hub")
+    origo_source_tree(origo-hub-frame-tests .)
+    add_dependencies(origo-hub-frame-tests origo-imgui-runtime-shader)
+    add_test(NAME origo-hub-frame COMMAND origo-hub-frame-tests
+        "$<TARGET_FILE_DIR:origo-hub-frame-tests>/shaders/DevtoolsOverlay/ImGui.orsc")
+    set_tests_properties(origo-hub-frame PROPERTIES LABELS "hub" TIMEOUT 15)
+else()
+    origo_exclude_sources(tests/HubFrameTests.cpp)
+endif()
