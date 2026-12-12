@@ -106,7 +106,11 @@ if(WIN32 AND (ORIGO_BUILD_SANDBOX OR ORIGO_BUILD_VIEWER))
     add_subdirectory(src/platform)
 else()
     origo_exclude_sources(src/platform/include/origo/platform/Win32Window.h
+        src/platform/include/origo/platform/WindowEvent.h
         src/platform/win32/Win32Window.cpp)
+endif()
+if(ORIGO_BUILD_SANDBOX OR ORIGO_BUILD_VIEWER)
+    add_subdirectory(src/app)
 endif()
 if(ORIGO_BUILD_SANDBOX)
     if(NOT TARGET origo_rhi)
@@ -142,6 +146,13 @@ if(ORIGO_BUILD_VIEWER)
         add_subdirectory(src/devtools)
     endif()
     add_subdirectory(apps/viewer)
+endif()
+
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING
+    AND TARGET origo::viewer AND TARGET origo::sandbox)
+    add_subdirectory(src/app/tests)
+else()
+    origo_exclude_sources(src/app/tests/RunTests.cpp)
 endif()
 
 if(TARGET origo_imgui_renderer)

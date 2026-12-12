@@ -1,6 +1,6 @@
+#include <origo/app/Window.h>
 #include <origo/core/Require.h>
 #include <origo/devtools/ImGuiInput.h>
-#include <origo/platform/Win32Window.h>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -8,17 +8,19 @@
 
 #include <array>
 #include <iostream>
+#include <memory>
+#include <string>
 
 int main()
 try
 {
     using namespace origo;
-    auto opened =
-        platform::Win32Window::Create({L"OrigoWindowInputTest", L"Wheel input", {64, 64}});
-    core::Require(std::holds_alternative<std::unique_ptr<platform::Win32Window>>(opened),
-                  "could not create the hidden input test window");
-    auto& window = *std::get<std::unique_ptr<platform::Win32Window>>(opened);
-    const auto handle = static_cast<HWND>(window.GetNativeHandle().hwnd);
+    const auto id = L"OrigoWindowInputTest" + std::to_wstring(GetCurrentProcessId());
+    app::Window window({id.c_str(), L"Input", {64, 64}});
+    // Only the test needs a native handle for injecting messages.
+    const auto handle = FindWindowW(id.c_str(), nullptr);
+    core::Require(handle && GetWindowThreadProcessId(handle, nullptr) == GetCurrentThreadId(),
+                  "could not find the test window");
     struct WheelInput
     {
         UINT message;
@@ -39,10 +41,6 @@ try
                                    MAKELPARAM(position.x, position.y)) != 0,
                       "could not post a wheel message");
     }
-    auto result = window.PumpEvents();
-    core::Require(std::holds_alternative<std::span<const platform::WindowEvent>>(result),
-                  "could not pump wheel messages");
-
     const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(
         ImGui::CreateContext(), ImGui::DestroyContext);
     auto& io = ImGui::GetIO();
@@ -50,7 +48,7 @@ try
     io.DisplaySize = {64, 64};
     core::Require(io.Fonts->Build(), "could not build the test font atlas");
     size_t index = 0;
-    for (const auto& event : std::get<std::span<const platform::WindowEvent>>(result))
+    for (const auto& event : window.PumpEvents())
     {
         if (const auto* wheel = std::get_if<platform::PointerScrolled>(&event))
         {
@@ -67,6 +65,42 @@ try
         }
     }
     core::Require(index == inputs.size(), "missing wheel events");
+
+    core::Require(PostMessageW(handle, WM_KEYDOWN, VK_ESCAPE, 1) &&
+                      PostMessageW(handle, WM_KEYUP, VK_ESCAPE, 1) &&
+                      PostMessageW(handle, WM_CLOSE, 0, 0),
+                  "could not post key and close messages");
+    size_t keyCount = 0;
+    bool closed = false;
+    for (const auto& event : window.PumpEvents())
+    {
+        if (const auto* key = std::get_if<platform::KeyChanged>(&event))
+        {
+            core::Require(key->key == platform::Key::Escape && key->pressed == (keyCount == 0),
+                          "incorrect Escape transition");
+            ++keyCount;
+        }
+        closed |= std::holds_alternative<platform::WindowCloseRequested>(event);
+    }
+    core::Require(keyCount == 2 && closed && !window.HasThreadQuit() && IsWindow(handle),
+                  "closing a window must leave teardown to its owner");
+
+    // A consumer can stop reading at WM_CLOSE even when the pump also consumed WM_QUIT.
+    core::Require(PostMessageW(handle, WM_CLOSE, 0, 0) != 0, "could not post a close request");
+    PostQuitMessage(0);
+    bool sawClose = false;
+    bool sawQuit = false;
+    for (const auto& event : window.PumpEvents())
+    {
+        sawClose |= std::holds_alternative<platform::WindowCloseRequested>(event);
+        if (std::holds_alternative<platform::WindowThreadQuit>(event))
+        {
+            sawQuit = sawClose;
+        }
+    }
+    core::Require(sawQuit && window.HasThreadQuit(), "lost thread quit after window close");
+    static_cast<void>(window.PumpEvents());
+    core::Require(window.HasThreadQuit(), "a later pump forgot the thread quit");
     return 0;
 }
 catch (const std::exception& error)

@@ -1,10 +1,11 @@
 include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
 origo_enable_platform_process()
 
-add_executable(origo-sandbox
+add_executable(origo-sandbox Main.cpp)
+add_library(origo-sandbox-runtime STATIC
     AdapterDiagnostics.cpp
     AdapterDiagnostics.h
-    Main.cpp
+    Run.cpp
     ClearCapture.cpp
     ClearCapture.h
     CommandLine.cpp
@@ -12,14 +13,21 @@ add_executable(origo-sandbox
     ExitCode.h
     WindowHost.h
 )
-target_compile_definitions(origo-sandbox PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
+target_compile_definitions(origo-sandbox-runtime PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
+add_library(origo::sandbox ALIAS origo-sandbox-runtime)
+target_sources(origo-sandbox-runtime PUBLIC
+    FILE_SET HEADERS BASE_DIRS include FILES include/origo/sandbox/Run.h)
+target_link_libraries(origo-sandbox-runtime PUBLIC origo::app_entry)
+target_link_libraries(origo-sandbox PRIVATE origo::sandbox)
 origo_set_msvc_options(origo-sandbox)
-target_link_libraries(origo-sandbox PRIVATE origo::core origo::rhi nlohmann_json::nlohmann_json)
+origo_set_msvc_options(origo-sandbox-runtime)
+set_property(TARGET origo-sandbox-runtime PROPERTY FOLDER "Apps/Sandbox")
+target_link_libraries(origo-sandbox-runtime PRIVATE origo::core origo::rhi nlohmann_json::nlohmann_json)
 if(TARGET origo_rendergraph AND TARGET origo-toolchain-sample-shaders)
-    target_link_libraries(origo-sandbox PRIVATE origo::rendergraph)
-    target_compile_definitions(origo-sandbox PRIVATE ORIGO_SANDBOX_HAS_RENDERGRAPH=1)
+    target_link_libraries(origo-sandbox-runtime PRIVATE origo::rendergraph)
+    target_compile_definitions(origo-sandbox-runtime PRIVATE ORIGO_SANDBOX_HAS_RENDERGRAPH=1)
 else()
-    target_compile_definitions(origo-sandbox PRIVATE ORIGO_SANDBOX_HAS_RENDERGRAPH=0)
+    target_compile_definitions(origo-sandbox-runtime PRIVATE ORIGO_SANDBOX_HAS_RENDERGRAPH=0)
 endif()
 add_library(origo-sandbox-cases STATIC DrawTriangle.cpp DrawTriangle.h SandboxShader.cpp SandboxShader.h)
 if(TARGET origo_rendergraph AND TARGET origo-toolchain-sample-shaders)
@@ -34,7 +42,7 @@ if(WIN32)
 endif()
 origo_set_msvc_options(origo-sandbox-cases)
 target_link_libraries(origo-sandbox-cases PUBLIC origo::rhi PRIVATE origo::platform_process)
-target_link_libraries(origo-sandbox PRIVATE origo-sandbox-cases)
+target_link_libraries(origo-sandbox-runtime PRIVATE origo-sandbox-cases)
 set_property(TARGET origo-sandbox-cases PROPERTY FOLDER "Apps/Sandbox")
 set(triangleProfiles "")
 if(TARGET origo-toolchain-sample-shaders)
@@ -54,7 +62,7 @@ if(TARGET origo-toolchain-sample-shaders)
 else()
     target_compile_definitions(origo-sandbox-cases PUBLIC ORIGO_SANDBOX_HAS_TRIANGLE=0)
 endif()
-target_compile_definitions(origo-sandbox PRIVATE
+target_compile_definitions(origo-sandbox-runtime PRIVATE
     "ORIGO_SANDBOX_HAS_TRIANGLE_SPIRV=$<IN_LIST:spirv_1_6,${triangleProfiles}>"
     "ORIGO_SANDBOX_HAS_TRIANGLE_DXIL=$<IN_LIST:sm_6_6,${triangleProfiles}>"
 )
@@ -68,7 +76,7 @@ if(ORIGO_BUILD_SANDBOX_OVERLAY)
     origo_set_msvc_options(origo-sandbox-overlay)
     target_link_libraries(origo-sandbox-overlay PUBLIC
         origo::imgui_renderer origo::graph_inspector origo-sandbox-cases)
-    target_link_libraries(origo-sandbox PRIVATE origo-sandbox-overlay)
+    target_link_libraries(origo-sandbox-runtime PRIVATE origo-sandbox-overlay)
     origo_add_shaders(origo-sandbox-overlay MANIFEST shaders/programs.json
         DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/overlay/$<CONFIG>")
     get_target_property(overlayShaders origo-sandbox-overlay ORIGO_SHADER_DEPLOY_DIRECTORY)
@@ -87,16 +95,17 @@ else()
     origo_exclude_sources(SandboxMenu.cpp SandboxMenu.h GraphOverlay.cpp GraphOverlay.h
         GraphOverlayImpl.h shaders/GraphCompositeAbi.h)
 endif()
-target_compile_definitions(origo-sandbox PRIVATE
+target_compile_definitions(origo-sandbox-runtime PRIVATE
     ORIGO_SANDBOX_HAS_OVERLAY=$<BOOL:${ORIGO_BUILD_SANDBOX_OVERLAY}>)
 if(WIN32)
-    target_sources(origo-sandbox PRIVATE
+    target_sources(origo-sandbox-runtime PRIVATE
         ManualWindowFrame.cpp ManualWindowFrame.h WindowHost.cpp)
-    target_link_libraries(origo-sandbox PRIVATE origo::platform)
+    target_link_libraries(origo-sandbox-runtime PRIVATE origo::platform)
 endif()
 if(ORIGO_ENABLE_D3D12)
     origo_deploy_agility_sdk(origo-sandbox)
 endif()
+origo_source_tree(origo-sandbox-runtime .)
 origo_source_tree(origo-sandbox .)
 
 if(WIN32 AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)

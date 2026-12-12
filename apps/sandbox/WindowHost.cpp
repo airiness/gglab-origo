@@ -200,7 +200,7 @@ namespace origo::sandbox
                     }
                     const auto* key = std::get_if<platform::KeyChanged>(&event);
                     if (std::holds_alternative<platform::WindowThreadQuit>(event) ||
-                        (key && key->pressed && key->key == platform::Win32Key::Escape))
+                        (key && key->pressed && key->key == platform::Key::Escape))
                     {
                         return ExitCode::Success;
                     }
@@ -429,7 +429,7 @@ namespace origo::sandbox
         }
     }
 
-    ExitCode RunWindow(const WindowOptions& options)
+    ExitCode RunWindow(const WindowOptions& options, bool& threadQuit)
     {
         const auto& requestedAdapter = options.requestedAdapter;
         auto opened =
@@ -518,6 +518,7 @@ namespace origo::sandbox
         }
         std::cout << std::endl;
         auto status = RunSwapchain(window, options, device, surface, clientExtent);
+        threadQuit = window.HasThreadQuit();
         if (auto error = std::move(device).Shutdown())
         {
             status = PrintWindowError(*error);

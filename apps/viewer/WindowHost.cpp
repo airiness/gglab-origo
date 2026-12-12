@@ -1,10 +1,10 @@
 #include "WindowHost.h"
 
-#include "../OrbitCamera.h"
-#include "../ViewerDiagnostics.h"
-#include "../ViewerError.h"
-#include "../ViewerScene.h"
-#include "../WindowOutput.h"
+#include "OrbitCamera.h"
+#include "ViewerDiagnostics.h"
+#include "ViewerError.h"
+#include "ViewerScene.h"
+#include "WindowOutput.h"
 
 #include <origo/core/BinaryFile.h>
 #include <origo/core/Require.h>
@@ -29,29 +29,6 @@ namespace origo::viewer
         using Json = nlohmann::json;
         constexpr platform::ClientExtent kInitialExtent{1000, 780};
         constexpr auto kShutdownBudget = std::chrono::seconds(5);
-
-        std::string DescribeWindow(const platform::WindowError& error)
-        {
-            return std::format("{}: Win32 error {}", error.operation, error.nativeCode);
-        }
-
-        void Check(const std::optional<platform::WindowError>& error)
-        {
-            if (error)
-            {
-                throw std::runtime_error(DescribeWindow(*error));
-            }
-        }
-
-        template <typename Value>
-        Value TakeWindow(std::variant<Value, platform::WindowError> result)
-        {
-            if (const auto* error = std::get_if<platform::WindowError>(&result))
-            {
-                throw std::runtime_error(DescribeWindow(*error));
-            }
-            return std::get<Value>(std::move(result));
-        }
 
         [[noreturn]] void ExitWithUnsettledWork(const char* operation)
         {
@@ -109,46 +86,45 @@ namespace origo::viewer
             fonts.ClearTexData();
         }
 
-        ImGuiKey TranslateKey(platform::Win32Key key)
+        ImGuiKey TranslateKey(platform::Key key)
         {
-            // Win32 virtual-key values used by ImGui's numeric text inputs and navigation.
-            switch (static_cast<uint16_t>(key))
+            switch (key)
             {
-            case 0x08:
+            case platform::Key::Backspace:
                 return ImGuiKey_Backspace;
-            case 0x09:
+            case platform::Key::Tab:
                 return ImGuiKey_Tab;
-            case 0x0d:
+            case platform::Key::Enter:
                 return ImGuiKey_Enter;
-            case 0x1b:
+            case platform::Key::Escape:
                 return ImGuiKey_Escape;
-            case 0x20:
+            case platform::Key::Space:
                 return ImGuiKey_Space;
-            case 0x23:
+            case platform::Key::End:
                 return ImGuiKey_End;
-            case 0x24:
+            case platform::Key::Home:
                 return ImGuiKey_Home;
-            case 0x25:
+            case platform::Key::Left:
                 return ImGuiKey_LeftArrow;
-            case 0x26:
+            case platform::Key::Up:
                 return ImGuiKey_UpArrow;
-            case 0x27:
+            case platform::Key::Right:
                 return ImGuiKey_RightArrow;
-            case 0x28:
+            case platform::Key::Down:
                 return ImGuiKey_DownArrow;
-            case 0x2e:
+            case platform::Key::Delete:
                 return ImGuiKey_Delete;
-            case 'A':
+            case platform::Key::A:
                 return ImGuiKey_A;
-            case 'C':
+            case platform::Key::C:
                 return ImGuiKey_C;
-            case 'V':
+            case platform::Key::V:
                 return ImGuiKey_V;
-            case 'X':
+            case platform::Key::X:
                 return ImGuiKey_X;
-            case 'Y':
+            case platform::Key::Y:
                 return ImGuiKey_Y;
-            case 'Z':
+            case platform::Key::Z:
                 return ImGuiKey_Z;
             default:
                 return ImGuiKey_None;
@@ -192,15 +168,15 @@ namespace origo::viewer
             }
             else if (const auto* key = std::get_if<platform::KeyChanged>(&event))
             {
-                switch (static_cast<uint16_t>(key->key))
+                switch (key->key)
                 {
-                case 0x10:
+                case platform::Key::Shift:
                     io.AddKeyEvent(ImGuiMod_Shift, key->pressed);
                     break;
-                case 0x11:
+                case platform::Key::Control:
                     io.AddKeyEvent(ImGuiMod_Ctrl, key->pressed);
                     break;
-                case 0x12:
+                case platform::Key::Alt:
                     io.AddKeyEvent(ImGuiMod_Alt, key->pressed);
                     break;
                 default:
@@ -247,7 +223,7 @@ namespace origo::viewer
         class Host
         {
         public:
-            Host(platform::Win32Window& window, rhi::Device& device, rhi::Swapchain& swapchain,
+            Host(app::Window& window, rhi::Device& device, rhi::Swapchain& swapchain,
                  const render::SceneShaderArtifacts& shaders, std::span<const std::byte> imgui,
                  const WindowOptions& options)
                 : m_Window(window), m_Device(device), m_Swapchain(swapchain),
@@ -291,14 +267,13 @@ namespace origo::viewer
                     {
                         UploadFont(m_Device, *m_Renderer);
                     }
-                    Check(m_Window.Show());
+                    m_Window.Show();
                     while (Pump())
                     {
                         Tick();
-                        Check(m_Window.WaitForEvents(m_Minimized && !m_Settling &&
-                                                             !m_Output.IsPending()
-                                                         ? std::nullopt
-                                                         : std::optional{16u}));
+                        m_Window.WaitForEvents(m_Minimized && !m_Settling && !m_Output.IsPending()
+                                                   ? std::nullopt
+                                                   : std::optional{16u});
                     }
                 }
                 catch (...)
@@ -315,7 +290,7 @@ namespace origo::viewer
         private:
             bool Pump()
             {
-                for (const auto& event : TakeWindow(m_Window.PumpEvents()))
+                for (const auto& event : m_Window.PumpEvents())
                 {
                     if (std::holds_alternative<platform::WindowCloseRequested>(event) ||
                         std::holds_alternative<platform::WindowThreadQuit>(event))
@@ -418,7 +393,7 @@ namespace origo::viewer
                     m_Output.Settle();
                 }
                 ReportOutput();
-                const auto extent = TakeWindow(m_Window.GetClientExtent());
+                const auto extent = m_Window.GetClientExtent();
                 const bool minimized = !extent.width || !extent.height;
                 if (minimized != m_Minimized && m_Diagnostics)
                 {
@@ -1216,7 +1191,7 @@ namespace origo::viewer
 
             using Edit = std::variant<glm::vec3, bool, SectionMaterial>;
 
-            platform::Win32Window& m_Window;
+            app::Window& m_Window;
             rhi::Device& m_Device;
             rhi::Swapchain& m_Swapchain;
             WindowOutput m_Output;
@@ -1265,20 +1240,19 @@ namespace origo::viewer
         };
     }
 
-    std::unique_ptr<platform::Win32Window> CreateViewerWindow(const WindowOptions& options)
+    app::WindowDesc DescribeViewerWindow(const WindowOptions& options)
     {
         const auto extent = options.shot ? platform::ClientExtent{kCourtyardShotExtent.width,
                                                                   kCourtyardShotExtent.height}
                                          : kInitialExtent;
-        return TakeWindow(platform::Win32Window::Create(
-            {L"OrigoViewerWindow", L"Origo Viewer", extent, options.diagnostics}));
+        return {L"OrigoViewerWindow", L"Origo Viewer", extent, options.diagnostics};
     }
 
-    void RunWindow(platform::Win32Window& window, rhi::Surface& surface, rhi::Device& device,
+    void RunWindow(app::Window& window, rhi::Surface& surface, rhi::Device& device,
                    const render::SceneShaderArtifacts& sceneShaders,
                    const std::filesystem::path& imguiShader, const WindowOptions& options)
     {
-        const auto extent = TakeWindow(window.GetClientExtent());
+        const auto extent = window.GetClientExtent();
         auto swapchain = Take(rhi::Swapchain::Create(device, device.GetGraphicsQueue(), surface,
                                                      {{extent.width, extent.height}}));
         try

@@ -6,5 +6,5 @@ namespace origo::sandbox
 {
     struct WindowOptions;
 
-    ExitCode RunWindow(const WindowOptions& options);
+    ExitCode RunWindow(const WindowOptions& options, bool& threadQuit);
 }

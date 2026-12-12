@@ -1,8 +1,8 @@
 #pragma once
 
-#include "../CourtyardShot.h"
+#include "CourtyardShot.h"
 
-#include <origo/platform/Win32Window.h>
+#include <origo/app/Window.h>
 #include <origo/render/SceneShaderArtifacts.h>
 #include <origo/rhi/Surface.h>
 
@@ -19,9 +19,8 @@ namespace origo::viewer
         std::optional<CourtyardShot> shot;
     };
 
-    [[nodiscard]] std::unique_ptr<platform::Win32Window>
-    CreateViewerWindow(const WindowOptions& options);
-    void RunWindow(platform::Win32Window& window, rhi::Surface& surface, rhi::Device& device,
+    [[nodiscard]] app::WindowDesc DescribeViewerWindow(const WindowOptions& options);
+    void RunWindow(app::Window& window, rhi::Surface& surface, rhi::Device& device,
                    const render::SceneShaderArtifacts& sceneShaders,
                    const std::filesystem::path& imguiShader, const WindowOptions& options);
 }

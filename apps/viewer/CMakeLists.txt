@@ -1,10 +1,11 @@
 include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
 origo_enable_platform_process()
 
-add_executable(origo-viewer
+add_executable(origo-viewer Main.cpp)
+add_library(origo-viewer-runtime STATIC
     Courtyard.cpp
     CourtyardShot.h
-    Main.cpp
+    Run.cpp
     OffscreenCheck.cpp
     OffscreenCheck.h
     OrbitCamera.cpp
@@ -16,20 +17,24 @@ add_executable(origo-viewer
     ViewerScene.h
     SceneShaders.cpp
     SceneShaders.h
+    WindowHost.cpp
+    WindowHost.h
     WindowOutput.cpp
     WindowOutput.h
 )
-if(WIN32)
-    target_sources(origo-viewer PRIVATE
-        win32/WindowHost.cpp
-        win32/WindowHost.h
-    )
-endif()
-target_link_libraries(origo-viewer PRIVATE origo::render_session origo::platform origo::platform_process
+target_link_libraries(origo-viewer-runtime PRIVATE origo::render_session origo::app origo::platform_process
     origo::imgui_renderer origo::graph_inspector origo_viewer_geometry nlohmann_json::nlohmann_json)
-target_compile_definitions(origo-viewer PRIVATE ORIGO_VIEWER_BUILD_CONFIGURATION="$<CONFIG>")
+target_compile_definitions(origo-viewer-runtime PRIVATE ORIGO_VIEWER_BUILD_CONFIGURATION="$<CONFIG>")
+add_library(origo::viewer ALIAS origo-viewer-runtime)
+target_sources(origo-viewer-runtime PUBLIC
+    FILE_SET HEADERS BASE_DIRS include FILES include/origo/viewer/Run.h)
+target_link_libraries(origo-viewer-runtime PUBLIC origo::app_entry)
+target_link_libraries(origo-viewer PRIVATE origo::viewer)
 origo_set_msvc_options(origo-viewer)
+origo_set_msvc_options(origo-viewer-runtime)
+set_property(TARGET origo-viewer-runtime PROPERTY FOLDER "Apps/Viewer")
 set_property(TARGET origo-viewer PROPERTY FOLDER "Apps/Viewer")
+origo_source_tree(origo-viewer-runtime .)
 origo_source_tree(origo-viewer .)
 
 get_target_property(sceneShaders origo_render ORIGO_SHADER_DEPLOY_DIRECTORY)
@@ -102,7 +107,7 @@ if(WIN32 AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING
     add_executable(origo-viewer-window-input-tests)
     target_sources(origo-viewer-window-input-tests PRIVATE tests/win32/WindowInputTests.cpp)
     target_link_libraries(origo-viewer-window-input-tests PRIVATE
-        origo::platform origo::imgui_renderer origo::render_session user32)
+        origo::app origo::imgui_renderer origo::render_session user32)
     origo_set_msvc_options(origo-viewer-window-input-tests)
     set_property(TARGET origo-viewer-window-input-tests PROPERTY FOLDER "Tests/Viewer")
     origo_source_tree(origo-viewer-window-input-tests .)

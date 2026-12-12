@@ -16,6 +16,57 @@ namespace origo::platform
     {
         constexpr DWORD kWindowStyle = WS_OVERLAPPEDWINDOW;
 
+        Key TranslateKey(WPARAM value)
+        {
+            switch (value)
+            {
+            case VK_BACK:
+                return Key::Backspace;
+            case VK_TAB:
+                return Key::Tab;
+            case VK_RETURN:
+                return Key::Enter;
+            case VK_ESCAPE:
+                return Key::Escape;
+            case VK_SPACE:
+                return Key::Space;
+            case VK_END:
+                return Key::End;
+            case VK_HOME:
+                return Key::Home;
+            case VK_LEFT:
+                return Key::Left;
+            case VK_UP:
+                return Key::Up;
+            case VK_RIGHT:
+                return Key::Right;
+            case VK_DOWN:
+                return Key::Down;
+            case VK_DELETE:
+                return Key::Delete;
+            case VK_SHIFT:
+                return Key::Shift;
+            case VK_CONTROL:
+                return Key::Control;
+            case VK_MENU:
+                return Key::Alt;
+            case 'A':
+                return Key::A;
+            case 'C':
+                return Key::C;
+            case 'V':
+                return Key::V;
+            case 'X':
+                return Key::X;
+            case 'Y':
+                return Key::Y;
+            case 'Z':
+                return Key::Z;
+            default:
+                return Key::Unknown;
+            }
+        }
+
         WindowError LastError(std::string_view operation)
         {
             return {operation, GetLastError()};
@@ -143,9 +194,8 @@ namespace origo::platform
             case WM_KEYUP:
             case WM_SYSKEYDOWN:
             case WM_SYSKEYUP:
-                self->Record(KeyChanged{
-                    static_cast<Win32Key>(wparam), static_cast<uint8_t>((lparam >> 16) & 0xff),
-                    (lparam & (1 << 24)) != 0, message == WM_KEYDOWN || message == WM_SYSKEYDOWN});
+                self->Record(KeyChanged{TranslateKey(wparam),
+                                        message == WM_KEYDOWN || message == WM_SYSKEYDOWN});
                 break;
             case WM_CHAR:
                 self->Record(TextInput{static_cast<char16_t>(wparam)});
@@ -154,6 +204,7 @@ namespace origo::platform
             return DefWindowProcW(handle, message, wparam, lparam);
         }
 
+        bool threadQuit = false;
         HWND window = nullptr;
         HINSTANCE instance = nullptr;
         bool showWithoutActivation = false;
@@ -264,6 +315,7 @@ namespace origo::platform
         {
             if (message.message == WM_QUIT)
             {
+                m_Impl->threadQuit = true;
                 m_Impl->Record(WindowThreadQuit{});
                 break;
             }
@@ -277,6 +329,11 @@ namespace origo::platform
         m_Impl->delivered.clear();
         m_Impl->delivered.swap(m_Impl->pending);
         return std::span<const WindowEvent>(m_Impl->delivered);
+    }
+
+    bool Win32Window::HasThreadQuit() const
+    {
+        return m_Impl->threadQuit;
     }
 
     std::optional<WindowError> Win32Window::WaitForEvents(std::optional<uint32_t> timeoutMs)

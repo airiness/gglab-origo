@@ -1,0 +1,80 @@
+#include <origo/app/Window.h>
+#include <origo/platform/Win32Window.h>
+
+#include <format>
+#include <stdexcept>
+#include <utility>
+
+namespace origo::app
+{
+    namespace
+    {
+        std::string DescribeWindow(const platform::WindowError& error)
+        {
+            return std::format("{}: Win32 error {}", error.operation, error.nativeCode);
+        }
+
+        void Check(const std::optional<platform::WindowError>& error)
+        {
+            if (error)
+            {
+                throw std::runtime_error(DescribeWindow(*error));
+            }
+        }
+
+        template <typename Value>
+        Value TakeWindow(std::variant<Value, platform::WindowError> result)
+        {
+            if (const auto* error = std::get_if<platform::WindowError>(&result))
+            {
+                throw std::runtime_error(DescribeWindow(*error));
+            }
+            return std::get<Value>(std::move(result));
+        }
+    }
+
+    struct Window::Impl
+    {
+        std::unique_ptr<platform::Win32Window> window;
+    };
+
+    Window::Window(const WindowDesc& desc) : m_Impl(std::make_unique<Impl>())
+    {
+        m_Impl->window = TakeWindow(platform::Win32Window::Create(
+            {desc.id, desc.title, desc.clientExtent, desc.showWithoutActivation,
+             desc.capturePointerOnPress}));
+    }
+
+    Window::~Window() = default;
+
+    std::variant<rhi::Surface, rhi::RhiError> Window::CreateSurface(rhi::Instance& instance) const
+    {
+        const auto handle = m_Impl->window->GetNativeHandle();
+        return rhi::Surface::Create(instance, {handle.hwnd, handle.hinstance});
+    }
+
+    void Window::Show()
+    {
+        Check(m_Impl->window->Show());
+    }
+
+    platform::ClientExtent Window::GetClientExtent() const
+    {
+        return TakeWindow(m_Impl->window->GetClientExtent());
+    }
+
+    std::span<const platform::WindowEvent> Window::PumpEvents()
+    {
+        return TakeWindow(m_Impl->window->PumpEvents());
+    }
+
+    bool Window::HasThreadQuit() const
+    {
+        return m_Impl->window->HasThreadQuit();
+    }
+
+    void Window::WaitForEvents(std::optional<uint32_t> timeoutMs)
+    {
+        Check(m_Impl->window->WaitForEvents(timeoutMs));
+    }
+}

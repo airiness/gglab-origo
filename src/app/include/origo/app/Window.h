@@ -1,0 +1,48 @@
+#pragma once
+
+#include <origo/platform/WindowEvent.h>
+#include <origo/rhi/Surface.h>
+
+#include <memory>
+#include <optional>
+#include <span>
+#include <variant>
+
+namespace origo::app
+{
+    struct WindowDesc
+    {
+        const wchar_t* id;
+        const wchar_t* title;
+        platform::ClientExtent clientExtent;
+        bool showWithoutActivation = false;
+        bool capturePointerOnPress = true;
+    };
+
+    // Main-thread owner. Window operations throw on platform errors. Create hidden so the
+    // caller can finish device setup before showing the window.
+    class Window
+    {
+    public:
+        explicit Window(const WindowDesc& desc);
+        ~Window();
+
+        Window(const Window&) = delete;
+        Window& operator=(const Window&) = delete;
+
+        // The caller owns the surface and must release it before the instance and window.
+        [[nodiscard]] std::variant<rhi::Surface, rhi::RhiError>
+        CreateSurface(rhi::Instance& instance) const;
+        void Show();
+        [[nodiscard]] platform::ClientExtent GetClientExtent() const;
+        // A close request leaves the window alive. Events are valid until the next pump.
+        [[nodiscard]] std::span<const platform::WindowEvent> PumpEvents();
+        // A quit consumed by any pump in this window's lifetime survives early event-loop exits.
+        [[nodiscard]] bool HasThreadQuit() const;
+        void WaitForEvents(std::optional<uint32_t> timeoutMs = {});
+
+    private:
+        struct Impl;
+        std::unique_ptr<Impl> m_Impl;
+    };
+}

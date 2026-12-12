@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = tuple(Path(path) for path in (
-    "src/devtools", "src/platform", "src/render", "src/rendergraph", "src/rhi", "src/shader",
+    "src/app", "src/devtools", "src/platform", "src/render", "src/rendergraph", "src/rhi", "src/shader",
     "tools/shaderc",
     "apps/sandbox", "apps/shader-sample", "apps/viewer",
 ))
