@@ -1,3 +1,4 @@
+#include "Dispatch.h"
 #include "HubFrame.h"
 #include "HubUi.h"
 
@@ -9,6 +10,8 @@
 #include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/RhiError.h>
+#include <origo/sandbox/Run.h>
+#include <origo/viewer/Run.h>
 
 #include <chrono>
 #include <cstdlib>
@@ -29,6 +32,11 @@ namespace origo::hub
                 ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
             std::optional<rhi::AdapterRequest> adapter;
             bool diagnostics = false;
+
+            const char* BackendName() const
+            {
+                return backend == rhi::BackendKind::Vulkan ? "Vulkan" : "D3D12";
+            }
         };
 
         Options Parse(int argc, char** argv)
@@ -126,8 +134,9 @@ namespace origo::hub
             }
         }
 
-        void RunWindow(app::Window& window, rhi::Device& device, rhi::Swapchain& swapchain,
-                       const Options& options, const char*& stage)
+        std::optional<Choice> RunWindow(app::Window& window, rhi::Device& device,
+                                        rhi::Swapchain& swapchain, const Options& options,
+                                        const char*& stage, const std::optional<LastRun>& last)
         {
             stage = "shader";
             const auto directory = platform::GetExecutableDirectory();
@@ -140,16 +149,15 @@ namespace origo::hub
             app::ImGuiSession ui(device, app::ReadImGuiShader(path, "Hub"));
             stage = "font";
             ui.UploadFont();
-            const char* backend = options.backend == rhi::BackendKind::Vulkan ? "Vulkan" : "D3D12";
             const auto& adapter = device.GetAdapterInfo().name;
-            std::cout << "Origo Hub | " << backend << " | " << adapter << std::endl;
+            std::cout << "Origo Hub | " << options.BackendName() << " | " << adapter << std::endl;
             stage = "first frame";
             app::WindowSubmission submission(device, swapchain, "Hub");
             std::optional<rhi::SyncPoint> previous;
             bool rebuild = false;
             bool minimized = false;
             bool running = true;
-            Choice selected = Choice::Courtyard;
+            std::optional<Choice> request;
             std::exception_ptr failure;
             try
             {
@@ -209,14 +217,12 @@ namespace origo::hub
                     }
                     const auto target = swapchain.GetInfo();
                     ui.BeginFrame(target.extent);
-                    const auto before = selected;
-                    DrawHub(backend, adapter.c_str(), selected);
+                    request = DrawHub(options.BackendName(), adapter.c_str(), last);
                     ImGui::Render();
-                    if (options.diagnostics && before != selected)
+                    if (request)
                     {
-                        std::cout << "Selected "
-                                  << (selected == Choice::Courtyard ? "Courtyard" : "Clear")
-                                  << std::endl;
+                        // Finish the CPU frame, but do not acquire another image for this window.
+                        break;
                     }
                     auto frame = BuildFrame(target, ui.GetRenderer(), *ImGui::GetDrawData());
                     if (!submission.Acquire())
@@ -245,12 +251,23 @@ namespace origo::hub
             {
                 std::rethrow_exception(failure);
             }
+            return request;
         }
 
-        void Run(const Options& options, const char*& stage)
+        std::optional<Choice> Run(const Options& options, const char*& stage,
+                                  const std::optional<LastRun>& last,
+                                  std::optional<platform::WindowPlacement>& placement)
         {
+            std::cout << "Hub request backend=" << options.BackendName() << " adapter="
+                      << (options.adapter ? rhi::FormatAdapterRequest(*options.adapter) : "auto")
+                      << std::endl;
             stage = "window";
             app::Window window({L"OrigoHubWindow", L"Origo Hub", {640, 390}, options.diagnostics});
+            if (placement)
+            {
+                window.RestorePlacement(*placement);
+            }
+            std::optional<Choice> request;
             stage = "instance";
             auto instance = Take(rhi::Instance::Create({options.backend, true}));
             stage = "surface";
@@ -282,11 +299,38 @@ namespace origo::hub
                              WithShutdown(swapchain,
                                           [&]
                                           {
-                                              RunWindow(window, device, swapchain, options, stage);
+                                              request = RunWindow(window, device, swapchain,
+                                                                  options, stage, last);
                                               stage = "swapchain shutdown";
                                           });
                              stage = "device shutdown";
                          });
+            if (request)
+            {
+                // A close or quit received while draining takes precedence over the click.
+                for (const auto& event : window.PumpEvents())
+                {
+                    if (std::holds_alternative<platform::WindowCloseRequested>(event) ||
+                        std::holds_alternative<platform::WindowThreadQuit>(event))
+                    {
+                        return {};
+                    }
+                }
+                placement = window.GetPlacement();
+            }
+            return request;
+        }
+
+        app::RunResult RunTarget(Choice choice, bool diagnostics)
+        {
+            // Keep each application's own default backend and adapter policy.
+            if (choice == Choice::Courtyard)
+            {
+                const char* args[] = {"origo-viewer", "--courtyard", "--window-diagnostics"};
+                return viewer::Run(diagnostics ? 3 : 2, args, app::RunMode::WindowOnly);
+            }
+            const char* args[] = {"origo-sandbox", "--background"};
+            return sandbox::Run(diagnostics ? 2 : 1, args, app::RunMode::WindowOnly);
         }
     }
 }
@@ -304,12 +348,21 @@ int main(int argc, char** argv)
     try
     {
         const auto options = Parse(argc, argv);
-        Run(options, stage);
+        std::optional<origo::platform::WindowPlacement> placement;
+        const auto exitCode = Dispatch([&](const std::optional<LastRun>& last)
+                                       { return Run(options, stage, last, placement); },
+                                       [&](Choice choice)
+                                       {
+                                           stage =
+                                               choice == Choice::Courtyard ? "Viewer" : "Sandbox";
+                                           return RunTarget(choice, options.diagnostics);
+                                       },
+                                       origo::app::Window::ConsumeThreadQuit);
         if (options.diagnostics)
         {
             std::cout << "Hub closed" << std::endl;
         }
-        return 0;
+        return exitCode;
     }
     catch (const std::exception& error)
     {

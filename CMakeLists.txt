@@ -183,9 +183,8 @@ endif()
 
 if(ORIGO_BUILD_HUB)
     add_subdirectory(apps/hub)
-endif()
-
-if(ORIGO_BUILD_SANDBOX)
+    set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-hub)
+elseif(ORIGO_BUILD_SANDBOX)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-sandbox)
 elseif(ORIGO_BUILD_VIEWER AND NOT TARGET origo-sandbox)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-viewer)

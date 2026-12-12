@@ -172,7 +172,8 @@ namespace origo::viewer
             return result;
         }
 
-        int Execute(const Options& options, std::optional<app::Window>& window)
+        int Execute(const Options& options, std::optional<app::Window>& window,
+                    app::RunResult& result)
         {
             if (options.action == Action::Help)
             {
@@ -194,15 +195,19 @@ namespace origo::viewer
             }
             if (!options.action)
             {
+                result.stage = "window";
                 window.emplace(DescribeViewerWindow(options.window));
             }
+            result.stage = "instance";
             auto instance = Take(rhi::Instance::Create({options.backend, window.has_value()}));
             std::optional<rhi::Surface> surface;
             if (window)
             {
+                result.stage = "surface";
                 surface.emplace(Take(window->CreateSurface(instance)));
             }
             const auto* presentation = surface ? &*surface : nullptr;
+            result.stage = "adapter";
             auto candidates = Take(instance.EnumerateAdapters({presentation, kSceneBindings}));
             if (options.action == Action::ListAdapters)
             {
@@ -219,11 +224,12 @@ namespace origo::viewer
             auto selection = rhi::SelectAdapters(std::move(candidates), options.adapter);
             if (selection.attempts.empty() && !options.adapter)
             {
-                std::cerr << rhi::FormatError(
-                                 rhi::DescribeSelectionFailure(selection, "Viewer device"))
-                          << '\n';
+                result.error =
+                    rhi::FormatError(rhi::DescribeSelectionFailure(selection, "Viewer device"));
+                std::cerr << result.error << '\n';
                 return kNoAdapter;
             }
+            result.stage = "device";
             auto device = Take(rhi::CreateOnSelectedAdapter<rhi::Device>(
                 selection, "Viewer device",
                 [&](const rhi::AdapterId& id)
@@ -231,16 +237,19 @@ namespace origo::viewer
                     return instance.CreateDevice(
                         id, {.presentation = presentation, .bindless = kSceneBindings});
                 }));
-            const bool vulkan = options.backend == rhi::BackendKind::Vulkan;
-            const Json boot{{"event", "device"},
-                            {"backend", vulkan ? "vulkan" : "d3d12"},
-                            {"profile", vulkan ? "spirv_1_6" : "sm_6_6"},
-                            {"binding", vulkan ? "VulkanMutableV1" : "D3d12DirectV1"},
-                            {"configuration", ORIGO_VIEWER_BUILD_CONFIGURATION},
-                            {"adapter", DescribeAdapter(device.GetAdapterInfo())}};
-            std::cout << "ORIGO_VIEWER " << boot.dump() << std::endl;
             try
             {
+                const bool vulkan = options.backend == rhi::BackendKind::Vulkan;
+                result.backend = vulkan ? "Vulkan" : "D3D12";
+                result.adapter = device.GetAdapterInfo().name;
+                const Json boot{{"event", "device"},
+                                {"backend", vulkan ? "vulkan" : "d3d12"},
+                                {"profile", vulkan ? "spirv_1_6" : "sm_6_6"},
+                                {"binding", vulkan ? "VulkanMutableV1" : "D3d12DirectV1"},
+                                {"configuration", ORIGO_VIEWER_BUILD_CONFIGURATION},
+                                {"adapter", DescribeAdapter(device.GetAdapterInfo())}};
+                std::cout << "ORIGO_VIEWER " << boot.dump() << std::endl;
+                result.stage = "shader";
                 const auto directory = platform::GetExecutableDirectory();
                 if (const auto* error = std::get_if<std::error_code>(&directory))
                 {
@@ -257,7 +266,8 @@ namespace origo::viewer
                 if (window)
                 {
                     RunWindow(*window, *surface, device, shaders.GetArtifacts(),
-                              shaderDirectory / "DevtoolsOverlay" / "ImGui.orsc", options.window);
+                              shaderDirectory / "DevtoolsOverlay" / "ImGui.orsc", options.window,
+                              result);
                 }
                 else if (options.action == Action::World)
                 {
@@ -277,12 +287,15 @@ namespace origo::viewer
             {
                 if (const auto error = std::move(device).Shutdown())
                 {
+                    result.cleanupFailed = true;
                     std::cerr << "Viewer cleanup: " << rhi::FormatError(*error) << '\n';
                 }
                 throw;
             }
             if (const auto error = std::move(device).Shutdown())
             {
+                result.stage = "device shutdown";
+                result.cleanupFailed = true;
                 throw std::runtime_error(rhi::FormatError(*error));
             }
             std::cout << "ORIGO_VIEWER {\"event\":\"complete\",\"status\":\"passed\"}\n";
@@ -293,18 +306,20 @@ namespace origo::viewer
     app::RunResult Run(int argc, const char* const* argv, app::RunMode mode)
     {
         std::optional<app::Window> window;
-        int exitCode = 1;
+        app::RunResult result;
         try
         {
             const auto options = Parse(argc, argv);
             core::Require(mode == app::RunMode::CommandLine || !options.action,
                           "expected a Viewer window action");
-            exitCode = Execute(options, window);
+            result.exitCode = Execute(options, window, result);
         }
         catch (const std::exception& error)
         {
-            std::cerr << "Origo Viewer: " << error.what() << '\n';
+            result.error = error.what();
+            std::cerr << "Origo Viewer: " << result.error << '\n';
         }
-        return {exitCode, window && window->HasThreadQuit()};
+        result.threadQuit = window && window->HasThreadQuit();
+        return result;
     }
 }

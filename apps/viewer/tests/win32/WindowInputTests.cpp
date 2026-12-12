@@ -93,6 +93,7 @@ try
     ImGui::EndFrame();
 
     core::Require(PostMessageW(handle, WM_KEYDOWN, VK_ESCAPE, 1) &&
+                      PostMessageW(handle, WM_KEYDOWN, VK_ESCAPE, 0x40000001) &&
                       PostMessageW(handle, WM_KEYUP, VK_ESCAPE, 1) &&
                       PostMessageW(handle, WM_CLOSE, 0, 0),
                   "could not post key and close messages");
@@ -127,6 +128,10 @@ try
     core::Require(sawQuit && window.HasThreadQuit(), "lost thread quit after window close");
     static_cast<void>(window.PumpEvents());
     core::Require(window.HasThreadQuit(), "a later pump forgot the thread quit");
+    core::Require(!app::Window::ConsumeThreadQuit(), "a consumed quit was still pending");
+    PostQuitMessage(0);
+    core::Require(app::Window::ConsumeThreadQuit() && !app::Window::ConsumeThreadQuit(),
+                  "a quit during teardown must be consumed once");
     return 0;
 }
 catch (const std::exception& error)

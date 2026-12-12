@@ -24,8 +24,7 @@ namespace origo::hub
             ui.BeginFrame(target.extent);
             if (!empty)
             {
-                Choice selected = Choice::Courtyard;
-                DrawHub("Vulkan", "Test adapter", selected);
+                Require(!DrawHub("Vulkan", "Test adapter", {}), "Hub auto-launched a window");
             }
             ImGui::Render();
             return BuildFrame(target, ui.GetRenderer(), *ImGui::GetDrawData());
@@ -82,6 +81,24 @@ namespace origo::hub
             Require(rejected && fixture.GetSubmitAttempts() == 1 &&
                         !fixture.HasBackendViolations() && !ImGui::GetCurrentContext(),
                     "rejected font upload must settle before releasing the renderer");
+        }
+
+        void CheckReturnFocus(const std::vector<std::byte>& shader)
+        {
+            rhi::test::TestDevice fixture(kUiBindings, true);
+            app::ImGuiSession ui(fixture.GetDevice(), shader);
+            ui.UploadFont();
+            const LastRun last{Choice::Clear, {.exitCode = 0}};
+            const auto draw = [&]
+            {
+                ui.BeginFrame({640, 390});
+                const auto request = DrawHub("Vulkan", "Test adapter", last);
+                ImGui::Render();
+                return request;
+            };
+            Require(!draw() && !draw(), "returning to Hub must wait for input");
+            ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
+            Require(draw() == Choice::Clear, "Enter must activate the restored selection");
         }
 
         void CheckWindow(const std::vector<std::byte>& shader)
@@ -154,6 +171,7 @@ try
     core::Require(argc == 2, "expected the ImGui shader path");
     const auto shader = app::ReadImGuiShader(argv[1], "Hub");
     hub::CheckFontCancellation(shader);
+    hub::CheckReturnFocus(shader);
     hub::CheckWindow(shader);
     return 0;
 }

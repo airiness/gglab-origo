@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 namespace origo::app
 {
     enum class RunMode
@@ -8,11 +10,16 @@ namespace origo::app
         WindowOnly
     };
 
-    // Closing one window and consuming a thread quit are different decisions. Keep the
-    // latter even if cleanup changes the exit code.
+    // Only owned values cross the lifetime boundary. An application error may be recoverable,
+    // but a consumed thread quit or a failed shutdown must stop the dispatch loop.
     struct RunResult
     {
-        int exitCode;
-        bool threadQuit;
+        int exitCode = 1;
+        bool threadQuit = false;
+        bool cleanupFailed = false;
+        std::string backend;
+        std::string adapter;
+        std::string stage = "arguments";
+        std::string error;
     };
 }

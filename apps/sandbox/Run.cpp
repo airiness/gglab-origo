@@ -161,18 +161,21 @@ namespace
         return exitCode;
     }
 
-    ExitCode Execute(int argc, const char* const* argv, origo::app::RunMode mode, bool& threadQuit)
+    ExitCode Execute(int argc, const char* const* argv, origo::app::RunMode mode,
+                     origo::app::RunResult& run)
     {
         const auto parsed = origo::sandbox::ParseCommandLine(argc, argv);
         if (const auto* error = std::get_if<origo::sandbox::CommandLineError>(&parsed))
         {
+            run.error = error->message;
             std::cerr << error->message << "\nRun origo-sandbox --help for options.\n";
             return ExitCode::InvalidArguments;
         }
         if (mode == origo::app::RunMode::WindowOnly &&
             !std::holds_alternative<origo::sandbox::WindowOptions>(parsed))
         {
-            std::cerr << "expected a Sandbox window action\n";
+            run.error = "expected a Sandbox window action";
+            std::cerr << run.error << '\n';
             return ExitCode::InvalidArguments;
         }
         if (std::holds_alternative<origo::sandbox::HelpCommand>(parsed))
@@ -187,10 +190,9 @@ namespace
         if (const auto* window = std::get_if<origo::sandbox::WindowOptions>(&parsed))
         {
 #if ORIGO_PLATFORM(WINDOWS)
-            return origo::sandbox::RunWindow(*window, threadQuit);
+            return origo::sandbox::RunWindow(*window, run);
 #else
             static_cast<void>(window);
-            static_cast<void>(threadQuit);
             std::cerr << "Window mode is only available on Windows.\n";
             return ExitCode::Failure;
 #endif
@@ -203,8 +205,8 @@ namespace origo::sandbox
 {
     app::RunResult Run(int argc, const char* const* argv, app::RunMode mode)
     {
-        bool threadQuit = false;
-        const auto code = Execute(argc, argv, mode, threadQuit);
-        return {static_cast<int>(code), threadQuit};
+        app::RunResult result;
+        result.exitCode = static_cast<int>(Execute(argc, argv, mode, result));
+        return result;
     }
 }

@@ -1,0 +1,179 @@
+"""Exercise in-process window handoff on an interactive Windows desktop."""
+
+import argparse
+import ctypes as c
+from ctypes import wintypes as w
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "apps/sandbox/tests"))
+sys.path.insert(0, str(ROOT))
+from win32_sandbox_window import SandboxWindow, bind, check
+from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, d3d12_evidence
+from tools.vulkan_layers import check_layers, layer_environment, layer_settings
+
+USER32 = c.WinDLL("user32", use_last_error=True)
+is_window = bind(USER32, "IsWindow", w.BOOL, w.HWND)
+post_thread = bind(USER32, "PostThreadMessageW", w.BOOL, w.DWORD, w.UINT, w.WPARAM, w.LPARAM)
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def verify_log(text, case, backend, strict):
+    apps = ["Hub", "Viewer", "Hub", "Sandbox", "Hub"] if case != "quit" else ["Hub", "Viewer"]
+    if case == "return":
+        apps.extend(("Sandbox", "Hub"))
+    expected = []
+    for number, app in enumerate(apps, 1):
+        expected.append((str(number), "begin", app))
+        if case != "missing" or number != 5:
+            expected.append((str(number), "end", app))
+    events = re.findall(r"^Hub run (\d+) (begin|end) (\w+)", text, re.M)
+    require(events == expected, f"Unexpected handoff order: {events}")
+    for number, app in enumerate(apps, 1):
+        run, _, result = text.split(f"Hub run {number} begin {app}", 1)[1].partition(
+            f"Hub run {number} end {app}")
+        if case == "missing" and app == "Viewer":
+            require("cannot open required scene shader" in run and "Geometry.orsc" in run,
+                    "Viewer did not report the missing scene shader")
+        else:
+            require(re.search(r"Released swapchain generation \d+: shutdown", run),
+                    f"Missing swapchain shutdown in run {number}")
+        if app == "Hub" and not (case == "missing" and number == 5):
+            name = "D3D12" if backend == "d3d12" else "Vulkan"
+            require(f"Origo Hub | {name} |" in run,
+                    "Wrong Hub backend")
+        if strict:
+            d3d12 = backend == "d3d12" if app == "Hub" else "backend=D3D12" in result.splitlines()[0]
+            if d3d12:
+                evidence = d3d12_evidence(run, allowed_warnings=())
+                require(evidence["status"] == "passed", str(evidence))
+            else:
+                check_layers(run, "sync")
+    if case == "missing":
+        require("Origo Hub (shader):" in text and "Hub closed" not in text, "Hub rebuild did not fail")
+    else:
+        require("Hub closed" in text, "Missing normal shutdown")
+    require(f"end Viewer exit={int(case == 'missing')} threadQuit={int(case == 'quit')} cleanupFailed=0"
+            in text, "Unexpected Viewer result")
+    if case != "quit":
+        require(text.count("end Sandbox exit=0 threadQuit=0 cleanupFailed=0") == apps.count("Sandbox"),
+                "Unexpected Sandbox result")
+
+
+def drive(child, log, case, overlay):
+    previous = None
+    thread = None
+
+    def wait(predicate, label):
+        end = time.monotonic() + 25
+        while not predicate(log.read_text(errors="replace")):
+            if child.poll() is not None or time.monotonic() >= end:
+                raise RuntimeError(f"Waiting for {label}, exit={child.poll()}, see {log}")
+            time.sleep(0.05)
+
+    def window(number, app, marker):
+        nonlocal previous, thread
+        current = SandboxWindow(child.pid, f"Origo{app}Window")
+        start = f"Hub run {number} begin {app}"
+        wait(lambda text: marker in text.partition(start)[2] and current.find(), start)
+        require(not previous or not is_window(previous), "Previous window survived the handoff")
+        previous = current._handle()
+        owner = current._owner(previous, None)
+        require(owner and (not thread or owner == thread), "Changed UI thread")
+        thread = owner
+        return current
+
+    def placement(current):
+        rect = w.RECT()
+        check(current._outer_rect(current._handle(), c.byref(rect)), "GetWindowRect")
+        return rect.left, rect.top, current.client_extent()
+
+    hub = window(1, "Hub", "passes 2")
+    hub.resize(760, 480)
+    wait(lambda text: "extent 760x480 passes 2" in text, "resized Hub")
+    saved = placement(hub)
+    hub.click(190, 240)
+    if case != "missing":
+        viewer = window(2, "Viewer", '"status":"presented"')
+        if case == "quit":
+            check(post_thread(thread, 0x0012, 0, 0), "PostThreadMessageW (WM_QUIT)")
+            return
+        viewer.close()
+    hub = window(3, "Hub", "passes 2")
+    require(placement(hub) == saved, "Hub placement changed after Viewer")
+    hub.click(570, 240)
+    sandbox = window(4, "Sandbox", "Swapchain generation 1:")
+    sandbox.resize(700, 420)
+    wait(lambda text: "Swapchain generation 2: 700x420" in text, "resized Sandbox")
+    if case == "missing":
+        # Only the temporary deployment is modified. The next Hub must stop on failure.
+        overlay.rename(overlay.with_suffix(".missing"))
+    sandbox.close()
+    if case != "missing":
+        hub = window(5, "Hub", "passes 2")
+        require(placement(hub) == saved, "Hub placement changed after Sandbox")
+        # A held key from the previous window cannot start a second run. A fresh Enter can.
+        def enter(repeat):
+            hwnd = hub._handle()
+            check(hub._post(hwnd, 0x0100, 0x0D, 0x40000001 if repeat else 1), "WM_KEYDOWN")
+            check(hub._post(hwnd, 0x0101, 0x0D, 0xC0000001), "WM_KEYUP")
+
+        frames = log.read_text(errors="replace").count("passes 2")
+        enter(True)
+        wait(lambda text: text.count("passes 2") >= frames + 5,
+             "Hub frames after held Enter")
+        enter(False)
+        window(6, "Sandbox", "Swapchain generation 1:").close()
+        window(7, "Hub", "passes 2").close()
+
+
+def run(args, case):
+    source = args.hub.parent
+    log = args.output / f"{case}.log"
+    env = None
+    if args.strict_validation:
+        env = layer_environment(layer_settings("sync"))
+        env[D3D12_DEBUG_ENV] = "1"
+    with tempfile.TemporaryDirectory(dir=args.output) as temp:
+        # The Hub must work with no standalone executables and a different working directory.
+        root = Path(temp)
+        exe = shutil.copy2(args.hub, root)
+        if (source / "D3D12").exists():
+            shutil.copytree(source / "D3D12", root / "D3D12")
+        ignore = shutil.ignore_patterns("Geometry.orsc") if case == "missing" else None
+        shutil.copytree(source / "shaders", root / "shaders", ignore=ignore)
+        command = [exe, "--backend", args.backend, "--window-diagnostics"]
+        with log.open("wb") as stream, subprocess.Popen(
+                command, stdout=stream, stderr=subprocess.STDOUT, env=env, cwd=args.output) as child:
+            try:
+                drive(child, log, case, root / "shaders/DevtoolsOverlay/ImGui.orsc")
+                code = child.wait(timeout=25)
+                require(code == int(case == "missing"), f"Unexpected exit {code}, see {log}")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        verify_log(log.read_text(errors="replace"), case, args.backend, args.strict_validation)
+        print(f"Passed {case} ({args.backend}), PID {child.pid}, {log}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--hub", type=Path, required=True)
+    parser.add_argument("--backend", choices=("vulkan", "d3d12"), required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--strict-validation", action="store_true")
+    options = parser.parse_args()
+    options.output = options.output.resolve()
+    options.output.mkdir(parents=True, exist_ok=True)
+    for scenario in ("return", "missing", "quit"):
+        run(options, scenario)

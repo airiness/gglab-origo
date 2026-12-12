@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 
 #include <imgui.h>
 
@@ -46,21 +47,30 @@ namespace origo::hub
             const auto accent = courtyard ? kGold : kMint;
             const auto p = ImGui::GetCursorScreenPos();
             const float height = compact ? 34.0f : 204.0f;
+            // The rounded card border is also the keyboard focus indicator.
+            ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32(0, 0, 0, 0));
             const bool pressed = ImGui::InvisibleButton(
                 courtyard ? "Courtyard" : "Clear", {width, height}, ImGuiButtonFlags_EnableNav);
-            const bool focused = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+            ImGui::PopStyleColor();
+            if (selected)
+            {
+                ImGui::SetItemDefaultFocus();
+            }
+            const bool focused = ImGui::IsItemFocused();
+            const bool hovered = ImGui::IsItemHovered();
             auto& draw = *ImGui::GetWindowDrawList();
             const ImVec2 end{p.x + width, p.y + height};
-            draw.AddRectFilled(p, end,
-                               focused ? IM_COL32(40, 48, 60, 255) : IM_COL32(30, 36, 47, 255), 9);
+            draw.AddRectFilled(
+                p, end,
+                (focused || hovered) ? IM_COL32(40, 48, 60, 255) : IM_COL32(30, 36, 47, 255), 9);
             draw.AddRect(p, end,
-                         selected  ? accent
-                         : focused ? kMuted
+                         focused   ? accent
+                         : hovered ? kMuted
                                    : IM_COL32(52, 61, 75, 255),
-                         9, 0, selected ? 2.0f : 1.0f);
+                         9, 0, focused ? 2.0f : 1.0f);
             if (compact)
             {
-                draw.AddText({p.x + 12, p.y + 10}, selected ? accent : kInk,
+                draw.AddText({p.x + 12, p.y + 10}, focused ? accent : kInk,
                              courtyard ? "Viewer / Courtyard" : "Sandbox / Clear");
                 return pressed;
             }
@@ -82,10 +92,66 @@ namespace origo::hub
                          courtyard ? "Courtyard" : "Clear");
             return pressed;
         }
+
+        std::string FitStatus(const std::string& text, float width)
+        {
+            if (ImGui::CalcTextSize(text.c_str()).x <= width)
+            {
+                return text;
+            }
+            // Preserve the filename when a deployment path would hide the missing asset.
+            std::string suffix = "...";
+            const auto slash = text.find_last_of("/\\");
+            if (slash != std::string::npos &&
+                ImGui::CalcTextSize(text.c_str() + slash).x < width * 0.5f)
+            {
+                suffix += text.substr(slash);
+            }
+            const auto available = std::max(1.0f, width - ImGui::CalcTextSize(suffix.c_str()).x);
+            const char* end = nullptr;
+            ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), available, 0, text.c_str(),
+                                            nullptr, &end);
+            return std::string(text.c_str(), end) + suffix;
+        }
+
+        void Status(const std::optional<LastRun>& last, float width)
+        {
+            if (!last)
+            {
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kMuted), "Open a window");
+                constexpr const char* hint = "Tab + Enter";
+                ImGui::SameLine(width - ImGui::CalcTextSize(hint).x);
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kMuted), "%s", hint);
+                return;
+            }
+            const auto& result = last->result;
+            const auto name = last->choice == Choice::Courtyard ? "Viewer" : "Sandbox";
+            const auto text = result.exitCode ? std::format("{} failed ({})  {}", name,
+                                                            result.stage, result.error)
+                                              : std::format("{} closed   /   {}   /   {}", name,
+                                                            result.backend, result.adapter);
+            const auto start = ImGui::GetCursorScreenPos();
+            const auto end = ImVec2{start.x + width, start.y + ImGui::GetTextLineHeight()};
+            auto& draw = *ImGui::GetWindowDrawList();
+            draw.PushClipRect(start, end, true);
+            draw.AddText(start, result.exitCode ? kGold : kMuted, FitStatus(text, width).c_str());
+            draw.PopClipRect();
+            ImGui::Dummy({width, ImGui::GetTextLineHeight()});
+            if (ImGui::IsMouseHoveringRect(start, end) && ImGui::BeginTooltip())
+            {
+                ImGui::PushTextWrapPos(width);
+                ImGui::TextUnformatted(text.c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
+            }
+        }
     }
 
-    void DrawHub(const char* backend, const char* adapter, Choice& selected)
+    std::optional<Choice> DrawHub(const char* backend, const char* adapter,
+                                  const std::optional<LastRun>& last)
     {
+        std::optional<Choice> request;
+        const auto selected = last ? last->choice : Choice::Courtyard;
         const auto size = ImGui::GetIO().DisplaySize;
         ImGui::SetNextWindowPos({0, 0});
         ImGui::SetNextWindowSize(size);
@@ -95,6 +161,11 @@ namespace origo::hub
                              ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings |
                              ImGuiWindowFlags_NoScrollWithMouse))
         {
+            // ImGui gates Enter on a visible navigation cursor, even with a default focus.
+            if (ImGui::IsWindowAppearing())
+            {
+                ImGui::SetNavCursorVisible(true);
+            }
             if (size.x < 416 || size.y < 340)
             {
                 const auto width = std::max(1.0f, size.x - 24);
@@ -108,16 +179,21 @@ namespace origo::hub
                 }
                 if (ChoiceButton(Choice::Courtyard, selected == Choice::Courtyard, width, true))
                 {
-                    selected = Choice::Courtyard;
+                    request = Choice::Courtyard;
                 }
                 if (ChoiceButton(Choice::Clear, selected == Choice::Clear, width, true))
                 {
-                    selected = Choice::Clear;
+                    request = Choice::Clear;
+                }
+                if (size.y >= 140)
+                {
+                    ImGui::Spacing();
+                    Status(last, width);
                 }
                 ImGui::EndGroup();
                 ImGui::End();
                 ImGui::PopStyleVar();
-                return;
+                return request;
             }
             const auto width = std::min(size.x - 56, 660.0f);
             const auto left = std::floor(std::max(12.0f, (size.x - width) / 2));
@@ -132,20 +208,20 @@ namespace origo::hub
             ImGui::SetCursorScreenPos({left, top + 68});
             if (ChoiceButton(Choice::Courtyard, selected == Choice::Courtyard, cardWidth))
             {
-                selected = Choice::Courtyard;
+                request = Choice::Courtyard;
             }
             ImGui::SameLine(0, 16);
             if (ChoiceButton(Choice::Clear, selected == Choice::Clear, cardWidth))
             {
-                selected = Choice::Clear;
+                request = Choice::Clear;
             }
-            draw.AddText({left, top + 297}, kMuted,
-                         selected == Choice::Courtyard ? "Selected   Viewer / Courtyard"
-                                                       : "Selected   Sandbox / Clear");
-            constexpr const char* hint = "Tab + Enter";
-            draw.AddText({left + width - ImGui::CalcTextSize(hint).x, top + 297}, kMuted, hint);
+            ImGui::SetCursorScreenPos({left, top + 297});
+            ImGui::BeginGroup();
+            Status(last, width);
+            ImGui::EndGroup();
         }
         ImGui::End();
         ImGui::PopStyleVar();
+        return request;
     }
 }

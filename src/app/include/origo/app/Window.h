@@ -33,12 +33,17 @@ namespace origo::app
         // The caller owns the surface and must release it before the instance and window.
         [[nodiscard]] std::variant<rhi::Surface, rhi::RhiError>
         CreateSurface(rhi::Instance& instance) const;
+        // Restore while hidden, before querying the initial swapchain extent.
+        void RestorePlacement(const platform::WindowPlacement& placement);
+        [[nodiscard]] platform::WindowPlacement GetPlacement() const;
         void Show();
         [[nodiscard]] platform::ClientExtent GetClientExtent() const;
         // A close request leaves the window alive. Events are valid until the next pump.
         [[nodiscard]] std::span<const platform::WindowEvent> PumpEvents();
         // A quit consumed by any pump in this window's lifetime survives early event-loop exits.
         [[nodiscard]] bool HasThreadQuit() const;
+        // Between windows there is no pump to consume a quit posted during teardown.
+        [[nodiscard]] static bool ConsumeThreadQuit();
         void WaitForEvents(std::optional<uint32_t> timeoutMs = {});
 
     private:

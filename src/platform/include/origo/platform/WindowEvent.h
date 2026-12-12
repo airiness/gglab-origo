@@ -11,6 +11,18 @@ namespace origo::platform
         uint32_t height;
     };
 
+    // The normal outer bounds in platform workspace coordinates, valid during this session.
+    struct WindowPlacement
+    {
+        int32_t left;
+        int32_t top;
+        int32_t right;
+        int32_t bottom;
+        bool maximized;
+
+        bool operator==(const WindowPlacement&) const = default;
+    };
+
     struct WindowCloseRequested
     {
     };

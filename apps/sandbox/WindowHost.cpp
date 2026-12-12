@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <exception>
+#include <format>
 #include <iostream>
 #include <limits>
 #include <thread>
@@ -36,10 +37,20 @@ namespace origo::sandbox
 
         constexpr auto kShutdownBudget = std::chrono::seconds(5);
 
-        ExitCode PrintWindowError(const platform::WindowError& error)
+        ExitCode PrintWindowError(app::RunResult& run, const std::string& message)
         {
-            std::cerr << error.operation << ": Win32 error " << error.nativeCode << '\n';
+            if (run.error.empty())
+            {
+                run.error = message;
+            }
+            std::cerr << message << '\n';
             return ExitCode::Failure;
+        }
+
+        ExitCode PrintWindowError(app::RunResult& run, const platform::WindowError& error)
+        {
+            return PrintWindowError(
+                run, std::format("{}: Win32 error {}", error.operation, error.nativeCode));
         }
 
 #if ORIGO_SANDBOX_HAS_OVERLAY
@@ -93,10 +104,9 @@ namespace origo::sandbox
             return "unknown format";
         }
 
-        ExitCode PrintWindowError(const rhi::RhiError& error)
+        ExitCode PrintWindowError(app::RunResult& run, const rhi::RhiError& error)
         {
-            std::cerr << rhi::FormatError(error) << '\n';
-            return ExitCode::Failure;
+            return PrintWindowError(run, rhi::FormatError(error));
         }
 
         void PrintSwapchain(const rhi::SwapchainInfo& info)
@@ -133,10 +143,10 @@ namespace origo::sandbox
         }
 
         // Frame slots and FIFO acquire pace new frames. Pending images are settled between pumps.
-        ExitCode DriveWindowLoop(platform::Win32Window& window, rhi::Device& device,
-                                 rhi::Swapchain& swapchain, rhi::Extent2D lastClientExtent,
-                                 bool drawTriangle, ManualWindowFrame& manual,
-                                 GraphOverlay* overlay)
+        ExitCode DriveWindowLoop(app::RunResult& run, platform::Win32Window& window,
+                                 rhi::Device& device, rhi::Swapchain& swapchain,
+                                 rhi::Extent2D lastClientExtent, bool drawTriangle,
+                                 ManualWindowFrame& manual, GraphOverlay* overlay)
         {
             auto& queue = device.GetGraphicsQueue();
             rhi::OwnedGraphicsPipeline pipeline;
@@ -150,7 +160,7 @@ namespace origo::sandbox
                 auto loaded = LoadDrawTriangle(device, kDrawTriangleBindings);
                 if (const auto* error = std::get_if<rhi::RhiError>(&loaded))
                 {
-                    return PrintWindowError(*error);
+                    return PrintWindowError(run, *error);
                 }
                 triangle = std::get<GraphicsShader>(std::move(loaded));
             }
@@ -187,7 +197,7 @@ namespace origo::sandbox
                 const auto pumped = window.PumpEvents();
                 if (const auto* error = std::get_if<platform::WindowError>(&pumped))
                 {
-                    return PrintWindowError(*error);
+                    return PrintWindowError(run, *error);
                 }
                 // Remember a minimize even if restore arrives in the same message pump.
                 bool minimized = false;
@@ -223,14 +233,14 @@ namespace origo::sandbox
                     const auto frame = SettleFrame(manual, swapchain, overlay);
                     if (const auto* error = std::get_if<rhi::RhiError>(&frame))
                     {
-                        return PrintWindowError(*error);
+                        return PrintWindowError(run, *error);
                     }
                     trackPresentation(std::get<std::optional<rhi::PresentStatus>>(frame));
                     if (HasPendingFrame(manual, overlay))
                     {
                         if (const auto error = window.WaitForEvents(kRetryMs))
                         {
-                            return PrintWindowError(*error);
+                            return PrintWindowError(run, *error);
                         }
                     }
                     continue;
@@ -239,7 +249,7 @@ namespace origo::sandbox
                 const auto measured = window.GetClientExtent();
                 if (const auto* error = std::get_if<platform::WindowError>(&measured))
                 {
-                    return PrintWindowError(*error);
+                    return PrintWindowError(run, *error);
                 }
                 const auto client = std::get<platform::ClientExtent>(measured);
                 const rhi::Extent2D clientExtent{client.width, client.height};
@@ -252,7 +262,7 @@ namespace origo::sandbox
                     }
                     if (const auto error = window.WaitForEvents())
                     {
-                        return PrintWindowError(*error);
+                        return PrintWindowError(run, *error);
                     }
                     continue;
                 }
@@ -272,13 +282,13 @@ namespace origo::sandbox
                     const auto result = swapchain.Rebuild(clientExtent);
                     if (const auto* error = std::get_if<rhi::RhiError>(&result))
                     {
-                        return PrintWindowError(*error);
+                        return PrintWindowError(run, *error);
                     }
                     if (std::get<rhi::RebuildStatus>(result) == rhi::RebuildStatus::Deferred)
                     {
                         if (const auto error = window.WaitForEvents(kRetryMs))
                         {
-                            return PrintWindowError(*error);
+                            return PrintWindowError(run, *error);
                         }
                         continue;
                     }
@@ -301,7 +311,7 @@ namespace origo::sandbox
                             auto created = triangle->Create(device, info.format);
                             if (const auto* error = std::get_if<rhi::RhiError>(&created))
                             {
-                                return PrintWindowError(*error);
+                                return PrintWindowError(run, *error);
                             }
                             pipeline = std::get<rhi::OwnedGraphicsPipeline>(std::move(created));
                             pipelineFormat = info.format;
@@ -322,33 +332,34 @@ namespace origo::sandbox
                             manual.Render(queue, swapchain, cyan, draw);
                 if (const auto* error = std::get_if<rhi::RhiError>(&frame))
                 {
-                    return PrintWindowError(*error);
+                    return PrintWindowError(run, *error);
                 }
                 trackPresentation(std::get<std::optional<rhi::PresentStatus>>(frame));
                 if (HasPendingFrame(manual, overlay))
                 {
                     if (const auto error = window.WaitForEvents(kRetryMs))
                     {
-                        return PrintWindowError(*error);
+                        return PrintWindowError(run, *error);
                     }
                 }
             }
         }
 
-        ExitCode RunWindowLoop(platform::Win32Window& window, rhi::Device& device,
-                               rhi::Swapchain& swapchain, rhi::Extent2D initialExtent,
-                               bool drawTriangle, GraphOverlay* overlay = nullptr)
+        ExitCode RunWindowLoop(app::RunResult& run, platform::Win32Window& window,
+                               rhi::Device& device, rhi::Swapchain& swapchain,
+                               rhi::Extent2D initialExtent, bool drawTriangle,
+                               GraphOverlay* overlay = nullptr)
         {
             ManualWindowFrame manual;
             auto status = ExitCode::Failure;
             try
             {
-                status = DriveWindowLoop(window, device, swapchain, initialExtent, drawTriangle,
-                                         manual, overlay);
+                status = DriveWindowLoop(run, window, device, swapchain, initialExtent,
+                                         drawTriangle, manual, overlay);
             }
             catch (const std::exception& error)
             {
-                std::cerr << error.what() << '\n';
+                status = PrintWindowError(run, error.what());
             }
 
             const auto deadline = std::chrono::steady_clock::now() + kShutdownBudget;
@@ -359,13 +370,12 @@ namespace origo::sandbox
                     const auto result = SettleFrame(manual, swapchain, overlay);
                     if (const auto* error = std::get_if<rhi::RhiError>(&result))
                     {
-                        status = PrintWindowError(*error);
+                        status = PrintWindowError(run, *error);
                     }
                 }
                 catch (const std::exception& error)
                 {
-                    std::cerr << error.what() << '\n';
-                    status = ExitCode::Failure;
+                    status = PrintWindowError(run, error.what());
                 }
                 if (!HasPendingFrame(manual, overlay))
                 {
@@ -383,22 +393,23 @@ namespace origo::sandbox
         }
 
         // The swapchain lives inside this scope, so it is gone before the device shuts down.
-        ExitCode RunSwapchain(platform::Win32Window& window, const WindowOptions& options,
-                              rhi::Device& device, rhi::Surface& surface,
-                              rhi::Extent2D clientExtent)
+        ExitCode RunSwapchain(app::RunResult& run, platform::Win32Window& window,
+                              const WindowOptions& options, rhi::Device& device,
+                              rhi::Surface& surface, rhi::Extent2D clientExtent)
         {
             auto& queue = device.GetGraphicsQueue();
             auto created = rhi::Swapchain::Create(device, queue, surface, {clientExtent});
             if (const auto* error = std::get_if<rhi::RhiError>(&created))
             {
-                return PrintWindowError(*error);
+                return PrintWindowError(run, *error);
             }
             auto& swapchain = std::get<rhi::Swapchain>(created);
+            run.stage = "window loop";
             PrintSwapchain(swapchain.GetInfo());
             ExitCode status;
             if (const auto error = window.Show())
             {
-                status = PrintWindowError(*error);
+                status = PrintWindowError(run, *error);
             }
 #if ORIGO_SANDBOX_HAS_OVERLAY
             else if (options.graphOverlay)
@@ -406,31 +417,36 @@ namespace origo::sandbox
                 try
                 {
                     GraphOverlay overlay(device);
-                    status =
-                        RunWindowLoop(window, device, swapchain, clientExtent, false, &overlay);
+                    status = RunWindowLoop(run, window, device, swapchain, clientExtent, false,
+                                           &overlay);
                 }
                 catch (const std::exception& error)
                 {
-                    std::cerr << error.what() << '\n';
-                    status = ExitCode::Failure;
+                    status = PrintWindowError(run, error.what());
                 }
             }
 #endif
             else
             {
-                status =
-                    RunWindowLoop(window, device, swapchain, clientExtent, options.drawTriangle);
+                status = RunWindowLoop(run, window, device, swapchain, clientExtent,
+                                       options.drawTriangle);
             }
             if (auto error = std::move(swapchain).Shutdown())
             {
-                status = PrintWindowError(*error);
+                run.cleanupFailed = true;
+                if (run.error.empty())
+                {
+                    run.stage = "swapchain shutdown";
+                }
+                status = PrintWindowError(run, *error);
             }
             return status;
         }
     }
 
-    ExitCode RunWindow(const WindowOptions& options, bool& threadQuit)
+    ExitCode RunWindow(const WindowOptions& options, app::RunResult& run)
     {
+        run.stage = "window";
         const auto& requestedAdapter = options.requestedAdapter;
         auto opened =
             platform::Win32Window::Create({.className = L"OrigoSandboxWindow",
@@ -440,13 +456,13 @@ namespace origo::sandbox
                                            .capturePointerOnPress = options.graphOverlay});
         if (const auto* error = std::get_if<platform::WindowError>(&opened))
         {
-            return PrintWindowError(*error);
+            return PrintWindowError(run, *error);
         }
         auto& window = *std::get<std::unique_ptr<platform::Win32Window>>(opened);
         const auto measured = window.GetClientExtent();
         if (const auto* error = std::get_if<platform::WindowError>(&measured))
         {
-            return PrintWindowError(*error);
+            return PrintWindowError(run, *error);
         }
         const auto client = std::get<platform::ClientExtent>(measured);
         const rhi::Extent2D clientExtent{client.width, client.height};
@@ -454,18 +470,20 @@ namespace origo::sandbox
                   << (requestedAdapter ? rhi::FormatAdapterRequest(*requestedAdapter) : "auto")
                   << '\n';
         // The instance and surface are declared before the device, so they outlive it.
+        run.stage = "instance";
         auto createdInstance =
             rhi::Instance::Create({.backend = options.backend, .presentation = true});
         if (const auto* error = std::get_if<rhi::RhiError>(&createdInstance))
         {
-            return PrintWindowError(*error);
+            return PrintWindowError(run, *error);
         }
         auto& rhiInstance = std::get<rhi::Instance>(createdInstance);
         const auto native = window.GetNativeHandle();
+        run.stage = "surface";
         auto createdSurface = rhi::Surface::Create(rhiInstance, {native.hwnd, native.hinstance});
         if (const auto* error = std::get_if<rhi::RhiError>(&createdSurface))
         {
-            return PrintWindowError(*error);
+            return PrintWindowError(run, *error);
         }
         auto& surface = std::get<rhi::Surface>(createdSurface);
         auto bindless = options.drawTriangle ? std::optional{kDrawTriangleBindings} : std::nullopt;
@@ -475,14 +493,16 @@ namespace origo::sandbox
             bindless = kGraphOverlayBindings;
         }
 #endif
+        run.stage = "adapter";
         auto enumerated =
             rhiInstance.EnumerateAdapters({.surface = &surface, .bindless = bindless});
         if (const auto* error = std::get_if<rhi::RhiError>(&enumerated))
         {
-            return PrintWindowError(*error);
+            return PrintWindowError(run, *error);
         }
         auto selection = rhi::SelectAdapters(
             std::get<std::vector<rhi::AdapterCandidate>>(std::move(enumerated)), requestedAdapter);
+        run.stage = "device";
         auto result = rhi::CreateOnSelectedAdapter<rhi::Device>(
             selection,
             options.graphOverlay ? "Sandbox menu (presentation and bindless)" : "window device",
@@ -494,10 +514,12 @@ namespace origo::sandbox
         PrintAdapterCandidates(selection.candidates);
         if (const auto* error = std::get_if<rhi::RhiError>(&result))
         {
-            return PrintWindowError(*error);
+            return PrintWindowError(run, *error);
         }
         auto& device = std::get<rhi::Device>(result);
         const auto& adapter = device.GetAdapterInfo();
+        run.adapter = adapter.name;
+        run.backend = options.backend == rhi::BackendKind::Vulkan ? "Vulkan" : "D3D12";
         std::cout << "Selected adapter: " << adapter.name << " (" << FormatAdapterIdentity(adapter)
                   << ")\nBuild configuration: " << ORIGO_BUILD_CONFIGURATION;
         if (adapter.driver)
@@ -517,11 +539,17 @@ namespace origo::sandbox
             }
         }
         std::cout << std::endl;
-        auto status = RunSwapchain(window, options, device, surface, clientExtent);
-        threadQuit = window.HasThreadQuit();
+        run.stage = "swapchain";
+        auto status = RunSwapchain(run, window, options, device, surface, clientExtent);
+        run.threadQuit = window.HasThreadQuit();
         if (auto error = std::move(device).Shutdown())
         {
-            status = PrintWindowError(*error);
+            run.cleanupFailed = true;
+            if (run.error.empty())
+            {
+                run.stage = "device shutdown";
+            }
+            status = PrintWindowError(run, *error);
         }
         return status;
     }

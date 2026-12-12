@@ -194,8 +194,13 @@ namespace origo::platform
             case WM_KEYUP:
             case WM_SYSKEYDOWN:
             case WM_SYSKEYUP:
-                self->Record(KeyChanged{TranslateKey(wparam),
-                                        message == WM_KEYDOWN || message == WM_SYSKEYDOWN});
+                // Only forward transitions. A held Enter must not activate a new window.
+                // TranslateMessage still delivers repeated text through WM_CHAR.
+                if (message == WM_KEYUP || message == WM_SYSKEYUP || !(lparam & (1L << 30)))
+                {
+                    self->Record(KeyChanged{TranslateKey(wparam),
+                                            message == WM_KEYDOWN || message == WM_SYSKEYDOWN});
+                }
                 break;
             case WM_CHAR:
                 self->Record(TextInput{static_cast<char16_t>(wparam)});
@@ -205,6 +210,7 @@ namespace origo::platform
         }
 
         bool threadQuit = false;
+        bool maximizeOnShow = false;
         HWND window = nullptr;
         HINSTANCE instance = nullptr;
         bool showWithoutActivation = false;
@@ -278,7 +284,7 @@ namespace origo::platform
     {
         if (!m_Impl->showWithoutActivation)
         {
-            ShowWindow(m_Impl->window, SW_SHOWNORMAL);
+            ShowWindow(m_Impl->window, m_Impl->maximizeOnShow ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
         }
         else if (!SetWindowPos(m_Impl->window, HWND_BOTTOM, 0, 0, 0, 0,
                                SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE))
@@ -286,6 +292,40 @@ namespace origo::platform
             return LastError("SetWindowPos (background window)");
         }
         return {};
+    }
+
+    std::variant<WindowPlacement, WindowError> Win32Window::GetPlacement() const
+    {
+        WINDOWPLACEMENT placement{};
+        placement.length = sizeof(placement);
+        if (!GetWindowPlacement(m_Impl->window, &placement))
+        {
+            return LastError("GetWindowPlacement");
+        }
+        const auto& r = placement.rcNormalPosition;
+        return WindowPlacement{r.left, r.top, r.right, r.bottom,
+                               placement.showCmd == SW_SHOWMAXIMIZED};
+    }
+
+    std::optional<WindowError> Win32Window::RestorePlacement(const WindowPlacement& placement)
+    {
+        WINDOWPLACEMENT native{};
+        native.length = sizeof(native);
+        native.showCmd = SW_HIDE;
+        native.rcNormalPosition = {placement.left, placement.top, placement.right,
+                                   placement.bottom};
+        if (!SetWindowPlacement(m_Impl->window, &native))
+        {
+            return LastError("SetWindowPlacement");
+        }
+        m_Impl->maximizeOnShow = placement.maximized;
+        return {};
+    }
+
+    bool Win32Window::ConsumeThreadQuit()
+    {
+        MSG message{};
+        return PeekMessageW(&message, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE) != 0;
     }
 
     NativeWindowHandle Win32Window::GetNativeHandle() const

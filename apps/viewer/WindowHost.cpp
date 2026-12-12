@@ -1074,13 +1074,16 @@ namespace origo::viewer
 
     void RunWindow(app::Window& window, rhi::Surface& surface, rhi::Device& device,
                    const render::SceneShaderArtifacts& sceneShaders,
-                   const std::filesystem::path& imguiShader, const WindowOptions& options)
+                   const std::filesystem::path& imguiShader, const WindowOptions& options,
+                   app::RunResult& result)
     {
+        result.stage = "swapchain";
         const auto extent = window.GetClientExtent();
         auto swapchain = Take(rhi::Swapchain::Create(device, device.GetGraphicsQueue(), surface,
                                                      {{extent.width, extent.height}}));
         try
         {
+            result.stage = "window";
             const auto imgui = options.shot ? std::vector<std::byte>{}
                                             : app::ReadImGuiShader(imguiShader, "Viewer");
             Host(window, device, swapchain, sceneShaders, imgui, options).Run();
@@ -1089,12 +1092,15 @@ namespace origo::viewer
         {
             if (const auto error = std::move(swapchain).Shutdown())
             {
+                result.cleanupFailed = true;
                 std::cerr << "Viewer swapchain cleanup: " << rhi::FormatError(*error) << '\n';
             }
             throw;
         }
         if (const auto error = std::move(swapchain).Shutdown())
         {
+            result.cleanupFailed = true;
+            result.stage = "swapchain shutdown";
             throw std::runtime_error(rhi::FormatError(*error));
         }
     }

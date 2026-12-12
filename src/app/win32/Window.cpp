@@ -53,6 +53,21 @@ namespace origo::app
         return rhi::Surface::Create(instance, {handle.hwnd, handle.hinstance});
     }
 
+    void Window::RestorePlacement(const platform::WindowPlacement& placement)
+    {
+        Check(m_Impl->window->RestorePlacement(placement));
+    }
+
+    platform::WindowPlacement Window::GetPlacement() const
+    {
+        return TakeWindow(m_Impl->window->GetPlacement());
+    }
+
+    bool Window::ConsumeThreadQuit()
+    {
+        return platform::Win32Window::ConsumeThreadQuit();
+    }
+
     void Window::Show()
     {
         Check(m_Impl->window->Show());

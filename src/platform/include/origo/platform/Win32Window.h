@@ -43,6 +43,9 @@ namespace origo::platform
         Win32Window& operator=(const Win32Window&) = delete;
 
         [[nodiscard]] std::optional<WindowError> Show();
+        [[nodiscard]] std::variant<WindowPlacement, WindowError> GetPlacement() const;
+        [[nodiscard]] std::optional<WindowError> RestorePlacement(const WindowPlacement& placement);
+        [[nodiscard]] static bool ConsumeThreadQuit();
         [[nodiscard]] NativeWindowHandle GetNativeHandle() const;
         // Reports zero area while minimized.
         [[nodiscard]] std::variant<ClientExtent, WindowError> GetClientExtent() const;
