@@ -58,7 +58,7 @@ namespace origo::hub
                         "incorrect menu availability");
                 request.adapter = rhi::ParseAdapterRequest("luid:0011223344556677");
                 check(Choice::Clear, sandbox + " --adapter luid:0011223344556677");
-                const auto copy = MakeCommand(request).PowerShell("C:/Origo's lab/Debug");
+                const auto copy = MakeCommand(request).CopyText("C:/Origo's lab/Debug");
                 Require(copy == std::string(
                                     "& 'C:/Origo''s lab/Debug/origo-sandbox.exe' '--backend' '") +
                                     name + "' '--adapter' 'luid:0011223344556677'",

@@ -24,6 +24,10 @@ namespace origo::hub
     namespace
     {
         using Clock = std::chrono::steady_clock;
+        constexpr auto kDrainTimeout = std::chrono::seconds(5);
+        constexpr uint32_t kGpuPollIntervalMs = 5;
+        constexpr uint32_t kFrameIntervalMs = 16;
+        constexpr platform::ClientExtent kInitialExtent{864, 584};
 
         struct Options
         {
@@ -106,7 +110,7 @@ namespace origo::hub
 
         void Drain(app::WindowSubmission& submission, std::exception_ptr& failure)
         {
-            const auto deadline = Clock::now() + std::chrono::seconds(5);
+            const auto deadline = Clock::now() + kDrainTimeout;
             while (submission.IsPending())
             {
                 try
@@ -132,7 +136,7 @@ namespace origo::hub
                         std::cerr << "Hub shutdown timed out settling a window image" << std::endl;
                         std::_Exit(EXIT_FAILURE);
                     }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(kGpuPollIntervalMs));
                 }
             }
         }
@@ -154,7 +158,6 @@ namespace origo::hub
             stage = "first frame";
             app::WindowSubmission submission(device, swapchain, "Hub");
             std::optional<rhi::SyncPoint> previous;
-            bool rebuild = false;
             bool minimized = false;
             bool running = true;
             std::optional<Request> request;
@@ -172,7 +175,10 @@ namespace origo::hub
                             running = false;
                             break;
                         }
-                        rebuild |= std::holds_alternative<platform::WindowMinimized>(event);
+                        if (std::holds_alternative<platform::WindowMinimized>(event))
+                        {
+                            submission.RequestRebuild();
+                        }
                         app::FeedImGuiInput(ImGui::GetIO(), event);
                     }
                     if (!running)
@@ -199,21 +205,23 @@ namespace origo::hub
                         (previous && Take(device.GetGraphicsQueue().Query(*previous)) !=
                                          rhi::CompletionStatus::Completed))
                     {
-                        window.WaitForEvents(5);
+                        window.WaitForEvents(kGpuPollIntervalMs);
                         continue;
                     }
                     const auto current = swapchain.GetInfo().extent;
-                    if (rebuild || submission.NeedsRebuild() || extent.width != current.width ||
-                        extent.height != current.height)
+                    if (extent.width != current.width || extent.height != current.height)
+                    {
+                        submission.RequestRebuild();
+                    }
+                    if (submission.NeedsRebuild())
                     {
                         if (Take(swapchain.Rebuild({extent.width, extent.height})) ==
                             rhi::RebuildStatus::Deferred)
                         {
-                            window.WaitForEvents(16);
+                            window.WaitForEvents(kFrameIntervalMs);
                             continue;
                         }
                         submission.OnRebuilt();
-                        rebuild = false;
                     }
                     const auto target = swapchain.GetInfo();
                     ui.BeginFrame(target.extent);
@@ -235,11 +243,18 @@ namespace origo::hub
                             std::cout << "Frame " << previous->GetValue() << " generation "
                                       << target.generation << " extent " << target.extent.width
                                       << 'x' << target.extent.height << " passes "
-                                      << frame.plan.GetPasses().size() << std::endl;
+                                      << frame.plan.GetPasses().size();
+                            for (const auto& control : panel.GetControls())
+                            {
+                                std::cout << ' ' << control.name << '=' << control.left << ','
+                                          << control.top << ',' << control.right << ','
+                                          << control.bottom;
+                            }
+                            std::cout << std::endl;
                         }
                         stage = "frame";
                     }
-                    window.WaitForEvents(16);
+                    window.WaitForEvents(kFrameIntervalMs);
                 }
             }
             catch (...)
@@ -263,7 +278,8 @@ namespace origo::hub
                       << (options.adapter ? rhi::FormatAdapterRequest(*options.adapter) : "auto")
                       << std::endl;
             stage = "window";
-            app::Window window({L"OrigoHubWindow", L"Origo Hub", {864, 584}, options.diagnostics});
+            app::Window window(
+                {L"OrigoHubWindow", L"Origo Hub", kInitialExtent, options.diagnostics});
             if (placement)
             {
                 window.RestorePlacement(*placement);
@@ -346,10 +362,12 @@ int main(int argc, char** argv)
     try
     {
         const auto options = Parse(argc, argv);
+        const QuitQuery consumeQuit = origo::app::Window::ConsumeThreadQuit;
         if (options.console)
         {
             stage = "console";
-            const auto result = RunConsole({*options.console, options.backend, options.adapter});
+            const auto result =
+                RunConsole({*options.console, options.backend, options.adapter}, consumeQuit);
             return result.cancelled && !result.exitCode ? 130 : result.exitCode;
         }
         stage = "settings";
@@ -379,9 +397,9 @@ int main(int argc, char** argv)
                          stage = ApplicationName(request.choice);
                          const auto command = MakeCommand(request, options.diagnostics);
                          std::cout << "Hub launch " << command.Preview() << std::endl;
-                         return command.Run();
+                         return command.Run(consumeQuit);
                      },
-                     origo::app::Window::ConsumeThreadQuit);
+                     consumeQuit);
         if (options.diagnostics)
         {
             std::cout << "Hub closed" << std::endl;

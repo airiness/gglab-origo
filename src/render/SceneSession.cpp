@@ -135,7 +135,7 @@ namespace origo::render
         return std::move(*rendered);
     }
 
-    std::variant<rendergraph::WriteResult<rendergraph::TextureRange>, SceneSessionError>
+    std::variant<SceneCompositeResult, SceneSessionError>
     SceneSession::AddCompositePass(rendergraph::Graph& graph,
                                    std::vector<rendergraph::ImportBinding>& imports,
                                    std::vector<rendergraph::PassCallback>& callbacks,
@@ -151,7 +151,7 @@ namespace origo::render
         {
             return MakeError(*error);
         }
-        return std::get<rendergraph::WriteResult<rendergraph::TextureRange>>(result);
+        return std::get<SceneCompositeResult>(result);
     }
 
     std::variant<ScenePublishReceipt, SceneSessionError>

@@ -3,20 +3,36 @@
 #include <origo/core/Require.h>
 #include <origo/rhi/RhiError.h>
 
+#include <chrono>
 #include <iostream>
 
 namespace origo::app
 {
     namespace rg = rendergraph;
 
+    bool WindowSubmission::NeedsRebuild() const
+    {
+        return m_Rebuild == Rebuild::Required || m_Rebuild == Rebuild::Suboptimal;
+    }
+
+    void WindowSubmission::OnRebuilt()
+    {
+        // A surface can remain suboptimal indefinitely. Retry once until resize, restore
+        // or OutOfDate requires a fresh swapchain regardless of the previous retry.
+        m_Rebuild = m_Rebuild == Rebuild::Suboptimal ? Rebuild::Retried : Rebuild::None;
+    }
+
     std::optional<rhi::AcquireStatus> WindowSubmission::Acquire()
     {
-        constexpr uint64_t kAcquireTimeoutNs = 5'000'000;
+        constexpr std::chrono::nanoseconds kAcquireTimeout = std::chrono::milliseconds(5);
         core::Require(!IsPending(), "Output submission still holds a swapchain image");
-        auto acquired = m_Swapchain.Acquire(kAcquireTimeoutNs);
+        auto acquired = m_Swapchain.Acquire(kAcquireTimeout.count());
         if (const auto* status = std::get_if<rhi::AcquireStatus>(&acquired))
         {
-            m_Rebuild |= *status == rhi::AcquireStatus::OutOfDate;
+            if (*status == rhi::AcquireStatus::OutOfDate)
+            {
+                RequestRebuild();
+            }
             return *status;
         }
         if (const auto* error = std::get_if<rhi::RhiError>(&acquired))
@@ -24,7 +40,10 @@ namespace origo::app
             throw std::runtime_error("acquire output submission: " + rhi::FormatError(*error));
         }
         m_CancelImage.emplace(std::get<rhi::AcquiredImage>(std::move(acquired)));
-        m_Rebuild |= m_CancelImage->IsSuboptimal();
+        if (m_CancelImage->IsSuboptimal() && m_Rebuild == Rebuild::None)
+        {
+            m_Rebuild = Rebuild::Suboptimal;
+        }
         return {};
     }
 
@@ -102,7 +121,14 @@ namespace origo::app
             throw std::runtime_error("present output submission: " + rhi::FormatError(*error));
         }
         const auto status = std::get<rhi::PresentStatus>(result);
-        m_Rebuild |= status != rhi::PresentStatus::Presented;
+        if (status == rhi::PresentStatus::OutOfDate)
+        {
+            RequestRebuild();
+        }
+        else if (status == rhi::PresentStatus::Suboptimal && m_Rebuild == Rebuild::None)
+        {
+            m_Rebuild = Rebuild::Suboptimal;
+        }
         const bool returned = m_Returning;
         m_Returning = false;
         return returned ? std::nullopt : std::optional{status};

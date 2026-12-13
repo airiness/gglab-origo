@@ -189,7 +189,9 @@ namespace origo::app
                           : batch.Submit(readbacks, captures);
         if (!std::holds_alternative<rhi::SyncPoint>(result))
         {
-            const auto deadline = Clock::now() + std::chrono::seconds(5);
+            constexpr auto kCancellationTimeout = std::chrono::seconds(5);
+            constexpr auto kRetryInterval = std::chrono::milliseconds(5);
+            const auto deadline = Clock::now() + kCancellationTimeout;
             while (batch.HasPendingList())
             {
                 static_cast<void>(batch.Cancel());
@@ -198,7 +200,10 @@ namespace origo::app
                     std::cerr << "ImGui shutdown timed out: font upload cancellation" << std::endl;
                     std::_Exit(EXIT_FAILURE);
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                if (batch.HasPendingList())
+                {
+                    std::this_thread::sleep_for(kRetryInterval);
+                }
             }
             const auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&result);
             throw std::runtime_error(

@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 
-from run_handoff import SandboxWindow, check, is_window, post_thread, require
+from run_handoff import SandboxWindow, check, click_control, is_window, post_thread, require
 
 
 class Key(c.Structure):
@@ -70,23 +70,18 @@ def drive(child, handle, original, log, backend):
 
     window = hub(1)
     owner = window._owner(window._handle(), None)
-    for number, (task, x, command) in enumerate((
-            ("list", 345, None),
-            ("interactive", 535, "list\rback\r"),
-            ("watch", 720, "\x03"),
-            ("interactive", 535, "signal"),
-            ("interactive", 535, "exit\r")), 1):
-        def select(x, y):
-            frames = log.read_text(errors="replace").count("passes 2")
-            window.click(x, y)
-            wait(lambda text: text.count("passes 2") >= frames + 4, f"control at {x}, {y}")
-
+    for number, (task, command) in enumerate((
+            ("list", None),
+            ("interactive", "ba\tck\rlist\rback\r"),
+            ("watch", "\x03"),
+            ("interactive", "signal"),
+            ("interactive", "exit\r")), 1):
         if number == 1:
-            select(72, 377)
-            select(460 if backend == "vulkan" else 690, 177)
-        select(x, 258)
+            click_control(window, log, "console", wait)
+            click_control(window, log, backend, wait)
+        click_control(window, log, task, wait)
         previous = window._handle()
-        window.click(750, 468)
+        click_control(window, log, "run")
         marker = f"Hub run {2 * number} begin Console"
 
         def output(text):
@@ -111,10 +106,12 @@ def drive(child, handle, original, log, backend):
         require(f"\nHub run {2 * number} end Console exit=0 threadQuit=0 cleanupFailed=0" in result,
                 "Unexpected console result")
         require(("cancelled=1" in result) == (command in ("\x03", "signal")), "Bad cancellation")
+        if number == 2:
+            require("Invalid command" in result, "Unsupported input was silently discarded")
         if number <= 3:
             require(" adapters: " in result, "Missing adapter enumeration")
     # Reenter interactive mode and post WM_QUIT while the console waits for input.
-    window.click(750, 468)
+    click_control(window, log, "run")
     wait(lambda text: "Commands:" in text.partition("Hub run 12 begin Console")[2],
          "final interactive task")
     check(post_thread(owner, 0x0012, 0, 0), "PostThreadMessageW(WM_QUIT)")

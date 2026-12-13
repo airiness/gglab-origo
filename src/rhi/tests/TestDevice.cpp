@@ -47,6 +47,19 @@ namespace origo::rhi::test
         gpu.Plan(fake::Operation::Acquire, gpu.CountCalls(fake::Operation::Acquire) + 1, status);
     }
 
+    void TestDevice::MakeNextAcquireSuboptimal()
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::Acquire, gpu.CountCalls(fake::Operation::Acquire) + 1,
+                 fake::SuboptimalAcquire{});
+    }
+
+    void TestDevice::MakeNextPresentSuboptimal()
+    {
+        m_Impl->gpu.Plan(fake::Operation::Present, GetPresentAttempts() + 1,
+                         PresentStatus::Suboptimal);
+    }
+
     void TestDevice::InvalidateNextPresent()
     {
         auto& gpu = m_Impl->gpu;

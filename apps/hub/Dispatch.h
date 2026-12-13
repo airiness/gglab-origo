@@ -2,7 +2,6 @@
 
 #include "Launch.h"
 
-#include <functional>
 #include <optional>
 
 namespace origo::hub
@@ -17,6 +16,5 @@ namespace origo::hub
     using ShowHub = std::function<std::optional<Request>(const std::optional<LastRun>&)>;
     using Launch = std::function<app::RunResult(const Request&)>;
 
-    int Dispatch(const ShowHub& show, const Launch& launch,
-                 const std::function<bool()>& consumeQuit);
+    int Dispatch(const ShowHub& show, const Launch& launch, const QuitQuery& consumeQuit);
 }

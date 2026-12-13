@@ -28,8 +28,10 @@ namespace origo::app
         // Retry while pending. Only a submitted frame produces a presentation status.
         std::optional<rhi::PresentStatus> Settle();
         [[nodiscard]] bool IsPending() const;
-        [[nodiscard]] bool NeedsRebuild() const { return m_Rebuild; }
-        void OnRebuilt() { m_Rebuild = false; }
+        // Resize or restore overrides the retry limit. A deferred rebuild consumes no retry.
+        void RequestRebuild() { m_Rebuild = Rebuild::Required; }
+        [[nodiscard]] bool NeedsRebuild() const;
+        void OnRebuilt();
 
     private:
         std::optional<rhi::PresentStatus> Present();
@@ -44,6 +46,13 @@ namespace origo::app
         std::optional<rhi::CommandList> m_CancelList;
         std::optional<rhi::PresentableImage> m_Present;
         bool m_Returning = false;
-        bool m_Rebuild = false;
+        enum class Rebuild
+        {
+            None,
+            Suboptimal,
+            Retried,
+            Required
+        };
+        Rebuild m_Rebuild = Rebuild::None;
     };
 }

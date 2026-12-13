@@ -153,8 +153,7 @@ namespace origo::render
         [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
         SubmitView(const SceneViewDesc& view, std::span<const SceneProbeRequest> probes = {},
                    bool includeGraphDiagnostics = false);
-        [[nodiscard]] std::variant<rendergraph::WriteResult<rendergraph::TextureRange>,
-                                   SceneSessionError>
+        [[nodiscard]] std::variant<SceneCompositeResult, SceneSessionError>
         AddCompositePass(rendergraph::Graph& graph,
                          std::vector<rendergraph::ImportBinding>& imports,
                          std::vector<rendergraph::PassCallback>& callbacks, SceneColor& color,

@@ -21,6 +21,8 @@ namespace origo::rhi::test
         void RejectSubmitAfter(size_t precedingAttempts);
         void RejectNextPresent();
         void SkipNextAcquire(AcquireStatus status);
+        void MakeNextAcquireSuboptimal();
+        void MakeNextPresentSuboptimal();
         void InvalidateNextPresent();
         [[nodiscard]] std::vector<AdapterCandidate>
         QueryWindowAdapters(BindlessDesc limits, std::optional<BindlessDesc> request);

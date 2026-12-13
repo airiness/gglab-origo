@@ -4,7 +4,9 @@
 
 namespace origo::hub
 {
-    inline constexpr rhi::BindlessDesc kUiBindings{128, 4};
+    // One UI frame at a time. Budget for the font, sampler and vertex stream with
+    // headroom for reserved slots and retired views. This also filters adapters.
+    inline constexpr rhi::BindlessDesc kUiBindings{.resourceCapacity = 128, .samplerCapacity = 4};
 
     struct HubFrame
     {

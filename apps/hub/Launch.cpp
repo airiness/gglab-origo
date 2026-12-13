@@ -22,20 +22,6 @@ namespace origo::hub
             }
             return pointers;
         }
-
-        std::string Quote(const std::string& text)
-        {
-            std::string result = "'";
-            for (const char ch : text)
-            {
-                result += ch;
-                if (ch == '\'')
-                {
-                    result += ch;
-                }
-            }
-            return result + "'";
-        }
     }
 
     bool IsConsole(Choice choice)
@@ -103,10 +89,7 @@ namespace origo::hub
     {
         const bool viewer = IsViewer(request.choice);
         Command command{request,
-                        {IsConsole(request.choice) ? "origo-hub.exe"
-                         : viewer                  ? "origo-viewer.exe"
-                                                   : "origo-sandbox.exe",
-                         "--backend",
+                        {Command::ExecutableName(request.choice), "--backend",
                          request.backend == rhi::BackendKind::Vulkan ? "vulkan" : "d3d12"}};
         auto& args = command.arguments;
         if (request.adapter)
@@ -171,11 +154,11 @@ namespace origo::hub
                                         : sandbox::ValidateWindow(argc, argv.data());
     }
 
-    app::RunResult Command::Run() const
+    app::RunResult Command::Run(const QuitQuery& consumeQuit) const
     {
         if (IsConsole(request.choice))
         {
-            return RunConsole(request);
+            return RunConsole(request, consumeQuit);
         }
         const auto argv = Pointers(arguments);
         const int argc = static_cast<int>(argv.size());
@@ -193,17 +176,6 @@ namespace origo::hub
                 result += ' ';
             }
             result += arg;
-        }
-        return result;
-    }
-
-    std::string Command::PowerShell(const std::filesystem::path& directory) const
-    {
-        const auto path = (directory / arguments.front()).generic_u8string();
-        std::string result = "& " + Quote(std::string(path.begin(), path.end()));
-        for (size_t i = 1; i < arguments.size(); ++i)
-        {
-            result += " " + Quote(arguments[i]);
         }
         return result;
     }

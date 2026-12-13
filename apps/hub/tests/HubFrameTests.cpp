@@ -128,22 +128,41 @@ namespace origo::hub
             Preferences preferences;
             preferences.directory = "C:/Origo's lab/Debug";
             preferences.saved.last.choice = Choice::ReverseEdited;
-            HubUi panel(preferences, false);
+            preferences.saved.last.diagnostics = true;
+            preferences.warning = "Settings are read-only";
+            const LastRun last{preferences.saved.last,
+                               {.exitCode = 1, .stage = "shader", .error = "Missing shader"}};
+            HubUi panel(preferences, true);
+            const auto control = [&](const char* name)
+            {
+                const auto controls = panel.GetControls();
+                const auto found = std::ranges::find(controls, name, &HubControl::name);
+                Require(found != controls.end(), "Expected a visible Hub control");
+                return *found;
+            };
             const auto draw = [&]
             {
                 ui.BeginFrame({864, 584});
-                Require(!panel.Draw("Vulkan", "Test adapter", {}), "Copy must not launch a window");
+                Require(!panel.Draw("Vulkan", "Test adapter", last),
+                        "Copy must not launch a window");
                 ImGui::Render();
             };
             draw();
             auto& io = ImGui::GetIO();
-            io.AddMousePosEvent(315, 468);
+            const auto copy = control("copy");
+            io.AddMousePosEvent((copy.left + copy.right) * 0.5f, (copy.top + copy.bottom) * 0.5f);
             io.AddMouseButtonEvent(0, true);
             draw();
             io.AddMouseButtonEvent(0, false);
             draw();
+            const auto failure = control("run-failure");
+            const auto notice = control("copy-notice");
+            const auto warning = control("settings-warning");
+            Require(failure.left < failure.right && failure.right < notice.left &&
+                        notice.right < warning.left,
+                    "status messages overlap");
             Require(clipboard ==
-                        MakeCommand(preferences.saved.last).PowerShell(preferences.directory),
+                        MakeCommand(preferences.saved.last).CopyText(preferences.directory),
                     "Copy did not receive the standalone launch command");
         }
 
@@ -174,6 +193,64 @@ namespace origo::hub
                         "record failure lost the acquired image");
             }
             Require(!fixture.HasBackendViolations(), "unsafe cleanup after failed recording");
+        }
+
+        void CheckRebuildPolicy(const std::vector<std::byte>& shader)
+        {
+            rhi::test::TestDevice fixture(kUiBindings, true);
+            auto& device = fixture.GetDevice();
+            auto swapchain = fixture.MakeSwapchain({864, 584});
+            app::ImGuiSession ui(device, shader);
+            app::WindowSubmission output(device, swapchain, "Hub");
+            ui.UploadFont();
+            const auto present = [&](rhi::PresentStatus expected)
+            {
+                auto frame = Draw(ui, swapchain.GetInfo(), true);
+                Require(!output.Acquire(), "could not acquire a test image");
+                const auto point = output.Submit(frame.plan, frame.imports, frame.callbacks,
+                                                 std::move(frame.overlay));
+                Require(output.Settle() == expected, "lost the actual presentation status");
+                fixture.Complete(point);
+            };
+            const auto rebuild = [&]
+            {
+                Require(output.NeedsRebuild(), "required rebuild suppressed");
+                Require(std::get<rhi::RebuildStatus>(swapchain.Rebuild(
+                            swapchain.GetInfo().extent)) == rhi::RebuildStatus::Rebuilt,
+                        "swapchain rebuild failed");
+                output.OnRebuilt();
+                Require(!output.NeedsRebuild(), "rebuild did not settle");
+            };
+
+            fixture.MakeNextAcquireSuboptimal();
+            present(rhi::PresentStatus::Presented);
+            Require(std::get<rhi::RebuildStatus>(swapchain.Rebuild({0, 0})) ==
+                        rhi::RebuildStatus::Deferred,
+                    "zero extent should defer");
+            rebuild();
+            fixture.MakeNextAcquireSuboptimal();
+            fixture.MakeNextPresentSuboptimal();
+            present(rhi::PresentStatus::Suboptimal);
+            Require(!output.NeedsRebuild(), "persistent suboptimal surface retried twice");
+
+            fixture.SkipNextAcquire(rhi::AcquireStatus::OutOfDate);
+            Require(output.Acquire() == rhi::AcquireStatus::OutOfDate, "lost out-of-date acquire");
+            rebuild();
+            fixture.MakeNextPresentSuboptimal();
+            present(rhi::PresentStatus::Suboptimal);
+            rebuild();
+            fixture.InvalidateNextPresent();
+            present(rhi::PresentStatus::OutOfDate);
+            rebuild();
+            fixture.MakeNextAcquireSuboptimal();
+            present(rhi::PresentStatus::Presented);
+            rebuild();
+            output.RequestRebuild();
+            rebuild();
+            fixture.MakeNextPresentSuboptimal();
+            present(rhi::PresentStatus::Suboptimal);
+            Require(output.NeedsRebuild() && !fixture.HasBackendViolations(),
+                    "restore did not reset the suboptimal retry");
         }
 
         void CheckWindow(const std::vector<std::byte>& shader)
@@ -250,6 +327,7 @@ try
     hub::CheckReturnFocus(shader);
     hub::CheckCopy(shader);
     hub::CheckRecordingFailure(shader);
+    hub::CheckRebuildPolicy(shader);
     hub::CheckWindow(shader);
     return 0;
 }

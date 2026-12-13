@@ -5,8 +5,7 @@
 
 namespace origo::hub
 {
-    int Dispatch(const ShowHub& show, const Launch& launch,
-                 const std::function<bool()>& consumeQuit)
+    int Dispatch(const ShowHub& show, const Launch& launch, const QuitQuery& consumeQuit)
     {
         std::optional<LastRun> last;
         uint64_t sequence = 0;

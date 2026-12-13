@@ -130,7 +130,7 @@ namespace origo::viewer
                     }
                     if (std::holds_alternative<platform::WindowMinimized>(event))
                     {
-                        m_Rebuild = true;
+                        m_Output.RequestRebuild();
                         m_InputExtent = {};
                         m_LastAnimationTick.reset();
                     }
@@ -241,14 +241,16 @@ namespace origo::viewer
                 }
                 const rhi::Extent2D target{extent.width, extent.height};
                 const auto info = m_Swapchain.GetInfo();
-                if (m_Rebuild || m_Output.NeedsRebuild() || target.width != info.extent.width ||
-                    target.height != info.extent.height)
+                if (target != info.extent)
+                {
+                    m_Output.RequestRebuild();
+                }
+                if (m_Output.NeedsRebuild())
                 {
                     if (Take(m_Swapchain.Rebuild(target)) == rhi::RebuildStatus::Deferred)
                     {
                         return;
                     }
-                    m_Rebuild = false;
                     m_Output.OnRebuilt();
                 }
                 auto& queue = m_Device.GetGraphicsQueue();
@@ -1058,7 +1060,6 @@ namespace origo::viewer
             bool m_DirectionalLight = false;
             bool m_PlayAnimation = false;
             bool m_Minimized = false;
-            bool m_Rebuild = false;
             bool m_Settling = false;
             std::optional<Clock::time_point> m_LastAnimationTick;
         };

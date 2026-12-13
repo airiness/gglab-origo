@@ -22,7 +22,9 @@ namespace origo::viewer
     namespace
     {
         using Json = nlohmann::json;
-        constexpr rhi::BindlessDesc kSceneBindings{256, 8};
+        // Adapter-selection budget for scene tables, geometry, in-flight views, composite
+        // and overlay, including reserved slots. This is headroom for the reference scenes.
+        constexpr rhi::BindlessDesc kSceneBindings{.resourceCapacity = 256, .samplerCapacity = 8};
         constexpr int kNoAdapter = 77;
 
         enum class Action

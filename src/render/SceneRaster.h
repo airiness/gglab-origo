@@ -77,7 +77,7 @@ namespace origo::render::detail
                 const std::array<rendergraph::BufferVersion, kSceneTables.size()>& versions,
                 const SceneTableAllocations& tables, uint64_t revision, uint64_t sequence);
 
-        [[nodiscard]] std::variant<rendergraph::WriteResult<rendergraph::TextureRange>, SceneError>
+        [[nodiscard]] std::variant<SceneCompositeResult, SceneError>
         AddCompositePass(rendergraph::Graph& graph,
                          std::vector<rendergraph::ImportBinding>& imports,
                          std::vector<rendergraph::PassCallback>& callbacks, SceneColor& color,

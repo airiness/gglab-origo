@@ -5,6 +5,7 @@
 #include <origo/rhi/Instance.h>
 
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -25,6 +26,8 @@ namespace origo::hub
         Interactive,
         Watch
     };
+
+    using QuitQuery = std::function<bool()>;
 
     struct Request
     {
@@ -50,12 +53,13 @@ namespace origo::hub
     // request directly and export an equivalent standalone Hub invocation.
     struct Command
     {
+        [[nodiscard]] static const char* ExecutableName(Choice choice);
         Request request;
         std::vector<std::string> arguments;
 
         [[nodiscard]] std::string Error() const;
-        [[nodiscard]] app::RunResult Run() const;
-        [[nodiscard]] std::string PowerShell(const std::filesystem::path& directory) const;
+        [[nodiscard]] app::RunResult Run(const QuitQuery& consumeQuit) const;
+        [[nodiscard]] std::string CopyText(const std::filesystem::path& directory) const;
         [[nodiscard]] std::string Preview() const;
     };
     [[nodiscard]] Command MakeCommand(const Request& request, bool background = false);

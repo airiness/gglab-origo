@@ -9,6 +9,7 @@ namespace origo::platform
     {
         Idle,
         Character,
+        UnsupportedCharacter,
         Cancel,
         End
     };

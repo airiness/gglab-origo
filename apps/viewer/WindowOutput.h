@@ -35,6 +35,7 @@ namespace origo::viewer
         void Settle();
         [[nodiscard]] bool IsPending() const { return m_Submission.IsPending(); }
         [[nodiscard]] bool NeedsRebuild() const { return m_Submission.NeedsRebuild(); }
+        void RequestRebuild() { m_Submission.RequestRebuild(); }
         void OnRebuilt() { m_Submission.OnRebuilt(); }
         [[nodiscard]] const OutputSubmission* GetLastSubmission() const { return m_Last.get(); }
         [[nodiscard]] const auto& GetSceneSequenceWithoutOutput() const

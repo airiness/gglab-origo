@@ -3,8 +3,22 @@
 #include "Dispatch.h"
 #include "Settings.h"
 
+#include <span>
+#include <string>
+#include <vector>
+
 namespace origo::hub
 {
+    // Client coordinates of visible items in the latest diagnostics frame.
+    struct HubControl
+    {
+        std::string name;
+        int left;
+        int top;
+        int right;
+        int bottom;
+    };
+
     // Editing and enumeration are local to one Hub window. Only validated requests leave it.
     class HubUi
     {
@@ -14,7 +28,10 @@ namespace origo::hub
         [[nodiscard]] std::optional<Request> Draw(const char* backend, const char* adapter,
                                                   const std::optional<LastRun>& last);
 
+        [[nodiscard]] std::span<const HubControl> GetControls() const { return m_Controls; }
+
     private:
+        void RecordControl(const char* name);
         void Select(const Request& request);
         void ChangeBackend(rhi::BackendKind backend);
         Request Current() const;
@@ -25,6 +42,7 @@ namespace origo::hub
 
         Preferences& m_Preferences;
         bool m_Background;
+        std::vector<HubControl> m_Controls;
         Request m_Draft;
         std::optional<rhi::AdapterRequest> m_OtherAdapter;
         Choice m_Shot = Choice::Overview;

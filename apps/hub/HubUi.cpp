@@ -1,5 +1,7 @@
 #include "HubUi.h"
 
+#include "Console.h"
+
 #include <algorithm>
 #include <cmath>
 #include <format>
@@ -10,6 +12,13 @@ namespace origo::hub
 {
     namespace
     {
+        constexpr ImVec2 kMinPanelSize{736, 564};
+        constexpr ImVec2 kMaxPanelSize{960, 650};
+        constexpr float kScrollbarSize = 10;
+        constexpr float kFooterHeight = 53;
+        constexpr float kPaneBottomInset = kFooterHeight + 19;
+        constexpr float kActionHeight = 38;
+
         constexpr ImU32 kInk = IM_COL32(237, 241, 244, 255);
         constexpr ImU32 kMuted = IM_COL32(161, 173, 189, 255);
         constexpr ImU32 kGold = IM_COL32(253, 184, 104, 255);
@@ -116,7 +125,7 @@ namespace origo::hub
             style.FramePadding = {10, 8};
             style.FrameRounding = 5;
             style.PopupRounding = 6;
-            style.ScrollbarSize = 10;
+            style.ScrollbarSize = kScrollbarSize;
             style.ItemSpacing = {8, 6};
             auto& colors = style.Colors;
             colors[ImGuiCol_Text] = ImGui::ColorConvertU32ToFloat4(kInk);
@@ -149,6 +158,17 @@ namespace origo::hub
     {
         m_Draft.backend = preferences.saved.last.backend;
         Select(preferences.saved.last);
+    }
+
+    void HubUi::RecordControl(const char* name)
+    {
+        if (m_Background && ImGui::IsItemVisible())
+        {
+            const auto min = ImGui::GetItemRectMin();
+            const auto max = ImGui::GetItemRectMax();
+            m_Controls.push_back({name, static_cast<int>(min.x), static_cast<int>(min.y),
+                                  static_cast<int>(max.x), static_cast<int>(max.y)});
+        }
     }
 
     void HubUi::ChangeBackend(rhi::BackendKind backend)
@@ -205,7 +225,16 @@ namespace origo::hub
     bool HubUi::Navigation(float width, float height)
     {
         bool launch = false;
-        const auto item = [&](float y, Choice choice, const char* title)
+        constexpr float kRowStride = 32;
+        constexpr float kGroupGap = 13;
+        constexpr float kLabelHeight = 24;
+        float y = 78;
+        const auto group = [&](const char* title, ImU32 color)
+        {
+            Label(26, y, title, color);
+            y += kLabelHeight;
+        };
+        const auto item = [&](Choice choice, const char* name, const char* title)
         {
             ImGui::SetCursorPos({26, y});
             const auto reason = ModeError({choice, m_Draft.backend});
@@ -217,26 +246,32 @@ namespace origo::hub
                 m_Draft.choice = choice;
                 launch = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
             }
+            RecordControl(name);
             ImGui::EndDisabled();
             if (disabled)
             {
                 Label(width - 3, y + 7, "n/a");
                 Hint(reason);
             }
+            y += kRowStride;
         };
-        Label(26, 78, "VIEWER", kGold);
-        item(102, Choice::Courtyard, "Courtyard");
-        item(134, m_Shot, "Fixed shot");
-        item(166, Choice::Fixture, "Raster Fixture");
-        Label(26, 211, "SANDBOX", kMint);
-        item(235, Choice::Clear, "Clear");
-        item(267, Choice::Triangle, "Triangle");
-        item(299, Choice::Menu, "Interactive Menu");
-        Label(26, 343, "CONSOLE", kGold);
-        item(365, m_Console, "GPU adapters");
-        Label(26, 406, "FAVORITES");
-        ImGui::SetCursorPos({22, 427});
-        if (ImGui::BeginChild("Favorites", {width + 8, height - 497}))
+        group("VIEWER", kGold);
+        item(Choice::Courtyard, "courtyard", "Courtyard");
+        item(m_Shot, "fixed-shot", "Fixed shot");
+        item(Choice::Fixture, "fixture", "Raster Fixture");
+        y += kGroupGap;
+        group("SANDBOX", kMint);
+        item(Choice::Clear, "clear", "Clear");
+        item(Choice::Triangle, "triangle", "Triangle");
+        item(Choice::Menu, "menu", "Interactive Menu");
+        y += kGroupGap;
+        group("CONSOLE", kGold);
+        item(m_Console, "console", "GPU adapters");
+        y += kGroupGap;
+        group("FAVORITES", kMint);
+        const float favoritesTop = y;
+        ImGui::SetCursorPos({22, favoritesTop});
+        if (ImGui::BeginChild("Favorites", {width + 8, height - kPaneBottomInset - favoritesTop}))
         {
             const auto& favorites = m_Preferences.saved.favorites;
             if (favorites.empty())
@@ -261,7 +296,14 @@ namespace origo::hub
                     Select(favorite);
                     launch = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
                 }
-                Hint(reason.empty() ? MakeCommand(favorite).Preview() : reason);
+                if (m_Background)
+                {
+                    RecordControl(std::format("favorite.{}", i).c_str());
+                }
+                if (ImGui::IsItemHovered())
+                {
+                    Hint(reason.empty() ? MakeCommand(favorite).Preview() : reason);
+                }
                 ImGui::PopID();
             }
         }
@@ -285,6 +327,7 @@ namespace origo::hub
             {
                 ChangeBackend(backend);
             }
+            RecordControl(backend == rhi::BackendKind::Vulkan ? "vulkan" : "d3d12");
             ImGui::EndDisabled();
             if (!Available(backend))
             {
@@ -392,35 +435,50 @@ namespace origo::hub
                                    result.backend, result.adapter);
             }
         }
-        if (ImGui::GetTime() < m_NoticeUntil)
+        const auto start = ImGui::GetCursorScreenPos();
+        auto& draw = *ImGui::GetWindowDrawList();
+        const auto badge =
+            [&](const char* id, const char* label, ImU32 tint, const std::string& detail)
         {
-            color = kMint;
-            text = m_Notice;
+            const float size = ImGui::CalcTextSize(label).x;
+            width -= size;
+            ImGui::SetCursorScreenPos({start.x + width, start.y});
+            draw.AddText(ImGui::GetCursorScreenPos(), tint, label);
+            ImGui::Dummy({size, ImGui::GetTextLineHeight()});
+            RecordControl(id);
+            Hint(detail);
+            width -= 16;
+        };
+        if (!m_Preferences.warning.empty())
+        {
+            badge("settings-warning", "Session only", kGold, m_Preferences.warning);
         }
         if (m_Adapters && !m_Adapters->error.empty() && !m_Draft.adapter)
         {
-            color = kGold;
-            text = "Adapter preview unavailable: " + m_Adapters->error;
+            badge("adapter-warning", "Preview failed", kGold, m_Adapters->error);
         }
-        if (!m_Preferences.warning.empty())
+        if (ImGui::GetTime() < m_NoticeUntil)
         {
-            color = kGold;
-            text = m_Preferences.warning;
+            badge("copy-notice", m_Notice.c_str(), kMint, m_Notice);
         }
-        const auto start = ImGui::GetCursorScreenPos();
-        auto& draw = *ImGui::GetWindowDrawList();
+        ImGui::SetCursorScreenPos(start);
         draw.AddText(start, color, FitStatus(text, width).c_str());
         ImGui::Dummy({width, ImGui::GetTextLineHeight()});
+        RecordControl(last && last->result.exitCode ? "run-failure" : "status");
         Hint(text);
     }
 
     std::optional<Request> HubUi::Draw(const char* backend, const char* adapter,
                                        const std::optional<LastRun>& last)
     {
+        m_Controls.clear();
         const auto screen = ImGui::GetIO().DisplaySize;
-        const ImVec2 size{std::min(screen.x, 960.0f), std::min(screen.y, 650.0f)};
-        const float width = std::max(736.0f, size.x - (size.y < 564 ? 12.0f : 0.0f));
-        const float height = std::max(564.0f, size.y - (size.x < 736 ? 12.0f : 0.0f));
+        const ImVec2 size{std::min(screen.x, kMaxPanelSize.x), std::min(screen.y, kMaxPanelSize.y)};
+        constexpr float kScrollbarInset = kScrollbarSize + 2;
+        const float width =
+            std::max(kMinPanelSize.x, size.x - (size.y < kMinPanelSize.y ? kScrollbarInset : 0));
+        const float height =
+            std::max(kMinPanelSize.y, size.y - (size.x < kMinPanelSize.x ? kScrollbarInset : 0));
         ImGui::SetNextWindowPos(
             {std::floor((screen.x - size.x) / 2), std::floor((screen.y - size.y) / 2)});
         ImGui::SetNextWindowSize(size);
@@ -450,7 +508,7 @@ namespace origo::hub
         draw.AddCircleFilled(At(hostX - 12, 30), 3, kMint);
         Label(hostX, 24, host.c_str());
         draw.AddLine(At(24, 59), At(width - 24, 59), kLine);
-        draw.AddLine(At(24, height - 53), At(width - 24, height - 53), kLine);
+        draw.AddLine(At(24, height - kFooterHeight), At(width - 24, height - kFooterHeight), kLine);
         ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, {0.03f, 0.5f});
         // Mouse selection hides ImGui's keyboard cursor. Enter still runs the chosen
         // setup unless a control or an open popup owns this key press.
@@ -463,8 +521,8 @@ namespace origo::hub
         const float x = 256;
         const float span = width - x - 48;
         const float right = x + span;
-        draw.AddRectFilled(At(x - 24, 76), At(right + 24, height - 72), IM_COL32(30, 36, 47, 255),
-                           10);
+        draw.AddRectFilled(At(x - 24, 76), At(right + 24, height - kPaneBottomInset),
+                           IM_COL32(30, 36, 47, 255), 10);
         const bool viewer = IsViewer(m_Draft.choice);
         const bool console = IsConsole(m_Draft.choice);
         const auto art = At(right - 60, 118);
@@ -515,8 +573,15 @@ namespace origo::hub
                     {
                         m_Shot = m_Draft.choice = shot;
                     }
+                    RecordControl(shot == Choice::Overview  ? "overview"
+                                  : shot == Choice::Reverse ? "reverse"
+                                                            : "reverse-edited");
                 }
                 ImGui::EndCombo();
+            }
+            else
+            {
+                RecordControl("camera");
             }
         }
         if (viewer)
@@ -545,12 +610,16 @@ namespace origo::hub
                 {
                     m_Console = m_Draft.choice = choice;
                 }
+                RecordControl(ConsoleMode(choice));
                 left += button + 6;
             }
+            static const auto watchHelp =
+                std::format("Refresh every {} seconds. Press Ctrl+C in the console to cancel.",
+                            kWatchInterval.count());
             Label(x, 287,
                   m_Console == Choice::List ? "Print adapters to the console and return to Hub."
                   : m_Console == Choice::Watch
-                      ? "Refresh every 2 seconds. Press Ctrl+C in the console to cancel."
+                      ? watchHelp.c_str()
                       : "In the console, type back or exit to return. Ctrl+C cancels.");
         }
         else
@@ -570,7 +639,8 @@ namespace origo::hub
         Label(x, 346, error.empty() ? "COMMAND" : "UNAVAILABLE", error.empty() ? kMuted : kGold);
         ImGui::SetCursorPos({x, 370});
         const auto& description = error.empty() ? preview : error;
-        draw.PushClipRect(At(x, 370), At(right, height - 146), true);
+        const float actionTop = height - kPaneBottomInset - 23 - kActionHeight;
+        draw.PushClipRect(At(x, 370), At(right, actionTop - 13), true);
         draw.AddText(ImGui::GetFont(), 13, At(x, 370), error.empty() ? kInk : kGold,
                      description.c_str(), nullptr, span);
         draw.PopClipRect();
@@ -580,22 +650,21 @@ namespace origo::hub
         auto& favorites = m_Preferences.saved.favorites;
         const auto favorite = std::find(favorites.begin(), favorites.end(), request);
         const bool selected = favorite != favorites.end();
-        const float y = height - 133;
-        ImGui::SetCursorPos({x, y});
+        ImGui::SetCursorPos({x, actionTop});
         ImGui::BeginDisabled(!error.empty());
-        if (ImGui::Button("Copy Command", {122, 38}))
+        if (ImGui::Button("Copy Command", {122, kActionHeight}))
         {
-            const auto line = command.PowerShell(m_Preferences.directory);
+            const auto line = command.CopyText(m_Preferences.directory);
             ImGui::SetClipboardText(line.c_str());
             const auto* copied = ImGui::GetClipboardText();
-            m_Notice =
-                copied && line == copied ? "PowerShell command copied" : "Clipboard unavailable";
+            m_Notice = copied && line == copied ? "Command copied" : "Clipboard unavailable";
             m_NoticeUntil = ImGui::GetTime() + 3;
         }
+        RecordControl("copy");
         ImGui::EndDisabled();
-        ImGui::SetCursorPos({x + 132, y});
+        ImGui::SetCursorPos({x + 132, actionTop});
         ImGui::BeginDisabled(!selected && !error.empty());
-        if (ImGui::Button(selected ? "Remove favorite" : "Add favorite", {132, 38}))
+        if (ImGui::Button(selected ? "Remove favorite" : "Add favorite", {132, kActionHeight}))
         {
             if (selected)
             {
@@ -607,18 +676,20 @@ namespace origo::hub
             }
             m_Preferences.Save();
         }
+        RecordControl("favorite");
         ImGui::EndDisabled();
-        ImGui::SetCursorPos({right - 130, y});
+        ImGui::SetCursorPos({right - 130, actionTop});
         ImGui::BeginDisabled(!error.empty());
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(12, 31, 34, 255));
         ImGui::PushStyleColor(ImGuiCol_Button, kMint);
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(136, 234, 216, 255));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(75, 193, 173, 255));
-        launch |= ImGui::Button("Run    Enter", {130, 38});
+        launch |= ImGui::Button("Run    Enter", {130, kActionHeight});
+        RecordControl("run");
         ImGui::SetItemDefaultFocus();
         ImGui::PopStyleColor(4);
         ImGui::EndDisabled();
-        ImGui::SetCursorPos({24, height - 33});
+        ImGui::SetCursorPos({24, height - kFooterHeight + 20});
         ShowStatus(last, width - 48);
         ImGui::End();
 

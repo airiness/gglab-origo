@@ -89,6 +89,25 @@ def verify_log(text, case, backend, strict, cross, root):
                 "Unexpected Sandbox result")
 
 
+def click_control(window, log, name, wait=None, *, double=False):
+    # Only use complete frames from the current Hub window at its current client extent.
+    text = log.read_text(errors="replace")
+    width, height = window.client_extent()
+    frames = [line for line in text.rsplit(" begin Hub\n", 1)[-1].split("\n")[:-1]
+              if line.startswith("Frame ") and f" extent {width}x{height} passes 2 " in line]
+    require(frames, f"No presented Hub controls at {width}x{height}")
+    rect = re.search(rf" {re.escape(name)}=(-?\d+),(-?\d+),(-?\d+),(-?\d+)\b", frames[-1])
+    require(rect, f"Missing Hub control {name} in {frames[-1]}")
+    x0, y0, x1, y1 = map(int, rect.groups())
+    require(0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height, f"Clipped {name}: {rect.group()}")
+    for _ in range(2 if double else 1):
+        window.click((x0 + x1) // 2, (y0 + y1) // 2)
+    if wait:
+        # Allow both button edges and the next popup layout to reach ImGui.
+        count = text.count("passes 2")
+        wait(lambda current: current.count("passes 2") >= count + 5, name)
+
+
 def drive(child, log, case, root, cross):
     previous = None
     thread = None
@@ -123,19 +142,9 @@ def drive(child, log, case, root, cross):
     saved = placement(hub)
     if cross and case == "return":
         # Launch a camera on the opposite backend and save the setup for a later double-click.
-        def select(x, y):
-            frames = log.read_text(errors="replace").count("passes 2")
-            hub.click(x, y)
-            wait(lambda text: text.count("passes 2") >= frames + 5, f"control at {x}, {y}")
-
-        select(65, 143)  # Fixed shot
-        select(455, 175)  # Vulkan
-        if cross == "d3d12":
-            select(686, 175)
-        select(484, 256)  # Camera
-        select(475, 326)  # Reverse Edited
-        select(450, 467)  # Add favorite
-    hub.click(694, 465)
+        for name in ("fixed-shot", cross, "camera", "reverse-edited", "favorite"):
+            click_control(hub, log, name, wait)
+    click_control(hub, log, "run")
     if case != "missing":
         viewer = window(2, "Viewer", '"status":"presented"')
         if cross and case == "return":
@@ -149,10 +158,16 @@ def drive(child, log, case, root, cross):
         viewer.close()
     hub = window(3, "Hub", "passes 2")
     require(placement(hub) == saved, "Hub placement changed after Viewer")
+    if case == "missing":
+        current = log.read_text(errors="replace").partition("Hub run 3 begin Hub")[2]
+        require(any(" run-failure=" in line and " settings-warning=" in line
+                    for line in current.splitlines()), "Settings warning obscured the Viewer failure")
+        require((root / "origo-hub.json").read_text(encoding="utf-8") == "{",
+                "Hub replaced unreadable preferences")
     if cross and case == "return":
-        hub.click(450 if cross == "d3d12" else 686, 175)  # Change the backend back before Clear.
-    hub.click(100, 247)  # Clear
-    hub.click(694, 465)
+        click_control(hub, log, "vulkan" if cross == "d3d12" else "d3d12", wait)
+    click_control(hub, log, "clear", wait)
+    click_control(hub, log, "run")
     sandbox = window(4, "Sandbox", "Swapchain generation 1:")
     sandbox.resize(700, 420)
     wait(lambda text: "Swapchain generation 2: 700x420" in text, "resized Sandbox")
@@ -178,8 +193,7 @@ def drive(child, log, case, root, cross):
         window(6, "Sandbox", "Swapchain generation 1:").close()
         hub = window(7, "Hub", "passes 2")
         if cross:
-            hub.click(87, 441)
-            hub.click(87, 441)
+            click_control(hub, log, "favorite.0", double=True)
             window(8, "Viewer", '"status":"presented"').close()
             hub = window(9, "Hub", "passes 2")
         hub.close()
@@ -201,6 +215,9 @@ def run(args, case):
             shutil.copytree(source / "D3D12", root / "D3D12")
         ignore = shutil.ignore_patterns("Geometry.orsc") if case == "missing" else None
         shutil.copytree(source / "shaders", root / "shaders", ignore=ignore)
+        if case == "missing":
+            # A persistent preferences warning must coexist with the Viewer error.
+            (root / "origo-hub.json").write_text("{", encoding="utf-8")
         command = [exe, "--backend", args.backend, "--window-diagnostics"]
         with log.open("wb") as stream, subprocess.Popen(
                 command, stdout=stream, stderr=subprocess.STDOUT, env=env, cwd=args.output) as child:

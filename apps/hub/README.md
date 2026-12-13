@@ -33,6 +33,9 @@ backend. Each query uses a temporary RHI instance. It does not test presentation
 For a standalone run, use `origo-hub.exe --backend vulkan --console watch`.
 This path skips the Hub window and settings. End of input completes the task.
 Cancellation returns exit code 130. The prompt accepts only the commands above.
+Each line accepts up to 80 printable ASCII characters. Backspace edits the line.
+An unsupported character or overflow rejects the entire line at Enter. Ctrl+C
+and end of input still work while the rest of that line is being discarded.
 
 ### Launch settings
 
@@ -62,13 +65,14 @@ their shaders and runtime dependencies. The Hub calls the linked application ent
 
 The header reports the Hub's own backend and GPU. Command-line backend and adapter
 overrides apply to the Hub window or to the standalone console task. The footer
-reports the target's result.
+reports the target's result. Separate notices keep that result visible when settings
+cannot be saved or the adapter preview fails. Hover a notice for details.
 
 | Option | Behavior |
 |---|---|
 | `--backend vulkan` or `--backend d3d12` | Default to Vulkan if compiled in, otherwise D3D12. |
 | `--adapter <uuid>` or `--adapter luid:<16 hex digits>` | Require a matching adapter. Use `origo-viewer --list-adapters` with the same backend to inspect identifiers. |
-| `--window-diagnostics` | Show all three windows without activation. Enable Hub frame logs and Viewer window diagnostics. |
+| `--window-diagnostics` | Show all three windows without activation. Log Hub frames with visible control rectangles in client coordinates and enable Viewer window diagnostics. |
 | `--console list`, `--console interactive` or `--console watch` | Run a GPU adapter task directly. Cannot be combined with `--window-diagnostics`. |
 
 ### Verification
@@ -84,13 +88,16 @@ python -B tools/check_vs_workspaces.py build/windows-x64/Origo.sln
 ```
 
 The `origo-hub-frame` CTest requires the SPIR-V shader profile and covers keyboard focus,
-copying, font upload, color versions, presentation and cancellation. The
+copying, concurrent notices, font upload, color versions, presentation, cancellation
+and repeated suboptimal acquire and present results. The
 `origo-hub-dispatch` CTest checks arguments, settings, adapter identities, recovery,
 cleanup failure and thread quit without a GPU. The `origo-hub-console` CTest checks
 redirected input, cancellation, exit codes and invalid arguments without shaders.
 
 On an interactive Windows desktop, run the following from the repository root. The check
-uses temporary deployments to exercise repeated launches, missing shaders and thread quit.
+uses temporary deployments to exercise repeated launches, missing shaders with
+unreadable preferences and thread quit. It clicks named controls using the latest
+frame for the current window and client extent.
 For D3D12 the handoff check verifies the SDK version requested and loaded by each Hub
 instance and checks that the runtime came from the temporary deployment.
 With both backends enabled, add `--cross-backend` to save and replay a fixed camera

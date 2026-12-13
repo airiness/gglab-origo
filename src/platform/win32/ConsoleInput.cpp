@@ -31,19 +31,22 @@ namespace origo::platform
 
         ConsoleRead Character(unsigned value)
         {
-            if (value == 3)
+            constexpr unsigned kCtrlC = 0x03;
+            constexpr unsigned kCtrlD = 0x04;
+            constexpr unsigned kCtrlZ = 0x1a;
+            if (value == kCtrlC)
             {
                 return {ConsoleEvent::Cancel};
             }
-            if (value == 4 || value == 26)
+            if (value == kCtrlD || value == kCtrlZ)
             {
                 return {ConsoleEvent::End};
             }
-            if (value == '\n' || value == '\r' || value == '\b' || (value >= 32 && value < 127))
+            if (value == '\n' || value == '\r' || value == '\b' || (value >= ' ' && value <= '~'))
             {
                 return {ConsoleEvent::Character, static_cast<char>(value)};
             }
-            return {};
+            return {ConsoleEvent::UnsupportedCharacter};
         }
     }
 
@@ -144,7 +147,8 @@ namespace origo::platform
                 throw std::system_error(LastError(), "inspect console input");
             }
             // Skip releases and mouse movement without adding one idle delay per record.
-            for (DWORD i = 0; i < count && i < 64; ++i)
+            constexpr DWORD kEventsPerPoll = 64;
+            for (DWORD i = 0; i < count && i < kEventsPerPoll; ++i)
             {
                 INPUT_RECORD record{};
                 DWORD read = 0;
@@ -154,10 +158,11 @@ namespace origo::platform
                 }
                 if (read && record.EventType == KEY_EVENT && record.Event.KeyEvent.bKeyDown)
                 {
-                    const auto event = Character(record.Event.KeyEvent.uChar.UnicodeChar);
-                    if (event.event != ConsoleEvent::Idle)
+                    // Modifier and navigation keys have no text. A redirected NUL is data.
+                    const auto value = record.Event.KeyEvent.uChar.UnicodeChar;
+                    if (value != 0)
                     {
-                        return event;
+                        return Character(value);
                     }
                 }
             }

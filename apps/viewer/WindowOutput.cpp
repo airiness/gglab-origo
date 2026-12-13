@@ -31,10 +31,9 @@ namespace origo::viewer
                                         {info.extent.width, info.extent.height, info.format,
                                          rhi::TextureUsage::ColorAttachment},
                                         {});
-        auto color = Take(session.AddCompositePass(
+        auto [color, source] = Take(session.AddCompositePass(
             graph, imports, callbacks, view.color,
             {target, info.extent, info.format, render::SceneOutputEncoding::Srgb}));
-        const auto source = imports.front();
         const auto producer = source.state.get().GetLastUse();
         core::Require(producer && producer->GetValue() == publication.point.GetValue(),
                       "Output source point does not match its scene submission");

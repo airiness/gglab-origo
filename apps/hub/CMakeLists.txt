@@ -1,6 +1,9 @@
 add_library(origo-hub-launch STATIC Console.h Console.cpp Launch.h Launch.cpp Settings.h Settings.cpp)
+if(WIN32)
+    target_sources(origo-hub-launch PRIVATE win32/Command.cpp)
+endif()
 target_link_libraries(origo-hub-launch PUBLIC origo::app_entry origo::rhi
-    PRIVATE origo::app origo::viewer origo::sandbox nlohmann_json::nlohmann_json)
+    PRIVATE origo::platform origo::viewer origo::sandbox nlohmann_json::nlohmann_json)
 origo_set_msvc_options(origo-hub-launch)
 set_property(TARGET origo-hub-launch PROPERTY FOLDER "Apps/Hub")
 origo_source_tree(origo-hub-launch .)

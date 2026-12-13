@@ -1,6 +1,5 @@
 #include "Console.h"
 
-#include <origo/app/Window.h>
 #include <origo/platform/ConsoleInput.h>
 
 #include <chrono>
@@ -13,7 +12,8 @@ namespace origo::hub
     namespace
     {
         using Clock = std::chrono::steady_clock;
-        constexpr auto kInterval = std::chrono::seconds(2);
+        constexpr auto kInputPollInterval = std::chrono::milliseconds(20);
+        constexpr size_t kMaxCommandLength = 80;
 
         void List(const Request& request)
         {
@@ -53,7 +53,8 @@ namespace origo::hub
             std::cout.flush();
         }
 
-        void Session(const Request& request, platform::ConsoleInput& input, app::RunResult& result)
+        void Session(const Request& request, platform::ConsoleInput& input, app::RunResult& result,
+                     const QuitQuery& consumeQuit)
         {
             using platform::ConsoleEvent;
             bool watching = request.choice == Choice::Watch;
@@ -66,14 +67,16 @@ namespace origo::hub
             }
             if (watching)
             {
-                std::cout << "Watching adapters every 2 s. Ctrl+C or back to stop." << std::endl;
+                std::cout << "Watching adapters every " << kWatchInterval.count()
+                          << " s. Ctrl+C or back to stop." << std::endl;
             }
 
             std::string line;
+            bool invalid = false;
             auto next = Clock::now();
             for (;;)
             {
-                if (app::Window::ConsumeThreadQuit())
+                if (consumeQuit())
                 {
                     result.threadQuit = true;
                     // Do not append the dispatch log to an unfinished prompt.
@@ -84,7 +87,7 @@ namespace origo::hub
                 {
                     result.stage = "adapter query";
                     List(request);
-                    next = Clock::now() + kInterval;
+                    next = Clock::now() + kWatchInterval;
                     refresh = false;
                     if (!watching && request.choice != Choice::List)
                     {
@@ -110,10 +113,27 @@ namespace origo::hub
                 }
                 if (event.event == ConsoleEvent::Idle)
                 {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    std::this_thread::sleep_for(kInputPollInterval);
                     continue;
                 }
+                // Never execute a prefix or join words across dropped input. Discard the
+                // rest of a malformed line, but keep observing cancellation and EOF.
+                if (event.event == ConsoleEvent::UnsupportedCharacter)
+                {
+                    invalid = true;
+                }
                 const char ch = event.character;
+                if (invalid)
+                {
+                    if (ch == '\r' || ch == '\n')
+                    {
+                        line.clear();
+                        invalid = false;
+                        std::cout << "\nInvalid command. Use printable ASCII up to "
+                                  << kMaxCommandLength << " characters.\n> " << std::flush;
+                    }
+                    continue;
+                }
                 if (ch == '\b')
                 {
                     if (!line.empty())
@@ -128,7 +148,11 @@ namespace origo::hub
                 }
                 if (ch != '\r' && ch != '\n')
                 {
-                    if (line.size() < 80)
+                    if (line.size() == kMaxCommandLength)
+                    {
+                        invalid = true;
+                    }
+                    else
                     {
                         line += ch;
                         if (input.IsTerminal())
@@ -191,7 +215,7 @@ namespace origo::hub
         throw std::invalid_argument("expected --console list|interactive|watch");
     }
 
-    app::RunResult RunConsole(const Request& request)
+    app::RunResult RunConsole(const Request& request, const QuitQuery& consumeQuit)
     {
         app::RunResult result;
         result.backend = BackendName(request.backend);
@@ -209,7 +233,7 @@ namespace origo::hub
                 {
                     input.EnableCommands();
                 }
-                Session(request, input, result);
+                Session(request, input, result, consumeQuit);
                 result.exitCode = 0;
             }
             catch (const std::exception& error)
