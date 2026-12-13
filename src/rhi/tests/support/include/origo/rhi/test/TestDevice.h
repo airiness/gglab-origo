@@ -11,7 +11,8 @@ namespace origo::rhi::test
     class TestDevice
     {
     public:
-        explicit TestDevice(std::optional<BindlessDesc> bindless = {}, bool presentation = false);
+        explicit TestDevice(std::optional<BindlessDesc> bindless = {}, bool presentation = false,
+                            uint64_t maxStorageRangeBytes = 64 * 1024);
         ~TestDevice();
 
         [[nodiscard]] Device& GetDevice();
@@ -20,6 +21,8 @@ namespace origo::rhi::test
         void RejectSubmitAfter(size_t precedingAttempts);
         void RejectNextPresent();
         void SkipNextAcquire(AcquireStatus status);
+        void MakeNextAcquireSuboptimal();
+        void MakeNextPresentSuboptimal();
         void InvalidateNextPresent();
         [[nodiscard]] std::vector<AdapterCandidate>
         QueryWindowAdapters(BindlessDesc limits, std::optional<BindlessDesc> request);

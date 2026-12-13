@@ -434,9 +434,9 @@ namespace origo::viewer
                 graph.ImportTexture(desc.debugName, target.GetHandle(), desc, state.GetSnapshot());
             std::vector imports{rg::ImportBinding{texture.GetResourceIndex(), state}};
             std::vector<rg::PassCallback> callbacks;
-            const auto output = Take(session.AddCompositePass(
+            const auto [output, source] = Take(session.AddCompositePass(
                 graph, imports, callbacks, frame.color, {texture, extent, desc.format, encoding}));
-            const auto producer = imports.back().state.get().GetLastUse();
+            const auto producer = source.state.get().GetLastUse();
             core::Require(producer && producer->GetValue() == frame.publication.point.GetValue(),
                           "Output color must have been produced by the scene submission");
             const std::array capture{
@@ -444,11 +444,9 @@ namespace origo::viewer
             const auto footprint = Take(device.GetCopyFootprint(desc));
             rg::CapturePool pool(device, {1, footprint.sizeBytes});
             const auto plan = Take(graph.Compile({.attachmentLoadStore = true}));
-            const auto imported =
-                std::ranges::find(plan.GetResources(), "Scene Color", &rg::PlannedResource::name);
+            const auto& ranges = plan.GetResources()[source.resource].initial.ranges;
             core::Require(
-                imported != plan.GetResources().end() && imported->initial.ranges.size() == 1 &&
-                    imported->initial.ranges.front().contentRevision == revision,
+                ranges.size() == 1 && ranges.front().contentRevision == revision,
                 "Output graph must import the exact scene color version from the receipt");
             std::vector<rg::RecordedReadback> readbacks;
             std::vector<rg::CaptureReadback> captured;

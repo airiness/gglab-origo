@@ -216,13 +216,28 @@ namespace
         const auto target = Take(device.CreateTexture(outputDesc));
         rg::ImportedResource targetState(target.GetHandle());
         rg::Graph graph;
-        const auto version = graph.ImportTexture("Test output", target.GetHandle(), outputDesc,
+        // Use the source name for the destination too, then reverse the binding list.
+        const auto version = graph.ImportTexture("Scene Color", target.GetHandle(), outputDesc,
                                                  targetState.GetSnapshot());
         std::vector imports{rg::ImportBinding{version.GetResourceIndex(), targetState}};
         std::vector<rg::PassCallback> callbacks;
-        static_cast<void>(Take(session->AddCompositePass(
-            graph, imports, callbacks, first->color, {version, view.extent, outputDesc.format})));
+        const auto composite = Take(session->AddCompositePass(
+            graph, imports, callbacks, first->color, {version, view.extent, outputDesc.format}));
         const auto plan = Take(graph.Compile({.attachmentLoadStore = true}));
+        std::ranges::reverse(imports);
+        const auto& source = composite.sceneColor;
+        const auto binding =
+            std::ranges::find(imports, source.resource, &rg::ImportBinding::resource);
+        core::Require(binding != imports.end() && &binding->state.get() == &source.state.get(),
+                      "Composite source must identify a bound resource");
+        const auto producer = source.state.get().GetLastUse();
+        const auto& ranges = plan.GetResources()[source.resource].initial.ranges;
+        core::Require(source.resource != version.GetResourceIndex() &&
+                          composite.output.version.GetResourceIndex() ==
+                              version.GetResourceIndex() &&
+                          producer && producer->GetValue() == first->publication.point.GetValue() &&
+                          ranges.size() == 1 && ranges.front().contentRevision == colorRevision,
+                      "Composite did not identify its source and destination");
         auto output = Take(rg::RecordOffscreen(plan, device, imports, callbacks));
         core::Require(!output.GetRecordingError(), "Could not record the output graph");
         std::vector<rg::RecordedReadback> reads;

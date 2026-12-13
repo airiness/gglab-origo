@@ -59,6 +59,13 @@ namespace origo::render
         SceneOutputEncoding encoding = SceneOutputEncoding::Linear;
     };
 
+    struct SceneCompositeResult
+    {
+        rendergraph::WriteResult<rendergraph::TextureRange> output;
+        // Graph-local identity and borrowed state. Keep the SceneColor lease alive.
+        rendergraph::ImportBinding sceneColor;
+    };
+
     // Keep the lease through output recording and batch settlement. Destroy it before closing
     // the session. One lease can contribute to one output graph.
     class SceneColor

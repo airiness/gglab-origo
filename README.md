@@ -37,7 +37,7 @@ their pinned dependencies and the supporting tools during configuration.
   Vulkan Memory Allocator (VMA).
 - **Direct3D 12** — D3D12 Agility SDK and D3D12 Memory Allocator (D3D12MA).
 - **Shaders and utilities** — Slang, DXC, nlohmann/json, and GLM.
-- **Viewer and optional Sandbox overlay** — Dear ImGui.
+- **Hub, Viewer and optional Sandbox overlay** — Dear ImGui.
 
 Allow access to GitHub and NuGet on the first configure to fetch missing packages.
 The Vulkan SDK is optional for the default Windows build. Executables linked to
@@ -51,12 +51,19 @@ Run [open-vs.bat](open-vs.bat) without arguments to choose **All**, **Sandbox**,
 installed, choose **Auto**, **VS 2026**, or **VS 2022**. Auto prefers VS 2026.
 Each run refreshes the solution and opens the selected workspace.
 
-**All** includes both `origo-sandbox` and `origo-viewer` and shares a build
-directory with the Sandbox, RHI, and RenderGraph filters. **Viewer** opens its
-filter from a separate build directory with `origo-viewer` as the startup project.
+In **All**, press F5 with no arguments to open [Origo Hub](apps/hub/README.md).
+Choose a Viewer scene, a Sandbox case or a GPU adapter console task. Return to
+the Hub to run another choice in the same debug session. If Visual Studio remembers
+a previous startup project, select **origo-hub** once.
+
+**All** shares a build directory with the Sandbox, RHI, and RenderGraph filters.
+**Viewer** opens its filter from a separate build directory with `origo-viewer`
+as the startup project.
 
 From PowerShell, run `.\open-vs.bat sandbox --preset windows-x64` to open the
-Sandbox workspace in VS 2022. **origo-sandbox** is the default startup project.
+Sandbox workspace in VS 2022. The filter excludes Hub. If F5 points to a library
+or `ZERO_CHECK`, right-click **origo-sandbox** and choose **Set as Startup Project**
+once in that filter. All keeps its own startup selection.
 
 With CMake on `PATH`, build and launch the Sandbox from PowerShell.
 

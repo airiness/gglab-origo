@@ -441,7 +441,7 @@ namespace origo::rhi::fake
                                  request.resourceCapacity,
                                  request.samplerCapacity,
                                  64,
-                                 64 * 1024,
+                                 gpu.maxStorageRangeBytes,
                                  512,
                                  128 * 1024}
             {
@@ -750,13 +750,18 @@ namespace origo::rhi::fake
             std::variant<detail::AcquiredIndex, AcquireStatus, RhiError>
             Acquire(uint64_t, detail::QueueProgress&) override
             {
+                bool suboptimal = false;
                 if (auto planned = m_Gpu.Record(Operation::Acquire))
                 {
                     if (const auto* status = std::get_if<AcquireStatus>(&*planned))
                     {
                         return *status;
                     }
-                    return TakeError(std::move(*planned));
+                    if (!std::holds_alternative<SuboptimalAcquire>(*planned))
+                    {
+                        return TakeError(std::move(*planned));
+                    }
+                    suboptimal = true;
                 }
                 if (m_Acquired)
                 {
@@ -768,7 +773,7 @@ namespace origo::rhi::fake
                 m_Acquired = index;
                 m_Sync.image = ImageId(index);
                 m_Submission = {};
-                return detail::AcquiredIndex{index, false};
+                return detail::AcquiredIndex{index, suboptimal};
             }
 
             std::variant<const detail::SubmissionSync*, RhiError>
@@ -1097,9 +1102,11 @@ namespace origo::rhi::fake
              std::holds_alternative<detail::NativeNotEnqueued>(outcome)) ||
             (operation == Operation::Present &&
              std::holds_alternative<detail::NativePresentError>(outcome)) ||
-            (operation == Operation::Acquire && std::holds_alternative<AcquireStatus>(outcome)) ||
+            (operation == Operation::Acquire &&
+             (std::holds_alternative<AcquireStatus>(outcome) ||
+              std::holds_alternative<SuboptimalAcquire>(outcome))) ||
             (operation == Operation::Present && std::get_if<PresentStatus>(&outcome) &&
-             std::get<PresentStatus>(outcome) == PresentStatus::OutOfDate) ||
+             std::get<PresentStatus>(outcome) != PresentStatus::Presented) ||
             (wait && status && *status == CompletionStatus::Timeout);
         if (!call || !accepted)
         {

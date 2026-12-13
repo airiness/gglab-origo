@@ -52,11 +52,15 @@ namespace origo::rhi::fake
         DrainPresentation
     };
 
+    struct SuboptimalAcquire
+    {
+    };
+
     // A scripted native result. Submit and Present accept a not-enqueued result, Present also
     // accepts an error that says whether the image was returned, the waits can time out, and all
     // operations can report an error.
     using Outcome = std::variant<RhiError, detail::NativeNotEnqueued, detail::NativePresentError,
-                                 CompletionStatus, AcquireStatus, PresentStatus>;
+                                 CompletionStatus, AcquireStatus, SuboptimalAcquire, PresentStatus>;
 
     struct Call
     {
@@ -161,6 +165,7 @@ namespace origo::rhi::fake
         bool retainDevice = false;
         bool supportsBindless = true;
         BindlessDesc bindlessLimits;
+        uint64_t maxStorageRangeBytes = 64 * 1024;
 
         struct Planned
         {

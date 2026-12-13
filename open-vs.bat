@@ -99,7 +99,7 @@ set "cmake=%vsDir%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.
 set "buildDir=%~dp0build\%preset%"
 if "%workspace%"=="viewer" (
     set "buildDir=%~dp0build\%preset%-viewer"
-    "%cmake%" --preset "%preset%" -S "%~dp0." -B "%~dp0build\%preset%-viewer" -DORIGO_BUILD_VIEWER=ON -DORIGO_BUILD_SANDBOX=OFF -DORIGO_BUILD_SHADER_SAMPLE=OFF
+    "%cmake%" --preset "%preset%" -S "%~dp0." -B "%~dp0build\%preset%-viewer" -DORIGO_BUILD_VIEWER=ON -DORIGO_BUILD_HUB=OFF -DORIGO_BUILD_SANDBOX=OFF -DORIGO_BUILD_SHADER_SAMPLE=OFF
 ) else (
     "%cmake%" --preset "%preset%" -S "%~dp0."
 )

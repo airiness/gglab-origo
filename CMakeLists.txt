@@ -99,14 +99,24 @@ endif()
 option(ORIGO_BUILD_SANDBOX "Build the Origo sandbox application" ${origoSandboxDefault})
 option(ORIGO_BUILD_SANDBOX_OVERLAY "Build the sandbox RenderGraph debug overlay" OFF)
 option(ORIGO_BUILD_VIEWER "Build the standalone Origo reference viewer" OFF)
+option(ORIGO_BUILD_HUB "Build the Origo developer hub" OFF)
+if(ORIGO_BUILD_HUB AND (NOT WIN32 OR NOT ORIGO_BUILD_VIEWER OR NOT ORIGO_BUILD_SANDBOX))
+    message(FATAL_ERROR "ORIGO_BUILD_HUB requires Windows, ORIGO_BUILD_VIEWER and ORIGO_BUILD_SANDBOX")
+endif()
 if(TARGET origo_render AND (ORIGO_BUILD_VIEWER OR (PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)))
     add_subdirectory(apps/viewer/geometry)
 endif()
 if(WIN32 AND (ORIGO_BUILD_SANDBOX OR ORIGO_BUILD_VIEWER))
     add_subdirectory(src/platform)
 else()
-    origo_exclude_sources(src/platform/include/origo/platform/Win32Window.h
+    origo_exclude_sources(src/platform/include/origo/platform/ConsoleInput.h
+        src/platform/win32/ConsoleInput.cpp
+        src/platform/include/origo/platform/Win32Window.h
+        src/platform/include/origo/platform/WindowEvent.h
         src/platform/win32/Win32Window.cpp)
+endif()
+if(ORIGO_BUILD_SANDBOX OR ORIGO_BUILD_VIEWER)
+    add_subdirectory(src/app)
 endif()
 if(ORIGO_BUILD_SANDBOX)
     if(NOT TARGET origo_rhi)
@@ -144,6 +154,13 @@ if(ORIGO_BUILD_VIEWER)
     add_subdirectory(apps/viewer)
 endif()
 
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING
+    AND TARGET origo::viewer AND TARGET origo::sandbox)
+    add_subdirectory(src/app/tests)
+else()
+    origo_exclude_sources(src/app/tests/RunTests.cpp)
+endif()
+
 if(TARGET origo_imgui_renderer)
     # Both applications inherit the same per-configuration runtime directory.
     set(imguiRuntimeApp origo-viewer)
@@ -166,7 +183,10 @@ if(TARGET origo_imgui_renderer)
     endforeach()
 endif()
 
-if(ORIGO_BUILD_SANDBOX)
+if(ORIGO_BUILD_HUB)
+    add_subdirectory(apps/hub)
+    set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-hub)
+elseif(ORIGO_BUILD_SANDBOX)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-sandbox)
 elseif(ORIGO_BUILD_VIEWER AND NOT TARGET origo-sandbox)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-viewer)

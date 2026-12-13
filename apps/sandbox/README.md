@@ -3,8 +3,10 @@
 `origo-sandbox` renders to a Vulkan or D3D12 target in a window or offscreen.
 Build it as described in the [repository README](../../README.md).
 
-In Visual Studio, **origo-sandbox** is the default startup project. F5 launches
-the menu in overlay-enabled builds and the clear-color window in minimal builds.
+With **origo-sandbox** as the Visual Studio startup project, F5 launches the
+menu in overlay-enabled builds and the clear-color window in minimal builds.
+In the full solution, [Origo Hub](../hub/README.md) starts by default. Its
+**Clear** button opens the clear-color window in either build.
 
 ## Command line
 

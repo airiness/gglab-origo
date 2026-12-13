@@ -1,20 +1,20 @@
 #include "WindowHost.h"
 
-#include "../OrbitCamera.h"
-#include "../ViewerDiagnostics.h"
-#include "../ViewerError.h"
-#include "../ViewerScene.h"
-#include "../WindowOutput.h"
+#include "OrbitCamera.h"
+#include "ViewerDiagnostics.h"
+#include "ViewerError.h"
+#include "ViewerScene.h"
+#include "WindowOutput.h"
 
-#include <origo/core/BinaryFile.h>
+#include <origo/app/ImGuiSession.h>
 #include <origo/core/Require.h>
 #include <origo/devtools/GraphInspector.h>
-#include <origo/devtools/ImGuiInput.h>
 #include <origo/rhi/RhiError.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cfloat>
+#include <iostream>
 #include <cstdlib>
 #include <thread>
 
@@ -30,190 +30,11 @@ namespace origo::viewer
         constexpr platform::ClientExtent kInitialExtent{1000, 780};
         constexpr auto kShutdownBudget = std::chrono::seconds(5);
 
-        std::string DescribeWindow(const platform::WindowError& error)
-        {
-            return std::format("{}: Win32 error {}", error.operation, error.nativeCode);
-        }
-
-        void Check(const std::optional<platform::WindowError>& error)
-        {
-            if (error)
-            {
-                throw std::runtime_error(DescribeWindow(*error));
-            }
-        }
-
-        template <typename Value>
-        Value TakeWindow(std::variant<Value, platform::WindowError> result)
-        {
-            if (const auto* error = std::get_if<platform::WindowError>(&result))
-            {
-                throw std::runtime_error(DescribeWindow(*error));
-            }
-            return std::get<Value>(std::move(result));
-        }
-
         [[noreturn]] void ExitWithUnsettledWork(const char* operation)
         {
             std::cerr << "Viewer shutdown timed out: " << operation << std::endl;
             // Preserve the owners of unresolved batches and image credentials until process exit.
             std::_Exit(EXIT_FAILURE);
-        }
-
-        std::vector<std::byte> ReadOverlayShader(const std::filesystem::path& path)
-        {
-            auto loaded = core::ReadBinaryFile(path);
-            if (const auto* error = std::get_if<core::BinaryFileError>(&loaded))
-            {
-                const char* message = *error == core::BinaryFileError::Open
-                                          ? "cannot open Viewer overlay shader "
-                                          : "cannot read Viewer overlay shader ";
-                throw std::runtime_error(message + path.string());
-            }
-            auto& bytes = std::get<std::vector<std::byte>>(loaded);
-            core::Require(!bytes.empty(), "Viewer overlay shader is empty");
-            return std::move(bytes);
-        }
-
-        void UploadFont(rhi::Device& device, devtools::ImGuiRenderer& renderer)
-        {
-            rg::Graph graph;
-            std::vector<rg::ImportBinding> imports;
-            std::vector<rg::PassCallback> callbacks;
-            auto& fonts = *ImGui::GetIO().Fonts;
-            const auto staging = renderer.AddFontUpload({graph, imports, callbacks}, fonts);
-            std::vector<rg::RecordedReadback> readbacks;
-            std::vector<rg::CaptureReadback> captures;
-            auto batch =
-                Take(rg::RecordOffscreen(Take(graph.Compile()), device, imports, callbacks));
-            auto result =
-                batch.GetRecordingError()
-                    ? decltype(batch.Submit(readbacks, captures)){*batch.GetRecordingError()}
-                    : batch.Submit(readbacks, captures);
-            if (!std::holds_alternative<rhi::SyncPoint>(result))
-            {
-                const auto deadline = Clock::now() + kShutdownBudget;
-                while (batch.HasPendingList())
-                {
-                    static_cast<void>(batch.Cancel());
-                    if (batch.HasPendingList() && Clock::now() >= deadline)
-                    {
-                        ExitWithUnsettledWork("font upload cancellation");
-                    }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                }
-                const auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&result);
-                throw std::runtime_error(
-                    rhi::FormatError(rejected ? rejected->error : std::get<rhi::RhiError>(result)));
-            }
-            fonts.ClearTexData();
-        }
-
-        ImGuiKey TranslateKey(platform::Win32Key key)
-        {
-            // Win32 virtual-key values used by ImGui's numeric text inputs and navigation.
-            switch (static_cast<uint16_t>(key))
-            {
-            case 0x08:
-                return ImGuiKey_Backspace;
-            case 0x09:
-                return ImGuiKey_Tab;
-            case 0x0d:
-                return ImGuiKey_Enter;
-            case 0x1b:
-                return ImGuiKey_Escape;
-            case 0x20:
-                return ImGuiKey_Space;
-            case 0x23:
-                return ImGuiKey_End;
-            case 0x24:
-                return ImGuiKey_Home;
-            case 0x25:
-                return ImGuiKey_LeftArrow;
-            case 0x26:
-                return ImGuiKey_UpArrow;
-            case 0x27:
-                return ImGuiKey_RightArrow;
-            case 0x28:
-                return ImGuiKey_DownArrow;
-            case 0x2e:
-                return ImGuiKey_Delete;
-            case 'A':
-                return ImGuiKey_A;
-            case 'C':
-                return ImGuiKey_C;
-            case 'V':
-                return ImGuiKey_V;
-            case 'X':
-                return ImGuiKey_X;
-            case 'Y':
-                return ImGuiKey_Y;
-            case 'Z':
-                return ImGuiKey_Z;
-            default:
-                return ImGuiKey_None;
-            }
-        }
-
-        void FeedInput(const platform::WindowEvent& event)
-        {
-            auto& io = ImGui::GetIO();
-            if (const auto* moved = std::get_if<platform::PointerMoved>(&event))
-            {
-                io.AddMousePosEvent(static_cast<float>(moved->x), static_cast<float>(moved->y));
-            }
-            else if (const auto* wheel = std::get_if<platform::PointerScrolled>(&event))
-            {
-                io.AddMousePosEvent(static_cast<float>(wheel->x), static_cast<float>(wheel->y));
-                devtools::AddImGuiMouseWheelEvent(io, wheel->deltaX, wheel->deltaY);
-            }
-            else if (const auto* button = std::get_if<platform::PointerButtonChanged>(&event))
-            {
-                io.AddMousePosEvent(static_cast<float>(button->x), static_cast<float>(button->y));
-                io.AddMouseButtonEvent(button->button == platform::PointerButton::Left    ? 0
-                                       : button->button == platform::PointerButton::Right ? 1
-                                                                                          : 2,
-                                       button->pressed);
-            }
-            else if (const auto* focus = std::get_if<platform::FocusChanged>(&event))
-            {
-                io.AddFocusEvent(focus->focused);
-            }
-            else if (std::holds_alternative<platform::PointerLeft>(event))
-            {
-                io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
-            }
-            else if (std::holds_alternative<platform::PointerCaptureLost>(event))
-            {
-                for (int index = 0; index < 3; ++index)
-                {
-                    io.AddMouseButtonEvent(index, false);
-                }
-            }
-            else if (const auto* key = std::get_if<platform::KeyChanged>(&event))
-            {
-                switch (static_cast<uint16_t>(key->key))
-                {
-                case 0x10:
-                    io.AddKeyEvent(ImGuiMod_Shift, key->pressed);
-                    break;
-                case 0x11:
-                    io.AddKeyEvent(ImGuiMod_Ctrl, key->pressed);
-                    break;
-                case 0x12:
-                    io.AddKeyEvent(ImGuiMod_Alt, key->pressed);
-                    break;
-                default:
-                    if (const auto translated = TranslateKey(key->key); translated != ImGuiKey_None)
-                    {
-                        io.AddKeyEvent(translated, key->pressed);
-                    }
-                }
-            }
-            else if (const auto* text = std::get_if<platform::TextInput>(&event))
-            {
-                io.AddInputCharacterUTF16(text->codeUnit);
-            }
         }
 
         const char* PresentName(const std::optional<rhi::PresentStatus> status)
@@ -247,15 +68,13 @@ namespace origo::viewer
         class Host
         {
         public:
-            Host(platform::Win32Window& window, rhi::Device& device, rhi::Swapchain& swapchain,
+            Host(app::Window& window, rhi::Device& device, rhi::Swapchain& swapchain,
                  const render::SceneShaderArtifacts& shaders, std::span<const std::byte> imgui,
                  const WindowOptions& options)
                 : m_Window(window), m_Device(device), m_Swapchain(swapchain),
                   m_Output(device, swapchain), m_Diagnostics(options.diagnostics),
                   m_Shot(options.shot),
-                  m_Context(m_Shot ? nullptr : ImGui::CreateContext(), ImGui::DestroyContext),
-                  m_Renderer(m_Shot ? nullptr
-                                    : std::make_unique<devtools::ImGuiRenderer>(device, imgui)),
+                  m_Ui(m_Shot ? nullptr : std::make_unique<app::ImGuiSession>(device, imgui)),
                   m_Scene(CreateWindowScene(options)),
                   m_Camera(options.shot        ? OrbitCamera::ForCourtyardShot(*options.shot)
                            : options.courtyard ? OrbitCamera::ForCourtyard()
@@ -268,18 +87,6 @@ namespace origo::viewer
                   m_DirectionalLight(options.courtyard),
                   m_PlayAnimation(options.courtyard && !options.animationTime && !options.shot)
             {
-                if (m_Shot)
-                {
-                    return;
-                }
-                ImGui::SetCurrentContext(m_Context.get());
-                auto& io = ImGui::GetIO();
-                io.IniFilename = nullptr;
-                io.LogFilename = nullptr;
-                io.BackendRendererName = "Origo";
-                io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
-                io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-                ImGui::StyleColorsDark();
             }
 
             void Run()
@@ -287,18 +94,17 @@ namespace origo::viewer
                 std::exception_ptr failure;
                 try
                 {
-                    if (m_Renderer)
+                    if (m_Ui)
                     {
-                        UploadFont(m_Device, *m_Renderer);
+                        m_Ui->UploadFont();
                     }
-                    Check(m_Window.Show());
+                    m_Window.Show();
                     while (Pump())
                     {
                         Tick();
-                        Check(m_Window.WaitForEvents(m_Minimized && !m_Settling &&
-                                                             !m_Output.IsPending()
-                                                         ? std::nullopt
-                                                         : std::optional{16u}));
+                        m_Window.WaitForEvents(m_Minimized && !m_Settling && !m_Output.IsPending()
+                                                   ? std::nullopt
+                                                   : std::optional{16u});
                     }
                 }
                 catch (...)
@@ -315,7 +121,7 @@ namespace origo::viewer
         private:
             bool Pump()
             {
-                for (const auto& event : TakeWindow(m_Window.PumpEvents()))
+                for (const auto& event : m_Window.PumpEvents())
                 {
                     if (std::holds_alternative<platform::WindowCloseRequested>(event) ||
                         std::holds_alternative<platform::WindowThreadQuit>(event))
@@ -324,13 +130,13 @@ namespace origo::viewer
                     }
                     if (std::holds_alternative<platform::WindowMinimized>(event))
                     {
-                        m_Rebuild = true;
+                        m_Output.RequestRebuild();
                         m_InputExtent = {};
                         m_LastAnimationTick.reset();
                     }
                     if (!m_Shot && !RouteCamera(event))
                     {
-                        FeedInput(event);
+                        app::FeedImGuiInput(ImGui::GetIO(), event);
                     }
                 }
                 return true;
@@ -418,7 +224,7 @@ namespace origo::viewer
                     m_Output.Settle();
                 }
                 ReportOutput();
-                const auto extent = TakeWindow(m_Window.GetClientExtent());
+                const auto extent = m_Window.GetClientExtent();
                 const bool minimized = !extent.width || !extent.height;
                 if (minimized != m_Minimized && m_Diagnostics)
                 {
@@ -435,14 +241,16 @@ namespace origo::viewer
                 }
                 const rhi::Extent2D target{extent.width, extent.height};
                 const auto info = m_Swapchain.GetInfo();
-                if (m_Rebuild || m_Output.NeedsRebuild() || target.width != info.extent.width ||
-                    target.height != info.extent.height)
+                if (target != info.extent)
+                {
+                    m_Output.RequestRebuild();
+                }
+                if (m_Output.NeedsRebuild())
                 {
                     if (Take(m_Swapchain.Rebuild(target)) == rhi::RebuildStatus::Deferred)
                     {
                         return;
                     }
-                    m_Rebuild = false;
                     m_Output.OnRebuilt();
                 }
                 auto& queue = m_Device.GetGraphicsQueue();
@@ -498,7 +306,8 @@ namespace origo::viewer
                     ReportPublication(view);
                 }
                 const auto* draws = m_Shot ? nullptr : &Draw(view.extent);
-                m_Output.Render(*m_Session, std::move(frame), m_Inspect, m_Renderer.get(), draws);
+                m_Output.Render(*m_Session, std::move(frame), m_Inspect,
+                                m_Ui ? &m_Ui->GetRenderer() : nullptr, draws);
                 const auto* output = m_Output.GetLastSubmission();
                 const bool submittedOutput = output && output->sceneSequence == m_Latest->sequence;
                 if (submittedOutput)
@@ -708,14 +517,8 @@ namespace origo::viewer
             const ImDrawData& Draw(rhi::Extent2D extent)
             {
                 m_InputExtent = extent;
-                auto& io = ImGui::GetIO();
-                io.DisplaySize = {static_cast<float>(extent.width),
-                                  static_cast<float>(extent.height)};
-                const auto now = Clock::now();
-                io.DeltaTime =
-                    std::max(0.001f, std::chrono::duration<float>(now - m_LastDraw).count());
-                m_LastDraw = now;
-                ImGui::NewFrame();
+                m_Ui->BeginFrame(extent);
+                const auto& io = ImGui::GetIO();
                 ImGui::SetNextWindowPos({12, 12});
                 ImGui::SetNextWindowSize(
                     {std::min(376.0f, std::max(1.0f, io.DisplaySize.x * 0.43f)),
@@ -1216,14 +1019,13 @@ namespace origo::viewer
 
             using Edit = std::variant<glm::vec3, bool, SectionMaterial>;
 
-            platform::Win32Window& m_Window;
+            app::Window& m_Window;
             rhi::Device& m_Device;
             rhi::Swapchain& m_Swapchain;
             WindowOutput m_Output;
             bool m_Diagnostics;
             std::optional<CourtyardShot> m_Shot;
-            std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> m_Context;
-            std::unique_ptr<devtools::ImGuiRenderer> m_Renderer;
+            std::unique_ptr<app::ImGuiSession> m_Ui;
             ViewerScene m_Scene;
             OrbitCamera m_Camera;
             glm::vec3 m_Draft;
@@ -1258,45 +1060,48 @@ namespace origo::viewer
             bool m_DirectionalLight = false;
             bool m_PlayAnimation = false;
             bool m_Minimized = false;
-            bool m_Rebuild = false;
             bool m_Settling = false;
-            Clock::time_point m_LastDraw = Clock::now();
             std::optional<Clock::time_point> m_LastAnimationTick;
         };
     }
 
-    std::unique_ptr<platform::Win32Window> CreateViewerWindow(const WindowOptions& options)
+    app::WindowDesc DescribeViewerWindow(const WindowOptions& options)
     {
         const auto extent = options.shot ? platform::ClientExtent{kCourtyardShotExtent.width,
                                                                   kCourtyardShotExtent.height}
                                          : kInitialExtent;
-        return TakeWindow(platform::Win32Window::Create(
-            {L"OrigoViewerWindow", L"Origo Viewer", extent, options.diagnostics}));
+        return {L"OrigoViewerWindow", L"Origo Viewer", extent, options.diagnostics};
     }
 
-    void RunWindow(platform::Win32Window& window, rhi::Surface& surface, rhi::Device& device,
+    void RunWindow(app::Window& window, rhi::Surface& surface, rhi::Device& device,
                    const render::SceneShaderArtifacts& sceneShaders,
-                   const std::filesystem::path& imguiShader, const WindowOptions& options)
+                   const std::filesystem::path& imguiShader, const WindowOptions& options,
+                   app::RunResult& result)
     {
-        const auto extent = TakeWindow(window.GetClientExtent());
+        result.stage = "swapchain";
+        const auto extent = window.GetClientExtent();
         auto swapchain = Take(rhi::Swapchain::Create(device, device.GetGraphicsQueue(), surface,
                                                      {{extent.width, extent.height}}));
         try
         {
-            const auto imgui =
-                options.shot ? std::vector<std::byte>{} : ReadOverlayShader(imguiShader);
+            result.stage = "window";
+            const auto imgui = options.shot ? std::vector<std::byte>{}
+                                            : app::ReadImGuiShader(imguiShader, "Viewer");
             Host(window, device, swapchain, sceneShaders, imgui, options).Run();
         }
         catch (...)
         {
             if (const auto error = std::move(swapchain).Shutdown())
             {
+                result.cleanupFailed = true;
                 std::cerr << "Viewer swapchain cleanup: " << rhi::FormatError(*error) << '\n';
             }
             throw;
         }
         if (const auto error = std::move(swapchain).Shutdown())
         {
+            result.cleanupFailed = true;
+            result.stage = "swapchain shutdown";
             throw std::runtime_error(rhi::FormatError(*error));
         }
     }

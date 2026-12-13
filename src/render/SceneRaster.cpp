@@ -568,7 +568,7 @@ namespace origo::render::detail
         return std::monostate{};
     }
 
-    std::variant<rg::WriteResult<rg::TextureRange>, SceneError>
+    std::variant<SceneCompositeResult, SceneError>
     SceneRaster::AddCompositePass(rg::Graph& graph, std::vector<rg::ImportBinding>& imports,
                                   std::vector<rg::PassCallback>& callbacks, SceneColor& color,
                                   const SceneOutputTarget& target)
@@ -590,7 +590,8 @@ namespace origo::render::detail
         }
         const auto input = graph.ImportTexture(source.desc.debugName, source.texture.GetHandle(),
                                                source.desc, source.imported.GetSnapshot());
-        rg::AddImportBinding(imports, {input.GetResourceIndex(), source.imported});
+        const rg::ImportBinding sceneColor{input.GetResourceIndex(), source.imported};
+        rg::AddImportBinding(imports, sceneColor);
         const auto pass = graph.AddPass("Composite scene color", rg::PassKind::Graphics);
         const auto sampled = graph.Read(pass, input, kSampleColor, rg::TextureRange{});
         const auto output = graph.UseAttachment(pass, target.version, {}, {});
@@ -611,7 +612,7 @@ namespace origo::render::detail
                                        "Composite scene color"));
                  }}});
         color.m_Staged = true;
-        return output;
+        return SceneCompositeResult{output, sceneColor};
     }
 
     void SceneRaster::Commit(Frame& frame) noexcept

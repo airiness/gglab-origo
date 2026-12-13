@@ -43,15 +43,19 @@ function(origo_deploy_agility_sdk target)
     target_compile_definitions(${target} PRIVATE ORIGO_AGILITY_PACKAGE_VERSION="${ORIGO_AGILITY_PACKAGE_VERSION}")
     target_sources(${target} PRIVATE "${agilityExportsSource}")
     source_group("Agility SDK" FILES "${agilityExportsSource}")
-    add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/D3D12"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${sdkBin}/D3D12Core.dll" "$<TARGET_FILE_DIR:${target}>/D3D12"
-        VERBATIM)
-    if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
-        add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${sdkBin}/d3d12SDKLayers.dll" "$<TARGET_FILE_DIR:${target}>/D3D12"
+    # The executables share one runtime directory per configuration. Give it one
+    # writer even when MSBuild links Viewer and Sandbox concurrently for the Hub.
+    if(NOT TARGET origo-agility-runtime)
+        set(dlls "${sdkBin}/D3D12Core.dll")
+        if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+            list(APPEND dlls "${sdkBin}/d3d12SDKLayers.dll")
+        endif()
+        set(destination "$<TARGET_FILE_DIR:${target}>/D3D12")
+        add_custom_target(origo-agility-runtime
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${destination}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${dlls} "${destination}"
             VERBATIM)
+        set_property(TARGET origo-agility-runtime PROPERTY FOLDER "Build Infrastructure")
     endif()
+    add_dependencies(${target} origo-agility-runtime)
 endfunction()
