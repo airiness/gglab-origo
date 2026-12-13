@@ -73,6 +73,16 @@ reports the target's result.
 
 ### Verification
 
+After generating All and each of the four filters with `open-vs.bat` for one VS
+version, check their startup targets and project dependencies from the repository
+root. This reads the generated files, including the separate Viewer workspace.
+Visual Studio can also remember a user's startup choice for each filter.
+
+```powershell
+python -B tools/check_vs_workspaces.py build/windows-vs2026-x64/Origo.slnx
+python -B tools/check_vs_workspaces.py build/windows-x64/Origo.sln
+```
+
 The `origo-hub-frame` CTest requires the SPIR-V shader profile and covers keyboard focus,
 copying, font upload, color versions, presentation and cancellation. The
 `origo-hub-dispatch` CTest checks arguments, settings, adapter identities, recovery,
@@ -81,6 +91,8 @@ redirected input, cancellation, exit codes and invalid arguments without shaders
 
 On an interactive Windows desktop, run the following from the repository root. The check
 uses temporary deployments to exercise repeated launches, missing shaders and thread quit.
+For D3D12 the handoff check verifies the SDK version requested and loaded by each Hub
+instance and checks that the runtime came from the temporary deployment.
 With both backends enabled, add `--cross-backend` to save and replay a fixed camera
 on the opposite backend.
 Use separate output directories for each backend. Add `--strict-validation` to require

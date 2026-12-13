@@ -28,7 +28,8 @@ From the repository root on Windows, with the VS 2026 toolchain:
 
 ```powershell
 cmake --preset windows-vs2026-x64 -B build/viewer-standalone `
-    -DORIGO_BUILD_VIEWER=ON -DORIGO_BUILD_SANDBOX=OFF -DORIGO_BUILD_SHADER_SAMPLE=OFF `
+    -DORIGO_BUILD_VIEWER=ON -DORIGO_BUILD_HUB=OFF `
+    -DORIGO_BUILD_SANDBOX=OFF -DORIGO_BUILD_SHADER_SAMPLE=OFF `
     -DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON
 cmake --build build/viewer-standalone --config Develop --target origo-viewer
 .\build\viewer-standalone\Develop\origo-viewer.exe
@@ -36,7 +37,9 @@ cmake --build build/viewer-standalone --config Develop --target origo-viewer
 .\build\viewer-standalone\Develop\origo-viewer.exe --raster-fixture
 ```
 
-Use the `windows-x64` configure preset for VS 2022. Run `open-vs.bat viewer` to open the
+Use the `windows-x64` configure preset for VS 2022. Both Windows presets enable Hub,
+which requires Sandbox. Disable Hub when configuring a standalone Viewer.
+`open-vs.bat viewer` already does this in a separate build directory and opens the
 Viewer workspace with `origo-viewer` as its startup target.
 Keep at least one RHI backend enabled; `--backend` defaults to Vulkan when built, otherwise D3D12.
 Use `--list-adapters` to see the candidate IDs and `--adapter` to select a specific device.

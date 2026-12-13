@@ -29,7 +29,17 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def verify_log(text, case, backend, strict, cross):
+def verify_runtime(run, root):
+    requested = re.findall(r"^Requested D3D12SDKVersion: (\d+)$", run, re.M)
+    loaded = re.findall(r"^Loaded D3D12SDKVersion: (\d+)$", run, re.M)
+    paths = re.findall(r"^D3D12Core path: (.+)$", run, re.M)
+    require(len(requested) == 1 and requested == loaded,
+            f"Hub SDK version mismatch: requested {requested}, loaded {loaded}")
+    require(len(paths) == 1 and (root / "D3D12" / "D3D12Core.dll").samefile(paths[0]),
+            f"Hub did not load the deployed D3D12Core.dll: {paths}")
+
+
+def verify_log(text, case, backend, strict, cross, root):
     apps = ["Hub", "Viewer", "Hub", "Sandbox", "Hub"] if case != "quit" else ["Hub", "Viewer"]
     if case == "return":
         apps.extend(("Sandbox", "Hub"))
@@ -55,6 +65,8 @@ def verify_log(text, case, backend, strict, cross):
         else:
             require(re.search(r"Released swapchain generation \d+: shutdown", run),
                     f"Missing swapchain shutdown in run {number}")
+        if app == "Hub" and backend == "d3d12":
+            verify_runtime(run, root)
         if app == "Hub" and not (case == "missing" and number == 5):
             name = "D3D12" if backend == "d3d12" else "Vulkan"
             require(f"Origo Hub | {name} |" in run,
@@ -199,7 +211,8 @@ def run(args, case):
             finally:
                 if child.poll() is None:
                     child.kill()
-        verify_log(log.read_text(errors="replace"), case, args.backend, args.strict_validation, cross)
+        verify_log(log.read_text(encoding="utf-8", errors="replace"), case, args.backend,
+                   args.strict_validation, cross, root)
         print(f"Passed {case} ({args.backend}), PID {child.pid}, {log}")
 
 

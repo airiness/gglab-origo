@@ -271,6 +271,13 @@ namespace origo::hub
             std::optional<Request> request;
             stage = "instance";
             auto instance = Take(rhi::Instance::Create({options.backend, true}));
+            if (options.diagnostics)
+            {
+                for (const auto& detail : instance.GetBackendDetails())
+                {
+                    std::cout << detail.label << ": " << detail.value << '\n';
+                }
+            }
             stage = "surface";
             auto surface = Take(window.CreateSurface(instance));
             stage = "adapter";
