@@ -28,6 +28,7 @@ namespace origo::hub
         Request m_Draft;
         std::optional<rhi::AdapterRequest> m_OtherAdapter;
         Choice m_Shot = Choice::Overview;
+        Choice m_Console = Choice::List;
         double m_Seconds = 2;
         bool m_Paused = false;
         std::optional<Adapters> m_Adapters;

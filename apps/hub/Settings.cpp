@@ -23,7 +23,9 @@ namespace origo::hub
             {Choice::Courtyard, "courtyard"},    {Choice::Overview, "overview"},
             {Choice::Reverse, "reverse"},        {Choice::ReverseEdited, "reverse-edited"},
             {Choice::Fixture, "raster-fixture"}, {Choice::Clear, "clear"},
-            {Choice::Triangle, "triangle"},      {Choice::Menu, "menu"}};
+            {Choice::Triangle, "triangle"},      {Choice::Menu, "menu"},
+            {Choice::List, "console-list"},      {Choice::Interactive, "console-interactive"},
+            {Choice::Watch, "console-watch"}};
 
         std::string EncodeAdapter(const std::optional<rhi::AdapterRequest>& adapter)
         {
@@ -78,7 +80,7 @@ namespace origo::hub
                     break;
                 }
             }
-            Require(found, "Unknown window mode");
+            Require(found, "Unknown launch mode");
             const auto backend = value.at("backend").get<std::string>();
             Require(backend == "Vulkan" || backend == "D3D12", "Invalid backend");
             request.backend =

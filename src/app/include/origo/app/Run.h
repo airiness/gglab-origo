@@ -17,6 +17,7 @@ namespace origo::app
         int exitCode = 1;
         bool threadQuit = false;
         bool cleanupFailed = false;
+        bool cancelled = false;
         std::string backend;
         std::string adapter;
         std::string stage = "arguments";

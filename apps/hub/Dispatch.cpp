@@ -20,14 +20,19 @@ namespace origo::hub
                 return 0;
             }
 
-            const char* name = IsViewer(request->choice) ? "Viewer" : "Sandbox";
+            const char* name = ApplicationName(request->choice);
             std::cout << "Hub run " << ++sequence << " begin " << name << std::endl;
             last.emplace(*request, launch(*request));
             const auto& result = last->result;
             std::cout << "Hub run " << sequence << " end " << name << " exit=" << result.exitCode
                       << " threadQuit=" << result.threadQuit
                       << " cleanupFailed=" << result.cleanupFailed << " backend=" << result.backend
-                      << " adapter=" << result.adapter << std::endl;
+                      << " adapter=" << result.adapter;
+            if (result.cancelled)
+            {
+                std::cout << " cancelled=1";
+            }
+            std::cout << std::endl;
             if (result.cleanupFailed)
             {
                 std::cerr << "Hub stopped after " << name << " cleanup failed" << std::endl;

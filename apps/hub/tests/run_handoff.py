@@ -166,8 +166,8 @@ def drive(child, log, case, root, cross):
         window(6, "Sandbox", "Swapchain generation 1:").close()
         hub = window(7, "Hub", "passes 2")
         if cross:
-            hub.click(87, 385)
-            hub.click(87, 385)
+            hub.click(87, 441)
+            hub.click(87, 441)
             window(8, "Viewer", '"status":"presented"').close()
             hub = window(9, "Hub", "passes 2")
         hub.close()

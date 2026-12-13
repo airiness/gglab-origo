@@ -1,3 +1,4 @@
+#include "../Console.h"
 #include "../Dispatch.h"
 #include "../Settings.h"
 
@@ -62,11 +63,22 @@ namespace origo::hub
                                     "& 'C:/Origo''s lab/Debug/origo-sandbox.exe' '--backend' '") +
                                     name + "' '--adapter' 'luid:0011223344556677'",
                         "incorrect PowerShell quoting");
+                for (const auto choice : {Choice::List, Choice::Interactive, Choice::Watch})
+                {
+                    const auto mode = ConsoleMode(choice);
+                    const Request task{choice, backend, request.adapter};
+                    const auto command = MakeCommand(task, true);
+                    Require(ParseConsoleMode(mode) == choice && command.Error().empty() &&
+                                command.Preview() ==
+                                    std::string("origo-hub.exe --backend ") + name +
+                                        " --adapter luid:0011223344556677 --console " + mode,
+                            "incorrect console task export");
+                }
             }
             for (const auto* action : {"--list-adapters", "--help", "--offscreen-check"})
             {
-                Require(!Command{true, {"test", action}}.Error().empty() &&
-                            !Command{false, {"test", action}}.Error().empty(),
+                Require(!Command{{Choice::Courtyard}, {"test", action}}.Error().empty() &&
+                            !Command{{Choice::Clear}, {"test", action}}.Error().empty(),
                         "accepted a non-window command");
             }
         }
@@ -104,7 +116,11 @@ namespace origo::hub
             preferences.saved.last = {Choice::Courtyard, Backend::Vulkan, rhi::AdapterUuid{5}, 2.75,
                                       true};
             preferences.saved.otherAdapter = rhi::AdapterLuid{7};
-            preferences.saved.favorites = {{Choice::Menu, Backend::D3D12}, preferences.saved.last};
+            preferences.saved.favorites = {{Choice::Menu, Backend::D3D12},
+                                           preferences.saved.last,
+                                           {Choice::List},
+                                           {Choice::Interactive},
+                                           {Choice::Watch}};
             preferences.Save();
             Require(Preferences(dir).saved == preferences.saved, "settings lost fields");
             preferences.saved.last = {Choice::ReverseEdited, Backend::D3D12, rhi::AdapterLuid{3}};
@@ -145,10 +161,17 @@ namespace origo::hub
                     Require(last && last->request.choice == Choice::Courtyard &&
                                 last->result.error == "missing shader",
                             "the failure must survive destruction of the application");
+                    return Request{Choice::Watch};
+                }
+                if (hubs == 3)
+                {
+                    Require(last && last->request.choice == Choice::Watch &&
+                                last->result.cancelled && !last->result.exitCode,
+                            "lost task cancellation");
                     return Request{Choice::Clear};
                 }
-                Require(hubs == 3 && last && last->request.choice == Choice::Clear &&
-                            !last->result.exitCode,
+                Require(hubs == 4 && last && last->request.choice == Choice::Clear &&
+                            !last->result.cancelled && !last->result.exitCode,
                         "the next Hub must show the latest result");
                 return {};
             };
@@ -162,11 +185,12 @@ namespace origo::hub
                 }
                 else
                 {
+                    result.cancelled = request.choice == Choice::Watch;
                     result.exitCode = 0;
                 }
                 return result;
             };
-            Require(Dispatch(show, launch, [] { return false; }) == 0 && launches == 2,
+            Require(Dispatch(show, launch, [] { return false; }) == 0 && launches == 3,
                     "recoverable failure did not allow a second choice");
         }
 

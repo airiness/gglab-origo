@@ -1,5 +1,7 @@
 #include "Launch.h"
 
+#include "Console.h"
+
 #include <origo/rhi/RhiError.h>
 #include <origo/sandbox/Run.h>
 #include <origo/viewer/Run.h>
@@ -36,6 +38,16 @@ namespace origo::hub
         }
     }
 
+    bool IsConsole(Choice choice)
+    {
+        return choice == Choice::List || choice == Choice::Interactive || choice == Choice::Watch;
+    }
+
+    const char* ApplicationName(Choice choice)
+    {
+        return IsConsole(choice) ? "Console" : IsViewer(choice) ? "Viewer" : "Sandbox";
+    }
+
     bool IsShot(Choice choice)
     {
         return choice == Choice::Overview || choice == Choice::Reverse ||
@@ -67,6 +79,12 @@ namespace origo::hub
             return "Triangle";
         case Choice::Menu:
             return "Interactive Menu";
+        case Choice::List:
+            return "List adapters";
+        case Choice::Interactive:
+            return "Interactive";
+        case Choice::Watch:
+            return "Watch adapters";
         }
         throw std::logic_error("Unknown Hub choice");
     }
@@ -84,8 +102,11 @@ namespace origo::hub
     Command MakeCommand(const Request& request, bool background)
     {
         const bool viewer = IsViewer(request.choice);
-        Command command{viewer,
-                        {viewer ? "origo-viewer.exe" : "origo-sandbox.exe", "--backend",
+        Command command{request,
+                        {IsConsole(request.choice) ? "origo-hub.exe"
+                         : viewer                  ? "origo-viewer.exe"
+                                                   : "origo-sandbox.exe",
+                         "--backend",
                          request.backend == rhi::BackendKind::Vulkan ? "vulkan" : "d3d12"}};
         auto& args = command.arguments;
         if (request.adapter)
@@ -113,6 +134,11 @@ namespace origo::hub
         case Choice::Fixture:
             args.emplace_back("--raster-fixture");
             break;
+        case Choice::List:
+        case Choice::Interactive:
+        case Choice::Watch:
+            args.insert(args.end(), {"--console", ConsoleMode(request.choice)});
+            return command;
         case Choice::Clear:
             break;
         case Choice::Triangle:
@@ -135,18 +161,26 @@ namespace origo::hub
 
     std::string Command::Error() const
     {
+        if (IsConsole(request.choice))
+        {
+            return Available(request.backend) ? "" : "Console backend unavailable";
+        }
         const auto argv = Pointers(arguments);
         const int argc = static_cast<int>(argv.size());
-        return viewer ? viewer::ValidateWindow(argc, argv.data())
-                      : sandbox::ValidateWindow(argc, argv.data());
+        return IsViewer(request.choice) ? viewer::ValidateWindow(argc, argv.data())
+                                        : sandbox::ValidateWindow(argc, argv.data());
     }
 
     app::RunResult Command::Run() const
     {
+        if (IsConsole(request.choice))
+        {
+            return RunConsole(request);
+        }
         const auto argv = Pointers(arguments);
         const int argc = static_cast<int>(argv.size());
-        return viewer ? viewer::Run(argc, argv.data(), app::RunMode::WindowOnly)
-                      : sandbox::Run(argc, argv.data(), app::RunMode::WindowOnly);
+        return IsViewer(request.choice) ? viewer::Run(argc, argv.data(), app::RunMode::WindowOnly)
+                                        : sandbox::Run(argc, argv.data(), app::RunMode::WindowOnly);
     }
 
     std::string Command::Preview() const

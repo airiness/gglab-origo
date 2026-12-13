@@ -15,6 +15,29 @@ namespace origo::hub
         constexpr ImU32 kGold = IM_COL32(253, 184, 104, 255);
         constexpr ImU32 kMint = IM_COL32(97, 218, 197, 255);
 
+        bool OptionButton(const char* label, float width, bool active)
+        {
+            if (active)
+            {
+                ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(34, 79, 79, 255));
+                ImGui::PushStyleColor(ImGuiCol_Text, kMint);
+            }
+            const bool pressed = ImGui::Button(label, {width, 30});
+            if (active)
+            {
+                ImGui::PopStyleColor(2);
+            }
+            return pressed;
+        }
+
+        void DrawTerminal(ImDrawList& draw, float x, float y)
+        {
+            draw.AddRect({x - 38, y - 24}, {x + 38, y + 24}, kGold, 6, 0, 3);
+            const ImVec2 prompt[] = {{x - 22, y - 9}, {x - 13, y}, {x - 22, y + 9}};
+            draw.AddPolyline(prompt, 3, kGold, 0, 3);
+            draw.AddLine({x - 6, y + 9}, {x + 14, y + 9}, kGold, 3);
+        }
+
         void DrawCourtyard(ImDrawList& draw, float x, float y)
         {
             draw.AddEllipseFilled({x, y + 23}, {59, 6}, IM_COL32(14, 19, 25, 180));
@@ -147,6 +170,10 @@ namespace origo::hub
         {
             m_Shot = request.choice;
         }
+        if (IsConsole(request.choice))
+        {
+            m_Console = request.choice;
+        }
         if (IsViewer(request.choice))
         {
             m_Draft.diagnostics = request.diagnostics;
@@ -205,9 +232,11 @@ namespace origo::hub
         item(235, Choice::Clear, "Clear");
         item(267, Choice::Triangle, "Triangle");
         item(299, Choice::Menu, "Interactive Menu");
-        Label(26, 350, "FAVORITES");
-        ImGui::SetCursorPos({22, 371});
-        if (ImGui::BeginChild("Favorites", {width + 8, height - 441}))
+        Label(26, 343, "CONSOLE", kGold);
+        item(365, m_Console, "GPU adapters");
+        Label(26, 406, "FAVORITES");
+        ImGui::SetCursorPos({22, 427});
+        if (ImGui::BeginChild("Favorites", {width + 8, height - 497}))
         {
             const auto& favorites = m_Preferences.saved.favorites;
             if (favorites.empty())
@@ -252,18 +281,9 @@ namespace origo::hub
                 {field + (backend == rhi::BackendKind::Vulkan ? 0 : button + 6), 161});
             const bool selected = backend == m_Draft.backend;
             ImGui::BeginDisabled(!Available(backend));
-            if (selected)
-            {
-                ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(34, 79, 79, 255));
-                ImGui::PushStyleColor(ImGuiCol_Text, kMint);
-            }
-            if (ImGui::Button(BackendName(backend), {button, 30}))
+            if (OptionButton(BackendName(backend), button, selected))
             {
                 ChangeBackend(backend);
-            }
-            if (selected)
-            {
-                ImGui::PopStyleColor(2);
             }
             ImGui::EndDisabled();
             if (!Available(backend))
@@ -272,7 +292,8 @@ namespace origo::hub
             }
         }
 
-        Label(x, 211, "Adapter");
+        const bool console = IsConsole(m_Draft.choice);
+        Label(x, 211, console ? "Filter" : "Adapter");
         ImGui::BeginDisabled(!Available(m_Draft.backend));
         ImGui::SetCursorPos({x + width - 78, 203});
         if (ImGui::Button("Refresh", {78, 29}) ||
@@ -283,7 +304,8 @@ namespace origo::hub
 
         auto& id = m_Draft.adapter;
         const auto* match = id && m_Adapters ? m_Adapters->Match(*id) : nullptr;
-        const auto preview = match ? match->name : id ? rhi::FormatAdapterRequest(*id) : "Auto";
+        const char* fallback = console ? "All adapters" : "Auto";
+        const auto preview = match ? match->name : id ? rhi::FormatAdapterRequest(*id) : fallback;
         ImGui::SetCursorPos({field, 203});
         ImGui::SetNextItemWidth(span - 86);
         if (ImGui::BeginCombo("##adapter", preview.c_str()))
@@ -292,7 +314,7 @@ namespace origo::hub
             {
                 m_Adapters = QueryAdapters(m_Draft.backend);
             }
-            if (ImGui::Selectable("Auto", !id))
+            if (ImGui::Selectable(fallback, !id))
             {
                 id.reset();
             }
@@ -354,13 +376,20 @@ namespace origo::hub
         {
             const auto& result = last->result;
             const auto* mode = Title(last->request.choice);
-            text = result.exitCode
-                       ? std::format("{} failed ({})  {}", mode, result.stage, result.error)
-                       : std::format("Last run    {}   /   {}   /   {}   /   Closed", mode,
-                                     result.backend, result.adapter);
             if (result.exitCode)
             {
+                text = std::format("{} failed ({})  {}", mode, result.stage, result.error);
                 color = kGold;
+            }
+            else if (IsConsole(last->request.choice))
+            {
+                text = std::format("Last run    {}   /   {}   /   {}", mode, result.backend,
+                                   result.cancelled ? "Cancelled" : "Completed");
+            }
+            else
+            {
+                text = std::format("Last run    {}   /   {}   /   {}   /   Closed", mode,
+                                   result.backend, result.adapter);
             }
         }
         if (ImGui::GetTime() < m_NoticeUntil)
@@ -437,17 +466,30 @@ namespace origo::hub
         draw.AddRectFilled(At(x - 24, 76), At(right + 24, height - 72), IM_COL32(30, 36, 47, 255),
                            10);
         const bool viewer = IsViewer(m_Draft.choice);
+        const bool console = IsConsole(m_Draft.choice);
         const auto art = At(right - 60, 118);
         if (viewer)
         {
             DrawCourtyard(draw, art.x, art.y);
         }
+        else if (console)
+        {
+            DrawTerminal(draw, art.x, art.y);
+        }
         else
         {
             DrawLayers(draw, art.x, art.y - 2);
         }
-        Label(x, 94, viewer ? "VIEWER" : "SANDBOX", viewer ? kGold : kMint);
-        Label(x, 113, IsShot(m_Draft.choice) ? "Fixed shot" : Title(m_Draft.choice), kInk, 25);
+        Label(x, 94,
+              console  ? "CONSOLE"
+              : viewer ? "VIEWER"
+                       : "SANDBOX",
+              viewer || console ? kGold : kMint);
+        Label(x, 113,
+              console                  ? "GPU adapters"
+              : IsShot(m_Draft.choice) ? "Fixed shot"
+                                       : Title(m_Draft.choice),
+              kInk, 25);
 
         DeviceFields(x, span);
         ImGui::SetCursorPos({x, 245});
@@ -487,6 +529,29 @@ namespace origo::hub
                 m_Draft.diagnostics = diagnostics;
             }
             ImGui::EndDisabled();
+        }
+        else if (console)
+        {
+            const float button = std::floor((span - 12) / 3);
+            float left = x;
+            for (const auto choice : {Choice::List, Choice::Interactive, Choice::Watch})
+            {
+                const bool active = m_Console == choice;
+                ImGui::SetCursorPos({left, 245});
+                const char* label = choice == Choice::List    ? "List once"
+                                    : choice == Choice::Watch ? "Watch"
+                                                              : "Interactive";
+                if (OptionButton(label, button, active))
+                {
+                    m_Console = m_Draft.choice = choice;
+                }
+                left += button + 6;
+            }
+            Label(x, 287,
+                  m_Console == Choice::List ? "Print adapters to the console and return to Hub."
+                  : m_Console == Choice::Watch
+                      ? "Refresh every 2 seconds. Press Ctrl+C in the console to cancel."
+                      : "In the console, type back or exit to return. Ctrl+C cancels.");
         }
         else
         {

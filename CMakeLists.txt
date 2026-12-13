@@ -109,7 +109,9 @@ endif()
 if(WIN32 AND (ORIGO_BUILD_SANDBOX OR ORIGO_BUILD_VIEWER))
     add_subdirectory(src/platform)
 else()
-    origo_exclude_sources(src/platform/include/origo/platform/Win32Window.h
+    origo_exclude_sources(src/platform/include/origo/platform/ConsoleInput.h
+        src/platform/win32/ConsoleInput.cpp
+        src/platform/include/origo/platform/Win32Window.h
         src/platform/include/origo/platform/WindowEvent.h
         src/platform/win32/Win32Window.cpp)
 endif()

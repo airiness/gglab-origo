@@ -5,8 +5,11 @@ origo_set_msvc_options(origo_platform)
 target_sources(origo_platform PUBLIC
     FILE_SET HEADERS
     BASE_DIRS include
-    FILES include/origo/platform/Win32Window.h include/origo/platform/WindowEvent.h)
+    FILES
+        include/origo/platform/ConsoleInput.h
+        include/origo/platform/Win32Window.h
+        include/origo/platform/WindowEvent.h)
 if(WIN32)
-    target_sources(origo_platform PRIVATE win32/Win32Window.cpp)
+    target_sources(origo_platform PRIVATE win32/ConsoleInput.cpp win32/Win32Window.cpp)
 endif()
 origo_source_tree(origo_platform .)

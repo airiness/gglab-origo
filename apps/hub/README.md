@@ -17,6 +17,24 @@ Close the Hub to end the session.
 | Sandbox / Clear | Clear red, then cyan. |
 | Sandbox / Triangle | Requires the triangle shaders for the target backend. |
 | Sandbox / Interactive Menu | Requires `ORIGO_BUILD_SANDBOX_OVERLAY=ON`. |
+| Console / GPU adapters | List once, enter an interactive prompt or watch for changes every two seconds. |
+
+### Returning from a console task
+
+The console belongs to the whole debug session. Keep it open. **List once** prints
+the adapters and returns immediately. For **Interactive**, focus the console and
+type `list`, `watch` or `help`. Type `back` or `exit` and press Enter to return to
+the Hub. In **Watch** or **Interactive**, Ctrl+C in the console cancels just this
+task. The Hub reports **Cancelled** after cleanup. Closing the console itself can
+end the whole process, as can Stop Debugging in Visual Studio.
+
+The **Filter** setting selects all adapters or a single UUID or LUID on the chosen
+backend. Each query uses a temporary RHI instance. It does not test presentation.
+For a standalone run, use `origo-hub.exe --backend vulkan --console watch`.
+This path skips the Hub window and settings. End of input completes the task.
+Cancellation returns exit code 130. The prompt accepts only the commands above.
+
+### Launch settings
 
 **App backend** and **Adapter** configure the target. Open the adapter list or use
 **Refresh** to query the selected backend. Auto leaves selection to the application.
@@ -43,18 +61,23 @@ is optional. Building `origo-hub` also builds the standalone executables and dep
 their shaders and runtime dependencies. The Hub calls the linked application entry points.
 
 The header reports the Hub's own backend and GPU. Command-line backend and adapter
-overrides apply only to the Hub. The footer reports the target's result.
+overrides apply to the Hub window or to the standalone console task. The footer
+reports the target's result.
 
 | Option | Behavior |
 |---|---|
 | `--backend vulkan` or `--backend d3d12` | Default to Vulkan if compiled in, otherwise D3D12. |
 | `--adapter <uuid>` or `--adapter luid:<16 hex digits>` | Require a matching adapter. Use `origo-viewer --list-adapters` with the same backend to inspect identifiers. |
 | `--window-diagnostics` | Show all three windows without activation. Enable Hub frame logs and Viewer window diagnostics. |
+| `--console list`, `--console interactive` or `--console watch` | Run a GPU adapter task directly. Cannot be combined with `--window-diagnostics`. |
+
+### Verification
 
 The `origo-hub-frame` CTest requires the SPIR-V shader profile and covers keyboard focus,
 copying, font upload, color versions, presentation and cancellation. The
 `origo-hub-dispatch` CTest checks arguments, settings, adapter identities, recovery,
-cleanup failure and thread quit without a GPU.
+cleanup failure and thread quit without a GPU. The `origo-hub-console` CTest checks
+redirected input, cancellation, exit codes and invalid arguments without shaders.
 
 On an interactive Windows desktop, run the following from the repository root. The check
 uses temporary deployments to exercise repeated launches, missing shaders and thread quit.
@@ -65,4 +88,9 @@ Vulkan synchronization validation and the D3D12 Debug Layer for the respective r
 
 ```powershell
 python -B apps/hub/tests/run_handoff.py --hub build/windows-vs2026-x64/Debug/origo-hub.exe --backend vulkan --output build/hub-check-vulkan
+python -B apps/hub/tests/run_console.py --hub build/windows-vs2026-x64/Debug/origo-hub.exe --backend vulkan --output build/hub-check-vulkan
 ```
+
+The console check uses a private Windows console for key input and Ctrl+C events.
+It verifies input mode restoration, five returns on one thread and a thread quit
+while waiting at the prompt.

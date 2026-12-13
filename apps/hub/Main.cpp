@@ -1,3 +1,4 @@
+#include "Console.h"
 #include "Dispatch.h"
 #include "HubFrame.h"
 #include "HubUi.h"
@@ -30,6 +31,7 @@ namespace origo::hub
                 ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
             std::optional<rhi::AdapterRequest> adapter;
             bool diagnostics = false;
+            std::optional<Choice> console;
         };
 
         Options Parse(int argc, char** argv)
@@ -52,6 +54,12 @@ namespace origo::hub
                     options.adapter = rhi::ParseAdapterRequest(argv[i]);
                     core::Require(options.adapter.has_value(), "invalid adapter identity");
                 }
+                else if (arg == "--console")
+                {
+                    core::Require(!options.console && ++i < argc,
+                                  "expected one --console list|interactive|watch");
+                    options.console = ParseConsoleMode(argv[i]);
+                }
                 else if (arg == "--window-diagnostics")
                 {
                     options.diagnostics = true;
@@ -61,6 +69,8 @@ namespace origo::hub
                     throw std::runtime_error("unknown Hub argument: " + std::string(arg));
                 }
             }
+            core::Require(!options.console || !options.diagnostics,
+                          "--window-diagnostics requires a window");
             return options;
         }
 
@@ -322,13 +332,19 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string_view(argv[1]) == "--help")
     {
         std::cout << "Usage: origo-hub [--backend vulkan|d3d12] [--adapter <uuid|luid:hex>] "
-                     "[--window-diagnostics]\n";
+                     "[--window-diagnostics | --console list|interactive|watch]\n";
         return 0;
     }
     const char* stage = "arguments";
     try
     {
         const auto options = Parse(argc, argv);
+        if (options.console)
+        {
+            stage = "console";
+            const auto result = RunConsole({*options.console, options.backend, options.adapter});
+            return result.cancelled && !result.exitCode ? 130 : result.exitCode;
+        }
         stage = "settings";
         const auto directory = origo::platform::GetExecutableDirectory();
         if (const auto* error = std::get_if<std::error_code>(&directory))
@@ -353,7 +369,7 @@ int main(int argc, char** argv)
                          {
                              std::cerr << preferences.warning << std::endl;
                          }
-                         stage = IsViewer(request.choice) ? "Viewer" : "Sandbox";
+                         stage = ApplicationName(request.choice);
                          const auto command = MakeCommand(request, options.diagnostics);
                          std::cout << "Hub launch " << command.Preview() << std::endl;
                          return command.Run();

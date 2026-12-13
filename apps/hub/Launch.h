@@ -20,7 +20,10 @@ namespace origo::hub
         Fixture,
         Clear,
         Triangle,
-        Menu
+        Menu,
+        List,
+        Interactive,
+        Watch
     };
 
     struct Request
@@ -35,16 +38,19 @@ namespace origo::hub
         bool operator==(const Request&) const = default;
     };
 
+    [[nodiscard]] bool IsConsole(Choice choice);
+    [[nodiscard]] const char* ApplicationName(Choice choice);
     [[nodiscard]] bool IsViewer(Choice choice);
     [[nodiscard]] bool IsShot(Choice choice);
     [[nodiscard]] const char* Title(Choice choice);
     [[nodiscard]] const char* BackendName(rhi::BackendKind backend);
     [[nodiscard]] bool Available(rhi::BackendKind backend);
 
-    // The same owned tokens drive validation, the linked entry point and PowerShell export.
+    // Window entry points consume the exported arguments. Console tasks use the typed
+    // request directly and export an equivalent standalone Hub invocation.
     struct Command
     {
-        bool viewer;
+        Request request;
         std::vector<std::string> arguments;
 
         [[nodiscard]] std::string Error() const;
