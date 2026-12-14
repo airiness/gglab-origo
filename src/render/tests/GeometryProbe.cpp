@@ -6,21 +6,15 @@ namespace origo::render::test
 {
     namespace rg = rendergraph;
 
-    rg::CaptureRequest GeometryProbe::AddPass(
-        rg::Graph& graph, detail::ScenePasses& passes, const detail::SceneRootBinding& binding,
-        rg::BufferVersion constants,
-        const std::array<rg::BufferVersion, detail::kSceneTables.size()>& versions,
-        const detail::SceneTableViews& views, detail::GeometrySource geometry) const
+    rg::CaptureRequest GeometryProbe::AddPass(rg::Graph& graph, detail::ScenePasses& passes,
+                                              const detail::PreparedSceneView& view,
+                                              detail::GeometrySource geometry) const
     {
         constexpr auto compute = rhi::PipelineStage::ComputeShader;
         constexpr rg::AccessUse srv{rg::Usage::ShaderResource, compute};
         constexpr rhi::BufferRange range{0, sizeof(SceneTestAbi::GeometryProbeResult)};
         const auto pass = graph.AddPass("Probe geometry", rg::PassKind::Compute);
-        const auto read = [&](size_t i)
-        { return graph.Read(pass, versions[i], srv, views[i].GetRange()); };
-        const auto constant =
-            graph.Read(pass, constants, {rg::Usage::ConstantBuffer, compute}, binding.GetSlice());
-        const auto command = binding.Bind(constant, {read(0), read(1), read(2), read(3)});
+        const auto command = view.Read(graph, pass, compute, compute);
         const auto input = graph.Read(pass, geometry.version, srv, geometry.range);
         const auto output = graph.Write(
             pass,

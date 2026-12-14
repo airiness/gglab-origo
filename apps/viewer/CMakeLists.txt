@@ -55,10 +55,34 @@ endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    add_executable(origo-viewer-work-tests tests/CourtyardWorkTests.cpp)
+    target_link_libraries(origo-viewer-work-tests PRIVATE origo::viewer
+        origo_render_work_test_support origo_rhi_result_test_support)
+    origo_set_msvc_options(origo-viewer-work-tests)
+    set_property(TARGET origo-viewer-work-tests PROPERTY FOLDER "Tests/Viewer")
+    add_dependencies(origo-viewer-work-tests origo-viewer-shaders)
+    if(ORIGO_ENABLE_D3D12)
+        origo_deploy_agility_sdk(origo-viewer-work-tests)
+    endif()
+    origo_source_tree(origo-viewer-work-tests .)
+    get_target_property(testShaders render-scene-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
     foreach(backend IN ITEMS Vulkan D3D12)
         string(TOUPPER "${backend}" backendUpper)
         if(ORIGO_ENABLE_${backendUpper})
             string(TOLOWER "${backend}" backendName)
+            set(workTest "origo-viewer-courtyard-work-${backendName}")
+            add_test(NAME ${workTest} COMMAND "${CMAKE_COMMAND}" -E env
+                "$<SHELL_PATH:$<TARGET_FILE:origo-viewer-work-tests>>" "${backendName}"
+                "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders" "${testShaders}/SceneTestShaders")
+            set_tests_properties(${workTest} PROPERTIES LABELS "gpu;viewer" TIMEOUT 45)
+            if(backendName STREQUAL "vulkan")
+                set_tests_properties(${workTest} PROPERTIES
+                    ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
+                    FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
+            elseif(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+                set_tests_properties(${workTest} PROPERTIES ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
+                    FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
+            endif()
             set(testName "origo-viewer-offscreen-${backendName}")
             add_test(NAME ${testName} COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_offscreen_check.py"
@@ -78,6 +102,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
                 SKIP_RETURN_CODE 77 TIMEOUT 60)
         endif()
     endforeach()
+else()
+    origo_exclude_sources(tests/CourtyardWorkTests.cpp)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support

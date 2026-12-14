@@ -50,7 +50,22 @@ namespace origo::viewer
             std::_Exit(EXIT_FAILURE);
         }
 
-        render::SceneCloseResult FinishSession(render::SceneSession& session, rhi::Queue& queue)
+        render::SceneSettlement Collect(render::SceneSession& session,
+                                        std::vector<render::SceneProbeResult>& probes)
+        {
+            auto result = session.Poll();
+            std::ranges::move(result.probes, std::back_inserter(probes));
+            core::Require(result.geometryWork.empty(), "Unexpected offscreen work observation");
+            if (result.settlement.diagnostic &&
+                result.settlement.diagnostic->kind == ErrorKind::Terminal)
+            {
+                throw std::runtime_error(FormatError(*result.settlement.diagnostic));
+            }
+            return std::move(result.settlement);
+        }
+
+        render::SceneCloseResult FinishSession(render::SceneSession& session, rhi::Queue& queue,
+                                               std::exception_ptr& failure)
         try
         {
             const auto deadline = Clock::now() + kTimeout;
@@ -80,11 +95,26 @@ namespace origo::viewer
                         std::this_thread::sleep_for(kRetryInterval);
                     }
                 }
-                else if (closed.settlement.cancellationPending || !closed.settlement.probesPending)
+                else if (closed.settlement.cancellationPending ||
+                         (!closed.settlement.probesPending &&
+                          !closed.settlement.geometryWorkPending))
                 {
                     std::this_thread::sleep_for(kRetryInterval);
                 }
-                static_cast<void>(session.Poll());
+                try
+                {
+                    std::vector<render::SceneProbeResult> late;
+                    Collect(session, late);
+                    core::Require(late.empty(),
+                                  "A required scene probe was only collected during close");
+                }
+                catch (...)
+                {
+                    if (!failure)
+                    {
+                        failure = std::current_exception();
+                    }
+                }
                 closed = session.Close();
             }
             return closed;
@@ -96,17 +126,6 @@ namespace origo::viewer
         catch (...)
         {
             StopWithPendingWork("unexpected failure settling the scene session");
-        }
-
-        void Collect(render::SceneSession& session, std::vector<render::SceneProbeResult>& probes)
-        {
-            auto result = session.Poll();
-            if (result.settlement.diagnostic &&
-                result.settlement.diagnostic->kind == ErrorKind::Terminal)
-            {
-                throw std::runtime_error(FormatError(*result.settlement.diagnostic));
-            }
-            std::ranges::move(result.probes, std::back_inserter(probes));
         }
 
         render::ScenePublishReceipt Publish(render::SceneSession& session,
@@ -392,7 +411,8 @@ namespace origo::viewer
             const auto deadline = Clock::now() + kTimeout;
             for (;;)
             {
-                auto result = session.SubmitView(view, probes, true);
+                auto result = session.SubmitView(
+                    {.view = view, .probes = probes, .includeGraphDiagnostics = true});
                 if (auto* receipt = std::get_if<render::SceneViewReceipt>(&result))
                 {
                     return std::move(*receipt);
@@ -404,10 +424,13 @@ namespace origo::viewer
                 {
                     throw std::runtime_error("submit offscreen view: " + FormatError(error));
                 }
-                const auto polled = session.Poll();
-                if (polled.settlement.pendingPoint)
+                // Offscreen views finish checking each submission before requesting another.
+                std::vector<render::SceneProbeResult> late;
+                const auto settlement = Collect(session, late);
+                core::Require(late.empty(), "Unexpected probe from an earlier offscreen view");
+                if (settlement.pendingPoint)
                 {
-                    Wait(queue, *polled.settlement.pendingPoint);
+                    Wait(queue, *settlement.pendingPoint);
                 }
             }
         }
@@ -543,10 +566,11 @@ namespace origo::viewer
                 }
                 records.push_back({{"x", sample.x}, {"y", sample.y}, {"rgba", actual}});
             }
-            auto polled = session.Poll();
-            core::Require(!polled.settlement.diagnostic && polled.probes.size() == probes.size(),
+            std::vector<render::SceneProbeResult> delivered;
+            const auto settlement = Collect(session, delivered);
+            core::Require(!settlement.diagnostic && delivered.size() == probes.size(),
                           "Scene probes did not settle with the rendered publication");
-            for (const auto& probe : polled.probes)
+            for (const auto& probe : delivered)
             {
                 core::Require(probe.publication.sequence == publication.sequence &&
                                   std::holds_alternative<render::SceneProbeValue>(probe.value),
@@ -616,7 +640,7 @@ namespace origo::viewer
             Wait(queue, pure.point);
             auto lit = view;
             lit.directionalLight = render::SceneDirectionalLight{};
-            const auto rejectedLight = session.SubmitView(lit);
+            const auto rejectedLight = session.SubmitView({.view = lit});
             const auto* failure = std::get_if<render::SceneSessionError>(&rejectedLight);
             const auto* lightingError =
                 failure ? std::get_if<render::SceneError>(&failure->cause) : nullptr;
@@ -695,7 +719,7 @@ namespace origo::viewer
             const auto metadata = Take(scene.CreateGeometry({3, 1, {}, {}, metadataSections}));
             const auto missing = Take(scene.CreateInstance({metadata}));
             const auto before = session.GetState();
-            const auto rejected = session.SubmitView(view);
+            const auto rejected = session.SubmitView({.view = view});
             const auto* error = std::get_if<render::SceneSessionError>(&rejected);
             const auto* cause = error ? std::get_if<render::SceneError>(&error->cause) : nullptr;
             core::Require(cause && error->kind == ErrorKind::InvalidWork &&
@@ -712,7 +736,7 @@ namespace origo::viewer
                 auto first = SubmitView(session, queue, view);
                 auto second = SubmitView(session, queue, view);
                 Wait(queue, second.publication.point);
-                const auto blocked = session.SubmitView(view);
+                const auto blocked = session.SubmitView({.view = view});
                 const auto* full = std::get_if<render::SceneSessionError>(&blocked);
                 core::Require(full && full->kind == ErrorKind::Retry &&
                                   std::get<render::SceneError>(full->cause).field == "colorSlots" &&
@@ -794,7 +818,7 @@ namespace origo::viewer
             {
                 failure = std::current_exception();
             }
-            const auto closed = FinishSession(*session, device.GetGraphicsQueue());
+            const auto closed = FinishSession(*session, device.GetGraphicsQueue(), failure);
             session.reset();
             if (closed.status == render::SceneCloseStatus::Faulted)
             {
@@ -836,7 +860,7 @@ namespace origo::viewer
                 [&](render::SceneSession& session)
                 {
                     const auto before = session.GetState();
-                    const auto rejected = session.SubmitView(view);
+                    const auto rejected = session.SubmitView({.view = view});
                     const auto* error = std::get_if<render::SceneSessionError>(&rejected);
                     const auto* cause =
                         error ? std::get_if<render::SceneResidencyError>(&error->cause) : nullptr;

@@ -1,3 +1,5 @@
+#include <origo/render/test/FixedWorkFixture.h>
+
 #include "shaders/SceneLayout.h"
 
 #include <origo/core/BinaryFile.h>
@@ -41,7 +43,7 @@ namespace
         return std::move(*bytes);
     }
 
-    void CheckHandoff(const SceneShaderArtifacts& shaders)
+    void CheckHandoff(const SceneShaderArtifacts& shaders, const std::filesystem::path& directory)
     {
         rhi::test::TestDevice backend{rhi::BindlessDesc{64, 8}};
         auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
@@ -110,7 +112,8 @@ namespace
                 {
                     rhi::test::AllocationCounter counter(
                         backend, backend.GetLastSubmittedValue() + 1, viewCounts);
-                    return session->SubmitView({.extent = {16, 16}}, {}, true);
+                    return session->SubmitView(
+                        {.view = {.extent = {16, 16}}, .includeGraphDiagnostics = true});
                 }());
             std::cout << "Geometry uploads: " << frame.raster.geometryUploads
                       << ", allocations after enqueue: " << viewCounts.afterEnqueue << '\n';
@@ -121,6 +124,61 @@ namespace
                     "Geometry residency and reader handoff must not allocate after enqueue");
             backend.Complete(frame.publication.point);
         }
+        const test::FixedWorkFixture work(backend.GetDevice(), directory);
+        test::FixedWorkFixture::SetBudget(*session, 16);
+        rhi::test::AllocationCounts combined;
+        const auto observed =
+            Take(
+                [&]
+                {
+                    rhi::test::AllocationCounter counter(
+                        backend, backend.GetLastSubmittedValue() + 1, combined);
+                    return work.Submit(*session, {{.extent = {16, 16}}, requests, true});
+                }())
+                .publication;
+        Require(combined.beforeEnqueue && combined.afterEnqueue == 0,
+                "A mixed observation allocated after successful enqueue");
+        value.serialLow = static_cast<uint32_t>(observed.sequence);
+        const SceneAbi::WorkItem item{instance.GetSlot(), 0, instance.GetGeneration(),
+                                      geometry.GetGeneration()};
+        const auto ids = backend.GetReadbackIds().last(2);
+        backend.SetReadbackBytes(ids[1], core::Bytes(item));
+        backend.SetReadbackBytes(ids[0], core::Bytes(value));
+        backend.Complete(observed.point);
+        const auto closing = session->Close();
+        Require(!closing.canDestroy && !closing.settlement.pendingPoint &&
+                    closing.settlement.geometryWorkPending && closing.settlement.probesPending,
+                "Close consumed a completed observation");
+        const auto failed = [&]
+        {
+            rhi::test::AllocationCounts delivery;
+            rhi::test::AllocationCounter counter(backend, backend.GetLastSubmittedValue(),
+                                                 delivery);
+            counter.FailNextAllocationOfSize(sizeof(GeometryWorkItem));
+            return session->Poll();
+        }();
+        Require(failed.probes.empty() && failed.geometryWork.empty() &&
+                    failed.settlement.probesPending && failed.settlement.geometryWorkPending &&
+                    failed.settlement.diagnostic &&
+                    failed.settlement.diagnostic->kind == SceneSessionErrorKind::Retry &&
+                    std::get<SceneError>(failed.settlement.diagnostic->cause).kind ==
+                        SceneErrorKind::OutOfMemory &&
+                    backend.GetMapAttempts() == 1,
+                "Poll lost a group or mapped a probe before preparing work delivery");
+        const auto retry = session->Poll();
+        Require(
+            retry.probes.size() == 1 && retry.geometryWork.size() == 1 &&
+                Take(retry.probes.front().value).geometry == geometry &&
+                Take(retry.geometryWork.front().fixed) ==
+                    std::vector<GeometryWorkItem>{{instance.GetSlot(), 0, instance.GetGeneration(),
+                                                   geometry.GetGeneration()}} &&
+                retry.probes.front().publication.sequence == observed.sequence &&
+                retry.geometryWork.front().publication.sequence == observed.sequence,
+            "Retry lost an observation after the second allocation failed");
+        const auto again = session->Poll();
+        Require(again.probes.empty() && again.geometryWork.empty() && backend.GetMapAttempts() == 3,
+                "Retry delivered an observation twice");
+        std::cout << "Mixed handoff allocations after enqueue: " << combined.afterEnqueue << '\n';
         Require(session->Close().canDestroy && !backend.HasBackendViolations(),
                 "The published scene must close without abandoning resources");
     }
@@ -128,7 +186,7 @@ namespace
 
 int main(int argc, char** argv)
 {
-    Require(argc == 2, "Expected scene shader directory");
+    Require(argc == 3, "Expected scene and test shader directories");
     const std::filesystem::path directory(argv[1]);
     const auto clear = Load(directory / "ClearSceneTable.orsc");
     const auto scatter = Load(directory / "ScatterSceneTable.orsc");
@@ -136,6 +194,6 @@ int main(int argc, char** argv)
     const auto geometry = Load(directory / "Geometry.orsc");
     const auto composite = Load(directory / "Composite.orsc");
     const auto clearGeometry = Load(directory / "ClearGeometry.orsc");
-    CheckHandoff({clear, scatter, probe, geometry, composite, clearGeometry});
+    CheckHandoff({clear, scatter, probe, geometry, composite, clearGeometry}, argv[2]);
     return EXIT_SUCCESS;
 }

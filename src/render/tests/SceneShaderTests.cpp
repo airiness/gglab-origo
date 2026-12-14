@@ -3,6 +3,8 @@
 #include <SceneShaders/ClearGeometry.h>
 #include <SceneShaders/ClearSceneTable.h>
 #include <SceneShaders/Geometry.h>
+#include <SceneTestShaders/BuildFixedWork.h>
+#include <SceneTestShaders/ClearFixedWork.h>
 #include <SceneTestShaders/ProbeGeometry.h>
 #include <SceneShaders/ProbeScene.h>
 #include <SceneShaders/ScatterSceneTable.h>
@@ -22,6 +24,12 @@ namespace
     using namespace origo::shader::ids::SceneShaders;
     namespace ProbeGeometry = origo::shader::ids::SceneTestShaders::ProbeGeometry;
 
+    namespace BuildFixedWork = origo::shader::ids::SceneTestShaders::BuildFixedWork;
+    namespace ClearFixedWork = origo::shader::ids::SceneTestShaders::ClearFixedWork;
+    static_assert(sizeof(SceneAbi::WorkItem) == 16);
+    static_assert(BuildFixedWork::kDefaultComputePassSizeBytes == 144);
+    static_assert(BuildFixedWork::kDefaultComputePushSizeBytes == 16);
+    static_assert(ClearFixedWork::kDefaultComputePushSizeBytes == 16);
     static_assert(sizeof(SceneAbi::GeometryRecord) == 48);
     static_assert(sizeof(SceneAbi::GeometryUpdate) == 64);
     static_assert(sizeof(SceneAbi::GeometryClearRecord) == 16);
@@ -100,6 +108,14 @@ int main(int argc, char** argv)
         CheckProgram(std::filesystem::path(argv[3]) / "ProbeGeometry.orsc",
                      {ProbeGeometry::kProgramId, ProbeGeometry::kLayoutSignature}, profile, binding,
                      std::array{ProbeGeometry::kDefaultVariantId}, "probeGeometry", false);
+        CheckProgram(std::filesystem::path(argv[3]) / "BuildFixedWork.orsc",
+                     {BuildFixedWork::kProgramId, BuildFixedWork::kLayoutSignature}, profile,
+                     binding, std::array{BuildFixedWork::kDefaultVariantId}, "buildFixedWork",
+                     true);
+        CheckProgram(std::filesystem::path(argv[3]) / "ClearFixedWork.orsc",
+                     {ClearFixedWork::kProgramId, ClearFixedWork::kLayoutSignature}, profile,
+                     binding, std::array{ClearFixedWork::kDefaultVariantId}, "clearFixedWork",
+                     true);
         CheckProgram(directory / "ProbeScene.orsc",
                      {ProbeScene::kProgramId, ProbeScene::kLayoutSignature}, profile, binding,
                      probeVariants, "probeScene", false);

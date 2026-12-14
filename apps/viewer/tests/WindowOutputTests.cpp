@@ -220,7 +220,9 @@ namespace origo::viewer
         {
             const auto probes = scene.GetProbeRequests();
             render::SceneViewDesc view{.extent = {32, 16}};
-            auto frameA = Take(session->SubmitView(view, std::span(probes).first(1), true));
+            auto frameA = Take(session->SubmitView({.view = view,
+                                                    .probes = std::span(probes).first(1),
+                                                    .includeGraphDiagnostics = true}));
             const auto a = frameA.publication;
             const auto aColor = frameA.color.GetContentRevision();
             output.Render(*session, std::move(frameA), true);
@@ -230,7 +232,8 @@ namespace origo::viewer
                           "A did not present");
 
             view.worldToView[3].x = 1;
-            auto frameB = Take(session->SubmitView(view, {}, true));
+            auto frameB =
+                Take(session->SubmitView({.view = view, .includeGraphDiagnostics = true}));
             const auto b = frameB.publication;
             fixture.SkipNextAcquire(rhi::AcquireStatus::NotReady);
             output.Render(*session, std::move(frameB), true);
@@ -250,12 +253,13 @@ namespace origo::viewer
 
             // Completing the producer alone must not release the color still read by A's output.
             fixture.Complete(a.point);
-            const auto blocked = session->SubmitView(view);
+            const auto blocked = session->SubmitView({.view = view});
             const auto* retry = std::get_if<render::SceneSessionError>(&blocked);
             core::Require(retry && retry->kind == render::SceneSessionErrorKind::Retry,
                           "A's color was not protected by the in-flight output point");
             fixture.Complete(aOutputPoint);
-            auto frameC = Take(session->SubmitView(view, {}, true));
+            auto frameC =
+                Take(session->SubmitView({.view = view, .includeGraphDiagnostics = true}));
             const auto c = frameC.publication;
             const auto cColor = frameC.color.GetContentRevision();
             core::Require(c.revision == b.revision && cColor != aColor,
@@ -299,7 +303,7 @@ namespace origo::viewer
                           "Could not rebuild after out-of-date present");
             output.OnRebuilt();
             view.extent = {48, 20};
-            auto d = Take(session->SubmitView(view, {}, true));
+            auto d = Take(session->SubmitView({.view = view, .includeGraphDiagnostics = true}));
             fixture.RejectNextSubmit();
             CheckRejectedOutput(output, *session, std::move(d), "submit output submission");
             fixture.RejectNextSubmit();
@@ -308,7 +312,7 @@ namespace origo::viewer
             output.Settle();
             core::Require(!output.IsPending(), "Retry did not settle the acquired image");
             CheckOutput(output, c, cColor);
-            auto e = Take(session->SubmitView(view, {}, true));
+            auto e = Take(session->SubmitView({.view = view, .includeGraphDiagnostics = true}));
             const auto ePoint = e.publication.point;
             fixture.FailNextBegin();
             CheckRejectedOutput(output, *session, std::move(e), "record output submission");
@@ -317,7 +321,8 @@ namespace origo::viewer
                           "A preflight failure did not return the raw acquisition");
             CheckOutput(output, c, cColor);
             fixture.Complete(ePoint);
-            auto frameF = Take(session->SubmitView(view, {}, true));
+            auto frameF =
+                Take(session->SubmitView({.view = view, .includeGraphDiagnostics = true}));
             const auto f = frameF.publication;
             const auto fColor = frameF.color.GetContentRevision();
             output.Render(*session, std::move(frameF), true);

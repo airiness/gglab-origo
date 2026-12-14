@@ -23,12 +23,15 @@ namespace origo::rhi::test
         AllocationCounter(const AllocationCounter&) = delete;
         AllocationCounter& operator=(const AllocationCounter&) = delete;
 
-        static void Record() noexcept;
+        // Inject a single failed allocation of the specified size while this counter is active.
+        void FailNextAllocationOfSize(size_t bytes) { m_FailSize = bytes; }
+        static void Record(size_t bytes);
 
     private:
         const TestDevice& m_Device;
         uint64_t m_SubmissionValue;
         size_t m_PresentAttempts;
         AllocationCounts& m_Counts;
+        size_t m_FailSize = 0;
     };
 }

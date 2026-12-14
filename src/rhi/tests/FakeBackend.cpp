@@ -152,7 +152,17 @@ namespace origo::rhi::fake
                     return RhiError{"map readback", "the range exceeds the fake buffer"};
                 }
                 auto bytes = std::span(memory).subspan(static_cast<size_t>(offset), size);
-                if (gpu.nextReadbackBytes)
+                if (auto data = gpu.readbackData.find(resource.GetId());
+                    data != gpu.readbackData.end())
+                {
+                    if (data->second.size() != size)
+                    {
+                        return RhiError{"map readback", "incorrect scripted resource size"};
+                    }
+                    std::ranges::copy(data->second, bytes.begin());
+                    gpu.readbackData.erase(data);
+                }
+                else if (gpu.nextReadbackBytes)
                 {
                     if (gpu.nextReadbackBytes->size() != size)
                     {
@@ -968,6 +978,10 @@ namespace origo::rhi::fake
                 if (auto planned = gpu.Record(Operation::CreateBuffer))
                 {
                     return TakeError(std::move(*planned));
+                }
+                if (desc.memoryUsage == MemoryUsage::Readback)
+                {
+                    gpu.readbackIds.push_back(buffer->resource.GetId());
                 }
                 return buffer;
             }

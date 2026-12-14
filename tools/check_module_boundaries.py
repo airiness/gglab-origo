@@ -16,6 +16,7 @@ MODULES = tuple(Path(path) for path in (
     "apps/hub", "apps/sandbox", "apps/shader-sample", "apps/viewer",
 ))
 SHARED_TEST_ROOTS = (
+    Path("src/render/tests/support/include/origo/render/test"),
     Path("src/rhi/tests/support/include/origo/rhi/test"),
     Path("src/rhi/tests/bindless/shaders"),
 )

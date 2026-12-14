@@ -1,6 +1,6 @@
 #pragma once
 
-#include "SceneFrameStorage.h"
+#include "PreparedSceneView.h"
 #include "SceneGeometry.h"
 
 #include <origo/render/SceneShaderArtifacts.h>
@@ -28,19 +28,9 @@ namespace origo::render::detail
 
     class SceneRaster
     {
-        struct ViewBuffer
-        {
-            explicit ViewBuffer(rhi::OwnedBuffer buffer);
-            rhi::OwnedBuffer owner;
-            rendergraph::ImportedResource imported;
-        };
-
     public:
         struct Frame
         {
-            std::optional<rendergraph::BufferVersion> viewConstants;
-            std::unique_ptr<ViewBuffer> constants;
-            std::optional<SceneRootBinding> root;
             std::shared_ptr<SceneColorStorage> color;
             SceneRasterStats stats{};
         };
@@ -51,10 +41,8 @@ namespace origo::render::detail
         [[nodiscard]] std::variant<std::monostate, SceneError, rhi::RhiError>
         AddPass(Frame& frame, rendergraph::Graph& graph,
                 std::vector<rendergraph::ImportBinding>& imports, ScenePasses& passes,
-                const SceneViewDesc& view, std::span<const RasterInstance> instances,
-                const std::optional<GeometrySource>& geometry, const SceneTableViews& views,
-                const std::array<rendergraph::BufferVersion, kSceneTables.size()>& versions,
-                const SceneTableAllocations& tables, uint64_t revision, uint64_t sequence);
+                const PreparedSceneView& prepared, std::span<const RasterInstance> instances,
+                const std::optional<GeometrySource>& geometry);
 
         [[nodiscard]] std::variant<SceneCompositeResult, SceneError>
         AddCompositePass(rendergraph::Graph& graph,

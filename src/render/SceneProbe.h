@@ -1,9 +1,7 @@
 #pragma once
 
 #include "SceneFrameStorage.h"
-#include "ScenePasses.h"
-
-#include <deque>
+#include "SceneReadback.h"
 
 namespace origo::render::detail
 {
@@ -13,35 +11,11 @@ namespace origo::render::detail
         uint32_t sectionIndex;
     };
 
-    struct SceneProbeReadbacks
-    {
-        std::vector<rhi::OwnedBuffer> buffers;
-        std::vector<rendergraph::RecordedReadback> records;
-    };
-
-    class SceneProbe
-    {
-    public:
-        SceneProbe() = default;
-        SceneProbe(const SceneProbe&) = delete;
-        SceneProbe& operator=(const SceneProbe&) = delete;
-        SceneProbe(SceneProbe&&) = delete;
-        SceneProbe& operator=(SceneProbe&&) = delete;
-
-        // Call once per graph build. Keep queries valid through any recording attempt.
-        [[nodiscard]] std::optional<rhi::RhiError>
-        AddPasses(rendergraph::Graph& graph, std::vector<rendergraph::ImportBinding>& imports,
-                  ScenePasses& passes, rhi::Device& device, rhi::ComputePipelineHandle pipeline,
-                  const SceneRootBinding& binding,
-                  const std::array<rendergraph::BufferVersion, kSceneTables.size()>& versions,
-                  const SceneTableViews& views, std::span<const SceneProbeQuery> queries);
-
-        // Transfer the buffer owners after submission to keep the recorded readbacks alive.
-        void TransferBuffers(std::vector<rhi::OwnedBuffer>& buffers) noexcept;
-
-    private:
-        std::vector<rhi::OwnedBuffer> m_Buffers;
-        // Import bindings refer to these owners through recording and batch settlement.
-        std::deque<rendergraph::ImportedResource> m_Imports;
-    };
+    [[nodiscard]] std::optional<rhi::RhiError>
+    AddSceneProbes(SceneReadbackCopies& copies, rendergraph::Graph& graph,
+                   std::vector<rendergraph::ImportBinding>& imports, ScenePasses& passes,
+                   rhi::Device& device, rhi::ComputePipelineHandle pipeline,
+                   const SceneRootBinding& binding,
+                   const std::array<rendergraph::BufferVersion, kSceneTables.size()>& versions,
+                   const SceneTableViews& views, std::span<const SceneProbeQuery> queries);
 }

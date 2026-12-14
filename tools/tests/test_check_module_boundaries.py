@@ -8,6 +8,8 @@ from tools.check_module_boundaries import check_includes
 class TestHeaderBoundaries(unittest.TestCase):
     def test_test_only_exports(self):
         graph = Path("src/rendergraph")
+        render = Path("src/render")
+        viewer = Path("apps/viewer")
         rhi = Path("src/rhi")
         sample = Path("apps/shader-sample")
         test_device = rhi / "tests/support/include/origo/rhi/test/TestDevice.h"
@@ -15,6 +17,9 @@ class TestHeaderBoundaries(unittest.TestCase):
         private_test = rhi / "tests/bindless/DrawProbeSupport.h"
         public = rhi / "include/origo/rhi/Device.h"
         cases = (
+            (viewer, "tests/CourtyardWorkTests.cpp", "origo/render/test/FixedWorkFixture.h", None),
+            (viewer, "WindowHost.cpp", "origo/render/test/FixedWorkFixture.h", "test-only"),
+            (viewer, "tests/CourtyardWorkTests.cpp", "SceneSessionTestAccess.h", "private"),
             (graph, "Execution.cpp", "origo/rhi/test/TestDevice.h", "test-only"),
             (graph, "include/origo/rendergraph/Execution.h",
              "origo/rhi/test/TestDevice.h", "test-only"),
@@ -31,6 +36,8 @@ class TestHeaderBoundaries(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             targets = dict.fromkeys((test_device, shader_abi, private_test, public), rhi)
+            targets[render / "tests/support/include/origo/render/test/FixedWorkFixture.h"] = render
+            targets[render / "tests/SceneSessionTestAccess.h"] = render
             for target in targets:
                 (root / target).parent.mkdir(parents=True, exist_ok=True)
                 (root / target).touch()

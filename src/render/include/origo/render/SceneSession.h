@@ -18,6 +18,12 @@ namespace origo::rhi
 
 namespace origo::render
 {
+    namespace detail
+    {
+        struct FixedGeometryWork;
+        struct SceneSessionTestAccess;
+    }
+
     struct SceneSessionState
     {
         uint64_t sceneId;
@@ -50,6 +56,14 @@ namespace origo::render
         uint32_t sectionIndex;
     };
 
+    struct SceneViewRequest
+    {
+        SceneViewDesc view;
+        // Borrowed until SubmitView returns.
+        std::span<const SceneProbeRequest> probes{};
+        bool includeGraphDiagnostics = false;
+    };
+
     enum class SceneProbeStatus
     {
         None,
@@ -70,11 +84,19 @@ namespace origo::render
         SceneGraphDiagnosticsResult graphDiagnostics{};
     };
 
+    enum class GeometryWorkObservationStatus
+    {
+        None,
+        Submitted,
+        BudgetFull
+    };
+
     struct SceneViewReceipt
     {
         ScenePublishReceipt publication;
         SceneColor color;
         SceneRasterStats raster;
+        GeometryWorkObservationStatus geometryWorkStatus = GeometryWorkObservationStatus::None;
     };
 
     struct SceneProbeValue
@@ -95,10 +117,30 @@ namespace origo::render
         std::variant<SceneProbeValue, SceneSessionError> value;
     };
 
+    struct GeometryWorkItem
+    {
+        uint32_t instanceSlot;
+        uint32_t sectionIndex;
+        uint32_t instanceGeneration;
+        uint32_t geometryGeneration;
+
+        bool operator==(const GeometryWorkItem&) const = default;
+    };
+
+    struct GeometryWorkResult
+    {
+        ScenePublishReceipt publication;
+        SceneViewDesc view;
+        glm::mat4 worldToClip;
+        // One slot per material map entry. A zero generation marks an unused slot.
+        std::variant<std::vector<GeometryWorkItem>, SceneSessionError> fixed;
+    };
+
     struct SceneSettlement
     {
         bool cancellationPending = false;
         bool probesPending = false;
+        bool geometryWorkPending = false;
         // The last submitted graphics point covers all earlier uses by the session.
         std::optional<rhi::SyncPoint> pendingPoint;
         std::optional<SceneSessionError> diagnostic;
@@ -108,6 +150,7 @@ namespace origo::render
     {
         SceneSettlement settlement;
         std::vector<SceneProbeResult> probes;
+        std::vector<GeometryWorkResult> geometryWork;
     };
 
     enum class SceneCloseStatus
@@ -157,24 +200,30 @@ namespace origo::render
         Publish(std::span<const SceneProbeRequest> probes = {},
                 bool includeGraphDiagnostics = false);
         [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
-        SubmitView(const SceneViewDesc& view, std::span<const SceneProbeRequest> probes = {},
-                   bool includeGraphDiagnostics = false);
+        SubmitView(const SceneViewRequest& request);
         [[nodiscard]] std::variant<SceneCompositeResult, SceneSessionError>
         AddCompositePass(rendergraph::Graph& graph,
                          std::vector<rendergraph::ImportBinding>& imports,
                          std::vector<rendergraph::PassCallback>& callbacks, SceneColor& color,
                          const SceneOutputTarget& target);
+        // Poll delivers completed observations once. If preparing the result storage fails,
+        // Retry leaves both types of observation pending for a subsequent call.
         [[nodiscard]] ScenePollResult Poll();
         // Stops publication on the first call. Retry after polling and any host-side wait.
         // An expired host wait leaves ownership in place until canDestroy is returned.
         [[nodiscard]] SceneCloseResult Close();
 
     private:
+        friend struct detail::SceneSessionTestAccess;
         struct Impl;
         explicit SceneSession(std::unique_ptr<Impl> impl);
+        [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
+        SubmitViewInternal(const SceneViewRequest& request,
+                           const detail::FixedGeometryWork* fixedWork);
         [[nodiscard]] std::variant<ScenePublishReceipt, SceneSessionError>
         PublishInternal(std::span<const SceneProbeRequest> probes, bool includeGraphDiagnostics,
-                        const SceneViewDesc* view, std::optional<SceneViewReceipt>* rendered);
+                        const SceneViewDesc* view, std::optional<SceneViewReceipt>* rendered,
+                        const detail::FixedGeometryWork* fixedWork = nullptr);
 
         std::unique_ptr<Impl> m_Impl;
     };

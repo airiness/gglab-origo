@@ -212,7 +212,7 @@ namespace origo::viewer
             {
                 const auto pending = Poll();
                 m_Settling = pending.cancellationPending || pending.probesPending ||
-                             pending.pendingPoint.has_value();
+                             pending.geometryWorkPending || pending.pendingPoint.has_value();
                 if (pending.diagnostic &&
                     pending.diagnostic->kind == render::SceneSessionErrorKind::Terminal)
                 {
@@ -268,7 +268,8 @@ namespace origo::viewer
                 {
                     view.directionalLight = kCourtyardLight;
                 }
-                auto result = m_Session->SubmitView(view, probes, m_Inspect);
+                auto result = m_Session->SubmitView(
+                    {.view = view, .probes = probes, .includeGraphDiagnostics = m_Inspect});
                 if (const auto* error = std::get_if<render::SceneSessionError>(&result))
                 {
                     using Kind = render::SceneSessionErrorKind;
@@ -427,6 +428,7 @@ namespace origo::viewer
                     }
                     m_Probes.push_back(std::move(probe));
                 }
+                core::Require(result.geometryWork.empty(), "Unexpected window work observation");
                 return std::move(result.settlement);
             }
 

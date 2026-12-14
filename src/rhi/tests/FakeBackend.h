@@ -155,6 +155,8 @@ namespace origo::rhi::fake
         std::vector<std::string> violations;
         // Supplies GPU result bytes for the next map when the fake cannot run a shader.
         std::optional<std::vector<std::byte>> nextReadbackBytes;
+        std::vector<uint64_t> readbackIds;
+        std::map<uint64_t, std::vector<std::byte>> readbackData;
         // The graphics timeline: the last submitted value and the last completed value.
         uint64_t submitted = 0;
         size_t presentAttempts = 0;

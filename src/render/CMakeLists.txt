@@ -48,7 +48,9 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
     if(TARGET origo_rhi AND TARGET origo_rendergraph)
         target_sources(origo_render PRIVATE SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp
             SceneGeometry.cpp SceneGeometry.h SceneGpuPrograms.cpp ScenePasses.h
-            SceneProbe.cpp SceneProbe.h SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
+            FixedGeometryWork.cpp FixedGeometryWork.h SceneReadback.cpp SceneReadback.h
+            SceneProbe.cpp SceneProbe.h PreparedSceneView.cpp PreparedSceneView.h
+            SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
         # The session test supplies CancelBatch at link time. Keep it in its own archive member.
         set_source_files_properties(SceneGpuCancellation.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
         add_library(origo_render_session STATIC SceneSession.cpp SceneSessionImpl.h)
@@ -66,7 +68,9 @@ endif()
 if(NOT (sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE)
         AND TARGET origo_rhi AND TARGET origo_rendergraph))
     origo_exclude_sources(SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp SceneGpuPrograms.cpp
-        SceneGeometry.cpp SceneGeometry.h ScenePasses.h SceneProbe.cpp SceneProbe.h
+        SceneGeometry.cpp SceneGeometry.h ScenePasses.h FixedGeometryWork.cpp FixedGeometryWork.h
+        SceneReadback.cpp SceneReadback.h SceneProbe.cpp SceneProbe.h
+        PreparedSceneView.cpp PreparedSceneView.h
         SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
     origo_exclude_sources(SceneSession.cpp SceneSessionImpl.h
         include/origo/render/SceneGraphDiagnostics.h include/origo/render/SceneResidency.h
@@ -85,6 +89,9 @@ else()
         tests/consumer/SceneTestSupport.h tests/SceneShaderTests.cpp tests/SceneFrameStorageTests.cpp
         tests/SceneGpuTests.cpp tests/shaders/programs.json tests/shaders/ReadSceneTableWords.slang
         tests/shaders/TableReadbackLayout.h tests/shaders/GeometryProbeLayout.h
+        tests/FixedWorkFixture.cpp tests/SceneSessionTestAccess.h
+        tests/support/include/origo/render/test/FixedWorkFixture.h tests/shaders/FixedWorkLayout.h
+        tests/shaders/BuildFixedWork.slang tests/shaders/ClearFixedWork.slang
         tests/shaders/ProbeGeometry.slang tests/GeometryProbe.h tests/GeometryProbe.cpp
         tests/SceneSessionTests.cpp
         tests/SceneSessionAllocationTests.cpp)

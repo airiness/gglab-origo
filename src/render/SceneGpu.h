@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FixedGeometryWork.h"
 #include "RenderSceneImpl.h"
 #include "SceneProbe.h"
 #include "SceneRaster.h"
@@ -23,7 +24,8 @@ namespace origo::render::detail
 
     struct SceneSubmissionData
     {
-        SceneProbeReadbacks probes;
+        SceneReadbacks readbacks;
+        glm::mat4 worldToClip{1};
         std::vector<rendergraph::CaptureReadback> captures;
     };
 
@@ -72,6 +74,7 @@ namespace origo::render::detail
         {
             explicit FrameGraph(SceneGpu& gpu);
             std::optional<SceneGeometry::Transaction> geometry;
+            std::optional<PreparedSceneView> view;
             std::optional<SceneRaster::Frame> raster;
             rendergraph::Graph graph;
             std::vector<rendergraph::ImportBinding> imports;
@@ -79,7 +82,7 @@ namespace origo::render::detail
             TableVersions versions;
             ScenePasses passes;
             std::array<std::optional<rendergraph::AccessToken>, kSceneTables.size()> clears;
-            SceneProbe probe;
+            SceneReadbackCopies copies;
             SceneUpdateCounts uploads{};
         };
 
@@ -128,6 +131,7 @@ namespace origo::render::detail
             std::optional<RenderScene::Impl::SceneCandidate> m_Candidate;
             std::optional<SceneReadToken> m_Read;
             std::optional<SceneViewDesc> m_View;
+            std::optional<FixedGeometryWork> m_FixedWork;
             uint64_t m_Revision = 0;
             uint64_t m_Sequence = 0;
             std::optional<PreparedSceneFrame> m_Frame;
@@ -162,9 +166,10 @@ namespace origo::render::detail
 
         // Convenience for a scene submission recorded and submitted in one call. A definite rejection is
         // returned after cancelling the batch. Explicit Work retains the batch for retry.
-        [[nodiscard]] SceneGpuPublishResult Publish(std::span<const SceneProbeQuery> queries,
-                                                    bool includeGraphDiagnostics = false,
-                                                    const SceneViewDesc* view = nullptr);
+        [[nodiscard]] SceneGpuPublishResult
+        Publish(std::span<const SceneProbeQuery> queries, bool includeGraphDiagnostics = false,
+                const SceneViewDesc* view = nullptr,
+                std::optional<FixedGeometryWork> fixedWork = {});
 
     private:
         friend struct SceneGpuTestAccess;

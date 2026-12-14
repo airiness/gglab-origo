@@ -1,3 +1,4 @@
+#include <origo/render/test/FixedWorkFixture.h>
 #include "GeometryProbe.h"
 #include "SceneGpu.h"
 #include "SceneShaderTarget.h"
@@ -164,12 +165,9 @@ namespace
     SceneAbi::ProbeResult ReadProbe(rhi::Device& device, const SceneSubmission& sceneSubmission,
                                     size_t probe)
     {
-        const auto& read = sceneSubmission.data->probes.records.at(probe);
-        // The copied output itself is the authoritative source for this query's result.
-        origo::core::Require(read.buffer ==
-                                 sceneSubmission.data->probes.buffers.at(probe).GetHandle(),
-                             "Unexpected readback order");
-        const auto mapping = Take(device.MapReadback(read.buffer, read.record));
+        const auto& read = sceneSubmission.data->readbacks.probes.at(probe);
+        origo::core::Require(read.record.has_value(), "Missing probe readback");
+        const auto mapping = Take(device.MapReadback(read.buffer.GetHandle(), *read.record));
         const auto bytes = mapping.GetBytes();
         SceneAbi::ProbeResult result;
         origo::core::Require(bytes.size() == sizeof(result), "Incorrect probe readback byte size");
@@ -212,7 +210,7 @@ namespace
                                  sceneSubmission.scatterDispatches, sceneSubmission.uploads[0],
                                  sceneSubmission.uploads[1], sceneSubmission.uploads[2],
                                  sceneSubmission.uploads[3], sceneSubmission.uploadBytes,
-                                 sceneSubmission.data->probes.records.size());
+                                 sceneSubmission.data->readbacks.probes.size());
         for (size_t table = 0; table < kSceneTables.size(); ++table)
         {
             std::cout << "  " << DescribeSceneTable(kSceneTables[table]).name << " targets:";
@@ -415,10 +413,9 @@ namespace origo::render::detail
         {
             std::unique_ptr<SceneGpu::FrameGraph> frame;
             CheckWork(work.Assemble(frame));
-            const auto& raster = frame->raster.value();
-            const std::array requests{probe.AddPass(
-                frame->graph, frame->passes, raster.root.value(), raster.viewConstants.value(),
-                frame->versions, frame->views, frame->geometry->GetSource().value())};
+            const std::array requests{probe.AddPass(frame->graph, frame->passes,
+                                                    frame->view.value(),
+                                                    frame->geometry->GetSource().value())};
             auto status = work.Compile(std::move(frame));
             if (!std::holds_alternative<std::monostate>(status))
             {
@@ -1191,6 +1188,97 @@ namespace
                                   {{8, 2, 3, 1}}, false));
     }
 
+    using FixedItems = std::vector<GeometryWorkItem>;
+
+    void CheckFixedGeometryWork(rhi::Device& device, const SceneShaderArtifacts& shaders,
+                                const test::FixedWorkFixture& work)
+    {
+        using origo::core::Require;
+        for (const uint32_t capacity : {1u, 63u, 64u, 65u})
+        {
+            auto scene = Take(RenderScene::Create({capacity, 1, 1, capacity}));
+            const auto session = std::get<std::unique_ptr<SceneSession>>(
+                SceneSession::Create(device, scene, shaders, 1024));
+            test::FixedWorkFixture::SetBudget(*session, capacity * 16);
+            FixedItems expected(capacity);
+            work.CheckFrame(*session, capacity, expected);
+            const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+            const auto cube = test::Cube();
+            const std::array sections{GeometrySection{0, 12, material}};
+            const auto mesh =
+                Take(scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), sections},
+                                          {cube.positions, cube.triangleIndices, cube.normals}));
+            InstanceId last{};
+            for (uint32_t i = 0; i < capacity; ++i)
+            {
+                last = Take(scene.CreateInstance({mesh, glm::mat4(1), i == capacity - 1}));
+            }
+            expected.back() = {capacity - 1, 0, last.GetGeneration(), mesh.GetGeneration()};
+            work.CheckFrame(*session, capacity, expected);
+            CheckEdit(scene.DestroyInstance(last));
+            expected.back() = {};
+            work.CheckFrame(*session, capacity, expected);
+            const auto reused = Take(scene.CreateInstance({mesh}));
+            Require(reused.GetSlot() == last.GetSlot() &&
+                        reused.GetGeneration() != last.GetGeneration(),
+                    "The deleted instance slot did not recycle");
+            expected.back().instanceSlot = capacity - 1;
+            expected.back().instanceGeneration = reused.GetGeneration();
+            expected.back().geometryGeneration = mesh.GetGeneration();
+            work.CheckFrame(*session, capacity, expected);
+            Require(session->Close().canDestroy, "Fixed work tail fixture did not settle");
+        }
+
+        // Growing the first instance must move its mapping past a live neighbor. Recycle
+        // the destination geometry slot first so the two generation fields cannot alias.
+        auto scene = Take(RenderScene::Create({2, 2, 2, 8}));
+        const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto accent = Take(scene.CreateMaterial({{0, 1, 0, 1}}));
+        const auto cube = test::Cube();
+        const auto addMesh = [&](std::span<const GeometrySection> sections)
+        {
+            return Take(scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), sections},
+                                             {cube.positions, cube.triangleIndices, cube.normals}));
+        };
+        const std::array single{GeometrySection{0, 12, material}};
+        const auto original = addMesh(single);
+        const auto retired = addMesh(single);
+        const auto first = Take(scene.CreateInstance({original}));
+        const auto neighbor = Take(scene.CreateInstance({original}));
+        const auto session = std::get<std::unique_ptr<SceneSession>>(
+            SceneSession::Create(device, scene, shaders, 2048));
+        test::FixedWorkFixture::SetBudget(*session, 128);
+        FixedItems expected(8);
+        expected[0] = {0, 0, first.GetGeneration(), original.GetGeneration()};
+        expected[1] = {1, 0, neighbor.GetGeneration(), original.GetGeneration()};
+        work.CheckFrame(*session, 2, expected);
+        CheckEdit(scene.DestroyGeometry(retired));
+        work.CheckFrame(*session, 2, expected);
+        const auto faces = test::Faces(material);
+        const auto replacement = addMesh(faces);
+        Require(replacement.GetSlot() == retired.GetSlot() &&
+                    replacement.GetGeneration() != first.GetGeneration(),
+                "Expected distinct instance and geometry generations");
+        CheckEdit(scene.SetInstanceGeometry(first, replacement));
+        expected[0] = {};
+        for (uint32_t i = 0; i < 6; ++i)
+        {
+            expected[2 + i] = {0, i, first.GetGeneration(), replacement.GetGeneration()};
+        }
+        work.CheckFrame(*session, 2, expected);
+        const std::array queries{SceneProbeRequest{first, 4}, SceneProbeRequest{neighbor, 0}};
+        CheckEdit(scene.SetMaterialOverride(first, 4, accent));
+        work.CheckFrame(*session, 2, expected, queries);
+        CheckEdit(scene.SetMaterialColor(accent, {0, 0, 1, 1}));
+        work.CheckFrame(*session, 2, expected, queries);
+        CheckEdit(scene.SetMaterialOverride(first, 4, {}));
+        work.CheckFrame(*session, 2, expected, queries);
+        CheckEdit(scene.SetRasterEnabled(first, false));
+        CheckEdit(scene.SetRasterEnabled(neighbor, false));
+        work.CheckFrame(*session, 2, FixedItems(8));
+        Require(session->Close().canDestroy, "Fixed work fixture did not settle");
+    }
+
     void CheckFixedMapBases(rhi::Device& device, const SceneShaderArtifacts& artifacts)
     {
         SharedScene setup(5);
@@ -1486,7 +1574,7 @@ namespace
             [&](const SceneSubmission& sceneSubmission, float x, Float4 sharedColor = kRed)
         {
             Wait(device, sceneSubmission.point);
-            origo::core::Require(sceneSubmission.data->probes.records.size() == queries.size(),
+            origo::core::Require(sceneSubmission.data->readbacks.probes.size() == queries.size(),
                                  "Expected one output for each probe query");
             const std::array ids{left, left, right, right};
             const std::array materials{red, green, red, blue};
@@ -1545,10 +1633,10 @@ namespace
             "upload zero bytes");
         check(unchanged, 6.0f);
         check(first, 1.0f);
-        origo::core::Require(first.data->probes.records.front().buffer !=
-                                     moved.data->probes.records.front().buffer &&
-                                 moved.data->probes.records.front().buffer !=
-                                     unchanged.data->probes.records.front().buffer,
+        origo::core::Require(first.data->readbacks.probes.front().buffer.GetHandle() !=
+                                     moved.data->readbacks.probes.front().buffer.GetHandle() &&
+                                 moved.data->readbacks.probes.front().buffer.GetHandle() !=
+                                     unchanged.data->readbacks.probes.front().buffer.GetHandle(),
                              "Each scene submission must hold independent readback storage");
         Report("No scene edits (left x=1, right x=6)", unchanged);
 
@@ -2115,6 +2203,7 @@ try
         CheckPublishedReuse(device, raster, reader.GetHandle(), tableReader.GetHandle(), false);
         CheckPublishedReuse(device, raster, reader.GetHandle(), tableReader.GetHandle(), true);
     }
+    CheckFixedGeometryWork(device, raster, test::FixedWorkFixture(device, argv[3]));
     CheckPublicPublication(device, artifacts);
     CheckEditBoundaries(device, artifacts);
     CheckFixedMapBases(device, artifacts);

@@ -16,11 +16,12 @@ namespace origo::render::detail
     }
 
     std::optional<rhi::RhiError>
-    SceneProbe::AddPasses(rg::Graph& graph, std::vector<rg::ImportBinding>& imports,
-                          ScenePasses& passes, rhi::Device& device,
-                          rhi::ComputePipelineHandle pipeline, const SceneRootBinding& binding,
-                          const std::array<rg::BufferVersion, kSceneTables.size()>& versions,
-                          const SceneTableViews& views, std::span<const SceneProbeQuery> queries)
+    AddSceneProbes(SceneReadbackCopies& copies, rg::Graph& graph,
+                   std::vector<rg::ImportBinding>& imports, ScenePasses& passes,
+                   rhi::Device& device, rhi::ComputePipelineHandle pipeline,
+                   const SceneRootBinding& binding,
+                   const std::array<rg::BufferVersion, kSceneTables.size()>& versions,
+                   const SceneTableViews& views, std::span<const SceneProbeQuery> queries)
     {
         if (queries.empty())
         {
@@ -37,7 +38,7 @@ namespace origo::render::detail
         const auto command = binding.Bind(constant, reads);
         std::vector<rg::ViewBinding> outputs;
         outputs.reserve(queries.size());
-        m_Buffers.reserve(queries.size());
+        copies.destinations.probes.reserve(queries.size());
         for (size_t i = 0; i < queries.size(); ++i)
         {
             const auto output =
@@ -51,31 +52,14 @@ namespace origo::render::detail
                                offsetof(SceneAbi::ProbeIndices, output), kProbeBytes,
                                sizeof(SceneAbi::ProbeResult)});
 
-            auto created = device.CreateReadbackBuffer(kProbeBytes.sizeBytes);
-            if (auto* error = std::get_if<rhi::RhiError>(&created))
+            auto readback =
+                copies.Add(graph, imports, passes, device, output.version, kProbeBytes.sizeBytes,
+                           "Scene probe readback", "Copy scene probe result");
+            if (auto* error = std::get_if<rhi::RhiError>(&readback))
             {
                 return std::move(*error);
             }
-            const auto handle =
-                m_Buffers.emplace_back(std::get<rhi::OwnedBuffer>(std::move(created))).GetHandle();
-            auto& owner = m_Imports.emplace_back(handle);
-            const auto host = graph.ImportBuffer("Scene probe readback", handle,
-                                                 {kProbeBytes.sizeBytes, rhi::MemoryUsage::Readback,
-                                                  rhi::BufferUsage::CopyDestination},
-                                                 owner.GetSnapshot());
-            rg::AddImportBinding(imports, {host.GetResourceIndex(), owner});
-            const auto copy = graph.AddPass("Copy scene probe result", rg::PassKind::Copy);
-            const auto source =
-                graph.Read(copy, output.version, {rg::Usage::CopySource}, kProbeBytes);
-            const auto target =
-                graph.Write(copy, host, {rg::Usage::CopyDestination}, kProbeBytes, kFull);
-            passes.Add(0, {copy, rg::CopyCallback{
-                                     [source, destination = target.token](rg::CopyContext& context)
-                                     {
-                                         static_cast<void>(context.CopyBuffer(
-                                             source, destination, {0, 0, kProbeBytes.sizeBytes}));
-                                     }}});
-            graph.Export(target.version, {rg::Usage::HostRead}, kProbeBytes);
+            copies.destinations.probes.push_back(std::get<SceneReadback>(std::move(readback)));
         }
         const auto outputCount = outputs.size();
         passes.Add(
@@ -97,10 +81,5 @@ namespace origo::render::detail
                      }
                  }}});
         return {};
-    }
-
-    void SceneProbe::TransferBuffers(std::vector<rhi::OwnedBuffer>& buffers) noexcept
-    {
-        m_Buffers.swap(buffers);
     }
 }

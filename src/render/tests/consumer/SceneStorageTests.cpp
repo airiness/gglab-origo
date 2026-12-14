@@ -81,6 +81,15 @@ namespace origo::render::test
                 core::Require(last[i].clear.groupsX == 2 && last[i].clear.tailThreads == 1,
                               "The final clear group must contain exactly one valid row");
             }
+            const auto fixed =
+                std::get<SceneTableAllocations>(PlanSceneTables({1, 1, 1, 4'194'240}, wide));
+            const auto tooMany =
+                std::get<SceneStorageError>(PlanSceneTables({4'194'241, 1, 1, 1}, wide));
+            core::Require(fixed[3].sizeBytes == 4'194'240ull * sizeof(SceneAbi::WorkItem) &&
+                              fixed[3].clear.groupsX == 65'535 &&
+                              tooMany.table == SceneTable::Instance &&
+                              tooMany.boundary == SceneStorageBoundary::Dispatch,
+                          "Fixed work initialization and generation must fit one dispatch each");
             const auto over =
                 std::get<SceneStorageError>(PlanSceneTables({1, 1, 1, 4'194'241}, wide));
             core::Require(over.table == SceneTable::MaterialMap &&

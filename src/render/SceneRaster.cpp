@@ -5,7 +5,6 @@
 #include <SceneShaders/Geometry.h>
 
 #include <origo/core/Bytes.h>
-#include <origo/core/CheckedArithmetic.h>
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
 #include <origo/shader/BindlessAbi.h>
@@ -15,9 +14,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <limits>
-#include <numbers>
 
 namespace origo::render
 {
@@ -143,37 +140,10 @@ namespace origo::render::detail
             return result;
         }
 
-        std::optional<SceneError> EncodeLight(SceneAbi::SceneViewConstants& constants,
-                                              const SceneDirectionalLight& light)
-        {
-            if (!math::IsFinite(light.towardLight) || light.towardLight == glm::vec3(0))
-            {
-                return SceneError{SceneErrorKind::InvalidScene, "prepare view", "lightDirection"};
-            }
-            if (!std::isfinite(light.ambient) || !std::isfinite(light.intensity) ||
-                light.ambient < 0 || light.intensity < 0 ||
-                static_cast<double>(light.ambient) + light.intensity >
-                    std::numeric_limits<float>::max())
-            {
-                return SceneError{SceneErrorKind::InvalidScene, "prepare view", "lightIntensity"};
-            }
-            const glm::vec3 direction(glm::normalize(glm::dvec3(light.towardLight)));
-            constants.lightDirectionIntensity = {
-                {direction.x, direction.y, direction.z, light.intensity}};
-            constants.ambientLight = light.ambient;
-            constants.lightEnabled = 1;
-            return {};
-        }
-
     }
 
     SceneColorStorage::SceneColorStorage(rhi::TextureDesc description, rhi::OwnedTexture owned)
         : desc(std::move(description)), texture(std::move(owned)), imported(texture.GetHandle())
-    {
-    }
-
-    SceneRaster::ViewBuffer::ViewBuffer(rhi::OwnedBuffer buffer)
-        : owner(std::move(buffer)), imported(owner.GetHandle())
     {
     }
 
@@ -267,39 +237,17 @@ namespace origo::render::detail
         return SceneError{SceneErrorKind::InUse, "acquire scene color", "colorSlots"};
     }
 
-    std::variant<std::monostate, SceneError, rhi::RhiError> SceneRaster::AddPass(
-        Frame& frame, rg::Graph& graph, std::vector<rg::ImportBinding>& imports,
-        ScenePasses& passes, const SceneViewDesc& view, std::span<const RasterInstance> instances,
-        const std::optional<GeometrySource>& geometry, const SceneTableViews& views,
-        const std::array<rg::BufferVersion, kSceneTables.size()>& versions,
-        const SceneTableAllocations& tables, uint64_t revision, uint64_t sequence)
+    std::variant<std::monostate, SceneError, rhi::RhiError>
+    SceneRaster::AddPass(Frame& frame, rg::Graph& graph, std::vector<rg::ImportBinding>& imports,
+                         ScenePasses& passes, const PreparedSceneView& prepared,
+                         std::span<const RasterInstance> instances,
+                         const std::optional<GeometrySource>& geometry)
     {
+        const auto& view = prepared.GetView();
         const auto extent = view.extent;
-        if (extent.width == 0 || extent.height == 0 || !math::IsFinite(view.worldToView) ||
-            !math::IsFinite(view.clearColor) || !(view.verticalFovRadians > 0.0f) ||
-            !(view.verticalFovRadians < std::numbers::pi_v<float>) ||
-            !std::isfinite(view.nearPlaneMeters) || view.nearPlaneMeters <= 0)
-        {
-            return SceneError{SceneErrorKind::InvalidScene, "prepare view", "view"};
-        }
-        const auto worldToClip =
-            math::PerspectiveReverseZInfinite(view.verticalFovRadians,
-                                              static_cast<float>(extent.width) /
-                                                  static_cast<float>(extent.height),
-                                              view.nearPlaneMeters) *
-            view.worldToView;
-        if (!math::IsFinite(worldToClip))
-        {
-            return SceneError{SceneErrorKind::InvalidScene, "prepare view", "projection"};
-        }
-        SceneAbi::SceneViewConstants constants{.worldToClip = EncodeMatrix(worldToClip)};
         std::vector<NormalColumns> normalMatrices;
         if (view.directionalLight)
         {
-            if (const auto error = EncodeLight(constants, *view.directionalLight))
-            {
-                return *error;
-            }
             normalMatrices.reserve(instances.size());
             for (const auto& instance : instances)
             {
@@ -346,52 +294,8 @@ namespace origo::render::detail
             return std::monostate{};
         }
 
-        std::array<uint32_t, kSceneTables.size()> indices{};
-        for (size_t i = 0; i < views.size(); ++i)
-        {
-            indices[i] = views[i].GetIndex().GetValue();
-        }
-        constants.geometryStorageBytes = static_cast<uint32_t>(geometry->range.sizeBytes);
-        constants.scene = EncodeSceneRoot(tables, indices, revision, sequence);
-        const auto info = *m_Device.GetBindlessInfo();
-        const auto alignedSize =
-            core::TryAlignUp(sizeof(constants), info.constantOffsetAlignmentBytes);
-        if (!alignedSize || *alignedSize > info.maxConstantRangeBytes ||
-            *alignedSize > m_Device.GetMaxBufferSize())
-        {
-            return SceneError{SceneErrorKind::InvalidCapacity, "prepare view", "viewConstants"};
-        }
-        const auto sizeBytes = *alignedSize;
-        rhi::BufferDesc desc{sizeBytes, rhi::MemoryUsage::Dynamic, rhi::BufferUsage::ConstantBuffer,
-                             "Scene View"};
-        auto created = m_Device.CreateBuffer(desc);
-        if (auto* error = std::get_if<rhi::RhiError>(&created))
-        {
-            return std::move(*error);
-        }
-        frame.constants =
-            std::make_unique<ViewBuffer>(std::get<rhi::OwnedBuffer>(std::move(created)));
-        auto& buffer = *frame.constants;
-        std::vector<std::byte> initial(static_cast<size_t>(sizeBytes));
-        std::memcpy(initial.data(), &constants, sizeof(constants));
-        if (auto error = buffer.imported.WriteBuffer(m_Device, 0, initial))
-        {
-            return std::move(*error);
-        }
-        frame.root.emplace(
-            SceneRootBinding({buffer.owner.GetHandle(), buffer.imported, sizeBytes}, views));
-        const auto root = frame.root->Import(graph, imports, "Scene View");
-        frame.viewConstants = root;
-        const auto constant = graph.Read(
-            pass, root, {rg::Usage::ConstantBuffer, kVertex | rhi::PipelineStage::FragmentShader},
-            frame.root->GetSlice());
-        const auto tableRead = [&](size_t i)
-        {
-            return graph.Read(pass, versions[i], {rg::Usage::ShaderResource, kVertex},
-                              views[i].GetRange());
-        };
         const auto rootCommand =
-            frame.root->Bind(constant, {tableRead(0), tableRead(1), tableRead(2), tableRead(3)});
+            prepared.Read(graph, pass, kVertex | rhi::PipelineStage::FragmentShader, kVertex);
         const auto geometryRead = graph.Read(pass, geometry->version,
                                              {rg::Usage::ShaderResource, kVertex}, geometry->range);
         const std::array bindings{rg::ViewBinding{

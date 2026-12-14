@@ -69,7 +69,7 @@ namespace origo::render::detail
 
     private:
         friend class SceneFrameStorage;
-        friend class SceneRaster;
+        friend class PreparedSceneView;
         SceneRootBinding(SceneFrameBuffer buffer, const SceneTableViews& views);
 
         SceneFrameBuffer m_Buffer;

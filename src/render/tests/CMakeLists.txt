@@ -36,7 +36,7 @@ if(sceneShaderHeaders)
     get_target_property(sceneShaderDeploy origo_render ORIGO_SHADER_DEPLOY_DIRECTORY)
     get_target_property(sceneShaderProfiles origo_shader ORIGO_SHADER_PROFILES)
     add_executable(render-scene-shaders SceneShaderTests.cpp shaders/TableReadbackLayout.h
-        shaders/GeometryProbeLayout.h)
+        shaders/GeometryProbeLayout.h shaders/FixedWorkLayout.h)
     origo_add_shaders(render-scene-shaders MANIFEST shaders/programs.json)
     get_target_property(sceneTestShaderDeploy render-scene-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
     get_target_property(sceneTestShaderHeaders render-scene-shaders ORIGO_SHADER_GENERATED_DIRECTORY)
@@ -53,7 +53,23 @@ if(sceneShaderHeaders)
     endforeach()
 else()
     origo_exclude_sources(SceneShaderTests.cpp shaders/programs.json shaders/ReadSceneTableWords.slang
-        shaders/TableReadbackLayout.h shaders/GeometryProbeLayout.h shaders/ProbeGeometry.slang)
+        shaders/TableReadbackLayout.h shaders/GeometryProbeLayout.h shaders/ProbeGeometry.slang
+        shaders/FixedWorkLayout.h shaders/BuildFixedWork.slang shaders/ClearFixedWork.slang)
+endif()
+
+if(TARGET origo_render_session)
+    add_library(origo_render_work_test_support STATIC FixedWorkFixture.cpp SceneSessionTestAccess.h)
+    target_sources(origo_render_work_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
+        FILES support/include/origo/render/test/FixedWorkFixture.h)
+    target_include_directories(origo_render_work_test_support PRIVATE .. "${sceneTestShaderHeaders}" shaders)
+    target_link_libraries(origo_render_work_test_support PUBLIC origo::render_session PRIVATE origo::shader)
+    add_dependencies(origo_render_work_test_support render-scene-shaders-deploy)
+    origo_set_msvc_options(origo_render_work_test_support)
+    set_property(TARGET origo_render_work_test_support PROPERTY FOLDER "Tests/Render")
+    origo_source_tree(origo_render_work_test_support .)
+else()
+    origo_exclude_sources(FixedWorkFixture.cpp SceneSessionTestAccess.h
+        support/include/origo/render/test/FixedWorkFixture.h)
 endif()
 
 if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergraph)
@@ -61,7 +77,7 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
         consumer/GeometryFixture.h shaders/GeometryProbeLayout.h shaders/TableReadbackLayout.h)
     target_include_directories(render-scene-gpu PRIVATE .. "${sceneTestShaderHeaders}" shaders)
     target_link_libraries(render-scene-gpu PRIVATE
-        origo::render origo::rendergraph origo::shader origo_rhi_result_test_support)
+        origo_render_work_test_support origo::rendergraph origo::shader origo_rhi_result_test_support)
     add_dependencies(render-scene-gpu origo_render-deploy render-scene-shaders-deploy)
     origo_set_msvc_options(render-scene-gpu)
     set_property(TARGET render-scene-gpu PROPERTY FOLDER "Tests/Render")
@@ -103,9 +119,9 @@ endif()
 
 if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         AND "spirv_1_6" IN_LIST sceneShaderProfiles)
-    add_executable(render-scene-session SceneSessionTests.cpp consumer/GeometryFixture.h)
+    add_executable(render-scene-session SceneSessionTests.cpp SceneSessionTestAccess.h consumer/GeometryFixture.h)
     target_include_directories(render-scene-session PRIVATE ..)
-    target_link_libraries(render-scene-session PRIVATE origo::render_session origo::shader
+    target_link_libraries(render-scene-session PRIVATE origo_render_work_test_support origo::shader
         origo_rhi_test_support)
     add_dependencies(render-scene-session origo_render-deploy)
     origo_set_msvc_options(render-scene-session)
@@ -121,6 +137,8 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         COMMAND render-scene-session publish-failure "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME settle-render-scene-geometry-storage
         COMMAND render-scene-session geometry-storage "${sceneShaderDeploy}/SceneShaders")
+    add_test(NAME settle-fixed-geometry-work COMMAND render-scene-session fixed-work
+        "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
     add_test(NAME settle-render-scene-view
         COMMAND render-scene-session view-settlement "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME validate-render-scene-lighting
@@ -133,14 +151,15 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
     if(WIN32)
         add_executable(render-scene-session-allocation SceneSessionAllocationTests.cpp)
         target_include_directories(render-scene-session-allocation PRIVATE ..)
-        target_link_libraries(render-scene-session-allocation PRIVATE origo::render_session
+        target_link_libraries(render-scene-session-allocation PRIVATE origo_render_work_test_support
             origo::shader origo_rhi_test_support)
         add_dependencies(render-scene-session-allocation origo_render-deploy)
         origo_set_msvc_options(render-scene-session-allocation)
         set_property(TARGET render-scene-session-allocation PROPERTY FOLDER "Tests/Render")
         origo_source_tree(render-scene-session-allocation .)
         add_test(NAME handoff-render-scene-submission-without-allocation
-            COMMAND render-scene-session-allocation "${sceneShaderDeploy}/SceneShaders")
+            COMMAND render-scene-session-allocation "${sceneShaderDeploy}/SceneShaders"
+                "${sceneTestShaderDeploy}/SceneTestShaders")
     else()
         origo_exclude_sources(SceneSessionAllocationTests.cpp)
     endif()

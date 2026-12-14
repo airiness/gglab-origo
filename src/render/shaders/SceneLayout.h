@@ -65,6 +65,14 @@ namespace SceneAbi
         ORIGO_SCENE_FLOAT4 boundsMax;
     };
 
+    ORIGO_SCENE_SHARED(WorkItem)
+    {
+        ORIGO_SCENE_UINT instanceSlot;
+        ORIGO_SCENE_UINT sectionIndex;
+        ORIGO_SCENE_UINT instanceGeneration;
+        ORIGO_SCENE_UINT geometryGeneration;
+    };
+
     ORIGO_SCENE_SHARED(GeometryAddress)
     {
         ORIGO_SCENE_UINT generation;

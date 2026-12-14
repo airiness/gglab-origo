@@ -2,6 +2,22 @@
   "namespace": "SceneTestShaders",
   "programs": [
     {
+      "name": "ClearFixedWork",
+      "source": "ClearFixedWork.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": ["SceneAbi::WorkItem"],
+      "sharedHeaders": ["FixedWorkLayout.h"]
+    },
+    {
+      "name": "BuildFixedWork",
+      "source": "BuildFixedWork.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord", "SceneAbi::WorkItem"
+      ],
+      "sharedHeaders": ["FixedWorkLayout.h"]
+    },
+    {
       "name": "ProbeGeometry",
       "source": "ProbeGeometry.slang",
       "binding": "bindless",
