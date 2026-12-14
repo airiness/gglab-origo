@@ -6,6 +6,8 @@ origo_source_tree(render-consumer .)
 add_test(NAME use-render-scene COMMAND render-consumer)
 
 add_executable(render-scene-editing
+    consumer/GeometryResidencyTests.cpp
+    consumer/GeometryStorageTests.cpp
     consumer/SceneEditing.cpp
     consumer/SceneGeometryTests.cpp
     consumer/ScenePublicationTests.cpp
@@ -24,6 +26,9 @@ add_test(NAME freeze-render-scene-edits COMMAND render-scene-editing freeze)
 add_test(NAME retire-render-scene-ranges COMMAND render-scene-editing ranges)
 add_test(NAME recycle-render-scene-slots COMMAND render-scene-editing slots)
 add_test(NAME plan-render-scene-storage COMMAND render-scene-editing storage)
+add_test(NAME pack-render-scene-geometry COMMAND render-scene-editing packing)
+add_test(NAME retire-render-scene-geometry COMMAND render-scene-editing residency)
+add_test(NAME resolve-render-scene-geometry COMMAND render-scene-editing addressing)
 
 get_target_property(sceneShaderHeaders origo_render ORIGO_SHADER_GENERATED_DIRECTORY)
 if(sceneShaderHeaders)

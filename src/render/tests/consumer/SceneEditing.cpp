@@ -331,6 +331,18 @@ int main(int argc, char** argv)
         {
             CheckSceneStoragePlan();
         }
+        else if (test == "packing")
+        {
+            CheckGeometryStorage();
+        }
+        else if (test == "residency")
+        {
+            CheckGeometryResidency();
+        }
+        else if (test == "addressing")
+        {
+            CheckGeometryAddressing();
+        }
         else
         {
             throw std::runtime_error("Unknown RenderScene test");

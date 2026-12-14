@@ -1,6 +1,10 @@
 origo_enable_math()
 
 add_library(origo_render STATIC
+    GeometryStorage.cpp
+    GeometryStorage.h
+    GeometryResidency.cpp
+    GeometryResidency.h
     MaterialMapAllocator.cpp
     MaterialMapAllocator.h
     RenderScene.cpp
@@ -72,6 +76,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     add_subdirectory(tests)
 else()
     origo_exclude_sources(tests/consumer/Main.cpp tests/consumer/SceneEditing.cpp
+        tests/consumer/GeometryStorageTests.cpp tests/consumer/GeometryResidencyTests.cpp
         tests/consumer/SceneGeometryTests.cpp tests/consumer/ScenePublicationTests.cpp
         tests/consumer/SceneStorageTests.cpp
         tests/consumer/SceneTestSupport.h tests/SceneShaderTests.cpp tests/SceneFrameStorageTests.cpp

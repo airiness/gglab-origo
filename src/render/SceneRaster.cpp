@@ -168,24 +168,7 @@ namespace origo::render::detail
         std::vector<std::byte> PackMesh(const GeometryData& data, const GeometryLayout& layout)
         {
             std::vector<std::byte> bytes(static_cast<size_t>(layout.sizeBytes));
-            const auto packVectors =
-                [&](std::span<const glm::vec3> vectors, uint32_t offset, bool normalize)
-            {
-                auto* destination = bytes.data() + offset;
-                for (const auto& input : vectors)
-                {
-                    // Normalize normals in FP64 so any accepted finite nonzero FP32 input
-                    // has unit length before GPU rounding or flush-to-zero.
-                    const auto v = normalize ? glm::vec3(glm::normalize(glm::dvec3(input))) : input;
-                    const float components[]{v.x, v.y, v.z};
-                    std::memcpy(destination, components, sizeof(components));
-                    destination += sizeof(components);
-                }
-            };
-            packVectors(data.positions, 0, false);
-            const auto indices = std::as_bytes(std::span{data.triangleIndices});
-            std::memcpy(bytes.data() + layout.indexOffsetBytes, indices.data(), indices.size());
-            packVectors(data.normals, layout.normalOffsetBytes, true);
+            EncodeGeometryStreams(data, layout, bytes);
             return bytes;
         }
     }
