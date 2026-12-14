@@ -24,6 +24,8 @@ namespace origo::rhi
     {
         // Resource index zero is reserved for the null descriptor on all strategies.
         static constexpr uint32_t kReservedResourceSlots = 1;
+        // Structured views use a nonzero multiple of four bytes up to this common limit.
+        static constexpr uint32_t kMaxStructuredViewStrideBytes = 2048;
 
         BindlessStrategy strategy;
         uint32_t resourceCapacity;

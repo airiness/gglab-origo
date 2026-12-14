@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GeometryWorkPlan.h"
 #include "SceneReadback.h"
 
 #include <origo/render/SceneSession.h>
@@ -17,10 +18,10 @@ namespace origo::render::detail
         struct Group
         {
             SceneViewDesc view;
-            uint32_t capacity;
+            GeometryWorkPlan plan;
             std::optional<ScenePublishReceipt> publication;
             glm::mat4 worldToClip{1};
-            std::optional<SceneReadback> fixed;
+            GeometryWorkReadbacks reads;
         };
 
     public:
@@ -39,9 +40,10 @@ namespace origo::render::detail
         // The caller serializes submissions. Prepare the list node before recording and
         // splice it only after enqueue. A rejected attempt leaves the ledger untouched.
         [[nodiscard]] std::optional<GeometryWorkBudgetError>
-        Reserve(Reservation& reservation, const SceneViewDesc& view, uint32_t capacity) const;
+        Reserve(Reservation& reservation, const SceneViewDesc& view,
+                const GeometryWorkPlan& plan) const;
         void Commit(Reservation& reservation, const ScenePublishReceipt& publication,
-                    const glm::mat4& worldToClip, SceneReadback fixed) noexcept;
+                    const glm::mat4& worldToClip, GeometryWorkReadbacks reads) noexcept;
 
         [[nodiscard]] bool HasPending() const { return !m_Groups.empty(); }
         void PrepareResults(uint64_t completed, std::vector<GeometryWorkResult>& results) const;
@@ -52,7 +54,7 @@ namespace origo::render::detail
 
     private:
         [[nodiscard]] static std::optional<SceneSessionError>
-        Read(rhi::Device& device, const Group& group, std::span<GeometryWorkItem> items);
+        Read(rhi::Device& device, const Group& group, GeometryWorkResult& result);
 
         const GeometryWorkBudget m_Budget;
         uint64_t m_OutstandingBytes = 0;

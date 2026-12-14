@@ -22,6 +22,32 @@
       }
     },
     {
+      "name": "ClearCompactWork",
+      "source": "ClearCompactWork.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::WorkItem", "SceneAbi::WorkCounts", "SceneAbi::WorkDiagnostics"
+      ],
+      "sharedHeaders": ["FixedWorkLayout.h"]
+    },
+    {
+      "name": "AppendWork",
+      "source": "AppendWork.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord", "SceneAbi::WorkItem",
+        "SceneAbi::WorkCounts", "SceneAbi::WorkDiagnostics"
+      ],
+      "sharedHeaders": ["FixedWorkLayout.h"]
+    },
+    {
+      "name": "FinalizeWork",
+      "source": "FinalizeWork.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": ["SceneAbi::WorkCounts", "SceneAbi::WorkBucket"],
+      "sharedHeaders": ["FixedWorkLayout.h"]
+    },
+    {
       "name": "ProbeGeometry",
       "source": "ProbeGeometry.slang",
       "binding": "bindless",

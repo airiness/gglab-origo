@@ -54,11 +54,13 @@ if(sceneShaderHeaders)
 else()
     origo_exclude_sources(SceneShaderTests.cpp shaders/programs.json shaders/ReadSceneTableWords.slang
         shaders/TableReadbackLayout.h shaders/GeometryProbeLayout.h shaders/ProbeGeometry.slang
-        shaders/FixedWorkLayout.h shaders/BuildFixedWork.slang shaders/ClearFixedWork.slang)
+        shaders/FixedWorkLayout.h shaders/BuildFixedWork.slang shaders/ClearFixedWork.slang
+        shaders/ClearCompactWork.slang shaders/AppendWork.slang shaders/FinalizeWork.slang)
 endif()
 
 if(TARGET origo_render_session)
-    add_library(origo_render_work_test_support STATIC FixedWorkFixture.cpp FrustumReference.cpp)
+    add_library(origo_render_work_test_support STATIC FixedWorkFixture.cpp FrustumReference.cpp
+        CompactWorkReference.cpp)
     target_sources(origo_render_work_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
         FILES support/include/origo/render/test/FixedWorkFixture.h
               support/include/origo/render/test/FrustumReference.h)
@@ -69,7 +71,7 @@ if(TARGET origo_render_session)
     set_property(TARGET origo_render_work_test_support PROPERTY FOLDER "Tests/Render")
     origo_source_tree(origo_render_work_test_support .)
 else()
-    origo_exclude_sources(FixedWorkFixture.cpp FrustumReference.cpp
+    origo_exclude_sources(FixedWorkFixture.cpp FrustumReference.cpp CompactWorkReference.cpp
         support/include/origo/render/test/FrustumReference.h
         support/include/origo/render/test/FixedWorkFixture.h)
 endif()

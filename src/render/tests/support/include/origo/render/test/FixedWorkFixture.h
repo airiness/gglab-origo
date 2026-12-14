@@ -13,8 +13,15 @@ namespace origo::render::test
         All,
         Frustum,
         Fallbacks,
-        TopFirst
+        TopFirst,
+        CompareAll,
+        CompareFrustum
     };
+
+    constexpr bool ComparesCompact(FixedWorkMode mode)
+    {
+        return mode == FixedWorkMode::CompareAll || mode == FixedWorkMode::CompareFrustum;
+    }
 
     // Retain the identity and inputs for deferred checks without holding Scene Color.
     struct FixedWorkSubmission
@@ -22,6 +29,7 @@ namespace origo::render::test
         ScenePublishReceipt publication;
         SceneRasterStats raster;
         SceneViewDesc view;
+        FixedWorkMode mode;
     };
 
     struct FixedWorkFrame
@@ -64,5 +72,8 @@ namespace origo::render::test
         rhi::OwnedComputePipeline m_Build;
         rhi::OwnedComputePipeline m_Fallbacks;
         rhi::OwnedComputePipeline m_TopFirst;
+        rhi::OwnedComputePipeline m_ClearCompact;
+        rhi::OwnedComputePipeline m_Append;
+        rhi::OwnedComputePipeline m_Finalize;
     };
 }

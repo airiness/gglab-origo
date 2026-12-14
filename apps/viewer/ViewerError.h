@@ -50,6 +50,12 @@ namespace origo::viewer
                            error.capacity);
     }
 
+    inline std::string FormatError(const render::GeometryWorkError& error)
+    {
+        return std::format("{}: {} is {} (expected {})", error.resource, error.field, error.actual,
+                           error.expected);
+    }
+
     inline std::string FormatError(const render::GeometryWorkBudgetError& error)
     {
         return std::format(

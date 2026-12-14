@@ -1201,19 +1201,25 @@ namespace
         for (const auto desc : {SceneDesc{1, 1, 1, 65}, SceneDesc{65, 1, 1, 1}})
         {
             auto empty = Take(RenderScene::Create(desc));
-            work.Run(empty, shaders, 1024,
-                     {.maxOutstandingBytes = desc.materialMapCapacity * kExpectedItemBytes},
-                     [&](SceneSession& session)
-                     {
-                         work.CheckFrame(session, {view, desc.instanceCapacity, 0,
-                                                   FixedItems(desc.materialMapCapacity)});
-                     });
+            work.Run(
+                empty, shaders, 1024,
+                {.maxOutstandingBytes = desc.materialMapCapacity * 2 * kExpectedItemBytes + 48},
+                [&](SceneSession& session)
+                {
+                    work.CheckFrame(session, {view, desc.instanceCapacity, 0,
+                                              FixedItems(desc.materialMapCapacity)});
+                    work.CheckFrame(
+                        session,
+                        {view, desc.instanceCapacity, 0, FixedItems(desc.materialMapCapacity)},
+                        test::FixedWorkMode::CompareAll);
+                });
         }
         for (const uint32_t capacity : {1u, 63u, 64u, 65u})
         {
             auto scene = Take(RenderScene::Create({capacity, 1, 1, capacity}));
             work.Run(
-                scene, shaders, 1024, {.maxOutstandingBytes = capacity * kExpectedItemBytes},
+                scene, shaders, 1024,
+                {.maxOutstandingBytes = capacity * 2 * kExpectedItemBytes + 48},
                 [&](SceneSession& session)
                 {
                     FixedItems expected(capacity);
@@ -1242,6 +1248,8 @@ namespace
                     expected.back().instanceGeneration = reused.GetGeneration();
                     expected.back().geometryGeneration = mesh.GetGeneration();
                     work.CheckFrame(session, {view, capacity, 1, expected});
+                    work.CheckFrame(session, {view, capacity, 1, expected},
+                                    test::FixedWorkMode::CompareAll);
                 });
         }
 
@@ -1261,7 +1269,7 @@ namespace
         const auto retired = addMesh(single);
         const auto first = Take(scene.CreateInstance({original}));
         const auto neighbor = Take(scene.CreateInstance({original}));
-        work.Run(scene, shaders, 2048, {.maxOutstandingBytes = 8 * kExpectedItemBytes},
+        work.Run(scene, shaders, 2048, {.maxOutstandingBytes = 16 * kExpectedItemBytes + 48},
                  [&](SceneSession& session)
                  {
                      FixedItems expected(8);
@@ -1285,6 +1293,8 @@ namespace
                      work.CheckFrame(session, {view, 2, 7, expected});
                      const std::array queries{SceneProbeRequest{first, 4},
                                               SceneProbeRequest{neighbor, 0}};
+                     work.CheckFrame(session, {view, 2, 7, expected, queries},
+                                     test::FixedWorkMode::CompareAll);
                      CheckEdit(scene.SetMaterialOverride(first, 4, accent));
                      work.CheckFrame(session, {view, 2, 7, expected, queries});
                      CheckEdit(scene.SetMaterialColor(accent, {0, 0, 1, 1}));
@@ -1294,6 +1304,8 @@ namespace
                      CheckEdit(scene.SetRasterEnabled(first, false));
                      CheckEdit(scene.SetRasterEnabled(neighbor, false));
                      work.CheckFrame(session, {view, 2, 0, FixedItems(8)});
+                     work.CheckFrame(session, {view, 2, 0, FixedItems(8)},
+                                     test::FixedWorkMode::CompareFrustum);
                  });
     }
 

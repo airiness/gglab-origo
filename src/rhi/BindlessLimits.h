@@ -10,7 +10,6 @@ namespace origo::rhi::detail
     inline constexpr uint64_t kPassConstantOffsetAlignmentBytes = 256;
     inline constexpr uint64_t kPassConstantRangeGranularityBytes = 256;
     inline constexpr uint64_t kRawViewOffsetAlignmentBytes = 16;
-    inline constexpr uint32_t kMaxStructuredViewStrideBytes = 2048;
 
     struct BuiltinSamplerEntry
     {

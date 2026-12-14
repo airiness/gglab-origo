@@ -58,7 +58,7 @@ namespace origo::render
         SceneSessionErrorKind kind;
         std::variant<SceneError, rhi::RhiError, rendergraph::GraphDiagnostic,
                      rendergraph::CaptureDiagnostic, SceneResidencyError,
-                     SceneDescriptorCapacityError, GeometryWorkBudgetError>
+                     SceneDescriptorCapacityError, GeometryWorkBudgetError, GeometryWorkError>
             cause;
         std::optional<size_t> queryIndex{};
     };
@@ -144,11 +144,28 @@ namespace origo::render
 
     struct GeometryWorkResult
     {
+        // Test comparisons retain both observations, including the unused list tail.
+        struct Compact
+        {
+            uint64_t observedSequence;
+            uint32_t testedInstances;
+            uint32_t passedInstances;
+            uint32_t requestedCount;
+            uint32_t invalidInputs;
+            uint32_t effectiveCount;
+            uint32_t droppedCount;
+            uint32_t overflow;
+            uint32_t numericFallbacks;
+            uint32_t invalidWorkItems;
+            std::vector<GeometryWorkItem> list;
+        };
+
         ScenePublishReceipt publication;
         SceneViewDesc view;
         glm::mat4 worldToClip;
-        // One slot per material map entry. A zero generation marks an unused slot.
+        // One slot per material map entry, or the error for the entire observation group.
         std::variant<std::vector<GeometryWorkItem>, SceneSessionError> fixed;
+        std::optional<Compact> compact{};
     };
 
     struct SceneSettlement

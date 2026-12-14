@@ -49,7 +49,9 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
     if(TARGET origo_rhi AND TARGET origo_rendergraph)
         target_sources(origo_render PRIVATE SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp
             SceneGeometry.cpp SceneGeometry.h SceneGpuPrograms.cpp ScenePasses.h
-            FixedGeometryWork.cpp FixedGeometryWork.h SceneReadback.cpp SceneReadback.h
+            FixedGeometryWork.cpp FixedGeometryWork.h GeometryWork.cpp GeometryWork.h
+            GeometryWorkPlan.cpp GeometryWorkPlan.h
+            SceneReadback.cpp SceneReadback.h
             SceneProbe.cpp SceneProbe.h PreparedSceneView.cpp PreparedSceneView.h
             SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
         # The session test supplies CancelBatch at link time. Keep it in its own archive member.
@@ -71,6 +73,7 @@ if(NOT (sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE
         AND TARGET origo_rhi AND TARGET origo_rendergraph))
     origo_exclude_sources(SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp SceneGpuPrograms.cpp
         SceneGeometry.cpp SceneGeometry.h ScenePasses.h FixedGeometryWork.cpp FixedGeometryWork.h
+        GeometryWork.cpp GeometryWork.h GeometryWorkPlan.cpp GeometryWorkPlan.h
         SceneReadback.cpp SceneReadback.h SceneProbe.cpp SceneProbe.h
         PreparedSceneView.cpp PreparedSceneView.h
         SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
@@ -92,9 +95,10 @@ else()
         tests/SceneGpuTests.cpp tests/shaders/programs.json tests/shaders/ReadSceneTableWords.slang
         tests/shaders/TableReadbackLayout.h tests/shaders/GeometryProbeLayout.h
         tests/FixedWorkFixture.cpp tests/FrustumTests.cpp tests/FrustumTests.h
-        tests/FrustumReference.cpp tests/support/include/origo/render/test/FrustumReference.h
+        tests/FrustumReference.cpp tests/CompactWorkReference.cpp tests/support/include/origo/render/test/FrustumReference.h
         tests/support/include/origo/render/test/FixedWorkFixture.h tests/shaders/FixedWorkLayout.h
         tests/shaders/BuildFixedWork.slang tests/shaders/ClearFixedWork.slang
+        tests/shaders/ClearCompactWork.slang tests/shaders/AppendWork.slang tests/shaders/FinalizeWork.slang
         tests/shaders/ProbeGeometry.slang tests/GeometryProbe.h tests/GeometryProbe.cpp
         tests/SceneSessionTests.cpp tests/SceneObservationTests.cpp tests/SceneObservationTests.h
         tests/SceneSessionAllocationTests.cpp)

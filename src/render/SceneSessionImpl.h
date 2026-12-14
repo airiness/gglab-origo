@@ -34,8 +34,7 @@ namespace origo::render
                                           bool includeGraphDiagnostics,
                                           std::optional<detail::SceneGpuView> view = {});
         [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
-        SubmitView(const SceneViewRequest& request,
-                   std::optional<detail::FixedGeometryWork> work = {});
+        SubmitView(const SceneViewRequest& request, std::optional<detail::GeometryWork> work = {});
         [[nodiscard]] SceneSettlement Advance();
         [[nodiscard]] SceneSettlement
         Report(std::optional<SceneSessionError> diagnostic = {}) const;

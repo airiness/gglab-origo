@@ -73,6 +73,30 @@ namespace SceneAbi
         ORIGO_SCENE_UINT geometryGeneration;
     };
 
+    ORIGO_SCENE_SHARED(WorkCounts)
+    {
+        ORIGO_SCENE_UINT testedInstances;
+        ORIGO_SCENE_UINT passedInstances;
+        ORIGO_SCENE_UINT requestedCount;
+        ORIGO_SCENE_UINT invalidInputs;
+    };
+
+    ORIGO_SCENE_SHARED(WorkBucket)
+    {
+        ORIGO_SCENE_UINT requestedCount;
+        ORIGO_SCENE_UINT effectiveCount;
+        ORIGO_SCENE_UINT droppedCount;
+        ORIGO_SCENE_UINT overflow;
+    };
+
+    ORIGO_SCENE_SHARED(WorkDiagnostics)
+    {
+        ORIGO_SCENE_UINT numericFallbacks;
+        ORIGO_SCENE_UINT invalidWorkItems;
+        ORIGO_SCENE_UINT observedSequenceLow;
+        ORIGO_SCENE_UINT observedSequenceHigh;
+    };
+
     ORIGO_SCENE_SHARED(GeometryAddress)
     {
         ORIGO_SCENE_UINT generation;
@@ -156,6 +180,30 @@ namespace SceneAbi
         ORIGO_SCENE_UINT frustumCulling;
         ORIGO_SCENE_UINT padding0;
         ORIGO_SCENE_UINT padding1;
+    };
+
+    ORIGO_SCENE_SHARED(ClearCompactIndices)
+    {
+        ORIGO_SCENE_UINT items;
+        ORIGO_SCENE_UINT counts;
+        ORIGO_SCENE_UINT diagnostics;
+        ORIGO_SCENE_UINT capacity;
+    };
+
+    ORIGO_SCENE_SHARED(AppendWorkIndices)
+    {
+        ORIGO_SCENE_UINT items;
+        ORIGO_SCENE_UINT counts;
+        ORIGO_SCENE_UINT diagnostics;
+        ORIGO_SCENE_UINT frustumCulling;
+    };
+
+    ORIGO_SCENE_SHARED(FinalizeWorkIndices)
+    {
+        ORIGO_SCENE_UINT counts;
+        ORIGO_SCENE_UINT bucket;
+        ORIGO_SCENE_UINT capacity;
+        ORIGO_SCENE_UINT padding;
     };
 
     ORIGO_SCENE_SHARED(SceneViewConstants)

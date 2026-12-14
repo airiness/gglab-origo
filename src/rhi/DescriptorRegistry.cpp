@@ -187,7 +187,8 @@ namespace origo::rhi::detail
                               "buffer handle, memory or usage is incompatible with the view");
         }
         if (!raw && (strideBytes < sizeof(uint32_t) ||
-                     strideBytes > kMaxStructuredViewStrideBytes || strideBytes % sizeof(uint32_t)))
+                     strideBytes > BindlessInfo::kMaxStructuredViewStrideBytes ||
+                     strideBytes % sizeof(uint32_t)))
         {
             return UsageError(operation, "unsupported structured buffer stride");
         }

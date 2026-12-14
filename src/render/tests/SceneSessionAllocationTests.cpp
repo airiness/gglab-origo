@@ -55,9 +55,10 @@ namespace
         const auto geometry =
             Take(scene.CreateGeometry({3, 1, {}, {1, 1, 0}, sections}, {positions, indices}));
         const auto instance = Take(scene.CreateInstance({geometry, glm::mat4(1.0f)}));
-        constexpr uint64_t kOneItemBytes = 16;
+        const bool compact = test::ComparesCompact(mode);
+        const uint64_t workBytes = compact ? 80 : 16;
         auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders, 1024,
-                                                 {.maxOutstandingBytes = kOneItemBytes}));
+                                                 {.maxOutstandingBytes = workBytes}));
         const std::array requests{SceneProbeRequest{instance, 0}};
         rhi::test::AllocationCounts counts;
         auto publication = [&]
@@ -143,9 +144,17 @@ namespace
         value.serialLow = static_cast<uint32_t>(observed.sequence);
         const SceneAbi::WorkItem item{instance.GetSlot(), 0, instance.GetGeneration(),
                                       geometry.GetGeneration()};
-        const auto ids = backend.GetReadbackIds().last(2);
+        const auto ids = backend.GetReadbackIds().last(compact ? 6 : 2);
         backend.SetReadbackBytes(ids[1], core::Bytes(item));
         backend.SetReadbackBytes(ids[0], core::Bytes(value));
+        if (compact)
+        {
+            backend.SetReadbackBytes(ids[2], core::Bytes(item));
+            backend.SetReadbackBytes(ids[3], core::Bytes(SceneAbi::WorkCounts{1, 1, 1, 0}));
+            backend.SetReadbackBytes(ids[4], core::Bytes(SceneAbi::WorkBucket{1, 1, 0, 0}));
+            backend.SetReadbackBytes(
+                ids[5], core::Bytes(SceneAbi::WorkDiagnostics{0, 0, value.serialLow, 0}));
+        }
         backend.Complete(observed.point);
         const auto closing = session->Close();
         Require(!closing.canDestroy && !closing.settlement.pendingPoint &&
@@ -174,13 +183,18 @@ namespace
                 Take(retry.geometryWork.front().fixed) ==
                     std::vector<GeometryWorkItem>{{instance.GetSlot(), 0, instance.GetGeneration(),
                                                    geometry.GetGeneration()}} &&
+                retry.geometryWork.front().compact.has_value() == compact &&
+                (!compact || retry.geometryWork.front().compact->list ==
+                                 Take(retry.geometryWork.front().fixed)) &&
                 retry.probes.front().publication.sequence == observed.sequence &&
                 retry.geometryWork.front().publication.sequence == observed.sequence,
             "Retry lost an observation after the second allocation failed");
         const auto again = session->Poll();
-        Require(again.probes.empty() && again.geometryWork.empty() && backend.GetMapAttempts() == 3,
+        Require(again.probes.empty() && again.geometryWork.empty() &&
+                    backend.GetMapAttempts() == ids.size() + 1,
                 "Retry delivered an observation twice");
-        std::cout << "Mixed handoff allocations after enqueue: " << combined.afterEnqueue << '\n';
+        std::cout << "Mixed handoff work bytes=" << workBytes
+                  << " allocations after enqueue: " << combined.afterEnqueue << '\n';
         Require(session->Close().canDestroy && !backend.HasBackendViolations(),
                 "The published scene must close without abandoning resources");
     }
@@ -196,8 +210,9 @@ int main(int argc, char** argv)
     const auto geometry = Load(directory / "Geometry.orsc");
     const auto composite = Load(directory / "Composite.orsc");
     const auto clearGeometry = Load(directory / "ClearGeometry.orsc");
-    for (auto mode :
-         {origo::render::test::FixedWorkMode::All, origo::render::test::FixedWorkMode::Frustum})
+    using origo::render::test::FixedWorkMode;
+    for (auto mode : {FixedWorkMode::All, FixedWorkMode::Frustum, FixedWorkMode::CompareAll,
+                      FixedWorkMode::CompareFrustum})
     {
         CheckHandoff({clear, scatter, probe, geometry, composite, clearGeometry}, argv[2], mode);
     }

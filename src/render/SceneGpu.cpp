@@ -944,7 +944,7 @@ namespace origo::render::detail
         m_Gpu.m_Points.splice(m_Gpu.m_Points.end(), m_Point);
         data->readbacks = std::move(m_Graph->copies.destinations);
         data->observationDiagnostic = data->readbacks.Route(records);
-        if (data->readbacks.fixed)
+        if (m_View && m_View->work && m_View->work->readback)
         {
             data->worldToClip = m_Graph->view->GetWorldToClip();
         }

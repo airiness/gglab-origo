@@ -152,7 +152,7 @@ namespace origo::render
 
     std::variant<SceneViewReceipt, SceneSessionError>
     SceneSession::Impl::SubmitView(const SceneViewRequest& request,
-                                   std::optional<detail::FixedGeometryWork> work)
+                                   std::optional<detail::GeometryWork> work)
     {
         auto result = Publish(request.probes, request.includeGraphDiagnostics,
                               detail::SceneGpuView{request.view, std::move(work)});
@@ -248,8 +248,23 @@ namespace origo::render
                 {
                     return MakeError({SceneErrorKind::InvalidScene, operation, "worldToView"});
                 }
-                if (auto error = geometryWork.Reserve(preparedWork.emplace(), view->desc,
-                                                      scene.desc.materialMapCapacity))
+                const auto info = *device.GetBindlessInfo();
+                const detail::SceneStorageLimits limits{
+                    .maxStorageRangeBytes = info.maxStorageRangeBytes,
+                    .storageOffsetAlignmentBytes = info.storageOffsetAlignmentBytes,
+                    .maxDispatchGroupsX = device.GetMaxDispatchGroups()[0]};
+                const auto layout = view->work->compact ? detail::WorkLayout::Comparison
+                                                        : detail::WorkLayout::Fixed;
+                const auto plan =
+                    detail::PlanGeometryWork(scene.desc, layout, scene.desc.materialMapCapacity,
+                                             limits, device.GetMaxBufferSize());
+                if (const auto* error = std::get_if<GeometryWorkError>(&plan))
+                {
+                    return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
+                }
+                view->work->plan = std::get<detail::GeometryWorkPlan>(plan);
+                if (auto error =
+                        geometryWork.Reserve(preparedWork.emplace(), view->desc, view->work->plan))
                 {
                     return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
                 }
@@ -289,9 +304,8 @@ namespace origo::render
                     }
                     if (preparedWork && preparedWork->IsGranted())
                     {
-                        ORIGO_DEV_ASSERT(result.data->readbacks.fixed);
                         geometryWork.Commit(*preparedWork, receipt, result.data->worldToClip,
-                                            std::move(*result.data->readbacks.fixed));
+                                            std::move(result.data->readbacks.work));
                     }
                     if (result.color)
                     {

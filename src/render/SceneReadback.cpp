@@ -34,15 +34,20 @@ namespace origo::render::detail
         {
             route(probe);
         }
-        if (fixed)
+        const auto targets = work.Targets();
+        for (auto* target : targets)
         {
-            route(*fixed);
+            if (*target)
+            {
+                route(**target);
+            }
         }
         for (const auto& read : records)
         {
             const auto matches = [&](const SceneReadback& target)
             { return target.resource == read.resource; };
-            if ((!fixed || !matches(*fixed)) && !std::ranges::any_of(probes, matches))
+            const auto claimed = [&](const auto* target) { return *target && matches(**target); };
+            if (!std::ranges::any_of(targets, claimed) && !std::ranges::any_of(probes, matches))
             {
                 return SceneError{SceneErrorKind::InvalidScene, "route scene observations",
                                   "unclaimedReadback"};

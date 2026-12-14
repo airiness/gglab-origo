@@ -1,6 +1,6 @@
 #pragma once
 
-#include "FixedGeometryWork.h"
+#include "GeometryWork.h"
 #include "RenderSceneImpl.h"
 #include "SceneProbe.h"
 #include "SceneRaster.h"
@@ -26,7 +26,7 @@ namespace origo::render::detail
     struct SceneGpuView
     {
         SceneViewDesc desc;
-        std::optional<FixedGeometryWork> work{};
+        std::optional<GeometryWork> work{};
     };
 
     struct SceneSubmissionData

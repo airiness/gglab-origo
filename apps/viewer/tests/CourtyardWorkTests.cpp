@@ -20,6 +20,7 @@ namespace
     using render::test::FixedWorkMode;
     constexpr uint64_t kCourtyardStorageBytes = 74'944;
     constexpr uint64_t kCourtyardWorkBytes = 400;
+    constexpr uint64_t kComparisonBytes = 2 * kCourtyardWorkBytes + 48;
 
     void CheckCourtyard(rhi::Device& device, const std::filesystem::path& shaders,
                         const std::filesystem::path& testShaders)
@@ -45,11 +46,12 @@ namespace
         const std::array probes{render::SceneProbeRequest{instances[4].id, 4},
                                 render::SceneProbeRequest{echo, 4}};
         work.Run(scene, programs.GetArtifacts(), kCourtyardStorageBytes,
-                 {.maxOutstandingBytes = kCourtyardWorkBytes},
+                 {.maxOutstandingBytes = kComparisonBytes},
                  [&](render::SceneSession& session)
                  {
                      render::SceneViewDesc view{.extent = {32, 24}};
                      work.CheckFrame(session, {view, 9, 25, expected});
+                     work.CheckFrame(session, {view, 9, 25, expected}, FixedWorkMode::CompareAll);
                      view.worldToView[3].x = 2.0f;
                      work.CheckFrame(session, {view, 9, 25, expected, probes});
                      core::Require(!scene.SetMaterialOverride(echo, 4, {}),
@@ -59,6 +61,8 @@ namespace
                      std::fill(expected.begin() + 18, expected.begin() + 24,
                                render::GeometryWorkItem{});
                      work.CheckFrame(session, {view, 9, 19, expected, probes});
+                     work.CheckFrame(session, {view, 9, 19, expected, probes},
+                                     FixedWorkMode::CompareAll);
                  });
     }
 
@@ -115,7 +119,7 @@ namespace
         const auto c = CourtyardView(-0.5f, -10);
         work.Run(
             courtyard.GetScene(), programs.GetArtifacts(), kCourtyardStorageBytes,
-            {2 * kCourtyardWorkBytes, 2},
+            {2 * kComparisonBytes, 2},
             [&](render::SceneSession& session)
             {
                 const auto inputs = render::test::CaptureFrustumInputs(session);
@@ -124,7 +128,7 @@ namespace
                 auto revision = inputs.revision;
                 auto previousRevision = revision;
                 const auto submit = [&](const render::SceneViewDesc& view,
-                                        FixedWorkMode mode = FixedWorkMode::Frustum)
+                                        FixedWorkMode mode = FixedWorkMode::CompareFrustum)
                 {
                     const auto frame = work.SubmitFrame(session, view, 9, 25, 25, mode);
                     const auto& receipt = frame.publication;
@@ -152,7 +156,7 @@ namespace
                     return frame;
                 };
                 const auto single = [&](const render::SceneViewDesc& view,
-                                        FixedWorkMode mode = FixedWorkMode::Frustum)
+                                        FixedWorkMode mode = FixedWorkMode::CompareFrustum)
                 {
                     const std::array frames{submit(view, mode)};
                     auto results = work.Collect(session, frames);
@@ -176,20 +180,35 @@ namespace
                 checkA(pair[0]);
                 checkB(pair[1]);
                 Require(session.Poll().geometryWork.empty(), "Deferred result delivered twice");
-                std::swap(pair[0].fixed, pair[1].fixed);
-                for (const auto& wrong : pair)
+                for (bool compact : {true, false})
                 {
-                    try
+                    const auto swap = [&]
                     {
-                        render::test::CheckFrustumResult(inputs, wrong);
-                    }
-                    catch (const std::runtime_error& error)
+                        if (compact)
+                        {
+                            std::swap(pair[0].compact->list, pair[1].compact->list);
+                        }
+                        else
+                        {
+                            std::swap(pair[0].fixed, pair[1].fixed);
+                        }
+                    };
+                    swap();
+                    for (const auto& wrong : pair)
                     {
-                        std::cout << "Expected swapped membership failure: " << error.what()
-                                  << '\n';
-                        continue;
+                        try
+                        {
+                            render::test::CheckFrustumResult(inputs, wrong);
+                        }
+                        catch (const std::runtime_error& error)
+                        {
+                            std::cout << "Expected swapped " << (compact ? "compact" : "fixed")
+                                      << " failure: " << error.what() << '\n';
+                            continue;
+                        }
+                        Require(false, "Swapped equal-length arrays escaped comparison");
                     }
-                    Require(false, "Swapped equal-length arrays escaped comparison");
+                    swap();
                 }
                 for (const auto& view : {a, b, c})
                 {

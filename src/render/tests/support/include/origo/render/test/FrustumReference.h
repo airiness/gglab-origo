@@ -48,4 +48,11 @@ namespace origo::render::test
     FrustumReport CheckFrustumResult(const FrustumInputs& inputs, const GeometryWorkResult& result,
                                      std::span<const uint32_t> fallbackSlots = {},
                                      uint32_t seed = 0);
+
+    // Expected items are grouped by instance in CPU order, with no holes.
+    void CheckCompactBlocks(std::span<const GeometryWorkItem> expected,
+                            std::span<const GeometryWorkItem> list);
+    void CheckCompactWork(const GeometryWorkResult& result,
+                          std::span<const GeometryWorkItem> expected, size_t tested,
+                          size_t fallbacks, bool exact);
 }

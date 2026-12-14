@@ -16,11 +16,25 @@ namespace origo::render::detail
         std::optional<rhi::ReadbackRecord> record;
     };
 
-    // The probe vector is indexed by query. The fixed reference has its own destination.
+    struct GeometryWorkReadbacks
+    {
+        std::optional<SceneReadback> fixed;
+        std::optional<SceneReadback> list;
+        std::optional<SceneReadback> counts;
+        std::optional<SceneReadback> bucket;
+        std::optional<SceneReadback> diagnostics;
+
+        [[nodiscard]] auto Targets()
+        {
+            return std::array{&fixed, &list, &counts, &bucket, &diagnostics};
+        }
+    };
+
+    // Probes are indexed by query. Work copies form a single observation.
     struct SceneReadbacks
     {
         std::vector<SceneReadback> probes;
-        std::optional<SceneReadback> fixed;
+        GeometryWorkReadbacks work;
 
         // Missing or invalid targets retain their owner but no record. An unclaimed record
         // is reported separately so unrelated destinations can still be delivered.

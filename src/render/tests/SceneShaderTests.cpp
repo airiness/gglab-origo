@@ -3,8 +3,11 @@
 #include <SceneShaders/ClearGeometry.h>
 #include <SceneShaders/ClearSceneTable.h>
 #include <SceneShaders/Geometry.h>
+#include <SceneTestShaders/AppendWork.h>
 #include <SceneTestShaders/BuildFixedWork.h>
+#include <SceneTestShaders/ClearCompactWork.h>
 #include <SceneTestShaders/ClearFixedWork.h>
+#include <SceneTestShaders/FinalizeWork.h>
 #include <SceneTestShaders/ProbeGeometry.h>
 #include <SceneShaders/ProbeScene.h>
 #include <SceneShaders/ScatterSceneTable.h>
@@ -26,6 +29,22 @@ namespace
 
     namespace BuildFixedWork = origo::shader::ids::SceneTestShaders::BuildFixedWork;
     namespace ClearFixedWork = origo::shader::ids::SceneTestShaders::ClearFixedWork;
+    namespace ClearCompactWork = origo::shader::ids::SceneTestShaders::ClearCompactWork;
+    namespace AppendWork = origo::shader::ids::SceneTestShaders::AppendWork;
+    namespace FinalizeWork = origo::shader::ids::SceneTestShaders::FinalizeWork;
+    static_assert(sizeof(SceneAbi::WorkCounts) == 16);
+    static_assert(offsetof(SceneAbi::WorkCounts, requestedCount) == 8);
+    static_assert(sizeof(SceneAbi::WorkBucket) == 16);
+    static_assert(offsetof(SceneAbi::WorkBucket, overflow) == 12);
+    static_assert(sizeof(SceneAbi::WorkDiagnostics) == 16);
+    static_assert(offsetof(SceneAbi::WorkDiagnostics, observedSequenceLow) == 8);
+    static_assert(offsetof(SceneAbi::WorkDiagnostics, observedSequenceHigh) == 12);
+    static_assert(offsetof(SceneAbi::AppendWorkIndices, frustumCulling) == 12);
+    static_assert(offsetof(SceneAbi::FinalizeWorkIndices, capacity) == 8);
+    static_assert(ClearCompactWork::kDefaultComputePushSizeBytes == 16);
+    static_assert(AppendWork::kDefaultComputePassSizeBytes == 144);
+    static_assert(AppendWork::kDefaultComputePushSizeBytes == 16);
+    static_assert(FinalizeWork::kDefaultComputePushSizeBytes == 16);
     static_assert(sizeof(SceneAbi::WorkItem) == 16);
     static_assert(sizeof(SceneAbi::FixedWorkIndices) == 16);
     static_assert(offsetof(SceneAbi::FixedWorkIndices, output) == 0);
@@ -78,6 +97,8 @@ namespace
                 throw std::runtime_error("Reflection disagrees with the scene kernel " +
                                          path.string());
             }
+            std::cout << path.filename() << " entry=" << entry.entryPoint << " group=" << group[0]
+                      << ',' << group[1] << ',' << group[2] << '\n';
         }
     }
 }
@@ -125,6 +146,17 @@ int main(int argc, char** argv)
                      {ClearFixedWork::kProgramId, ClearFixedWork::kLayoutSignature}, profile,
                      binding, std::array{ClearFixedWork::kDefaultVariantId}, "clearFixedWork",
                      true);
+        const std::filesystem::path tests(argv[3]);
+        CheckProgram(tests / "ClearCompactWork.orsc",
+                     {ClearCompactWork::kProgramId, ClearCompactWork::kLayoutSignature}, profile,
+                     binding, std::array{ClearCompactWork::kDefaultVariantId}, "clearCompactWork",
+                     true);
+        CheckProgram(tests / "AppendWork.orsc",
+                     {AppendWork::kProgramId, AppendWork::kLayoutSignature}, profile, binding,
+                     std::array{AppendWork::kDefaultVariantId}, "appendWork", true);
+        CheckProgram(tests / "FinalizeWork.orsc",
+                     {FinalizeWork::kProgramId, FinalizeWork::kLayoutSignature}, profile, binding,
+                     std::array{FinalizeWork::kDefaultVariantId}, "finalizeWork", false);
         CheckProgram(directory / "ProbeScene.orsc",
                      {ProbeScene::kProgramId, ProbeScene::kLayoutSignature}, profile, binding,
                      probeVariants, "probeScene", false);

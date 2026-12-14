@@ -8,6 +8,7 @@
 #include <memory>
 #include <numbers>
 #include <optional>
+#include <string_view>
 
 namespace origo::render
 {
@@ -43,6 +44,14 @@ namespace origo::render
     {
         uint64_t required;
         uint64_t capacity;
+    };
+
+    struct GeometryWorkError
+    {
+        std::string_view resource;
+        std::string_view field;
+        uint64_t actual;
+        uint64_t expected;
     };
 
     struct SceneRasterStats

@@ -18,6 +18,39 @@ namespace origo::render::test
         using core::Require;
         constexpr uint32_t kSections = 2;
 
+        void CheckBlockOrdering()
+        {
+            constexpr GeometryWorkItem a0{0, 0, 3, 4};
+            constexpr GeometryWorkItem a1{0, 1, 3, 4};
+            constexpr GeometryWorkItem b{1, 0, 7, 2};
+            constexpr GeometryWorkItem hole{};
+            constexpr std::array expected{a0, a1, b};
+            CheckCompactBlocks(expected, expected);
+            CheckCompactBlocks(expected, std::array{b, a0, a1, hole});
+            const auto reject = [&](std::string_view name, const auto& list)
+            {
+                try
+                {
+                    CheckCompactBlocks(expected, list);
+                }
+                catch (const std::runtime_error& error)
+                {
+                    std::cout << "Expected compact failure (" << name << "): " << error.what()
+                              << '\n';
+                    return;
+                }
+                Require(false, "An invalid compact block escaped verification");
+            };
+            reject("interleaved", std::array{a0, b, a1});
+            reject("reversed", std::array{a1, a0, b});
+            reject("duplicate", std::array{b, b, a0});
+            reject("missing", std::array{a0, a1});
+            reject("instance generation", std::array{a0, a1, GeometryWorkItem{1, 0, 8, 2}});
+            reject("geometry generation", std::array{a0, GeometryWorkItem{0, 1, 3, 5}, b});
+            reject("hole", std::array{a0, hole, b});
+            reject("tail", std::array{a0, a1, b, a0});
+        }
+
         glm::mat4 Translate(float x, float y, float z)
         {
             glm::mat4 matrix(1);
@@ -93,11 +126,11 @@ namespace origo::render::test
             add(plate, Translate(0, 0, -4), true); // No corner is in the frustum
             add(plate, Translate(16, 0, -4), false);
             Require(expected.size() == kMaps, "Missing frustum cases");
-            work.Run(scene, shaders, 1024, {kMaps * 16},
+            work.Run(scene, shaders, 1024, {kMaps * 32 + 48},
                      [&](SceneSession& session)
                      {
                          work.CheckFrame(session, {view, kCapacity, kMaps, expected},
-                                         FixedWorkMode::Frustum);
+                                         FixedWorkMode::CompareFrustum);
                          const auto inputs = CaptureFrustumInputs(session);
                          CheckFallbacks(inputs, Observe(work, session, view, kCapacity, kMaps,
                                                         kMaps, FixedWorkMode::Fallbacks));
@@ -131,7 +164,7 @@ namespace origo::render::test
             Take(scene.CreateInstance({unit, Translate(0, 0, -4), false}), "Create disabled hole");
 
             work.Run(
-                scene, shaders, 1024, {kMaps * 16},
+                scene, shaders, 1024, {kMaps * 32 + 48},
                 [&](SceneSession& session)
                 {
                     const auto inputs = CaptureFrustumInputs(session);
@@ -151,7 +184,7 @@ namespace origo::render::test
                             return Observe(work, session, view, kCapacity, kMaps,
                                            kCount * kSections, mode);
                         };
-                        const auto result = observe(FixedWorkMode::Frustum);
+                        const auto result = observe(FixedWorkMode::CompareFrustum);
                         const auto replay = observe(FixedWorkMode::Fallbacks);
                         Require(replay.worldToClip == result.worldToClip,
                                 "Diagnostic projection changed");
@@ -163,6 +196,66 @@ namespace origo::render::test
                             "Random coverage must exercise both decisions and the boundary band");
                     }
                 });
+        }
+
+        void CheckWorkGroups(const SceneShaderArtifacts& shaders, const FixedWorkFixture& work)
+        {
+            constexpr uint32_t kCapacity = 131;
+            constexpr uint32_t kMaps = kCapacity * kSections;
+            constexpr SceneViewDesc view{.verticalFovRadians = std::numbers::pi_v<float> / 3,
+                                         .extent = {32, 32}};
+            auto scene = Take(RenderScene::Create({kCapacity, 1, 1, kMaps}), "Create scene");
+            const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}), "Create material");
+            const auto box = AddBox(scene, material, {0, -1, 0}, {1, 0, 0});
+            std::array<InstanceId, kCapacity> ids{};
+            for (uint32_t i = 0; i < kCapacity; ++i)
+            {
+                ids[i] =
+                    Take(scene.CreateInstance({box, glm::mat4(1), i % 11 != 0}), "Create instance");
+            }
+            Require(!scene.DestroyInstance(ids[0]), "Could not leave slot zero empty");
+            work.Run(scene, shaders, 1024, {kMaps * 32 + 48},
+                     [&](SceneSession& session)
+                     {
+                         for (uint32_t round = 0; round < 5; ++round)
+                         {
+                             const bool reverse = round % 2 != 0;
+                             const bool rejectAll = round == 4;
+                             std::vector<uint32_t> expected;
+                             std::vector<uint32_t> fallbacks;
+                             for (uint32_t i = 1; i < kCapacity; ++i)
+                             {
+                                 const uint32_t source = reverse ? kCapacity - i : i;
+                                 const bool extreme = !rejectAll && source == 1;
+                                 const bool visible = !rejectAll && source % 3 != 0;
+                                 auto matrix = Translate(visible ? 0.0f : -10.0f, 1, -4);
+                                 if (extreme)
+                                 {
+                                     matrix = Translate(-10, 1.1e38f, -4);
+                                     matrix[1].y = 1.1e38f;
+                                     fallbacks.push_back(i);
+                                 }
+                                 Require(!scene.SetTransform(ids[i], matrix),
+                                         "Could not exchange instance layout");
+                                 if (i % 11 && visible)
+                                 {
+                                     expected.push_back(i);
+                                 }
+                             }
+                             const auto inputs = CaptureFrustumInputs(session);
+                             const auto draws =
+                                 static_cast<uint32_t>(inputs.instances.size()) * kSections;
+                             const auto result = Observe(work, session, view, kCapacity, kMaps,
+                                                         draws, FixedWorkMode::CompareFrustum);
+                             const auto report = CheckFrustumResult(inputs, result, fallbacks);
+                             Require(report.retained == expected && !report.uncertain,
+                                     "Unexpected multi-group membership");
+                             std::cout
+                                 << "Multi-group round=" << round << " reversed=" << reverse
+                                 << " fallbackSlot=" << (fallbacks.empty() ? 0 : fallbacks.front())
+                                 << '\n';
+                         }
+                     });
         }
 
         struct Box
@@ -185,45 +278,89 @@ namespace origo::render::test
             const auto control = first.low == second.low && first.high == second.high
                                      ? mesh
                                      : AddBox(scene, material, second.low, second.high);
-            Take(scene.CreateInstance({mesh, first.transform}), "Create numeric case");
+            const auto subject =
+                Take(scene.CreateInstance({mesh, first.transform}), "Create numeric case");
             Take(scene.CreateInstance({control, second.transform}), "Create numeric control");
             std::array<FrustumPlanes, 2> planes{};
-            work.Run(scene, shaders, 1024, {kMaps * 16},
-                     [&](SceneSession& session)
-                     {
-                         const auto inputs = CaptureFrustumInputs(session);
-                         const auto observe = [&](FixedWorkMode mode)
-                         { return Observe(work, session, view, 2, kMaps, kMaps, mode); };
-                         const auto result = observe(FixedWorkMode::Frustum);
-                         const auto replay = observe(FixedWorkMode::Fallbacks);
-                         Require(result.worldToClip == replay.worldToClip,
-                                 "Diagnostic projection changed");
-                         const auto& items = std::get<std::vector<GeometryWorkItem>>(result.fixed);
-                         std::cout << "Numeric pair scene=" << inputs.sceneId
-                                   << " uninstrumented generations:";
-                         for (const auto& item : items)
-                         {
-                             std::cout << ' ' << item.instanceGeneration;
-                         }
-                         std::cout << '\n';
-                         CheckFallbacks(inputs, replay, fallbacks);
-                         const auto report = CheckFrustumResult(inputs, result, fallbacks);
-                         Require(report.retained == retained, "Unexpected numeric pair membership");
-                         if (swapPlanes)
-                         {
-                             const auto swapped = observe(FixedWorkMode::TopFirst);
-                             Require(swapped.worldToClip == result.worldToClip &&
-                                         CheckFrustumResult(inputs, swapped, fallbacks).retained ==
-                                             retained,
-                                     "Reversing left and top changed the decision");
-                         }
-                         for (size_t i = 0; i < planes.size(); ++i)
-                         {
-                             planes[i] =
-                                 EvaluateCorners(inputs.instances.at(i), result.worldToClip);
-                         }
-                     });
+            work.Run(
+                scene, shaders, 1024, {kMaps * 32 + 48},
+                [&](SceneSession& session)
+                {
+                    const auto inputs = CaptureFrustumInputs(session);
+                    const auto observe = [&](FixedWorkMode mode)
+                    { return Observe(work, session, view, 2, kMaps, kMaps, mode); };
+                    const auto result = observe(FixedWorkMode::CompareFrustum);
+                    const auto replay = observe(FixedWorkMode::Fallbacks);
+                    Require(result.worldToClip == replay.worldToClip,
+                            "Diagnostic projection changed");
+                    const auto& items = std::get<std::vector<GeometryWorkItem>>(result.fixed);
+                    std::cout << "Numeric pair scene=" << inputs.sceneId
+                              << " uninstrumented generations:";
+                    for (const auto& item : items)
+                    {
+                        std::cout << ' ' << item.instanceGeneration;
+                    }
+                    std::cout << '\n';
+                    CheckFallbacks(inputs, replay, fallbacks);
+                    const auto report = CheckFrustumResult(inputs, result, fallbacks);
+                    Require(report.retained == retained ||
+                                (report.uncertain == 1 && retained == std::vector{0u, 1u} &&
+                                 report.retained == std::vector{0u}),
+                            "Unexpected numeric pair membership");
+                    if (!fallbacks.empty())
+                    {
+                        std::vector<GeometryWorkItem> all;
+                        for (const auto& instance : inputs.instances)
+                        {
+                            auto item = instance.first;
+                            all.push_back(item);
+                            ++item.sectionIndex;
+                            all.push_back(item);
+                        }
+                        work.CheckFrame(session, {view, 2, kMaps, all}, FixedWorkMode::CompareAll);
+                    }
+                    if (swapPlanes)
+                    {
+                        const auto swapped = observe(FixedWorkMode::TopFirst);
+                        Require(swapped.worldToClip == result.worldToClip &&
+                                    CheckFrustumResult(inputs, swapped, fallbacks).retained ==
+                                        retained,
+                                "Reversing left and top changed the decision");
+                    }
+                    for (size_t i = 0; i < planes.size(); ++i)
+                    {
+                        planes[i] = EvaluateCorners(inputs.instances.at(i), result.worldToClip);
+                    }
+                    if (!fallbacks.empty())
+                    {
+                        // Isolate the ordinary control: the pair's aggregate cannot attribute
+                        // the fallback when both instances pass.
+                        Require(!scene.SetRasterEnabled(subject, false),
+                                "Could not isolate control");
+                        const auto ordinary = CaptureFrustumInputs(session);
+                        const auto single = Observe(work, session, view, 2, kMaps, kSections,
+                                                    FixedWorkMode::CompareFrustum);
+                        CheckFrustumResult(ordinary, single);
+                    }
+                });
             return planes;
+        }
+
+        void CheckRightMargin(const SceneShaderArtifacts& shaders, const FixedWorkFixture& work)
+        {
+            constexpr SceneViewDesc view{.extent = {32, 32}};
+            constexpr float kDelta = 0x1p-14f;
+            const auto box = [](float delta)
+            { return Box{glm::vec3(-1), glm::vec3(1), Translate(6 + delta, 0, -4)}; };
+            const auto pair = CheckPair(shaders, work, view, box(kDelta), box(0), {1}, {});
+            const auto& outside = pair[0];
+            Require(outside.maximum[1] == -kDelta &&
+                        outside.margin[1] == 32 * 0x1p-24 * (12.0 + kDelta) &&
+                        outside.maximum[1] < -2 * outside.margin[1] && pair[1].maximum[1] == 0,
+                    "Expected an unambiguous right rejection next to a tangent box");
+            std::cout << "Right edge: maximum=" << outside.maximum[1]
+                      << " margin=" << outside.margin[1] << " tangent=" << pair[1].maximum[1]
+                      << '\n';
         }
 
         void CheckLargeCoordinates(const SceneShaderArtifacts& shaders,
@@ -324,10 +461,13 @@ namespace origo::render::test
 
     void CheckFrustum(const SceneShaderArtifacts& shaders, const FixedWorkFixture& work)
     {
+        CheckBlockOrdering();
         CheckPlanes(shaders, work);
         CheckRandomBoxes(shaders, work);
+        CheckRightMargin(shaders, work);
         CheckLargeCoordinates(shaders, work);
         CheckScaleOverflow(shaders, work);
         CheckIntermediateUnderflow(shaders, work);
+        CheckWorkGroups(shaders, work);
     }
 }

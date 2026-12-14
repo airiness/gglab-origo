@@ -100,6 +100,7 @@ namespace origo::render::test
                     "Wrong scene snapshot or fixed work capacity");
             FrustumReport report;
             std::vector<bool> occupied(inputs.maps);
+            std::vector<GeometryWorkItem> expected;
             for (const auto& instance : inputs.instances)
             {
                 const auto planes = EvaluateCorners(instance, result.worldToClip);
@@ -154,10 +155,40 @@ namespace origo::render::test
                 {
                     ++report.rejected;
                 }
-                if (!replay && outside && !clear && !fallback)
+                const bool uncertain = outside && !clear && !fallback;
+                if (result.compact)
+                {
+                    const auto& list = result.compact->list;
+                    // Only the tolerance band admits two answers. Infer that choice from
+                    // membership, never from the fixed decision or a GPU counter.
+                    const bool selected =
+                        fallback || !outside ||
+                        (uncertain &&
+                         std::ranges::any_of(
+                             list, [&](const auto& item)
+                             { return item.instanceSlot == slot && item.instanceGeneration; }));
+                    if (uncertain)
+                    {
+                        std::cout << "Boundary choices: fixed=" << kept << " compact=" << selected
+                                  << ' ' << describe() << '\n';
+                    }
+                    if (selected)
+                    {
+                        for (uint32_t section = 0; section < instance.sections; ++section)
+                        {
+                            auto item = instance.first;
+                            item.sectionIndex = section;
+                            expected.push_back(item);
+                        }
+                    }
+                }
+                if (!replay && uncertain)
                 {
                     ++report.uncertain;
-                    std::cout << "Boundary: " << describe() << '\n';
+                    if (!result.compact)
+                    {
+                        std::cout << "Boundary: " << describe() << '\n';
+                    }
                 }
                 if (kept && outside)
                 {
@@ -169,6 +200,11 @@ namespace origo::render::test
             {
                 Require(occupied[i] || actual[i] == GeometryWorkItem{},
                         "Unexpected work in a hole");
+            }
+            if (result.compact)
+            {
+                CheckCompactWork(result, expected, inputs.instances.size(), fallbacks.size(),
+                                 report.uncertain == 0);
             }
             return report;
         }

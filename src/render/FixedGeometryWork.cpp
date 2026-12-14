@@ -6,13 +6,12 @@ namespace origo::render::detail
 {
     namespace rg = rendergraph;
 
-    std::optional<rhi::RhiError>
-    FixedGeometryWork::AddPasses(rg::Graph& graph, std::vector<rg::ImportBinding>& imports,
-                                 ScenePasses& passes, SceneReadbackCopies& copies,
-                                 rhi::Device& device, const PreparedSceneView& view) const
+    rg::BufferVersion FixedGeometryWork::AddPasses(rg::Graph& graph, ScenePasses& passes,
+                                                   const PreparedSceneView& view, uint64_t bytes,
+                                                   bool frustumCulling) const
     {
         const auto& root = view.GetConstants().scene;
-        const rhi::BufferRange range{0, GetSizeBytes(root.materialMapCapacity)};
+        const rhi::BufferRange range{0, bytes};
         constexpr auto compute = rhi::PipelineStage::ComputeShader;
         constexpr rg::AccessUse uav{rg::Usage::StructuredUav, compute};
         const auto storage =
@@ -55,16 +54,6 @@ namespace origo::render::detail
                                           context, pipeline, {groups, 1, 1}, core::Bytes(indices),
                                           std::span{&output, 1}, "Build fixed work"));
                                   }}});
-        if (readback)
-        {
-            auto target = copies.Add(graph, imports, passes, device, result.version,
-                                     range.sizeBytes, "Fixed work readback", "Copy fixed work");
-            if (auto* error = std::get_if<rhi::RhiError>(&target))
-            {
-                return std::move(*error);
-            }
-            copies.destinations.fixed.emplace(std::get<SceneReadback>(std::move(target)));
-        }
-        return {};
+        return result.version;
     }
 }

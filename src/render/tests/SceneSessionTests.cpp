@@ -756,7 +756,8 @@ namespace
     };
 
     void CheckFixedSettlement(const SceneShaderArtifacts& shaders,
-                              const std::filesystem::path& directory, CollectionPath path)
+                              const std::filesystem::path& directory, CollectionPath path,
+                              test::FixedWorkMode mode)
     {
         using core::Require;
         rhi::test::TestDevice backend{rhi::BindlessDesc{64, 8}};
@@ -769,14 +770,16 @@ namespace
             Take(scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), faces},
                                       {cube.positions, cube.triangleIndices, cube.normals}));
         const auto instance = Take(scene.CreateInstance({mesh}));
-        constexpr uint64_t kTwoCubeGroups = 2 * 6 * 16;
+        const bool compact = test::ComparesCompact(mode);
+        const uint64_t workBytes = compact ? 240 : 96;
+        const size_t copies = compact ? 6 : 2;
         auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders, 1024,
-                                                 {.maxOutstandingBytes = kTwoCubeGroups}));
+                                                 {.maxOutstandingBytes = 2 * workBytes}));
         const std::array probes{SceneProbeRequest{instance, 4}};
         SceneViewRequest request{{.extent = {16, 16}}, probes, true};
-        const auto first = Take(work.Submit(*session, request)).publication;
+        const auto first = Take(work.Submit(*session, request, mode)).publication;
         const auto ids = backend.GetReadbackIds();
-        Require(ids.size() == 2, "Mixed observation must own two independent readbacks");
+        Require(ids.size() == copies, "Missing mixed observation readbacks");
         SceneAbi::ProbeResult data{};
         data.valid = 1;
         data.revisionLow = static_cast<uint32_t>(first.revision);
@@ -794,13 +797,22 @@ namespace
         }
         backend.SetReadbackBytes(ids[1], core::Bytes(items));
         backend.SetReadbackBytes(ids[0], core::Bytes(data));
+        if (compact)
+        {
+            backend.SetReadbackBytes(ids[2], core::Bytes(items));
+            backend.SetReadbackBytes(ids[3], core::Bytes(SceneAbi::WorkCounts{1, 1, 6, 0}));
+            backend.SetReadbackBytes(ids[4], core::Bytes(SceneAbi::WorkBucket{6, 6, 0, 0}));
+            backend.SetReadbackBytes(
+                ids[5], core::Bytes(SceneAbi::WorkDiagnostics{0, 0, data.serialLow, 0}));
+        }
         const auto& graph =
             *std::get<std::shared_ptr<const SceneGraphDiagnostics>>(first.graphDiagnostics);
         size_t viewReads = 0;
         for (size_t i = 0; i < graph.run.commands.size(); ++i)
         {
             const auto& command = graph.run.commands[i];
-            if (command.name != "Build fixed work" && command.name != "Draw geometry section")
+            if (command.name != "Build fixed work" && command.name != "Append work" &&
+                command.name != "Draw geometry section")
             {
                 continue;
             }
@@ -813,13 +825,13 @@ namespace
                     "Wrong frozen scene root");
             ++viewReads;
         }
-        Require(viewReads == 7, "Expected six draws and one fixed work dispatch");
+        Require(viewReads == (compact ? 8u : 7u), "Unexpected frozen view reader count");
 
         CancelControl cancel;
         request.view.extent = {32, 32};
         Require(!scene.SetRasterEnabled(instance, false), "Failed to disable the next view");
         backend.RejectNextSubmit();
-        const auto attempt = work.Submit(*session, request);
+        const auto attempt = work.Submit(*session, request, mode);
         Require(std::get<SceneSessionError>(attempt).kind ==
                         SceneSessionErrorKind::CancellationPending &&
                     session->GetState().sequence == first.sequence,
@@ -849,7 +861,7 @@ namespace
         }
         else if (path == CollectionPath::Retry)
         {
-            Require(std::get<SceneSessionError>(work.Submit(*session, request)).kind ==
+            Require(std::get<SceneSessionError>(work.Submit(*session, request, mode)).kind ==
                         SceneSessionErrorKind::CancellationPending,
                     "Retry slipped past cancellation");
         }
@@ -862,19 +874,28 @@ namespace
                     delivered.geometryWork[0].publication.sequence == first.sequence &&
                     delivered.geometryWork[0].view.extent == rhi::Extent2D{16, 16} &&
                     Take(delivered.geometryWork[0].fixed).at(4).sectionIndex == 4 &&
-                    backend.GetMapAttempts() == 2,
+                    delivered.geometryWork[0].compact.has_value() == compact &&
+                    (!compact || delivered.geometryWork[0].compact->list.at(4).sectionIndex == 4) &&
+                    backend.GetMapAttempts() == copies,
                 "Earlier observations did not survive cancellation");
         cancel.allow = true;
         const auto settled = session->Poll();
         Require(!settled.settlement.cancellationPending && settled.geometryWork.empty() &&
-                    settled.probes.empty() && backend.GetMapAttempts() == 2,
+                    settled.probes.empty() && backend.GetMapAttempts() == copies,
                 "Cancelled observations reached delivery");
         if (path != CollectionPath::Close)
         {
-            const auto retry = Take(work.Submit(*session, request));
+            const auto retry = Take(work.Submit(*session, request, mode));
             Require(retry.publication.sequence == first.sequence + 1 && retry.raster.draws == 0 &&
                         retry.geometryWorkStatus == GeometryWorkObservationStatus::Submitted,
                     "Cancellation must preserve the edit and release its reservation");
+            if (compact)
+            {
+                backend.SetReadbackBytes(
+                    backend.GetReadbackIds().back(),
+                    core::Bytes(SceneAbi::WorkDiagnostics{
+                        0, 0, static_cast<uint32_t>(retry.publication.sequence), 0}));
+            }
             backend.Complete(retry.publication.point);
             const auto result = session->Poll();
             Require(result.geometryWork.size() == 1 && result.probes.size() == 1 &&
@@ -1187,7 +1208,8 @@ try
             test::CheckSceneObservations(raster, argv[3]);
             for (auto path : {CollectionPath::Retry, CollectionPath::Poll, CollectionPath::Close})
             {
-                CheckFixedSettlement(raster, argv[3], path);
+                CheckFixedSettlement(raster, argv[3], path, test::FixedWorkMode::All);
+                CheckFixedSettlement(raster, argv[3], path, test::FixedWorkMode::CompareFrustum);
             }
         }
         else if (test == "geometry-storage")

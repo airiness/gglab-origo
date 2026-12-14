@@ -1,12 +1,12 @@
 #include "SceneObservations.h"
 
-#include "FixedGeometryWork.h"
 #include "SceneDeviceError.h"
 
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
 
 #include <cstring>
+#include <type_traits>
 
 namespace origo::render::detail
 {
@@ -45,10 +45,10 @@ namespace origo::render::detail
 
     std::optional<GeometryWorkBudgetError>
     GeometryWorkObservations::Reserve(Reservation& reservation, const SceneViewDesc& view,
-                                      uint32_t capacity) const
+                                      const GeometryWorkPlan& plan) const
     {
         ORIGO_DEV_ASSERT(!reservation.IsGranted());
-        const auto bytes = FixedGeometryWork::GetSizeBytes(capacity);
+        const auto bytes = plan.observationBytes;
         if (!m_Budget.maxOutstandingGroups || bytes > m_Budget.maxOutstandingBytes)
         {
             return GeometryWorkBudgetError{bytes, 1, m_Budget};
@@ -56,7 +56,7 @@ namespace origo::render::detail
         if (m_Groups.size() < m_Budget.maxOutstandingGroups &&
             m_OutstandingBytes <= m_Budget.maxOutstandingBytes - bytes)
         {
-            reservation.m_Group.emplace_back(Group{view, capacity, {}});
+            reservation.m_Group.emplace_back(Group{view, plan, {}});
         }
         return {};
     }
@@ -64,14 +64,14 @@ namespace origo::render::detail
     void GeometryWorkObservations::Commit(Reservation& reservation,
                                           const ScenePublishReceipt& publication,
                                           const glm::mat4& worldToClip,
-                                          SceneReadback fixed) noexcept
+                                          GeometryWorkReadbacks reads) noexcept
     {
         ORIGO_DEV_ASSERT(reservation.IsGranted());
         auto& group = reservation.m_Group.front();
         group.publication = publication;
         group.worldToClip = worldToClip;
-        group.fixed.emplace(std::move(fixed));
-        m_OutstandingBytes += FixedGeometryWork::GetSizeBytes(group.capacity);
+        group.reads = std::move(reads);
+        m_OutstandingBytes += group.plan.observationBytes;
         m_Groups.splice(m_Groups.end(), reservation.m_Group);
     }
 
@@ -86,30 +86,159 @@ namespace origo::render::detail
                 break;
             }
             results.push_back({*group.publication, group.view, group.worldToClip,
-                               std::vector<GeometryWorkItem>(group.capacity)});
+                               std::vector<GeometryWorkItem>(group.plan.maps)});
+            if (group.plan.listBytes)
+            {
+                results.back().compact.emplace().list.resize(group.plan.capacity);
+            }
         }
     }
 
-    std::optional<SceneSessionError>
-    GeometryWorkObservations::Read(rhi::Device& device, const Group& group,
-                                   std::span<GeometryWorkItem> items)
+    namespace
     {
-        ORIGO_DEV_ASSERT(items.size() == group.capacity);
-        auto mapped = MapSceneObservation(device, *group.fixed,
-                                          FixedGeometryWork::GetSizeBytes(group.capacity));
-        if (auto* error = std::get_if<SceneSessionError>(&mapped))
+        template <typename T>
+        std::optional<SceneSessionError> ReadWork(rhi::Device& device,
+                                                  const std::optional<SceneReadback>& source,
+                                                  std::string_view name, std::span<T> destination)
         {
-            return std::move(*error);
+            static_assert(std::is_trivially_copyable_v<T>);
+            const auto bytes = destination.size_bytes();
+            if (!source || !source->record || source->sizeBytes != bytes)
+            {
+                return SceneSessionError{
+                    SceneSessionErrorKind::InvalidWork,
+                    GeometryWorkError{name, "readbackBytes",
+                                      source && source->record ? source->sizeBytes : 0, bytes}};
+            }
+            auto mapped = MapSceneObservation(device, *source, bytes);
+            if (auto* error = std::get_if<SceneSessionError>(&mapped))
+            {
+                return std::move(*error);
+            }
+            const auto data = std::get<rhi::ReadbackBufferMapping>(mapped).GetBytes();
+            std::memcpy(destination.data(), data.data(), data.size());
+            return {};
         }
-        const auto bytes = std::get<rhi::ReadbackBufferMapping>(mapped).GetBytes();
-        for (size_t i = 0; i < items.size(); ++i)
+
+        std::optional<SceneSessionError> ReadCompact(rhi::Device& device,
+                                                     const GeometryWorkReadbacks& reads,
+                                                     const GeometryWorkPlan& plan,
+                                                     uint64_t sequence,
+                                                     GeometryWorkResult::Compact& result)
         {
-            SceneAbi::WorkItem item;
-            std::memcpy(&item, bytes.data() + i * sizeof(item), sizeof(item));
-            items[i] = {item.instanceSlot, item.sectionIndex, item.instanceGeneration,
-                        item.geometryGeneration};
+            SceneAbi::WorkDiagnostics diagnostics;
+            SceneAbi::WorkCounts counts;
+            SceneAbi::WorkBucket bucket;
+            if (auto error =
+                    ReadWork(device, reads.diagnostics, "diagnostics", std::span{&diagnostics, 1}))
+            {
+                return error;
+            }
+            const auto invalid = [](std::string_view resource, std::string_view field,
+                                    uint64_t actual, uint64_t expected)
+            {
+                return SceneSessionError{SceneSessionErrorKind::InvalidWork,
+                                         GeometryWorkError{resource, field, actual, expected}};
+            };
+            result.observedSequence = diagnostics.observedSequenceLow |
+                                      (uint64_t{diagnostics.observedSequenceHigh} << 32);
+            if (result.observedSequence != sequence)
+            {
+                return invalid("diagnostics", "sequence", result.observedSequence, sequence);
+            }
+            if (auto error = ReadWork(device, reads.counts, "counts", std::span{&counts, 1}))
+            {
+                return error;
+            }
+            if (auto error = ReadWork(device, reads.bucket, "bucket", std::span{&bucket, 1}))
+            {
+                return error;
+            }
+            if (counts.testedInstances > plan.instances)
+            {
+                return invalid("counts", "testedInstances", counts.testedInstances, plan.instances);
+            }
+            if (counts.invalidInputs > plan.instances - counts.testedInstances)
+            {
+                return invalid("counts", "invalidInputs", counts.invalidInputs,
+                               plan.instances - counts.testedInstances);
+            }
+            if (counts.passedInstances > counts.testedInstances)
+            {
+                return invalid("counts", "passedInstances", counts.passedInstances,
+                               counts.testedInstances);
+            }
+            if (diagnostics.numericFallbacks > counts.passedInstances)
+            {
+                return invalid("diagnostics", "numericFallbacks", diagnostics.numericFallbacks,
+                               counts.passedInstances);
+            }
+            if (diagnostics.invalidWorkItems)
+            {
+                return invalid("diagnostics", "invalidWorkItems", diagnostics.invalidWorkItems, 0);
+            }
+            const auto requested = counts.requestedCount;
+            if (requested > plan.maps)
+            {
+                return invalid("counts", "requestedCount", requested, plan.maps);
+            }
+            if (requested < counts.passedInstances || (!counts.passedInstances && requested))
+            {
+                return invalid("counts", "requestedCount", requested, counts.passedInstances);
+            }
+            if (bucket.requestedCount != requested)
+            {
+                return invalid("bucket", "requestedCount", bucket.requestedCount, requested);
+            }
+            // Only lossless comparisons are submitted. No GPU value sizes an allocation.
+            if (bucket.effectiveCount != requested || bucket.effectiveCount > plan.capacity)
+            {
+                return invalid("bucket", "effectiveCount", bucket.effectiveCount, requested);
+            }
+            if (bucket.droppedCount)
+            {
+                return invalid("bucket", "droppedCount", bucket.droppedCount, 0);
+            }
+            if (bucket.overflow)
+            {
+                return invalid("bucket", "overflow", bucket.overflow, 0);
+            }
+            result.testedInstances = counts.testedInstances;
+            result.passedInstances = counts.passedInstances;
+            result.requestedCount = requested;
+            result.invalidInputs = counts.invalidInputs;
+            result.effectiveCount = bucket.effectiveCount;
+            result.droppedCount = bucket.droppedCount;
+            result.overflow = bucket.overflow;
+            result.numericFallbacks = diagnostics.numericFallbacks;
+            result.invalidWorkItems = diagnostics.invalidWorkItems;
+            return ReadWork(device, reads.list, "list", std::span{result.list});
         }
-        return {};
+    }
+
+    std::optional<SceneSessionError> GeometryWorkObservations::Read(rhi::Device& device,
+                                                                    const Group& group,
+                                                                    GeometryWorkResult& result)
+    {
+        static_assert(sizeof(GeometryWorkItem) == sizeof(SceneAbi::WorkItem));
+        static_assert(offsetof(GeometryWorkItem, instanceSlot) ==
+                      offsetof(SceneAbi::WorkItem, instanceSlot));
+        static_assert(offsetof(GeometryWorkItem, sectionIndex) ==
+                      offsetof(SceneAbi::WorkItem, sectionIndex));
+        static_assert(offsetof(GeometryWorkItem, instanceGeneration) ==
+                      offsetof(SceneAbi::WorkItem, instanceGeneration));
+        static_assert(offsetof(GeometryWorkItem, geometryGeneration) ==
+                      offsetof(SceneAbi::WorkItem, geometryGeneration));
+        if (result.compact)
+        {
+            if (auto error = ReadCompact(device, group.reads, group.plan,
+                                         group.publication->sequence, *result.compact))
+            {
+                return error;
+            }
+        }
+        auto& items = std::get<std::vector<GeometryWorkItem>>(result.fixed);
+        return ReadWork(device, group.reads.fixed, "fixed", std::span{items});
     }
 
     std::optional<SceneSessionError>
@@ -120,8 +249,7 @@ namespace origo::render::detail
         {
             ORIGO_DEV_ASSERT(group != m_Groups.end() &&
                              group->publication->sequence == it->publication.sequence);
-            auto& items = std::get<std::vector<GeometryWorkItem>>(it->fixed);
-            if (auto error = Read(device, *group, items))
+            if (auto error = Read(device, *group, *it))
             {
                 if (error->kind == SceneSessionErrorKind::Terminal)
                 {
@@ -129,11 +257,12 @@ namespace origo::render::detail
                     return error;
                 }
                 it->fixed = std::move(*error);
+                it->compact.reset();
             }
         }
         while (m_Groups.begin() != group)
         {
-            m_OutstandingBytes -= FixedGeometryWork::GetSizeBytes(m_Groups.front().capacity);
+            m_OutstandingBytes -= m_Groups.front().plan.observationBytes;
             m_Groups.pop_front();
         }
         return {};
