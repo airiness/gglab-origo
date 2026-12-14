@@ -11,11 +11,8 @@ namespace origo::render::detail
                                  ScenePasses& passes, SceneReadbackCopies& copies,
                                  rhi::Device& device, const PreparedSceneView& view) const
     {
-        // The table plan already checked both dispatch counts and a whole view at this stride.
-        static_assert(sizeof(SceneAbi::WorkItem) == sizeof(SceneAbi::MaterialMapRecord));
         const auto& root = view.GetConstants().scene;
-        const rhi::BufferRange range{0, sizeof(SceneAbi::WorkItem) *
-                                            uint64_t{root.materialMapCapacity}};
+        const rhi::BufferRange range{0, GetSizeBytes(root.materialMapCapacity)};
         constexpr auto compute = rhi::PipelineStage::ComputeShader;
         constexpr rg::AccessUse uav{rg::Usage::StructuredUav, compute};
         const auto storage =

@@ -117,13 +117,6 @@ namespace origo::render::detail
                                              rhi::PipelineStage constantStages,
                                              rhi::PipelineStage tableStages) const
     {
-        const auto constant = graph.Read(
-            pass, *m_Version, {rg::Usage::ConstantBuffer, constantStages}, m_Root->GetSlice());
-        const auto read = [&](size_t i)
-        {
-            return graph.Read(pass, m_Versions[i], {rg::Usage::ShaderResource, tableStages},
-                              m_Root->m_Frozen->GetViews()[i].GetRange());
-        };
-        return m_Root->Bind(constant, {read(0), read(1), read(2), read(3)});
+        return m_Root->Read(graph, pass, *m_Version, m_Versions, constantStages, tableStages);
     }
 }

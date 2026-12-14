@@ -22,9 +22,17 @@ namespace origo::render::detail
         Create(rhi::Device& device, const SceneShaderArtifacts& artifacts);
     };
 
+    // A work dispatch always belongs to the same frozen view as the direct draws.
+    struct SceneGpuView
+    {
+        SceneViewDesc desc;
+        std::optional<FixedGeometryWork> work{};
+    };
+
     struct SceneSubmissionData
     {
         SceneReadbacks readbacks;
+        std::optional<SceneError> observationDiagnostic;
         glm::mat4 worldToClip{1};
         std::vector<rendergraph::CaptureReadback> captures;
     };
@@ -68,8 +76,6 @@ namespace origo::render::detail
     // Host-owned. The scene and device outlive their GPU scene state.
     class SceneGpu
     {
-        using TableVersions = std::array<rendergraph::BufferVersion, kSceneTables.size()>;
-
         struct FrameGraph
         {
             explicit FrameGraph(SceneGpu& gpu);
@@ -79,7 +85,7 @@ namespace origo::render::detail
             rendergraph::Graph graph;
             std::vector<rendergraph::ImportBinding> imports;
             SceneTableViews views;
-            TableVersions versions;
+            SceneTableVersions versions;
             ScenePasses passes;
             std::array<std::optional<rendergraph::AccessToken>, kSceneTables.size()> clears;
             SceneReadbackCopies copies;
@@ -115,7 +121,7 @@ namespace origo::render::detail
             };
 
             Work(SceneGpu& gpu, std::span<const SceneProbeQuery> queries,
-                 const SceneViewDesc* view);
+                 std::optional<SceneGpuView> view);
             [[nodiscard]] SceneGpuStatus Assemble(std::unique_ptr<FrameGraph>& graph);
             [[nodiscard]] SceneGpuStatus Compile(std::unique_ptr<FrameGraph> graph);
             [[nodiscard]] SceneGpuStatus
@@ -130,8 +136,7 @@ namespace origo::render::detail
             std::vector<SceneProbeQuery> m_Queries;
             std::optional<RenderScene::Impl::SceneCandidate> m_Candidate;
             std::optional<SceneReadToken> m_Read;
-            std::optional<SceneViewDesc> m_View;
-            std::optional<FixedGeometryWork> m_FixedWork;
+            const std::optional<SceneGpuView> m_View;
             uint64_t m_Revision = 0;
             uint64_t m_Sequence = 0;
             std::optional<PreparedSceneFrame> m_Frame;
@@ -152,7 +157,7 @@ namespace origo::render::detail
 
         [[nodiscard]] SceneGpuResult<std::unique_ptr<Work>>
         PrepareSceneSubmission(std::span<const SceneProbeQuery> queries,
-                               const SceneViewDesc* view = nullptr);
+                               std::optional<SceneGpuView> view = {});
         [[nodiscard]] SceneGpuResult<std::unique_ptr<Work>>
         PrepareRead(std::span<const SceneProbeQuery> queries);
         [[nodiscard]] SceneGpuStatus CollectCompleted();
@@ -166,10 +171,9 @@ namespace origo::render::detail
 
         // Convenience for a scene submission recorded and submitted in one call. A definite rejection is
         // returned after cancelling the batch. Explicit Work retains the batch for retry.
-        [[nodiscard]] SceneGpuPublishResult
-        Publish(std::span<const SceneProbeQuery> queries, bool includeGraphDiagnostics = false,
-                const SceneViewDesc* view = nullptr,
-                std::optional<FixedGeometryWork> fixedWork = {});
+        [[nodiscard]] SceneGpuPublishResult Publish(std::span<const SceneProbeQuery> queries,
+                                                    bool includeGraphDiagnostics = false,
+                                                    std::optional<SceneGpuView> view = {});
 
     private:
         friend struct SceneGpuTestAccess;
@@ -193,8 +197,8 @@ namespace origo::render::detail
         Create(RenderScene& scene, rhi::Device& device, const SceneShaderArtifacts& artifacts,
                rhi::BufferUsage tableUsage, uint64_t geometryStorageBytes = 0,
                SceneGpuLimits limits = {});
-        [[nodiscard]] TableVersions ImportTables(rendergraph::Graph& graph,
-                                                 std::vector<rendergraph::ImportBinding>& imports);
+        [[nodiscard]] SceneTableVersions
+        ImportTables(rendergraph::Graph& graph, std::vector<rendergraph::ImportBinding>& imports);
         void AddClears(FrameGraph& frameGraph);
         [[nodiscard]] SceneUpdateCounts AddScatter(FrameGraph& frameGraph,
                                                    const PreparedSceneFrame& frame);

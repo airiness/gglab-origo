@@ -405,7 +405,7 @@ namespace origo::render::detail
         static auto PrepareView(SceneGpu& gpu)
         {
             const SceneViewDesc view{.extent = {32, 32}};
-            return Take(gpu.PrepareSceneSubmission({}, &view));
+            return Take(gpu.PrepareSceneSubmission({}, SceneGpuView{view}));
         }
 
         static SceneGpuStatus RecordInspection(SceneGpu::Work& work, rg::CapturePool& pool,
@@ -846,7 +846,7 @@ namespace
             CheckCorner(initial, 64, 1, 0);
         }
         const auto original = Access::TransferStorage(*gpu, false, words);
-        const auto read = Take(gpu->Publish({}, false, &view));
+        const auto read = Take(gpu->Publish({}, false, SceneGpuView{view}));
         Require(!read.raster.geometryUploads && !read.uploadBytes,
                 "Expected a read-only view of A");
         CheckEdit(scene.SetInstanceGeometry(instance, b));
@@ -862,7 +862,7 @@ namespace
         else
         {
             Wait(device, read.point);
-            const auto rejected = gpu->Publish({}, false, &view);
+            const auto rejected = gpu->Publish({}, false, SceneGpuView{view});
             Require(std::get<SceneResidencyError>(rejected).reason ==
                         SceneResidencyFailure::PublishRequired,
                     "A completed reader cannot replace the deletion publication");
@@ -1190,43 +1190,58 @@ namespace
 
     using FixedItems = std::vector<GeometryWorkItem>;
 
-    void CheckFixedGeometryWork(rhi::Device& device, const SceneShaderArtifacts& shaders,
+    void CheckFixedGeometryWork(const SceneShaderArtifacts& shaders,
                                 const test::FixedWorkFixture& work)
     {
         using origo::core::Require;
+        constexpr SceneViewDesc view{.extent = {32, 24}};
+        constexpr uint64_t kExpectedItemBytes = 16;
+        // A swapped dispatch capacity is invisible if both counts round to the same group.
+        for (const auto desc : {SceneDesc{1, 1, 1, 65}, SceneDesc{65, 1, 1, 1}})
+        {
+            auto empty = Take(RenderScene::Create(desc));
+            work.Run(empty, shaders, 1024,
+                     {.maxOutstandingBytes = desc.materialMapCapacity * kExpectedItemBytes},
+                     [&](SceneSession& session)
+                     {
+                         work.CheckFrame(session, {view, desc.instanceCapacity, 0,
+                                                   FixedItems(desc.materialMapCapacity)});
+                     });
+        }
         for (const uint32_t capacity : {1u, 63u, 64u, 65u})
         {
             auto scene = Take(RenderScene::Create({capacity, 1, 1, capacity}));
-            const auto session = std::get<std::unique_ptr<SceneSession>>(
-                SceneSession::Create(device, scene, shaders, 1024));
-            test::FixedWorkFixture::SetBudget(*session, capacity * 16);
-            FixedItems expected(capacity);
-            work.CheckFrame(*session, capacity, expected);
-            const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
-            const auto cube = test::Cube();
-            const std::array sections{GeometrySection{0, 12, material}};
-            const auto mesh =
-                Take(scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), sections},
-                                          {cube.positions, cube.triangleIndices, cube.normals}));
-            InstanceId last{};
-            for (uint32_t i = 0; i < capacity; ++i)
-            {
-                last = Take(scene.CreateInstance({mesh, glm::mat4(1), i == capacity - 1}));
-            }
-            expected.back() = {capacity - 1, 0, last.GetGeneration(), mesh.GetGeneration()};
-            work.CheckFrame(*session, capacity, expected);
-            CheckEdit(scene.DestroyInstance(last));
-            expected.back() = {};
-            work.CheckFrame(*session, capacity, expected);
-            const auto reused = Take(scene.CreateInstance({mesh}));
-            Require(reused.GetSlot() == last.GetSlot() &&
-                        reused.GetGeneration() != last.GetGeneration(),
-                    "The deleted instance slot did not recycle");
-            expected.back().instanceSlot = capacity - 1;
-            expected.back().instanceGeneration = reused.GetGeneration();
-            expected.back().geometryGeneration = mesh.GetGeneration();
-            work.CheckFrame(*session, capacity, expected);
-            Require(session->Close().canDestroy, "Fixed work tail fixture did not settle");
+            work.Run(
+                scene, shaders, 1024, {.maxOutstandingBytes = capacity * kExpectedItemBytes},
+                [&](SceneSession& session)
+                {
+                    FixedItems expected(capacity);
+                    work.CheckFrame(session, {view, capacity, 0, expected});
+                    const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+                    const auto cube = test::Cube();
+                    const std::array sections{GeometrySection{0, 12, material}};
+                    const auto mesh = Take(
+                        scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), sections},
+                                             {cube.positions, cube.triangleIndices, cube.normals}));
+                    InstanceId last{};
+                    for (uint32_t i = 0; i < capacity; ++i)
+                    {
+                        last = Take(scene.CreateInstance({mesh, glm::mat4(1), i == capacity - 1}));
+                    }
+                    expected.back() = {capacity - 1, 0, last.GetGeneration(), mesh.GetGeneration()};
+                    work.CheckFrame(session, {view, capacity, 1, expected});
+                    CheckEdit(scene.DestroyInstance(last));
+                    expected.back() = {};
+                    work.CheckFrame(session, {view, capacity, 0, expected});
+                    const auto reused = Take(scene.CreateInstance({mesh}));
+                    Require(reused.GetSlot() == last.GetSlot() &&
+                                reused.GetGeneration() != last.GetGeneration(),
+                            "The deleted instance slot did not recycle");
+                    expected.back().instanceSlot = capacity - 1;
+                    expected.back().instanceGeneration = reused.GetGeneration();
+                    expected.back().geometryGeneration = mesh.GetGeneration();
+                    work.CheckFrame(session, {view, capacity, 1, expected});
+                });
         }
 
         // Growing the first instance must move its mapping past a live neighbor. Recycle
@@ -1245,38 +1260,40 @@ namespace
         const auto retired = addMesh(single);
         const auto first = Take(scene.CreateInstance({original}));
         const auto neighbor = Take(scene.CreateInstance({original}));
-        const auto session = std::get<std::unique_ptr<SceneSession>>(
-            SceneSession::Create(device, scene, shaders, 2048));
-        test::FixedWorkFixture::SetBudget(*session, 128);
-        FixedItems expected(8);
-        expected[0] = {0, 0, first.GetGeneration(), original.GetGeneration()};
-        expected[1] = {1, 0, neighbor.GetGeneration(), original.GetGeneration()};
-        work.CheckFrame(*session, 2, expected);
-        CheckEdit(scene.DestroyGeometry(retired));
-        work.CheckFrame(*session, 2, expected);
-        const auto faces = test::Faces(material);
-        const auto replacement = addMesh(faces);
-        Require(replacement.GetSlot() == retired.GetSlot() &&
-                    replacement.GetGeneration() != first.GetGeneration(),
-                "Expected distinct instance and geometry generations");
-        CheckEdit(scene.SetInstanceGeometry(first, replacement));
-        expected[0] = {};
-        for (uint32_t i = 0; i < 6; ++i)
-        {
-            expected[2 + i] = {0, i, first.GetGeneration(), replacement.GetGeneration()};
-        }
-        work.CheckFrame(*session, 2, expected);
-        const std::array queries{SceneProbeRequest{first, 4}, SceneProbeRequest{neighbor, 0}};
-        CheckEdit(scene.SetMaterialOverride(first, 4, accent));
-        work.CheckFrame(*session, 2, expected, queries);
-        CheckEdit(scene.SetMaterialColor(accent, {0, 0, 1, 1}));
-        work.CheckFrame(*session, 2, expected, queries);
-        CheckEdit(scene.SetMaterialOverride(first, 4, {}));
-        work.CheckFrame(*session, 2, expected, queries);
-        CheckEdit(scene.SetRasterEnabled(first, false));
-        CheckEdit(scene.SetRasterEnabled(neighbor, false));
-        work.CheckFrame(*session, 2, FixedItems(8));
-        Require(session->Close().canDestroy, "Fixed work fixture did not settle");
+        work.Run(scene, shaders, 2048, {.maxOutstandingBytes = 8 * kExpectedItemBytes},
+                 [&](SceneSession& session)
+                 {
+                     FixedItems expected(8);
+                     expected[0] = {0, 0, first.GetGeneration(), original.GetGeneration()};
+                     expected[1] = {1, 0, neighbor.GetGeneration(), original.GetGeneration()};
+                     work.CheckFrame(session, {view, 2, 2, expected});
+                     CheckEdit(scene.DestroyGeometry(retired));
+                     work.CheckFrame(session, {view, 2, 2, expected});
+                     const auto faces = test::Faces(material);
+                     const auto replacement = addMesh(faces);
+                     Require(replacement.GetSlot() == retired.GetSlot() &&
+                                 replacement.GetGeneration() != first.GetGeneration(),
+                             "Expected distinct instance and geometry generations");
+                     CheckEdit(scene.SetInstanceGeometry(first, replacement));
+                     expected[0] = {};
+                     for (uint32_t i = 0; i < 6; ++i)
+                     {
+                         expected[2 + i] = {0, i, first.GetGeneration(),
+                                            replacement.GetGeneration()};
+                     }
+                     work.CheckFrame(session, {view, 2, 7, expected});
+                     const std::array queries{SceneProbeRequest{first, 4},
+                                              SceneProbeRequest{neighbor, 0}};
+                     CheckEdit(scene.SetMaterialOverride(first, 4, accent));
+                     work.CheckFrame(session, {view, 2, 7, expected, queries});
+                     CheckEdit(scene.SetMaterialColor(accent, {0, 0, 1, 1}));
+                     work.CheckFrame(session, {view, 2, 7, expected, queries});
+                     CheckEdit(scene.SetMaterialOverride(first, 4, {}));
+                     work.CheckFrame(session, {view, 2, 7, expected, queries});
+                     CheckEdit(scene.SetRasterEnabled(first, false));
+                     CheckEdit(scene.SetRasterEnabled(neighbor, false));
+                     work.CheckFrame(session, {view, 2, 0, FixedItems(8)});
+                 });
     }
 
     void CheckFixedMapBases(rhi::Device& device, const SceneShaderArtifacts& artifacts)
@@ -2043,7 +2060,7 @@ namespace
             auto gpu = Take(SceneGpu::Create(scene, device, artifacts, 1024));
             rg::CapturePool pool(device, {1, sizeof(SceneTestAbi::GeometryProbeResult)});
             const SceneViewDesc view{.extent = {16, 16}};
-            auto work = Take(gpu->PrepareSceneSubmission({}, &view));
+            auto work = Take(gpu->PrepareSceneSubmission({}, SceneGpuView{view}));
             auto status =
                 SceneGpuTestAccess::RecordInspection(*work, pool, {reader.GetHandle(), {0, 4}});
             if (capacity < required)
@@ -2093,11 +2110,11 @@ namespace
                 "Retry recorded the same upload twice");
         fixture.Complete(first.point);
         const SceneViewDesc view{.extent = {16, 16}};
-        const auto read = Take(gpu->Publish({}, false, &view)).point;
+        const auto read = Take(gpu->Publish({}, false, SceneGpuView{view})).point;
         CheckEdit(scene.SetInstanceGeometry(instance, b));
         CheckEdit(scene.DestroyGeometry(a));
         const auto deletion = Take(gpu->Publish({}));
-        const auto blocked = gpu->Publish({}, false, &view);
+        const auto blocked = gpu->Publish({}, false, SceneGpuView{view});
         const auto* error = std::get_if<SceneResidencyError>(&blocked);
         const auto& state = RenderSceneTestAccess::Read(scene);
         Require(error && error->reason == SceneResidencyFailure::Retry && error->waitFor &&
@@ -2108,7 +2125,7 @@ namespace
                     state.acceptedRevision == deletion.revision,
                 "Only the last reader may be a geometry retry point");
         fixture.Complete(read);
-        const auto reused = Take(gpu->Publish({}, false, &view));
+        const auto reused = Take(gpu->Publish({}, false, SceneGpuView{view}));
         Require(reused.sequence == deletion.sequence + 1 && !reused.uploadBytes &&
                     !reused.raster.geometryClearBytes && reused.raster.geometryUploads == 1,
                 "Only the new geometry and address should be uploaded");
@@ -2203,7 +2220,7 @@ try
         CheckPublishedReuse(device, raster, reader.GetHandle(), tableReader.GetHandle(), false);
         CheckPublishedReuse(device, raster, reader.GetHandle(), tableReader.GetHandle(), true);
     }
-    CheckFixedGeometryWork(device, raster, test::FixedWorkFixture(device, argv[3]));
+    CheckFixedGeometryWork(raster, test::FixedWorkFixture(device, argv[3]));
     CheckPublicPublication(device, artifacts);
     CheckEditBoundaries(device, artifacts);
     CheckFixedMapBases(device, artifacts);

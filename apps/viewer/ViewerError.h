@@ -23,6 +23,15 @@ namespace origo::viewer
         return text;
     }
 
+    inline void CheckObservations(const render::ScenePublishReceipt& receipt)
+    {
+        if (receipt.observationDiagnostic)
+        {
+            throw std::runtime_error(std::format("scene submission {}: {}", receipt.sequence,
+                                                 FormatError(*receipt.observationDiagnostic)));
+        }
+    }
+
     inline std::string FormatError(const rendergraph::GraphDiagnostic& error)
     {
         return std::format("graph diagnostic {} (layer {})", static_cast<int>(error.code),
@@ -39,6 +48,14 @@ namespace origo::viewer
     {
         return std::format("scene needs {} resource descriptors (capacity {})", error.required,
                            error.capacity);
+    }
+
+    inline std::string FormatError(const render::GeometryWorkBudgetError& error)
+    {
+        return std::format(
+            "work observation needs {} bytes in {} groups (capacity {} bytes, {} groups)",
+            error.requiredBytes, error.requiredGroups, error.capacity.maxOutstandingBytes,
+            error.capacity.maxOutstandingGroups);
     }
 
     inline std::string FormatError(const render::SceneResidencyError& error)

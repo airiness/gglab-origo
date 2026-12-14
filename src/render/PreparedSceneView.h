@@ -10,9 +10,7 @@ namespace origo::render::detail
     class PreparedSceneView
     {
     public:
-        using TableVersions = std::array<rendergraph::BufferVersion, kSceneTables.size()>;
-
-        PreparedSceneView(const SceneViewDesc& view, const TableVersions& versions)
+        PreparedSceneView(const SceneViewDesc& view, const SceneTableVersions& versions)
             : m_View(view), m_Versions(versions)
         {
         }
@@ -35,7 +33,7 @@ namespace origo::render::detail
     private:
         SceneViewDesc m_View;
         glm::mat4 m_WorldToClip{1};
-        TableVersions m_Versions;
+        SceneTableVersions m_Versions;
         SceneAbi::SceneViewConstants m_Constants{};
         rhi::OwnedBuffer m_Buffer;
         std::optional<rendergraph::ImportedResource> m_Imported;

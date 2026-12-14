@@ -1,5 +1,7 @@
 #include "SceneFrameStorage.h"
 
+#include "SceneDeviceError.h"
+
 #include <origo/core/CheckedArithmetic.h>
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
@@ -12,15 +14,6 @@
 
 namespace origo::render::detail
 {
-    namespace
-    {
-        bool RequiresQuarantine(const rhi::RhiError& error)
-        {
-            return error.kind == rhi::RhiErrorKind::DeviceLost ||
-                   error.kind == rhi::RhiErrorKind::ExecutionUnknown;
-        }
-    }
-
     SceneFrameStorage::Buffer::Buffer(rhi::OwnedBuffer buffer, uint64_t bytes)
         : owner(std::move(buffer)), imported(owner.GetHandle()), sizeBytes(bytes)
     {
@@ -87,6 +80,22 @@ namespace origo::render::detail
             GetSnapshot());
         rendergraph::AddImportBinding(imports, {version.GetResourceIndex(), m_Buffer.imported});
         return version;
+    }
+
+    SceneRootCommand SceneRootBinding::Read(rendergraph::Graph& graph, rendergraph::PassHandle pass,
+                                            rendergraph::BufferVersion constants,
+                                            const SceneTableVersions& tables,
+                                            rhi::PipelineStage constantStages,
+                                            rhi::PipelineStage tableStages) const
+    {
+        const auto constant = graph.Read(
+            pass, constants, {rendergraph::Usage::ConstantBuffer, constantStages}, GetSlice());
+        const auto read = [&](size_t i)
+        {
+            return graph.Read(pass, tables[i], {rendergraph::Usage::ShaderResource, tableStages},
+                              m_Frozen->GetViews()[i].GetRange());
+        };
+        return Bind(constant, {read(0), read(1), read(2), read(3)});
     }
 
     SceneRootCommand SceneRootBinding::Bind(rendergraph::AccessToken constant,

@@ -23,9 +23,8 @@ namespace
         const auto programs = viewer::SceneShaders::Load(shaders, true);
         const render::test::FixedWorkFixture work(device, testShaders);
         auto& scene = courtyard.GetScene();
-        const auto session = viewer::Take(
-            render::SceneSession::Create(device, scene, programs.GetArtifacts(), 74'944));
-        work.SetBudget(*session, 400);
+        constexpr uint64_t kCourtyardStorageBytes = 74'944;
+        constexpr uint64_t kCourtyardWorkBytes = 400;
         constexpr std::array counts{1u, 3u, 1u, 3u, 6u, 3u, 1u, 6u, 1u};
         std::vector<render::GeometryWorkItem> expected;
         core::Require(instances.size() == counts.size(), "Unexpected courtyard instance count");
@@ -41,14 +40,22 @@ namespace
         const auto echo = instances[7].id;
         const std::array probes{render::SceneProbeRequest{instances[4].id, 4},
                                 render::SceneProbeRequest{echo, 4}};
-        work.CheckFrame(*session, 9, expected);
-        work.CheckFrame(*session, 9, expected, probes);
-        core::Require(!scene.SetMaterialOverride(echo, 4, {}), "Could not restore Echo material");
-        work.CheckFrame(*session, 9, expected, probes);
-        core::Require(!scene.SetRasterEnabled(echo, false), "Could not disable Echo");
-        std::fill(expected.begin() + 18, expected.begin() + 24, render::GeometryWorkItem{});
-        work.CheckFrame(*session, 9, expected, probes);
-        core::Require(session->Close().canDestroy, "Courtyard work did not settle");
+        work.Run(scene, programs.GetArtifacts(), kCourtyardStorageBytes,
+                 {.maxOutstandingBytes = kCourtyardWorkBytes},
+                 [&](render::SceneSession& session)
+                 {
+                     render::SceneViewDesc view{.extent = {32, 24}};
+                     work.CheckFrame(session, {view, 9, 25, expected});
+                     view.worldToView[3].x = 2.0f;
+                     work.CheckFrame(session, {view, 9, 25, expected, probes});
+                     core::Require(!scene.SetMaterialOverride(echo, 4, {}),
+                                   "Could not restore Echo material");
+                     work.CheckFrame(session, {view, 9, 25, expected, probes});
+                     core::Require(!scene.SetRasterEnabled(echo, false), "Could not disable Echo");
+                     std::fill(expected.begin() + 18, expected.begin() + 24,
+                               render::GeometryWorkItem{});
+                     work.CheckFrame(session, {view, 9, 19, expected, probes});
+                 });
     }
 }
 

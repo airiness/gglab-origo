@@ -15,7 +15,6 @@ namespace origo::render::detail
     AddSceneProbes(SceneReadbackCopies& copies, rendergraph::Graph& graph,
                    std::vector<rendergraph::ImportBinding>& imports, ScenePasses& passes,
                    rhi::Device& device, rhi::ComputePipelineHandle pipeline,
-                   const SceneRootBinding& binding,
-                   const std::array<rendergraph::BufferVersion, kSceneTables.size()>& versions,
-                   const SceneTableViews& views, std::span<const SceneProbeQuery> queries);
+                   const SceneRootBinding& binding, const SceneTableVersions& versions,
+                   std::span<const SceneProbeQuery> queries);
 }

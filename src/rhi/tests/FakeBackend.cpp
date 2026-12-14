@@ -151,6 +151,11 @@ namespace origo::rhi::fake
                     gpu.RecordViolation("mapped past the end of a readback buffer");
                     return RhiError{"map readback", "the range exceeds the fake buffer"};
                 }
+                if (auto failure = gpu.readbackErrors.extract(resource.GetId()))
+                {
+                    gpu.lost |= failure.mapped() == RhiErrorKind::DeviceLost;
+                    return RhiError{"fake map", "readback mapping failed", {}, failure.mapped()};
+                }
                 auto bytes = std::span(memory).subspan(static_cast<size_t>(offset), size);
                 if (auto data = gpu.readbackData.find(resource.GetId());
                     data != gpu.readbackData.end())

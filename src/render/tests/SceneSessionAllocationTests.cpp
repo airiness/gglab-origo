@@ -54,7 +54,9 @@ namespace
         const auto geometry =
             Take(scene.CreateGeometry({3, 1, {}, {1, 1, 0}, sections}, {positions, indices}));
         const auto instance = Take(scene.CreateInstance({geometry, glm::mat4(1.0f)}));
-        auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders, 1024));
+        constexpr uint64_t kOneItemBytes = 16;
+        auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders, 1024,
+                                                 {.maxOutstandingBytes = kOneItemBytes}));
         const std::array requests{SceneProbeRequest{instance, 0}};
         rhi::test::AllocationCounts counts;
         auto publication = [&]
@@ -125,7 +127,6 @@ namespace
             backend.Complete(frame.publication.point);
         }
         const test::FixedWorkFixture work(backend.GetDevice(), directory);
-        test::FixedWorkFixture::SetBudget(*session, 16);
         rhi::test::AllocationCounts combined;
         const auto observed =
             Take(

@@ -288,6 +288,7 @@ namespace origo::viewer
                 m_PublishError.reset();
                 auto frame = Take(std::move(result));
                 m_Latest = frame.publication;
+                CheckObservations(*m_Latest);
                 m_Raster = frame.raster;
                 m_ColorRevision = frame.color.GetContentRevision();
                 m_RequestProbe = m_Latest->probeStatus == render::SceneProbeStatus::BudgetFull;

@@ -18,6 +18,7 @@ namespace origo::render::detail
     };
 
     using SceneTableViews = std::array<rendergraph::ImportedStructuredView, kSceneTables.size()>;
+    using SceneTableVersions = std::array<rendergraph::BufferVersion, kSceneTables.size()>;
     using SceneTableReads = std::array<rendergraph::AccessToken, kSceneTables.size()>;
 
     class SceneRootCommand
@@ -64,6 +65,12 @@ namespace origo::render::detail
         [[nodiscard]] rendergraph::BufferVersion
         Import(rendergraph::Graph& graph, std::vector<rendergraph::ImportBinding>& imports,
                std::string_view name = "Scene root") const;
+        // Each pass reads the same frozen ranges with fresh graph-local credentials.
+        [[nodiscard]] SceneRootCommand Read(rendergraph::Graph& graph, rendergraph::PassHandle pass,
+                                            rendergraph::BufferVersion constants,
+                                            const SceneTableVersions& tables,
+                                            rhi::PipelineStage constantStages,
+                                            rhi::PipelineStage tableStages) const;
         [[nodiscard]] SceneRootCommand Bind(rendergraph::AccessToken constant,
                                             const SceneTableReads& reads) const;
 

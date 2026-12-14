@@ -1,6 +1,6 @@
 #include <origo/render/SceneSession.h>
 
-#include "SceneSessionTestAccess.h"
+#include "SceneObservationTests.h"
 #include <origo/render/test/FixedWorkFixture.h>
 #include "SceneGpu.h"
 #include "consumer/GeometryFixture.h"
@@ -748,39 +748,6 @@ namespace
         }
     }
 
-    void CheckRouting(SceneSession& session)
-    {
-        // Reuse real records with opaque RHI serials, then restore the owners for delivery.
-        auto& probes = SceneSessionTestAccess::Probes(session);
-        auto& fixed = SceneSessionTestAccess::Fixed(session);
-        const auto record = [](const SceneReadback& read)
-        {
-            return rendergraph::RecordedReadback{read.resource, read.buffer.GetHandle(),
-                                                 *read.record};
-        };
-        const auto a = record(probes.at(0));
-        const auto b = record(fixed);
-        SceneReadbacks reads;
-        reads.probes.swap(probes);
-        reads.fixed.emplace(std::move(fixed));
-        reads.Route(std::array{a});
-        core::Require(reads.probes[0].record && !reads.fixed->record,
-                      "Missing work escaped routing");
-        reads.Route(std::array{b, a, b});
-        core::Require(reads.probes[0].record && !reads.fixed->record,
-                      "Duplicate work escaped routing");
-        auto wrong = a;
-        wrong.buffer = b.buffer;
-        reads.Route(std::array{wrong, b});
-        core::Require(!reads.probes[0].record && reads.fixed->record,
-                      "Wrong handle escaped routing");
-        reads.Route(std::array{b, a});
-        core::Require(reads.probes[0].record && reads.fixed->record,
-                      "Reordered records failed routing");
-        reads.probes.swap(probes);
-        fixed = std::move(*reads.fixed);
-    }
-
     enum class CollectionPath
     {
         Retry,
@@ -802,17 +769,12 @@ namespace
             Take(scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), faces},
                                       {cube.positions, cube.triangleIndices, cube.normals}));
         const auto instance = Take(scene.CreateInstance({mesh}));
-        auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders, 1024));
+        constexpr uint64_t kTwoCubeGroups = 2 * 6 * 16;
+        auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders, 1024,
+                                                 {.maxOutstandingBytes = kTwoCubeGroups}));
         const std::array probes{SceneProbeRequest{instance, 4}};
         SceneViewRequest request{{.extent = {16, 16}}, probes, true};
-        SceneSessionTestAccess::SetBudget(*session, 95);
-        Require(std::get<SceneSessionError>(work.Submit(*session, request)).kind ==
-                        SceneSessionErrorKind::InvalidWork &&
-                    !backend.GetSubmitAttempts(),
-                "A permanently oversized group entered the queue");
-        SceneSessionTestAccess::SetBudget(*session, 192);
         const auto first = Take(work.Submit(*session, request)).publication;
-        CheckRouting(*session);
         const auto ids = backend.GetReadbackIds();
         Require(ids.size() == 2, "Mixed observation must own two independent readbacks");
         SceneAbi::ProbeResult data{};
@@ -909,36 +871,16 @@ namespace
                 "Cancelled observations reached delivery");
         if (path != CollectionPath::Close)
         {
-            // Hold two completed groups. Limit either bytes or groups and keep executing work.
-            SceneSessionTestAccess::SetBudget(*session, path == CollectionPath::Retry ? 192 : 288,
-                                              path == CollectionPath::Retry ? 3 : 2);
-            request.probes = {};
-            for (unsigned i = 0; i < 3; ++i)
-            {
-                const auto before = backend.GetDispatchAttempts();
-                const auto frame = Take(work.Submit(*session, request));
-                Require(frame.geometryWorkStatus ==
-                                (i < 2 ? GeometryWorkObservationStatus::Submitted
-                                       : GeometryWorkObservationStatus::BudgetFull) &&
-                            backend.GetDispatchAttempts() >= before + 2,
-                        "The work budget must only suppress the copy");
-                backend.Complete(frame.publication.point);
-            }
-            const auto ready = session->Poll();
-            Require(ready.geometryWork.size() == 2 &&
-                        ready.geometryWork[0].publication.sequence == 2 &&
-                        ready.geometryWork[1].publication.sequence == 3 &&
-                        backend.GetMapAttempts() == 4,
-                    "Completed work lost its budget or submission pairing");
-            const auto retry = Take(work.Submit(*session, request)).publication;
-            SceneSessionTestAccess::Fixed(*session).record.reset();
-            backend.Complete(retry.point);
-            const auto failed = session->Poll();
-            Require(failed.geometryWork.size() == 1 &&
-                        std::holds_alternative<SceneSessionError>(failed.geometryWork[0].fixed) &&
-                        session->GetState().sequence == retry.sequence &&
-                        backend.GetMapAttempts() == 4,
-                    "A missing work record rolled back publication or caused a map");
+            const auto retry = Take(work.Submit(*session, request));
+            Require(retry.publication.sequence == first.sequence + 1 && retry.raster.draws == 0 &&
+                        retry.geometryWorkStatus == GeometryWorkObservationStatus::Submitted,
+                    "Cancellation must preserve the edit and release its reservation");
+            backend.Complete(retry.publication.point);
+            const auto result = session->Poll();
+            Require(result.geometryWork.size() == 1 && result.probes.size() == 1 &&
+                        result.geometryWork.front().publication.sequence ==
+                            retry.publication.sequence,
+                    "The corrected view lost its observations");
         }
         Require(session->Close().canDestroy && !backend.HasBackendViolations(),
                 "Fixed work leaked at close");
@@ -1242,6 +1184,7 @@ try
         {
             core::Require(argc == 4, "Expected test shader directory");
             CheckFixedCoverage();
+            test::CheckSceneObservations(raster, argv[3]);
             for (auto path : {CollectionPath::Retry, CollectionPath::Poll, CollectionPath::Close})
             {
                 CheckFixedSettlement(raster, argv[3], path);

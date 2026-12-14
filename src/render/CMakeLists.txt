@@ -32,10 +32,10 @@ target_sources(origo_render PUBLIC
 )
 
 if(TARGET origo_rhi AND TARGET origo_rendergraph)
-    target_sources(origo_render PRIVATE SceneFrameStorage.cpp SceneFrameStorage.h)
+    target_sources(origo_render PRIVATE SceneDeviceError.h SceneFrameStorage.cpp SceneFrameStorage.h)
     target_link_libraries(origo_render PRIVATE origo::rendergraph)
 else()
-    origo_exclude_sources(SceneFrameStorage.cpp SceneFrameStorage.h)
+    origo_exclude_sources(SceneDeviceError.h SceneFrameStorage.cpp SceneFrameStorage.h)
 endif()
 
 get_target_property(sceneShaderProfiles origo_shader ORIGO_SHADER_PROFILES)
@@ -53,7 +53,8 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
             SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
         # The session test supplies CancelBatch at link time. Keep it in its own archive member.
         set_source_files_properties(SceneGpuCancellation.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
-        add_library(origo_render_session STATIC SceneSession.cpp SceneSessionImpl.h)
+        add_library(origo_render_session STATIC SceneSession.cpp SceneSessionImpl.h
+            SceneObservations.cpp SceneObservations.h)
         add_library(origo::render_session ALIAS origo_render_session)
         target_link_libraries(origo_render_session PUBLIC origo::render origo::rhi origo::rendergraph
             PRIVATE origo::shader)
@@ -72,7 +73,7 @@ if(NOT (sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE
         SceneReadback.cpp SceneReadback.h SceneProbe.cpp SceneProbe.h
         PreparedSceneView.cpp PreparedSceneView.h
         SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
-    origo_exclude_sources(SceneSession.cpp SceneSessionImpl.h
+    origo_exclude_sources(SceneSession.cpp SceneSessionImpl.h SceneObservations.cpp SceneObservations.h
         include/origo/render/SceneGraphDiagnostics.h include/origo/render/SceneResidency.h
         include/origo/render/SceneSession.h include/origo/render/SceneView.h)
 endif()
@@ -89,11 +90,11 @@ else()
         tests/consumer/SceneTestSupport.h tests/SceneShaderTests.cpp tests/SceneFrameStorageTests.cpp
         tests/SceneGpuTests.cpp tests/shaders/programs.json tests/shaders/ReadSceneTableWords.slang
         tests/shaders/TableReadbackLayout.h tests/shaders/GeometryProbeLayout.h
-        tests/FixedWorkFixture.cpp tests/SceneSessionTestAccess.h
+        tests/FixedWorkFixture.cpp
         tests/support/include/origo/render/test/FixedWorkFixture.h tests/shaders/FixedWorkLayout.h
         tests/shaders/BuildFixedWork.slang tests/shaders/ClearFixedWork.slang
         tests/shaders/ProbeGeometry.slang tests/GeometryProbe.h tests/GeometryProbe.cpp
-        tests/SceneSessionTests.cpp
+        tests/SceneSessionTests.cpp tests/SceneObservationTests.cpp tests/SceneObservationTests.h
         tests/SceneSessionAllocationTests.cpp)
 endif()
 

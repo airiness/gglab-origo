@@ -2,6 +2,8 @@
 
 #include "ScenePasses.h"
 
+#include <origo/render/RenderScene.h>
+
 #include <deque>
 
 namespace origo::render::detail
@@ -20,7 +22,10 @@ namespace origo::render::detail
         std::vector<SceneReadback> probes;
         std::optional<SceneReadback> fixed;
 
-        void Route(std::span<const rendergraph::RecordedReadback> records) noexcept;
+        // Missing or invalid targets retain their owner but no record. An unclaimed record
+        // is reported separately so unrelated destinations can still be delivered.
+        [[nodiscard]] std::optional<SceneError>
+        Route(std::span<const rendergraph::RecordedReadback> records) noexcept;
     };
 
     class SceneReadbackCopies

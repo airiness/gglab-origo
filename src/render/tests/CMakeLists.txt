@@ -58,7 +58,7 @@ else()
 endif()
 
 if(TARGET origo_render_session)
-    add_library(origo_render_work_test_support STATIC FixedWorkFixture.cpp SceneSessionTestAccess.h)
+    add_library(origo_render_work_test_support STATIC FixedWorkFixture.cpp)
     target_sources(origo_render_work_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
         FILES support/include/origo/render/test/FixedWorkFixture.h)
     target_include_directories(origo_render_work_test_support PRIVATE .. "${sceneTestShaderHeaders}" shaders)
@@ -68,7 +68,7 @@ if(TARGET origo_render_session)
     set_property(TARGET origo_render_work_test_support PROPERTY FOLDER "Tests/Render")
     origo_source_tree(origo_render_work_test_support .)
 else()
-    origo_exclude_sources(FixedWorkFixture.cpp SceneSessionTestAccess.h
+    origo_exclude_sources(FixedWorkFixture.cpp
         support/include/origo/render/test/FixedWorkFixture.h)
 endif()
 
@@ -119,7 +119,8 @@ endif()
 
 if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         AND "spirv_1_6" IN_LIST sceneShaderProfiles)
-    add_executable(render-scene-session SceneSessionTests.cpp SceneSessionTestAccess.h consumer/GeometryFixture.h)
+    add_executable(render-scene-session SceneSessionTests.cpp SceneObservationTests.cpp
+        SceneObservationTests.h consumer/GeometryFixture.h)
     target_include_directories(render-scene-session PRIVATE ..)
     target_link_libraries(render-scene-session PRIVATE origo_render_work_test_support origo::shader
         origo_rhi_test_support)
@@ -164,7 +165,8 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         origo_exclude_sources(SceneSessionAllocationTests.cpp)
     endif()
 else()
-    origo_exclude_sources(SceneSessionTests.cpp SceneSessionAllocationTests.cpp)
+    origo_exclude_sources(SceneSessionTests.cpp SceneObservationTests.cpp SceneObservationTests.h
+        SceneSessionAllocationTests.cpp)
 endif()
 
 if(TARGET origo_rendergraph AND TARGET origo_rhi_test_support)

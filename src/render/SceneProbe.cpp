@@ -9,19 +9,18 @@ namespace origo::render::detail
     {
         namespace rg = rendergraph;
         constexpr auto kCompute = rhi::PipelineStage::ComputeShader;
-        constexpr rg::AccessUse kSrv{rg::Usage::ShaderResource, kCompute};
         constexpr rg::AccessUse kUav{rg::Usage::StructuredUav, kCompute};
         constexpr auto kFull = rg::WriteCoverage::FullOverwrite;
         constexpr rhi::BufferRange kProbeBytes{0, sizeof(SceneAbi::ProbeResult)};
     }
 
-    std::optional<rhi::RhiError>
-    AddSceneProbes(SceneReadbackCopies& copies, rg::Graph& graph,
-                   std::vector<rg::ImportBinding>& imports, ScenePasses& passes,
-                   rhi::Device& device, rhi::ComputePipelineHandle pipeline,
-                   const SceneRootBinding& binding,
-                   const std::array<rg::BufferVersion, kSceneTables.size()>& versions,
-                   const SceneTableViews& views, std::span<const SceneProbeQuery> queries)
+    std::optional<rhi::RhiError> AddSceneProbes(SceneReadbackCopies& copies, rg::Graph& graph,
+                                                std::vector<rg::ImportBinding>& imports,
+                                                ScenePasses& passes, rhi::Device& device,
+                                                rhi::ComputePipelineHandle pipeline,
+                                                const SceneRootBinding& binding,
+                                                const SceneTableVersions& versions,
+                                                std::span<const SceneProbeQuery> queries)
     {
         if (queries.empty())
         {
@@ -29,13 +28,7 @@ namespace origo::render::detail
         }
         const auto root = binding.Import(graph, imports);
         const auto probe = graph.AddPass("Probe scene", rg::PassKind::Compute);
-        const auto constant =
-            graph.Read(probe, root, {rg::Usage::ConstantBuffer, kCompute}, binding.GetSlice());
-        const SceneTableReads reads{graph.Read(probe, versions[0], kSrv, views[0].GetRange()),
-                                    graph.Read(probe, versions[1], kSrv, views[1].GetRange()),
-                                    graph.Read(probe, versions[2], kSrv, views[2].GetRange()),
-                                    graph.Read(probe, versions[3], kSrv, views[3].GetRange())};
-        const auto command = binding.Bind(constant, reads);
+        const auto command = binding.Read(graph, probe, root, versions, kCompute, kCompute);
         std::vector<rg::ViewBinding> outputs;
         outputs.reserve(queries.size());
         copies.destinations.probes.reserve(queries.size());

@@ -20,7 +20,6 @@ namespace origo::render
 {
     namespace detail
     {
-        struct FixedGeometryWork;
         struct SceneSessionTestAccess;
     }
 
@@ -40,12 +39,26 @@ namespace origo::render
         Terminal
     };
 
+    // Independent of scene probes. A completed group stays charged until Poll delivers it.
+    struct GeometryWorkBudget
+    {
+        uint64_t maxOutstandingBytes = 0;
+        size_t maxOutstandingGroups = 2;
+    };
+
+    struct GeometryWorkBudgetError
+    {
+        uint64_t requiredBytes;
+        size_t requiredGroups;
+        GeometryWorkBudget capacity;
+    };
+
     struct SceneSessionError
     {
         SceneSessionErrorKind kind;
         std::variant<SceneError, rhi::RhiError, rendergraph::GraphDiagnostic,
                      rendergraph::CaptureDiagnostic, SceneResidencyError,
-                     SceneDescriptorCapacityError>
+                     SceneDescriptorCapacityError, GeometryWorkBudgetError>
             cause;
         std::optional<size_t> queryIndex{};
     };
@@ -82,6 +95,8 @@ namespace origo::render
         uint64_t uploadBytes;
         SceneProbeStatus probeStatus;
         SceneGraphDiagnosticsResult graphDiagnostics{};
+        // A batch-level observation failure does not revoke the publication or matched results.
+        std::optional<SceneError> observationDiagnostic{};
     };
 
     enum class GeometryWorkObservationStatus
@@ -178,9 +193,10 @@ namespace origo::render
         // Metadata-only sessions need no geometry budget.
         // The budget must be a multiple of 16. Storage is allocated on the first enabled draw;
         // publishing metadata alone never allocates it or evicts live geometry.
+        // The work observation budget is fixed at creation and does not enable generation.
         [[nodiscard]] static std::variant<std::unique_ptr<SceneSession>, SceneSessionError>
         Create(rhi::Device& device, RenderScene& scene, const SceneShaderArtifacts& shaders,
-               uint64_t geometryStorageBytes = 0);
+               uint64_t geometryStorageBytes = 0, GeometryWorkBudget workBudget = {});
         // Close must permit destruction after publication or while settlement is required.
         ~SceneSession();
 
@@ -217,13 +233,6 @@ namespace origo::render
         friend struct detail::SceneSessionTestAccess;
         struct Impl;
         explicit SceneSession(std::unique_ptr<Impl> impl);
-        [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
-        SubmitViewInternal(const SceneViewRequest& request,
-                           const detail::FixedGeometryWork* fixedWork);
-        [[nodiscard]] std::variant<ScenePublishReceipt, SceneSessionError>
-        PublishInternal(std::span<const SceneProbeRequest> probes, bool includeGraphDiagnostics,
-                        const SceneViewDesc* view, std::optional<SceneViewReceipt>* rendered,
-                        const detail::FixedGeometryWork* fixedWork = nullptr);
 
         std::unique_ptr<Impl> m_Impl;
     };

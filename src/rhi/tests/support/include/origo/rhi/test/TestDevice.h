@@ -38,6 +38,7 @@ namespace origo::rhi::test
         void FailNextSubmit(RhiErrorKind fault);
         void FailNextWrite(RhiErrorKind fault);
         void FailNextQuery(RhiErrorKind fault);
+        void FailReadback(uint64_t resource, RhiErrorKind fault);
         [[nodiscard]] std::span<const uint64_t> GetReadbackIds() const;
         void SetReadbackBytes(uint64_t resource, std::span<const std::byte> bytes);
         void SetNextReadbackBytes(std::span<const std::byte> bytes);

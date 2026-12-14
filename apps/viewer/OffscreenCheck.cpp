@@ -138,6 +138,7 @@ namespace origo::viewer
                 auto result = session.Publish(requests, true);
                 if (auto* receipt = std::get_if<render::ScenePublishReceipt>(&result))
                 {
+                    CheckObservations(*receipt);
                     return std::move(*receipt);
                 }
                 const auto& error = std::get<render::SceneSessionError>(result);
@@ -415,6 +416,7 @@ namespace origo::viewer
                     {.view = view, .probes = probes, .includeGraphDiagnostics = true});
                 if (auto* receipt = std::get_if<render::SceneViewReceipt>(&result))
                 {
+                    CheckObservations(receipt->publication);
                     return std::move(*receipt);
                 }
                 const auto error = std::get<render::SceneSessionError>(std::move(result));
@@ -637,6 +639,7 @@ namespace origo::viewer
                                     render::SceneProbeRequest{right, 1}};
             auto& queue = device.GetGraphicsQueue();
             const auto pure = Take(session.Publish());
+            CheckObservations(pure);
             Wait(queue, pure.point);
             auto lit = view;
             lit.directionalLight = render::SceneDirectionalLight{};

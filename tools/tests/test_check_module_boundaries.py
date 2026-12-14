@@ -19,7 +19,7 @@ class TestHeaderBoundaries(unittest.TestCase):
         cases = (
             (viewer, "tests/CourtyardWorkTests.cpp", "origo/render/test/FixedWorkFixture.h", None),
             (viewer, "WindowHost.cpp", "origo/render/test/FixedWorkFixture.h", "test-only"),
-            (viewer, "tests/CourtyardWorkTests.cpp", "SceneSessionTestAccess.h", "private"),
+            (viewer, "tests/CourtyardWorkTests.cpp", "SceneObservationTests.h", "private"),
             (graph, "Execution.cpp", "origo/rhi/test/TestDevice.h", "test-only"),
             (graph, "include/origo/rendergraph/Execution.h",
              "origo/rhi/test/TestDevice.h", "test-only"),
@@ -37,7 +37,7 @@ class TestHeaderBoundaries(unittest.TestCase):
             root = Path(directory)
             targets = dict.fromkeys((test_device, shader_abi, private_test, public), rhi)
             targets[render / "tests/support/include/origo/render/test/FixedWorkFixture.h"] = render
-            targets[render / "tests/SceneSessionTestAccess.h"] = render
+            targets[render / "tests/SceneObservationTests.h"] = render
             for target in targets:
                 (root / target).parent.mkdir(parents=True, exist_ok=True)
                 (root / target).touch()

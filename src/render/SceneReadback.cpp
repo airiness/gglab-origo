@@ -2,11 +2,14 @@
 
 #include <origo/rhi/Device.h>
 
+#include <algorithm>
+
 namespace origo::render::detail
 {
     namespace rg = rendergraph;
 
-    void SceneReadbacks::Route(std::span<const rg::RecordedReadback> records) noexcept
+    std::optional<SceneError>
+    SceneReadbacks::Route(std::span<const rg::RecordedReadback> records) noexcept
     {
         // Match the graph resource first. A duplicate or stale generation invalidates only
         // that destination. Keep even unmatched owners until the submitted point completes.
@@ -35,6 +38,17 @@ namespace origo::render::detail
         {
             route(*fixed);
         }
+        for (const auto& read : records)
+        {
+            const auto matches = [&](const SceneReadback& target)
+            { return target.resource == read.resource; };
+            if ((!fixed || !matches(*fixed)) && !std::ranges::any_of(probes, matches))
+            {
+                return SceneError{SceneErrorKind::InvalidScene, "route scene observations",
+                                  "unclaimedReadback"};
+            }
+        }
+        return {};
     }
 
     std::variant<SceneReadback, rhi::RhiError>
