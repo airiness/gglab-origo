@@ -15,7 +15,11 @@
       "bindlessStructuredTypes": [
         "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord", "SceneAbi::WorkItem"
       ],
-      "sharedHeaders": ["FixedWorkLayout.h"]
+      "sharedHeaders": ["FixedWorkLayout.h"],
+      "variants": {
+        "Fallbacks": {"ORIGO_FRUSTUM_FALLBACKS_ONLY": "1"},
+        "TopFirst": {"ORIGO_FRUSTUM_TOP_FIRST": "1"}
+      }
     },
     {
       "name": "ProbeGeometry",

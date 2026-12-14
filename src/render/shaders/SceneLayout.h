@@ -150,6 +150,14 @@ namespace SceneAbi
         ORIGO_SCENE_UINT padding1;
     };
 
+    ORIGO_SCENE_SHARED(FixedWorkIndices)
+    {
+        ORIGO_SCENE_UINT output;
+        ORIGO_SCENE_UINT frustumCulling;
+        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT padding1;
+    };
+
     ORIGO_SCENE_SHARED(SceneViewConstants)
     {
         SceneRoot scene;

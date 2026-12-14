@@ -1,4 +1,5 @@
 #include <origo/render/test/FixedWorkFixture.h>
+#include "FrustumTests.h"
 #include "GeometryProbe.h"
 #include "SceneGpu.h"
 #include "SceneShaderTarget.h"
@@ -2220,7 +2221,11 @@ try
         CheckPublishedReuse(device, raster, reader.GetHandle(), tableReader.GetHandle(), false);
         CheckPublishedReuse(device, raster, reader.GetHandle(), tableReader.GetHandle(), true);
     }
-    CheckFixedGeometryWork(raster, test::FixedWorkFixture(device, argv[3]));
+    {
+        const test::FixedWorkFixture work(device, argv[3]);
+        CheckFixedGeometryWork(raster, work);
+        test::CheckFrustum(raster, work);
+    }
     CheckPublicPublication(device, artifacts);
     CheckEditBoundaries(device, artifacts);
     CheckFixedMapBases(device, artifacts);

@@ -8,6 +8,22 @@
 
 namespace origo::render::test
 {
+    enum class FixedWorkMode
+    {
+        All,
+        Frustum,
+        Fallbacks,
+        TopFirst
+    };
+
+    // Retain the identity and inputs for deferred checks without holding Scene Color.
+    struct FixedWorkSubmission
+    {
+        ScenePublishReceipt publication;
+        SceneRasterStats raster;
+        SceneViewDesc view;
+    };
+
     struct FixedWorkFrame
     {
         SceneViewDesc view;
@@ -28,13 +44,25 @@ namespace origo::render::test
                  GeometryWorkBudget budget, const std::function<void(SceneSession&)>& check) const;
 
         [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
-        Submit(SceneSession& session, const SceneViewRequest& request) const;
+        Submit(SceneSession& session, const SceneViewRequest& request,
+               FixedWorkMode mode = FixedWorkMode::All) const;
 
-        void CheckFrame(SceneSession& session, const FixedWorkFrame& expected) const;
+        [[nodiscard]] FixedWorkSubmission
+        SubmitFrame(SceneSession& session, const SceneViewDesc& view, uint32_t capacity,
+                    uint32_t maps, uint64_t draws, FixedWorkMode mode,
+                    std::span<const SceneProbeRequest> probes = {}) const;
+        [[nodiscard]] std::vector<GeometryWorkResult>
+        Collect(SceneSession& session, std::span<const FixedWorkSubmission> submissions,
+                std::span<const SceneProbeRequest> probes = {}) const;
+
+        void CheckFrame(SceneSession& session, const FixedWorkFrame& expected,
+                        FixedWorkMode mode = FixedWorkMode::All) const;
 
     private:
         rhi::Device& m_Device;
         rhi::OwnedComputePipeline m_Clear;
         rhi::OwnedComputePipeline m_Build;
+        rhi::OwnedComputePipeline m_Fallbacks;
+        rhi::OwnedComputePipeline m_TopFirst;
     };
 }

@@ -10,6 +10,7 @@ namespace origo::render::detail
         rhi::ComputePipelineHandle clear;
         rhi::ComputePipelineHandle generate;
         bool readback = false;
+        bool frustumCulling = false;
 
         // The scene table plan already bounds this entire view and both dispatches.
         [[nodiscard]] static constexpr uint64_t GetSizeBytes(uint32_t materialMapCapacity)

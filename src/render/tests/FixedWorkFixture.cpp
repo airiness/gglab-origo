@@ -1,4 +1,5 @@
 #include <origo/render/test/FixedWorkFixture.h>
+#include <origo/render/test/FrustumReference.h>
 
 #include "SceneSessionImpl.h"
 #include "SceneShaderTarget.h"
@@ -22,6 +23,8 @@ namespace origo::render::detail
 {
     struct SceneSessionTestAccess
     {
+        static const auto& Read(const SceneSession& session) { return session.m_Impl->scene; }
+
         static auto Submit(SceneSession& session, const SceneViewRequest& request,
                            FixedGeometryWork work)
         {
@@ -32,6 +35,32 @@ namespace origo::render::detail
 
 namespace origo::render::test
 {
+    FrustumInputs CaptureFrustumInputs(const SceneSession& session)
+    {
+        // Freeze the same FP32 scalars that the next publication serializes, including
+        // unchanged records. No references to editable slots survive this call.
+        const auto& scene = detail::SceneSessionTestAccess::Read(session);
+        FrustumInputs inputs{scene.id, scene.acceptedRevision, scene.desc.materialMapCapacity, {}};
+        for (uint32_t slot = 0; slot < scene.instances.size(); ++slot)
+        {
+            const auto& entry = scene.instances[slot];
+            if (!entry.value || !entry.value->rasterEnabled)
+            {
+                continue;
+            }
+            const auto& instance = *entry.value;
+            const auto& geometry = *scene.geometries[instance.geometry.GetSlot()].value;
+            inputs.instances.push_back(
+                {{slot, 0, entry.generation, instance.geometry.GetGeneration()},
+                 instance.materialMap.base,
+                 instance.materialMap.length,
+                 instance.objectToWorld,
+                 geometry.boundsMin,
+                 geometry.boundsMax});
+        }
+        return inputs;
+    }
+
     namespace
     {
         using namespace std::chrono_literals;
@@ -49,7 +78,7 @@ namespace origo::render::test
         namespace clear = shader::ids::SceneTestShaders::ClearFixedWork;
         namespace build = shader::ids::SceneTestShaders::BuildFixedWork;
         const auto load = [&](const char* file, shader::ShaderIdentity identity, uint64_t variant,
-                              uint32_t constantBytes)
+                              uint32_t constantBytes, uint32_t pushBytes)
         {
             const auto bytes =
                 std::get<std::vector<std::byte>>(core::ReadBinaryFile(directory / file));
@@ -61,13 +90,19 @@ namespace origo::render::test
             core::Require(detail::MatchesSceneTableGroup(entry.threadGroupSize),
                           "Fixed work must use the planned scene group size");
             return std::get<rhi::OwnedComputePipeline>(device.CreateComputePipeline(
-                {target.DescribeStage(entry, constantBytes, sizeof(SceneAbi::ClearIndices)),
-                 entry.threadGroupSize}));
+                {target.DescribeStage(entry, constantBytes, pushBytes), entry.threadGroupSize}));
         };
         m_Clear = load("ClearFixedWork.orsc", {clear::kProgramId, clear::kLayoutSignature},
-                       clear::kDefaultVariantId, 0);
-        m_Build = load("BuildFixedWork.orsc", {build::kProgramId, build::kLayoutSignature},
-                       build::kDefaultVariantId, sizeof(SceneAbi::SceneViewConstants));
+                       clear::kDefaultVariantId, 0, sizeof(SceneAbi::ClearIndices));
+        const auto generate = [&](uint64_t variant)
+        {
+            return load("BuildFixedWork.orsc", {build::kProgramId, build::kLayoutSignature},
+                        variant, sizeof(SceneAbi::SceneViewConstants),
+                        sizeof(SceneAbi::FixedWorkIndices));
+        };
+        m_Build = generate(build::kDefaultVariantId);
+        m_Fallbacks = generate(build::kFallbacksVariantId);
+        m_TopFirst = generate(build::kTopFirstVariantId);
     }
 
     void FixedWorkFixture::Run(RenderScene& scene, const SceneShaderArtifacts& shaders,
@@ -132,10 +167,17 @@ namespace origo::render::test
     }
 
     std::variant<SceneViewReceipt, SceneSessionError>
-    FixedWorkFixture::Submit(SceneSession& session, const SceneViewRequest& request) const
+    FixedWorkFixture::Submit(SceneSession& session, const SceneViewRequest& request,
+                             FixedWorkMode mode) const
     {
-        return detail::SceneSessionTestAccess::Submit(session, request,
-                                                      {m_Clear.GetHandle(), m_Build.GetHandle()});
+        const auto& pipeline = mode == FixedWorkMode::Fallbacks  ? m_Fallbacks
+                               : mode == FixedWorkMode::TopFirst ? m_TopFirst
+                                                                 : m_Build;
+        return detail::SceneSessionTestAccess::Submit(
+            session, request,
+            {.clear = m_Clear.GetHandle(),
+             .generate = pipeline.GetHandle(),
+             .frustumCulling = mode != FixedWorkMode::All});
     }
 
     namespace
@@ -227,43 +269,80 @@ namespace origo::render::test
         }
     }
 
-    void FixedWorkFixture::CheckFrame(SceneSession& session, const FixedWorkFrame& expected) const
+    FixedWorkSubmission FixedWorkFixture::SubmitFrame(
+        SceneSession& session, const SceneViewDesc& view, uint32_t capacity, uint32_t maps,
+        uint64_t draws, FixedWorkMode mode, std::span<const SceneProbeRequest> probes) const
     {
-        auto& device = m_Device;
-        using origo::core::Require;
-        const auto& [view, capacity, draws, items, probes] = expected;
-        auto submitted =
-            Submit(session, {.view = view, .probes = probes, .includeGraphDiagnostics = true});
+        auto submitted = Submit(
+            session, {.view = view, .probes = probes, .includeGraphDiagnostics = true}, mode);
         const auto& frame = std::get<SceneViewReceipt>(submitted);
         const auto& receipt = frame.publication;
-        const auto count =
-            std::ranges::count_if(items, [](auto item) { return item.instanceGeneration != 0; });
-        Require(frame.geometryWorkStatus == GeometryWorkObservationStatus::Submitted &&
-                    !receipt.observationDiagnostic && frame.raster.draws == draws,
-                "Unexpected observation status or direct draw count");
-        CheckFixedGraph(receipt, capacity, static_cast<uint32_t>(items.size()), draws != 0);
-        Require(std::get<rhi::CompletionStatus>(device.GetGraphicsQueue().Wait(
-                    receipt.point, Nanoseconds(kCompletionTimeout))) ==
+        core::Require(frame.geometryWorkStatus == GeometryWorkObservationStatus::Submitted &&
+                          !receipt.observationDiagnostic && frame.raster.draws == draws,
+                      "Unexpected observation status or direct draw count");
+        CheckFixedGraph(receipt, capacity, maps, draws != 0);
+        return {receipt, frame.raster, view};
+    }
+
+    std::vector<GeometryWorkResult>
+    FixedWorkFixture::Collect(SceneSession& session,
+                              std::span<const FixedWorkSubmission> submissions,
+                              std::span<const SceneProbeRequest> probes) const
+    {
+        using core::Require;
+        Require(!submissions.empty() && (probes.empty() || submissions.size() == 1),
+                "Only a single-frame collection may include probes");
+        auto& queue = m_Device.GetGraphicsQueue();
+        Require(std::get<rhi::CompletionStatus>(queue.Wait(submissions.back().publication.point,
+                                                           Nanoseconds(kCompletionTimeout))) ==
                     rhi::CompletionStatus::Completed,
                 "Timed out waiting for fixed work");
-        const auto polled = session.Poll();
-        Require(polled.geometryWork.size() == 1 && polled.probes.size() == probes.size() &&
+        auto polled = session.Poll();
+        Require(polled.geometryWork.size() == submissions.size() &&
+                    polled.probes.size() == probes.size() && !polled.settlement.diagnostic &&
                     !polled.settlement.geometryWorkPending && !polled.settlement.probesPending,
                 "Missing or extra work results");
-        const auto& result = polled.geometryWork.front();
-        Require(result.publication.sequence == receipt.sequence &&
-                    result.publication.sceneId == receipt.sceneId &&
-                    result.publication.revision == receipt.revision &&
-                    result.view.extent == view.extent &&
-                    result.publication.point.GetValue() == receipt.point.GetValue() &&
-                    std::get<rhi::CompletionStatus>(device.GetGraphicsQueue().Query(
-                        result.publication.point)) == rhi::CompletionStatus::Completed &&
-                    result.view.worldToView == view.worldToView &&
-                    result.view.verticalFovRadians == view.verticalFovRadians &&
-                    result.view.nearPlaneMeters == view.nearPlaneMeters &&
-                    MatchesProjection(view, result.worldToClip),
-                "Frozen submission identity or projection differs from the reference");
-        const auto& actual = std::get<std::vector<GeometryWorkItem>>(result.fixed);
+        for (size_t i = 0; i < submissions.size(); ++i)
+        {
+            const auto& result = polled.geometryWork[i];
+            const auto& receipt = submissions[i].publication;
+            const auto& view = submissions[i].view;
+            Require(result.publication.sequence == receipt.sequence &&
+                        result.publication.sceneId == receipt.sceneId &&
+                        result.publication.revision == receipt.revision &&
+                        result.view.extent == view.extent &&
+                        result.publication.point.GetValue() == receipt.point.GetValue() &&
+                        queue.Owns(receipt.point) &&
+                        std::get<rhi::CompletionStatus>(queue.Query(result.publication.point)) ==
+                            rhi::CompletionStatus::Completed &&
+                        result.view.worldToView == view.worldToView &&
+                        result.view.verticalFovRadians == view.verticalFovRadians &&
+                        result.view.nearPlaneMeters == view.nearPlaneMeters &&
+                        MatchesProjection(view, result.worldToClip),
+                    "Frozen submission identity or projection differs from the reference");
+        }
+        for (size_t i = 0; i < probes.size(); ++i)
+        {
+            const auto& probe = polled.probes[i];
+            Require(probe.publication.sequence == submissions.front().publication.sequence &&
+                        probe.request.instance == probes[i].instance &&
+                        probe.request.sectionIndex == probes[i].sectionIndex &&
+                        std::holds_alternative<SceneProbeValue>(probe.value),
+                    "Probe and work were delivered for different requests");
+        }
+        return std::move(polled.geometryWork);
+    }
+
+    void FixedWorkFixture::CheckFrame(SceneSession& session, const FixedWorkFrame& expected,
+                                      FixedWorkMode mode) const
+    {
+        using core::Require;
+        const auto& [view, capacity, draws, items, probes] = expected;
+        const auto frame = SubmitFrame(session, view, capacity, static_cast<uint32_t>(items.size()),
+                                       draws, mode, probes);
+        const auto results = Collect(session, std::span{&frame, 1}, probes);
+        const auto& receipt = frame.publication;
+        const auto& actual = std::get<std::vector<GeometryWorkItem>>(results.front().fixed);
         Require(actual.size() == items.size(), "Incorrect fixed array size");
         for (size_t i = 0; i < items.size(); ++i)
         {
@@ -277,15 +356,8 @@ namespace origo::render::test
                                 actual[i].instanceGeneration, actual[i].geometryGeneration));
             }
         }
-        for (size_t i = 0; i < probes.size(); ++i)
-        {
-            const auto& probe = polled.probes[i];
-            Require(probe.publication.sequence == receipt.sequence &&
-                        probe.request.instance == probes[i].instance &&
-                        probe.request.sectionIndex == probes[i].sectionIndex &&
-                        std::holds_alternative<SceneProbeValue>(probe.value),
-                    "Probe and work were delivered for different requests");
-        }
+        const auto count =
+            std::ranges::count_if(actual, [](auto item) { return item.instanceGeneration != 0; });
         std::cout << "Fixed work: slots=" << capacity << ", maps=" << items.size()
                   << ", valid=" << count << ", sequence=" << receipt.sequence << '\n';
     }

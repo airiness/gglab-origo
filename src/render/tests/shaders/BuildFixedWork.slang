@@ -1,10 +1,11 @@
 #include "FixedWorkLayout.h"
+#include "../../shaders/ObjectFrustum.slangh"
 #include "origo/shader/Bindless.slangh"
 
 [[vk::binding(0, 1)]]
 ConstantBuffer<SceneAbi::SceneViewConstants> view : register(b0, space1);
 [[vk::push_constant]]
-ConstantBuffer<SceneAbi::ClearIndices> indices : register(b1, space1);
+ConstantBuffer<SceneAbi::FixedWorkIndices> indices : register(b1, space1);
 
 [shader("compute")]
 [numthreads(SceneAbi::kTableGroupSize, 1, 1)]
@@ -36,8 +37,29 @@ void buildFixedWork(uint3 thread: SV_DispatchThreadID)
         return;
     }
 
+    if (indices.frustumCulling != 0)
+    {
+#if defined(ORIGO_FRUSTUM_TOP_FIRST)
+        let topFirst = true;
+#else
+        let topFirst = false;
+#endif
+        let decision =
+            ObjectFrustum::Test(view.worldToClip, instance.objectToWorld, geometry.boundsMin.xyz,
+                                geometry.boundsMax.xyz, topFirst);
+        // Diagnostic replay uses the same fixed intervals, with only fallback instances present.
+#if defined(ORIGO_FRUSTUM_FALLBACKS_ONLY)
+        if (decision != ObjectFrustum::Decision.Fallback)
+#else
+        if (decision == ObjectFrustum::Decision.Reject)
+#endif
+        {
+            return;
+        }
+    }
+
     // Each live instance owns a disjoint material map interval in this publication.
-    let output = OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkItem>(indices.table);
+    let output = OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkItem>(indices.output);
     for (uint section = 0; section < geometry.sectionCount; ++section)
     {
         SceneAbi::WorkItem item;

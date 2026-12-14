@@ -27,8 +27,15 @@ namespace
     namespace BuildFixedWork = origo::shader::ids::SceneTestShaders::BuildFixedWork;
     namespace ClearFixedWork = origo::shader::ids::SceneTestShaders::ClearFixedWork;
     static_assert(sizeof(SceneAbi::WorkItem) == 16);
+    static_assert(sizeof(SceneAbi::FixedWorkIndices) == 16);
+    static_assert(offsetof(SceneAbi::FixedWorkIndices, output) == 0);
+    static_assert(offsetof(SceneAbi::FixedWorkIndices, frustumCulling) == 4);
     static_assert(BuildFixedWork::kDefaultComputePassSizeBytes == 144);
     static_assert(BuildFixedWork::kDefaultComputePushSizeBytes == 16);
+    static_assert(BuildFixedWork::kFallbacksComputePassSizeBytes == 144);
+    static_assert(BuildFixedWork::kFallbacksComputePushSizeBytes == 16);
+    static_assert(BuildFixedWork::kTopFirstComputePassSizeBytes == 144);
+    static_assert(BuildFixedWork::kTopFirstComputePushSizeBytes == 16);
     static_assert(ClearFixedWork::kDefaultComputePushSizeBytes == 16);
     static_assert(sizeof(SceneAbi::GeometryRecord) == 48);
     static_assert(sizeof(SceneAbi::GeometryUpdate) == 64);
@@ -108,10 +115,12 @@ int main(int argc, char** argv)
         CheckProgram(std::filesystem::path(argv[3]) / "ProbeGeometry.orsc",
                      {ProbeGeometry::kProgramId, ProbeGeometry::kLayoutSignature}, profile, binding,
                      std::array{ProbeGeometry::kDefaultVariantId}, "probeGeometry", false);
-        CheckProgram(std::filesystem::path(argv[3]) / "BuildFixedWork.orsc",
-                     {BuildFixedWork::kProgramId, BuildFixedWork::kLayoutSignature}, profile,
-                     binding, std::array{BuildFixedWork::kDefaultVariantId}, "buildFixedWork",
-                     true);
+        CheckProgram(
+            std::filesystem::path(argv[3]) / "BuildFixedWork.orsc",
+            {BuildFixedWork::kProgramId, BuildFixedWork::kLayoutSignature}, profile, binding,
+            std::array{BuildFixedWork::kDefaultVariantId, BuildFixedWork::kFallbacksVariantId,
+                       BuildFixedWork::kTopFirstVariantId},
+            "buildFixedWork", true);
         CheckProgram(std::filesystem::path(argv[3]) / "ClearFixedWork.orsc",
                      {ClearFixedWork::kProgramId, ClearFixedWork::kLayoutSignature}, profile,
                      binding, std::array{ClearFixedWork::kDefaultVariantId}, "clearFixedWork",

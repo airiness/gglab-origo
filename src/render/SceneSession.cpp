@@ -241,6 +241,13 @@ namespace origo::render
         {
             if (view && view->work)
             {
+                // The omitted z >= 0 half-space is constant only for an affine view.
+                const auto& matrix = view->desc.worldToView;
+                if (view->work->frustumCulling &&
+                    (matrix[0].w != 0 || matrix[1].w != 0 || matrix[2].w != 0 || matrix[3].w != 1))
+                {
+                    return MakeError({SceneErrorKind::InvalidScene, operation, "worldToView"});
+                }
                 if (auto error = geometryWork.Reserve(preparedWork.emplace(), view->desc,
                                                       scene.desc.materialMapCapacity))
                 {

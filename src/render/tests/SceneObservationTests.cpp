@@ -182,6 +182,55 @@ namespace origo::render::test
             std::unique_ptr<SceneSession> session;
         };
 
+        void CheckAffineView(const SceneShaderArtifacts& shaders,
+                             const std::filesystem::path& directory)
+        {
+            rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
+            Fixture f(backend, shaders, directory, {kCubeBytes, 1});
+            auto& session = *f.session;
+            const auto revision = session.GetState().acceptedRevision;
+            auto view = kView;
+            for (int column = 0; column < 4; ++column)
+            {
+                view = kView;
+                view.worldToView[column].w += 0.125f;
+                const auto error = std::get<SceneSessionError>(
+                    f.work.Submit(session, {view}, FixedWorkMode::Frustum));
+                const auto state = session.GetState();
+                Require(error.kind == SceneSessionErrorKind::InvalidWork &&
+                            std::get<SceneError>(error.cause).field == "worldToView" &&
+                            !state.publishedRevision && !state.sequence &&
+                            state.acceptedRevision == revision && !backend.GetBeginAttempts() &&
+                            backend.GetReadbackIds().empty() &&
+                            !session.Poll().settlement.geometryWorkPending,
+                        "Non-affine culling must fail before recording or charging the session");
+            }
+            {
+                const auto retry = Take(f.work.Submit(session, {kView}, FixedWorkMode::Frustum));
+                Require(
+                    retry.geometryWorkStatus == Status::Submitted &&
+                        retry.publication.sequence == 1 && retry.publication.revision == revision &&
+                        retry.publication.uploadCounts[0] == 1 && retry.raster.draws == kFaces,
+                    "A corrected view must publish all original edits with the sole work group");
+                backend.Complete(retry.publication.point);
+            }
+            Require(session.Poll().geometryWork.size() == 1, "Missing corrected observation");
+            {
+                const auto all = Take(f.work.Submit(session, {view}));
+                Require(all.geometryWorkStatus == Status::Submitted && all.raster.draws == kFaces,
+                        "Unculled work must still accept a finite non-affine view");
+                backend.Complete(all.publication.point);
+            }
+            Require(session.Poll().geometryWork.size() == 1, "Missing unculled observation");
+            {
+                const auto direct = Take(session.SubmitView({view}));
+                Require(direct.geometryWorkStatus == Status::None && direct.raster.draws == kFaces,
+                        "Direct submission must still accept a finite non-affine view");
+                backend.Complete(direct.publication.point);
+            }
+            f.Close();
+        }
+
         void CheckBudget(const SceneShaderArtifacts& shaders,
                          const std::filesystem::path& directory)
         {
@@ -481,6 +530,7 @@ namespace origo::render::test
     {
         CheckRouting();
         CheckFixtureFailure(shaders, testShaders);
+        CheckAffineView(shaders, testShaders);
         CheckBudget(shaders, testShaders);
         CheckFullProbeBudget(shaders, testShaders);
         CheckDescriptors(shaders, testShaders);

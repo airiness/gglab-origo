@@ -43,7 +43,8 @@ namespace
         return std::move(*bytes);
     }
 
-    void CheckHandoff(const SceneShaderArtifacts& shaders, const std::filesystem::path& directory)
+    void CheckHandoff(const SceneShaderArtifacts& shaders, const std::filesystem::path& directory,
+                      test::FixedWorkMode mode)
     {
         rhi::test::TestDevice backend{rhi::BindlessDesc{64, 8}};
         auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
@@ -134,7 +135,7 @@ namespace
                 {
                     rhi::test::AllocationCounter counter(
                         backend, backend.GetLastSubmittedValue() + 1, combined);
-                    return work.Submit(*session, {{.extent = {16, 16}}, requests, true});
+                    return work.Submit(*session, {{.extent = {16, 16}}, requests, true}, mode);
                 }())
                 .publication;
         Require(combined.beforeEnqueue && combined.afterEnqueue == 0,
@@ -195,6 +196,10 @@ int main(int argc, char** argv)
     const auto geometry = Load(directory / "Geometry.orsc");
     const auto composite = Load(directory / "Composite.orsc");
     const auto clearGeometry = Load(directory / "ClearGeometry.orsc");
-    CheckHandoff({clear, scatter, probe, geometry, composite, clearGeometry}, argv[2]);
+    for (auto mode :
+         {origo::render::test::FixedWorkMode::All, origo::render::test::FixedWorkMode::Frustum})
+    {
+        CheckHandoff({clear, scatter, probe, geometry, composite, clearGeometry}, argv[2], mode);
+    }
     return EXIT_SUCCESS;
 }

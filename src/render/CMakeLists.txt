@@ -41,6 +41,7 @@ endif()
 get_target_property(sceneShaderProfiles origo_shader ORIGO_SHADER_PROFILES)
 if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
     target_sources(origo_render PRIVATE shaders/SceneTable.slangh shaders/Geometry.slang
+        shaders/ObjectFrustum.slangh
         shaders/GeometryAccess.slangh shaders/ClearGeometry.slang
         shaders/Composite.slang)
     origo_add_shaders(origo_render MANIFEST shaders/programs.json)
@@ -90,7 +91,8 @@ else()
         tests/consumer/SceneTestSupport.h tests/SceneShaderTests.cpp tests/SceneFrameStorageTests.cpp
         tests/SceneGpuTests.cpp tests/shaders/programs.json tests/shaders/ReadSceneTableWords.slang
         tests/shaders/TableReadbackLayout.h tests/shaders/GeometryProbeLayout.h
-        tests/FixedWorkFixture.cpp
+        tests/FixedWorkFixture.cpp tests/FrustumTests.cpp tests/FrustumTests.h
+        tests/FrustumReference.cpp tests/support/include/origo/render/test/FrustumReference.h
         tests/support/include/origo/render/test/FixedWorkFixture.h tests/shaders/FixedWorkLayout.h
         tests/shaders/BuildFixedWork.slang tests/shaders/ClearFixedWork.slang
         tests/shaders/ProbeGeometry.slang tests/GeometryProbe.h tests/GeometryProbe.cpp
