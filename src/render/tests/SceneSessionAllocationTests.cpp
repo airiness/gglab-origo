@@ -52,7 +52,7 @@ namespace
         const auto geometry =
             Take(scene.CreateGeometry({3, 1, {}, {1, 1, 0}, sections}, {positions, indices}));
         const auto instance = Take(scene.CreateInstance({geometry, glm::mat4(1.0f)}));
-        auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders));
+        auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders, 1024));
         const std::array requests{SceneProbeRequest{instance, 0}};
         rhi::test::AllocationCounts counts;
         auto publication = [&]

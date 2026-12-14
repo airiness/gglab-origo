@@ -267,14 +267,12 @@ namespace origo::render::detail
         return SceneError{SceneErrorKind::InUse, "acquire scene color", "colorSlots"};
     }
 
-    std::variant<std::monostate, SceneError, rhi::RhiError>
-    SceneRaster::AddPass(Frame& frame, rg::Graph& graph, std::vector<rg::ImportBinding>& imports,
-                         std::vector<rg::PassCallback>& callbacks, const SceneViewDesc& view,
-                         std::span<const RasterInstance> instances,
-                         const std::optional<GeometrySource>& geometry,
-                         const SceneTableViews& views,
-                         const std::array<rg::BufferVersion, kSceneTables.size()>& versions,
-                         const SceneTableAllocations& tables, uint64_t revision, uint64_t sequence)
+    std::variant<std::monostate, SceneError, rhi::RhiError> SceneRaster::AddPass(
+        Frame& frame, rg::Graph& graph, std::vector<rg::ImportBinding>& imports,
+        ScenePasses& passes, const SceneViewDesc& view, std::span<const RasterInstance> instances,
+        const std::optional<GeometrySource>& geometry, const SceneTableViews& views,
+        const std::array<rg::BufferVersion, kSceneTables.size()>& versions,
+        const SceneTableAllocations& tables, uint64_t revision, uint64_t sequence)
     {
         const auto extent = view.extent;
         if (extent.width == 0 || extent.height == 0 || !math::IsFinite(view.worldToView) ||
@@ -305,7 +303,7 @@ namespace origo::render::detail
             normalMatrices.reserve(instances.size());
             for (const auto& instance : instances)
             {
-                if (instance.record.data->normals.empty())
+                if (!instance.hasNormals)
                 {
                     return SceneError{SceneErrorKind::InvalidGeometry, "prepare lit view",
                                       "geometryNormals", instance.id};
@@ -396,10 +394,12 @@ namespace origo::render::detail
             frame.root->Bind(constant, {tableRead(0), tableRead(1), tableRead(2), tableRead(3)});
         const auto geometryRead = graph.Read(pass, geometry->version,
                                              {rg::Usage::ShaderResource, kVertex}, geometry->range);
+        const std::array bindings{rg::ViewBinding{
+            geometryRead, rhi::DescriptorKind::RawBufferSrv,
+            offsetof(SceneAbi::GeometryDrawIndices, geometryData), geometry->range}};
         struct Draw
         {
             SceneAbi::GeometryDrawIndices indices;
-            rg::ViewBinding geometry;
             rhi::DrawArguments arguments;
         };
         std::vector<Draw> draws;
@@ -415,27 +415,25 @@ namespace origo::render::detail
                 draws.push_back(
                     {{.instanceSlot = instance.id.GetSlot(),
                       .sectionIndex = sectionIndex,
-                      .firstIndex = 3 * section.firstTriangle,
+                      .firstIndex = SceneAbi::kTriangleCorners * section.firstTriangle,
                       .normalToWorldX = normal[0],
                       .normalToWorldY = normal[1],
                       .normalToWorldZ = normal[2]},
-                     {geometryRead, rhi::DescriptorKind::RawBufferSrv,
-                      offsetof(SceneAbi::GeometryDrawIndices, geometryData), geometry->range},
-                     DrawArguments(extent, 3 * section.triangleCount)});
+                     DrawArguments(extent, SceneAbi::kTriangleCorners * section.triangleCount)});
                 frame.stats.triangles += section.triangleCount;
             }
         }
         frame.stats.draws = draws.size();
-        callbacks.push_back(
+        passes.Add(
+            bindings.size(),
             {pass, rg::GraphicsCallback{
-                       [draws = std::move(draws), rootCommand, color = output.token,
+                       [draws = std::move(draws), bindings, rootCommand, color = output.token,
                         pipeline = m_GeometryPipeline.GetHandle()](rg::GraphicsContext& commands)
                        {
                            for (const auto& draw : draws)
                            {
                                if (rootCommand.Draw(commands, color, pipeline, draw.arguments,
-                                                    core::Bytes(draw.indices),
-                                                    std::span{&draw.geometry, 1}))
+                                                    core::Bytes(draw.indices), bindings))
                                {
                                    break;
                                }

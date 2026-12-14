@@ -3,7 +3,7 @@
 #include <SceneShaders/ClearGeometry.h>
 #include <SceneShaders/ClearSceneTable.h>
 #include <SceneShaders/Geometry.h>
-#include <SceneShaders/ProbeGeometry.h>
+#include <SceneTestShaders/ProbeGeometry.h>
 #include <SceneShaders/ProbeScene.h>
 #include <SceneShaders/ScatterSceneTable.h>
 
@@ -20,6 +20,7 @@ namespace
 {
     using namespace origo::shader;
     using namespace origo::shader::ids::SceneShaders;
+    namespace ProbeGeometry = origo::shader::ids::SceneTestShaders::ProbeGeometry;
 
     static_assert(sizeof(SceneAbi::GeometryRecord) == 48);
     static_assert(sizeof(SceneAbi::GeometryUpdate) == 64);
@@ -70,9 +71,10 @@ int main(int argc, char** argv)
 {
     try
     {
-        if (argc != 3)
+        if (argc != 4)
         {
-            throw std::runtime_error("Expected the scene shader directory and target profile");
+            throw std::runtime_error(
+                "Expected scene directory, target profile and test shader directory");
         }
         const std::filesystem::path directory(argv[1]);
         const bool spirv = std::string_view(argv[2]) == "spirv_1_6";
@@ -95,7 +97,7 @@ int main(int argc, char** argv)
         CheckProgram(directory / "ClearGeometry.orsc",
                      {ClearGeometry::kProgramId, ClearGeometry::kLayoutSignature}, profile, binding,
                      std::array{ClearGeometry::kDefaultVariantId}, "clearGeometry", true);
-        CheckProgram(directory / "ProbeGeometry.orsc",
+        CheckProgram(std::filesystem::path(argv[3]) / "ProbeGeometry.orsc",
                      {ProbeGeometry::kProgramId, ProbeGeometry::kLayoutSignature}, profile, binding,
                      std::array{ProbeGeometry::kDefaultVariantId}, "probeGeometry", false);
         CheckProgram(directory / "ProbeScene.orsc",

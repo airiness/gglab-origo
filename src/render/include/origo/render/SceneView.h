@@ -38,13 +38,11 @@ namespace origo::render
         std::optional<SceneDirectionalLight> directionalLight{};
     };
 
-    struct SceneResidencyError
+    // Total heap slots, including reserved slots and the session's resident table views.
+    struct SceneDescriptorCapacityError
     {
-        ResidencyFailure reason;
-        GeometryBlockRequest failed;
-        GeometrySpace before;
-        // Only Retry has a point. PublishRequired needs an explicit publication first.
-        std::optional<rhi::SyncPoint> waitFor{};
+        uint64_t required;
+        uint64_t capacity;
     };
 
     struct SceneRasterStats

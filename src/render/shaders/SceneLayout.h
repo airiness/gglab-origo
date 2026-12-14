@@ -32,6 +32,16 @@ namespace SceneAbi
     static const ORIGO_SCENE_UINT kAddressValid = 1;
     static const ORIGO_SCENE_UINT kAddressHasNormals = 2;
 
+    // Byte layout of the raw geometry view. The directory precedes aligned mesh blocks.
+    static const ORIGO_SCENE_UINT kGeometryAddressStrideBytes = 32;
+    static const ORIGO_SCENE_UINT kGeometryStreamsOffsetBytes = 16;
+    static const ORIGO_SCENE_UINT kGeometryBlockAlignmentBytes = 16;
+    static const ORIGO_SCENE_UINT kGeometryWordBytes = 4;
+    static const ORIGO_SCENE_UINT kGeometrySectionStrideBytes = 2 * kGeometryWordBytes;
+    static const ORIGO_SCENE_UINT kGeometryVectorStrideBytes = 3 * kGeometryWordBytes;
+    static const ORIGO_SCENE_UINT kGeometryIndexStrideBytes = kGeometryWordBytes;
+    static const ORIGO_SCENE_UINT kTriangleCorners = 3;
+
     ORIGO_SCENE_SHARED(InstanceRecord)
     {
         ORIGO_SCENE_UINT generation;
@@ -168,30 +178,6 @@ namespace SceneAbi
         ORIGO_SCENE_UINT table;
         ORIGO_SCENE_UINT count;
         ORIGO_SCENE_UINT padding;
-    };
-
-    ORIGO_SCENE_SHARED(GeometryProbeIndices)
-    {
-        ORIGO_SCENE_UINT geometryData;
-        ORIGO_SCENE_UINT output;
-        ORIGO_SCENE_UINT instanceSlot;
-        ORIGO_SCENE_UINT sectionIndex;
-    };
-
-    ORIGO_SCENE_SHARED(GeometryProbeResult)
-    {
-        GeometryAddress address;
-        ORIGO_SCENE_UINT firstTriangle;
-        ORIGO_SCENE_UINT triangleCount;
-        ORIGO_SCENE_UINT materialSlot;
-        ORIGO_SCENE_UINT materialGeneration;
-        ORIGO_SCENE_UINT index0;
-        ORIGO_SCENE_UINT index1;
-        ORIGO_SCENE_UINT index2;
-        ORIGO_SCENE_UINT status;
-        ORIGO_SCENE_FLOAT4 position;
-        ORIGO_SCENE_FLOAT4 normal;
-        ORIGO_SCENE_FLOAT4 baseColor;
     };
 
     ORIGO_SCENE_SHARED(ProbeIndices)

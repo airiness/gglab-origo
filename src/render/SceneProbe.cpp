@@ -17,7 +17,7 @@ namespace origo::render::detail
 
     std::optional<rhi::RhiError>
     SceneProbe::AddPasses(rg::Graph& graph, std::vector<rg::ImportBinding>& imports,
-                          std::vector<rg::PassCallback>& callbacks, rhi::Device& device,
+                          ScenePasses& passes, rhi::Device& device,
                           rhi::ComputePipelineHandle pipeline, const SceneRootBinding& binding,
                           const std::array<rg::BufferVersion, kSceneTables.size()>& versions,
                           const SceneTableViews& views, std::span<const SceneProbeQuery> queries)
@@ -69,16 +69,17 @@ namespace origo::render::detail
                 graph.Read(copy, output.version, {rg::Usage::CopySource}, kProbeBytes);
             const auto target =
                 graph.Write(copy, host, {rg::Usage::CopyDestination}, kProbeBytes, kFull);
-            callbacks.push_back(
-                {copy,
-                 rg::CopyCallback{[source, destination = target.token](rg::CopyContext& context)
-                                  {
-                                      static_cast<void>(context.CopyBuffer(
-                                          source, destination, {0, 0, kProbeBytes.sizeBytes}));
-                                  }}});
+            passes.Add(0, {copy, rg::CopyCallback{
+                                     [source, destination = target.token](rg::CopyContext& context)
+                                     {
+                                         static_cast<void>(context.CopyBuffer(
+                                             source, destination, {0, 0, kProbeBytes.sizeBytes}));
+                                     }}});
             graph.Export(target.version, {rg::Usage::HostRead}, kProbeBytes);
         }
-        callbacks.push_back(
+        const auto outputCount = outputs.size();
+        passes.Add(
+            outputCount,
             {probe,
              rg::ComputeCallback{
                  [pipeline, command, queries,
@@ -96,45 +97,6 @@ namespace origo::render::detail
                      }
                  }}});
         return {};
-    }
-
-    void GeometryProbe::AddPass(rg::Graph& graph, std::vector<rg::PassCallback>& callbacks,
-                                std::vector<rg::CaptureRequest>& captures,
-                                const SceneRootBinding& binding, rg::BufferVersion constants,
-                                const std::array<rg::BufferVersion, kSceneTables.size()>& versions,
-                                const SceneTableViews& views, GeometrySource geometry) const
-    {
-        constexpr rhi::BufferRange range{0, sizeof(SceneAbi::GeometryProbeResult)};
-        const auto pass = graph.AddPass("Probe geometry", rg::PassKind::Compute);
-        const auto read = [&](size_t i)
-        { return graph.Read(pass, versions[i], kSrv, views[i].GetRange()); };
-        const auto constant =
-            graph.Read(pass, constants, {rg::Usage::ConstantBuffer, kCompute}, binding.GetSlice());
-        const auto command = binding.Bind(constant, {read(0), read(1), read(2), read(3)});
-        const auto input = graph.Read(pass, geometry.version, kSrv, geometry.range);
-        const auto output = graph.Write(
-            pass,
-            graph.CreateBuffer("Geometry probe result",
-                               {range.sizeBytes, rhi::MemoryUsage::GpuOnly,
-                                rhi::BufferUsage::ShaderReadWrite | rhi::BufferUsage::CopySource}),
-            kUav, range, kFull);
-        const std::array bindings{
-            rg::ViewBinding{input, rhi::DescriptorKind::RawBufferSrv,
-                            offsetof(SceneAbi::GeometryProbeIndices, geometryData), geometry.range},
-            rg::ViewBinding{output.token, rhi::DescriptorKind::StructuredBufferUav,
-                            offsetof(SceneAbi::GeometryProbeIndices, output), range,
-                            sizeof(SceneAbi::GeometryProbeResult)}};
-        const SceneAbi::GeometryProbeIndices push{.instanceSlot = query.instanceSlot,
-                                                  .sectionIndex = query.sectionIndex};
-        callbacks.push_back(
-            {pass, rg::ComputeCallback{
-                       [command, pipeline = pipeline, push, bindings](rg::ComputeContext& context)
-                       {
-                           static_cast<void>(command.Dispatch(context, pipeline, {1, 1, 1},
-                                                              core::Bytes(push), bindings,
-                                                              "Probe geometry"));
-                       }}});
-        captures.push_back({output.token, rg::PassBoundary::After, range});
     }
 
     void SceneProbe::TransferBuffers(std::vector<rhi::OwnedBuffer>& buffers) noexcept

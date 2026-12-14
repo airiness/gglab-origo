@@ -102,7 +102,14 @@ namespace origo::render::detail
         SceneRootBinding root;
         std::optional<SceneFrameBuffer> updates;
         SceneScatterPlan scatter;
-        std::array<std::vector<uint32_t>, kSceneTables.size()> uploadSlots;
+    };
+
+    // Optional tighter limits for the transient scatter input, independent of resident tables.
+    struct SceneScatterLimits
+    {
+        uint64_t alignment = 1;
+        uint64_t maxRangeBytes = UINT64_MAX;
+        uint32_t maxGroupsX = kSceneMaxDispatchGroupsX;
     };
 
     // The device outlives the storage, and the host settles all frame leases before releasing it.
@@ -115,7 +122,8 @@ namespace origo::render::detail
 
         [[nodiscard]] static std::variant<std::unique_ptr<SceneFrameStorage>, SceneStorageError,
                                           SceneError, rhi::RhiError>
-        Create(rhi::Device& device, const SceneDesc& desc, uint32_t slotCount);
+        Create(rhi::Device& device, const SceneDesc& desc, uint32_t slotCount,
+               SceneScatterLimits scatter = {});
 
         [[nodiscard]] const SceneTableAllocations& GetTables() const { return m_Tables; }
 
@@ -130,8 +138,6 @@ namespace origo::render::detail
         void CommitSubmitted(SceneFrameToken token, rhi::SyncPoint point) noexcept;
 
     private:
-        friend struct SceneGpuTestAccess;
-
         struct Buffer
         {
             Buffer(rhi::OwnedBuffer owner, uint64_t sizeBytes);
@@ -170,8 +176,7 @@ namespace origo::render::detail
                                                                 const char* name);
 
         rhi::Device& m_Device;
-        SceneStorageLimits m_Limits;
-        bool m_RecordUploadSlots = false;
+        const SceneStorageLimits m_Limits;
         SceneTableAllocations m_Tables;
         uint64_t m_RootBytes;
         std::vector<Slot> m_Slots;

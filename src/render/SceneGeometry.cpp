@@ -33,9 +33,11 @@ namespace origo::render::detail
     }
 
     SceneGeometry::SceneGeometry(rhi::Device& device, uint64_t sceneId, uint64_t queue,
-                                 GeometryStorageLayout layout, rhi::ComputePipelineHandle clear)
+                                 GeometryStorageLayout layout, rhi::ComputePipelineHandle clear,
+                                 uint32_t maxClearGroupsX)
         : m_Device(device), m_Layout(layout), m_Residency(sceneId, queue, layout), m_Clear(clear),
-          m_MaxGroups(std::min(device.GetMaxDispatchGroups()[0], kSceneMaxDispatchGroupsX))
+          m_MaxGroups(std::min(
+              {device.GetMaxDispatchGroups()[0], kSceneMaxDispatchGroupsX, maxClearGroupsX}))
     {
     }
 
@@ -66,29 +68,35 @@ namespace origo::render::detail
         ORIGO_DEV_ASSERT(collected);
     }
 
-    std::variant<std::monostate, SceneError, ResidencyError, rhi::RhiError> SceneGeometry::Prepare(
-        Transaction& transaction, rg::Graph& graph, std::vector<rg::ImportBinding>& imports,
-        std::vector<rg::PassCallback>& callbacks, std::span<const RasterInstance> instances,
-        std::span<const GeometryId> deletions, uint64_t otherDescriptors)
+    std::variant<std::monostate, SceneError, ResidencyError, rhi::RhiError>
+    SceneGeometry::Prepare(Transaction& transaction, rg::Graph& graph,
+                           std::vector<rg::ImportBinding>& imports, ScenePasses& passes,
+                           std::span<const GeometryReadRequest> requests,
+                           std::span<const GeometryId> deletions)
     {
-        if (instances.empty() && deletions.empty())
+        if (requests.empty() && deletions.empty())
         {
             return std::monostate{};
         }
         std::vector<GeometryBlockRequest> reads;
-        reads.reserve(instances.size());
-        for (const auto& instance : instances)
+        reads.reserve(requests.size());
+        for (const auto& request : requests)
         {
-            const auto& record = instance.record;
+            const auto& record = request.record;
+            if (!record.data)
+            {
+                return SceneError{SceneErrorKind::InvalidGeometry, "prepare geometry",
+                                  "geometryData", request.geometry};
+            }
             const auto block =
                 PlanGeometryBlock(record.vertexCount, record.triangleCount, record.sectionCount,
                                   !record.data->normals.empty());
             if (!block)
             {
                 return SceneError{SceneErrorKind::InvalidGeometry, "prepare geometry",
-                                  "geometryBlockBytes", instance.geometry};
+                                  "geometryBlockBytes", request.geometry};
             }
-            reads.push_back({instance.geometry, block->blockBytes});
+            reads.push_back({request.geometry, block->blockBytes});
         }
         auto plan = m_Residency.Prepare(reads, deletions);
         if (const auto* error = std::get_if<ResidencyError>(&plan))
@@ -96,7 +104,7 @@ namespace origo::render::detail
             return *error;
         }
         transaction.m_Reservation = std::get<GeometryResidency::Reservation>(plan);
-        if (instances.empty())
+        if (requests.empty())
         {
             return std::monostate{};
         }
@@ -121,13 +129,6 @@ namespace origo::render::detail
                                   "maxDispatchGroupsX"};
             }
         }
-        const uint64_t clears = m_Initialized ? 0 : (m_Layout.sizeBytes + chunk - 1) / chunk;
-        // All draws and inspection reads share one raw view in this batch.
-        if (otherDescriptors + 1 + clears > info.resourceCapacity)
-        {
-            return SceneError{SceneErrorKind::InvalidCapacity, "prepare geometry",
-                              "resourceCapacity"};
-        }
         if (!m_Buffer)
         {
             using enum rhi::BufferUsage;
@@ -144,9 +145,9 @@ namespace origo::render::detail
         auto version = m_Buffer->Import(graph, imports);
         if (!m_Initialized)
         {
-            AddClear(transaction, graph, callbacks, version, chunk);
+            AddClear(transaction, graph, passes, version, chunk);
         }
-        if (auto error = AddUpload(transaction, graph, imports, callbacks, version, instances))
+        if (auto error = AddUpload(transaction, graph, imports, passes, version, requests))
         {
             return std::move(*error);
         }
@@ -156,8 +157,7 @@ namespace origo::render::detail
         return std::monostate{};
     }
 
-    void SceneGeometry::AddClear(Transaction& transaction, rg::Graph& graph,
-                                 std::vector<rg::PassCallback>& callbacks,
+    void SceneGeometry::AddClear(Transaction& transaction, rg::Graph& graph, ScenePasses& passes,
                                  rg::BufferVersion& version, uint64_t chunkBytes)
     {
         const uint64_t size = m_Layout.sizeBytes;
@@ -166,7 +166,9 @@ namespace origo::render::detail
             graph.Write(pass, version, {rg::Usage::StructuredUav, kCompute},
                         rhi::BufferRange{0, size}, rg::WriteCoverage::FullOverwrite);
         version = output.version;
-        callbacks.push_back(
+        const auto dispatches = (size + chunkBytes - 1) / chunkBytes;
+        passes.Add(
+            dispatches,
             {pass,
              rg::ComputeCallback{
                  [pipeline = m_Clear, token = output.token, chunkBytes,
@@ -189,26 +191,25 @@ namespace origo::render::detail
                          }
                      }
                  }}});
-        transaction.m_Stats.geometryClearBytes = size;
-        transaction.m_Stats.geometryClearDispatches = (size + chunkBytes - 1) / chunkBytes;
+        transaction.m_Stats.clearBytes = size;
+        transaction.m_Stats.clearDispatches = dispatches;
     }
 
-    std::optional<rhi::RhiError> SceneGeometry::AddUpload(Transaction& transaction,
-                                                          rg::Graph& graph,
-                                                          std::vector<rg::ImportBinding>& imports,
-                                                          std::vector<rg::PassCallback>& callbacks,
-                                                          rg::BufferVersion& version,
-                                                          std::span<const RasterInstance> instances)
+    std::optional<rhi::RhiError>
+    SceneGeometry::AddUpload(Transaction& transaction, rg::Graph& graph,
+                             std::vector<rg::ImportBinding>& imports, ScenePasses& passes,
+                             rg::BufferVersion& version,
+                             std::span<const GeometryReadRequest> requests)
     {
         const auto uploads = m_Residency.GetUploads(*transaction.m_Reservation);
         if (uploads.empty())
         {
             return {};
         }
-        std::map<uint32_t, const RasterInstance*> sources;
-        for (const auto& instance : instances)
+        std::map<uint32_t, const GeometryReadRequest*> sources;
+        for (const auto& request : requests)
         {
-            sources.try_emplace(instance.geometry.GetSlot(), &instance);
+            sources.try_emplace(request.geometry.GetSlot(), &request);
         }
 
         // Every new block has one directory entry. Their combined size fits the store.
@@ -233,9 +234,9 @@ namespace origo::render::detail
         for (const auto& upload : uploads)
         {
             const auto slot = upload.geometry.GetSlot();
-            const auto& instance = *sources.at(slot);
+            const auto& request = *sources.at(slot);
             const auto packed =
-                PackGeometry(instance.record, instance.sections, m_Layout, upload.blockBaseBytes);
+                PackGeometry(request.record, request.sections, m_Layout, upload.blockBaseBytes);
             if (!packed || packed->block.size() != upload.blockBytes)
             {
                 return rhi::RhiError{"upload geometry",
@@ -246,12 +247,13 @@ namespace origo::render::detail
             const auto& address = packed->address;
             append(uint64_t{slot} * sizeof(address), core::Bytes(address));
             append(upload.blockBaseBytes, packed->block);
-            const uint64_t sections = instance.sections.size() * 2 * sizeof(uint32_t);
-            ++stats.geometryUploads;
-            stats.geometryUploadBytes += address.sectionOffsetBytes;
-            stats.geometrySectionBytes += sections;
-            stats.geometryPaddingBytes += upload.blockBytes - address.sectionOffsetBytes - sections;
-            stats.geometryDirectoryBytes += sizeof(address);
+            const uint64_t sections =
+                request.sections.size() * SceneAbi::kGeometrySectionStrideBytes;
+            ++stats.blocks;
+            stats.streamBytes += address.sectionOffsetBytes;
+            stats.sectionBytes += sections;
+            stats.paddingBytes += upload.blockBytes - address.sectionOffsetBytes - sections;
+            stats.directoryBytes += sizeof(address);
         }
         rhi::BufferDesc desc{bytes.size(), rhi::MemoryUsage::Upload, rhi::BufferUsage::CopySource,
                              "Geometry upload"};
@@ -273,18 +275,18 @@ namespace origo::render::detail
         const auto output = graph.Write(pass, version, {rg::Usage::CopyDestination}, ranges,
                                         rg::WriteCoverage::FullOverwrite);
         version = output.version;
-        callbacks.push_back(
-            {pass, rg::CopyCallback{[input, token = output.token,
-                                     regions = std::move(regions)](rg::CopyContext& context)
-                                    {
-                                        for (const auto& region : regions)
-                                        {
-                                            if (context.CopyBuffer(input, token, region))
-                                            {
-                                                return;
-                                            }
-                                        }
-                                    }}});
+        passes.Add(0,
+                   {pass, rg::CopyCallback{[input, token = output.token,
+                                            regions = std::move(regions)](rg::CopyContext& context)
+                                           {
+                                               for (const auto& region : regions)
+                                               {
+                                                   if (context.CopyBuffer(input, token, region))
+                                                   {
+                                                       return;
+                                                   }
+                                               }
+                                           }}});
         return {};
     }
 }

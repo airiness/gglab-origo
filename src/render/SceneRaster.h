@@ -18,6 +18,14 @@ namespace origo::render::detail
         rendergraph::ImportedResource imported;
     };
 
+    struct RasterInstance
+    {
+        InstanceId id;
+        glm::mat4 objectToWorld;
+        std::span<const GeometrySection> sections;
+        bool hasNormals;
+    };
+
     class SceneRaster
     {
         struct ViewBuffer
@@ -42,9 +50,8 @@ namespace origo::render::detail
 
         [[nodiscard]] std::variant<std::monostate, SceneError, rhi::RhiError>
         AddPass(Frame& frame, rendergraph::Graph& graph,
-                std::vector<rendergraph::ImportBinding>& imports,
-                std::vector<rendergraph::PassCallback>& callbacks, const SceneViewDesc& view,
-                std::span<const RasterInstance> instances,
+                std::vector<rendergraph::ImportBinding>& imports, ScenePasses& passes,
+                const SceneViewDesc& view, std::span<const RasterInstance> instances,
                 const std::optional<GeometrySource>& geometry, const SceneTableViews& views,
                 const std::array<rendergraph::BufferVersion, kSceneTables.size()>& versions,
                 const SceneTableAllocations& tables, uint64_t revision, uint64_t sequence);

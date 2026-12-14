@@ -493,7 +493,7 @@ namespace origo::viewer
                 "Unexpected geometry submission statistics or color version");
             if (std::string_view(step) == "shared")
             {
-                core::Require(frame.raster.geometryClearBytes == 74'944 &&
+                core::Require(frame.raster.geometryClearBytes == kViewerGeometryStorageBytes &&
                                   frame.raster.geometryClearDispatches == 1 &&
                                   frame.raster.geometrySectionBytes == 16,
                               "First view after metadata publication must initialize geometry");
@@ -843,7 +843,7 @@ namespace origo::viewer
                     const auto after = session.GetState();
                     core::Require(
                         cause && error->kind == render::SceneSessionErrorKind::InvalidWork &&
-                            cause->reason == render::ResidencyFailure::InsufficientCapacity &&
+                            cause->reason == render::SceneResidencyFailure::InsufficientCapacity &&
                             cause->before.freeBytes == 74'768 && !cause->waitFor &&
                             !after.publishedRevision && after.sequence == 0 &&
                             before.acceptedRevision == after.acceptedRevision,
@@ -923,7 +923,8 @@ namespace origo::viewer
                     record.update(DescribeView(view));
                     Emit(record);
                 }
-            });
+            },
+            74'944); // Exact fit for the courtyard, independent of the interactive budget.
         std::vector<std::byte> rgb;
         rgb.reserve(reference.size() / 4 * 3);
         for (size_t i = 0; i < reference.size(); i += 4)

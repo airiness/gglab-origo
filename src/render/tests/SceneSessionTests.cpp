@@ -6,6 +6,7 @@
 #include <origo/core/BinaryFile.h>
 #include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
+#include <origo/rhi/Device.h>
 #include <origo/rhi/test/TestDevice.h>
 
 #include <algorithm>
@@ -236,6 +237,111 @@ namespace
                       "Split geometry clear did not settle");
     }
 
+    void CheckPublicationDescriptors(const SceneShaderArtifacts& shaders)
+    {
+        // Metadata-only sessions still need the null slot and all four permanent SRVs.
+        {
+            rhi::test::TestDevice backend(rhi::BindlessDesc{4, 8});
+            auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
+            const auto created = SceneSession::Create(backend.GetDevice(), scene, shaders);
+            const auto& error = std::get<SceneSessionError>(created);
+            const auto& demand = std::get<SceneDescriptorCapacityError>(error.cause);
+            core::Require(error.kind == SceneSessionErrorKind::InvalidWork &&
+                              demand.required == 5 && demand.capacity == 4 &&
+                              !backend.GetBufferCreationAttempts(),
+                          "Permanent table views cannot fit this heap");
+        }
+
+        // The initial publication fits exactly until a metadata probe adds one output UAV.
+        rhi::test::TestDevice backend(rhi::BindlessDesc{17, 8});
+        auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
+        const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto instance = Take(scene.CreateInstance({CreateGeometry(scene, material)}));
+        const auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders));
+        const std::array probes{SceneProbeRequest{instance, 0}};
+        const auto rejected = session->Publish(probes);
+        const auto& error = std::get<SceneSessionError>(rejected);
+        const auto& demand = std::get<SceneDescriptorCapacityError>(error.cause);
+        core::Require(error.kind == SceneSessionErrorKind::InvalidWork && demand.required == 18 &&
+                          demand.capacity == 17 && !backend.GetBeginAttempts() &&
+                          !session->GetState().publishedRevision &&
+                          !session->Poll().settlement.probesPending,
+                      "Metadata probes must participate in the same preflight");
+        const auto published = Take(session->Publish());
+        core::Require(published.sequence == 1 &&
+                          published.uploadCounts == std::array<uint64_t, 4>{1, 1, 1, 1},
+                      "Discarding a rejected probe must retain all edits");
+        backend.Complete(published.point);
+        core::Require(session->Close().canDestroy && !backend.HasBackendViolations(),
+                      "Metadata descriptor boundary case did not settle");
+    }
+
+    void CheckDescriptorCapacity(const SceneShaderArtifacts& shaders)
+    {
+        // One null, four resident tables, four clears, four scatter pairs, one storage clear
+        // and one raw geometry view shared by all draws in this pass.
+        constexpr uint32_t required = 19;
+        for (const auto capacity : {required - 1, required})
+        {
+            rhi::test::TestDevice backend(rhi::BindlessDesc{capacity, 8});
+            auto& device = backend.GetDevice();
+            auto scene = Take(RenderScene::Create({1, 1, 1, 6}));
+            const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+            const auto cube = test::Cube();
+            const auto faces = test::Faces(material);
+            const auto mesh =
+                Take(scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), faces},
+                                          {cube.positions, cube.triangleIndices, cube.normals}));
+            static_cast<void>(Take(scene.CreateInstance({mesh})));
+            auto session = Take(SceneSession::Create(device, scene, shaders, 1024));
+            constexpr SceneViewDesc view{.extent = {16, 16}};
+            if (capacity < required)
+            {
+                const auto rejected = session->SubmitView(view);
+                const auto& error = std::get<SceneSessionError>(rejected);
+                const auto& demand = std::get<SceneDescriptorCapacityError>(error.cause);
+                core::Require(error.kind == SceneSessionErrorKind::InvalidWork &&
+                                  demand.required == required && demand.capacity == capacity &&
+                                  !session->GetState().publishedRevision &&
+                                  !backend.GetBeginAttempts(),
+                              "One missing slot must reject the view before recording");
+                const auto metadata = Take(session->Publish());
+                backend.Complete(metadata.point);
+                const auto frame = Take(session->SubmitView(view));
+                core::Require(
+                    frame.publication.sequence == 2 && !frame.publication.uploadBytes &&
+                        frame.raster.geometryUploads == 1 &&
+                        frame.raster.geometryClearDispatches == 1,
+                    "Rejected views must release the reservation without marking it initialized");
+                backend.Complete(frame.publication.point);
+            }
+            else
+            {
+                {
+                    auto buffer = Take(device.CreateBuffer(
+                        {16, rhi::MemoryUsage::GpuOnly, rhi::BufferUsage::ShaderRead}));
+                    const auto occupied =
+                        Take(device.CreateRawBufferSrv(buffer.GetHandle(), {0, 16}));
+                    const auto rejected = session->SubmitView(view);
+                    const auto& error = std::get<SceneSessionError>(rejected);
+                    core::Require(error.kind == SceneSessionErrorKind::Retry &&
+                                      std::get<rhi::RhiError>(error.cause).kind ==
+                                          rhi::RhiErrorKind::OutOfDescriptors &&
+                                      !session->GetState().publishedRevision,
+                                  "A slot held by another owner is retryable");
+                }
+                const auto frame = Take(session->SubmitView(view));
+                core::Require(frame.publication.sequence == 1 && frame.raster.draws == 6 &&
+                                  frame.raster.geometryClearDispatches == 1 &&
+                                  frame.raster.geometryUploads == 1,
+                              "After release the exact-fit retry must initialize and publish once");
+                backend.Complete(frame.publication.point);
+            }
+            core::Require(session->Close().canDestroy && !backend.HasBackendViolations(),
+                          "Descriptor boundary case did not settle");
+        }
+    }
+
     void CheckPermanentGeometryFailure(const SceneShaderArtifacts& shaders, bool limitDescriptors)
     {
         // With one group per dispatch, clearing 16 KiB alone needs 16 distinct UAVs.
@@ -262,15 +368,16 @@ namespace
                       "An impossible view cannot be retried or recorded");
         if (limitDescriptors)
         {
-            core::Require(std::get<SceneError>(error.cause).field == "resourceCapacity",
+            const auto& demand = std::get<SceneDescriptorCapacityError>(error.cause);
+            core::Require(demand.required == 34 && demand.capacity == 16,
                           "A clear that exceeds the entire heap must not wait for descriptors");
         }
         else
         {
             const auto& failure = std::get<SceneResidencyError>(error.cause);
             core::Require(
-                failure.reason == ResidencyFailure::BlockTooLarge && !failure.waitFor &&
-                    failure.failed.geometry == geometry && failure.failed.blockBytes == 768 &&
+                failure.reason == SceneResidencyFailure::BlockTooLarge && !failure.waitFor &&
+                    failure.geometry == geometry && failure.requiredBlockBytes == 768 &&
                     failure.before.blockCapacityBytes == 752 && failure.before.freeBytes == 752,
                 "The reported maximum must exclude the directory");
         }
@@ -318,10 +425,10 @@ namespace
                     const auto* cause =
                         error ? std::get_if<SceneResidencyError>(&error->cause) : nullptr;
                     const auto after = session->GetState();
-                    core::Require(cause && cause->reason == ResidencyFailure::PublishRequired &&
-                                      cause->failed.geometry == b &&
-                                      cause->failed.blockBytes == 768 && !cause->waitFor &&
-                                      cause->before.freeBytes == 0 &&
+                    core::Require(cause &&
+                                      cause->reason == SceneResidencyFailure::PublishRequired &&
+                                      cause->geometry == b && cause->requiredBlockBytes == 768 &&
+                                      !cause->waitFor && cause->before.freeBytes == 0 &&
                                       before.publishedRevision == after.publishedRevision &&
                                       before.acceptedRevision == after.acceptedRevision &&
                                       before.sequence == after.sequence,
@@ -369,7 +476,7 @@ namespace
         constexpr std::array<uint32_t, 3> indices{0, 1, 2};
         const auto mesh = Take(scene.CreateGeometry(desc, {vertices, indices}));
         const auto instance = Take(scene.CreateInstance({mesh}));
-        auto session = Take(SceneSession::Create(device, scene, shaders));
+        auto session = Take(SceneSession::Create(device, scene, shaders, 1024));
         const SceneViewDesc view{.extent = {16, 16}};
 
         testDevice.FailNextEnd();
@@ -465,7 +572,7 @@ namespace
         constexpr std::array<uint32_t, 3> indices{0, 1, 2};
         const auto unlit = Take(scene.CreateGeometry(desc, {positions, indices}));
         const auto instance = Take(scene.CreateInstance({unlit}));
-        auto session = Take(SceneSession::Create(fixture.GetDevice(), scene, shaders));
+        auto session = Take(SceneSession::Create(fixture.GetDevice(), scene, shaders, 1024));
         SceneViewDesc view{.extent = {16, 16}, .directionalLight = SceneDirectionalLight{}};
         const auto reject = [&](std::string_view field, SceneErrorKind kind,
                                 std::optional<InstanceId> identity = {})
@@ -890,6 +997,7 @@ try
     }
     else if (test == "publish-failure")
     {
+        CheckPublicationDescriptors(shaders);
         CheckPublishFailureClassification(shaders);
     }
     else if (test == "view-settlement" || test == "lighting-validation" ||
@@ -903,6 +1011,7 @@ try
         if (test == "geometry-storage")
         {
             CheckStorageLimits(raster);
+            CheckDescriptorCapacity(raster);
             CheckPermanentGeometryFailure(raster, false);
             CheckPermanentGeometryFailure(raster, true);
             CheckGeometryRetirement(raster, true);

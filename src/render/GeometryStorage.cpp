@@ -12,17 +12,20 @@ namespace origo::render::detail
 {
     namespace
     {
-        static_assert(sizeof(SceneAbi::GeometryClearRecord) == 16);
+        static_assert(sizeof(SceneAbi::GeometryClearRecord) == kGeometryBlockAlignment);
+        static_assert(kGeometryBlockAlignment == 16);
         static_assert(sizeof(GeometryDescription) == 48);
         static_assert(offsetof(GeometryDescription, boundsMin) == 16);
         static_assert(offsetof(GeometryDescription, boundsMax) == 32);
-        static_assert(sizeof(GeometryAddress) == 32);
-        static_assert(offsetof(GeometryAddress, positionOffsetBytes) == 16);
+        static_assert(sizeof(GeometryAddress) == SceneAbi::kGeometryAddressStrideBytes);
+        static_assert(offsetof(GeometryAddress, positionOffsetBytes) ==
+                      SceneAbi::kGeometryStreamsOffsetBytes);
+        static_assert(SceneAbi::kGeometryIndexStrideBytes == sizeof(uint32_t));
+        static_assert(SceneAbi::kTriangleCorners == 3);
 
         constexpr uint64_t kMaxBytes = std::numeric_limits<uint32_t>::max();
-        constexpr uint64_t kVectorBytes = 3 * sizeof(float);
-        constexpr uint64_t kTriangleBytes = 3 * sizeof(uint32_t);
-        constexpr uint64_t kSectionBytes = 2 * sizeof(uint32_t);
+        constexpr uint64_t kTriangleBytes =
+            SceneAbi::kTriangleCorners * SceneAbi::kGeometryIndexStrideBytes;
     }
 
     std::optional<GeometryStorageLayout> PlanGeometryStorage(uint64_t geometryCapacity,
@@ -51,9 +54,10 @@ namespace origo::render::detail
         {
             return {};
         }
-        const auto positions = core::TryMultiply(vertexCount, kVectorBytes);
+        const auto positions = core::TryMultiply(vertexCount, SceneAbi::kGeometryVectorStrideBytes);
         const auto indices = core::TryMultiply(triangleCount, kTriangleBytes);
-        const auto sections = core::TryMultiply(sectionCount, kSectionBytes);
+        const auto sections =
+            core::TryMultiply(sectionCount, SceneAbi::kGeometrySectionStrideBytes);
         if (!positions || !indices || !sections)
         {
             return {};
@@ -99,7 +103,8 @@ namespace origo::render::detail
         if (!layout ||
             !core::ContainsByteRange(storage.sizeBytes, blockBaseBytes, layout->blockBytes) ||
             data.positions.size() != geometry.vertexCount ||
-            data.triangleIndices.size() != uint64_t{geometry.triangleCount} * 3 ||
+            data.triangleIndices.size() !=
+                uint64_t{geometry.triangleCount} * SceneAbi::kTriangleCorners ||
             (normals && data.normals.size() != geometry.vertexCount))
         {
             return {};
@@ -134,6 +139,7 @@ namespace origo::render::detail
         for (const auto& section : sections)
         {
             const uint32_t range[]{section.firstTriangle, section.triangleCount};
+            static_assert(sizeof(range) == SceneAbi::kGeometrySectionStrideBytes);
             std::memcpy(output, range, sizeof(range));
             output += sizeof(range);
         }

@@ -15,7 +15,7 @@ namespace origo::render::detail
     using SceneAbi::GeometryAddress;
     using SceneAbi::kAddressHasNormals;
     using SceneAbi::kAddressValid;
-    inline constexpr uint32_t kGeometryBlockAlignment = sizeof(SceneAbi::GeometryClearRecord);
+    inline constexpr uint32_t kGeometryBlockAlignment = SceneAbi::kGeometryBlockAlignmentBytes;
 
     struct GeometryStorageLayout
     {

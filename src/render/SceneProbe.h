@@ -1,7 +1,7 @@
 #pragma once
 
 #include "SceneFrameStorage.h"
-#include "SceneGeometry.h"
+#include "ScenePasses.h"
 
 #include <deque>
 
@@ -11,18 +11,6 @@ namespace origo::render::detail
     {
         uint32_t instanceSlot;
         uint32_t sectionIndex;
-    };
-
-    struct GeometryProbe
-    {
-        rhi::ComputePipelineHandle pipeline;
-        SceneProbeQuery query;
-
-        void AddPass(rendergraph::Graph& graph, std::vector<rendergraph::PassCallback>& callbacks,
-                     std::vector<rendergraph::CaptureRequest>& captures,
-                     const SceneRootBinding& binding, rendergraph::BufferVersion constants,
-                     const std::array<rendergraph::BufferVersion, kSceneTables.size()>& versions,
-                     const SceneTableViews& views, GeometrySource geometry) const;
     };
 
     struct SceneProbeReadbacks
@@ -43,8 +31,8 @@ namespace origo::render::detail
         // Call once per graph build. Keep queries valid through any recording attempt.
         [[nodiscard]] std::optional<rhi::RhiError>
         AddPasses(rendergraph::Graph& graph, std::vector<rendergraph::ImportBinding>& imports,
-                  std::vector<rendergraph::PassCallback>& callbacks, rhi::Device& device,
-                  rhi::ComputePipelineHandle pipeline, const SceneRootBinding& binding,
+                  ScenePasses& passes, rhi::Device& device, rhi::ComputePipelineHandle pipeline,
+                  const SceneRootBinding& binding,
                   const std::array<rendergraph::BufferVersion, kSceneTables.size()>& versions,
                   const SceneTableViews& views, std::span<const SceneProbeQuery> queries);
 

@@ -209,12 +209,13 @@ namespace origo::viewer
 
     void CheckWindowSettlement(const render::SceneShaderArtifacts& shaders)
     {
-        rhi::test::TestDevice fixture(rhi::BindlessDesc{256, 8}, true);
+        rhi::test::TestDevice fixture(rhi::BindlessDesc{256, 8}, true, kViewerGeometryStorageBytes);
         auto& device = fixture.GetDevice();
         auto swapchain = fixture.MakeSwapchain({32, 16});
         WindowOutput output(device, swapchain);
         auto scene = ViewerScene::CreateRasterFixture();
-        auto session = Take(render::SceneSession::Create(device, scene.GetScene(), shaders));
+        auto session = Take(render::SceneSession::Create(device, scene.GetScene(), shaders,
+                                                         kViewerGeometryStorageBytes));
         try
         {
             const auto probes = scene.GetProbeRequests();

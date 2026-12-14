@@ -22,6 +22,9 @@ namespace origo::rhi
 
     struct BindlessInfo
     {
+        // Resource index zero is reserved for the null descriptor on all strategies.
+        static constexpr uint32_t kReservedResourceSlots = 1;
+
         BindlessStrategy strategy;
         uint32_t resourceCapacity;
         uint32_t samplerCapacity;

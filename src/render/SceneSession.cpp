@@ -45,9 +45,15 @@ namespace origo::render
 
         SceneSessionError MakeError(const SceneResidencyError& error)
         {
-            return {error.reason == ResidencyFailure::Retry ? SceneSessionErrorKind::Retry
-                                                            : SceneSessionErrorKind::InvalidWork,
+            return {error.reason == SceneResidencyFailure::Retry
+                        ? SceneSessionErrorKind::Retry
+                        : SceneSessionErrorKind::InvalidWork,
                     error};
+        }
+
+        SceneSessionError MakeError(const SceneDescriptorCapacityError& error)
+        {
+            return {SceneSessionErrorKind::InvalidWork, error};
         }
 
         SceneSessionError MakeError(const detail::SceneStorageError& error)

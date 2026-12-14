@@ -11,7 +11,8 @@ bool ResolveGeometry(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instanc
                      ByteAddressBuffer storage, uint sizeBytes, out ResolvedGeometry resolved)
 {
     resolved = (ResolvedGeometry)0;
-    if (instance.geometrySlot >= scene.geometryCapacity || scene.geometryCapacity > sizeBytes / 32)
+    if (instance.geometrySlot >= scene.geometryCapacity ||
+        scene.geometryCapacity > sizeBytes / SceneAbi::kGeometryAddressStrideBytes)
     {
         return false;
     }
@@ -23,12 +24,13 @@ bool ResolveGeometry(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instanc
         return false;
     }
 
-    uint offset = instance.geometrySlot * 32;
+    uint offset = instance.geometrySlot * SceneAbi::kGeometryAddressStrideBytes;
     uint4 header = storage.Load4(offset);
-    uint4 streams = storage.Load4(offset + 16);
+    uint4 streams = storage.Load4(offset + SceneAbi::kGeometryStreamsOffsetBytes);
     if (header.x != geometry.generation || (header.w & SceneAbi::kAddressValid) == 0 ||
-        header.y < scene.geometryCapacity * 32 || header.y > sizeBytes || header.z == 0 ||
-        header.z > sizeBytes - header.y || ((header.y | header.z) & 15) != 0)
+        header.y < scene.geometryCapacity * SceneAbi::kGeometryAddressStrideBytes ||
+        header.y > sizeBytes || header.z == 0 || header.z > sizeBytes - header.y ||
+        ((header.y | header.z) & (SceneAbi::kGeometryBlockAlignmentBytes - 1)) != 0)
     {
         return false;
     }
@@ -48,7 +50,7 @@ bool ElementAddress(SceneAbi::GeometryAddress block, uint offset, uint element, 
                     out uint absolute)
 {
     absolute = 0;
-    if ((offset & 3) != 0 || offset > block.blockBytes ||
+    if (offset % SceneAbi::kGeometryWordBytes != 0 || offset > block.blockBytes ||
         element >= (block.blockBytes - offset) / stride)
     {
         return false;
@@ -63,7 +65,8 @@ bool LoadSection(ByteAddressBuffer storage, ResolvedGeometry geometry, uint sect
     range = uint2(0);
     uint offset;
     if (section >= geometry.description.sectionCount ||
-        !ElementAddress(geometry.address, geometry.address.sectionOffsetBytes, section, 8, offset))
+        !ElementAddress(geometry.address, geometry.address.sectionOffsetBytes, section,
+                        SceneAbi::kGeometrySectionStrideBytes, offset))
     {
         return false;
     }
@@ -76,8 +79,9 @@ bool LoadIndex(ByteAddressBuffer storage, ResolvedGeometry geometry, uint corner
 {
     index = 0;
     uint offset;
-    if (corner / 3 >= geometry.description.triangleCount ||
-        !ElementAddress(geometry.address, geometry.address.indexOffsetBytes, corner, 4, offset))
+    if (corner / SceneAbi::kTriangleCorners >= geometry.description.triangleCount ||
+        !ElementAddress(geometry.address, geometry.address.indexOffsetBytes, corner,
+                        SceneAbi::kGeometryIndexStrideBytes, offset))
     {
         return false;
     }
@@ -91,7 +95,8 @@ bool LoadPosition(ByteAddressBuffer storage, ResolvedGeometry geometry, uint ind
     value = float3(0);
     uint offset;
     if (index >= geometry.description.vertexCount ||
-        !ElementAddress(geometry.address, geometry.address.positionOffsetBytes, index, 12, offset))
+        !ElementAddress(geometry.address, geometry.address.positionOffsetBytes, index,
+                        SceneAbi::kGeometryVectorStrideBytes, offset))
     {
         return false;
     }
@@ -105,7 +110,8 @@ bool LoadNormal(ByteAddressBuffer storage, ResolvedGeometry geometry, uint index
     uint offset;
     if ((geometry.address.flags & SceneAbi::kAddressHasNormals) == 0 ||
         index >= geometry.description.vertexCount ||
-        !ElementAddress(geometry.address, geometry.address.normalOffsetBytes, index, 12, offset))
+        !ElementAddress(geometry.address, geometry.address.normalOffsetBytes, index,
+                        SceneAbi::kGeometryVectorStrideBytes, offset))
     {
         return false;
     }

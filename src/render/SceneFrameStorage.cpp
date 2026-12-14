@@ -1,13 +1,14 @@
 #include "SceneFrameStorage.h"
 
+#include <origo/core/CheckedArithmetic.h>
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Queue.h>
 
 #include <algorithm>
-#include <cstring>
 #include <format>
 #include <limits>
+#include <numeric>
 
 namespace origo::render::detail
 {
@@ -103,7 +104,8 @@ namespace origo::render::detail
     }
 
     std::variant<std::unique_ptr<SceneFrameStorage>, SceneStorageError, SceneError, rhi::RhiError>
-    SceneFrameStorage::Create(rhi::Device& device, const SceneDesc& desc, uint32_t slotCount)
+    SceneFrameStorage::Create(rhi::Device& device, const SceneDesc& desc, uint32_t slotCount,
+                              SceneScatterLimits scatter)
     {
         constexpr auto operation = "create scene frame storage";
         if (slotCount == 0)
@@ -118,7 +120,7 @@ namespace origo::render::detail
                                  {},
                                  rhi::RhiErrorKind::InvalidUsage};
         }
-        const SceneStorageLimits limits{
+        SceneStorageLimits limits{
             .maxStorageRangeBytes =
                 std::min(bindless->maxStorageRangeBytes, device.GetMaxBufferSize()),
             .storageOffsetAlignmentBytes = bindless->storageOffsetAlignmentBytes,
@@ -136,6 +138,20 @@ namespace origo::render::detail
         {
             return SceneError{SceneErrorKind::InvalidCapacity, operation, "sceneRootSlice"};
         }
+        const auto alignment = limits.storageOffsetAlignmentBytes;
+        if (!alignment || !scatter.alignment)
+        {
+            return SceneError{SceneErrorKind::InvalidCapacity, operation, "scatterAlignment"};
+        }
+        const auto combined = core::TryMultiply(alignment / std::gcd(alignment, scatter.alignment),
+                                                scatter.alignment);
+        if (!combined)
+        {
+            return SceneError{SceneErrorKind::InvalidCapacity, operation, "scatterAlignment"};
+        }
+        limits.storageOffsetAlignmentBytes = *combined;
+        limits.maxStorageRangeBytes = std::min(limits.maxStorageRangeBytes, scatter.maxRangeBytes);
+        limits.maxDispatchGroupsX = std::min(limits.maxDispatchGroupsX, scatter.maxGroupsX);
         return std::unique_ptr<SceneFrameStorage>(new SceneFrameStorage(
             device, limits, std::get<SceneTableAllocations>(tables), *rootBytes, slotCount));
     }
@@ -256,25 +272,12 @@ namespace origo::render::detail
         {
             return failed(std::move(*error));
         }
-        std::array<std::vector<uint32_t>, kSceneTables.size()> uploadSlots;
         for (const auto& batch : scatter.batches)
         {
             const auto bytes = EncodeSceneScatterBatch(update, batch);
             if (auto error = slot.updates->imported.WriteBuffer(m_Device, batch.offsetBytes, bytes))
             {
                 return failed(std::move(*error));
-            }
-            if (m_RecordUploadSlots)
-            {
-                auto& slots = uploadSlots[static_cast<size_t>(batch.table)];
-                const auto stride = DescribeSceneTable(batch.table).updateStride;
-                slots.reserve(slots.size() + batch.count);
-                for (size_t i = 0; i < batch.count; ++i)
-                {
-                    uint32_t target;
-                    std::memcpy(&target, bytes.data() + i * stride, sizeof(target));
-                    slots.push_back(target);
-                }
             }
         }
 
@@ -287,11 +290,8 @@ namespace origo::render::detail
         }
         slot.phase = Phase::Prepared;
         // The caller can now use one final import snapshot for every scatter batch.
-        return PreparedSceneFrame{{this, index, ++slot.generation},
-                                  std::move(rootBinding),
-                                  updates,
-                                  std::move(scatter),
-                                  std::move(uploadSlots)};
+        return PreparedSceneFrame{
+            {this, index, ++slot.generation}, std::move(rootBinding), updates, std::move(scatter)};
     }
 
     bool SceneFrameStorage::Settle(SceneFrameToken token, SceneSubmitStatus status,

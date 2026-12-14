@@ -35,7 +35,11 @@ get_target_property(sceneShaderHeaders origo_render ORIGO_SHADER_GENERATED_DIREC
 if(sceneShaderHeaders)
     get_target_property(sceneShaderDeploy origo_render ORIGO_SHADER_DEPLOY_DIRECTORY)
     get_target_property(sceneShaderProfiles origo_shader ORIGO_SHADER_PROFILES)
-    add_executable(render-scene-shaders SceneShaderTests.cpp)
+    add_executable(render-scene-shaders SceneShaderTests.cpp shaders/TableReadbackLayout.h
+        shaders/GeometryProbeLayout.h)
+    origo_add_shaders(render-scene-shaders MANIFEST shaders/programs.json)
+    get_target_property(sceneTestShaderDeploy render-scene-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
+    get_target_property(sceneTestShaderHeaders render-scene-shaders ORIGO_SHADER_GENERATED_DIRECTORY)
     target_include_directories(render-scene-shaders PRIVATE .. "${sceneShaderHeaders}"
         "${CMAKE_CURRENT_SOURCE_DIR}/../shaders")
     target_link_libraries(render-scene-shaders PRIVATE origo::render origo::shader)
@@ -45,21 +49,20 @@ if(sceneShaderHeaders)
     origo_source_tree(render-scene-shaders .)
     foreach(profile IN LISTS sceneShaderProfiles)
         add_test(NAME reflect-render-scene-${profile} COMMAND render-scene-shaders
-            "${sceneShaderDeploy}/SceneShaders" "${profile}")
+            "${sceneShaderDeploy}/SceneShaders" "${profile}" "${sceneTestShaderDeploy}/SceneTestShaders")
     endforeach()
 else()
-    origo_exclude_sources(SceneShaderTests.cpp)
+    origo_exclude_sources(SceneShaderTests.cpp shaders/programs.json shaders/ReadSceneTableWords.slang
+        shaders/TableReadbackLayout.h shaders/GeometryProbeLayout.h shaders/ProbeGeometry.slang)
 endif()
 
 if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergraph)
-    add_executable(render-scene-gpu SceneGpuTests.cpp consumer/GeometryFixture.h shaders/TableReadbackLayout.h)
-    target_include_directories(render-scene-gpu PRIVATE .. "${sceneShaderHeaders}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../shaders")
+    add_executable(render-scene-gpu SceneGpuTests.cpp GeometryProbe.cpp GeometryProbe.h
+        consumer/GeometryFixture.h shaders/GeometryProbeLayout.h shaders/TableReadbackLayout.h)
+    target_include_directories(render-scene-gpu PRIVATE .. "${sceneTestShaderHeaders}" shaders)
     target_link_libraries(render-scene-gpu PRIVATE
         origo::render origo::rendergraph origo::shader origo_rhi_result_test_support)
-    add_dependencies(render-scene-gpu origo_render-deploy)
-    origo_add_shaders(render-scene-gpu MANIFEST shaders/programs.json)
-    get_target_property(sceneTestShaderDeploy render-scene-gpu ORIGO_SHADER_DEPLOY_DIRECTORY)
+    add_dependencies(render-scene-gpu origo_render-deploy render-scene-shaders-deploy)
     origo_set_msvc_options(render-scene-gpu)
     set_property(TARGET render-scene-gpu PROPERTY FOLDER "Tests/Render")
     if(ORIGO_ENABLE_D3D12)
@@ -71,7 +74,7 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
         target_link_libraries(render-scene-gpu PRIVATE origo_rhi_test_support)
         target_compile_definitions(render-scene-gpu PRIVATE ORIGO_SCENE_FAKE_TESTS=1)
         add_test(NAME settle-render-scene-work COMMAND render-scene-gpu fake
-            "${sceneShaderDeploy}/SceneShaders")
+            "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
     endif()
 
     origo_get_shader_backends(sceneShaderBackends "${sceneShaderProfiles}")
@@ -95,8 +98,7 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
         endif()
     endif()
 else()
-    origo_exclude_sources(SceneGpuTests.cpp shaders/programs.json shaders/ReadSceneTableWords.slang
-        shaders/TableReadbackLayout.h)
+    origo_exclude_sources(SceneGpuTests.cpp GeometryProbe.cpp GeometryProbe.h)
 endif()
 
 if(TARGET origo_render_session AND TARGET origo_rhi_test_support

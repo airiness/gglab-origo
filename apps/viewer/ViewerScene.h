@@ -7,8 +7,8 @@
 
 namespace origo::viewer
 {
-    // Five address entries and the five packed meshes in the courtyard.
-    inline constexpr uint64_t kViewerGeometryStorageBytes = 74'944;
+    // Budget for the bundled scenes, with room for edits while old blocks retire.
+    inline constexpr uint64_t kViewerGeometryStorageBytes = 128 * 1024;
 
     enum class CourtyardShot;
 

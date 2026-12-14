@@ -25,8 +25,6 @@ namespace origo::render::detail
     {
         SceneProbeReadbacks probes;
         std::vector<rendergraph::CaptureReadback> captures;
-        std::array<std::vector<uint32_t>, kSceneTables.size()> uploadSlots;
-        std::vector<SceneScatterBatch> scatterBatches;
     };
 
     struct SceneSubmission
@@ -47,8 +45,9 @@ namespace origo::render::detail
 
     template <typename T, typename... ExtraResults>
     using SceneGpuResult =
-        std::variant<T, SceneError, SceneResidencyError, SceneStorageError, rhi::RhiError,
-                     rendergraph::GraphDiagnostic, rendergraph::CaptureDiagnostic, ExtraResults...>;
+        std::variant<T, SceneError, SceneResidencyError, SceneDescriptorCapacityError,
+                     SceneStorageError, rhi::RhiError, rendergraph::GraphDiagnostic,
+                     rendergraph::CaptureDiagnostic, ExtraResults...>;
 
     using SceneGpuStatus = SceneGpuResult<std::monostate>;
     using SceneGpuSubmission =
@@ -57,10 +56,32 @@ namespace origo::render::detail
 
     struct SceneGpuTestAccess;
 
+    struct SceneGpuLimits
+    {
+        uint32_t frameSlots = 2;
+        uint32_t maxClearGroupsX = kSceneMaxDispatchGroupsX;
+        SceneScatterLimits scatter{};
+    };
+
     // Host-owned. The scene and device outlive their GPU scene state.
     class SceneGpu
     {
-        struct FrameGraph;
+        using TableVersions = std::array<rendergraph::BufferVersion, kSceneTables.size()>;
+
+        struct FrameGraph
+        {
+            explicit FrameGraph(SceneGpu& gpu);
+            std::optional<SceneGeometry::Transaction> geometry;
+            std::optional<SceneRaster::Frame> raster;
+            rendergraph::Graph graph;
+            std::vector<rendergraph::ImportBinding> imports;
+            SceneTableViews views;
+            TableVersions versions;
+            ScenePasses passes;
+            std::array<std::optional<rendergraph::AccessToken>, kSceneTables.size()> clears;
+            SceneProbe probe;
+            SceneUpdateCounts uploads{};
+        };
 
     public:
         class Work
@@ -91,7 +112,12 @@ namespace origo::render::detail
             };
 
             Work(SceneGpu& gpu, std::span<const SceneProbeQuery> queries,
-                 rendergraph::CapturePool* capture);
+                 const SceneViewDesc* view);
+            [[nodiscard]] SceneGpuStatus Assemble(std::unique_ptr<FrameGraph>& graph);
+            [[nodiscard]] SceneGpuStatus Compile(std::unique_ptr<FrameGraph> graph);
+            [[nodiscard]] SceneGpuStatus
+            Record(rendergraph::CapturePool* pool,
+                   std::span<const rendergraph::CaptureRequest> captures);
             [[nodiscard]] std::optional<rhi::RhiError> CancelBatch();
             void SettleWithoutPoint(SceneSubmitStatus status);
             void ReleaseSettled() noexcept;
@@ -99,12 +125,9 @@ namespace origo::render::detail
 
             SceneGpu& m_Gpu;
             std::vector<SceneProbeQuery> m_Queries;
-            rendergraph::CapturePool* m_Capture;
             std::optional<RenderScene::Impl::SceneCandidate> m_Candidate;
             std::optional<SceneReadToken> m_Read;
             std::optional<SceneViewDesc> m_View;
-            // Internal inspection uses the same submission and constants as the direct draw.
-            std::optional<GeometryProbe> m_GeometryProbe;
             uint64_t m_Revision = 0;
             uint64_t m_Sequence = 0;
             std::optional<PreparedSceneFrame> m_Frame;
@@ -117,14 +140,15 @@ namespace origo::render::detail
 
         [[nodiscard]] static SceneGpuResult<std::unique_ptr<SceneGpu>>
         Create(RenderScene& scene, rhi::Device& device, const SceneShaderArtifacts& artifacts,
-               uint64_t geometryStorageBytes = kDefaultGeometryStorageBytes);
+               uint64_t geometryStorageBytes = 0, SceneGpuLimits limits = {});
         ~SceneGpu();
 
         SceneGpu(const SceneGpu&) = delete;
         SceneGpu& operator=(const SceneGpu&) = delete;
 
         [[nodiscard]] SceneGpuResult<std::unique_ptr<Work>>
-        PrepareSceneSubmission(std::span<const SceneProbeQuery> queries);
+        PrepareSceneSubmission(std::span<const SceneProbeQuery> queries,
+                               const SceneViewDesc* view = nullptr);
         [[nodiscard]] SceneGpuResult<std::unique_ptr<Work>>
         PrepareRead(std::span<const SceneProbeQuery> queries);
         [[nodiscard]] SceneGpuStatus CollectCompleted();
@@ -156,27 +180,19 @@ namespace origo::render::detail
         };
 
         using Tables = std::array<std::unique_ptr<Table>, kSceneTables.size()>;
-        using TableVersions = std::array<rendergraph::BufferVersion, kSceneTables.size()>;
 
         SceneGpu(RenderScene::Impl& scene, rhi::Device& device, SceneGpuPrograms programs,
                  std::unique_ptr<SceneFrameStorage> frames, Tables tables);
 
         [[nodiscard]] static SceneGpuResult<std::unique_ptr<SceneGpu>>
         Create(RenderScene& scene, rhi::Device& device, const SceneShaderArtifacts& artifacts,
-               rhi::BufferUsage tableUsage,
-               uint64_t geometryStorageBytes = kDefaultGeometryStorageBytes);
+               rhi::BufferUsage tableUsage, uint64_t geometryStorageBytes = 0,
+               SceneGpuLimits limits = {});
         [[nodiscard]] TableVersions ImportTables(rendergraph::Graph& graph,
                                                  std::vector<rendergraph::ImportBinding>& imports);
-        void AddClears(FrameGraph& frameGraph, TableVersions& versions, bool capture);
-        [[nodiscard]] SceneUpdateCounts AddScatter(FrameGraph& frameGraph, TableVersions& versions,
+        void AddClears(FrameGraph& frameGraph);
+        [[nodiscard]] SceneUpdateCounts AddScatter(FrameGraph& frameGraph,
                                                    const PreparedSceneFrame& frame);
-        [[nodiscard]] SceneGpuPublishResult Publish(std::span<const SceneProbeQuery> queries,
-                                                    rendergraph::CapturePool* clearCapture,
-                                                    bool includeGraphDiagnostics = false,
-                                                    const SceneViewDesc* view = nullptr);
-        [[nodiscard]] SceneGpuResult<std::unique_ptr<Work>>
-        PrepareSceneSubmission(std::span<const SceneProbeQuery> queries,
-                               rendergraph::CapturePool* capture);
         [[nodiscard]] std::optional<rhi::RhiError> CancelPublishWork(std::unique_ptr<Work> work);
 
         RenderScene::Impl& m_Scene;

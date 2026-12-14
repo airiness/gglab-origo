@@ -96,6 +96,7 @@ namespace origo::render::detail
                 // has unit length before GPU rounding or flush-to-zero.
                 const auto v = normalize ? glm::vec3(glm::normalize(glm::dvec3(input))) : input;
                 const float components[]{v.x, v.y, v.z};
+                static_assert(sizeof(components) == SceneAbi::kGeometryVectorStrideBytes);
                 std::memcpy(destination, components, sizeof(components));
                 destination += sizeof(components);
             }

@@ -18,6 +18,8 @@ namespace origo::render::detail
         constexpr rg::AccessUse kUav{rg::Usage::StructuredUav, kCompute};
         constexpr auto kFull = rg::WriteCoverage::FullOverwrite;
         constexpr uint64_t kSceneGraphicsQueue = 1;
+        constexpr uint64_t kResidentDescriptors =
+            rhi::BindlessInfo::kReservedResourceSlots + kSceneTables.size();
         constexpr auto kClear = "Clear scene table";
         constexpr auto kScatter = "Scatter scene table";
 
@@ -25,6 +27,27 @@ namespace origo::render::detail
         {
             return error.kind == rhi::RhiErrorKind::ExecutionUnknown ||
                    error.kind == rhi::RhiErrorKind::DeviceLost;
+        }
+
+        std::optional<SceneResidencyFailure> DescribeFailure(ResidencyFailure reason)
+        {
+            switch (reason)
+            {
+            case ResidencyFailure::BlockTooLarge:
+                return SceneResidencyFailure::BlockTooLarge;
+            case ResidencyFailure::Retry:
+                return SceneResidencyFailure::Retry;
+            case ResidencyFailure::PublishRequired:
+                return SceneResidencyFailure::PublishRequired;
+            case ResidencyFailure::InsufficientCapacity:
+                return SceneResidencyFailure::InsufficientCapacity;
+            case ResidencyFailure::Fragmented:
+                return SceneResidencyFailure::Fragmented;
+            case ResidencyFailure::InvalidRequest:
+            case ResidencyFailure::Busy:
+                return {};
+            }
+            return {};
         }
 
         SceneGpuPublishResult RecordAndSubmit(SceneGpu::Work& work, bool includeGraphDiagnostics)
@@ -72,16 +95,17 @@ namespace origo::render::detail
 
     SceneGpuResult<std::unique_ptr<SceneGpu>>
     SceneGpu::Create(RenderScene& scene, rhi::Device& device, const SceneShaderArtifacts& artifacts,
-                     uint64_t geometryStorageBytes)
+                     uint64_t geometryStorageBytes, SceneGpuLimits limits)
     {
         return Create(scene, device, artifacts,
                       rhi::BufferUsage::ShaderRead | rhi::BufferUsage::ShaderReadWrite,
-                      geometryStorageBytes);
+                      geometryStorageBytes, limits);
     }
 
     SceneGpuResult<std::unique_ptr<SceneGpu>>
     SceneGpu::Create(RenderScene& scene, rhi::Device& device, const SceneShaderArtifacts& artifacts,
-                     rhi::BufferUsage tableUsage, uint64_t geometryStorageBytes)
+                     rhi::BufferUsage tableUsage, uint64_t geometryStorageBytes,
+                     SceneGpuLimits limits)
     {
         constexpr auto operation = "create GPU scene";
         if (!scene.m_Impl || scene.m_Impl->sceneSubmissionSequence ||
@@ -94,6 +118,7 @@ namespace origo::render::detail
         {
             return SceneError{SceneErrorKind::InUse, operation, "gpuScene"};
         }
+        const auto info = device.GetBindlessInfo();
         std::optional<GeometryStorageLayout> layout;
         if (!artifacts.geometry.empty() || !artifacts.composite.empty() ||
             !artifacts.clearGeometry.empty())
@@ -103,7 +128,6 @@ namespace origo::render::detail
             {
                 return SceneError{SceneErrorKind::InvalidScene, operation, "rasterShaders"};
             }
-            const auto info = device.GetBindlessInfo();
             if (!info)
             {
                 return SceneError{SceneErrorKind::InvalidScene, operation, "bindless"};
@@ -119,7 +143,12 @@ namespace origo::render::detail
                 return SceneError{SceneErrorKind::InvalidCapacity, operation, field};
             }
         }
-        auto storage = SceneFrameStorage::Create(device, state.desc, 2);
+        if (info && kResidentDescriptors > info->resourceCapacity)
+        {
+            return SceneDescriptorCapacityError{kResidentDescriptors, info->resourceCapacity};
+        }
+        auto storage =
+            SceneFrameStorage::Create(device, state.desc, limits.frameSlots, limits.scatter);
         if (const auto* error = std::get_if<SceneStorageError>(&storage))
         {
             return *error;
@@ -176,9 +205,9 @@ namespace origo::render::detail
                          std::move(frames), std::move(tables)));
         if (layout)
         {
-            gpu->m_Geometry =
-                std::make_unique<SceneGeometry>(device, state.id, kSceneGraphicsQueue, *layout,
-                                                gpu->m_Programs.clearGeometry.GetHandle());
+            gpu->m_Geometry = std::make_unique<SceneGeometry>(
+                device, state.id, kSceneGraphicsQueue, *layout,
+                gpu->m_Programs.clearGeometry.GetHandle(), limits.maxClearGroupsX);
         }
         gpu->m_Raster = std::move(raster);
         return gpu;
@@ -198,21 +227,17 @@ namespace origo::render::detail
                 import(*m_Tables[3])};
     }
 
-    struct SceneGpu::FrameGraph
+    SceneGpu::FrameGraph::FrameGraph(SceneGpu& gpu)
+        : views{gpu.m_Tables[0]->srv, gpu.m_Tables[1]->srv, gpu.m_Tables[2]->srv,
+                gpu.m_Tables[3]->srv},
+          versions(gpu.ImportTables(graph, imports))
     {
-        std::optional<SceneGeometry::Transaction> geometry;
-        std::optional<SceneRaster::Frame> raster;
-        rg::Graph graph;
-        std::vector<rg::ImportBinding> imports;
-        std::vector<rg::PassCallback> callbacks;
-        std::vector<rg::CaptureRequest> captures;
-        SceneProbe probe;
-        SceneUpdateCounts uploads{};
-    };
+    }
 
-    void SceneGpu::AddClears(FrameGraph& frameGraph, TableVersions& versions, bool capture)
+    void SceneGpu::AddClears(FrameGraph& frameGraph)
     {
         auto& graph = frameGraph.graph;
+        auto& versions = frameGraph.versions;
         for (size_t i = 0; i < versions.size(); ++i)
         {
             const auto& table = DescribeSceneTable(kSceneTables[i]);
@@ -221,33 +246,31 @@ namespace origo::render::detail
                 graph.AddPass(std::format("{} ({})", kClear, table.name), rg::PassKind::Compute);
             const auto output =
                 graph.Write(pass, versions[i], kUav, m_Tables[i]->srv.GetRange(), kFull);
-            if (capture)
-            {
-                frameGraph.captures.push_back(
-                    {output.token, rg::PassBoundary::After, m_Tables[i]->srv.GetRange()});
-            }
+            frameGraph.clears[i] = output.token;
             versions[i] = output.version;
-            const rg::ViewBinding write{output.token, rhi::DescriptorKind::StructuredBufferUav,
-                                        offsetof(SceneAbi::ClearIndices, table),
-                                        m_Tables[i]->srv.GetRange(), table.recordStride};
-            frameGraph.callbacks.push_back(
-                {pass,
-                 rg::ComputeCallback{
-                     [pipeline = m_Programs.clear[i].GetHandle(), write, capacity = alloc.capacity,
-                      groups = alloc.clear.groupsX](rg::ComputeContext& context)
-                     {
-                         const SceneAbi::ClearIndices push{.capacity = capacity};
-                         static_cast<void>(context.Dispatch(
-                             pipeline, {groups, 1, 1},
-                             {.push = core::Bytes(push), .views = std::span{&write, 1}}, kClear));
-                     }}});
+            const std::array bindings{
+                rg::ViewBinding{output.token, rhi::DescriptorKind::StructuredBufferUav,
+                                offsetof(SceneAbi::ClearIndices, table),
+                                m_Tables[i]->srv.GetRange(), table.recordStride}};
+            frameGraph.passes.Add(
+                bindings.size(),
+                {pass, rg::ComputeCallback{
+                           [pipeline = m_Programs.clear[i].GetHandle(), bindings,
+                            capacity = alloc.capacity,
+                            groups = alloc.clear.groupsX](rg::ComputeContext& context)
+                           {
+                               const SceneAbi::ClearIndices push{.capacity = capacity};
+                               static_cast<void>(context.Dispatch(
+                                   pipeline, {groups, 1, 1},
+                                   {.push = core::Bytes(push), .views = bindings}, kClear));
+                           }}});
         }
     }
 
-    SceneUpdateCounts SceneGpu::AddScatter(FrameGraph& frameGraph, TableVersions& versions,
-                                           const PreparedSceneFrame& frame)
+    SceneUpdateCounts SceneGpu::AddScatter(FrameGraph& frameGraph, const PreparedSceneFrame& frame)
     {
         auto& graph = frameGraph.graph;
+        auto& versions = frameGraph.versions;
         SceneUpdateCounts uploads{};
         if (frame.updates)
         {
@@ -276,7 +299,8 @@ namespace origo::render::detail
                                     offsetof(SceneAbi::ScatterIndices, table),
                                     m_Tables[i]->srv.GetRange(), table.recordStride}};
                 uploads[i] += batch.count;
-                frameGraph.callbacks.push_back(
+                frameGraph.passes.Add(
+                    bindings.size(),
                     {pass, rg::ComputeCallback{
                                [pipeline = m_Programs.scatter[i].GetHandle(), bindings,
                                 count = batch.count,
@@ -293,9 +317,13 @@ namespace origo::render::detail
     }
 
     SceneGpu::Work::Work(SceneGpu& gpu, std::span<const SceneProbeQuery> queries,
-                         rg::CapturePool* capture)
-        : m_Gpu(gpu), m_Queries(queries.begin(), queries.end()), m_Capture(capture)
+                         const SceneViewDesc* view)
+        : m_Gpu(gpu), m_Queries(queries.begin(), queries.end())
     {
+        if (view)
+        {
+            m_View = *view;
+        }
         ++m_Gpu.m_Outstanding;
     }
 
@@ -406,20 +434,18 @@ namespace origo::render::detail
     }
 
     SceneGpuResult<std::unique_ptr<SceneGpu::Work>>
-    SceneGpu::PrepareSceneSubmission(std::span<const SceneProbeQuery> queries)
-    {
-        return PrepareSceneSubmission(queries, nullptr);
-    }
-
-    SceneGpuResult<std::unique_ptr<SceneGpu::Work>>
     SceneGpu::PrepareSceneSubmission(std::span<const SceneProbeQuery> queries,
-                                     rg::CapturePool* capture)
+                                     const SceneViewDesc* view)
     {
         if (m_Closed)
         {
             return SceneError{SceneErrorKind::InvalidScene, "prepare scene submission", "closed"};
         }
-        auto work = std::unique_ptr<Work>(new Work(*this, queries, capture));
+        if (view && !m_Raster)
+        {
+            return SceneError{SceneErrorKind::InvalidScene, "prepare view", "rasterShaders"};
+        }
+        auto work = std::unique_ptr<Work>(new Work(*this, queries, view));
         auto frozen = m_Scene.Freeze();
         if (const auto* error = std::get_if<SceneError>(&frozen))
         {
@@ -476,6 +502,21 @@ namespace origo::render::detail
         {
             return std::monostate{};
         }
+        std::unique_ptr<FrameGraph> graph;
+        auto status = Assemble(graph);
+        if (!std::holds_alternative<std::monostate>(status))
+        {
+            return status;
+        }
+        return Compile(std::move(graph));
+    }
+    catch (const std::bad_alloc&)
+    {
+        return SceneError{SceneErrorKind::OutOfMemory, "build scene work", {}};
+    }
+
+    SceneGpuStatus SceneGpu::Work::Assemble(std::unique_ptr<FrameGraph>& working)
+    {
         const auto handleFailure = [this](SceneGpuStatus failure)
         {
             const auto* error = std::get_if<rhi::RhiError>(&failure);
@@ -490,8 +531,8 @@ namespace origo::render::detail
         {
             return handleFailure(std::move(completion));
         }
-        const SceneTableViews views{m_Gpu.m_Tables[0]->srv, m_Gpu.m_Tables[1]->srv,
-                                    m_Gpu.m_Tables[2]->srv, m_Gpu.m_Tables[3]->srv};
+        working = std::make_unique<FrameGraph>(m_Gpu);
+        const auto& views = working->views;
         if (!m_Frame)
         {
             const FrozenSceneUpdate readOnly{.revision = m_Revision};
@@ -518,25 +559,24 @@ namespace origo::render::detail
             }
         }
 
-        auto working = std::make_unique<FrameGraph>();
         auto& graph = working->graph;
-        auto versions = m_Gpu.ImportTables(graph, working->imports);
+        auto& versions = working->versions;
         if (m_Candidate)
         {
             if (!m_Gpu.m_Initialized)
             {
-                // A geometry inspection requests one result, not the four initial clear images.
-                m_Gpu.AddClears(*working, versions, m_Capture && !m_GeometryProbe);
+                m_Gpu.AddClears(*working);
             }
-            working->uploads = m_Gpu.AddScatter(*working, versions, *m_Frame);
+            working->uploads = m_Gpu.AddScatter(*working, *m_Frame);
         }
         if (auto error = working->probe.AddPasses(
-                graph, working->imports, working->callbacks, m_Gpu.m_Device,
+                graph, working->imports, working->passes, m_Gpu.m_Device,
                 m_Gpu.m_Programs.probe.GetHandle(), m_Frame->root, versions, views, m_Queries))
         {
             return handleFailure(std::move(*error));
         }
         std::vector<RasterInstance> instances;
+        std::vector<GeometryReadRequest> reads;
         const auto& scene = m_Gpu.m_Scene;
         if (m_View)
         {
@@ -550,14 +590,11 @@ namespace origo::render::detail
                     continue;
                 }
                 const auto& geometry = *scene.geometries[instance->geometry.GetSlot()].value;
-                if (!geometry.data)
-                {
-                    return SceneError{SceneErrorKind::InvalidGeometry, "prepare view",
-                                      "geometryData", instance->geometry};
-                }
-                instances.push_back({scene.GetInstanceId(slot), instance->geometry,
-                                     instance->objectToWorld, geometry.sections,
-                                     geometry.GetRecord(instance->geometry.GetGeneration())});
+                instances.push_back({scene.GetInstanceId(slot), instance->objectToWorld,
+                                     geometry.sections,
+                                     geometry.data && !geometry.data->normals.empty()});
+                reads.push_back({instance->geometry, geometry.sections,
+                                 geometry.GetRecord(instance->geometry.GetGeneration())});
             }
         }
         if (m_Candidate && m_Gpu.m_Geometry)
@@ -570,22 +607,29 @@ namespace origo::render::detail
                     deletions.push_back(scene.GetGeometryId(update.slot));
                 }
             }
-            // Count the reserved null slot, permanent table SRVs, clear UAVs, scatter
-            // input/output pairs and the optional metadata probe outputs.
-            const uint64_t descriptors = 1 + views.size() +
-                                         (m_Gpu.m_Initialized ? 0 : views.size()) +
-                                         2 * m_Frame->scatter.batches.size() + m_Queries.size() +
-                                         m_GeometryProbe.has_value();
-            auto status = m_Gpu.m_Geometry->Prepare(working->geometry.emplace(*m_Gpu.m_Geometry),
-                                                    graph, working->imports, working->callbacks,
-                                                    instances, deletions, descriptors);
+            auto status =
+                m_Gpu.m_Geometry->Prepare(working->geometry.emplace(*m_Gpu.m_Geometry), graph,
+                                          working->imports, working->passes, reads, deletions);
             if (const auto* error = std::get_if<SceneError>(&status))
             {
                 return *error;
             }
             if (const auto* failure = std::get_if<ResidencyError>(&status))
             {
-                SceneResidencyError error{failure->reason, failure->failed, failure->before};
+                const auto reason = DescribeFailure(failure->reason);
+                if (!reason)
+                {
+                    return SceneError{failure->reason == ResidencyFailure::Busy
+                                          ? SceneErrorKind::InUse
+                                          : SceneErrorKind::InvalidScene,
+                                      "prepare geometry", "reservation"};
+                }
+                const auto& space = failure->before;
+                SceneResidencyError error{*reason,
+                                          failure->failed.geometry,
+                                          failure->failed.blockBytes,
+                                          {space.blockCapacityBytes, space.freeBytes,
+                                           space.largestFreeBytes, space.retiringBytes}};
                 if (failure->waitFor)
                 {
                     const auto point = std::ranges::find_if(
@@ -608,11 +652,18 @@ namespace origo::render::detail
         if (m_View)
         {
             auto& raster = working->raster.emplace();
-            raster.stats = working->geometry->GetStats();
-            auto status = m_Gpu.m_Raster->AddPass(
-                raster, graph, working->imports, working->callbacks, *m_View, instances,
-                working->geometry->GetSource(), views, versions, m_Gpu.m_Frames->GetTables(),
-                m_Revision, m_Sequence);
+            const auto& uploads = working->geometry->GetStats();
+            raster.stats = {.geometryUploads = uploads.blocks,
+                            .geometryUploadBytes = uploads.streamBytes,
+                            .geometrySectionBytes = uploads.sectionBytes,
+                            .geometryPaddingBytes = uploads.paddingBytes,
+                            .geometryDirectoryBytes = uploads.directoryBytes,
+                            .geometryClearBytes = uploads.clearBytes,
+                            .geometryClearDispatches = uploads.clearDispatches};
+            auto status =
+                m_Gpu.m_Raster->AddPass(raster, graph, working->imports, working->passes, *m_View,
+                                        instances, working->geometry->GetSource(), views, versions,
+                                        m_Gpu.m_Frames->GetTables(), m_Revision, m_Sequence);
             if (const auto* error = std::get_if<SceneError>(&status))
             {
                 return *error;
@@ -621,12 +672,20 @@ namespace origo::render::detail
             {
                 return handleFailure(std::move(*error));
             }
-            if (m_GeometryProbe && raster.root)
-            {
-                m_GeometryProbe->AddPass(graph, working->callbacks, working->captures, *raster.root,
-                                         *raster.viewConstants, versions, views,
-                                         *working->geometry->GetSource());
-            }
+        }
+        return std::monostate{};
+    }
+
+    SceneGpuStatus SceneGpu::Work::Compile(std::unique_ptr<FrameGraph> working)
+    {
+        const auto& views = working->views;
+        const auto& versions = working->versions;
+        auto& graph = working->graph;
+        const auto capacity = m_Gpu.m_Device.GetBindlessInfo()->resourceCapacity;
+        const uint64_t required = kResidentDescriptors + working->passes.GetViewCount();
+        if (required > capacity)
+        {
+            return SceneDescriptorCapacityError{required, capacity};
         }
         const rg::AccessUse tableExport{rg::Usage::ShaderResource,
                                         m_Gpu.m_Raster ? kCompute | rhi::PipelineStage::VertexShader
@@ -644,13 +703,20 @@ namespace origo::render::detail
         m_Graph = std::move(working);
         return std::monostate{};
     }
-    catch (const std::bad_alloc&)
-    {
-        return SceneError{SceneErrorKind::OutOfMemory, "build scene work", {}};
-    }
 
     SceneGpuStatus SceneGpu::Work::Record()
     {
+        return Record(nullptr, {});
+    }
+
+    SceneGpuStatus SceneGpu::Work::Record(rg::CapturePool* pool,
+                                          std::span<const rg::CaptureRequest> captures)
+    {
+        // Capture tokens belong to an already compiled submission, not to a rebuild or a borrowed read.
+        if (pool && (!m_Candidate || !m_Plan))
+        {
+            return SceneError{SceneErrorKind::InvalidScene, "record scene work", "capture"};
+        }
         if (m_Phase != Phase::Unrecorded || m_Gpu.m_Active)
         {
             return SceneError{SceneErrorKind::InUse, "record scene work", "batch"};
@@ -686,13 +752,13 @@ namespace origo::render::detail
         }
         using Recorded = std::variant<rg::ExecutionBatch, rhi::RhiError, rg::CaptureDiagnostic>;
         auto recorded =
-            m_Capture
-                ? rg::RecordOffscreen(*m_Plan, m_Gpu.m_Device, m_Graph->imports, m_Graph->callbacks,
-                                      m_Gpu.m_Transients.get(), *m_Capture, m_Graph->captures)
-                : std::visit([](auto&& value) -> Recorded { return std::move(value); },
-                             rg::RecordOffscreen(*m_Plan, m_Gpu.m_Device, m_Graph->imports,
-                                                 m_Graph->callbacks, m_Gpu.m_Transients.get(),
-                                                 borrow));
+            pool ? rg::RecordOffscreen(*m_Plan, m_Gpu.m_Device, m_Graph->imports,
+                                       m_Graph->passes.GetCallbacks(), m_Gpu.m_Transients.get(),
+                                       *pool, captures)
+                 : std::visit([](auto&& value) -> Recorded { return std::move(value); },
+                              rg::RecordOffscreen(*m_Plan, m_Gpu.m_Device, m_Graph->imports,
+                                                  m_Graph->passes.GetCallbacks(),
+                                                  m_Gpu.m_Transients.get(), borrow));
         if (auto* batch = std::get_if<rg::ExecutionBatch>(&recorded))
         {
             m_Batch.emplace(std::move(*batch));
@@ -816,7 +882,10 @@ namespace origo::render::detail
             return SceneError{SceneErrorKind::OutOfMemory, "prepare scene submission", {}};
         }
         const auto& commands = m_Batch->GetRunRecord().commands;
-        const auto clears = std::ranges::count(commands, kClear, &rg::RecordedCommand::name);
+        const auto clears = std::ranges::count_if(m_Graph->clears, [](const auto& clear)
+                                                  { return clear.has_value(); });
+        ORIGO_DEV_ASSERT(clears ==
+                         std::ranges::count(commands, kClear, &rg::RecordedCommand::name));
         const auto scatters = std::ranges::count(commands, kScatter, &rg::RecordedCommand::name);
         std::shared_ptr<SceneGraphDiagnostics> snapshot;
         SceneGraphDiagnosticsResult diagnostics;
@@ -866,11 +935,6 @@ namespace origo::render::detail
         m_Point.front() = point;
         m_Gpu.m_Points.splice(m_Gpu.m_Points.end(), m_Point);
         m_Graph->probe.TransferBuffers(data->probes.buffers);
-        for (size_t table = 0; table < data->uploadSlots.size(); ++table)
-        {
-            data->uploadSlots[table].swap(m_Frame->uploadSlots[table]);
-        }
-        data->scatterBatches.swap(m_Frame->scatter.batches);
         SceneSubmission output{point,
                                m_Revision,
                                m_Sequence,
@@ -913,20 +977,9 @@ namespace origo::render::detail
     SceneGpuPublishResult SceneGpu::Publish(std::span<const SceneProbeQuery> queries,
                                             bool includeGraphDiagnostics, const SceneViewDesc* view)
     {
-        return Publish(queries, nullptr, includeGraphDiagnostics, view);
-    }
-
-    SceneGpuPublishResult SceneGpu::Publish(std::span<const SceneProbeQuery> queries,
-                                            rg::CapturePool* clearCapture,
-                                            bool includeGraphDiagnostics, const SceneViewDesc* view)
-    {
         if (auto error = AdvancePublishCancellation())
         {
             return std::move(*error);
-        }
-        if (view && !m_Raster)
-        {
-            return SceneError{SceneErrorKind::InvalidScene, "prepare view", "rasterShaders"};
         }
         return std::visit(
             [&](auto&& prepared) -> SceneGpuPublishResult
@@ -934,10 +987,6 @@ namespace origo::render::detail
                 if constexpr (std::is_same_v<std::decay_t<decltype(prepared)>,
                                              std::unique_ptr<Work>>)
                 {
-                    if (view)
-                    {
-                        prepared->m_View = *view;
-                    }
                     auto result = RecordAndSubmit(*prepared, includeGraphDiagnostics);
                     if (std::holds_alternative<SceneSubmission>(result))
                     {
@@ -954,7 +1003,7 @@ namespace origo::render::detail
                     return std::move(prepared);
                 }
             },
-            PrepareSceneSubmission(queries, clearCapture));
+            PrepareSceneSubmission(queries, view));
     }
 
     bool SceneGpu::HasPendingPublishCancellation() const

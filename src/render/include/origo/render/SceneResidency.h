@@ -1,34 +1,38 @@
 #pragma once
 
 #include <origo/render/SceneObjectId.h>
+#include <origo/rhi/Queue.h>
+
+#include <cstdint>
+#include <optional>
 
 namespace origo::render
 {
-    inline constexpr uint64_t kDefaultGeometryStorageBytes = 64 * 1024;
-
-    struct GeometryBlockRequest
+    enum class SceneResidencyFailure
     {
-        GeometryId geometry;
-        uint32_t blockBytes;
-    };
-
-    struct GeometrySpace
-    {
-        // Excludes the address directory, even when the store is otherwise empty.
-        uint32_t blockCapacityBytes = 0;
-        uint32_t freeBytes = 0;
-        uint32_t largestFreeBytes = 0;
-        uint32_t retiringBytes = 0;
-    };
-
-    enum class ResidencyFailure
-    {
-        InvalidRequest,
-        Busy,
         BlockTooLarge,
         Retry,
         PublishRequired,
         InsufficientCapacity,
         Fragmented
+    };
+
+    struct SceneGeometryCapacity
+    {
+        // Block storage excludes the directory. All values precede the failed reservation.
+        uint64_t blockCapacityBytes;
+        uint64_t freeBytes;
+        uint64_t largestFreeBytes;
+        uint64_t retiringBytes;
+    };
+
+    struct SceneResidencyError
+    {
+        SceneResidencyFailure reason;
+        GeometryId geometry;
+        uint64_t requiredBlockBytes;
+        SceneGeometryCapacity before;
+        // Only Retry has a point. PublishRequired needs an explicit publication first.
+        std::optional<rhi::SyncPoint> waitFor{};
     };
 }

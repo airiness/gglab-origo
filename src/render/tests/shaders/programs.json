@@ -2,6 +2,16 @@
   "namespace": "SceneTestShaders",
   "programs": [
     {
+      "name": "ProbeGeometry",
+      "source": "ProbeGeometry.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord",
+        "SceneAbi::MaterialRecord", "SceneAbi::MaterialMapRecord", "SceneTestAbi::GeometryProbeResult"
+      ],
+      "sharedHeaders": ["GeometryProbeLayout.h"]
+    },
+    {
       "name": "ReadSceneTableWords",
       "source": "ReadSceneTableWords.slang",
       "binding": "bindless",
