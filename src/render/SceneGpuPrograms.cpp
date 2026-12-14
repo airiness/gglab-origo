@@ -1,6 +1,7 @@
 #include "SceneGpu.h"
 #include "SceneShaderTarget.h"
 
+#include <SceneShaders/ClearGeometry.h>
 #include <SceneShaders/ClearSceneTable.h>
 #include <SceneShaders/ProbeScene.h>
 #include <SceneShaders/ScatterSceneTable.h>
@@ -108,6 +109,23 @@ namespace origo::render::detail
                 return std::move(*error);
             }
             result.scatter[i] = std::get<rhi::OwnedComputePipeline>(std::move(scatter));
+        }
+
+        if (!artifacts.geometry.empty())
+        {
+            auto clear =
+                CreatePipeline(device, target, artifacts.clearGeometry,
+                               {"Clear geometry",
+                                {ClearGeometry::kProgramId, ClearGeometry::kLayoutSignature},
+                                ClearGeometry::kDefaultVariantId,
+                                0,
+                                sizeof(SceneAbi::ClearIndices),
+                                kTableGroup});
+            if (auto* error = std::get_if<rhi::RhiError>(&clear))
+            {
+                return std::move(*error);
+            }
+            result.clearGeometry = std::get<rhi::OwnedComputePipeline>(std::move(clear));
         }
 
         auto probe = CreatePipeline(device, target, artifacts.probe,

@@ -166,6 +166,7 @@ namespace origo::rhi::fake
         bool supportsBindless = true;
         BindlessDesc bindlessLimits;
         uint64_t maxStorageRangeBytes = 64 * 1024;
+        uint64_t maxBufferSize = uint64_t{1} << 28;
 
         struct Planned
         {

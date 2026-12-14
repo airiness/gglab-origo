@@ -87,6 +87,21 @@ namespace origo::rhi::test
         return m_Impl->gpu.presentAttempts;
     }
 
+    void TestDevice::LimitBufferSize(uint64_t bytes)
+    {
+        m_Impl->gpu.maxBufferSize = bytes;
+    }
+
+    void TestDevice::LimitDispatchGroups(std::array<uint32_t, 3> groups)
+    {
+        m_Impl->gpu.computeLimits.groupCount = groups;
+    }
+
+    size_t TestDevice::GetBufferCreationAttempts() const
+    {
+        return m_Impl->gpu.CountCalls(fake::Operation::CreateBuffer);
+    }
+
     void TestDevice::RejectNextSubmit()
     {
         RejectSubmitAfter(0);

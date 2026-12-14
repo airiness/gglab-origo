@@ -12,6 +12,7 @@ namespace origo::render::detail
 {
     namespace
     {
+        static_assert(sizeof(SceneAbi::GeometryClearRecord) == 16);
         static_assert(sizeof(GeometryDescription) == 48);
         static_assert(offsetof(GeometryDescription, boundsMin) == 16);
         static_assert(offsetof(GeometryDescription, boundsMax) == 32);
@@ -77,8 +78,8 @@ namespace origo::render::detail
                 geometry.vertexCount,
                 geometry.triangleCount,
                 geometry.sectionCount,
-                {geometry.boundsMin.x, geometry.boundsMin.y, geometry.boundsMin.z, 0},
-                {geometry.boundsMax.x, geometry.boundsMax.y, geometry.boundsMax.z, 0}};
+                {{geometry.boundsMin.x, geometry.boundsMin.y, geometry.boundsMin.z, 0}},
+                {{geometry.boundsMax.x, geometry.boundsMax.y, geometry.boundsMax.z, 0}}};
     }
 
     std::optional<PackedGeometry> PackGeometry(const SceneGeometryRecord& geometry,

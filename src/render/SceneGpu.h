@@ -15,6 +15,7 @@ namespace origo::render::detail
         std::array<rhi::OwnedComputePipeline, kSceneTables.size()> clear;
         std::array<rhi::OwnedComputePipeline, kSceneTables.size()> scatter;
         rhi::OwnedComputePipeline probe;
+        rhi::OwnedComputePipeline clearGeometry;
 
         [[nodiscard]] static std::variant<SceneGpuPrograms, rhi::RhiError>
         Create(rhi::Device& device, const SceneShaderArtifacts& artifacts);
@@ -23,7 +24,7 @@ namespace origo::render::detail
     struct SceneSubmissionData
     {
         SceneProbeReadbacks probes;
-        std::vector<rendergraph::CaptureReadback> clearedTables;
+        std::vector<rendergraph::CaptureReadback> captures;
         std::array<std::vector<uint32_t>, kSceneTables.size()> uploadSlots;
         std::vector<SceneScatterBatch> scatterBatches;
     };
@@ -46,8 +47,8 @@ namespace origo::render::detail
 
     template <typename T, typename... ExtraResults>
     using SceneGpuResult =
-        std::variant<T, SceneError, SceneStorageError, rhi::RhiError, rendergraph::GraphDiagnostic,
-                     rendergraph::CaptureDiagnostic, ExtraResults...>;
+        std::variant<T, SceneError, SceneResidencyError, SceneStorageError, rhi::RhiError,
+                     rendergraph::GraphDiagnostic, rendergraph::CaptureDiagnostic, ExtraResults...>;
 
     using SceneGpuStatus = SceneGpuResult<std::monostate>;
     using SceneGpuSubmission =
@@ -102,6 +103,8 @@ namespace origo::render::detail
             std::optional<RenderScene::Impl::SceneCandidate> m_Candidate;
             std::optional<SceneReadToken> m_Read;
             std::optional<SceneViewDesc> m_View;
+            // Internal inspection uses the same submission and constants as the direct draw.
+            std::optional<GeometryProbe> m_GeometryProbe;
             uint64_t m_Revision = 0;
             uint64_t m_Sequence = 0;
             std::optional<PreparedSceneFrame> m_Frame;
@@ -113,7 +116,8 @@ namespace origo::render::detail
         };
 
         [[nodiscard]] static SceneGpuResult<std::unique_ptr<SceneGpu>>
-        Create(RenderScene& scene, rhi::Device& device, const SceneShaderArtifacts& artifacts);
+        Create(RenderScene& scene, rhi::Device& device, const SceneShaderArtifacts& artifacts,
+               uint64_t geometryStorageBytes = kDefaultGeometryStorageBytes);
         ~SceneGpu();
 
         SceneGpu(const SceneGpu&) = delete;
@@ -159,7 +163,8 @@ namespace origo::render::detail
 
         [[nodiscard]] static SceneGpuResult<std::unique_ptr<SceneGpu>>
         Create(RenderScene& scene, rhi::Device& device, const SceneShaderArtifacts& artifacts,
-               rhi::BufferUsage tableUsage);
+               rhi::BufferUsage tableUsage,
+               uint64_t geometryStorageBytes = kDefaultGeometryStorageBytes);
         [[nodiscard]] TableVersions ImportTables(rendergraph::Graph& graph,
                                                  std::vector<rendergraph::ImportBinding>& imports);
         void AddClears(FrameGraph& frameGraph, TableVersions& versions, bool capture);
@@ -171,7 +176,7 @@ namespace origo::render::detail
                                                     const SceneViewDesc* view = nullptr);
         [[nodiscard]] SceneGpuResult<std::unique_ptr<Work>>
         PrepareSceneSubmission(std::span<const SceneProbeQuery> queries,
-                               rendergraph::CapturePool* clearCapture);
+                               rendergraph::CapturePool* capture);
         [[nodiscard]] std::optional<rhi::RhiError> CancelPublishWork(std::unique_ptr<Work> work);
 
         RenderScene::Impl& m_Scene;
@@ -181,6 +186,7 @@ namespace origo::render::detail
         Tables m_Tables;
         std::unique_ptr<rendergraph::TransientPool> m_Transients;
         std::unique_ptr<SceneRaster> m_Raster;
+        std::unique_ptr<SceneGeometry> m_Geometry;
         std::list<std::optional<rhi::SyncPoint>> m_Points;
         uint64_t m_Completed = 0;
         size_t m_Outstanding = 0;

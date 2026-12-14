@@ -80,8 +80,8 @@ namespace origo::viewer
                            : options.courtyard ? OrbitCamera::ForCourtyard()
                                                : OrbitCamera{}),
                   m_Draft(m_Scene.GetSelected().GetTranslation()),
-                  m_Session(
-                      Take(render::SceneSession::Create(device, m_Scene.GetScene(), shaders))),
+                  m_Session(Take(render::SceneSession::Create(device, m_Scene.GetScene(), shaders,
+                                                              kViewerGeometryStorageBytes))),
                   m_RequestProbe(!options.shot),
                   m_Inspect(options.diagnostics && options.shot.has_value()),
                   m_DirectionalLight(options.courtyard),
@@ -926,6 +926,11 @@ namespace origo::viewer
                             {"colorRevision", m_ColorRevision},
                             {"geometryUploads", m_Raster.geometryUploads},
                             {"geometryBytes", m_Raster.geometryUploadBytes},
+                            {"geometryClearBytes", m_Raster.geometryClearBytes},
+                            {"geometryDirectoryBytes", m_Raster.geometryDirectoryBytes},
+                            {"geometrySectionBytes", m_Raster.geometrySectionBytes},
+                            {"geometryPaddingBytes", m_Raster.geometryPaddingBytes},
+                            {"geometryClearDispatches", m_Raster.geometryClearDispatches},
                             {"animationPhaseSeconds", phase ? Json(*phase) : Json(nullptr)},
                             {"animationPlaying", IsAnimationPlaying()},
                             {"rasterDraws", m_Raster.draws},

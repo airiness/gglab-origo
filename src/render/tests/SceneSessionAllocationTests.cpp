@@ -47,7 +47,10 @@ namespace
         auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
         const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
         const std::array sections{GeometrySection{0, 1, material}};
-        const auto geometry = Take(scene.CreateGeometry({3, 1, {}, {1, 1, 0}, sections}));
+        constexpr std::array<glm::vec3, 3> positions{{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}};
+        constexpr std::array<uint32_t, 3> indices{0, 1, 2};
+        const auto geometry =
+            Take(scene.CreateGeometry({3, 1, {}, {1, 1, 0}, sections}, {positions, indices}));
         const auto instance = Take(scene.CreateInstance({geometry, glm::mat4(1.0f)}));
         auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders));
         const std::array requests{SceneProbeRequest{instance, 0}};
@@ -99,6 +102,25 @@ namespace
                     decoded.material == material &&
                     decoded.transformedPoint == glm::vec4(1, 2, 3, 1),
                 "The completed probe must keep its publication identity and data");
+        for (const bool initialize : {true, false})
+        {
+            rhi::test::AllocationCounts viewCounts;
+            const auto frame = Take(
+                [&]
+                {
+                    rhi::test::AllocationCounter counter(
+                        backend, backend.GetLastSubmittedValue() + 1, viewCounts);
+                    return session->SubmitView({.extent = {16, 16}}, {}, true);
+                }());
+            std::cout << "Geometry uploads: " << frame.raster.geometryUploads
+                      << ", allocations after enqueue: " << viewCounts.afterEnqueue << '\n';
+            Require(viewCounts.beforeEnqueue > 0 && viewCounts.afterEnqueue == 0 &&
+                        frame.raster.geometryUploads == (initialize ? 1u : 0u) &&
+                        !frame.publication.uploadBytes &&
+                        frame.publication.revision == first.revision,
+                    "Geometry residency and reader handoff must not allocate after enqueue");
+            backend.Complete(frame.publication.point);
+        }
         Require(session->Close().canDestroy && !backend.HasBackendViolations(),
                 "The published scene must close without abandoning resources");
     }
@@ -111,6 +133,9 @@ int main(int argc, char** argv)
     const auto clear = Load(directory / "ClearSceneTable.orsc");
     const auto scatter = Load(directory / "ScatterSceneTable.orsc");
     const auto probe = Load(directory / "ProbeScene.orsc");
-    CheckHandoff({clear, scatter, probe});
+    const auto geometry = Load(directory / "Geometry.orsc");
+    const auto composite = Load(directory / "Composite.orsc");
+    const auto clearGeometry = Load(directory / "ClearGeometry.orsc");
+    CheckHandoff({clear, scatter, probe, geometry, composite, clearGeometry});
     return EXIT_SUCCESS;
 }

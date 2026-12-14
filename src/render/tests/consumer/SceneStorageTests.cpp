@@ -47,16 +47,22 @@ namespace origo::render::test
         {
             const auto tables =
                 std::get<SceneTableAllocations>(PlanSceneTables({5, 8, 16, 32}, kLimits));
-            core::Require(tables[0].sizeBytes == 480 && tables[1].sizeBytes == 512 &&
+            core::Require(tables[0].sizeBytes == 480 && tables[1].sizeBytes == 384 &&
                               tables[2].sizeBytes == 512 && tables[3].sizeBytes == 512,
                           "Each table is measured against its own view limit");
 
+            for (const uint32_t count : {9u, 10u})
+            {
+                const auto valid =
+                    std::get<SceneTableAllocations>(PlanSceneTables({1, count, 1, 1}, kLimits));
+                core::Require(valid[1].sizeBytes == count * 48, "Geometry uses a 48-byte stride");
+            }
             const auto storage =
-                std::get<SceneStorageError>(PlanSceneTables({1, 9, 1, 1}, kLimits));
+                std::get<SceneStorageError>(PlanSceneTables({1, 11, 1, 1}, kLimits));
             core::Require(DescribeSceneTable(storage.table).name == "geometries" &&
                               storage.boundary == SceneStorageBoundary::StorageRange &&
-                              storage.requestedEntries == 9 && storage.requestedBytes == 576 &&
-                              storage.maxEntries == 8,
+                              storage.requestedEntries == 11 && storage.requestedBytes == 528 &&
+                              storage.maxEntries == 10,
                           "Storage range overflow must identify the table, request and limit");
             const auto empty = std::get<SceneStorageError>(PlanSceneTables({1, 1, 0, 1}, kLimits));
             core::Require(empty.table == SceneTable::Material &&
@@ -198,7 +204,7 @@ namespace origo::render::test
             const auto mapping = ReadRecord<SceneAbi::MaterialMapUpdate>(
                 EncodeSceneScatterBatch(update, mixed.batches[2]));
             core::Require(mixed.batches[1].offsetBytes == 768 &&
-                              mixed.batches[2].offsetBytes == 1024 && mixed.uploadBytes == 160,
+                              mixed.batches[2].offsetBytes == 1024 && mixed.uploadBytes == 144,
                           "Successive tables must obey their own update stride alignment");
             core::Require(geometry.slot == 2 && geometry.record.generation == 3 &&
                               geometry.record.vertexCount == 9 &&

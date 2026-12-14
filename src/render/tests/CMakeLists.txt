@@ -7,6 +7,7 @@ add_test(NAME use-render-scene COMMAND render-consumer)
 
 add_executable(render-scene-editing
     consumer/GeometryResidencyTests.cpp
+    consumer/GeometryFixture.h
     consumer/GeometryStorageTests.cpp
     consumer/SceneEditing.cpp
     consumer/SceneGeometryTests.cpp
@@ -51,8 +52,9 @@ else()
 endif()
 
 if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergraph)
-    add_executable(render-scene-gpu SceneGpuTests.cpp shaders/TableReadbackLayout.h)
-    target_include_directories(render-scene-gpu PRIVATE ..)
+    add_executable(render-scene-gpu SceneGpuTests.cpp consumer/GeometryFixture.h shaders/TableReadbackLayout.h)
+    target_include_directories(render-scene-gpu PRIVATE .. "${sceneShaderHeaders}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../shaders")
     target_link_libraries(render-scene-gpu PRIVATE
         origo::render origo::rendergraph origo::shader origo_rhi_result_test_support)
     add_dependencies(render-scene-gpu origo_render-deploy)
@@ -99,7 +101,7 @@ endif()
 
 if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         AND "spirv_1_6" IN_LIST sceneShaderProfiles)
-    add_executable(render-scene-session SceneSessionTests.cpp)
+    add_executable(render-scene-session SceneSessionTests.cpp consumer/GeometryFixture.h)
     target_include_directories(render-scene-session PRIVATE ..)
     target_link_libraries(render-scene-session PRIVATE origo::render_session origo::shader
         origo_rhi_test_support)
@@ -115,6 +117,8 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME classify-render-scene-session-publish-failure
         COMMAND render-scene-session publish-failure "${sceneShaderDeploy}/SceneShaders")
+    add_test(NAME settle-render-scene-geometry-storage
+        COMMAND render-scene-session geometry-storage "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME settle-render-scene-view
         COMMAND render-scene-session view-settlement "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME validate-render-scene-lighting

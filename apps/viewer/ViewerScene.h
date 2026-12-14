@@ -7,6 +7,9 @@
 
 namespace origo::viewer
 {
+    // Five address entries and the five packed meshes in the courtyard.
+    inline constexpr uint64_t kViewerGeometryStorageBytes = 74'944;
+
     enum class CourtyardShot;
 
     namespace tests

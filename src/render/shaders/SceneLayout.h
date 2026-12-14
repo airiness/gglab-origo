@@ -29,8 +29,8 @@ namespace SceneAbi
 {
     static const ORIGO_SCENE_UINT kTableGroupSize = 64;
     static const ORIGO_SCENE_UINT kRasterEnabled = 1;
-    static const ORIGO_SCENE_UINT kGeometryHasData = 1;
-    static const ORIGO_SCENE_UINT kGeometryHasNormals = 2;
+    static const ORIGO_SCENE_UINT kAddressValid = 1;
+    static const ORIGO_SCENE_UINT kAddressHasNormals = 2;
 
     ORIGO_SCENE_SHARED(InstanceRecord)
     {
@@ -53,10 +53,26 @@ namespace SceneAbi
         ORIGO_SCENE_UINT sectionCount;
         ORIGO_SCENE_FLOAT4 boundsMin;
         ORIGO_SCENE_FLOAT4 boundsMax;
+    };
+
+    ORIGO_SCENE_SHARED(GeometryAddress)
+    {
+        ORIGO_SCENE_UINT generation;
+        ORIGO_SCENE_UINT blockBaseBytes;
+        ORIGO_SCENE_UINT blockBytes;
+        ORIGO_SCENE_UINT flags;
         ORIGO_SCENE_UINT positionOffsetBytes;
         ORIGO_SCENE_UINT indexOffsetBytes;
         ORIGO_SCENE_UINT normalOffsetBytes;
-        ORIGO_SCENE_UINT flags;
+        ORIGO_SCENE_UINT sectionOffsetBytes;
+    };
+
+    ORIGO_SCENE_SHARED(GeometryClearRecord)
+    {
+        ORIGO_SCENE_UINT x;
+        ORIGO_SCENE_UINT y;
+        ORIGO_SCENE_UINT z;
+        ORIGO_SCENE_UINT w;
     };
 
     ORIGO_SCENE_SHARED(MaterialRecord)
@@ -123,7 +139,7 @@ namespace SceneAbi
         ORIGO_SCENE_FLOAT4 lightDirectionIntensity;
         ORIGO_SCENE_FLOAT ambientLight;
         ORIGO_SCENE_UINT lightEnabled;
-        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT geometryStorageBytes;
         ORIGO_SCENE_UINT padding1;
     };
 
@@ -152,6 +168,30 @@ namespace SceneAbi
         ORIGO_SCENE_UINT table;
         ORIGO_SCENE_UINT count;
         ORIGO_SCENE_UINT padding;
+    };
+
+    ORIGO_SCENE_SHARED(GeometryProbeIndices)
+    {
+        ORIGO_SCENE_UINT geometryData;
+        ORIGO_SCENE_UINT output;
+        ORIGO_SCENE_UINT instanceSlot;
+        ORIGO_SCENE_UINT sectionIndex;
+    };
+
+    ORIGO_SCENE_SHARED(GeometryProbeResult)
+    {
+        GeometryAddress address;
+        ORIGO_SCENE_UINT firstTriangle;
+        ORIGO_SCENE_UINT triangleCount;
+        ORIGO_SCENE_UINT materialSlot;
+        ORIGO_SCENE_UINT materialGeneration;
+        ORIGO_SCENE_UINT index0;
+        ORIGO_SCENE_UINT index1;
+        ORIGO_SCENE_UINT index2;
+        ORIGO_SCENE_UINT status;
+        ORIGO_SCENE_FLOAT4 position;
+        ORIGO_SCENE_FLOAT4 normal;
+        ORIGO_SCENE_FLOAT4 baseColor;
     };
 
     ORIGO_SCENE_SHARED(ProbeIndices)

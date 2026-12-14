@@ -20,7 +20,7 @@ def require(condition, message):
 def artifact_hashes(viewer, overlay):
     artifacts = [Path(viewer.name)]
     artifacts.extend(Path("shaders/SceneShaders") / f"{name}.orsc" for name in
-                     ("ClearSceneTable", "ScatterSceneTable", "ProbeScene", "Geometry", "Composite"))
+                     ("ClearSceneTable", "ScatterSceneTable", "ProbeScene", "Geometry", "Composite", "ClearGeometry"))
     if overlay:
         artifacts.append(Path("shaders/DevtoolsOverlay/ImGui.orsc"))
     return {path.as_posix(): hashlib.sha256((viewer.parent / path).read_bytes()).hexdigest()

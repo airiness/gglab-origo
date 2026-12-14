@@ -1,5 +1,4 @@
-#include "SceneLayout.h"
-#include "origo/shader/Bindless.slangh"
+#include "GeometryAccess.slangh"
 
 [[vk::binding(0, 1)]]
 ConstantBuffer<SceneAbi::SceneViewConstants> view : register(b0, space1);
@@ -17,40 +16,54 @@ struct GeometryVertex
 GeometryVertex pullVertex(uint vertex: SV_VertexID)
 {
     let scene = view.scene;
+    GeometryVertex output;
+    output.normal = float3(0);
+    output.position = float4(2, 2, 0, 1);
+    output.color = float4(0, 0, 0, 1);
+    if (draw.instanceSlot >= scene.instanceCapacity)
+    {
+        return output;
+    }
     let instances =
         OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::InstanceRecord>(scene.instances);
     let instance = instances[draw.instanceSlot];
-    let geometries =
-        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::GeometryRecord>(scene.geometries);
-    let geometry = geometries[instance.geometrySlot];
-    let maps = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::MaterialMapRecord>(
-        scene.materialMaps);
-    let mapping = maps[instance.materialMapBase + draw.sectionIndex];
-    let materials =
-        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::MaterialRecord>(scene.materials);
-    let material = materials[mapping.materialSlot];
-
-    GeometryVertex output;
-    output.normal = float3(0);
-    if (geometry.generation != instance.geometryGeneration ||
-        (geometry.flags & SceneAbi::kGeometryHasData) == 0 ||
-        material.generation != mapping.materialGeneration)
+    let storage = OrigoBindless::ResolveRawBuffer(draw.geometryData);
+    ResolvedGeometry geometry;
+    if (instance.generation == 0 ||
+        !ResolveGeometry(scene, instance, storage, view.geometryStorageBytes, geometry))
     {
-        output.position = float4(2, 2, 0, 1);
-        output.color = float4(0, 0, 0, 1);
         return output;
     }
-    let mesh = OrigoBindless::ResolveRawBuffer(draw.geometryData);
-    uint index = mesh.Load(geometry.indexOffsetBytes + (draw.firstIndex + vertex) * 4);
-    float3 position = asfloat(mesh.Load3(geometry.positionOffsetBytes + index * 12));
-    output.position = mul(view.worldToClip, mul(instance.objectToWorld, float4(position, 1)));
-    output.color = float4(material.baseColor.rgb, 1);
-    if (view.lightEnabled != 0 && (geometry.flags & SceneAbi::kGeometryHasNormals) != 0)
+    uint materialSlot;
+    SceneAbi::MaterialRecord material;
+    if (draw.sectionIndex >= geometry.description.sectionCount ||
+        !ResolveMaterial(scene, instance, draw.sectionIndex, materialSlot, material) ||
+        vertex > 0xffffffffu - draw.firstIndex)
     {
-        let normal = asfloat(mesh.Load3(geometry.normalOffsetBytes + index * 12));
+        return output;
+    }
+    uint index;
+    float3 position;
+    if (!LoadIndex(storage, geometry, draw.firstIndex + vertex, index))
+    {
+        return output;
+    }
+    if (!LoadPosition(storage, geometry, index, position))
+    {
+        return output;
+    }
+    if (view.lightEnabled != 0)
+    {
+        float3 normal;
+        if (!LoadNormal(storage, geometry, index, normal))
+        {
+            return output;
+        }
         output.normal = normal.x * draw.normalToWorldX.xyz + normal.y * draw.normalToWorldY.xyz +
                         normal.z * draw.normalToWorldZ.xyz;
     }
+    output.position = mul(view.worldToClip, mul(instance.objectToWorld, float4(position, 1)));
+    output.color = float4(material.baseColor.rgb, 1);
     return output;
 }
 

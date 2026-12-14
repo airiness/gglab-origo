@@ -165,12 +165,6 @@ namespace origo::render::detail
             return {};
         }
 
-        std::vector<std::byte> PackMesh(const GeometryData& data, const GeometryLayout& layout)
-        {
-            std::vector<std::byte> bytes(static_cast<size_t>(layout.sizeBytes));
-            EncodeGeometryStreams(data, layout, bytes);
-            return bytes;
-        }
     }
 
     SceneColorStorage::SceneColorStorage(rhi::TextureDesc description, rhi::OwnedTexture owned)
@@ -178,23 +172,9 @@ namespace origo::render::detail
     {
     }
 
-    SceneRaster::Buffer::Buffer(rhi::BufferDesc description, rhi::OwnedBuffer buffer)
-        : desc(std::move(description)), owner(std::move(buffer)), imported(owner.GetHandle())
+    SceneRaster::ViewBuffer::ViewBuffer(rhi::OwnedBuffer buffer)
+        : owner(std::move(buffer)), imported(owner.GetHandle())
     {
-    }
-
-    SceneRaster::Mesh::Mesh(GeometryId identity, rhi::BufferDesc desc, rhi::OwnedBuffer owner)
-        : id(identity), buffer(std::move(desc), std::move(owner))
-    {
-    }
-
-    rg::BufferVersion SceneRaster::Buffer::Import(rg::Graph& graph,
-                                                  std::vector<rg::ImportBinding>& imports)
-    {
-        const auto version =
-            graph.ImportBuffer(desc.debugName, owner.GetHandle(), desc, imported.GetSnapshot());
-        rg::AddImportBinding(imports, {version.GetResourceIndex(), imported});
-        return version;
     }
 
     std::variant<std::unique_ptr<SceneRaster>, rhi::RhiError>
@@ -287,72 +267,12 @@ namespace origo::render::detail
         return SceneError{SceneErrorKind::InUse, "acquire scene color", "colorSlots"};
     }
 
-    std::variant<SceneRaster::MeshSource, rhi::RhiError> SceneRaster::PrepareMesh(
-        Frame& frame, rg::Graph& graph, std::vector<rg::ImportBinding>& imports,
-        std::vector<rg::PassCallback>& callbacks, const RasterInstance& instance)
-    {
-        const auto stored = std::ranges::find(m_Meshes, instance.geometry, &Mesh::id);
-        if (stored != m_Meshes.end())
-        {
-            return MeshSource{stored->buffer.Import(graph, imports),
-                              {0, stored->buffer.desc.sizeBytes}};
-        }
-        const auto& data = instance.data.get();
-        const auto layout = GetGeometryLayout(data);
-        if (layout.sizeBytes > m_Device.GetBindlessInfo()->maxStorageRangeBytes ||
-            layout.sizeBytes > std::vector<std::byte>{}.max_size())
-        {
-            return rhi::RhiError{"upload geometry",
-                                 "geometry exceeds the byte range of a raw view",
-                                 {},
-                                 rhi::RhiErrorKind::InvalidUsage};
-        }
-        rhi::BufferDesc meshDesc{layout.sizeBytes, rhi::MemoryUsage::GpuOnly,
-                                 rhi::BufferUsage::CopyDestination | rhi::BufferUsage::ShaderRead,
-                                 "Geometry data"};
-        auto mesh = m_Device.CreateBuffer(meshDesc);
-        if (auto* error = std::get_if<rhi::RhiError>(&mesh))
-        {
-            return std::move(*error);
-        }
-        rhi::BufferDesc uploadDesc{layout.sizeBytes, rhi::MemoryUsage::Upload,
-                                   rhi::BufferUsage::CopySource, "Geometry upload"};
-        auto upload = m_Device.CreateBuffer(uploadDesc);
-        if (auto* error = std::get_if<rhi::RhiError>(&upload))
-        {
-            return std::move(*error);
-        }
-        auto& staging = frame.uploads.emplace_back(std::move(uploadDesc),
-                                                   std::get<rhi::OwnedBuffer>(std::move(upload)));
-        if (auto error = staging.imported.WriteBuffer(m_Device, 0, PackMesh(data, layout)))
-        {
-            return std::move(*error);
-        }
-        auto& resident = frame.pendingMeshes.emplace_back(
-            instance.geometry, std::move(meshDesc), std::get<rhi::OwnedBuffer>(std::move(mesh)));
-        const auto pass = graph.AddPass("Upload geometry", rg::PassKind::Copy);
-        const rhi::BufferRange range{0, layout.sizeBytes};
-        const auto source =
-            graph.Read(pass, staging.Import(graph, imports), {rg::Usage::CopySource}, range);
-        const auto destination =
-            graph.Write(pass, resident.buffer.Import(graph, imports), {rg::Usage::CopyDestination},
-                        range, rg::WriteCoverage::FullOverwrite);
-        callbacks.push_back(
-            {pass, rg::CopyCallback{[=](rg::CopyContext& commands)
-                                    {
-                                        static_cast<void>(commands.CopyBuffer(
-                                            source, destination.token, {0, 0, range.sizeBytes}));
-                                    }}});
-        graph.Export(destination.version, {rg::Usage::ShaderResource, kVertex}, range);
-        ++frame.stats.geometryUploads;
-        frame.stats.geometryUploadBytes += layout.sizeBytes;
-        return MeshSource{destination.version, range};
-    }
-
     std::variant<std::monostate, SceneError, rhi::RhiError>
     SceneRaster::AddPass(Frame& frame, rg::Graph& graph, std::vector<rg::ImportBinding>& imports,
                          std::vector<rg::PassCallback>& callbacks, const SceneViewDesc& view,
-                         std::span<const RasterInstance> instances, const SceneTableViews& views,
+                         std::span<const RasterInstance> instances,
+                         const std::optional<GeometrySource>& geometry,
+                         const SceneTableViews& views,
                          const std::array<rg::BufferVersion, kSceneTables.size()>& versions,
                          const SceneTableAllocations& tables, uint64_t revision, uint64_t sequence)
     {
@@ -385,7 +305,7 @@ namespace origo::render::detail
             normalMatrices.reserve(instances.size());
             for (const auto& instance : instances)
             {
-                if (instance.data.get().normals.empty())
+                if (instance.record.data->normals.empty())
                 {
                     return SceneError{SceneErrorKind::InvalidGeometry, "prepare lit view",
                                       "geometryNormals", instance.id};
@@ -417,30 +337,6 @@ namespace origo::render::detail
                                                                rhi::TextureFormat::D32Float,
                                                                rhi::TextureUsage::DepthAttachment});
 
-        // Upload versions are read by the geometry pass in the same graph.
-        struct MeshRead
-        {
-            GeometryId id;
-            rg::BufferVersion version;
-            rhi::BufferRange range;
-            std::optional<rg::AccessToken> read{};
-        };
-        std::vector<MeshRead> meshes;
-        for (const auto& instance : instances)
-        {
-            if (std::ranges::find(meshes, instance.geometry, &MeshRead::id) != meshes.end())
-            {
-                continue;
-            }
-            auto result = PrepareMesh(frame, graph, imports, callbacks, instance);
-            if (auto* error = std::get_if<rhi::RhiError>(&result))
-            {
-                return std::move(*error);
-            }
-            const auto& source = std::get<MeshSource>(result);
-            meshes.push_back({instance.geometry, source.version, source.range});
-        }
-
         const auto pass = graph.AddPass("Geometry Pass", rg::PassKind::Graphics);
         const auto output =
             graph.UseAttachment(pass, colorInput, {}, {.clearColor = view.clearColor});
@@ -457,15 +353,15 @@ namespace origo::render::detail
         {
             indices[i] = views[i].GetIndex().GetValue();
         }
+        constants.geometryStorageBytes = static_cast<uint32_t>(geometry->range.sizeBytes);
         constants.scene = EncodeSceneRoot(tables, indices, revision, sequence);
-        const auto alignment = m_Device.GetBindlessInfo()->constantOffsetAlignmentBytes;
-        const auto alignedSize = core::TryAlignUp(sizeof(constants), alignment);
-        if (!alignedSize)
+        const auto info = *m_Device.GetBindlessInfo();
+        const auto alignedSize =
+            core::TryAlignUp(sizeof(constants), info.constantOffsetAlignmentBytes);
+        if (!alignedSize || *alignedSize > info.maxConstantRangeBytes ||
+            *alignedSize > m_Device.GetMaxBufferSize())
         {
-            return rhi::RhiError{"prepare view",
-                                 "scene view constant buffer size cannot be aligned",
-                                 {},
-                                 rhi::RhiErrorKind::InvalidUsage};
+            return SceneError{SceneErrorKind::InvalidCapacity, "prepare view", "viewConstants"};
         }
         const auto sizeBytes = *alignedSize;
         rhi::BufferDesc desc{sizeBytes, rhi::MemoryUsage::Dynamic, rhi::BufferUsage::ConstantBuffer,
@@ -475,8 +371,8 @@ namespace origo::render::detail
         {
             return std::move(*error);
         }
-        frame.constants = std::make_unique<Buffer>(std::move(desc),
-                                                   std::get<rhi::OwnedBuffer>(std::move(created)));
+        frame.constants =
+            std::make_unique<ViewBuffer>(std::get<rhi::OwnedBuffer>(std::move(created)));
         auto& buffer = *frame.constants;
         std::vector<std::byte> initial(static_cast<size_t>(sizeBytes));
         std::memcpy(initial.data(), &constants, sizeof(constants));
@@ -487,6 +383,7 @@ namespace origo::render::detail
         frame.root.emplace(
             SceneRootBinding({buffer.owner.GetHandle(), buffer.imported, sizeBytes}, views));
         const auto root = frame.root->Import(graph, imports, "Scene View");
+        frame.viewConstants = root;
         const auto constant = graph.Read(
             pass, root, {rg::Usage::ConstantBuffer, kVertex | rhi::PipelineStage::FragmentShader},
             frame.root->GetSlice());
@@ -497,11 +394,8 @@ namespace origo::render::detail
         };
         const auto rootCommand =
             frame.root->Bind(constant, {tableRead(0), tableRead(1), tableRead(2), tableRead(3)});
-        for (auto& mesh : meshes)
-        {
-            mesh.read =
-                graph.Read(pass, mesh.version, {rg::Usage::ShaderResource, kVertex}, mesh.range);
-        }
+        const auto geometryRead = graph.Read(pass, geometry->version,
+                                             {rg::Usage::ShaderResource, kVertex}, geometry->range);
         struct Draw
         {
             SceneAbi::GeometryDrawIndices indices;
@@ -514,7 +408,6 @@ namespace origo::render::detail
         {
             const auto& instance = instances[i];
             const auto& normal = view.directionalLight ? normalMatrices[i] : kUnlit;
-            const auto mesh = std::ranges::find(meshes, instance.geometry, &MeshRead::id);
             for (uint32_t sectionIndex = 0; sectionIndex < instance.sections.size(); ++sectionIndex)
             {
                 const auto& section = instance.sections[sectionIndex];
@@ -526,8 +419,8 @@ namespace origo::render::detail
                       .normalToWorldX = normal[0],
                       .normalToWorldY = normal[1],
                       .normalToWorldZ = normal[2]},
-                     {*mesh->read, rhi::DescriptorKind::RawBufferSrv,
-                      offsetof(SceneAbi::GeometryDrawIndices, geometryData), mesh->range},
+                     {geometryRead, rhi::DescriptorKind::RawBufferSrv,
+                      offsetof(SceneAbi::GeometryDrawIndices, geometryData), geometry->range},
                      DrawArguments(extent, 3 * section.triangleCount)});
                 frame.stats.triangles += section.triangleCount;
             }
@@ -596,21 +489,6 @@ namespace origo::render::detail
                  }}});
         color.m_Staged = true;
         return SceneCompositeResult{output, sceneColor};
-    }
-
-    void SceneRaster::Commit(Frame& frame) noexcept
-    {
-        m_Meshes.splice(m_Meshes.end(), frame.pendingMeshes);
-    }
-
-    void SceneRaster::Retire(uint64_t completed, const std::function<bool(GeometryId)>& isLive)
-    {
-        std::erase_if(m_Meshes,
-                      [&](const Mesh& mesh)
-                      {
-                          const auto use = mesh.buffer.imported.GetLastUse();
-                          return !isLive(mesh.id) && (!use || use->GetValue() <= completed);
-                      });
     }
 
     std::optional<rhi::SyncPoint> SceneRaster::GetLastColorUse() const

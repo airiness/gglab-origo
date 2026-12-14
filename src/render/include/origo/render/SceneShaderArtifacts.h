@@ -11,7 +11,9 @@ namespace origo::render
         std::span<const std::byte> clear;
         std::span<const std::byte> scatter;
         std::span<const std::byte> probe;
+        // Provide all three raster artifacts together, or none for metadata-only sessions.
         std::span<const std::byte> geometry{};
         std::span<const std::byte> composite{};
+        std::span<const std::byte> clearGeometry{};
     };
 }

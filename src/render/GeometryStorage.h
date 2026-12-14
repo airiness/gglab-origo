@@ -11,31 +11,11 @@ namespace origo::render::detail
 {
     struct SceneGeometryRecord;
 
-    struct alignas(16) GeometryDescription
-    {
-        uint32_t generation;
-        uint32_t vertexCount;
-        uint32_t triangleCount;
-        uint32_t sectionCount;
-        std::array<float, 4> boundsMin;
-        std::array<float, 4> boundsMax;
-    };
-
-    struct alignas(16) GeometryAddress
-    {
-        uint32_t generation;
-        uint32_t blockBaseBytes;
-        uint32_t blockBytes;
-        uint32_t flags;
-        uint32_t positionOffsetBytes;
-        uint32_t indexOffsetBytes;
-        uint32_t normalOffsetBytes;
-        uint32_t sectionOffsetBytes;
-    };
-
-    inline constexpr uint32_t kGeometryBlockAlignment = 16;
-    inline constexpr uint32_t kAddressValid = 1;
-    inline constexpr uint32_t kAddressHasNormals = 2;
+    using GeometryDescription = SceneAbi::GeometryRecord;
+    using SceneAbi::GeometryAddress;
+    using SceneAbi::kAddressHasNormals;
+    using SceneAbi::kAddressValid;
+    inline constexpr uint32_t kGeometryBlockAlignment = sizeof(SceneAbi::GeometryClearRecord);
 
     struct GeometryStorageLayout
     {

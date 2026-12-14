@@ -38,7 +38,7 @@ namespace origo::render
     {
         SceneSessionErrorKind kind;
         std::variant<SceneError, rhi::RhiError, rendergraph::GraphDiagnostic,
-                     rendergraph::CaptureDiagnostic>
+                     rendergraph::CaptureDiagnostic, SceneResidencyError>
             cause;
         std::optional<size_t> queryIndex{};
     };
@@ -130,8 +130,12 @@ namespace origo::render
     class SceneSession
     {
     public:
+        // Raster sessions reserve a fixed budget including 32 bytes per geometry slot.
+        // The budget must be a multiple of 16. Storage is allocated on the first enabled draw;
+        // publishing metadata alone never allocates it or evicts live geometry.
         [[nodiscard]] static std::variant<std::unique_ptr<SceneSession>, SceneSessionError>
-        Create(rhi::Device& device, RenderScene& scene, const SceneShaderArtifacts& shaders);
+        Create(rhi::Device& device, RenderScene& scene, const SceneShaderArtifacts& shaders,
+               uint64_t geometryStorageBytes = kDefaultGeometryStorageBytes);
         // Close must permit destruction after publication or while settlement is required.
         ~SceneSession();
 

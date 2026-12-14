@@ -32,6 +32,14 @@ def verify_view(frame, shot):
             and frame["animationPhaseSeconds"] == SHOTS[shot], "incorrect shot inputs")
 
 
+def verify_geometry(frame, first):
+    fields = ("geometryUploads", "geometryBytes", "geometryDirectoryBytes", "geometrySectionBytes",
+              "geometryPaddingBytes", "geometryClearBytes", "geometryClearDispatches")
+    actual = [frame[name] for name in fields]
+    expected = [5, 74664, 160, 96, 24, 74944, 1] if first else [0] * len(fields)
+    require(actual == expected, f"unexpected geometry storage traffic {actual}")
+
+
 def verify_graphs(scene, output, scene_point, output_point, revision, target):
     require(scene["point"] == scene_point < output_point == output["point"]
             and "Geometry Pass" in [entry["name"] for entry in scene["passes"]]
@@ -103,10 +111,11 @@ def offscreen(cmd, env, cwd, out, shot, args):
             and initial["scene"] == repeat["scene"] and initial["sceneRevision"] == repeat["sceneRevision"]
             and initial["outputSubmissionPoint"] < repeat["sceneSubmissionPoint"]
             and repeat["sceneSubmissionSequence"] == initial["sceneSubmissionSequence"] + 1
-            and initial["tableUploads"] == [9, 5, 8, 25] and initial["geometryUploads"] == 5
-            and initial["geometryBytes"] == 74664
-            and repeat["tableBytes"] == repeat["geometryBytes"] == 0,
+            and initial["tableBytes"] == 2512 and initial["tableUploads"] == [9, 5, 8, 25]
+            and repeat["tableBytes"] == 0,
             "offscreen capture must reuse all scene tables and geometry on its second frame")
+    verify_geometry(initial, True)
+    verify_geometry(repeat, False)
     for frame in (initial, repeat):
         verify_view(frame, shot)
         require(frame["draws"] == 25 and frame["triangles"] == 4250, "missing courtyard geometry")
@@ -133,8 +142,9 @@ def capture_window(cmd, env, cwd, out, shot, offscreen_view, args):
             require(device["backend"] == args.backend, "incorrect window backend")
             initial = driver.wait("initial scene", lambda: driver.event("window-publication"))
             verify_view(initial, shot)
-            require(initial["uploads"] == [9, 5, 8, 25] and initial["geometryUploads"] == 5
-                    and initial["geometryBytes"] == 74664, "unexpected initial window uploads")
+            verify_geometry(initial, True)
+            require(initial["bytes"] == 2512 and initial["uploads"] == [9, 5, 8, 25],
+                    "unexpected initial window uploads")
 
             def sample_after(min_sequence):
                 for entry in reversed(driver.records):
@@ -169,6 +179,7 @@ def capture_window(cmd, env, cwd, out, shot, offscreen_view, args):
                         "capture window must present the published color without an overlay")
                 verify_graphs(frame["graphSnapshot"], output["graphSnapshot"], frame["point"],
                               output["outputSubmissionPoint"], frame["colorRevision"], "Swapchain")
+                verify_geometry(frame, False)
                 frames.append({"scene": frame, "output": output})
             driver.finish()
         finally:

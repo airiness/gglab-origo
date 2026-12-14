@@ -4,6 +4,7 @@
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Queue.h>
 
+#include <algorithm>
 #include <cstring>
 #include <format>
 #include <limits>
@@ -118,17 +119,20 @@ namespace origo::render::detail
                                  rhi::RhiErrorKind::InvalidUsage};
         }
         const SceneStorageLimits limits{
-            .maxStorageRangeBytes = bindless->maxStorageRangeBytes,
+            .maxStorageRangeBytes =
+                std::min(bindless->maxStorageRangeBytes, device.GetMaxBufferSize()),
             .storageOffsetAlignmentBytes = bindless->storageOffsetAlignmentBytes,
             .maxConstantRangeBytes = bindless->maxConstantRangeBytes,
-            .constantOffsetAlignmentBytes = bindless->constantOffsetAlignmentBytes};
+            .constantOffsetAlignmentBytes = bindless->constantOffsetAlignmentBytes,
+            .maxDispatchGroupsX = device.GetMaxDispatchGroups()[0]};
         const auto tables = PlanSceneTables(desc, limits);
         if (const auto* error = std::get_if<SceneStorageError>(&tables))
         {
             return *error;
         }
         const auto rootBytes = PlanSceneRootSlice(limits);
-        if (!rootBytes || *rootBytes > std::numeric_limits<std::size_t>::max())
+        if (!rootBytes || *rootBytes > device.GetMaxBufferSize() ||
+            *rootBytes > std::numeric_limits<std::size_t>::max())
         {
             return SceneError{SceneErrorKind::InvalidCapacity, operation, "sceneRootSlice"};
         }
@@ -221,6 +225,12 @@ namespace origo::render::detail
             return *error;
         }
         auto& scatter = std::get<SceneScatterPlan>(plan);
+        // Each view may fit while the combined, aligned staging allocation does not.
+        if (scatter.bufferBytes > m_Device.GetMaxBufferSize())
+        {
+            return SceneError{SceneErrorKind::InvalidCapacity, "prepare scene scatter",
+                              "maxBufferSize"};
+        }
         const auto failed = [&slot](rhi::RhiError error)
         {
             if (RequiresQuarantine(error))

@@ -41,6 +41,7 @@ namespace origo::viewer
         if (includeView)
         {
             result.geometry = ReadSceneShader(directory / "Geometry.orsc");
+            result.clearGeometry = ReadSceneShader(directory / "ClearGeometry.orsc");
             result.composite = ReadSceneShader(directory / "Composite.orsc");
         }
         return result;

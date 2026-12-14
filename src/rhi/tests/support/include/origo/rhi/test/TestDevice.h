@@ -17,6 +17,9 @@ namespace origo::rhi::test
 
         [[nodiscard]] Device& GetDevice();
         [[nodiscard]] Swapchain MakeSwapchain(Extent2D extent);
+        void LimitBufferSize(uint64_t bytes);
+        void LimitDispatchGroups(std::array<uint32_t, 3> groups);
+        [[nodiscard]] size_t GetBufferCreationAttempts() const;
         void RejectNextSubmit();
         void RejectSubmitAfter(size_t precedingAttempts);
         void RejectNextPresent();

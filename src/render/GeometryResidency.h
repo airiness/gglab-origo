@@ -3,39 +3,17 @@
 #include "GeometryStorage.h"
 #include "ScenePublication.h"
 
+#include <origo/render/SceneResidency.h>
+
 #include <variant>
 
 namespace origo::render::detail
 {
-    struct GeometryBlockRequest
-    {
-        GeometryId geometry;
-        uint32_t blockBytes;
-    };
-
     struct GeometryAllocation
     {
         GeometryId geometry;
         uint32_t blockBaseBytes;
         uint32_t blockBytes;
-    };
-
-    struct GeometrySpace
-    {
-        uint32_t freeBytes = 0;
-        uint32_t largestFreeBytes = 0;
-        uint32_t retiringBytes = 0;
-    };
-
-    enum class ResidencyFailure
-    {
-        InvalidRequest,
-        Busy,
-        BlockTooLarge,
-        Retry,
-        PublishRequired,
-        InsufficientCapacity,
-        Fragmented
     };
 
     struct ResidencyError

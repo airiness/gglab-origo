@@ -1,6 +1,7 @@
 #include <origo/render/SceneSession.h>
 
 #include "SceneGpu.h"
+#include "consumer/GeometryFixture.h"
 
 #include <origo/core/BinaryFile.h>
 #include <origo/core/Bytes.h>
@@ -168,6 +169,192 @@ namespace
         ScenePublishReceipt first;
         CancelControl cancel;
     };
+
+    void CheckStorageLimits(const SceneShaderArtifacts& shaders)
+    {
+        rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8}, false, 4096);
+        auto& device = backend.GetDevice();
+        auto scene = Take(RenderScene::Create({1, 2, 1, 6}));
+        const auto reject = [&](RenderScene& input, uint64_t bytes, std::string_view field)
+        {
+            const auto result = SceneSession::Create(device, input, shaders, bytes);
+            const auto* error = std::get_if<SceneSessionError>(&result);
+            const auto* sceneError = error ? std::get_if<SceneError>(&error->cause) : nullptr;
+            core::Require(sceneError && sceneError->field == field &&
+                              backend.GetBufferCreationAttempts() == 0 &&
+                              backend.GetBeginAttempts() == 0,
+                          "Invalid geometry storage must fail before allocation or recording");
+        };
+        reject(scene, 0, "geometryStorageBytes");
+        reject(scene, 48, "geometryStorageBytes");
+        reject(scene, 4095, "geometryStorageBytes");
+        reject(scene, 4112, "maxStorageRangeBytes");
+        backend.LimitBufferSize(3072);
+        reject(scene, 4096, "maxBufferSize");
+        backend.LimitDispatchGroups({1, 2, 3});
+        auto largeTable = Take(RenderScene::Create({1, 2, 1, 65}));
+        reject(largeTable, 2064, "maxDispatchGroupsX");
+        core::Require(device.GetMaxBufferSize() == 3072 &&
+                          device.GetMaxDispatchGroups() == std::array{1u, 2u, 3u},
+                      "Public limits must reflect the recording device");
+        const auto color = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto cube = test::Cube();
+        const auto faces = test::Faces(color);
+        const auto geometry =
+            Take(scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), faces},
+                                      {cube.positions, cube.triangleIndices, cube.normals}));
+        static_cast<void>(Take(scene.CreateInstance({geometry})));
+        const auto session = Take(SceneSession::Create(device, scene, shaders, 2064));
+        const auto first = Take(session->Publish());
+        backend.Complete(first.point);
+        {
+            CancelControl pending;
+            backend.RejectNextSubmit();
+            const auto rejected = session->SubmitView({.extent = {16, 16}});
+            const auto* cause = std::get_if<SceneSessionError>(&rejected);
+            core::Require(
+                cause && cause->kind == SceneSessionErrorKind::CancellationPending &&
+                    pending.attempts == 1 && session->GetState().sequence == first.sequence,
+                "A rejected initialization must retain its reservation until cancellation");
+            pending.allow = true;
+            core::Require(!session->Poll().settlement.cancellationPending && pending.attempts == 2,
+                          "Pending geometry initialization did not cancel");
+        }
+        {
+            const auto frame = Take(session->SubmitView({.extent = {16, 16}}));
+            core::Require(frame.raster.geometryClearBytes == 2064 &&
+                              frame.raster.geometryClearDispatches == 3 &&
+                              frame.raster.geometryUploads == 1 &&
+                              frame.raster.geometryDirectoryBytes == 32 &&
+                              frame.publication.sequence == first.sequence + 1 &&
+                              frame.publication.revision == first.revision &&
+                              !frame.publication.uploadBytes,
+                          "Confirmed cancellation must restore the full initialization");
+            backend.Complete(frame.publication.point);
+        }
+        core::Require(session->Close().canDestroy && !backend.HasBackendViolations(),
+                      "Split geometry clear did not settle");
+    }
+
+    void CheckPermanentGeometryFailure(const SceneShaderArtifacts& shaders, bool limitDescriptors)
+    {
+        // With one group per dispatch, clearing 16 KiB alone needs 16 distinct UAVs.
+        rhi::test::TestDevice backend(rhi::BindlessDesc{16, 8});
+        backend.LimitDispatchGroups({1, 1, 1});
+        auto scene = Take(RenderScene::Create({1, 2, 1, 6}));
+        const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto cube = test::Cube();
+        const auto faces = test::Faces(material);
+        const auto geometry =
+            Take(scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), faces},
+                                      {cube.positions, cube.triangleIndices, cube.normals}));
+        static_cast<void>(Take(scene.CreateInstance({geometry})));
+        const auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders,
+                                                       limitDescriptors ? 16 * 1024 : 816));
+        const auto before = session->GetState();
+        const auto result = session->SubmitView({.extent = {16, 16}});
+        const auto& error = std::get<SceneSessionError>(result);
+        const auto after = session->GetState();
+        core::Require(error.kind == SceneSessionErrorKind::InvalidWork &&
+                          !after.publishedRevision && after.sequence == before.sequence &&
+                          after.acceptedRevision == before.acceptedRevision &&
+                          backend.GetBeginAttempts() == 0,
+                      "An impossible view cannot be retried or recorded");
+        if (limitDescriptors)
+        {
+            core::Require(std::get<SceneError>(error.cause).field == "resourceCapacity",
+                          "A clear that exceeds the entire heap must not wait for descriptors");
+        }
+        else
+        {
+            const auto& failure = std::get<SceneResidencyError>(error.cause);
+            core::Require(
+                failure.reason == ResidencyFailure::BlockTooLarge && !failure.waitFor &&
+                    failure.failed.geometry == geometry && failure.failed.blockBytes == 768 &&
+                    failure.before.blockCapacityBytes == 752 && failure.before.freeBytes == 752,
+                "The reported maximum must exclude the directory");
+        }
+        core::Require(session->Close().canDestroy && !backend.HasBackendViolations(),
+                      "Rejected geometry left work pending");
+    }
+
+    void CheckGeometryRetirement(const SceneShaderArtifacts& shaders, bool roomForBoth)
+    {
+        rhi::test::TestDevice backend(rhi::BindlessDesc{128, 8});
+        auto scene = Take(RenderScene::Create({1, 2, 1, 12}));
+        const auto color = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto faces = test::Faces(color);
+        const auto create = [&](float size)
+        {
+            auto cube = test::Cube();
+            for (auto& position : cube.positions)
+            {
+                position *= size;
+            }
+            return Take(scene.CreateGeometry({24, 12, glm::vec3(-size), glm::vec3(size), faces},
+                                             {cube.positions, cube.triangleIndices, cube.normals}));
+        };
+        const auto a = create(1);
+        const auto b = create(2);
+        const auto instance = Take(scene.CreateInstance({a}));
+        const auto session = Take(
+            SceneSession::Create(backend.GetDevice(), scene, shaders, roomForBoth ? 1600 : 832));
+        const SceneViewDesc view{.extent = {16, 16}};
+        const auto first = Take(session->SubmitView(view)).publication;
+        backend.Complete(first.point);
+        {
+            const auto read = Take(session->SubmitView(view));
+            core::Require(!read.raster.geometryUploads && !read.raster.geometryClearBytes &&
+                              !scene.SetInstanceGeometry(instance, b) && !scene.DestroyGeometry(a),
+                          "Replacement must follow an upload-free read");
+            const auto before = session->GetState();
+            if (!roomForBoth)
+            {
+                backend.Complete(read.publication.point);
+                const auto reject = [&]()
+                {
+                    const auto failed = session->SubmitView(view);
+                    const auto* error = std::get_if<SceneSessionError>(&failed);
+                    const auto* cause =
+                        error ? std::get_if<SceneResidencyError>(&error->cause) : nullptr;
+                    const auto after = session->GetState();
+                    core::Require(cause && cause->reason == ResidencyFailure::PublishRequired &&
+                                      cause->failed.geometry == b &&
+                                      cause->failed.blockBytes == 768 && !cause->waitFor &&
+                                      cause->before.freeBytes == 0 &&
+                                      before.publishedRevision == after.publishedRevision &&
+                                      before.acceptedRevision == after.acceptedRevision &&
+                                      before.sequence == after.sequence,
+                                  "No implicit publication is allowed");
+                };
+                reject();
+                backend.RejectNextSubmit();
+                const auto cancelled = session->Publish();
+                core::Require(std::get<SceneSessionError>(cancelled).kind ==
+                                  SceneSessionErrorKind::Retry,
+                              "A rejected tombstone must cancel");
+                reject();
+                const auto deletion = Take(session->Publish());
+                core::Require(deletion.revision == before.acceptedRevision &&
+                                  deletion.sequence == before.sequence + 1,
+                              "Explicit deletion publication");
+            }
+            const auto last = [&]()
+            {
+                const auto frame = Take(session->SubmitView(view));
+                core::Require(frame.raster.geometryUploads == 1 &&
+                                  !frame.raster.geometryClearBytes &&
+                                  frame.raster.geometryDirectoryBytes == 32 &&
+                                  frame.publication.revision == before.acceptedRevision &&
+                                  (roomForBoth || frame.publication.uploadBytes == 0),
+                              "Replace one block without disturbing the previous reader");
+                return frame.publication.point;
+            }();
+            backend.Complete(last);
+        }
+        core::Require(session->Close().canDestroy && !backend.HasBackendViolations(),
+                      "Storage reuse violated the queue lifetime");
+    }
 
     void CheckViewSettlement(const SceneShaderArtifacts& shaders)
     {
@@ -705,12 +892,23 @@ try
     {
         CheckPublishFailureClassification(shaders);
     }
-    else if (test == "view-settlement" || test == "lighting-validation")
+    else if (test == "view-settlement" || test == "lighting-validation" ||
+             test == "geometry-storage")
     {
         const auto geometry = Load(directory / "Geometry.orsc");
         const auto composite = Load(directory / "Composite.orsc");
-        const SceneShaderArtifacts raster{clear, scatter, probe, geometry, composite};
-        if (test == "view-settlement")
+        const auto clearGeometry = Load(directory / "ClearGeometry.orsc");
+        const SceneShaderArtifacts raster{clear,    scatter,   probe,
+                                          geometry, composite, clearGeometry};
+        if (test == "geometry-storage")
+        {
+            CheckStorageLimits(raster);
+            CheckPermanentGeometryFailure(raster, false);
+            CheckPermanentGeometryFailure(raster, true);
+            CheckGeometryRetirement(raster, true);
+            CheckGeometryRetirement(raster, false);
+        }
+        else if (test == "view-settlement")
         {
             CheckViewSettlement(raster);
         }

@@ -18,7 +18,7 @@ namespace origo::render::detail
 
     GeometrySpace GeometryResidency::Measure(std::span<const Block> blocks) const noexcept
     {
-        GeometrySpace space;
+        GeometrySpace space{.blockCapacityBytes = m_Storage.sizeBytes - m_Storage.directoryBytes};
         uint32_t cursor = m_Storage.directoryBytes;
         const auto gap = [&](uint32_t end)
         {
@@ -116,7 +116,7 @@ namespace origo::render::detail
             {
                 return invalid;
             }
-            if (read.blockBytes > m_Storage.sizeBytes - m_Storage.directoryBytes)
+            if (read.blockBytes > before.blockCapacityBytes)
             {
                 return ResidencyError{ResidencyFailure::BlockTooLarge, read, before};
             }

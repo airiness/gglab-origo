@@ -483,10 +483,21 @@ namespace origo::viewer
             const auto* diagnostics =
                 std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
                     &publication.graphDiagnostics);
-            core::Require(diagnostics && *diagnostics &&
-                              frame.raster.geometryUploads == geometryUploads &&
-                              frame.raster.draws == draws && revision != 0,
-                          "Unexpected geometry submission statistics or color version");
+            core::Require(
+                diagnostics && *diagnostics && frame.raster.geometryUploads == geometryUploads &&
+                    frame.raster.geometryDirectoryBytes == 32 * geometryUploads &&
+                    (geometryUploads ||
+                     (!frame.raster.geometryUploadBytes && !frame.raster.geometrySectionBytes &&
+                      !frame.raster.geometryPaddingBytes && !frame.raster.geometryClearBytes)) &&
+                    frame.raster.draws == draws && revision != 0,
+                "Unexpected geometry submission statistics or color version");
+            if (std::string_view(step) == "shared")
+            {
+                core::Require(frame.raster.geometryClearBytes == 74'944 &&
+                                  frame.raster.geometryClearDispatches == 1 &&
+                                  frame.raster.geometrySectionBytes == 16,
+                              "First view after metadata publication must initialize geometry");
+            }
             const auto& sceneGraph = (*diagnostics)->graph;
             const auto depth =
                 std::ranges::find(sceneGraph.resources, "Scene Depth", &rg::PlannedResource::name);
@@ -553,6 +564,11 @@ namespace origo::viewer
                   {"tableBytes", publication.uploadBytes},
                   {"geometryUploads", frame.raster.geometryUploads},
                   {"geometryBytes", frame.raster.geometryUploadBytes},
+                  {"geometryClearBytes", frame.raster.geometryClearBytes},
+                  {"geometryDirectoryBytes", frame.raster.geometryDirectoryBytes},
+                  {"geometrySectionBytes", frame.raster.geometrySectionBytes},
+                  {"geometryPaddingBytes", frame.raster.geometryPaddingBytes},
+                  {"geometryClearDispatches", frame.raster.geometryClearDispatches},
                   {"draws", frame.raster.draws},
                   {"triangles", frame.raster.triangles},
                   {"directionalLight", view.directionalLight.has_value()},
@@ -598,6 +614,15 @@ namespace origo::viewer
             auto& queue = device.GetGraphicsQueue();
             const auto pure = Take(session.Publish());
             Wait(queue, pure.point);
+            auto lit = view;
+            lit.directionalLight = render::SceneDirectionalLight{};
+            const auto rejectedLight = session.SubmitView(lit);
+            const auto* failure = std::get_if<render::SceneSessionError>(&rejectedLight);
+            const auto* lightingError =
+                failure ? std::get_if<render::SceneError>(&failure->cause) : nullptr;
+            core::Require(lightingError && lightingError->field == "geometryNormals" &&
+                              session.GetState().sequence == pure.sequence,
+                          "A lit view without normals must not publish or initialize geometry");
             const auto initial = CheckWorldFrame(
                 device, session, view, "shared",
                 {{40, 54, kRed}, {40, 42, kGreen}, {88, 54, kRed}, {88, 42, kBlue}}, 1, 4, probes);
@@ -756,9 +781,10 @@ namespace origo::viewer
     {
         template <typename Check>
         void RunCheckedScene(rhi::Device& device, render::RenderScene& scene,
-                             const render::SceneShaderArtifacts& shaders, Check check)
+                             const render::SceneShaderArtifacts& shaders, Check check,
+                             uint64_t storageBytes = kViewerGeometryStorageBytes)
         {
-            auto session = Take(render::SceneSession::Create(device, scene, shaders));
+            auto session = Take(render::SceneSession::Create(device, scene, shaders, storageBytes));
             std::exception_ptr failure;
             try
             {
@@ -802,6 +828,29 @@ namespace origo::viewer
         auto scene = ViewerScene::CreateCourtyardForShot(shot);
         auto view = OrbitCamera::ForCourtyardShot(shot).GetView(kCourtyardShotExtent);
         view.directionalLight = kCourtyardLight;
+        if (shot == CourtyardShot::Overview)
+        {
+            auto limited = ViewerScene::CreateCourtyardForShot(shot);
+            RunCheckedScene(
+                device, limited.GetScene(), shaders,
+                [&](render::SceneSession& session)
+                {
+                    const auto before = session.GetState();
+                    const auto rejected = session.SubmitView(view);
+                    const auto* error = std::get_if<render::SceneSessionError>(&rejected);
+                    const auto* cause =
+                        error ? std::get_if<render::SceneResidencyError>(&error->cause) : nullptr;
+                    const auto after = session.GetState();
+                    core::Require(
+                        cause && error->kind == render::SceneSessionErrorKind::InvalidWork &&
+                            cause->reason == render::ResidencyFailure::InsufficientCapacity &&
+                            cause->before.freeBytes == 74'768 && !cause->waitFor &&
+                            !after.publishedRevision && after.sequence == 0 &&
+                            before.acceptedRevision == after.acceptedRevision,
+                        "An undersized courtyard must reject the entire candidate");
+                },
+                74'928);
+        }
         std::vector<std::byte> reference;
         RunCheckedScene(
             device, scene.GetScene(), shaders,
@@ -823,12 +872,27 @@ namespace origo::viewer
                         core::Require(
                             revision == receipt.revision && receipt.uploadBytes == 0 &&
                                 frame.raster.geometryUploadBytes == 0 &&
+                                frame.raster.geometryDirectoryBytes == 0 &&
+                                frame.raster.geometryClearBytes == 0 &&
+                                frame.raster.geometrySectionBytes == 0 &&
+                                frame.raster.geometryPaddingBytes == 0 &&
                                 capture.pixels.bytes == reference,
                             "The unchanged courtyard must produce identical pixels without "
                             "uploads");
                     }
                     else
                     {
+                        core::Require(
+                            receipt.uploadCounts == std::array<uint64_t, 4>{9, 5, 8, 25} &&
+                                receipt.uploadBytes == 2512 && frame.raster.geometryUploads == 5 &&
+                                frame.raster.geometryUploadBytes == 74'664 &&
+                                frame.raster.geometrySectionBytes == 96 &&
+                                frame.raster.geometryPaddingBytes == 24 &&
+                                frame.raster.geometryDirectoryBytes == 160 &&
+                                frame.raster.geometryClearBytes == 74'944 &&
+                                frame.raster.geometryClearDispatches == 1 &&
+                                frame.raster.draws == 25 && frame.raster.triangles == 4250,
+                            "Unexpected initial courtyard storage or draw counts");
                         revision = receipt.revision;
                         reference = std::move(capture.pixels.bytes);
                     }
@@ -847,6 +911,11 @@ namespace origo::viewer
                         {"tableBytes", receipt.uploadBytes},
                         {"geometryUploads", frame.raster.geometryUploads},
                         {"geometryBytes", frame.raster.geometryUploadBytes},
+                        {"geometryClearBytes", frame.raster.geometryClearBytes},
+                        {"geometryDirectoryBytes", frame.raster.geometryDirectoryBytes},
+                        {"geometrySectionBytes", frame.raster.geometrySectionBytes},
+                        {"geometryPaddingBytes", frame.raster.geometryPaddingBytes},
+                        {"geometryClearDispatches", frame.raster.geometryClearDispatches},
                         {"draws", frame.raster.draws},
                         {"triangles", frame.raster.triangles},
                         {"sceneGraph", DescribeGraph((*diagnostics)->graph, (*diagnostics)->run)},

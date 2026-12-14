@@ -195,6 +195,18 @@ namespace origo::rhi
         return m_Impl->graphics;
     }
 
+    uint64_t Device::GetMaxBufferSize() const
+    {
+        m_Impl->CheckThread();
+        return m_Impl->backend->MaxBufferSize();
+    }
+
+    std::array<uint32_t, 3> Device::GetMaxDispatchGroups() const
+    {
+        m_Impl->CheckThread();
+        return m_Impl->backend->GetComputeLimits().groupCount;
+    }
+
     std::variant<CopyFootprint, RhiError> Device::GetCopyFootprint(const TextureDesc& desc,
                                                                    uint32_t rowPitchAlignment) const
     {

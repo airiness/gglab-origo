@@ -1,6 +1,7 @@
 #pragma once
 
 #include <origo/math/Math.h>
+#include <origo/render/SceneResidency.h>
 #include <origo/rendergraph/Execution.h>
 
 #include <array>
@@ -37,12 +38,27 @@ namespace origo::render
         std::optional<SceneDirectionalLight> directionalLight{};
     };
 
+    struct SceneResidencyError
+    {
+        ResidencyFailure reason;
+        GeometryBlockRequest failed;
+        GeometrySpace before;
+        // Only Retry has a point. PublishRequired needs an explicit publication first.
+        std::optional<rhi::SyncPoint> waitFor{};
+    };
+
     struct SceneRasterStats
     {
         uint64_t geometryUploads;
+        // Position, index and optional normal streams only. The remaining traffic is separate.
         uint64_t geometryUploadBytes;
         uint64_t draws;
         uint64_t triangles;
+        uint64_t geometrySectionBytes;
+        uint64_t geometryPaddingBytes;
+        uint64_t geometryDirectoryBytes;
+        uint64_t geometryClearBytes;
+        uint64_t geometryClearDispatches;
     };
 
     enum class SceneOutputEncoding

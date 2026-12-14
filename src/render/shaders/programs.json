@@ -44,6 +44,23 @@
       "sharedHeaders": ["SceneLayout.h"]
     },
     {
+      "name": "ClearGeometry",
+      "source": "ClearGeometry.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": ["SceneAbi::GeometryClearRecord"],
+      "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
+      "name": "ProbeGeometry",
+      "source": "ProbeGeometry.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord",
+        "SceneAbi::MaterialRecord", "SceneAbi::MaterialMapRecord", "SceneAbi::GeometryProbeResult"
+      ],
+      "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
       "name": "Geometry",
       "source": "Geometry.slang",
       "binding": "bindless",

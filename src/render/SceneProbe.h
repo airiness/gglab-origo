@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SceneFrameStorage.h"
+#include "SceneGeometry.h"
 
 #include <deque>
 
@@ -10,6 +11,18 @@ namespace origo::render::detail
     {
         uint32_t instanceSlot;
         uint32_t sectionIndex;
+    };
+
+    struct GeometryProbe
+    {
+        rhi::ComputePipelineHandle pipeline;
+        SceneProbeQuery query;
+
+        void AddPass(rendergraph::Graph& graph, std::vector<rendergraph::PassCallback>& callbacks,
+                     std::vector<rendergraph::CaptureRequest>& captures,
+                     const SceneRootBinding& binding, rendergraph::BufferVersion constants,
+                     const std::array<rendergraph::BufferVersion, kSceneTables.size()>& versions,
+                     const SceneTableViews& views, GeometrySource geometry) const;
     };
 
     struct SceneProbeReadbacks

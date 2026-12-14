@@ -1,6 +1,9 @@
 #include "SceneTablePlan.h"
 
+#include <SceneShaders/ClearGeometry.h>
 #include <SceneShaders/ClearSceneTable.h>
+#include <SceneShaders/Geometry.h>
+#include <SceneShaders/ProbeGeometry.h>
 #include <SceneShaders/ProbeScene.h>
 #include <SceneShaders/ScatterSceneTable.h>
 
@@ -18,6 +21,15 @@ namespace
     using namespace origo::shader;
     using namespace origo::shader::ids::SceneShaders;
 
+    static_assert(sizeof(SceneAbi::GeometryRecord) == 48);
+    static_assert(sizeof(SceneAbi::GeometryUpdate) == 64);
+    static_assert(sizeof(SceneAbi::GeometryClearRecord) == 16);
+    static_assert(offsetof(SceneAbi::SceneViewConstants, geometryStorageBytes) == 136);
+    static_assert(ClearGeometry::kDefaultComputePushSizeBytes == 16);
+    static_assert(ProbeGeometry::kDefaultComputePassSizeBytes == 144);
+    static_assert(ProbeGeometry::kDefaultComputePushSizeBytes == 16);
+    static_assert(Geometry::kDefaultVertexPushSizeBytes == 64);
+    static_assert(Geometry::kDefaultVertexPassSizeBytes == 144);
     static_assert(ProbeScene::kDefaultComputePassSizeBytes == 48);
     static_assert(ProbeScene::kDefaultComputePushSizeBytes == 16);
     static_assert(ClearSceneTable::kDefaultComputePushSizeBytes == 16);
@@ -80,6 +92,12 @@ int main(int argc, char** argv)
         CheckProgram(directory / "ScatterSceneTable.orsc",
                      {ScatterSceneTable::kProgramId, ScatterSceneTable::kLayoutSignature}, profile,
                      binding, scatterVariants, "scatterSceneTable", true);
+        CheckProgram(directory / "ClearGeometry.orsc",
+                     {ClearGeometry::kProgramId, ClearGeometry::kLayoutSignature}, profile, binding,
+                     std::array{ClearGeometry::kDefaultVariantId}, "clearGeometry", true);
+        CheckProgram(directory / "ProbeGeometry.orsc",
+                     {ProbeGeometry::kProgramId, ProbeGeometry::kLayoutSignature}, profile, binding,
+                     std::array{ProbeGeometry::kDefaultVariantId}, "probeGeometry", false);
         CheckProgram(directory / "ProbeScene.orsc",
                      {ProbeScene::kProgramId, ProbeScene::kLayoutSignature}, profile, binding,
                      probeVariants, "probeScene", false);

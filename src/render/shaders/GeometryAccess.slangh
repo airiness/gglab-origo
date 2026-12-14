@@ -1,0 +1,138 @@
+#include "SceneLayout.h"
+#include "origo/shader/Bindless.slangh"
+
+struct ResolvedGeometry
+{
+    SceneAbi::GeometryRecord description;
+    SceneAbi::GeometryAddress address;
+};
+
+bool ResolveGeometry(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instance,
+                     ByteAddressBuffer storage, uint sizeBytes, out ResolvedGeometry resolved)
+{
+    resolved = (ResolvedGeometry)0;
+    if (instance.geometrySlot >= scene.geometryCapacity || scene.geometryCapacity > sizeBytes / 32)
+    {
+        return false;
+    }
+    let geometries =
+        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::GeometryRecord>(scene.geometries);
+    let geometry = geometries[instance.geometrySlot];
+    if (geometry.generation == 0 || geometry.generation != instance.geometryGeneration)
+    {
+        return false;
+    }
+
+    uint offset = instance.geometrySlot * 32;
+    uint4 header = storage.Load4(offset);
+    uint4 streams = storage.Load4(offset + 16);
+    if (header.x != geometry.generation || (header.w & SceneAbi::kAddressValid) == 0 ||
+        header.y < scene.geometryCapacity * 32 || header.y > sizeBytes || header.z == 0 ||
+        header.z > sizeBytes - header.y || ((header.y | header.z) & 15) != 0)
+    {
+        return false;
+    }
+    resolved.description = geometry;
+    resolved.address.generation = header.x;
+    resolved.address.blockBaseBytes = header.y;
+    resolved.address.blockBytes = header.z;
+    resolved.address.flags = header.w;
+    resolved.address.positionOffsetBytes = streams.x;
+    resolved.address.indexOffsetBytes = streams.y;
+    resolved.address.normalOffsetBytes = streams.z;
+    resolved.address.sectionOffsetBytes = streams.w;
+    return true;
+}
+
+bool ElementAddress(SceneAbi::GeometryAddress block, uint offset, uint element, uint stride,
+                    out uint absolute)
+{
+    absolute = 0;
+    if ((offset & 3) != 0 || offset > block.blockBytes ||
+        element >= (block.blockBytes - offset) / stride)
+    {
+        return false;
+    }
+    absolute = block.blockBaseBytes + offset + element * stride;
+    return true;
+}
+
+bool LoadSection(ByteAddressBuffer storage, ResolvedGeometry geometry, uint section,
+                 out uint2 range)
+{
+    range = uint2(0);
+    uint offset;
+    if (section >= geometry.description.sectionCount ||
+        !ElementAddress(geometry.address, geometry.address.sectionOffsetBytes, section, 8, offset))
+    {
+        return false;
+    }
+    range = storage.Load2(offset);
+    return range.y != 0 && range.x <= geometry.description.triangleCount &&
+           range.y <= geometry.description.triangleCount - range.x;
+}
+
+bool LoadIndex(ByteAddressBuffer storage, ResolvedGeometry geometry, uint corner, out uint index)
+{
+    index = 0;
+    uint offset;
+    if (corner / 3 >= geometry.description.triangleCount ||
+        !ElementAddress(geometry.address, geometry.address.indexOffsetBytes, corner, 4, offset))
+    {
+        return false;
+    }
+    index = storage.Load(offset);
+    return index < geometry.description.vertexCount;
+}
+
+bool LoadPosition(ByteAddressBuffer storage, ResolvedGeometry geometry, uint index,
+                  out float3 value)
+{
+    value = float3(0);
+    uint offset;
+    if (index >= geometry.description.vertexCount ||
+        !ElementAddress(geometry.address, geometry.address.positionOffsetBytes, index, 12, offset))
+    {
+        return false;
+    }
+    value = asfloat(storage.Load3(offset));
+    return true;
+}
+
+bool LoadNormal(ByteAddressBuffer storage, ResolvedGeometry geometry, uint index, out float3 value)
+{
+    value = float3(0);
+    uint offset;
+    if ((geometry.address.flags & SceneAbi::kAddressHasNormals) == 0 ||
+        index >= geometry.description.vertexCount ||
+        !ElementAddress(geometry.address, geometry.address.normalOffsetBytes, index, 12, offset))
+    {
+        return false;
+    }
+    value = asfloat(storage.Load3(offset));
+    return true;
+}
+
+bool ResolveMaterial(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instance, uint section,
+                     out uint slot, out SceneAbi::MaterialRecord material)
+{
+    slot = 0;
+    material = (SceneAbi::MaterialRecord)0;
+    if (instance.materialMapBase > scene.materialMapCapacity ||
+        section >= scene.materialMapCapacity - instance.materialMapBase)
+    {
+        return false;
+    }
+    let maps = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::MaterialMapRecord>(
+        scene.materialMaps);
+    let mapping = maps[instance.materialMapBase + section];
+    if (mapping.materialSlot >= scene.materialCapacity)
+    {
+        return false;
+    }
+    let materials =
+        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::MaterialRecord>(scene.materials);
+    slot = mapping.materialSlot;
+    material = materials[slot];
+    return material.generation != 0 && material.generation == mapping.materialGeneration;
+}

@@ -43,9 +43,19 @@ namespace origo::render
             return MakeError(std::move(rejected.error), SceneSessionErrorKind::Retry);
         }
 
-        SceneSessionError MakeError(const detail::SceneStorageError&)
+        SceneSessionError MakeError(const SceneResidencyError& error)
         {
-            return MakeError({SceneErrorKind::OutOfCapacity, "allocate scene tables", "storage"});
+            return {error.reason == ResidencyFailure::Retry ? SceneSessionErrorKind::Retry
+                                                            : SceneSessionErrorKind::InvalidWork,
+                    error};
+        }
+
+        SceneSessionError MakeError(const detail::SceneStorageError& error)
+        {
+            const auto field = error.boundary == detail::SceneStorageBoundary::Dispatch
+                                   ? "maxDispatchGroupsX"
+                                   : "storage";
+            return MakeError({SceneErrorKind::OutOfCapacity, "allocate scene tables", field});
         }
 
         SceneSessionError MakeError(const rendergraph::GraphDiagnostic& error)
@@ -89,7 +99,7 @@ namespace origo::render
 
     std::variant<std::unique_ptr<SceneSession>, SceneSessionError>
     SceneSession::Create(rhi::Device& device, RenderScene& scene,
-                         const SceneShaderArtifacts& shaders)
+                         const SceneShaderArtifacts& shaders, uint64_t geometryStorageBytes)
     {
         return std::visit(
             [&](auto result) -> std::variant<std::unique_ptr<SceneSession>, SceneSessionError>
@@ -104,7 +114,7 @@ namespace origo::render
                     return MakeError(std::move(result));
                 }
             },
-            detail::SceneGpu::Create(scene, device, shaders));
+            detail::SceneGpu::Create(scene, device, shaders, geometryStorageBytes));
     }
 
     SceneSessionState SceneSession::GetState() const

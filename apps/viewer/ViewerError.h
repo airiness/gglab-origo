@@ -35,6 +35,16 @@ namespace origo::viewer
                            error.request);
     }
 
+    inline std::string FormatError(const render::SceneResidencyError& error)
+    {
+        return std::format("geometry {}:{} needs {} bytes (reason {}, capacity {}, free {}, "
+                           "largest {}, retiring {})",
+                           error.failed.geometry.GetSlot(), error.failed.geometry.GetGeneration(),
+                           error.failed.blockBytes, static_cast<int>(error.reason),
+                           error.before.blockCapacityBytes, error.before.freeBytes,
+                           error.before.largestFreeBytes, error.before.retiringBytes);
+    }
+
     inline std::string FormatError(const render::SceneSessionError& error)
     {
         using Kind = render::SceneSessionErrorKind;

@@ -105,7 +105,9 @@ and nonuniform transforms, and interpolated normals. Reversing the light must ch
 without a scene-table or geometry upload.
 
 Use the same runner commands above with `--world` and fresh evidence directories. This check
-also loads `Geometry.orsc` and `Composite.orsc` from the deployed `shaders/SceneShaders/` directory.
+also loads `ClearGeometry.orsc`, `Geometry.orsc` and `Composite.orsc` from the deployed
+`shaders/SceneShaders/` directory. The Viewer uses a 74,944-byte shared geometry buffer,
+including the address directory. The first draw clears it and uploads each mesh once.
 The GPU-enabled CTest entries are `origo-viewer-world-vulkan` and `origo-viewer-world-d3d12`.
 
 ### Courtyard image baseline
