@@ -32,6 +32,8 @@ namespace origo::render::test
     };
 
     void CheckWorkGraph(const FixedWorkSubmission& frame);
-    void CheckDetailedGraph(const SceneViewReceipt& frame, uint32_t instances, uint32_t maps,
-                            uint32_t capacity);
+    // Positive-capacity, resident Detailed controls without probes or other copies.
+    void CheckResidentRecording(const ScenePublishReceipt& receipt, uint32_t maps,
+                                uint32_t capacity, GeometryWorkObservationStatus status,
+                                uint32_t recordedInstances = 0);
 }

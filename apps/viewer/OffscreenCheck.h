@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CourtyardShot.h"
+#include "ViewerWork.h"
 
 #include <origo/render/SceneSession.h>
 
@@ -17,5 +18,5 @@ namespace origo::viewer
     void RunWorldCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders);
     void CaptureCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
                           CourtyardShot shot, const std::filesystem::path& image,
-                          std::optional<render::GeometryWorkRequest> work);
+                          const WorkOptions& options);
 }

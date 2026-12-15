@@ -1,5 +1,6 @@
 #pragma once
 
+#include <origo/render/GeometryWorkTypes.h>
 #include <origo/render/SceneShaderArtifacts.h>
 
 #include <filesystem>
@@ -18,9 +19,13 @@ namespace origo::viewer
         std::vector<std::byte> clearCompactWork{};
         std::vector<std::byte> appendWork{};
         std::vector<std::byte> finalizeWork{};
+        std::vector<std::byte> clearFixed{};
+        std::vector<std::byte> buildFixed{};
+        std::vector<std::byte> clearChecks{};
+        std::vector<std::byte> consume{};
 
         static SceneShaders Load(const std::filesystem::path& directory, bool includeView = false,
-                                 bool includeWork = false);
+                                 std::optional<render::GeometryWorkInspection> inspection = {});
         [[nodiscard]] render::SceneShaderArtifacts GetArtifacts() const
         {
             render::SceneShaderArtifacts result{clear,    scatter,   probe,
@@ -28,6 +33,10 @@ namespace origo::viewer
             if (!clearCompactWork.empty() || !appendWork.empty() || !finalizeWork.empty())
             {
                 result.work.emplace(clearCompactWork, appendWork, finalizeWork);
+                if (!consume.empty())
+                {
+                    result.work->detailed.emplace(clearFixed, buildFixed, clearChecks, consume);
+                }
             }
             return result;
         }

@@ -9,6 +9,10 @@ a mode or a favorite to launch it immediately. Close the application window to r
 to the Hub. Press Enter to repeat the last launch, including after a fresh F5.
 Close the Hub to end the session.
 
+Viewer launches can request Geometry Work statistics or Detailed per-item checks. Choose
+automatic capacity or an explicit limit (including zero). The setting is saved with the launch;
+the Viewer owns collection and closes its session before returning to the Hub.
+
 | Mode | Options |
 |---|---|
 | Viewer / Courtyard | Start playing or pause at a nonnegative time in seconds. |

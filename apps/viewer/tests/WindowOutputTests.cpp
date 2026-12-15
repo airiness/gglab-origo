@@ -1,3 +1,5 @@
+#include "../OrbitCamera.h"
+#include "../ViewerWork.h"
 #include "../SceneShaders.h"
 #include "../ViewerDiagnostics.h"
 #include "../ViewerError.h"
@@ -179,6 +181,7 @@ namespace origo::viewer
         {
             const auto& last = output.GetLastSubmission();
             core::Require(last && last->scene == publication.sceneId &&
+                              last->revision == publication.revision &&
                               last->sceneSequence == publication.sequence &&
                               last->scenePoint.GetValue() == publication.point.GetValue() &&
                               last->colorRevision == colorRevision &&
@@ -206,6 +209,217 @@ namespace origo::viewer
                 return;
             }
             throw std::runtime_error("expected output submission to fail");
+        }
+    }
+
+    namespace
+    {
+        using core::Require;
+        using Status = render::GeometryWorkObservationStatus;
+
+        struct TimedView
+        {
+            render::ScenePublishReceipt receipt;
+            render::SceneViewDesc view;
+            WorkOutput output;
+        };
+
+        class ObservationSequence
+        {
+        public:
+            explicit ObservationSequence(const render::SceneShaderArtifacts& shaders)
+                : session(Take(render::SceneSession::Create(device, scene.GetScene(), shaders,
+                                                            kViewerGeometryStorageBytes, {8192})))
+            {
+            }
+
+            TimedView Submit(CourtyardShot shot, Status status, bool skip = false)
+            {
+                auto view = OrbitCamera::ForCourtyardShot(shot).GetView(kCourtyardShotExtent);
+                view.directionalLight = kCourtyardLight;
+                const auto before = fixture.GetReadbackIds().size();
+                auto frame = Take(session->SubmitView(
+                    {.view = view, .includeGraphDiagnostics = true, .geometryWork = request}));
+                Require(frame.geometryWorkStatus == status, "Wrong admission for frozen camera");
+                auto* pending = history.Track(frame, view, request);
+                TimedView result{frame.publication, view, {frame.color.GetContentRevision()}};
+                if (pending)
+                {
+                    Script(result.receipt, fixture.GetReadbackIds().subspan(before));
+                }
+                else
+                {
+                    Require(fixture.GetReadbackIds().size() == before &&
+                                !history.IsPending(result.receipt.sequence),
+                            "Unobserved view created readbacks or a pending identity");
+                }
+                if (skip)
+                {
+                    fixture.SkipNextAcquire(rhi::AcquireStatus::NotReady);
+                }
+                output.Render(*session, std::move(frame), true, nullptr, nullptr, pending);
+                if (skip)
+                {
+                    Require(output.GetSceneSequenceWithoutOutput() == result.receipt.sequence &&
+                                output.GetAcquireStatus() == rhi::AcquireStatus::NotReady &&
+                                pending && !pending->point,
+                            "Acquire skip associated B with A's output");
+                }
+                else
+                {
+                    CheckOutput(output, result.receipt, result.output.colorRevision);
+                    const auto& last = *output.GetLastSubmission();
+                    Require(last.presentation == rhi::PresentStatus::Presented &&
+                                queue.Owns(last.point) && queue.Owns(last.scenePoint) &&
+                                (!pending || (pending->point &&
+                                              pending->point->GetValue() == last.point.GetValue())),
+                            "Output receipt not paired to its scene");
+                    result.output.point = last.point;
+                }
+                return result;
+            }
+
+            void CheckLatest(const TimedView& expected, uint32_t requested)
+            {
+                const auto& delivery = history.GetLatest().value();
+                const auto& result = delivery.result;
+                const auto& data = std::get<render::GeometryWorkDetails>(result.value);
+                Require(MatchesWork(result, expected.receipt, expected.view, request, queue) &&
+                            delivery.output.colorRevision == expected.output.colorRevision &&
+                            delivery.output.point.has_value() ==
+                                expected.output.point.has_value() &&
+                            (!expected.output.point || delivery.output.point->GetValue() ==
+                                                           expected.output.point->GetValue()) &&
+                            data.statistics.observedSequence == expected.receipt.sequence &&
+                            data.statistics.requestedCount == requested &&
+                            data.statistics.droppedCount == requested && data.list.empty() &&
+                            data.checks.empty(),
+                        "Delayed observation inherited an edit, camera or output");
+            }
+
+            rhi::test::TestDevice fixture{rhi::BindlessDesc{256, 8}, true,
+                                          kViewerGeometryStorageBytes};
+            rhi::Device& device = fixture.GetDevice();
+            rhi::Queue& queue = device.GetGraphicsQueue();
+            rhi::Swapchain swapchain = fixture.MakeSwapchain(kCourtyardShotExtent);
+            WindowOutput output{device, swapchain};
+            ViewerScene scene = ViewerScene::CreateCourtyard(2);
+            std::unique_ptr<render::SceneSession> session;
+            WorkHistory history{queue, false};
+            const render::GeometryWorkRequest request{
+                .inspection = render::GeometryWorkInspection::Detailed, .capacity = 0};
+
+        private:
+            // Only delivery timing is scripted. The hardware courtyard cases check all
+            // consumed triangles and material bindings against the original CPU arrays.
+            void Script(const render::ScenePublishReceipt& receipt, std::span<const uint64_t> ids)
+            {
+                Require(ids.size() == 4, "Expected fixed work and three metadata copies");
+                std::array<render::GeometryWorkItem, 25> fixed{};
+                uint32_t maps = 0;
+                uint32_t enabled = 0;
+                uint32_t requested = 0;
+                for (const auto& instance : scene.GetInstances())
+                {
+                    enabled += instance.rasterEnabled;
+                    for (uint32_t section = 0; section < instance.overrides.size(); ++section)
+                    {
+                        if (instance.rasterEnabled)
+                        {
+                            fixed.at(maps) = {instance.id.GetSlot(), section,
+                                              instance.id.GetGeneration(),
+                                              instance.geometry.GetGeneration()};
+                            ++requested;
+                        }
+                        ++maps;
+                    }
+                }
+                fixture.SetReadbackBytes(ids[0], core::Bytes(fixed));
+                fixture.SetReadbackBytes(ids[1],
+                                         core::Bytes(std::array{enabled, enabled, requested, 0u}));
+                fixture.SetReadbackBytes(ids[2],
+                                         core::Bytes(std::array{requested, 0u, requested, 1u}));
+                fixture.SetReadbackBytes(
+                    ids[3],
+                    core::Bytes(std::array{0u, 0u, static_cast<uint32_t>(receipt.sequence), 0u}));
+            }
+        };
+
+        void CheckDeferredObservations(const render::SceneShaderArtifacts& shaders)
+        {
+            ObservationSequence run(shaders);
+            const auto a = run.Submit(CourtyardShot::Overview, Status::Submitted);
+            const auto b = run.Submit(CourtyardShot::Reverse, Status::Submitted, true);
+            CheckOutput(run.output, a.receipt, a.output.colorRevision);
+            Require(a.receipt.sceneId == b.receipt.sceneId &&
+                        a.receipt.revision == b.receipt.revision &&
+                        a.receipt.sequence + 1 == b.receipt.sequence &&
+                        a.output.point->GetValue() < b.receipt.point.GetValue() &&
+                        a.view.worldToView != b.view.worldToView && run.history.PendingCount() == 2,
+                    "Two cameras must share one revision but have distinct submissions");
+            run.fixture.Complete(*a.output.point);
+            constexpr size_t kAmber = 4;
+            Require(run.scene.Select(run.scene.GetInstances()[kAmber].id) &&
+                        !run.scene.SetSelectedRasterEnabled(false),
+                    "Hide six Amber sections");
+            const auto c = run.Submit(CourtyardShot::Reverse, Status::BudgetFull);
+            Require(c.receipt.revision > b.receipt.revision &&
+                        c.receipt.sequence == b.receipt.sequence + 1 &&
+                        c.output.colorRevision != a.output.colorRevision &&
+                        !run.history.GetLatest() && run.history.PendingCount() == 2 &&
+                        !run.fixture.GetMapAttempts(),
+                    "C must publish the edit without inventing actual work counts");
+            run.fixture.Complete(b.receipt.point);
+            const auto delivered = run.history.Poll(*run.session);
+            run.CheckLatest(b, 25);
+            Require(!run.history.PendingCount() && !delivered.settlement.geometryWorkPending &&
+                        run.fixture.GetMapAttempts() == 8 &&
+                        !MatchesWork(run.history.GetLatest()->result, b.receipt, a.view,
+                                     run.request, run.queue),
+                    "Delayed Poll lost a group or ignored camera identity");
+            CheckOutput(run.output, c.receipt, c.output.colorRevision);
+            const auto d = run.Submit(CourtyardShot::Reverse, Status::Submitted);
+            Require(d.receipt.revision == c.receipt.revision &&
+                        d.receipt.sequence == c.receipt.sequence + 1 &&
+                        !run.history.IsPending(c.receipt.sequence) &&
+                        run.history.IsPending(d.receipt.sequence),
+                    "D must not replace the missing C observation");
+            const auto closing = run.session->Close();
+            Require(!closing.canDestroy && closing.settlement.pendingPoint &&
+                        Take(run.queue.Wait(*closing.settlement.pendingPoint, 0)) ==
+                            rhi::CompletionStatus::Timeout &&
+                        run.history.Poll(*run.session).settlement.geometryWorkPending,
+                    "A timeout discarded D");
+            run.fixture.Complete(*d.output.point);
+            const auto completed = run.session->Close();
+            Require(!completed.canDestroy && !completed.settlement.pendingPoint &&
+                        completed.settlement.geometryWorkPending,
+                    "Close consumed D instead of Poll");
+            Require(!run.history.Poll(*run.session).settlement.geometryWorkPending &&
+                        !run.history.PendingCount() && run.session->Close().canDestroy &&
+                        run.fixture.GetMapAttempts() == 12 && !run.fixture.HasBackendViolations(),
+                    "Close failed to settle the final observation exactly once");
+            run.CheckLatest(d, 19);
+            std::cout << "Frozen sequence A presented, B NotReady, C edited/BudgetFull, Poll A+B, "
+                         "D delivered on close\n";
+        }
+
+        void CheckTerminalObservation(const render::SceneShaderArtifacts& shaders)
+        {
+            ObservationSequence run(shaders);
+            const auto frame = run.Submit(CourtyardShot::Overview, Status::Submitted);
+            run.fixture.FailReadback(run.fixture.GetReadbackIds().front(),
+                                     rhi::RhiErrorKind::DeviceLost);
+            run.fixture.Complete(*frame.output.point);
+            const auto fault = run.history.Poll(*run.session);
+            const auto closed = run.session->Close();
+            Require(fault.settlement.diagnostic &&
+                        fault.settlement.diagnostic->kind ==
+                            render::SceneSessionErrorKind::Terminal &&
+                        !run.history.PendingCount() && !run.history.GetLatest() &&
+                        closed.status == render::SceneCloseStatus::Faulted && closed.canDestroy &&
+                        !run.fixture.HasBackendViolations(),
+                    "Device loss must abort rather than deliver the observation");
         }
     }
 
@@ -400,8 +614,11 @@ try
         origo::viewer::CheckCourtyardAnimation();
         return 0;
     }
-    const auto shaders = origo::viewer::SceneShaders::Load(argv[1], true, true);
+    const auto shaders = origo::viewer::SceneShaders::Load(
+        argv[1], true, origo::render::GeometryWorkInspection::Detailed);
     origo::viewer::CheckWindowSettlement(shaders.GetArtifacts());
+    origo::viewer::CheckDeferredObservations(shaders.GetArtifacts());
+    origo::viewer::CheckTerminalObservation(shaders.GetArtifacts());
     std::cout << "Viewer scene and output submissions settled independently\n";
     return 0;
 }

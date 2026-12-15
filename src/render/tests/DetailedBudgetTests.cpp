@@ -1,5 +1,6 @@
 #include "DetailedBudgetTests.h"
 
+#include "WorkBarrierTests.h"
 #include "WorkGraphChecks.h"
 #include "WorkReadbackIds.h"
 #include "WorkReadbackScript.h"
@@ -14,6 +15,8 @@
 #include <algorithm>
 #include <exception>
 #include <initializer_list>
+#include <iostream>
+#include <utility>
 
 namespace origo::render::test
 {
@@ -74,13 +77,13 @@ namespace origo::render::test
             }
 
             // Complete the frame and retire its descriptors, but do not release either budget.
-            void Submit(std::optional<GeometryWorkRequest> work, Status expected,
-                        Probe expectedProbe = Probe::None)
+            SceneViewReceipt Submit(std::optional<GeometryWorkRequest> work, Status expected,
+                                    Probe expectedProbe = Probe::None)
             {
                 const auto before = backend.GetReadbackIds().size();
                 const auto sequence = session->GetState().sequence;
                 const bool detailed = work && work->inspection == GeometryWorkInspection::Detailed;
-                const auto frame = std::get<SceneViewReceipt>(session->SubmitView(
+                auto frame = std::get<SceneViewReceipt>(session->SubmitView(
                     {.view = kView,
                      .probes = std::span(&probe, expectedProbe == Probe::None ? 0u : 1u),
                      .includeGraphDiagnostics = detailed,
@@ -123,6 +126,7 @@ namespace origo::render::test
                             backend.GetDevice().GetGraphicsQueue().Query(receipt.point)) ==
                             rhi::CompletionStatus::Completed,
                         "Completed frame still holds its transient descriptors");
+                return frame;
             }
 
             SceneSessionError Reject(GeometryWorkRequest work = kDetailed, bool temporary = false,
@@ -202,6 +206,59 @@ namespace origo::render::test
             SceneProbeRequest probe{};
             std::unique_ptr<SceneSession> session;
         };
+
+        void CheckResidentDispatches(const SceneShaderArtifacts& shaders)
+        {
+            // One six-section cube. Distinguish capacity (two groups at C=65) from both
+            // scene capacity (four) and possible demand (at most one group, even before cull).
+            constexpr uint32_t kMapSlots = 193;
+            Fixture f(shaders, {WorkBudget{kMapSlots, 65}.ConsumptionBytes(), 1}, kMapSlots);
+            const auto revision = f.Submit(std::nullopt, Status::None).publication.revision;
+            const auto& backend = f.backend;
+            for (const auto capacity : {65u, 64u, 0u})
+            {
+                const GeometryWorkRequest request{.inspection = GeometryWorkInspection::Detailed,
+                                                  .capacity = capacity};
+                const auto sequence = f.session->GetState().sequence + 1;
+                const auto maps = backend.GetMapAttempts();
+                for (const auto status : {Status::Submitted, Status::BudgetFull})
+                {
+                    const auto waits = backend.GetWaitAttempts();
+                    const auto begins = backend.GetBeginAttempts();
+                    const auto submissions = backend.GetSubmitAttempts();
+                    const auto dispatches = backend.GetDispatchAttempts();
+                    auto frame = f.Submit(request, status);
+                    const auto& receipt = frame.publication;
+                    Require(receipt.revision == revision && !receipt.uploadBytes &&
+                                !frame.raster.geometryUploadBytes &&
+                                backend.GetWaitAttempts() == waits &&
+                                backend.GetMapAttempts() == maps &&
+                                backend.GetBeginAttempts() == begins + 1 &&
+                                backend.GetSubmitAttempts() == submissions + 1 &&
+                                backend.GetLastSubmittedValue() == receipt.point.GetValue() &&
+                                backend.GetDispatchAttempts() == dispatches + (capacity ? 7 : 5),
+                            "Detailed compute waited, mapped, re-recorded or split a submission");
+                    std::cout << "Resident Detailed sequence=" << receipt.sequence
+                              << " C=" << capacity << " submitted=" << (status == Status::Submitted)
+                              << " waits=" << backend.GetWaitAttempts() - waits
+                              << " maps=" << backend.GetMapAttempts() - maps
+                              << " begins=" << backend.GetBeginAttempts() - begins
+                              << " submissions=" << backend.GetSubmitAttempts() - submissions
+                              << " dispatches=" << backend.GetDispatchAttempts() - dispatches
+                              << '\n';
+                    if (capacity == 65)
+                    {
+                        CheckResidentRecording(receipt, kMapSlots, capacity, status);
+                        CheckDetailedMutations(std::move(frame), kMapSlots, capacity);
+                    }
+                }
+                f.Deliver({{sequence, request}});
+                Require(backend.GetMapAttempts() == maps + (capacity ? 6 : 4) &&
+                            f.session->Poll().geometryWork.empty(),
+                        "Expected one completed group and no mapping for BudgetFull");
+            }
+            f.Close();
+        }
 
         void CheckStorageRange(const SceneShaderArtifacts& shaders)
         {
@@ -342,6 +399,7 @@ namespace origo::render::test
 
     void CheckDetailedBudget(const SceneShaderArtifacts& shaders)
     {
+        CheckResidentDispatches(shaders);
         CheckStorageRange(shaders);
         CheckDescriptors(shaders);
         CheckObservationLimits(shaders);

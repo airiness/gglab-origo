@@ -106,6 +106,8 @@ namespace origo::render::test
 
     void CheckStatisticsGraph(const SceneViewReceipt& frame, uint32_t instances, uint32_t maps,
                               uint32_t capacity);
+    void CheckDetailedGraph(const SceneViewReceipt& frame, uint32_t instances, uint32_t maps,
+                            uint32_t capacity);
 
     // Settle real GPU work before propagating a failed assertion, even without test kernels.
     void RunWorkSession(rhi::Device& device, RenderScene& scene,

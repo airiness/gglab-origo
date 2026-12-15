@@ -2299,7 +2299,7 @@ try
         const auto detailed = invalidConsumer
                                   ? fixture.Detailed(raster, std::filesystem::absolute(argv[4]))
                                   : fixture.Detailed(raster);
-        test::CheckDetailedWork(device, detailed, invalidConsumer);
+        test::CheckDetailedWork(device, detailed, invalidConsumer, argv[3]);
     }
     if (invalidConsumer)
     {

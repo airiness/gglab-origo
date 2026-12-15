@@ -52,8 +52,9 @@ namespace origo::viewer
 
     inline std::string FormatError(const render::GeometryWorkError& error)
     {
-        return std::format("{}: {} is {} (expected {})", error.resource, error.field, error.actual,
-                           error.expected);
+        const auto item = error.itemIndex ? std::format("[{}]", *error.itemIndex) : "";
+        return std::format("{}{}: {} is {} (expected {})", error.resource, item, error.field,
+                           error.actual, error.expected);
     }
 
     inline std::string FormatError(const render::GeometryWorkBudgetError& error)

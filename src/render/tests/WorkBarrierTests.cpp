@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <format>
 #include <iostream>
+#include <utility>
 
 namespace origo::render::test
 {
@@ -26,7 +27,7 @@ namespace origo::render::test
         constexpr rhi::AccessScope kWorkUav{rhi::PipelineStage::ComputeShader,
                                             rhi::Access::ShaderReadWrite};
 
-        template <class Snapshot>
+        template <typename Snapshot>
         auto& CopyAccess(Snapshot& snapshot, rg::PassIndex pass, rg::AccessMode mode)
         {
             auto& accesses = snapshot.graph.passes.at(pass).accesses;
@@ -56,6 +57,53 @@ namespace origo::render::test
                     {},
                     {rhi::PipelineStage::Copy, rhi::Access::CopyWrite},
                     {rhi::PipelineStage::Host, rhi::Access::HostRead}};
+        }
+
+        auto Barrier(SceneGraphDiagnostics& snapshot, const WorkDependency& edge)
+        {
+            auto& barriers = snapshot.run.barriers;
+            const auto matches = [&](const rg::RecordedBarrier& recorded)
+            {
+                const auto& b = recorded.barrier;
+                // The same diagnostics UAV has two consecutive write dependencies.
+                const auto boundary = b.beforePass.value_or(snapshot.run.passes.size());
+                return !recorded.capture && !recorded.afterCopy && b.resource == edge.resource &&
+                       b.source == edge.source && b.destination == edge.destination &&
+                       edge.producer < boundary &&
+                       boundary <= edge.consumer.value_or(snapshot.run.passes.size());
+            };
+            const auto it = std::ranges::find_if(barriers, matches);
+            Require(it != barriers.end(), "Missing original work visibility");
+            return it;
+        }
+
+        rg::PlannedAccess& Reader(SceneGraphDiagnostics& snapshot, const WorkDependency& edge)
+        {
+            auto& accesses = edge.consumer ? snapshot.graph.passes.at(*edge.consumer).accesses
+                                           : snapshot.graph.exports;
+            const auto it =
+                std::ranges::find_if(accesses, [&](const auto& access)
+                                     { return access.input.resource == edge.resource; });
+            Require(it != accesses.end(), "Missing original dependency reader");
+            return *it;
+        }
+
+        void ExpectRejection(std::string_view message, const auto& check)
+        {
+            try
+            {
+                check();
+            }
+            catch (const std::runtime_error& error)
+            {
+                if (message != error.what())
+                {
+                    throw;
+                }
+                std::cout << "Expected recording failure: " << message << '\n';
+                return;
+            }
+            throw std::runtime_error(std::format("Accepted invalid recording: {}", message));
         }
 
         void ExpectDependencyFailure(
@@ -158,6 +206,122 @@ namespace origo::render::test
         std::cout << "Statistics accepted early copy visibility and combined shader stages\n";
     }
 
+    void CheckDetailedMutations(SceneViewReceipt frame, uint32_t maps, uint32_t capacity)
+    {
+        const auto& original = std::get<std::shared_ptr<const SceneGraphDiagnostics>>(
+            frame.publication.graphDiagnostics);
+        auto trial = std::make_shared<SceneGraphDiagnostics>(*original);
+        frame.publication.graphDiagnostics = std::shared_ptr<const SceneGraphDiagnostics>(trial);
+        const auto check = [&] { CheckDetailedGraph(frame, 1, maps, capacity); };
+        const auto pass = [&](std::string_view name) { return WorkPass(*trial, name); };
+        const auto fixed = pass("Clear fixed work");
+        const auto build = pass("Build fixed work");
+        const auto compact = pass("Clear compact work");
+        const auto append = pass("Append work");
+        const auto finish = pass("Finalize work");
+        const auto clear = pass("Clear work checks");
+        const auto consume = pass("Consume work");
+        constexpr rhi::AccessScope srv{rhi::PipelineStage::ComputeShader, rhi::Access::ShaderRead};
+        const auto edge = [&](std::string_view resource, rg::PassIndex from, rg::PassIndex to,
+                              rhi::AccessScope destination = kWorkUav)
+        {
+            const auto& resources = trial->graph.resources;
+            const auto it = std::ranges::find(resources, resource, &rg::PlannedResource::name);
+            Require(it != resources.end(), "Missing original Detailed resource");
+            return WorkDependency{static_cast<rg::ResourceIndex>(it - resources.begin()), from, to,
+                                  kWorkUav, destination};
+        };
+        const auto list = edge("Compact work", append, consume, srv);
+        const auto diagnostics = edge("Work diagnostics", append, consume);
+        const auto challenge = [&](const WorkDependency& dependency)
+        {
+            // Remove just this recorded edge, leaving the synchronization plan intact.
+            auto& barriers = trial->run.barriers;
+            const auto it = Barrier(*trial, dependency);
+            auto saved = std::move(*it);
+            const auto next = barriers.erase(it);
+            ExpectDependencyFailure(dependency, check);
+            barriers.insert(next, std::move(saved));
+
+            // Conversely, valid visibility for the right allocation cannot redeem a stale
+            // version or a source from the wrong writer.
+            auto& read = Reader(*trial, dependency);
+            auto& source = read.sources.at(0);
+            const auto producer =
+                std::exchange(source.producer, dependency.consumer.value_or(append));
+            ExpectDependencyFailure(dependency, check, WorkBarrierFailure::Kind::WrongContent);
+            source.producer = producer;
+            --read.input.version;
+            ExpectDependencyFailure(dependency, check, WorkBarrierFailure::Kind::WrongContent);
+            ++read.input.version;
+        };
+        for (const auto& dependency :
+             {edge("Fixed geometry work", fixed, build), edge("Compact work", compact, append),
+              edge("Work counts", compact, append), edge("Work diagnostics", compact, append),
+              edge("Work counts", append, finish, srv), list,
+              edge("Work bucket", finish, consume, srv), edge("Work checks", clear, consume),
+              diagnostics})
+        {
+            challenge(dependency);
+        }
+        const bool copied = frame.geometryWorkStatus == GeometryWorkObservationStatus::Submitted;
+        if (copied)
+        {
+            for (const auto& dependency : {CopyRead(*trial, "Copy fixed work", build),
+                                           CopyRead(*trial, "Copy compact work", append),
+                                           CopyRead(*trial, "Copy work counts", append),
+                                           CopyRead(*trial, "Copy work bucket", finish),
+                                           CopyRead(*trial, "Copy work checks", consume),
+                                           CopyRead(*trial, "Copy work diagnostics", consume)})
+            {
+                challenge(dependency);
+                challenge(HostRead(*trial, dependency));
+            }
+        }
+
+        // No later copy is needed to detect a non-advancing read/write or an incorrect
+        // final version, including when diagnostics and checks have no subsequent users.
+        auto& update = Reader(*trial, diagnostics);
+        const auto output = std::exchange(update.output, update.input);
+        ExpectRejection("Work update did not advance its buffer version", check);
+        update.output = output;
+        auto& final = trial->graph.finalContents.at(diagnostics.resource).at(0);
+        final.producer = append;
+        ExpectRejection("Final work contents do not match the last writer", check);
+        final.producer = consume;
+
+        auto& commands = trial->run.commands;
+        const auto command = std::ranges::find(commands, consume, &rg::RecordedCommand::pass);
+        Require(command != commands.end(), "Missing original consumer");
+        auto& bindings = command->accesses;
+        std::swap(bindings.back(), bindings[bindings.size() - 2]);
+        ExpectRejection("Wrong recorded work binding", check);
+        std::swap(bindings.back(), bindings[bindings.size() - 2]);
+        auto& groups = std::get<std::array<uint32_t, 3>>(command->arguments);
+        --groups[0];
+        ExpectRejection("Incorrect work dispatch or binding count", check);
+        ++groups[0];
+        auto& read = Reader(*trial, list);
+        read.use.stages = rhi::PipelineStage::VertexShader;
+        ExpectRejection("Work reader must bind a compute SRV", check);
+        read.use.stages = rhi::PipelineStage::ComputeShader;
+
+        auto& visibility = Barrier(*trial, list)->barrier;
+        const auto range = visibility.physicalRange;
+        visibility.physicalRange = rhi::BufferRange{0, 16};
+        ExpectDependencyFailure(list, check);
+        visibility.physicalRange = range;
+        visibility.beforePass = append;
+        ExpectDependencyFailure(list, check);
+        visibility.beforePass = finish;
+        visibility.destination.stage = rhi::PipelineStage::VertexShader;
+        ExpectDependencyFailure(list, check);
+        visibility.destination.stage =
+            rhi::PipelineStage::VertexShader | rhi::PipelineStage::ComputeShader;
+        check();
+        std::cout << "Detailed accepted early merged list visibility; copies=" << copied << '\n';
+    }
+
     void CheckConsumptionMutations(FixedWorkSubmission frame)
     {
         const auto original = std::get<std::shared_ptr<const SceneGraphDiagnostics>>(
@@ -197,21 +361,7 @@ namespace origo::render::test
         {
             auto copy = std::make_shared<SceneGraphDiagnostics>(*original);
             auto& barriers = copy->run.barriers;
-            const auto removed = std::erase_if(
-                barriers,
-                [&](const rg::RecordedBarrier& recorded)
-                {
-                    const auto& b = recorded.barrier;
-                    // Diagnostics has two UAV-to-UAV edges. Do not remove the one before Append.
-                    const bool between = b.beforePass ? expected.consumer &&
-                                                            expected.producer < *b.beforePass &&
-                                                            *b.beforePass <= *expected.consumer
-                                                      : !expected.consumer;
-                    return between && !recorded.capture && !recorded.afterCopy &&
-                           b.resource == expected.resource && b.source == expected.source &&
-                           b.destination == expected.destination;
-                });
-            Require(removed == 1, "Did not isolate a single consumption barrier");
+            barriers.erase(Barrier(*copy, expected));
             frame.publication.graphDiagnostics =
                 std::shared_ptr<const SceneGraphDiagnostics>(std::move(copy));
             ExpectDependencyFailure(expected, check);

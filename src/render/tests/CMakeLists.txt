@@ -151,6 +151,7 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         AND "spirv_1_6" IN_LIST sceneShaderProfiles)
     add_executable(render-scene-session SceneSessionTests.cpp SceneObservationTests.cpp
         SceneObservationTests.h DetailedBudgetTests.cpp DetailedBudgetTests.h
+        GeometryVisibilityTests.cpp GeometryVisibilityTests.h
         DetailedObservationTests.cpp DetailedObservationTests.h
         WorkSettlementTests.cpp WorkSettlementTests.h SceneCancellation.h WorkReadbackScript.h
         WorkBarrierTests.cpp WorkBarrierTests.h WorkReadbackIds.h consumer/GeometryFixture.h)
@@ -161,6 +162,24 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
     origo_set_msvc_options(render-scene-session)
     set_property(TARGET render-scene-session PROPERTY FOLDER "Tests/Render")
     origo_source_tree(render-scene-session .)
+    if(WIN32)
+        if(ORIGO_ENABLE_D3D12)
+            origo_deploy_agility_sdk(render-scene-session)
+        endif()
+        foreach(backend IN LISTS sceneShaderBackends)
+            set(visibilityTest "check-render-scene-geometry-visibility-${backend}")
+            add_test(NAME ${visibilityTest} COMMAND "${CMAKE_COMMAND}" -E env
+                "$<SHELL_PATH:$<TARGET_FILE:render-scene-session>>" "geometry-${backend}"
+                "${sceneShaderDeploy}/SceneShaders")
+            set_tests_properties(${visibilityTest} PROPERTIES LABELS "gpu" TIMEOUT 45)
+            foreach(property IN ITEMS ENVIRONMENT FAIL_REGULAR_EXPRESSION)
+                get_test_property(publish-render-scene-${backend} ${property} validation)
+                if(validation)
+                    set_tests_properties(${visibilityTest} PROPERTIES ${property} "${validation}")
+                endif()
+            endforeach()
+        endforeach()
+    endif()
     foreach(case IN ITEMS poll close timeout fault)
         add_test(NAME settle-render-scene-session-${case} COMMAND render-scene-session ${case}
             "${sceneShaderDeploy}/SceneShaders")
@@ -203,6 +222,7 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
 else()
     origo_exclude_sources(SceneSessionTests.cpp SceneObservationTests.cpp SceneObservationTests.h
         DetailedBudgetTests.cpp DetailedBudgetTests.h
+        GeometryVisibilityTests.cpp GeometryVisibilityTests.h
         DetailedObservationTests.cpp DetailedObservationTests.h
         WorkBarrierTests.cpp WorkBarrierTests.h
         SceneSessionAllocationTests.cpp WorkReadbackIds.h)

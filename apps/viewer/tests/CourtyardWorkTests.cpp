@@ -1,3 +1,5 @@
+#include "../OrbitCamera.h"
+#include "../ViewerDiagnostics.h"
 #include "../SceneShaders.h"
 #include "../ViewerError.h"
 #include "../ViewerScene.h"
@@ -205,7 +207,8 @@ namespace
     {
         auto courtyard = viewer::ViewerScene::CreateCourtyard();
         const auto instances = courtyard.GetInstances();
-        const auto programs = viewer::SceneShaders::Load(shaders, true, true);
+        const auto programs =
+            viewer::SceneShaders::Load(shaders, true, render::GeometryWorkInspection::Statistics);
         const render::test::FixedWorkFixture work(device, testShaders);
         CheckConsumption(work, programs.GetArtifacts());
         auto& scene = courtyard.GetScene();
@@ -291,7 +294,8 @@ namespace
         auto courtyard = viewer::ViewerScene::CreateCourtyard(0);
         auto& scene = courtyard.GetScene();
         const auto instances = courtyard.GetInstances();
-        const auto programs = viewer::SceneShaders::Load(shaders, true, true);
+        const auto programs =
+            viewer::SceneShaders::Load(shaders, true, render::GeometryWorkInspection::Statistics);
         const render::test::FixedWorkFixture work(device, testShaders);
         constexpr render::SceneViewDesc view{.extent = {32, 24}};
         constexpr uint64_t kRecordedEmptyBytes = WorkBudget{kMaps, 0, kInstances}.ComparisonBytes();
@@ -505,7 +509,8 @@ namespace
                                const std::filesystem::path& testShaders)
     {
         using namespace render::test;
-        const auto programs = viewer::SceneShaders::Load(shaders, true, true);
+        const auto programs =
+            viewer::SceneShaders::Load(shaders, true, render::GeometryWorkInspection::Statistics);
         const FixedWorkFixture work(device, testShaders);
         const auto a = CourtyardView(-0.5f, 0);
         const auto b = CourtyardView(3.5f, 0);
@@ -595,11 +600,135 @@ namespace
             });
     }
 
+    render::SceneViewDesc ShotView(viewer::CourtyardShot shot)
+    {
+        auto view =
+            viewer::OrbitCamera::ForCourtyardShot(shot).GetView(viewer::kCourtyardShotExtent);
+        view.directionalLight = viewer::kCourtyardLight;
+        return view;
+    }
+
+    struct DetailedFrame
+    {
+        render::ScenePublishReceipt receipt;
+        render::SceneViewDesc view;
+        render::GeometryWorkRequest request;
+    };
+
+    DetailedFrame SubmitDetailed(render::SceneSession& session, viewer::CourtyardShot shot,
+                                 std::optional<uint32_t> capacity, bool observe = true)
+    {
+        using Status = render::GeometryWorkObservationStatus;
+        const auto view = ShotView(shot);
+        const render::GeometryWorkRequest request{
+            .inspection = render::GeometryWorkInspection::Detailed, .capacity = capacity};
+        auto frame = viewer::Take(session.SubmitView(
+            {.view = view, .includeGraphDiagnostics = true, .geometryWork = request}));
+        Require(frame.geometryWorkStatus == (observe ? Status::Submitted : Status::BudgetFull) &&
+                    frame.raster.draws == kMaps && frame.raster.triangles == 4250,
+                "Detailed work affected direct drawing or observation admission");
+        render::test::CheckDetailedGraph(frame, kInstances, kMaps, capacity.value_or(kMaps));
+        return {std::move(frame.publication), view, request};
+    }
+
+    void WaitForScene(rhi::Queue& queue, const render::ScenePublishReceipt& receipt)
+    {
+        Require(rhi::tests::Take(queue.Wait(receipt.point, 5'000'000'000)) ==
+                    rhi::CompletionStatus::Completed,
+                "Courtyard scene did not complete");
+    }
+
+    void CheckDeliveries(render::SceneSession& session, rhi::Queue& queue,
+                         std::span<const DetailedFrame> frames,
+                         const render::test::FrustumInputs& frozen,
+                         const render::test::ConsumptionInputs& geometry)
+    {
+        auto polled = session.Poll();
+        Require(!polled.settlement.diagnostic && !polled.settlement.geometryWorkPending &&
+                    polled.geometryWork.size() == frames.size(),
+                "Missing courtyard observations");
+        for (size_t i = 0; i < frames.size(); ++i)
+        {
+            auto& result = polled.geometryWork[i];
+            const auto& frame = frames[i];
+            Require(viewer::MatchesWork(result, frame.receipt, frame.view, frame.request, queue),
+                    "Courtyard work did not match its original camera and publication");
+            const auto& stats = std::get<render::GeometryWorkDetails>(result.value).statistics;
+            std::cout << std::format(
+                "Public courtyard revision={} sequence={} point={} C={} requested={} effective={} "
+                "dropped={}\n",
+                frame.receipt.revision, frame.receipt.sequence, frame.receipt.point.GetValue(),
+                result.capacity, stats.requestedCount, stats.effectiveCount, stats.droppedCount);
+            render::test::CheckDetailedContents(frozen, geometry, std::move(result));
+        }
+    }
+
+    void CheckDelayedCameras(viewer::ViewerScene& scene, render::SceneSession& session,
+                             rhi::Queue& queue)
+    {
+        using Shot = viewer::CourtyardShot;
+        const auto frozen = render::test::CaptureFrustumInputs(session);
+        const auto geometry = render::test::CaptureDetailedInputs(session);
+        const std::array pair{SubmitDetailed(session, Shot::Overview, {}),
+                              SubmitDetailed(session, Shot::Reverse, {})};
+        WaitForScene(queue, pair.back().receipt);
+        Require(scene.Select(scene.GetInstances()[kAmber].id) &&
+                    !scene.SetSelectedTranslation({-3.4f, 0.749f, 1.85f}),
+                "Edit frozen Amber");
+        const auto skipped = SubmitDetailed(session, Shot::ReverseEdited, {}, false);
+        Require(pair.front().receipt.revision == pair.back().receipt.revision &&
+                    pair.front().view.worldToView != pair.back().view.worldToView &&
+                    skipped.receipt.revision > pair.back().receipt.revision &&
+                    skipped.receipt.sequence == pair.back().receipt.sequence + 1,
+                "A and B must share content, not cameras; C must publish the edit");
+        CheckDeliveries(session, queue, pair, frozen, *geometry);
+        const auto edited = render::test::CaptureFrustumInputs(session);
+        const auto current = render::test::CaptureDetailedInputs(session);
+        const std::array rerun{SubmitDetailed(session, Shot::ReverseEdited, {})};
+        Require(rerun.front().receipt.sequence == skipped.receipt.sequence + 1 &&
+                    rerun.front().receipt.revision == skipped.receipt.revision,
+                "Re-request must not backfill the unobserved publication");
+        WaitForScene(queue, rerun.front().receipt);
+        CheckDeliveries(session, queue, rerun, edited, *current);
+    }
+
+    void CheckPublicDetailed(rhi::Device& device, const std::filesystem::path& shaders)
+    {
+        using Shot = viewer::CourtyardShot;
+        const auto programs =
+            viewer::SceneShaders::Load(shaders, true, render::GeometryWorkInspection::Detailed);
+        auto& queue = device.GetGraphicsQueue();
+        for (auto shot : {Shot::Overview, Shot::Reverse, Shot::ReverseEdited})
+        {
+            auto scene = viewer::ViewerScene::CreateCourtyardForShot(shot);
+            render::test::RunWorkSession(
+                device, scene.GetScene(), programs.GetArtifacts(), kCourtyardStorageBytes,
+                {2 * kConsumptionBytes},
+                [&](render::SceneSession& session)
+                {
+                    const auto frozen = render::test::CaptureFrustumInputs(session);
+                    const auto geometry = render::test::CaptureDetailedInputs(session);
+                    for (const auto capacity : {kMaps, 8u, 0u})
+                    {
+                        const std::array frames{SubmitDetailed(session, shot, capacity)};
+                        WaitForScene(queue, frames.front().receipt);
+                        std::cout << viewer::GetShotName(shot) << ' ';
+                        CheckDeliveries(session, queue, frames, frozen, *geometry);
+                    }
+                    if (shot == Shot::Reverse)
+                    {
+                        CheckDelayedCameras(scene, session, queue);
+                    }
+                });
+        }
+    }
+
     void CheckCulledCourtyard(rhi::Device& device, const std::filesystem::path& shaders,
                               const std::filesystem::path& testShaders)
     {
         auto courtyard = viewer::ViewerScene::CreateCourtyard(0);
-        const auto programs = viewer::SceneShaders::Load(shaders, true, true);
+        const auto programs =
+            viewer::SceneShaders::Load(shaders, true, render::GeometryWorkInspection::Statistics);
         const render::test::FixedWorkFixture work(device, testShaders);
         const auto a = CourtyardView(-0.5f, 0);
         const auto b = CourtyardView(3.5f, 0);
@@ -777,6 +906,7 @@ try
         CheckCapacities(device, argv[2], argv[3], consume);
     }
     CheckPublicStatistics(device, argv[2], argv[3]);
+    CheckPublicDetailed(device, argv[2]);
     rhi::tests::Check(std::move(device).Shutdown());
     return 0;
 }

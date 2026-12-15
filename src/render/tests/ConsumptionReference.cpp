@@ -206,6 +206,28 @@ namespace origo::render::test
         CheckSamples(inputs, result, ExpectedStatus(fault), target);
     }
 
+    void CheckDetailedContents(const FrustumInputs& frozen, const ConsumptionInputs& geometry,
+                               GeometryWorkResult result)
+    {
+        auto& data = std::get<GeometryWorkDetails>(result.value);
+        Require(result.request.inspection == GeometryWorkInspection::Detailed &&
+                    result.request.frustumCulling && result.materialMapCapacity == frozen.maps &&
+                    data.list.size() == result.capacity && data.checks.size() == result.capacity &&
+                    data.statistics.observedSequence == result.publication.sequence,
+                "Incomplete or mismatched public Detailed work");
+        ObservedWork work{std::move(result.publication),
+                          result.view,
+                          result.worldToClip,
+                          std::move(data.fixed),
+                          ObservedWork::Compact{data.statistics, std::move(data.list)},
+                          {},
+                          std::move(data.checks)};
+        const auto report = CheckFrustumResult(frozen, work);
+        Require(!report.uncertain && report.retained.size() == frozen.instances.size(),
+                "Expected unambiguous visibility for the whole fixed scene");
+        CheckConsumption(geometry, work);
+    }
+
     void CheckConsumption(const ConsumptionInputs& inputs, ObservedWork& result,
                           std::span<const SceneAbi::WorkCheck> records, ConsumptionFault fault)
     {

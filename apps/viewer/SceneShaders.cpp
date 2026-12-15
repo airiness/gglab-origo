@@ -34,7 +34,7 @@ namespace origo::viewer
     }
 
     SceneShaders SceneShaders::Load(const std::filesystem::path& directory, bool includeView,
-                                    bool includeWork)
+                                    std::optional<render::GeometryWorkInspection> inspection)
     {
         SceneShaders result{ReadSceneShader(directory / "ClearSceneTable.orsc"),
                             ReadSceneShader(directory / "ScatterSceneTable.orsc"),
@@ -44,11 +44,18 @@ namespace origo::viewer
             result.geometry = ReadSceneShader(directory / "Geometry.orsc");
             result.clearGeometry = ReadSceneShader(directory / "ClearGeometry.orsc");
             result.composite = ReadSceneShader(directory / "Composite.orsc");
-            if (includeWork)
+            if (inspection)
             {
                 result.clearCompactWork = ReadSceneShader(directory / "ClearCompactWork.orsc");
                 result.appendWork = ReadSceneShader(directory / "AppendWork.orsc");
                 result.finalizeWork = ReadSceneShader(directory / "FinalizeWork.orsc");
+                if (*inspection == render::GeometryWorkInspection::Detailed)
+                {
+                    result.clearFixed = ReadSceneShader(directory / "ClearFixedWork.orsc");
+                    result.buildFixed = ReadSceneShader(directory / "BuildFixedWork.orsc");
+                    result.clearChecks = ReadSceneShader(directory / "ClearWorkChecks.orsc");
+                    result.consume = ReadSceneShader(directory / "ConsumeWork.orsc");
+                }
             }
         }
         return result;

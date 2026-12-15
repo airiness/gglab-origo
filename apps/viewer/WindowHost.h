@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CourtyardShot.h"
+#include "ViewerWork.h"
 
 #include <origo/app/Run.h>
 #include <origo/app/Window.h>
@@ -18,7 +19,7 @@ namespace origo::viewer
         bool courtyard = true;
         std::optional<double> animationTime;
         std::optional<CourtyardShot> shot;
-        std::optional<render::GeometryWorkRequest> geometryWork;
+        WorkOptions work;
     };
 
     [[nodiscard]] app::WindowDesc DescribeViewerWindow(const WindowOptions& options);

@@ -52,24 +52,11 @@ namespace origo::viewer
 
         render::SceneSettlement Collect(render::SceneSession& session,
                                         std::vector<render::SceneProbeResult>& probes,
-                                        std::vector<render::GeometryWorkResult>* work = nullptr)
+                                        WorkHistory* work = nullptr)
         {
-            auto result = session.Poll();
+            auto result = work ? work->Poll(session) : session.Poll();
             std::ranges::move(result.probes, std::back_inserter(probes));
-            for (const auto& observation : result.geometryWork)
-            {
-                Emit(DescribeWork(observation));
-            }
-            if (work)
-            {
-                std::ranges::move(result.geometryWork, std::back_inserter(*work));
-            }
-            else if (!result.geometryWork.empty())
-            {
-                throw std::runtime_error(
-                    std::format("Unverified offscreen work for scene submission {}",
-                                result.geometryWork.front().publication.sequence));
-            }
+            core::Require(result.geometryWork.empty(), "Unrequested offscreen work");
             if (result.settlement.diagnostic &&
                 result.settlement.diagnostic->kind == ErrorKind::Terminal)
             {
@@ -79,7 +66,7 @@ namespace origo::viewer
         }
 
         render::SceneCloseResult FinishSession(render::SceneSession& session, rhi::Queue& queue,
-                                               std::exception_ptr& failure)
+                                               std::exception_ptr& failure, WorkHistory* work)
         try
         {
             const auto deadline = Clock::now() + kTimeout;
@@ -118,7 +105,7 @@ namespace origo::viewer
                 try
                 {
                     std::vector<render::SceneProbeResult> late;
-                    Collect(session, late);
+                    Collect(session, late, work);
                     core::Require(late.empty(),
                                   "A required scene probe was only collected during close");
                 }
@@ -422,7 +409,8 @@ namespace origo::viewer
         render::SceneViewReceipt SubmitView(render::SceneSession& session, rhi::Queue& queue,
                                             const render::SceneViewDesc& view,
                                             std::span<const render::SceneProbeRequest> probes = {},
-                                            std::optional<render::GeometryWorkRequest> work = {})
+                                            std::optional<render::GeometryWorkRequest> work = {},
+                                            WorkHistory* history = nullptr)
         {
             const auto deadline = Clock::now() + kTimeout;
             for (;;)
@@ -443,9 +431,8 @@ namespace origo::viewer
                 {
                     throw std::runtime_error("submit offscreen view: " + FormatError(error));
                 }
-                // Offscreen views finish checking each submission before requesting another.
                 std::vector<render::SceneProbeResult> late;
-                const auto settlement = Collect(session, late);
+                const auto settlement = Collect(session, late, history);
                 core::Require(late.empty(), "Unexpected probe from an earlier offscreen view");
                 if (settlement.pendingPoint)
                 {
@@ -826,9 +813,9 @@ namespace origo::viewer
         template <typename Check>
         void RunCheckedScene(rhi::Device& device, render::RenderScene& scene,
                              const render::SceneShaderArtifacts& shaders, Check check,
-                             uint64_t storageBytes = kViewerGeometryStorageBytes)
+                             uint64_t storageBytes = kViewerGeometryStorageBytes,
+                             render::GeometryWorkBudget budget = {}, WorkHistory* history = nullptr)
         {
-            const auto budget = shaders.work ? kStatisticsBudget : render::GeometryWorkBudget{};
             auto session =
                 Take(render::SceneSession::Create(device, scene, shaders, storageBytes, budget));
             std::exception_ptr failure;
@@ -840,7 +827,8 @@ namespace origo::viewer
             {
                 failure = std::current_exception();
             }
-            const auto closed = FinishSession(*session, device.GetGraphicsQueue(), failure);
+            const auto closed =
+                FinishSession(*session, device.GetGraphicsQueue(), failure, history);
             session.reset();
             if (closed.status == render::SceneCloseStatus::Faulted)
             {
@@ -871,6 +859,45 @@ namespace origo::viewer
                    stats.overflow == (effective < kSections ? 1u : 0u) && !stats.numericFallbacks &&
                    !stats.invalidInputs && !stats.invalidWorkItems;
         }
+
+        void CheckCourtyardWork(const render::GeometryWorkResult& result)
+        {
+            if (const auto* failure = std::get_if<render::GeometryWorkFailure>(&result.value))
+            {
+                throw std::runtime_error(FormatError(failure->error));
+            }
+            const auto* data = GetWorkDetails(result);
+            core::Require((data != nullptr) == (result.request.inspection ==
+                                                render::GeometryWorkInspection::Detailed),
+                          "Unexpected work inspection");
+            const auto& stats =
+                data ? data->statistics : std::get<render::GeometryWorkStatistics>(result.value);
+            core::Require(result.materialMapCapacity == 25 &&
+                              stats.observedSequence == result.publication.sequence &&
+                              MatchesCourtyardStatistics(stats, result.capacity),
+                          "Invalid courtyard statistics");
+            if (data)
+            {
+                core::Require(data->fixed.size() == result.materialMapCapacity &&
+                                  data->list.size() == result.capacity &&
+                                  data->checks.size() == result.capacity,
+                              "Incomplete courtyard consumption");
+            }
+        }
+
+        void CollectCourtyardWork(render::SceneSession& session, WorkHistory& history)
+        {
+            std::vector<render::SceneProbeResult> probes;
+            const auto deadline = Clock::now() + kTimeout;
+            // The composite wait already covers its scene producer.
+            while (Collect(session, probes, &history).geometryWorkPending &&
+                   Clock::now() < deadline)
+            {
+                std::this_thread::sleep_for(kRetryInterval);
+            }
+            core::Require(probes.empty() && !history.PendingCount(),
+                          "Missing courtyard work delivery");
+        }
     }
 
     void RunOffscreenCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders)
@@ -882,7 +909,7 @@ namespace origo::viewer
 
     void CaptureCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
                           CourtyardShot shot, const std::filesystem::path& image,
-                          std::optional<render::GeometryWorkRequest> work)
+                          const WorkOptions& options)
     {
         const auto time = GetShotTime(shot);
         auto scene = ViewerScene::CreateCourtyardForShot(shot);
@@ -912,6 +939,8 @@ namespace origo::viewer
                 74'928);
         }
         std::vector<std::byte> reference;
+        auto& queue = device.GetGraphicsQueue();
+        WorkHistory history(queue, true, CheckCourtyardWork);
         RunCheckedScene(
             device, scene.GetScene(), shaders,
             [&](render::SceneSession& session)
@@ -919,8 +948,8 @@ namespace origo::viewer
                 uint64_t revision = 0;
                 for (const bool repeat : {false, true})
                 {
-                    auto& queue = device.GetGraphicsQueue();
-                    auto frame = SubmitView(session, queue, view, {}, work);
+                    auto frame = SubmitView(session, queue, view, {}, options.request, &history);
+                    auto* work = history.Track(frame, view, options.request);
                     const auto& receipt = frame.publication;
                     const auto* diagnostics =
                         std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
@@ -928,36 +957,13 @@ namespace origo::viewer
                     core::Require(diagnostics && *diagnostics, "Missing scene graph snapshot");
                     auto capture = CaptureComposite(device, session, frame, view.extent,
                                                     render::SceneOutputEncoding::Srgb, true);
-                    using Status = render::GeometryWorkObservationStatus;
-                    core::Require(frame.geometryWorkStatus ==
-                                      (work ? Status::Submitted : Status::None),
-                                  "Required courtyard work was not scheduled");
                     if (work)
                     {
-                        std::vector<render::SceneProbeResult> probes;
-                        std::vector<render::GeometryWorkResult> delivered;
-                        const auto deadline = Clock::now() + kTimeout;
-                        // The output wait covers its scene producer. Retry storage pressure only.
-                        while (Collect(session, probes, &delivered).geometryWorkPending &&
-                               Clock::now() < deadline)
-                        {
-                            std::this_thread::sleep_for(kRetryInterval);
-                        }
-                        core::Require(
-                            probes.empty() && delivered.size() == 1 &&
-                                MatchesWork(delivered.front(), receipt, view, *work, queue),
-                            "Missing or mismatched courtyard statistics");
-                        auto& result = delivered.front();
-                        if (const auto* failure =
-                                std::get_if<render::GeometryWorkFailure>(&result.value))
-                        {
-                            throw std::runtime_error(FormatError(failure->error));
-                        }
-                        const auto& stats = std::get<render::GeometryWorkStatistics>(result.value);
-                        core::Require(result.materialMapCapacity == 25 &&
-                                          stats.observedSequence == receipt.sequence &&
-                                          MatchesCourtyardStatistics(stats, result.capacity),
-                                      "Invalid courtyard statistics");
+                        work->point = capture.pixels.point;
+                    }
+                    if (options.request && (repeat || options.pollInterval.value_or(1) == 1))
+                    {
+                        CollectCourtyardWork(session, history);
                     }
                     if (repeat)
                     {
@@ -1017,7 +1023,7 @@ namespace origo::viewer
                     Emit(record);
                 }
             },
-            74'944); // Exact fit for the courtyard, independent of the interactive budget.
+            74'944, options.Budget(), &history);
         std::vector<std::byte> rgb;
         rgb.reserve(reference.size() / 4 * 3);
         for (size_t i = 0; i < reference.size(); i += 4)

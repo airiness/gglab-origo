@@ -2,6 +2,7 @@
 
 #include "DetailedBudgetTests.h"
 #include "DetailedObservationTests.h"
+#include "GeometryVisibilityTests.h"
 #include "SceneCancellation.h"
 #include "SceneGpu.h"
 #include "SceneObservationTests.h"
@@ -12,6 +13,7 @@
 #include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
+#include <origo/rhi/Instance.h>
 #include <origo/rhi/test/TestDevice.h>
 
 #include <algorithm>
@@ -977,6 +979,7 @@ try
     core::Require(argc >= 2 && argc == (std::string_view(argv[1]) == "fixed-work" ? 4 : 3),
                   "usage: render-scene-session poll|close|timeout|fault|diagnostics|"
                   "publish-failure|view-settlement|lighting-validation|geometry-storage|"
+                  "geometry-vulkan|geometry-d3d12|"
                   "destroy-pending|fixed-work|detailed-work <shader directory> "
                   "[test shader directory for fixed-work]");
     const std::string_view test(argv[1]);
@@ -1003,6 +1006,22 @@ try
     {
         CheckPublicationDescriptors(shaders);
         CheckPublishFailureClassification(shaders);
+    }
+    else if (test == "geometry-vulkan" || test == "geometry-d3d12")
+    {
+        const auto backend =
+            test == "geometry-vulkan" ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
+        auto instance = Take(rhi::Instance::Create({backend}));
+        const rhi::BindlessDesc bindless{256, 8};
+        auto selection =
+            rhi::SelectAdapters(Take(instance.EnumerateAdapters({.bindless = bindless})));
+        auto device = Take(rhi::CreateOnSelectedAdapter<rhi::Device>(
+            selection, "geometry visibility", [&](const rhi::AdapterId& adapter)
+            { return instance.CreateDevice(adapter, {.bindless = bindless}); }));
+        std::cout << test << ": " << device.GetAdapterInfo().name << '\n';
+        test::CheckGeometryVisibility(fixture.Detailed(fixture.Compact(fixture.Raster(shaders))),
+                                      device);
+        core::Require(!std::move(device).Shutdown(), "Could not close geometry visibility device");
     }
     else if (test == "view-settlement" || test == "lighting-validation" ||
              test == "geometry-storage" || test == "fixed-work" || test == "detailed-work")
@@ -1033,6 +1052,7 @@ try
             CheckPermanentGeometryFailure(raster, true);
             CheckGeometryRetirement(raster, true);
             CheckGeometryRetirement(raster, false);
+            test::CheckGeometryVisibility(fixture.Detailed(fixture.Compact(raster)));
         }
         else if (test == "view-settlement")
         {

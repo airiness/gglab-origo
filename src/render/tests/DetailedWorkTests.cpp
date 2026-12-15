@@ -32,8 +32,10 @@ namespace origo::render::test
             ScenePublishReceipt receipt;
         };
 
-        Frame Submit(SceneSession& session, float cameraX, bool cull,
-                     std::optional<uint32_t> capacity = {})
+        Frame
+        Submit(SceneSession& session, float cameraX, bool cull,
+               std::optional<uint32_t> capacity = {},
+               GeometryWorkObservationStatus expected = GeometryWorkObservationStatus::Submitted)
         {
             SceneViewDesc view{.extent = {32, 32}};
             view.worldToView[3].x = -cameraX;
@@ -43,11 +45,16 @@ namespace origo::render::test
             auto submitted = session.SubmitView(
                 {.view = view, .includeGraphDiagnostics = true, .geometryWork = request});
             auto& frame = std::get<SceneViewReceipt>(submitted);
-            Require(frame.geometryWorkStatus == GeometryWorkObservationStatus::Submitted &&
+            Require(frame.geometryWorkStatus == expected &&
                         !frame.publication.observationDiagnostic &&
                         frame.raster.draws == kScene.instanceCapacity * kCubeFaces,
                     "Detailed work changed the direct draws or missed the observation");
             CheckDetailedGraph(frame, kScene.instanceCapacity, kMaps, capacity.value_or(kMaps));
+            if (expected == GeometryWorkObservationStatus::BudgetFull)
+            {
+                Require(!frame.publication.uploadBytes && !frame.raster.geometryUploadBytes,
+                        "BudgetFull comparison must reuse resident inputs");
+            }
             return {view, request, std::move(frame.publication)};
         }
 
@@ -127,14 +134,16 @@ namespace origo::render::test
         std::array<ObservedWork, 2> Collect(SceneSession& session, rhi::Queue& queue,
                                             const std::array<Frame, 2>& frames,
                                             const FrustumInputs& frozen,
-                                            const ConsumptionInputs& geometry)
+                                            const ConsumptionInputs& geometry,
+                                            const ScenePublishReceipt* through = nullptr)
         {
             const auto& first = frames[0].receipt;
             const auto& last = frames[1].receipt;
             Require(first.revision == last.revision && first.sequence < last.sequence &&
                         first.point.GetValue() < last.point.GetValue(),
                     "Expected two distinct publications of one revision");
-            Require(std::get<rhi::CompletionStatus>(queue.Wait(last.point, kTimeoutNs)) ==
+            const auto& point = through ? through->point : last.point;
+            Require(std::get<rhi::CompletionStatus>(queue.Wait(point, kTimeoutNs)) ==
                         rhi::CompletionStatus::Completed,
                     "Timed out waiting for Detailed work");
             auto poll = session.Poll();
@@ -143,6 +152,64 @@ namespace origo::render::test
                     "Expected both Detailed observations in one Poll");
             return {CheckResult(queue, frames[0], frozen, geometry, poll.geometryWork[0]),
                     CheckResult(queue, frames[1], frozen, geometry, poll.geometryWork[1])};
+        }
+
+        void CheckReadbackControl(SceneSession& session, rhi::Device& device,
+                                  const std::filesystem::path& testShaders,
+                                  const FrustumInputs& frozen, const ConsumptionInputs& geometry)
+        {
+            // Both groups remain charged after GPU completion until the first Poll. Submit
+            // the same truncated view again with neither an upload nor an observation slot.
+            constexpr uint32_t kCapacity = 7;
+            const std::array limited{Submit(session, 12, false, 0),
+                                     Submit(session, -12, false, kCapacity)};
+            const auto& on = limited.back();
+            auto& queue = device.GetGraphicsQueue();
+            Require(std::get<rhi::CompletionStatus>(queue.Wait(on.receipt.point, kTimeoutNs)) ==
+                        rhi::CompletionStatus::Completed,
+                    "Timed out waiting for readback control");
+            const auto off =
+                Submit(session, -12, false, kCapacity, GeometryWorkObservationStatus::BudgetFull);
+            const auto sameInput = [&](const ScenePublishReceipt& next)
+            {
+                return next.sceneId == on.receipt.sceneId && next.revision == on.receipt.revision &&
+                       !next.uploadBytes && next.point.GetValue() > on.receipt.point.GetValue();
+            };
+            Require(!on.receipt.uploadBytes && sameInput(off.receipt) &&
+                        off.receipt.sequence == on.receipt.sequence + 1 &&
+                        off.view.worldToView == on.view.worldToView,
+                    "Readback comparison changed the submitted scene or view");
+            CheckResidentRecording(on.receipt, kMaps, kCapacity,
+                                   GeometryWorkObservationStatus::Submitted);
+            CheckResidentRecording(off.receipt, kMaps, kCapacity,
+                                   GeometryWorkObservationStatus::BudgetFull);
+            const auto observed = Collect(session, queue, limited, frozen, geometry, &off.receipt);
+            Require(session.Poll().geometryWork.empty(), "BudgetFull produced a late observation");
+
+            // Only this third recording uses test programs, reservations and a load trace.
+            // Scheduling can choose a different prefix; check it against the CPU, not the
+            // previous dispatch's append order.
+            const FixedWorkFixture work(device, testShaders);
+            const auto traced = work.SubmitFrame(
+                session, on.view, kScene.instanceCapacity, kMaps,
+                kScene.instanceCapacity * kCubeFaces, FixedWorkMode::CompareAll, {},
+                {.capacity = kCapacity, .record = true, .consume = true, .traceLoads = true});
+            Require(sameInput(traced.publication) && !traced.raster.geometryUploadBytes &&
+                        traced.publication.sequence == off.receipt.sequence + 1,
+                    "Traced comparison changed the submitted scene");
+            CheckResidentRecording(traced.publication, kMaps, kCapacity,
+                                   GeometryWorkObservationStatus::Submitted,
+                                   kScene.instanceCapacity);
+            const auto results = work.Collect(session, std::span{&traced, 1});
+            const auto& result = results.front();
+            CheckAllResult(frozen, result);
+            Require(result.fixed == observed.back().fixed &&
+                        result.reservations.size() == kScene.instanceCapacity &&
+                        result.loads.size() == kCapacity &&
+                        result.compact->effectiveCount == kCapacity &&
+                        result.compact->droppedCount ==
+                            kScene.instanceCapacity * kCubeFaces - kCapacity,
+                    "Incomplete truncated comparison or missing test-only evidence");
         }
 
         void CheckMixedDiagnostics(SceneSession& session, rhi::Queue& queue,
@@ -240,7 +307,7 @@ namespace origo::render::test
     }
 
     void CheckDetailedWork(rhi::Device& device, const SceneShaderArtifacts& shaders,
-                           bool invalidConsumer)
+                           bool invalidConsumer, const std::filesystem::path& testShaders)
     {
         auto& queue = device.GetGraphicsQueue();
         auto scene = Take(RenderScene::Create(kScene), "Create Detailed scene");
@@ -302,9 +369,7 @@ namespace origo::render::test
                 const auto all =
                     CaptureConsumptionInputs(detail::RenderSceneTestAccess::Read(scene), false);
                 // Seven entries cut the second six-section block, regardless of append order.
-                const std::array limited{Submit(session, -12, false, 7),
-                                         Submit(session, 12, false, 0)};
-                Collect(session, queue, limited, edited, *all);
+                CheckReadbackControl(session, device, testShaders, edited, *all);
             });
     }
 }

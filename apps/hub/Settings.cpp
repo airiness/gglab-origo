@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -63,6 +64,15 @@ namespace origo::hub
             {
                 result["diagnostics"] = true;
             }
+            if (request.work != WorkMode::None)
+            {
+                result["geometryWork"] =
+                    request.work == WorkMode::Detailed ? "detailed" : "statistics";
+                if (request.workCapacity)
+                {
+                    result["workCapacity"] = *request.workCapacity;
+                }
+            }
             return result;
         }
 
@@ -88,6 +98,21 @@ namespace origo::hub
             request.adapter = DecodeAdapter(value.at("adapter"));
             request.diagnostics = value.value("diagnostics", false);
             Require(!request.diagnostics || IsViewer(request.choice), "Invalid diagnostics option");
+            if (value.contains("geometryWork"))
+            {
+                const auto& work = value.at("geometryWork");
+                Require(IsViewer(request.choice) && (work == "statistics" || work == "detailed"),
+                        "Invalid geometry work mode");
+                request.work = work == "detailed" ? WorkMode::Detailed : WorkMode::Statistics;
+            }
+            if (value.contains("workCapacity"))
+            {
+                const auto& capacity = value.at("workCapacity");
+                Require(request.work != WorkMode::None && capacity.is_number_unsigned() &&
+                            capacity <= std::numeric_limits<uint32_t>::max(),
+                        "Invalid geometry work capacity");
+                request.workCapacity = capacity.get<uint32_t>();
+            }
             if (value.contains("animationTime"))
             {
                 const auto seconds = value.at("animationTime").get<double>();

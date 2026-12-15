@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <format>
+#include <initializer_list>
 #include <iostream>
 
 namespace origo::render::test
@@ -90,10 +91,15 @@ namespace origo::render::test
         }
 
         const rg::RecordedCommand& Dispatch(const SceneGraphDiagnostics& snapshot,
-                                            std::string_view name, uint32_t groups, size_t bindings)
+                                            std::string_view name, uint32_t groups,
+                                            std::initializer_list<std::string_view> views,
+                                            bool sharedView = false)
         {
             const auto& command = Command(snapshot, name);
             const auto& pass = snapshot.graph.passes.at(command.pass);
+            const auto bindings = (sharedView ? kViewInputs : 0) +
+                                  static_cast<size_t>(std::ranges::count_if(
+                                      views, [](std::string_view view) { return !view.empty(); }));
             Require(
                 groups &&
                     std::get<std::array<uint32_t, 3>>(command.arguments) ==
@@ -106,22 +112,60 @@ namespace origo::render::test
                     std::ranges::count(snapshot.run.commands, command.pass,
                                        &rg::RecordedCommand::pass) == 1,
                 "Incorrect work dispatch or binding count");
-            for (size_t i = 0; i < bindings; ++i)
+            // Recorded binding order is independent of the declaration order of pass tokens.
+            // A permutation may cover every token but bind counts in the diagnostics slot.
+            size_t slot = 0;
+            const auto check = [&](std::string_view expected)
             {
-                Require(std::ranges::count(command.accesses, i) == 1, "Unbound work access");
+                const auto index = command.accesses[slot++];
+                Require(index < pass.accesses.size() &&
+                            snapshot.graph.resources.at(pass.accesses[index].input.resource).name ==
+                                expected,
+                        "Wrong recorded work binding");
+            };
+            if (sharedView)
+            {
+                for (const auto resource : kViewResources)
+                {
+                    check(resource);
+                }
+            }
+            for (const auto resource : views)
+            {
+                if (!resource.empty())
+                {
+                    check(resource);
+                }
             }
             return command;
+        }
+
+        bool Advances(const rg::PlannedAccess& write)
+        {
+            return write.output == rg::VersionId{write.input.resource, write.input.version + 1};
+        }
+
+        bool ProducedBy(const rg::ContentSource& source, Output writer)
+        {
+            return source.producer == writer.pass && !source.importedRevision &&
+                   source.version == writer.access.output.value().version &&
+                   source.range == writer.access.ranges.at(0);
+        }
+
+        void CheckFinal(const rg::GraphSnapshot& graph, Output writer)
+        {
+            const auto& sources = graph.finalContents.at(writer.access.input.resource);
+            Require(Advances(writer.access) && sources.size() == 1 &&
+                        ProducedBy(sources.front(), writer),
+                    "Final work contents do not match the last writer");
         }
 
         bool Follows(const rg::PlannedAccess& read, const rg::PlannedAccess& write,
                      rg::PassIndex producer)
         {
-            return write.output == rg::VersionId{write.input.resource, write.input.version + 1} &&
-                   read.input == write.output && read.ranges.size() == 1 &&
+            return Advances(write) && read.input == write.output && read.ranges.size() == 1 &&
                    read.ranges == write.ranges && read.sources.size() == 1 &&
-                   read.sources[0].producer == producer && !read.sources[0].importedRevision &&
-                   read.sources[0].version == read.input.version &&
-                   read.sources[0].range == read.ranges[0];
+                   ProducedBy(read.sources.front(), {producer, write});
         }
 
         bool Covers(rhi::AccessScope available, rhi::AccessScope required)
@@ -132,9 +176,10 @@ namespace origo::render::test
                                              (available.stage & required.stage) == required.stage);
         }
 
-        void CheckBarrier(const SceneGraphDiagnostics& snapshot, const rg::PlannedAccess& access,
-                          rg::PassIndex producer, std::optional<rg::PassIndex> consumer,
-                          rhi::AccessScope source, rhi::AccessScope destination)
+        const rg::PlannedBarrier&
+        CheckBarrier(const SceneGraphDiagnostics& snapshot, const rg::PlannedAccess& access,
+                     rg::PassIndex producer, std::optional<rg::PassIndex> consumer,
+                     rhi::AccessScope source, rhi::AccessScope destination)
         {
             const auto last = consumer.value_or(snapshot.run.passes.size());
             Require(producer < last && (!consumer || last < snapshot.run.passes.size()),
@@ -158,11 +203,13 @@ namespace origo::render::test
                 const auto before = *barrier.beforePass;
                 return before < snapshot.run.passes.size() && producer < before && before <= last;
             };
-            if (!std::ranges::any_of(snapshot.run.barriers, covers))
+            const auto it = std::ranges::find_if(snapshot.run.barriers, covers);
+            if (it == snapshot.run.barriers.end())
             {
                 throw WorkBarrierFailure(
                     snapshot, {access.input.resource, producer, consumer, source, destination});
             }
+            return it->barrier;
         }
 
         void CheckDependency(const SceneGraphDiagnostics& snapshot, Output source,
@@ -195,7 +242,8 @@ namespace origo::render::test
                         uint64_t bytes)
         {
             const auto& desc = Buffer(graph, clear);
-            Require(desc.sizeBytes == bytes && desc.memoryUsage == rhi::MemoryUsage::GpuOnly &&
+            Require(!clear.input.version && clear.sources.empty() && Advances(clear) &&
+                        desc.sizeBytes == bytes && desc.memoryUsage == rhi::MemoryUsage::GpuOnly &&
                         (desc.usage & rhi::BufferUsage::ShaderReadWrite) ==
                             rhi::BufferUsage::ShaderReadWrite &&
                         clear.coverage == rg::WriteCoverage::FullOverwrite &&
@@ -209,6 +257,7 @@ namespace origo::render::test
             Require(update.mode == rg::AccessMode::ReadWrite && update.use == kUav,
                     "Work update did not preserve the previous contents");
             CheckDependency(snapshot, initial, update, pass, kComputeUav);
+            Require(Advances(update), "Work update did not advance its buffer version");
         }
 
         void CheckRead(const SceneGraphDiagnostics& snapshot, Output source,
@@ -411,7 +460,9 @@ namespace origo::render::test
             }
 
             const auto groups = Groups(capacity);
-            const auto clear = Dispatch(snapshot, "Clear work checks", groups, trace ? 2 : 1).pass;
+            const auto* itemData = trace ? "Work item data" : "";
+            const auto clear =
+                Dispatch(snapshot, "Clear work checks", groups, {"Work checks", itemData}).pass;
             const auto& cleared = Access(graph, clear, "Work checks");
             CheckClear(graph, cleared, kCheckBytes * (uint64_t{capacity} + trace));
             std::optional<Output> loads;
@@ -426,14 +477,15 @@ namespace origo::render::test
                 return {diagnostics, Output{clear, cleared}, loads};
             }
 
-            // Geometry, list, bucket, checks, diagnostics and optional per-item evidence.
-            constexpr size_t kConsumerBindings = kViewInputs + 5;
-            const auto consume =
-                Dispatch(snapshot, "Consume work", groups, kConsumerBindings + trace).pass;
+            const auto name = options.retained ? "Imported compact work" : "Compact work";
+            const auto consume = Dispatch(snapshot, "Consume work", groups,
+                                          {"Scene geometry", name, "Work bucket", "Work checks",
+                                           "Work diagnostics", itemData},
+                                          true)
+                                     .pass;
             CheckSharedView(graph, append, consume);
             CheckSceneReads(snapshot, consume, raster.geometryUploads != 0);
             const auto& geometry = Access(graph, consume, "Scene geometry");
-            const auto name = options.retained ? "Imported compact work" : "Compact work";
             const auto& list = Access(graph, consume, name);
             const auto& bucket = Access(graph, consume, "Work bucket");
             const auto& updated = Access(graph, consume, "Work checks");
@@ -459,8 +511,8 @@ namespace origo::render::test
             return {{consume, final}, Output{consume, updated}, loads};
         }
 
-        void CheckCopy(const SceneGraphDiagnostics& snapshot, std::string_view name, Output source,
-                       uint64_t bytes)
+        void CheckCopy(const SceneGraphDiagnostics& snapshot, std::string_view name,
+                       std::string_view destination, Output source, uint64_t bytes)
         {
             const auto& graph = snapshot.graph;
             const auto it = std::ranges::find(graph.passes, name, &rg::PlannedPass::name);
@@ -480,23 +532,33 @@ namespace origo::render::test
             CheckDependency(snapshot, source, read, pass, kCopyRead);
             const auto& input = Buffer(graph, read);
             const auto& target = Buffer(graph, write);
-            Require(
-                input.sizeBytes == bytes && target.sizeBytes == bytes &&
-                    (input.usage & rhi::BufferUsage::CopySource) == rhi::BufferUsage::CopySource &&
-                    target.memoryUsage == rhi::MemoryUsage::Readback &&
-                    read.mode == rg::AccessMode::Read && !read.output &&
-                    read.use == rg::AccessUse{rg::Usage::CopySource} &&
-                    write.mode == rg::AccessMode::Write &&
-                    write.coverage == rg::WriteCoverage::FullOverwrite &&
-                    write.use == rg::AccessUse{rg::Usage::CopyDestination} &&
-                    std::ranges::count_if(graph.exports,
-                                          [&](const auto& host)
-                                          {
-                                              return host.mode == rg::AccessMode::Read &&
-                                                     Follows(host, write, pass) &&
-                                                     host.use == rg::AccessUse{rg::Usage::HostRead};
-                                          }) == 1,
-                "Readback did not copy and export the final work range");
+            const auto& resource = graph.resources.at(write.input.resource);
+            Require(input.sizeBytes == bytes && target.sizeBytes == bytes &&
+                        (input.usage & rhi::BufferUsage::CopySource) ==
+                            rhi::BufferUsage::CopySource &&
+                        resource.name == destination &&
+                        resource.origin == rg::ResourceOrigin::Imported &&
+                        target.memoryUsage == rhi::MemoryUsage::Readback &&
+                        (target.usage & rhi::BufferUsage::CopyDestination) ==
+                            rhi::BufferUsage::CopyDestination &&
+                        !write.input.version && write.sources.empty() &&
+                        read.mode == rg::AccessMode::Read && !read.output &&
+                        read.use == rg::AccessUse{rg::Usage::CopySource} &&
+                        write.mode == rg::AccessMode::Write &&
+                        write.coverage == rg::WriteCoverage::FullOverwrite &&
+                        write.use == rg::AccessUse{rg::Usage::CopyDestination},
+                    "Readback did not copy the final work range");
+            const auto host =
+                std::ranges::find_if(graph.exports, [&](const auto& access)
+                                     { return access.input.resource == write.input.resource; });
+            if (host == graph.exports.end() || host->mode != rg::AccessMode::Read || host->output ||
+                host->use != rg::AccessUse{rg::Usage::HostRead} || !Follows(*host, write, pass))
+            {
+                throw WorkBarrierFailure(snapshot,
+                                         {write.input.resource, pass, {}, kCopyWrite, kHostRead},
+                                         WorkBarrierFailure::Kind::WrongContent);
+            }
+            CheckFinal(graph, {pass, write});
             CheckBarrier(snapshot, write, pass, {}, kCopyWrite, kHostRead);
         }
 
@@ -511,20 +573,22 @@ namespace origo::render::test
             const auto entries = std::max(1u, copied);
             const auto groups =
                 options.preserve ? 1u : Groups(std::max(entries, options.record ? instances : 0u));
+            const auto listName = options.retained ? "Imported compact work" : "Compact work";
+            const auto* records = options.record ? "Work instance data" : "";
             const auto clear = Dispatch(snapshot, "Clear compact work", groups,
-                                        options.preserve ? 2
-                                        : options.record ? 4
-                                                         : 3)
+                                        {options.preserve ? "" : listName, "Work counts",
+                                         "Work diagnostics", records})
                                    .pass;
-            const auto append = Dispatch(snapshot, "Append work", Groups(instances),
-                                         kViewInputs + 3 + options.record)
-                                    .pass;
-            const auto finish = Dispatch(snapshot, "Finalize work", 1, 2).pass;
+            const auto append =
+                Dispatch(snapshot, "Append work", Groups(instances),
+                         {listName, "Work counts", "Work diagnostics", records}, true)
+                    .pass;
+            const auto finish =
+                Dispatch(snapshot, "Finalize work", 1, {"Work counts", "Work bucket"}).pass;
             if (build)
             {
                 CheckSharedView(graph, build->pass, append);
             }
-            const auto listName = options.retained ? "Imported compact work" : "Compact work";
             const auto& list = Access(graph, append, listName);
             Require(list.mode == rg::AccessMode::ReadWrite && list.use == kUav &&
                         Buffer(graph, list).sizeBytes == kItemBytes * entries &&
@@ -555,6 +619,23 @@ namespace origo::render::test
             CheckClear(graph, bucket, kMetadataBytes);
             const auto final =
                 CheckConsumption(snapshot, raster, options, logical, append, finish, readback);
+            // A missing or stale final write is an error even when no copy reads that version.
+            CheckFinal(graph, {append, list});
+            CheckFinal(graph, {append, counts});
+            CheckFinal(graph, {finish, bucket});
+            CheckFinal(graph, final.diagnostics);
+            if (final.checks)
+            {
+                CheckFinal(graph, *final.checks);
+            }
+            if (final.loads)
+            {
+                CheckFinal(graph, *final.loads);
+            }
+            if (options.record)
+            {
+                CheckFinal(graph, {append, Access(graph, append, "Work instance data")});
+            }
 
             const auto hosts =
                 std::ranges::count_if(graph.exports, [](const auto& access)
@@ -565,7 +646,17 @@ namespace origo::render::test
                                 : !build  ? 3
                                           : 4 + (copied != 0) + options.record +
                                                 final.checks.has_value() + final.loads.has_value();
-            Require(hosts == probes + copies, "Unexpected work readback count");
+            const auto targets = std::ranges::count_if(
+                graph.resources,
+                [](const auto& resource)
+                {
+                    const auto* buffer = std::get_if<rhi::BufferDesc>(&resource.spec);
+                    return buffer && buffer->memoryUsage == rhi::MemoryUsage::Readback;
+                });
+            Require(hosts == probes + copies && targets == hosts &&
+                        std::ranges::count(graph.resources, "Work instance data",
+                                           &rg::PlannedResource::name) == int(options.record),
+                    "Unexpected work storage, readback buffer or host export count");
             if (!build)
             {
                 Require(Absent(snapshot, "Clear fixed work") &&
@@ -588,20 +679,22 @@ namespace origo::render::test
                 return;
             }
             uint64_t bytes = 0;
-            const auto copy = [&](std::string_view name, Output source, uint64_t size)
+            const auto copy = [&](std::string_view name, std::string_view destination,
+                                  Output source, uint64_t size)
             {
-                CheckCopy(snapshot, name, source, size);
+                CheckCopy(snapshot, name, destination, source, size);
                 bytes += size;
             };
             if (build)
             {
-                copy("Copy fixed work",
+                copy("Copy fixed work", "Fixed work readback",
                      {build->pass, Access(graph, build->pass, "Fixed geometry work")},
                      kItemBytes * maps);
             }
             if (build && copied)
             {
-                copy("Copy compact work", {append, list}, kItemBytes * copied);
+                copy("Copy compact work", "Compact work readback", {append, list},
+                     kItemBytes * copied);
             }
             else
             {
@@ -609,7 +702,7 @@ namespace origo::render::test
             }
             if (options.record)
             {
-                copy("Copy work instance data",
+                copy("Copy work instance data", "Work instance data readback",
                      {append, Access(graph, append, "Work instance data")},
                      kReservationBytes * instances);
             }
@@ -618,17 +711,19 @@ namespace origo::render::test
                 Require(Absent(snapshot, "Copy work instance data"),
                         "Ordinary work copied reservation data");
             }
-            copy("Copy work counts", {append, counts}, kMetadataBytes);
-            copy("Copy work diagnostics", final.diagnostics, kMetadataBytes);
-            copy("Copy work bucket", {finish, bucket}, kMetadataBytes);
+            copy("Copy work counts", "Work counts readback", {append, counts}, kMetadataBytes);
+            copy("Copy work diagnostics", "Work diagnostics readback", final.diagnostics,
+                 kMetadataBytes);
+            copy("Copy work bucket", "Work bucket readback", {finish, bucket}, kMetadataBytes);
             if (final.checks)
             {
-                copy("Copy work checks", *final.checks,
+                copy("Copy work checks", "Work checks readback", *final.checks,
                      kCheckBytes * (uint64_t{logical} + options.traceLoads));
             }
             if (final.loads)
             {
-                copy("Copy work item data", *final.loads, kLoadBytes * logical);
+                copy("Copy work item data", "Work item data readback", *final.loads,
+                     kLoadBytes * logical);
             }
             std::cout << (build ? "Work graph: " : "Statistics graph: ")
                       << "clear/append/finalize passes=" << clear << '/' << append << '/' << finish
@@ -640,6 +735,115 @@ namespace origo::render::test
                       << " record=" << options.record << " hostCopies=" << copies
                       << " bytes=" << bytes << '\n';
         }
+    }
+
+    void CheckResidentRecording(const ScenePublishReceipt& receipt, uint32_t maps,
+                                uint32_t capacity, GeometryWorkObservationStatus status,
+                                uint32_t recordedInstances)
+    {
+        const auto& snapshot = Snapshot(receipt);
+        const auto& graph = snapshot.graph;
+        const bool readback = status == GeometryWorkObservationStatus::Submitted;
+        const bool trace = recordedInstances != 0;
+        const auto* label = trace      ? "Inspected/reservations+loads"
+                            : readback ? "Detailed/Submitted"
+                                       : "Detailed/BudgetFull";
+        std::cout << std::format("{} scene={} revision={} sequence={} point={} M/C={}/{}\n", label,
+                                 receipt.sceneId, receipt.revision, receipt.sequence,
+                                 receipt.point.GetValue(), maps, capacity);
+
+        // Count actual transient buffer allocations and exported ranges independently of the
+        // copy role table. A traced check guard enlarges one buffer, not the number of copies.
+        size_t buffers = 0;
+        uint64_t gpuBytes = 0;
+        for (const auto& allocation : snapshot.run.allocations)
+        {
+            if (const auto* buffer = std::get_if<rhi::BufferDesc>(&allocation.spec))
+            {
+                const auto& resource = graph.resources.at(allocation.resource);
+                Require(resource.origin == rg::ResourceOrigin::Transient &&
+                            resource.name == allocation.name &&
+                            std::get<rhi::BufferDesc>(resource.spec).sizeBytes == buffer->sizeBytes,
+                        "Work allocation differs from the planned transient");
+                ++buffers;
+                gpuBytes += buffer->sizeBytes;
+            }
+        }
+        const auto copies =
+            std::ranges::count(graph.passes, rg::PassKind::Copy, &rg::PlannedPass::kind);
+        uint64_t copyBytes = 0;
+        const auto report = [&](const rg::PlannedAccess& access, std::optional<rg::PassIndex> pass,
+                                rhi::AccessScope from, rhi::AccessScope to, std::string_view scope)
+        {
+            const auto producer = *access.sources.at(0).producer;
+            const auto& barrier = CheckBarrier(snapshot, access, producer, pass, from, to);
+            const auto& name = graph.resources.at(access.input.resource).name;
+            const std::string_view consumer =
+                pass ? std::string_view(graph.passes[*pass].name) : "HostRead";
+            std::cout << std::format("  {} r{}:v{} [0,{}) {} -> {} {} before={}\n", name,
+                                     access.input.resource, access.input.version,
+                                     std::get<rhi::BufferRange>(barrier.physicalRange).sizeBytes,
+                                     graph.passes[producer].name, consumer, scope,
+                                     barrier.beforePass.value_or(graph.passes.size()));
+        };
+        size_t dispatches = 0;
+        for (const auto& command : snapshot.run.commands)
+        {
+            if (const auto* groups = std::get_if<std::array<uint32_t, 3>>(&command.arguments))
+            {
+                ++dispatches;
+                std::cout << std::format("  p{} {} groups={} bindings={}\n", command.pass,
+                                         command.name, groups->front(), command.accesses.size());
+            }
+        }
+        for (const auto pass : snapshot.run.passes)
+        {
+            const auto& planned = graph.passes.at(pass);
+            if (planned.kind == rg::PassKind::Graphics)
+            {
+                continue;
+            }
+            for (const auto& access : planned.accesses)
+            {
+                if (access.mode == rg::AccessMode::Write ||
+                    graph.resources.at(access.input.resource).origin !=
+                        rg::ResourceOrigin::Transient)
+                {
+                    continue;
+                }
+                if (planned.kind == rg::PassKind::Copy)
+                {
+                    report(access, pass, kComputeUav, kCopyRead, "compute UAV/copy read");
+                }
+                else if (access.mode == rg::AccessMode::ReadWrite)
+                {
+                    report(access, pass, kComputeUav, kComputeUav, "compute UAV/UAV");
+                }
+                else
+                {
+                    report(access, pass, kComputeUav, kComputeRead, "compute UAV/SRV");
+                }
+            }
+        }
+        for (const auto& host : graph.exports)
+        {
+            if (host.use.usage == rg::Usage::HostRead)
+            {
+                report(host, {}, kCopyWrite, kHostRead, "copy write/host read");
+                copyBytes += std::get<rhi::BufferRange>(host.ranges.at(0)).sizeBytes;
+            }
+        }
+        const auto ordinary = WorkBudget{maps, capacity}.ConsumptionBytes();
+        const auto extra =
+            trace ? kReservationBytes * recordedInstances + kLoadBytes * capacity + kCheckBytes : 0;
+        Require(!receipt.uploadBytes && dispatches == 7 && buffers == (trace ? 8u : 6u) &&
+                    gpuBytes == ordinary + extra && copies == (readback ? (trace ? 8 : 6) : 0) &&
+                    copyBytes == (readback ? gpuBytes : 0),
+                "Resident work recording conflated public and test-only storage or copies");
+        std::cout << std::format("{} buffers={} gpuBytes={} copies={} copyBytes={} "
+                                 "baseCopies={} baseBytes={} extraCopies={} extraBytes={}\n",
+                                 label, buffers, gpuBytes, copies, copyBytes, readback ? 6 : 0,
+                                 readback ? ordinary : 0, trace ? 2 : 0, extra);
     }
 
     void CheckStatisticsGraph(const SceneViewReceipt& frame, uint32_t instances, uint32_t maps,
@@ -658,13 +862,15 @@ namespace origo::render::test
                                               const ScenePublishReceipt& publication,
                                               uint32_t instances, uint32_t maps, uint64_t draws)
         {
-            const auto& build =
-                Dispatch(snapshot, "Build fixed work", Groups(instances), kViewInputs + 1);
-            const auto clear = Dispatch(snapshot, "Clear fixed work", Groups(maps), 1).pass;
+            const auto& build = Dispatch(snapshot, "Build fixed work", Groups(instances),
+                                         {"Fixed geometry work"}, true);
+            const auto clear =
+                Dispatch(snapshot, "Clear fixed work", Groups(maps), {"Fixed geometry work"}).pass;
             const auto& init = snapshot.graph.passes.at(clear).accesses.front();
             const auto& output = Access(snapshot.graph, build.pass, "Fixed geometry work");
             CheckClear(snapshot.graph, init, kItemBytes * maps);
             CheckUpdate(snapshot, {clear, init}, output, build.pass);
+            CheckFinal(snapshot.graph, {build.pass, output});
             CheckInputs(snapshot, publication, build, draws);
             return build;
         }
@@ -673,6 +879,9 @@ namespace origo::render::test
     void CheckDetailedGraph(const SceneViewReceipt& frame, uint32_t instances, uint32_t maps,
                             uint32_t capacity)
     {
+        Require(frame.geometryWorkStatus == GeometryWorkObservationStatus::Submitted ||
+                    frame.geometryWorkStatus == GeometryWorkObservationStatus::BudgetFull,
+                "Missing Detailed observation decision");
         const auto& snapshot = Snapshot(frame.publication);
         const auto& build =
             CheckFixed(snapshot, frame.publication, instances, maps, frame.raster.draws);
@@ -697,7 +906,8 @@ namespace origo::render::test
                         Absent(snapshot, "Clear work checks"),
                     "Unexpected compact dispatch");
             const auto& output = Access(snapshot.graph, build.pass, "Fixed geometry work");
-            CheckCopy(snapshot, "Copy fixed work", {build.pass, output}, kItemBytes * frame.maps);
+            CheckCopy(snapshot, "Copy fixed work", "Fixed work readback", {build.pass, output},
+                      kItemBytes * frame.maps);
         }
     }
 }

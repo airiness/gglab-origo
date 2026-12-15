@@ -14,8 +14,12 @@ import time
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "apps/sandbox/tests"))
+sys.path.insert(0, str(ROOT / "apps/viewer/tests"))
 sys.path.insert(0, str(ROOT))
 from win32_sandbox_window import SandboxWindow, bind, check
+from run_courtyard_capture import VIEW_FIELDS, adapter_id, verify_view
+from run_window_check import Driver
+from viewer_test_support import PREFIX, validation_evidence, verify_work
 from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, d3d12_evidence
 from tools.vulkan_layers import check_layers, layer_environment, layer_settings
 
@@ -39,8 +43,86 @@ def verify_runtime(run, root):
             f"Hub did not load the deployed D3D12Core.dll: {paths}")
 
 
+def work_arguments(backend):
+    return ["--backend", backend, "--courtyard-shot", "overview",
+            "--geometry-work", "detailed:auto", "--window-diagnostics"]
+
+
+def verify_overview(records, backend):
+    device, = [r for r in records if r["event"] == "device"]
+    require(device["backend"] == backend, "Wrong Viewer device backend")
+    settlement, = [r for r in records if r["event"] == "work-settlement"]
+    require(settlement["pendingAtClose"] > 0 and settlement["pending"] == 0
+            and settlement["canDestroy"] and not settlement["terminal"],
+            f"Viewer did not drain in-flight work on close: {settlement}")
+    require(records[-1] == {"event": "complete", "status": "passed"}
+            and all(r["event"] not in ("window-publication", "geometry-work")
+                    for r in records[records.index(settlement) + 1:]),
+            "Viewer work outlived settlement or shutdown failed")
+
+    frames = {r["sequence"]: r for r in records if r["event"] == "window-publication"}
+    delivered = verify_work(records, "detailed:auto")
+    require(settlement["pendingAtClose"] <= len(delivered)
+            and all(frame["geometryWorkStatus"] in ("Submitted", "BudgetFull")
+                    for frame in frames.values()), "Fixed shot skipped requested geometry work")
+    presented = False
+    reference = None
+    for work in delivered:
+        frame = frames[work["sequence"]]
+        verify_view(frame, "overview")
+        require(not frame["animationPlaying"] and frame["rasterDraws"] == 25
+                and work["inspection"] == "Detailed"
+                and work["testedInstances"] == work["passedInstances"] == 9
+                and work["requestedCount"] == work["effectiveCount"] == work["capacity"] == 25
+                and len(work["fixed"]) == len(work["list"]) == len(work["checks"]) == 25
+                and all(check["status"] == 1 for check in work["checks"]),
+                "Expected a full, unedited Detailed overview")
+        # Append order may vary. Keep each check paired with the list item it consumed.
+        items = sorted(zip(work["list"], work["checks"]),
+                       key=lambda pair: (pair[1]["instanceSlot"], pair[1]["sectionIndex"]))
+        signature = ([frame[k] for k in VIEW_FIELDS], work["worldToClip"], work["fixed"], items)
+        if reference is None:
+            reference = signature
+        require(signature == reference, "Detailed work changed between identical fixed shots")
+    submitted = {work["sequence"] for work in delivered}
+    for output in records:
+        if output["event"] != "window-output" or output["status"] != "presented":
+            continue
+        sequence = output["sceneSubmissionSequence"]
+        frame = frames[sequence]
+        require(output["scene"] == frame["scene"] and output["colorRevision"] == frame["colorRevision"]
+                and output["sceneSubmissionPoint"] == frame["point"] < output["outputSubmissionPoint"]
+                and output["extent"] == frame["extent"] and output["presentExport"]
+                and output["draws"] == 0, "Presented the wrong fixed-shot scene")
+        presented |= sequence in submitted
+    require(presented, "No presented overview had a matching work delivery")
+    return adapter_id(device), reference
+
+
+def standalone_overview(args, env):
+    viewer = args.hub.with_name("origo-viewer.exe").resolve()
+    log = args.output / "work-cli.log"
+    with log.open("wb") as stream, log.open("rb") as reader, subprocess.Popen(
+            [viewer, *work_arguments(args.backend)], stdout=stream, stderr=subprocess.STDOUT,
+            env=env, cwd=args.output) as child:
+        try:
+            driver = Driver(child, reader, False)
+            driver.wait("standalone Viewer", driver.window.find)
+            driver.wait("standalone overview", lambda: driver.event(
+                "window-output", match=lambda entry: entry["status"] == "presented"))
+            driver.finish()
+        finally:
+            if child.poll() is None:
+                child.kill()
+    validation_evidence(log.read_text(encoding="utf-8", errors="replace"),
+                        args.backend, args.strict_validation)
+    return verify_overview(driver.records, args.backend)
+
+
 def verify_log(text, case, backend, strict, cross, root):
-    apps = ["Hub", "Viewer", "Hub", "Sandbox", "Hub"] if case != "quit" else ["Hub", "Viewer"]
+    apps = ["Hub", "Viewer"]
+    if case != "quit":
+        apps.extend(("Hub", "Viewer" if case == "work" else "Sandbox", "Hub"))
     if case == "return":
         apps.extend(("Sandbox", "Hub"))
     if cross and case == "return":
@@ -56,6 +138,7 @@ def verify_log(text, case, backend, strict, cross, root):
             expected.append((str(number), "end", app))
     events = re.findall(r"^Hub run (\d+) (begin|end) (\w+)", text, re.M)
     require(events == expected, f"Unexpected handoff order: {events}")
+    overviews = []
     for number, app in enumerate(apps, 1):
         run, _, result = text.split(f"Hub run {number} begin {app}", 1)[1].partition(
             f"Hub run {number} end {app}")
@@ -65,6 +148,15 @@ def verify_log(text, case, backend, strict, cross, root):
         else:
             require(re.search(r"Released swapchain generation \d+: shutdown", run),
                     f"Missing swapchain shutdown in run {number}")
+        if case == "work" and app == "Viewer":
+            name = "D3D12" if backend == "d3d12" else "Vulkan"
+            require(result.startswith(f" exit=0 threadQuit=0 cleanupFailed=0 backend={name} "),
+                    f"Viewer run {number} failed or used the wrong backend")
+            command = "Hub launch origo-viewer.exe " + " ".join(work_arguments(backend))
+            require(command in run.splitlines(), f"Wrong fixed-shot argv in run {number}")
+            records = [json.loads(line[len(PREFIX):]) for line in run.splitlines()
+                       if line.startswith(PREFIX)]
+            overviews.append(verify_overview(records, backend))
         if app == "Hub" and backend == "d3d12":
             verify_runtime(run, root)
         if app == "Hub" and not (case == "missing" and number == 5):
@@ -87,6 +179,7 @@ def verify_log(text, case, backend, strict, cross, root):
     if case != "quit":
         require(text.count("end Sandbox exit=0 threadQuit=0 cleanupFailed=0") == apps.count("Sandbox"),
                 "Unexpected Sandbox result")
+    return overviews
 
 
 def click_control(window, log, name, wait=None, *, double=False):
@@ -108,7 +201,7 @@ def click_control(window, log, name, wait=None, *, double=False):
         wait(lambda current: current.count("passes 2") >= count + 5, name)
 
 
-def drive(child, log, case, root, cross):
+def drive(child, log, case, root, cross, backend):
     previous = None
     thread = None
 
@@ -140,6 +233,24 @@ def drive(child, log, case, root, cross):
     hub.resize(808, 580)
     wait(lambda text: "extent 808x580 passes 2" in text, "resized Hub")
     saved = placement(hub)
+    if case == "work":
+        for name in ("fixed-shot", backend, "work-detailed", "favorite"):
+            click_control(hub, log, name, wait)
+        click_control(hub, log, "run")
+        window(2, "Viewer", '"status":"presented"').close()
+        hub = window(3, "Hub", "passes 2")
+        require(placement(hub) == saved, "Hub placement changed after Detailed Viewer")
+        setup = json.loads((root / "origo-hub.json").read_text(encoding="utf-8"))
+        require(setup["last"] == setup["favorites"][0] and setup["last"]["mode"] == "overview"
+                and setup["last"]["geometryWork"] == "detailed"
+                and "workCapacity" not in setup["last"], "Detailed favorite not saved")
+        click_control(hub, log, "work-none", wait)
+        click_control(hub, log, "favorite.0", double=True)
+        window(4, "Viewer", '"status":"presented"').close()
+        hub = window(5, "Hub", "passes 2")
+        require(placement(hub) == saved, "Hub placement changed after Detailed relaunch")
+        hub.close()
+        return
     if cross and case == "return":
         # Launch a camera on the opposite backend and save the setup for a later double-click.
         for name in ("fixed-shot", cross, "camera", "reverse-edited", "favorite"):
@@ -222,14 +333,18 @@ def run(args, case):
         with log.open("wb") as stream, subprocess.Popen(
                 command, stdout=stream, stderr=subprocess.STDOUT, env=env, cwd=args.output) as child:
             try:
-                drive(child, log, case, root, cross)
+                drive(child, log, case, root, cross, args.backend)
                 code = child.wait(timeout=25)
                 require(code == int(case == "missing"), f"Unexpected exit {code}, see {log}")
             finally:
                 if child.poll() is None:
                     child.kill()
-        verify_log(log.read_text(encoding="utf-8", errors="replace"), case, args.backend,
-                   args.strict_validation, cross, root)
+        overviews = verify_log(log.read_text(encoding="utf-8", errors="replace"), case,
+                               args.backend, args.strict_validation, cross, root)
+        if case == "work":
+            standalone = standalone_overview(args, env)
+            require(overviews == [standalone, standalone],
+                    "Hub and standalone Viewer differ in adapter, view or detailed GPU results")
         print(f"Passed {case} ({args.backend}), PID {child.pid}, {log}")
 
 
@@ -244,5 +359,5 @@ if __name__ == "__main__":
     options = parser.parse_args()
     options.output = options.output.resolve()
     options.output.mkdir(parents=True, exist_ok=True)
-    for scenario in ("return", "missing", "quit"):
+    for scenario in ("return", "missing", "quit", "work"):
         run(options, scenario)

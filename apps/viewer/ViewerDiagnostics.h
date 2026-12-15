@@ -8,7 +8,7 @@
 
 namespace origo::viewer
 {
-    constexpr render::GeometryWorkBudget kStatisticsBudget{96, 2};
+    [[nodiscard]] const char* InspectionName(render::GeometryWorkInspection inspection);
     [[nodiscard]] const char* WorkStatusName(render::GeometryWorkObservationStatus status);
     [[nodiscard]] nlohmann::json DescribeWork(const render::GeometryWorkResult& result);
     [[nodiscard]] bool MatchesWork(const render::GeometryWorkResult& result,

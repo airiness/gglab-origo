@@ -4,6 +4,72 @@
 
 namespace origo::viewer
 {
+    namespace
+    {
+        using Json = nlohmann::json;
+
+        void DescribeStatistics(Json& record, const render::GeometryWorkStatistics& stats)
+        {
+            record.update({{"observedSequence", stats.observedSequence},
+                           {"testedInstances", stats.testedInstances},
+                           {"passedInstances", stats.passedInstances},
+                           {"requestedCount", stats.requestedCount},
+                           {"effectiveCount", stats.effectiveCount},
+                           {"droppedCount", stats.droppedCount},
+                           {"overflow", stats.overflow},
+                           {"invalidInputs", stats.invalidInputs},
+                           {"invalidWorkItems", stats.invalidWorkItems},
+                           {"numericFallbacks", stats.numericFallbacks}});
+        }
+
+        Json DescribeItems(std::span<const render::GeometryWorkItem> items)
+        {
+            auto values = Json::array();
+            for (const auto& item : items)
+            {
+                values.push_back({{"instanceSlot", item.instanceSlot},
+                                  {"sectionIndex", item.sectionIndex},
+                                  {"instanceGeneration", item.instanceGeneration},
+                                  {"geometryGeneration", item.geometryGeneration}});
+            }
+            return values;
+        }
+
+        void DescribeDetails(Json& record, const render::GeometryWorkDetails& data)
+        {
+            DescribeStatistics(record, data.statistics);
+            record["fixed"] = DescribeItems(data.fixed);
+            record["list"] = DescribeItems(data.list);
+            auto& checks = record["checks"] = Json::array();
+            for (const auto& check : data.checks)
+            {
+                const auto& local = check.localPosition;
+                const auto& world = check.worldPosition;
+                checks.push_back({{"instanceSlot", check.instanceSlot},
+                                  {"instanceGeneration", check.instanceGeneration},
+                                  {"sectionIndex", check.sectionIndex},
+                                  {"mapSlot", check.mapSlot},
+                                  {"geometrySlot", check.geometrySlot},
+                                  {"geometryGeneration", check.geometryGeneration},
+                                  {"materialSlot", check.materialSlot},
+                                  {"materialGeneration", check.materialGeneration},
+                                  {"firstTriangle", check.firstTriangle},
+                                  {"triangleCount", check.triangleCount},
+                                  {"index0", check.index0},
+                                  {"index1", check.index1},
+                                  {"index2", check.index2},
+                                  {"status", check.status},
+                                  {"localPosition", {local.x, local.y, local.z, local.w}},
+                                  {"worldPosition", {world.x, world.y, world.z, world.w}}});
+            }
+        }
+    }
+
+    const char* InspectionName(render::GeometryWorkInspection inspection)
+    {
+        return inspection == render::GeometryWorkInspection::Detailed ? "Detailed" : "Statistics";
+    }
+
     const char* WorkStatusName(render::GeometryWorkObservationStatus status)
     {
         using Status = render::GeometryWorkObservationStatus;
@@ -24,10 +90,15 @@ namespace origo::viewer
                      const render::GeometryWorkRequest& request, const rhi::Queue& queue)
     {
         const auto& actual = result.publication;
+        const auto projection = math::PerspectiveReverseZInfinite(
+            view.verticalFovRadians,
+            static_cast<float>(view.extent.width) / static_cast<float>(view.extent.height),
+            view.nearPlaneMeters);
         return actual.sceneId == receipt.sceneId && actual.revision == receipt.revision &&
                actual.sequence == receipt.sequence && queue.Owns(actual.point) &&
                queue.Owns(receipt.point) && actual.point.GetValue() == receipt.point.GetValue() &&
                result.view.worldToView == view.worldToView && result.view.extent == view.extent &&
+               result.worldToClip == projection * view.worldToView &&
                result.view.verticalFovRadians == view.verticalFovRadians &&
                result.view.nearPlaneMeters == view.nearPlaneMeters &&
                result.view.clearColor == view.clearColor &&
@@ -51,6 +122,7 @@ namespace origo::viewer
                               {"sequence", receipt.sequence},
                               {"point", receipt.point.GetValue()},
                               {"queue", "graphics"},
+                              {"inspection", InspectionName(result.request.inspection)},
                               {"worldToClip", math::ToColumnMajorArray(result.worldToClip)},
                               {"materialMapCapacity", result.materialMapCapacity},
                               {"capacity", result.capacity},
@@ -59,20 +131,29 @@ namespace origo::viewer
         if (const auto* error = std::get_if<render::GeometryWorkFailure>(&result.value))
         {
             record["error"] = FormatError(error->error);
+            if (const auto* issue = std::get_if<render::GeometryWorkError>(&error->error.cause))
+            {
+                record["failure"] = {{"resource", issue->resource},
+                                     {"field", issue->field},
+                                     {"actual", issue->actual},
+                                     {"expected", issue->expected}};
+                if (issue->itemIndex)
+                {
+                    record["failure"]["itemIndex"] = *issue->itemIndex;
+                }
+            }
+            if (error->evidence)
+            {
+                DescribeDetails(record["evidence"], *error->evidence);
+            }
+        }
+        else if (const auto* data = std::get_if<render::GeometryWorkDetails>(&result.value))
+        {
+            DescribeDetails(record, *data);
         }
         else
         {
-            const auto& stats = std::get<render::GeometryWorkStatistics>(result.value);
-            record.update({{"observedSequence", stats.observedSequence},
-                           {"testedInstances", stats.testedInstances},
-                           {"passedInstances", stats.passedInstances},
-                           {"requestedCount", stats.requestedCount},
-                           {"effectiveCount", stats.effectiveCount},
-                           {"droppedCount", stats.droppedCount},
-                           {"overflow", stats.overflow},
-                           {"invalidInputs", stats.invalidInputs},
-                           {"invalidWorkItems", stats.invalidWorkItems},
-                           {"numericFallbacks", stats.numericFallbacks}});
+            DescribeStatistics(record, std::get<render::GeometryWorkStatistics>(result.value));
         }
         return record;
     }
@@ -110,7 +191,6 @@ namespace origo::viewer
     nlohmann::json DescribeGraph(const rendergraph::GraphSnapshot& graph,
                                  const rendergraph::GraphRunRecord& run)
     {
-        using Json = nlohmann::json;
         const auto describeAccess = [](const rendergraph::PlannedAccess& access)
         {
             Json value{{"resource", access.input.resource},
@@ -158,6 +238,17 @@ namespace origo::viewer
                               {"kind", pass.kind},
                               {"accesses", std::move(accesses)}});
         }
+        auto commands = Json::array();
+        for (const auto& command : run.commands)
+        {
+            Json value{
+                {"pass", command.pass}, {"name", command.name}, {"accesses", command.accesses}};
+            if (const auto* groups = std::get_if<std::array<uint32_t, 3>>(&command.arguments))
+            {
+                value["groups"] = *groups;
+            }
+            commands.push_back(std::move(value));
+        }
         auto exports = Json::array();
         for (const auto& access : graph.exports)
         {
@@ -167,6 +258,7 @@ namespace origo::viewer
                 {"point", run.point ? Json(run.point->GetValue()) : Json(nullptr)},
                 {"resources", std::move(resources)},
                 {"passes", std::move(passes)},
+                {"commands", std::move(commands)},
                 {"exports", std::move(exports)},
                 {"synchronization", rendergraph::DumpSynchronization(graph.synchronization)}};
     }

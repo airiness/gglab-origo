@@ -122,6 +122,7 @@ else()
         tests/CompactWorkTests.cpp tests/CompactWorkTests.h tests/WorkReservations.cpp
         tests/DetailedWorkTests.cpp tests/DetailedWorkTests.h
         tests/DetailedBudgetTests.cpp tests/DetailedBudgetTests.h
+        tests/GeometryVisibilityTests.cpp tests/GeometryVisibilityTests.h
         tests/DetailedObservationTests.cpp tests/DetailedObservationTests.h
         tests/WorkSettlementTests.cpp tests/WorkSettlementTests.h tests/SceneCancellation.h tests/WorkReadbackScript.h
         tests/FrustumTests.cpp tests/FrustumTests.h

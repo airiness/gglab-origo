@@ -1,4 +1,4 @@
-"""Require the offscreen Viewer itself to reject self-consistent but incomplete courtyard work."""
+"""Exercise Viewer rejection and evidence delivery with isolated, faulty GPU programs."""
 
 import argparse
 import json
@@ -8,21 +8,25 @@ import subprocess
 import sys
 import tempfile
 
+from courtyard_reference import verify_courtyard_data
 from run_courtyard_capture import offscreen
-from viewer_test_support import PREFIX, require, validation_environment, validation_evidence
+from viewer_test_support import (
+    ARRAYS, PREFIX, UNKNOWN_STATUS, require, validation_environment, validation_evidence,
+    verify_observation,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from src.render.tests.support.invalid_work import compile_invalid_append
+from src.render.tests.support.invalid_work import compile_invalid_append, compile_variant
 
 
-def check_rejection(cmd, env, root, device, fault, expected, strict):
+def rejection(cmd, env, root, device, fault, strict):
     image = root / f"{fault}.ppm"
     result = subprocess.run([*cmd, "--capture-offscreen", image], cwd=root, env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=40,
                             encoding="utf-8", errors="replace")
     text = result.stdout
-    require(result.returncode == 1 and "Invalid courtyard statistics" in text,
-            f"{fault}: expected a statistics rejection, got {result.returncode}\n{text[-2000:]}")
+    require(result.returncode == 1,
+            f"{fault}: expected a Viewer rejection, got {result.returncode}\n{text[-2000:]}")
     require(not image.exists() and not any(message in text for message in
             ("Viewer cleanup:", "Scene cleanup:", "timeout settling")),
             f"{fault}: unexpected image or cleanup failure\n{text[-2000:]}")
@@ -30,14 +34,59 @@ def check_rejection(cmd, env, root, device, fault, expected, strict):
     require([r["event"] for r in records] == ["device", "geometry-work"] and records[0] == device,
             f"{fault}: expected rejection on the first observation, without a successful capture")
     work = records[1]
+    require(work["queue"] == "graphics" and work["sequence"] == 1
+            and work["frustumCulling"] and work["materialMapCapacity"] == 25,
+            f"{fault}: wrong request or scene identity")
+    validation = validation_evidence(text, device["backend"], strict)
+    print(f'{device["backend"]} {fault}: Viewer rejected work (exit 1), validation={validation}')
+    return work, text
+
+
+def check_rejection(cmd, env, root, device, fault, expected, strict):
+    work, text = rejection(cmd, env, root, device, fault, strict)
+    require("Invalid courtyard statistics" in text and work["inspection"] == "Statistics"
+            and not any(field in work for field in ARRAYS), f"{fault}: expected a statistics rejection")
     counts = tuple(work[key] for key in ("testedInstances", "passedInstances", "requestedCount",
                                          "effectiveCount", "droppedCount", "overflow"))
-    require(counts == expected and work["frustumCulling"] and work["materialMapCapacity"] == 25
-            and work["capacity"] == 8 and work["observedSequence"] == work["sequence"] == 1
+    require(counts == expected and work["capacity"] == 8 and work["observedSequence"] == 1
             and not work["invalidInputs"] and not work["invalidWorkItems"] and not work["numericFallbacks"],
             f"{fault}: unexpected GPU observation {work}")
-    validation = validation_evidence(text, device["backend"], strict)
-    print(f'{device["backend"]} {fault}: Viewer rejected {counts} (exit 1), validation={validation}')
+    print(f"{fault}: {counts}")
+
+
+def check_detailed(args, cmd, env, root, device, deployment, shaders):
+    # Inject one bad section on the amber block. Append order is not part of its identity.
+    section = "status = ReadWorkTriangle(storage, item.sectionIndex, query);"
+    wrong_section = ("uint section = item.instanceSlot == 4 && item.sectionIndex == 4"
+                     " ? query.directory.description.sectionCount : item.sectionIndex;\n"
+                     "        status = ReadWorkTriangle(storage, section, query);")
+    status = "query.check.status = status;"
+    unknown = ("if (item.instanceSlot == 4 && item.sectionIndex == 4) { status = 0xf00du; }\n"
+               "    query.check.status = status;")
+    sequence = "diagnostics[0].observedSequenceHigh = scene.serialHigh;"
+    mismatch = "diagnostics[0].observedSequenceHigh = scene.serialHigh ^ 1u;"
+    faults = (
+        ("bad-section", "ConsumeWork.slang", section, wrong_section, 6, "status", "6"),
+        ("unknown-status", "ConsumeWork.slang", status, unknown, UNKNOWN_STATUS, "unknownStatus", "61453"),
+        ("wrong-sequence", "AppendWork.slangh", sequence, mismatch, None, "sequence", "4294967297"),
+    )
+    for fault, filename, original, replacement, expected, field, value in faults:
+        program = compile_variant(args.shaderc, args.backend, device["configuration"], root / fault,
+                                  filename, original, replacement)
+        shutil.copy2(program, deployment / program.name)
+        work, _ = rejection(cmd, env, root, device, fault, args.strict_validation)
+        require(work["inspection"] == "Detailed" and work["capacity"] == 25
+                and field in work["error"] and value in work["error"]
+                and not any(k in work for k in (*ARRAYS, "observedSequence", "requestedCount")),
+                f"{fault}: wrong failure or evidence outside the rejected branch: {work}")
+        if expected is None:
+            require("evidence" not in work, "mismatched sequence exposed unverified evidence")
+        else:
+            data = verify_observation(work, "detailed:auto", {(4, 4): expected})
+            verify_courtyard_data(data, "overview")
+            index, = [i for i, check in enumerate(data["checks"]) if check["status"] == expected]
+            print(f"{fault}: check[{index}] status={expected}, error={work['error']}")
+        shutil.copy2(shaders / program.name, deployment / program.name)
 
 
 def run(args, root):
@@ -48,8 +97,8 @@ def run(args, root):
     if (viewer.parent / "D3D12").is_dir():
         shutil.copytree(viewer.parent / "D3D12", root / "D3D12")
     env = validation_environment(args.backend, args.strict_validation)
-    cmd = [executable, "--backend", args.backend, "--courtyard-shot", "overview",
-           "--geometry-work", args.geometry_work]
+    base = [executable, "--backend", args.backend, "--courtyard-shot", "overview", "--geometry-work"]
+    cmd = [*base, args.geometry_work]
     control = offscreen(cmd, env, root, root, "overview", args)
     if control is None:
         return 77
@@ -61,6 +110,12 @@ def run(args, root):
         program = compile_invalid_append(args.shaderc, args.backend, device["configuration"], fault, root)
         shutil.copy2(program, deployment / "AppendWork.orsc")
         check_rejection(cmd, env, root, device, fault, expected, args.strict_validation)
+    shutil.copy2(viewer.parent / shaders / "AppendWork.orsc", deployment / "AppendWork.orsc")
+    args.geometry_work = "detailed:auto"
+    cmd = [*base, args.geometry_work]
+    control = offscreen(cmd, env, root, root, "overview", args)
+    require(control is not None and control[1]["device"] == device, "Detailed control changed devices")
+    check_detailed(args, cmd, env, root, device, deployment, viewer.parent / shaders)
     return 0
 
 
@@ -70,7 +125,7 @@ def main():
     parser.add_argument("--shaderc", required=True, type=Path)
     parser.add_argument("--backend", required=True, choices=("vulkan", "d3d12"))
     parser.add_argument("--strict-validation", action="store_true")
-    parser.set_defaults(geometry_work="8")
+    parser.set_defaults(geometry_work="8", work_budget=None, work_poll_interval=None)
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="origo-invalid-courtyard-") as directory:

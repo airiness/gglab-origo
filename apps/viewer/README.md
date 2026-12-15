@@ -22,6 +22,24 @@ and the GPU readback reports Right's transformed point at `(6, 2, 3, 1)` while L
 `(-1, 2, 3, 1)`. Use **Raster enabled** to hide the selected instance, or pick **Default**, **Red**,
 or **Green** for either section.
 
+## Inspect generated geometry work
+
+Without `--geometry-work`, the Viewer only draws the scene. Use `--geometry-work auto` or
+`--geometry-work 8` for statistics. Use `--geometry-work detailed:auto`, `detailed:8` or
+`detailed:0` for the fixed reference, compact list and per-item GPU checks. The same options
+apply to windows and `--capture-offscreen`. In a window, the Statistics or Detailed checkbox
+toggles requests. The panel shows the latest submission separately from the last delivery.
+Only the effective prefix was consumed. A missing instance after truncation does not prove
+culling. Neither truncation nor a skipped observation changes the direct draws.
+
+`--work-budget <bytes>` limits outstanding work readbacks (two groups, 96 bytes for statistics
+or 8192 bytes for Detailed by default). On a fixed `--courtyard-shot`, add
+`--geometry-work detailed:auto --work-budget 3248 --work-poll-interval 2` to defer collection
+until the next submission. The first full courtyard observation occupies the budget. The next
+submission still runs the same computation but reports `BudgetFull`: its counts are unknown.
+Collection also runs during retries and shutdown. `--window-diagnostics` logs the original view,
+scene and output points, and any complete evidence from a rejected observation.
+
 ## Build and run
 
 From the repository root on Windows, with the VS 2026 toolchain:

@@ -7,9 +7,12 @@
 
 namespace origo::viewer
 {
+    struct WorkOutput;
+
     struct OutputSubmission
     {
         uint64_t scene;
+        uint64_t revision;
         uint64_t sceneSequence;
         rhi::SyncPoint scenePoint;
         uint64_t colorRevision;
@@ -31,7 +34,8 @@ namespace origo::viewer
         }
 
         void Render(render::SceneSession& session, render::SceneViewReceipt view, bool inspect,
-                    devtools::ImGuiRenderer* renderer = nullptr, const ImDrawData* draws = nullptr);
+                    devtools::ImGuiRenderer* renderer = nullptr, const ImDrawData* draws = nullptr,
+                    WorkOutput* work = nullptr);
         void Settle();
         [[nodiscard]] bool IsPending() const { return m_Submission.IsPending(); }
         [[nodiscard]] bool NeedsRebuild() const { return m_Submission.NeedsRebuild(); }

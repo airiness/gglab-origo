@@ -5,6 +5,7 @@
 #include "WorkEvidence.h"
 #include "ConsumptionInspection.h"
 #include "ConsumptionReference.h"
+#include "GeometryVisibilityTests.h"
 #include "SceneSessionImpl.h"
 #include "WorkPrograms.h"
 #include "WorkGraphChecks.h"
@@ -26,6 +27,7 @@ namespace origo::render::detail
     struct SceneSessionTestAccess
     {
         static const auto& Read(const SceneSession& session) { return session.m_Impl->scene; }
+        static const SceneGpu& Gpu(const SceneSession& session) { return *session.m_Impl->gpu; }
         static auto Programs(const SceneSession& session)
         {
             return session.m_Impl->gpu->GetCompactWork().value();
@@ -41,6 +43,16 @@ namespace origo::render::detail
 
 namespace origo::render::test
 {
+    const detail::SceneGpu& GetSessionGpu(const SceneSession& session)
+    {
+        return detail::SceneSessionTestAccess::Gpu(session);
+    }
+
+    std::shared_ptr<const ConsumptionInputs> CaptureDetailedInputs(const SceneSession& session)
+    {
+        return CaptureConsumptionInputs(detail::SceneSessionTestAccess::Read(session), true);
+    }
+
     FrustumInputs CaptureFrustumInputs(const SceneSession& session)
     {
         // Freeze the same FP32 scalars that the next publication serializes, including
