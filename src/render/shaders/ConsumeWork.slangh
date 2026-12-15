@@ -1,0 +1,144 @@
+#include "GeometryAccess.slangh"
+
+[[vk::binding(0, 1)]]
+ConstantBuffer<SceneAbi::SceneViewConstants> view : register(b0, space1);
+[[vk::push_constant]]
+ConstantBuffer<SceneAbi::ConsumeWorkIndices> indices : register(b1, space1);
+
+bool InWorkPrefix(uint index, out uint effectiveCount)
+{
+    effectiveCount = 0;
+    if (index >= indices.capacity)
+    {
+        return false;
+    }
+    let bucket =
+        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkBucket>(indices.bucket);
+    effectiveCount = bucket[0].effectiveCount;
+    // Reject a corrupt bucket rather than converting it to an apparently valid full list.
+    return effectiveCount <= indices.capacity && index < effectiveCount;
+}
+
+SceneAbi::WorkItem LoadWorkItem(uint index)
+{
+    let items = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkItem>(indices.items);
+    return items[index];
+}
+
+struct WorkQuery
+{
+    SceneAbi::WorkCheck check;
+    SceneAbi::InstanceRecord instance;
+    ResolvedGeometry geometry;
+};
+
+uint ReadWorkGeometry(SceneAbi::WorkItem item, ByteAddressBuffer storage, out WorkQuery query)
+{
+    query = (WorkQuery)0;
+    query.check.instanceSlot = item.instanceSlot;
+    query.check.instanceGeneration = item.instanceGeneration;
+    query.check.sectionIndex = item.sectionIndex;
+    query.check.geometryGeneration = item.geometryGeneration;
+    let scene = view.scene;
+    if (item.instanceSlot >= scene.instanceCapacity || item.instanceGeneration == 0)
+    {
+        return SceneAbi::kWorkInvalidInstance;
+    }
+    let instances =
+        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::InstanceRecord>(scene.instances);
+    query.instance = instances[item.instanceSlot];
+    if (query.instance.generation != item.instanceGeneration ||
+        (query.instance.flags & SceneAbi::kRasterEnabled) == 0)
+    {
+        return SceneAbi::kWorkInvalidInstance;
+    }
+    query.check.geometrySlot = query.instance.geometrySlot;
+    if (item.geometryGeneration == 0 ||
+        item.geometryGeneration != query.instance.geometryGeneration)
+    {
+        return SceneAbi::kWorkInvalidGeometry;
+    }
+    if (!ReadGeometry(scene, query.instance, storage, view.geometryStorageBytes, query.geometry))
+    {
+        return SceneAbi::kWorkInvalidGeometry;
+    }
+    return SceneAbi::kWorkSuccess;
+}
+
+uint ReadWorkTriangle(ByteAddressBuffer storage, uint section, inout WorkQuery query)
+{
+    let scene = view.scene;
+    let status = ResolveGeometry(scene, query.geometry, view.geometryStorageBytes);
+    if (status != SceneAbi::kWorkSuccess)
+    {
+        return status;
+    }
+    uint2 range;
+    if (!LoadSection(storage, query.geometry, section, range))
+    {
+        return SceneAbi::kWorkSectionRange;
+    }
+    query.check.firstTriangle = range.x;
+    query.check.triangleCount = range.y;
+    SceneAbi::MaterialRecord material;
+    if (!ResolveMaterial(scene, query.instance, section, query.check.materialSlot, material))
+    {
+        return SceneAbi::kWorkInvalidMaterial;
+    }
+    query.check.mapSlot = query.instance.materialMapBase + section;
+    query.check.materialGeneration = material.generation;
+
+    // The final corner must be representable before forming even the first index address.
+    const uint lastTriangle =
+        (0xffffffffu - (SceneAbi::kTriangleCorners - 1)) / SceneAbi::kTriangleCorners;
+    if (range.x > lastTriangle)
+    {
+        return SceneAbi::kWorkIndexRange;
+    }
+    let first = range.x * SceneAbi::kTriangleCorners;
+    if (!LoadIndex(storage, query.geometry, first, query.check.index0))
+    {
+        return SceneAbi::kWorkIndexRange;
+    }
+    if (!LoadIndex(storage, query.geometry, first + 1, query.check.index1))
+    {
+        return SceneAbi::kWorkIndexRange;
+    }
+    if (!LoadIndex(storage, query.geometry, first + 2, query.check.index2))
+    {
+        return SceneAbi::kWorkIndexRange;
+    }
+    return SceneAbi::kWorkSuccess;
+}
+
+uint ReadWorkPosition(ByteAddressBuffer storage, inout WorkQuery query)
+{
+    float3 position;
+    if (!LoadPosition(storage, query.geometry, query.check.index0, position))
+    {
+        return SceneAbi::kWorkPositionRange;
+    }
+    query.check.localPosition = float4(position, 1);
+    if (any((asuint(position) & 0x7fffffffu) >= 0x7f800000u))
+    {
+        return SceneAbi::kWorkNonFinitePosition;
+    }
+    query.check.worldPosition = mul(query.instance.objectToWorld, query.check.localPosition);
+    if (any((asuint(query.check.worldPosition) & 0x7fffffffu) >= 0x7f800000u))
+    {
+        return SceneAbi::kWorkNonFinitePosition;
+    }
+    return SceneAbi::kWorkSuccess;
+}
+
+void WriteWorkCheck(uint index, SceneAbi::WorkCheck check)
+{
+    let checks = OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkCheck>(indices.checks);
+    checks[index] = check;
+    if (check.status != SceneAbi::kWorkSuccess)
+    {
+        let diagnostics = OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkDiagnostics>(
+            indices.diagnostics);
+        InterlockedAdd(diagnostics[0].invalidWorkItems, 1);
+    }
+}

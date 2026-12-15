@@ -19,8 +19,16 @@ namespace origo::render::test
 
     struct WorkBarrierFailure final : std::runtime_error
     {
-        WorkBarrierFailure(const SceneGraphDiagnostics& snapshot, WorkDependency required);
+        enum class Kind
+        {
+            MissingVisibility,
+            WrongContent
+        };
+
+        WorkBarrierFailure(const SceneGraphDiagnostics& snapshot, WorkDependency required,
+                           Kind kind = Kind::MissingVisibility);
         WorkDependency dependency;
+        Kind kind;
     };
 
     void CheckWorkGraph(const FixedWorkSubmission& frame);

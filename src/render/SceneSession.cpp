@@ -152,7 +152,8 @@ namespace origo::render
             return m_Impl->SubmitView(request);
         }
         return m_Impl->SubmitView(request,
-                                  detail::GeometryWork{.compact = m_Impl->gpu->GetCompactWork(),
+                                  detail::GeometryWork{.layout = detail::WorkLayout::Statistics,
+                                                       .compact = m_Impl->gpu->GetCompactWork(),
                                                        .request = *request.geometryWork});
     }
 

@@ -2,6 +2,8 @@
 #include <origo/render/test/FrustumReference.h>
 
 #include "AppendInspection.h"
+#include "ConsumptionInspection.h"
+#include "ConsumptionReference.h"
 #include "SceneSessionImpl.h"
 #include "SceneShaderTarget.h"
 #include "WorkGraphChecks.h"
@@ -10,6 +12,8 @@
 #include <SceneTestShaders/BuildFixedWork.h>
 #include <SceneTestShaders/ClearCompactWork.h>
 #include <SceneTestShaders/ClearFixedWork.h>
+#include <SceneTestShaders/ClearWorkChecks.h>
+#include <SceneTestShaders/ConsumeWork.h>
 #include <origo/core/BinaryFile.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
@@ -300,6 +304,23 @@ namespace origo::render::test
         m_Record = load("AppendWork.orsc", {append::kProgramId, append::kLayoutSignature},
                         append::kDefaultVariantId, sizeof(SceneAbi::SceneViewConstants),
                         sizeof(SceneAbi::AppendWorkIndices));
+        namespace checks = shader::ids::SceneTestShaders::ClearWorkChecks;
+        namespace consume = shader::ids::SceneTestShaders::ConsumeWork;
+        const auto clearChecks = [&](uint64_t variant)
+        {
+            return load("ClearWorkChecks.orsc", {checks::kProgramId, checks::kLayoutSignature},
+                        variant, 0, sizeof(SceneAbi::ClearWorkChecksIndices));
+        };
+        const auto consumer = [&](uint64_t variant)
+        {
+            return load("ConsumeWork.orsc", {consume::kProgramId, consume::kLayoutSignature},
+                        variant, sizeof(SceneAbi::SceneViewConstants),
+                        sizeof(SceneAbi::ConsumeWorkIndices));
+        };
+        m_ClearChecks = clearChecks(checks::kDefaultVariantId);
+        m_ClearTracedChecks = clearChecks(checks::kTraceVariantId);
+        m_Consume = consumer(consume::kDefaultVariantId);
+        m_Trace = consumer(consume::kTraceVariantId);
     }
 
     void FixedWorkFixture::Run(RenderScene& scene, const SceneShaderArtifacts& shaders,
@@ -366,7 +387,8 @@ namespace origo::render::test
     std::shared_ptr<RetainedWorkList> FixedWorkFixture::CreateList(uint32_t entries) const
     {
         const rhi::BufferDesc desc{kItemBytes * entries, rhi::MemoryUsage::GpuOnly,
-                                   rhi::BufferUsage::ShaderReadWrite |
+                                   rhi::BufferUsage::ShaderRead |
+                                       rhi::BufferUsage::ShaderReadWrite |
                                        rhi::BufferUsage::CopySource};
         return std::make_shared<RetainedWorkList>(
             desc, std::get<rhi::OwnedBuffer>(m_Device.CreateBuffer(desc)));
@@ -375,12 +397,20 @@ namespace origo::render::test
     std::variant<SceneViewReceipt, SceneSessionError>
     FixedWorkFixture::Submit(SceneSession& session, const SceneViewRequest& request,
                              FixedWorkMode mode, CompactOptions options,
-                             std::shared_ptr<const AppendInspection>* inspection) const
+                             std::shared_ptr<const AppendInspection>* inspection,
+                             std::shared_ptr<detail::WorkConsumptionResult>* consumption) const
     {
+        Require((!options.consume || ComparesCompact(mode)) &&
+                    (!options.traceLoads || options.consume) &&
+                    (options.fault == ConsumptionFault::None || options.traceLoads),
+                "Consumer inspection requires a traced comparison");
         const auto& pipeline = mode == FixedWorkMode::Fallbacks  ? m_Fallbacks
                                : mode == FixedWorkMode::TopFirst ? m_TopFirst
                                                                  : m_Build;
         detail::GeometryWork work{
+            .layout = options.consume         ? detail::WorkLayout::Detailed
+                      : ComparesCompact(mode) ? detail::WorkLayout::Comparison
+                                              : detail::WorkLayout::Fixed,
             .fixed = detail::FixedGeometryWork{m_Clear.GetHandle(), pipeline.GetHandle()},
             .request = {.frustumCulling =
                             mode != FixedWorkMode::All && mode != FixedWorkMode::CompareAll,
@@ -437,14 +467,26 @@ namespace origo::render::test
                         !options.invalidSlot && !options.retained && !options.preserve,
                     "Compact options require a comparison dispatch");
         }
-        auto result = detail::SceneSessionTestAccess::Submit(session, request, work);
+        std::shared_ptr<detail::WorkConsumptionResult> checks;
+        if (options.consume)
+        {
+            checks = std::make_shared<detail::WorkConsumptionResult>();
+            work.consumer = detail::WorkConsumer{
+                (options.traceLoads ? m_ClearTracedChecks : m_ClearChecks).GetHandle(),
+                (options.traceLoads ? m_Trace : m_Consume).GetHandle(), checks,
+                ConsumptionLayout(options), static_cast<uint32_t>(options.fault)};
+        }
+        auto result = detail::SceneSessionTestAccess::Submit(session, request, std::move(work));
+        const auto* receipt = std::get_if<SceneViewReceipt>(&result);
+        const bool granted =
+            receipt && receipt->geometryWorkStatus == GeometryWorkObservationStatus::Submitted;
+        if (consumption)
+        {
+            *consumption = granted ? std::move(checks) : nullptr;
+        }
         if (inspection)
         {
-            const auto* receipt = std::get_if<SceneViewReceipt>(&result);
-            *inspection =
-                receipt && receipt->geometryWorkStatus == GeometryWorkObservationStatus::Submitted
-                    ? std::move(evidence)
-                    : nullptr;
+            *inspection = granted ? std::move(evidence) : nullptr;
         }
         return result;
     }
@@ -457,16 +499,29 @@ namespace origo::render::test
                                                       CompactOptions options) const
     {
         std::shared_ptr<const AppendInspection> inspection;
+        std::shared_ptr<detail::WorkConsumptionResult> consumption;
+        auto inputs = options.consume
+                          ? CaptureConsumptionInputs(detail::SceneSessionTestAccess::Read(session),
+                                                     mode == FixedWorkMode::CompareFrustum)
+                          : nullptr;
         auto submitted =
             Submit(session, {.view = view, .probes = probes, .includeGraphDiagnostics = true}, mode,
-                   options, &inspection);
+                   options, &inspection, &consumption);
         const auto& frame = std::get<SceneViewReceipt>(submitted);
         const auto& receipt = frame.publication;
         Require(frame.geometryWorkStatus == GeometryWorkObservationStatus::Submitted &&
                     !receipt.observationDiagnostic && frame.raster.draws == draws,
                 "Unexpected observation status or direct draw count");
-        FixedWorkSubmission submission{receipt, frame.raster, view,    mode,
-                                       maps,    capacity,     options, std::move(inspection)};
+        FixedWorkSubmission submission{receipt,
+                                       frame.raster,
+                                       view,
+                                       mode,
+                                       maps,
+                                       capacity,
+                                       options,
+                                       std::move(inspection),
+                                       std::move(inputs),
+                                       std::move(consumption)};
         CheckWorkGraph(submission);
         std::cout << "Direct draws=" << frame.raster.draws << " tableBytes=" << receipt.uploadBytes
                   << " geometryBytes=" << frame.raster.geometryUploadBytes
@@ -501,38 +556,35 @@ namespace origo::render::test
             const auto& request = submissions[i];
             const auto& receipt = request.publication;
             const auto& view = request.view;
-            if (const auto* failure = std::get_if<SceneSessionError>(&result.value))
-            {
-                if (const auto* error = std::get_if<GeometryWorkError>(&failure->cause))
-                {
-                    throw std::runtime_error(
-                        std::format("Sequence {}: {}.{} is {} (expected {})", receipt.sequence,
-                                    error->resource, error->field, error->actual, error->expected));
-                }
-                throw std::runtime_error("Work observation failed");
-            }
-            auto& data = std::get<GeometryWorkData>(result.value);
-            Require(result.publication.sequence == receipt.sequence &&
-                        result.publication.sceneId == receipt.sceneId &&
-                        result.publication.revision == receipt.revision &&
-                        result.view.extent == view.extent &&
-                        result.publication.point.GetValue() == receipt.point.GetValue() &&
-                        queue.Owns(receipt.point) && queue.Owns(result.publication.point) &&
-                        data.statistics.has_value() == ComparesCompact(request.mode) &&
-                        data.list.has_value() == data.statistics.has_value() &&
-                        std::get<rhi::CompletionStatus>(queue.Query(result.publication.point)) ==
-                            rhi::CompletionStatus::Completed &&
-                        result.view.worldToView == view.worldToView &&
-                        result.view.verticalFovRadians == view.verticalFovRadians &&
-                        result.view.nearPlaneMeters == view.nearPlaneMeters &&
-                        result.view.clearColor == view.clearColor &&
-                        MatchesLight(view, result.view) &&
-                        MatchesProjection(view, result.worldToClip),
-                    "Frozen submission identity or projection differs from the reference");
+            Require(
+                result.publication.sequence == receipt.sequence &&
+                    result.publication.sceneId == receipt.sceneId &&
+                    result.publication.revision == receipt.revision &&
+                    result.view.extent == view.extent &&
+                    result.publication.point.GetValue() == receipt.point.GetValue() &&
+                    queue.Owns(receipt.point) && queue.Owns(result.publication.point) &&
+                    result.materialMapCapacity == request.maps &&
+                    result.capacity == (ComparesCompact(request.mode)
+                                            ? request.options.capacity.value_or(request.maps)
+                                            : 0u) &&
+                    result.request.capacity == request.options.capacity &&
+                    result.request.frustumCulling == (request.mode != FixedWorkMode::All &&
+                                                      request.mode != FixedWorkMode::CompareAll) &&
+                    std::get<rhi::CompletionStatus>(queue.Query(result.publication.point)) ==
+                        rhi::CompletionStatus::Completed &&
+                    result.view.worldToView == view.worldToView &&
+                    result.view.verticalFovRadians == view.verticalFovRadians &&
+                    result.view.nearPlaneMeters == view.nearPlaneMeters &&
+                    result.view.clearColor == view.clearColor && MatchesLight(view, result.view) &&
+                    MatchesProjection(view, result.worldToClip),
+                "Frozen submission identity or projection differs from the reference");
+            auto& data = DeliveredWork(queue, request, result);
             const auto records = request.inspection
                                      ? request.inspection->Reservations(queue, receipt)
                                      : std::span<const WorkReservation>{};
-            Require(data.fixed.value().size() == request.maps &&
+            Require(data.statistics.has_value() == ComparesCompact(request.mode) &&
+                        data.list.has_value() == data.statistics.has_value() &&
+                        data.fixed.value().size() == request.maps &&
                         (!data.list ||
                          data.list->size() == request.options.capacity.value_or(request.maps)) &&
                         bool(request.inspection) ==
@@ -549,6 +601,10 @@ namespace origo::render::test
             {
                 observations.back().compact =
                     ObservedWork::Compact{*data.statistics, std::move(*data.list)};
+            }
+            if (request.options.consume)
+            {
+                CheckConsumptionEvidence(request, observations.back());
             }
         }
         for (size_t i = 0; i < probes.size(); ++i)

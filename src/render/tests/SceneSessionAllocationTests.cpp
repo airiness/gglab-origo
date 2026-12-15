@@ -61,8 +61,9 @@ namespace
         const bool compact = test::ComparesCompact(mode);
         const auto capacity = options.capacity.value_or(1);
         const uint64_t recordBytes = options.record ? 16ull * instanceCapacity : 0;
+        const uint64_t checkBytes = options.consume ? sizeof(SceneAbi::WorkCheck) * capacity : 0;
         const uint64_t workBytes = statistics ? 48
-                                   : compact  ? 64 + 16 * capacity + recordBytes
+                                   : compact  ? 64 + 16 * capacity + recordBytes + checkBytes
                                               : 16;
         auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders, 1024,
                                                  {.maxOutstandingBytes = workBytes}));
@@ -179,6 +180,19 @@ namespace
                                                      1, capacity, 1 - capacity, 1 - capacity}));
             backend.SetReadbackBytes(
                 ids.diagnostics, core::Bytes(SceneAbi::WorkDiagnostics{0, 0, value.serialLow, 0}));
+            if (checkBytes)
+            {
+                const SceneAbi::WorkCheck check{.instanceGeneration = item.instanceGeneration,
+                                                .geometryGeneration = item.geometryGeneration,
+                                                .materialGeneration = material.GetGeneration(),
+                                                .triangleCount = 1,
+                                                .index1 = 1,
+                                                .index2 = 2,
+                                                .status = SceneAbi::kWorkSuccess,
+                                                .localPosition = {{0, 0, 0, 1}},
+                                                .worldPosition = {{0, 0, 0, 1}}};
+                backend.SetReadbackBytes(ids.checks, core::Bytes(check));
+            }
             if (options.record)
             {
                 std::vector<SceneTestAbi::WorkReservation> records(
@@ -199,6 +213,7 @@ namespace
                                                  delivery);
             // A larger slot count isolates evidence preparation from the one-item fixed/list arrays.
             counter.FailNextAllocationOfSize(statistics             ? sizeof(GeometryWorkResult)
+                                             : checkBytes           ? checkBytes
                                              : instanceCapacity > 1 ? recordBytes
                                                                     : sizeof(GeometryWorkItem));
             return session->Poll();
@@ -273,5 +288,6 @@ int main(int argc, char** argv)
     }
     CheckHandoff(programs, argv[2], FixedWorkMode::CompareAll, {.capacity = 1, .record = true}, 3);
     CheckHandoff(programs, argv[2], FixedWorkMode::CompareAll, {}, 1, true);
+    CheckHandoff(programs, argv[2], FixedWorkMode::CompareAll, {.consume = true});
     return EXIT_SUCCESS;
 }

@@ -32,6 +32,20 @@ namespace SceneAbi
     static const ORIGO_SCENE_UINT kAddressValid = 1;
     static const ORIGO_SCENE_UINT kAddressHasNormals = 2;
 
+    static const ORIGO_SCENE_UINT kWorkUnwritten = 0;
+    static const ORIGO_SCENE_UINT kWorkSuccess = 1;
+    static const ORIGO_SCENE_UINT kWorkDirectoryGeneration = 2;
+    static const ORIGO_SCENE_UINT kWorkInvalidAddress = 3;
+    static const ORIGO_SCENE_UINT kWorkDirectoryOverlap = 4;
+    static const ORIGO_SCENE_UINT kWorkPositionRange = 5;
+    static const ORIGO_SCENE_UINT kWorkSectionRange = 6;
+    static const ORIGO_SCENE_UINT kWorkInvalidInstance = 7;
+    static const ORIGO_SCENE_UINT kWorkInvalidGeometry = 8;
+    static const ORIGO_SCENE_UINT kWorkBlockRange = 9;
+    static const ORIGO_SCENE_UINT kWorkInvalidMaterial = 10;
+    static const ORIGO_SCENE_UINT kWorkIndexRange = 11;
+    static const ORIGO_SCENE_UINT kWorkNonFinitePosition = 12;
+
     // Byte layout of the raw geometry view. The directory precedes aligned mesh blocks.
     static const ORIGO_SCENE_UINT kGeometryAddressStrideBytes = 32;
     static const ORIGO_SCENE_UINT kGeometryStreamsOffsetBytes = 16;
@@ -95,6 +109,28 @@ namespace SceneAbi
         ORIGO_SCENE_UINT invalidWorkItems;
         ORIGO_SCENE_UINT observedSequenceLow;
         ORIGO_SCENE_UINT observedSequenceHigh;
+    };
+
+    ORIGO_SCENE_SHARED(WorkCheck)
+    {
+        ORIGO_SCENE_UINT instanceSlot;
+        ORIGO_SCENE_UINT instanceGeneration;
+        ORIGO_SCENE_UINT sectionIndex;
+        ORIGO_SCENE_UINT mapSlot;
+        ORIGO_SCENE_UINT geometrySlot;
+        ORIGO_SCENE_UINT geometryGeneration;
+        ORIGO_SCENE_UINT materialSlot;
+        ORIGO_SCENE_UINT materialGeneration;
+        ORIGO_SCENE_UINT firstTriangle;
+        ORIGO_SCENE_UINT triangleCount;
+        ORIGO_SCENE_UINT index0;
+        ORIGO_SCENE_UINT index1;
+        ORIGO_SCENE_UINT index2;
+        ORIGO_SCENE_UINT status;
+        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT padding1;
+        ORIGO_SCENE_FLOAT4 localPosition;
+        ORIGO_SCENE_FLOAT4 worldPosition;
     };
 
     ORIGO_SCENE_SHARED(GeometryAddress)
@@ -212,6 +248,26 @@ namespace SceneAbi
         ORIGO_SCENE_UINT bucket;
         ORIGO_SCENE_UINT capacity;
         ORIGO_SCENE_UINT padding;
+    };
+
+    ORIGO_SCENE_SHARED(ClearWorkChecksIndices)
+    {
+        ORIGO_SCENE_UINT checks;
+        ORIGO_SCENE_UINT capacity;
+        ORIGO_SCENE_UINT loads;
+        ORIGO_SCENE_UINT padding;
+    };
+
+    ORIGO_SCENE_SHARED(ConsumeWorkIndices)
+    {
+        ORIGO_SCENE_UINT geometryData;
+        ORIGO_SCENE_UINT items;
+        ORIGO_SCENE_UINT bucket;
+        ORIGO_SCENE_UINT checks;
+        ORIGO_SCENE_UINT diagnostics;
+        ORIGO_SCENE_UINT capacity;
+        ORIGO_SCENE_UINT loads;
+        ORIGO_SCENE_UINT inspectionParameter;
     };
 
     ORIGO_SCENE_SHARED(SceneViewConstants)

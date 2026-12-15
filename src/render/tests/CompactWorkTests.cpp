@@ -1,5 +1,6 @@
 #include "CompactWorkTests.h"
 
+#include "ConsumptionReference.h"
 #include "consumer/SceneTestSupport.h"
 #include "shaders/FixedWorkLayout.h"
 
@@ -8,14 +9,34 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <format>
 #include <iostream>
 #include <string>
+#include <utility>
 
 namespace origo::render::test
 {
     namespace
     {
         using core::Require;
+
+        struct Comparison
+        {
+            bool record;
+            bool consume;
+        };
+
+        // Keep the Append-only controls. Trace list loads and reservations in the same dispatch
+        // sequence, and also run the ordinary producer and consumer without either trace.
+        constexpr Comparison kComparisons[] = {
+            {false, false}, {true, false}, {false, true}, {true, true}};
+
+        constexpr uint64_t TracedBytes(uint32_t maps, uint32_t recordedInstances = 0)
+        {
+            // C = M. Add one check sentinel, C load records and optional Append reservations.
+            return 48 + 16ull * maps + 112ull * maps + 96 + 16ull * maps +
+                   16ull * recordedInstances;
+        }
 
         glm::mat4 Place(float x = 0)
         {
@@ -59,7 +80,7 @@ namespace origo::render::test
                 }
             }
             work.Run(
-                scene, shaders, 2048, {maps * 32ull + 48 + 16ull * instances},
+                scene, shaders, 2048, {TracedBytes(maps, instances)},
                 [&](SceneSession& session)
                 {
                     for (const auto mode :
@@ -101,12 +122,15 @@ namespace origo::render::test
                         const auto inputs = CaptureFrustumInputs(session);
                         for (const auto c : {0u, 1u, 63u, 64u, 65u, 127u, 128u, 129u, 130u})
                         {
-                            for (const bool record : {false, true})
+                            for (const auto [record, consume] : kComparisons)
                             {
                                 const auto result =
                                     work.Observe(session, view, instances, maps, maps,
                                                  FixedWorkMode::CompareFrustum,
-                                                 {.capacity = c, .record = record});
+                                                 {.capacity = c,
+                                                  .record = record,
+                                                  .consume = consume,
+                                                  .traceLoads = consume && record});
                                 CheckFrustumResult(inputs, result);
                                 const auto& compact = *result.compact;
                                 Require(compact.requestedCount == maps &&
@@ -270,17 +294,20 @@ namespace origo::render::test
                           << " legal=" << counts[c] << '\n';
                 strings *= alphabet.size();
             }
-            work.Run(scene, shaders, 1024, {288},
+            work.Run(scene, shaders, 1024, {TracedBytes(6, 3)},
                      [&](SceneSession& session)
                      {
                          const auto inputs = CaptureFrustumInputs(session);
                          for (uint32_t c = 0; c <= 6; ++c)
                          {
-                             for (bool record : {false, true})
+                             for (const auto [record, consume] : kComparisons)
                              {
                                  const auto result =
                                      work.Observe(session, view, 3, 6, 6, FixedWorkMode::CompareAll,
-                                                  {.capacity = c, .record = record});
+                                                  {.capacity = c,
+                                                   .record = record,
+                                                   .consume = consume,
+                                                   .traceLoads = consume && record});
                                  CheckAllResult(inputs, result);
                                  Require(std::ranges::find(legal[c], result.compact->list) !=
                                              legal[c].end(),
@@ -302,7 +329,7 @@ namespace origo::render::test
             constexpr uint32_t kInstances = 3;
             constexpr uint32_t kMaps = 6;
             constexpr uint32_t kDemand = 4;
-            constexpr uint64_t kGuardedRecordBytes = 304;
+            constexpr uint64_t kGuardedRecordBytes = TracedBytes(kMaps, kInstances) + 16;
             auto scene = Take(RenderScene::Create({kInstances, 1, 1, kMaps}), "Create scene");
             const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}), "Create material");
             const auto mesh = AddSections(scene, material, 2);
@@ -318,9 +345,13 @@ namespace origo::render::test
                     const auto publish = [&](uint32_t draws)
                     {
                         const auto frozen = CaptureFrustumInputs(session);
-                        const auto result = work.Observe(session, view, kInstances, kMaps, draws,
-                                                         FixedWorkMode::CompareAll);
-                        CheckAllResult(frozen, result);
+                        for (const bool consume : {false, true})
+                        {
+                            const auto result = work.Observe(
+                                session, view, kInstances, kMaps, draws, FixedWorkMode::CompareAll,
+                                {.consume = consume, .traceLoads = consume});
+                            CheckAllResult(frozen, result);
+                        }
                     };
                     publish(kMaps);
                     for (const auto id : original)
@@ -339,13 +370,17 @@ namespace origo::render::test
                     work.CheckStatistics(session, view, {.capacity = 3});
                     for (uint32_t c = 0; c <= kMaps; ++c)
                     {
-                        for (bool record : {false, true})
+                        for (const auto [record, consume] : kComparisons)
                         {
-                            std::cout << "Mixed truncation C=" << c << " record=" << record << '\n';
-                            const auto result =
-                                work.Observe(session, view, kInstances, kMaps, kMaps,
-                                             FixedWorkMode::CompareFrustum,
-                                             {.capacity = c, .record = record, .guard = true});
+                            std::cout << "Mixed truncation C=" << c << " record=" << record
+                                      << " consume=" << consume << '\n';
+                            const auto result = work.Observe(session, view, kInstances, kMaps,
+                                                             kMaps, FixedWorkMode::CompareFrustum,
+                                                             {.capacity = c,
+                                                              .record = record,
+                                                              .guard = !consume || c != 0,
+                                                              .consume = consume,
+                                                              .traceLoads = consume && record});
                             const auto& compact = result.compact.value();
                             const auto kept = std::min(c, kDemand);
                             Require(compact.testedInstances == 3 && compact.passedInstances == 2 &&
@@ -367,6 +402,131 @@ namespace origo::render::test
                             }
                         }
                     }
+                });
+        }
+
+        void CheckConsumerFaults(const FixedWorkFixture& work, SceneSession& session,
+                                 const FrustumInputs& frozen, const FixedWorkSubmission& frame)
+        {
+            const auto observe = [&](ConsumptionFault fault)
+            {
+                return work.Observe(session, frame.view, 1, 2, 2, FixedWorkMode::CompareAll,
+                                    {.consume = true, .traceLoads = true, .fault = fault});
+            };
+            for (const auto fault :
+                 {ConsumptionFault::DirectoryGeneration, ConsumptionFault::InvalidAddress,
+                  ConsumptionFault::DirectoryOverlap, ConsumptionFault::PositionRange,
+                  ConsumptionFault::SectionRange})
+            {
+                const auto control = observe(ConsumptionFault::None);
+                CheckAllResult(frozen, control);
+                const auto failed = observe(fault);
+                const auto& good = *control.compact;
+                const auto& bad = *failed.compact;
+                // One two-section block has only one legal ordering. The consumer must leave
+                // every producer result intact, including this submission's own root sequence.
+                Require(failed.publication.sceneId == frozen.sceneId &&
+                            failed.publication.revision == frozen.revision &&
+                            bad.observedSequence == failed.publication.sequence &&
+                            failed.fixed == control.fixed && bad.list == good.list &&
+                            bad.testedInstances == good.testedInstances &&
+                            bad.passedInstances == good.passedInstances &&
+                            bad.requestedCount == good.requestedCount &&
+                            bad.effectiveCount == good.effectiveCount &&
+                            bad.droppedCount == good.droppedCount &&
+                            bad.overflow == good.overflow &&
+                            bad.invalidInputs == good.invalidInputs &&
+                            bad.numericFallbacks == good.numericFallbacks &&
+                            bad.effectiveCount == 2 && bad.invalidWorkItems == bad.effectiveCount,
+                        "Consumer fault changed generation or lost per-item failures");
+                const auto& first = failed.checks.front();
+                std::cout << std::format(
+                    "Consumer fault={} control/failed={}/{} R/E/invalid={}/{}/{} "
+                    "check[0] status={} key={}:{} geometry={}:{} map={} material={}:{} "
+                    "triangle={}/{} indices={},{},{} local.w={} world.w={}\n",
+                    static_cast<uint32_t>(fault), control.publication.sequence,
+                    failed.publication.sequence, bad.requestedCount, bad.effectiveCount,
+                    bad.invalidWorkItems, first.status, first.instanceSlot, first.sectionIndex,
+                    first.geometrySlot, first.geometryGeneration, first.mapSlot, first.materialSlot,
+                    first.materialGeneration, first.firstTriangle, first.triangleCount,
+                    first.index0, first.index1, first.index2, first.localPosition.w,
+                    first.worldPosition.w);
+                ExpectConsumptionDifference(*frame.inputs, failed, "status");
+            }
+
+            const auto duplicate = observe(ConsumptionFault::DuplicateLoad);
+            CheckAllResult(frozen, duplicate);
+            Require(duplicate.loads.at(0) == 2 && duplicate.loads.at(1) == 1,
+                    "Expected exactly one extra list load at index zero");
+            ExpectFailure("duplicate list load", [&] { CheckLoadCounts(duplicate); });
+        }
+
+        void CheckDelayedRebind(const SceneShaderArtifacts& shaders, const FixedWorkFixture& work)
+        {
+            auto scene = Take(RenderScene::Create({1, 2, 2, 2}), "Create rebind scene");
+            const auto red = Take(scene.CreateMaterial({{1, 0, 0, 1}}), "Create red material");
+            const auto blue = Take(scene.CreateMaterial({{0, 0, 1, 1}}), "Create blue material");
+            const auto a = AddSections(scene, red, 2);
+            const std::array positions{glm::vec3{-2, -1, 0}, glm::vec3{2, -1, 0},
+                                       glm::vec3{2, 1, 0}, glm::vec3{-2, 1, 0}};
+            constexpr std::array indices{3u, 2u, 1u, 0u, 1u, 2u, 2u, 1u, 3u};
+            const std::array sections{GeometrySection{0, 2, blue}, GeometrySection{2, 1, blue}};
+            const auto b = Take(scene.CreateGeometry({4, 3, {-2, -1, 0}, {2, 1, 0}, sections},
+                                                     {positions, indices}),
+                                "Create alternate geometry");
+            Require(a.GetSlot() != b.GetSlot() && a.GetGeneration() &&
+                        a.GetGeneration() == b.GetGeneration(),
+                    "Rebind must preserve geometry generation but change slots");
+            const auto instance = Take(scene.CreateInstance({a, Place(0.5f)}), "Create instance");
+            work.Run(
+                scene, shaders, 1024, {2 * TracedBytes(2)},
+                [&](SceneSession& session)
+                {
+                    SceneViewDesc view{.extent = {32, 32}};
+                    const auto submit = [&]
+                    {
+                        return work.SubmitFrame(session, view, 1, 2, 2, FixedWorkMode::CompareAll,
+                                                {}, {.consume = true, .traceLoads = true});
+                    };
+                    const auto original = CaptureFrustumInputs(session);
+                    auto first = submit();
+                    Require(!scene.SetInstanceGeometry(instance, b), "Rebind instance");
+                    view.worldToView[3].x = 0.25f;
+                    const auto rebound = CaptureFrustumInputs(session);
+                    const std::array frames{std::move(first), submit()};
+                    auto results = work.Collect(session, frames);
+                    CheckAllResult(original, results[0]);
+                    CheckAllResult(rebound, results[1]);
+                    const auto& oldFrame = results[0].publication;
+                    const auto& newFrame = results[1].publication;
+                    Require(oldFrame.sceneId == newFrame.sceneId &&
+                                oldFrame.revision < newFrame.revision &&
+                                oldFrame.sequence < newFrame.sequence &&
+                                oldFrame.point.GetValue() < newFrame.point.GetValue() &&
+                                results[0].view.worldToView != results[1].view.worldToView &&
+                                results[0].compact->list == results[1].compact->list,
+                            "Expected distinct receipts and views with identical work keys");
+                    for (size_t i = 0; i < results.size(); ++i)
+                    {
+                        const auto& result = results[i];
+                        const auto& sample = result.checks.front();
+                        std::cout << std::format(
+                            "Rebind sequence={} viewX={} key={}:{}:{} geometry={}:{} "
+                            "map={} material={}:{} triangle={}/{} indices={},{},{} "
+                            "local=({},{},{},{}) world=({},{},{},{})\n",
+                            result.publication.sequence, result.view.worldToView[3].x,
+                            sample.instanceSlot, sample.instanceGeneration, sample.sectionIndex,
+                            sample.geometrySlot, sample.geometryGeneration, sample.mapSlot,
+                            sample.materialSlot, sample.materialGeneration, sample.firstTriangle,
+                            sample.triangleCount, sample.index0, sample.index1, sample.index2,
+                            sample.localPosition.x, sample.localPosition.y, sample.localPosition.z,
+                            sample.localPosition.w, sample.worldPosition.x, sample.worldPosition.y,
+                            sample.worldPosition.z, sample.worldPosition.w);
+                        ExpectConsumptionDifference(*frames[1 - i].inputs, result, "geometrySlot");
+                    }
+                    std::swap(results[0].checks[0], results[0].checks[1]);
+                    ExpectConsumptionDifference(*frames[0].inputs, results[0], "sectionIndex");
+                    CheckConsumerFaults(work, session, rebound, frames[1]);
                 });
         }
 
@@ -440,5 +600,6 @@ namespace origo::render::test
         CheckPermutations(shaders, work);
         CheckHiddenReservation(shaders, work);
         CheckMixedTruncation(shaders, work);
+        CheckDelayedRebind(shaders, work);
     }
 }

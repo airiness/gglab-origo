@@ -42,7 +42,7 @@ get_target_property(sceneShaderProfiles origo_shader ORIGO_SHADER_PROFILES)
 if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
     target_sources(origo_render PRIVATE shaders/SceneTable.slangh shaders/Geometry.slang
         shaders/ObjectFrustum.slangh
-        shaders/AppendWork.slangh shaders/AppendWork.slang
+        shaders/AppendWork.slangh shaders/AppendWork.slang shaders/ConsumeWork.slangh
         shaders/ClearCompactWork.slang shaders/FinalizeWork.slang
         shaders/GeometryAccess.slangh shaders/ClearGeometry.slang
         shaders/Composite.slang)
@@ -53,6 +53,7 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
             SceneGeometry.cpp SceneGeometry.h SceneGpuPrograms.cpp ScenePasses.h
             FixedGeometryWork.cpp FixedGeometryWork.h GeometryWork.cpp GeometryWork.h
             GeometryWorkPlan.cpp GeometryWorkPlan.h CompactWorkInspection.h
+            WorkConsumption.cpp WorkConsumption.h
             SceneReadback.cpp SceneReadback.h
             SceneProbe.cpp SceneProbe.h PreparedSceneView.cpp PreparedSceneView.h
             SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
@@ -71,7 +72,7 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
         origo_source_tree(origo_render_session .)
     endif()
 else()
-    origo_exclude_sources(shaders/AppendWork.slangh shaders/AppendWork.slang
+    origo_exclude_sources(shaders/AppendWork.slangh shaders/AppendWork.slang shaders/ConsumeWork.slangh
         shaders/ClearCompactWork.slang shaders/FinalizeWork.slang)
 endif()
 if(NOT (sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE)
@@ -79,6 +80,7 @@ if(NOT (sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE
     origo_exclude_sources(SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp SceneGpuPrograms.cpp
         SceneGeometry.cpp SceneGeometry.h ScenePasses.h FixedGeometryWork.cpp FixedGeometryWork.h
         GeometryWork.cpp GeometryWork.h GeometryWorkPlan.cpp GeometryWorkPlan.h CompactWorkInspection.h
+        WorkConsumption.cpp WorkConsumption.h
         SceneReadback.cpp SceneReadback.h SceneProbe.cpp SceneProbe.h
         PreparedSceneView.cpp PreparedSceneView.h
         SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
@@ -101,6 +103,9 @@ else()
         tests/shaders/TableReadbackLayout.h tests/shaders/GeometryProbeLayout.h
         tests/FixedWorkFixture.cpp tests/WorkGraphChecks.cpp tests/WorkGraphChecks.h
         tests/AppendInspection.cpp tests/AppendInspection.h tests/WorkReadbackIds.h
+        tests/ConsumptionReference.cpp tests/ConsumptionReference.h
+        tests/ConsumptionInspection.cpp tests/ConsumptionInspection.h
+        tests/shaders/ClearWorkChecks.slang tests/shaders/ConsumeWork.slang
         tests/CompactWorkTests.cpp tests/CompactWorkTests.h tests/WorkReservations.cpp
         tests/FrustumTests.cpp tests/FrustumTests.h
         tests/FrustumReference.cpp tests/CompactWorkReference.cpp tests/support/include/origo/render/test/FrustumReference.h

@@ -3,6 +3,7 @@
 #include "CompactWorkInspection.h"
 #include "FixedGeometryWork.h"
 #include "SceneReadback.h"
+#include "WorkConsumption.h"
 
 #include <origo/render/SceneSession.h>
 
@@ -27,8 +28,10 @@ namespace origo::render::detail
 
     struct GeometryWork
     {
+        WorkLayout layout;
         std::optional<FixedGeometryWork> fixed;
         std::optional<CompactGeometryWork> compact;
+        std::optional<WorkConsumer> consumer;
         GeometryWorkRequest request;
         bool readback = false;
         GeometryWorkPlan plan{};
@@ -40,6 +43,7 @@ namespace origo::render::detail
         [[nodiscard]] std::optional<rhi::RhiError>
         AddPasses(rendergraph::Graph& graph, std::vector<rendergraph::ImportBinding>& imports,
                   ScenePasses& passes, SceneReadbackCopies& copies, rhi::Device& device,
-                  const PreparedSceneView& view) const;
+                  const PreparedSceneView& view,
+                  const std::optional<GeometrySource>& geometry) const;
     };
 }

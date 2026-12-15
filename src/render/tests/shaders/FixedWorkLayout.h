@@ -28,6 +28,14 @@ namespace SceneTestAbi
         ORIGO_WORK_UINT writtenSections;
     };
 
+    ORIGO_WORK_STRUCT(WorkLoad)
+    {
+        ORIGO_WORK_UINT count;
+        ORIGO_WORK_UINT instanceSlot;
+        ORIGO_WORK_UINT sectionIndex;
+        ORIGO_WORK_UINT instanceGeneration;
+    };
+
     static const ORIGO_WORK_UINT kGuardSlot = 0x13579bdf;
     static const ORIGO_WORK_UINT kGuardSection = 0x2468ace0;
     static const ORIGO_WORK_UINT kGuardInstanceGeneration = 0x76543210;

@@ -11,6 +11,8 @@
 #include <SceneTestShaders/BuildFixedWork.h>
 #include <SceneTestShaders/ClearCompactWork.h>
 #include <SceneTestShaders/ClearFixedWork.h>
+#include <SceneTestShaders/ClearWorkChecks.h>
+#include <SceneTestShaders/ConsumeWork.h>
 #include <SceneTestShaders/ProbeGeometry.h>
 #include <SceneShaders/ProbeScene.h>
 #include <SceneShaders/ScatterSceneTable.h>
@@ -34,11 +36,14 @@ namespace
     namespace ClearFixedWork = origo::shader::ids::SceneTestShaders::ClearFixedWork;
     namespace TestClear = origo::shader::ids::SceneTestShaders::ClearCompactWork;
     namespace TestAppend = origo::shader::ids::SceneTestShaders::AppendWork;
+    namespace ClearWorkChecks = origo::shader::ids::SceneTestShaders::ClearWorkChecks;
+    namespace ConsumeWork = origo::shader::ids::SceneTestShaders::ConsumeWork;
     static_assert(sizeof(SceneAbi::WorkCounts) == 16);
     static_assert(offsetof(SceneAbi::WorkCounts, requestedCount) == 8);
     static_assert(sizeof(SceneAbi::WorkBucket) == 16);
     static_assert(offsetof(SceneAbi::WorkBucket, overflow) == 12);
     static_assert(sizeof(SceneAbi::WorkDiagnostics) == 16);
+    static_assert(offsetof(SceneAbi::WorkDiagnostics, invalidWorkItems) == 4);
     static_assert(offsetof(SceneAbi::WorkDiagnostics, observedSequenceLow) == 8);
     static_assert(offsetof(SceneAbi::WorkDiagnostics, observedSequenceHigh) == 12);
     static_assert(offsetof(SceneAbi::AppendWorkIndices, frustumCulling) == 12);
@@ -63,6 +68,61 @@ namespace
     static_assert(TestAppend::kDefaultComputePushSizeBytes == 32);
     static_assert(FinalizeWork::kDefaultComputePushSizeBytes == 16);
     static_assert(sizeof(SceneAbi::WorkItem) == 16);
+    static_assert(offsetof(SceneAbi::WorkItem, instanceSlot) == 0);
+    static_assert(offsetof(SceneAbi::WorkItem, sectionIndex) == 4);
+    static_assert(offsetof(SceneAbi::WorkItem, instanceGeneration) == 8);
+    static_assert(offsetof(SceneAbi::WorkItem, geometryGeneration) == 12);
+    static_assert(SceneAbi::kWorkUnwritten == 0 && SceneAbi::kWorkSuccess == 1);
+    static_assert(SceneAbi::kWorkDirectoryGeneration == 2 && SceneAbi::kWorkInvalidAddress == 3);
+    static_assert(SceneAbi::kWorkDirectoryOverlap == 4 && SceneAbi::kWorkPositionRange == 5);
+    static_assert(SceneAbi::kWorkSectionRange == 6 && SceneAbi::kWorkInvalidInstance == 7);
+    static_assert(SceneAbi::kWorkInvalidGeometry == 8 && SceneAbi::kWorkBlockRange == 9);
+    static_assert(SceneAbi::kWorkInvalidMaterial == 10 && SceneAbi::kWorkIndexRange == 11);
+    static_assert(SceneAbi::kWorkNonFinitePosition == 12);
+    static_assert(alignof(SceneAbi::WorkCheck) == 16 && sizeof(SceneAbi::WorkCheck) == 96);
+    static_assert(offsetof(SceneAbi::WorkCheck, instanceSlot) == 0);
+    static_assert(offsetof(SceneAbi::WorkCheck, instanceGeneration) == 4);
+    static_assert(offsetof(SceneAbi::WorkCheck, sectionIndex) == 8);
+    static_assert(offsetof(SceneAbi::WorkCheck, mapSlot) == 12);
+    static_assert(offsetof(SceneAbi::WorkCheck, geometrySlot) == 16);
+    static_assert(offsetof(SceneAbi::WorkCheck, geometryGeneration) == 20);
+    static_assert(offsetof(SceneAbi::WorkCheck, materialSlot) == 24);
+    static_assert(offsetof(SceneAbi::WorkCheck, materialGeneration) == 28);
+    static_assert(offsetof(SceneAbi::WorkCheck, firstTriangle) == 32);
+    static_assert(offsetof(SceneAbi::WorkCheck, triangleCount) == 36);
+    static_assert(offsetof(SceneAbi::WorkCheck, index0) == 40);
+    static_assert(offsetof(SceneAbi::WorkCheck, index1) == 44);
+    static_assert(offsetof(SceneAbi::WorkCheck, index2) == 48);
+    static_assert(offsetof(SceneAbi::WorkCheck, status) == 52);
+    static_assert(offsetof(SceneAbi::WorkCheck, padding0) == 56);
+    static_assert(offsetof(SceneAbi::WorkCheck, padding1) == 60);
+    static_assert(offsetof(SceneAbi::WorkCheck, localPosition) == 64);
+    static_assert(offsetof(SceneAbi::WorkCheck, worldPosition) == 80);
+    static_assert(sizeof(SceneTestAbi::WorkLoad) == 16);
+    static_assert(offsetof(SceneTestAbi::WorkLoad, count) == 0);
+    static_assert(offsetof(SceneTestAbi::WorkLoad, instanceSlot) == 4);
+    static_assert(offsetof(SceneTestAbi::WorkLoad, sectionIndex) == 8);
+    static_assert(offsetof(SceneTestAbi::WorkLoad, instanceGeneration) == 12);
+    static_assert(sizeof(SceneAbi::ClearWorkChecksIndices) == 16);
+    static_assert(offsetof(SceneAbi::ClearWorkChecksIndices, checks) == 0);
+    static_assert(offsetof(SceneAbi::ClearWorkChecksIndices, capacity) == 4);
+    static_assert(offsetof(SceneAbi::ClearWorkChecksIndices, loads) == 8);
+    static_assert(offsetof(SceneAbi::ClearWorkChecksIndices, padding) == 12);
+    static_assert(sizeof(SceneAbi::ConsumeWorkIndices) == 32);
+    static_assert(offsetof(SceneAbi::ConsumeWorkIndices, geometryData) == 0);
+    static_assert(offsetof(SceneAbi::ConsumeWorkIndices, items) == 4);
+    static_assert(offsetof(SceneAbi::ConsumeWorkIndices, bucket) == 8);
+    static_assert(offsetof(SceneAbi::ConsumeWorkIndices, checks) == 12);
+    static_assert(offsetof(SceneAbi::ConsumeWorkIndices, diagnostics) == 16);
+    static_assert(offsetof(SceneAbi::ConsumeWorkIndices, capacity) == 20);
+    static_assert(offsetof(SceneAbi::ConsumeWorkIndices, loads) == 24);
+    static_assert(offsetof(SceneAbi::ConsumeWorkIndices, inspectionParameter) == 28);
+    static_assert(ClearWorkChecks::kDefaultComputePushSizeBytes == 16);
+    static_assert(ClearWorkChecks::kTraceComputePushSizeBytes == 16);
+    static_assert(ConsumeWork::kDefaultComputePassSizeBytes == 144);
+    static_assert(ConsumeWork::kDefaultComputePushSizeBytes == 32);
+    static_assert(ConsumeWork::kTraceComputePassSizeBytes == 144);
+    static_assert(ConsumeWork::kTraceComputePushSizeBytes == 32);
     static_assert(sizeof(SceneAbi::FixedWorkIndices) == 16);
     static_assert(offsetof(SceneAbi::FixedWorkIndices, output) == 0);
     static_assert(offsetof(SceneAbi::FixedWorkIndices, frustumCulling) == 4);
@@ -172,6 +232,15 @@ int main(int argc, char** argv)
         CheckProgram(tests / "AppendWork.orsc",
                      {TestAppend::kProgramId, TestAppend::kLayoutSignature}, profile, binding,
                      std::array{TestAppend::kDefaultVariantId}, "appendWork", true);
+        CheckProgram(
+            tests / "ClearWorkChecks.orsc",
+            {ClearWorkChecks::kProgramId, ClearWorkChecks::kLayoutSignature}, profile, binding,
+            std::array{ClearWorkChecks::kDefaultVariantId, ClearWorkChecks::kTraceVariantId},
+            "clearWorkChecks", true);
+        CheckProgram(tests / "ConsumeWork.orsc",
+                     {ConsumeWork::kProgramId, ConsumeWork::kLayoutSignature}, profile, binding,
+                     std::array{ConsumeWork::kDefaultVariantId, ConsumeWork::kTraceVariantId},
+                     "consumeWork", true);
         CheckProgram(directory / "ClearCompactWork.orsc",
                      {ClearCompactWork::kProgramId, ClearCompactWork::kLayoutSignature}, profile,
                      binding, std::array{ClearCompactWork::kDefaultVariantId}, "clearCompactWork",

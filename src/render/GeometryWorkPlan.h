@@ -6,7 +6,6 @@
 
 namespace origo::render::detail
 {
-    // Detailed is a range calculation only.
     enum class WorkLayout
     {
         Fixed,
@@ -24,6 +23,12 @@ namespace origo::render::detail
         [[nodiscard]] bool Enabled() const { return listSuffixEntries || instanceStrideBytes; }
     };
 
+    struct ConsumptionInspectionLayout
+    {
+        uint32_t checkSuffixEntries = 0;
+        uint32_t loadStrideBytes = 0;
+    };
+
     struct GeometryWorkPlan
     {
         uint32_t instances;
@@ -31,6 +36,7 @@ namespace origo::render::detail
         uint32_t capacity;
         WorkLayout layout;
         WorkInspectionLayout inspection;
+        ConsumptionInspectionLayout consumption;
         uint32_t listEntries = 0;
         uint64_t listCopyBytes = 0;
         uint64_t instanceDataBytes = 0;
@@ -40,19 +46,25 @@ namespace origo::render::detail
         uint64_t bucketBytes = 0;
         uint64_t diagnosticsBytes = 0;
         uint64_t checkBytes = 0;
+        uint64_t loadBytes = 0;
         uint64_t observationBytes = 0;
 
         [[nodiscard]] bool GeneratesFixed() const { return layout != WorkLayout::Statistics; }
         [[nodiscard]] bool GeneratesCompact() const { return layout != WorkLayout::Fixed; }
+        [[nodiscard]] bool ConsumesCompact() const { return layout == WorkLayout::Detailed; }
+        [[nodiscard]] bool ReturnsList() const
+        {
+            return layout == WorkLayout::Comparison || ConsumesCompact();
+        }
         [[nodiscard]] bool CopiesList() const
         {
-            return (layout == WorkLayout::Comparison || layout == WorkLayout::Detailed) &&
-                   (capacity || inspection.listSuffixEntries);
+            return ReturnsList() && (capacity || inspection.listSuffixEntries);
         }
     };
 
     [[nodiscard]] std::variant<GeometryWorkPlan, GeometryWorkError>
     PlanGeometryWork(const SceneDesc& scene, WorkLayout layout, uint32_t capacity,
                      const SceneStorageLimits& limits, uint64_t maxBufferBytes,
-                     WorkInspectionLayout inspection = {});
+                     WorkInspectionLayout inspection = {},
+                     ConsumptionInspectionLayout consumption = {});
 }

@@ -1,6 +1,7 @@
 #include "GeometryWork.h"
 
 #include <origo/core/Bytes.h>
+#include <origo/core/DevAssert.h>
 
 #include <algorithm>
 
@@ -50,9 +51,12 @@ namespace origo::render::detail
             {
                 if (!programs.list)
                 {
-                    return storage("Compact work", plan.listBytes,
-                                   plan.listCopyBytes ? kStorage
-                                                      : rhi::BufferUsage::ShaderReadWrite);
+                    auto usage = plan.listCopyBytes ? kStorage : rhi::BufferUsage::ShaderReadWrite;
+                    if (plan.checkBytes)
+                    {
+                        usage = usage | rhi::BufferUsage::ShaderRead;
+                    }
+                    return storage("Compact work", plan.listBytes, usage);
                 }
                 const auto& input = *programs.list;
                 auto version = graph.ImportBuffer("Imported compact work", input.handle, input.desc,
@@ -145,17 +149,18 @@ namespace origo::render::detail
         }
 
         // The reservation count alone is not a completion signal for list writes.
-        rg::BufferVersion FinalizeCompact(rg::Graph& graph, ScenePasses& passes,
-                                          const GeometryWork& work, rg::BufferVersion counts)
+        CompactWorkBatch FinalizeCompact(rg::Graph& graph, ScenePasses& passes,
+                                         const GeometryWork& work, const CompactBuffers& buffers)
         {
             const auto& plan = work.plan;
             const rhi::BufferRange countsRange{0, plan.countsBytes};
             const rhi::BufferRange bucketRange{0, plan.bucketBytes};
             const auto finish = graph.AddPass("Finalize work", rg::PassKind::Compute);
-            const auto raw =
-                graph.Read(finish, counts, {rg::Usage::ShaderResource, kCompute}, countsRange);
+            const auto raw = graph.Read(finish, buffers.counts,
+                                        {rg::Usage::ShaderResource, kCompute}, countsRange);
+            const auto usage = plan.checkBytes ? kStorage | rhi::BufferUsage::ShaderRead : kStorage;
             const auto storage = graph.CreateBuffer(
-                "Work bucket", {plan.bucketBytes, rhi::MemoryUsage::GpuOnly, kStorage});
+                "Work bucket", {plan.bucketBytes, rhi::MemoryUsage::GpuOnly, usage});
             const auto bucket = graph.Write(finish, storage, kUav, bucketRange, kFull);
             using Finalize = SceneAbi::FinalizeWorkIndices;
             const std::array views{rg::ViewBinding{raw, rhi::DescriptorKind::StructuredBufferSrv,
@@ -175,7 +180,7 @@ namespace origo::render::detail
                                             {.push = core::Bytes(push), .views = views},
                                             "Finalize work"));
                                     }}});
-            return bucket.version;
+            return {plan, buffers.list, bucket.version, buffers.diagnostics};
         }
     }
 
@@ -183,10 +188,6 @@ namespace origo::render::detail
     GeometryWork::Plan(const SceneDesc& scene, const SceneStorageLimits& limits,
                        uint64_t maxBufferBytes) const
     {
-        if (!compact)
-        {
-            return PlanGeometryWork(scene, WorkLayout::Fixed, 0, limits, maxBufferBytes);
-        }
         if (request.inspection != GeometryWorkInspection::Statistics)
         {
             return GeometryWorkError{"geometryWork", "inspection",
@@ -194,16 +195,20 @@ namespace origo::render::detail
         }
         const auto capacity = request.capacity.value_or(scene.materialMapCapacity);
         const auto inspection =
-            compact->inspection ? compact->inspection->layout : WorkInspectionLayout{};
-        const auto layout = fixed ? WorkLayout::Comparison : WorkLayout::Statistics;
-        return PlanGeometryWork(scene, layout, capacity, limits, maxBufferBytes, inspection);
+            compact && compact->inspection ? compact->inspection->layout : WorkInspectionLayout{};
+        return PlanGeometryWork(scene, layout, capacity, limits, maxBufferBytes, inspection,
+                                consumer ? consumer->inspection : ConsumptionInspectionLayout{});
     }
 
     std::optional<rhi::RhiError>
     GeometryWork::AddPasses(rg::Graph& graph, std::vector<rg::ImportBinding>& imports,
                             ScenePasses& passes, SceneReadbackCopies& copies, rhi::Device& device,
-                            const PreparedSceneView& view) const
+                            const PreparedSceneView& view,
+                            const std::optional<GeometrySource>& geometry) const
     {
+        ORIGO_DEV_ASSERT(plan.GeneratesFixed() == fixed.has_value() &&
+                         plan.GeneratesCompact() == compact.has_value() &&
+                         plan.ConsumesCompact() == consumer.has_value());
         std::optional<rg::BufferVersion> reference;
         if (plan.GeneratesFixed())
         {
@@ -211,12 +216,17 @@ namespace origo::render::detail
                 fixed->AddPasses(graph, passes, view, plan.fixedBytes, request.frustumCulling);
         }
         std::optional<CompactBuffers> outputs;
-        std::optional<rg::BufferVersion> bucket;
+        std::optional<CompactWorkBatch> batch;
+        std::optional<ConsumedWork> consumed;
         if (plan.GeneratesCompact())
         {
             auto cleared = ClearCompact(graph, passes, imports, *compact, plan);
             outputs = AppendCompact(graph, passes, view, *this, cleared);
-            bucket = FinalizeCompact(graph, passes, *this, outputs->counts);
+            batch.emplace(FinalizeCompact(graph, passes, *this, *outputs));
+            if (plan.checkBytes)
+            {
+                consumed = consumer->AddPasses(graph, passes, view, geometry, *batch);
+            }
         }
         if (!readback)
         {
@@ -252,7 +262,7 @@ namespace origo::render::detail
         {
             return {};
         }
-        if (auto error = copy(work.list, outputs->list, plan.listCopyBytes, "Compact work readback",
+        if (auto error = copy(work.list, batch->list, plan.listCopyBytes, "Compact work readback",
                               "Copy compact work"))
         {
             return error;
@@ -262,12 +272,13 @@ namespace origo::render::detail
         {
             return error;
         }
-        if (auto error = copy(work.bucket, *bucket, plan.bucketBytes, "Work bucket readback",
+        if (auto error = copy(work.bucket, batch->bucket, plan.bucketBytes, "Work bucket readback",
                               "Copy work bucket"))
         {
             return error;
         }
-        if (auto error = copy(work.diagnostics, outputs->diagnostics, plan.diagnosticsBytes,
+        const auto diagnostics = consumed ? consumed->diagnostics : batch->diagnostics;
+        if (auto error = copy(work.diagnostics, diagnostics, plan.diagnosticsBytes,
                               "Work diagnostics readback", "Copy work diagnostics"))
         {
             return error;
@@ -275,8 +286,28 @@ namespace origo::render::detail
         work.inspection = compact->inspection;
         if (outputs->instanceData)
         {
-            return copy(work.instanceData, *outputs->instanceData, plan.instanceDataBytes,
-                        "Work instance data readback", "Copy work instance data");
+            if (auto error = copy(work.instanceData, *outputs->instanceData, plan.instanceDataBytes,
+                                  "Work instance data readback", "Copy work instance data"))
+            {
+                return error;
+            }
+        }
+        if (plan.ConsumesCompact())
+        {
+            work.consumption = consumer->result;
+        }
+        if (consumed)
+        {
+            if (auto error = copy(work.checks, consumed->checks, plan.checkBytes,
+                                  "Work checks readback", "Copy work checks"))
+            {
+                return error;
+            }
+            if (consumed->loads)
+            {
+                return copy(work.loads, *consumed->loads, plan.loadBytes, "Work loads readback",
+                            "Copy work loads");
+            }
         }
         return {};
     }

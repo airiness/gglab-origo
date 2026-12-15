@@ -10,6 +10,7 @@
 #include <origo/rhi/test/ResultTestSupport.h>
 
 #include <algorithm>
+#include <format>
 #include <iostream>
 #include <numbers>
 
@@ -18,9 +19,177 @@ namespace
     using namespace origo;
     using core::Require;
     using render::test::FixedWorkMode;
+    using render::test::ObservedWork;
+    using render::test::WorkSample;
+    constexpr uint32_t kAmber = 4;
+    constexpr uint32_t kEcho = 7;
     constexpr uint64_t kCourtyardStorageBytes = 74'944;
     constexpr uint64_t kCourtyardWorkBytes = 400;
     constexpr uint64_t kComparisonBytes = 2 * kCourtyardWorkBytes + 48;
+    constexpr uint64_t kConsumptionBytes = kComparisonBytes + 96 * 25;
+    constexpr uint64_t kTracedBytes = kConsumptionBytes + 96 + 16 * 25;
+
+    const WorkSample& FindSample(const ObservedWork& work, uint32_t slot, uint32_t section)
+    {
+        const auto prefix = std::span{work.checks}.first(work.compact->effectiveCount);
+        const auto it = std::ranges::find_if(
+            prefix, [&](const WorkSample& sample)
+            { return sample.instanceSlot == slot && sample.sectionIndex == section; });
+        Require(it != prefix.end(), "Missing courtyard consumption key");
+        return *it;
+    }
+
+    void LogSample(const WorkSample& sample)
+    {
+        const auto& p = sample.localPosition;
+        const auto& w = sample.worldPosition;
+        std::cout << std::format(
+            "  key={}:{} instanceGeneration={} map={} geometry={}:{} material={}:{} "
+            "triangles={}/{} indices={},{},{} local=({},{},{},{}) world=({},{},{},{})\n",
+            sample.instanceSlot, sample.sectionIndex, sample.instanceGeneration, sample.mapSlot,
+            sample.geometrySlot, sample.geometryGeneration, sample.materialSlot,
+            sample.materialGeneration, sample.firstTriangle, sample.triangleCount, sample.index0,
+            sample.index1, sample.index2, p.x, p.y, p.z, p.w, w.x, w.y, w.z, w.w);
+    }
+
+    enum class CourtyardEdit
+    {
+        MoveAmber,
+        RestoreEcho,
+        Camera
+    };
+
+    void CheckEdit(const ObservedWork& before, const ObservedWork& after, CourtyardEdit edit)
+    {
+        // Collect already checked each position against this frame's frozen CPU inputs. Compare
+        // across submissions by key: a different reservation order is not a scene edit.
+        for (const auto& sample : after.checks)
+        {
+            const auto slot = sample.instanceSlot;
+            const auto section = sample.sectionIndex;
+            const auto& old = FindSample(before, slot, section);
+            Require(sample.instanceGeneration == old.instanceGeneration &&
+                        sample.mapSlot == old.mapSlot && sample.geometrySlot == old.geometrySlot &&
+                        sample.geometryGeneration == old.geometryGeneration &&
+                        sample.firstTriangle == old.firstTriangle &&
+                        sample.triangleCount == old.triangleCount && sample.index0 == old.index0 &&
+                        sample.index1 == old.index1 && sample.index2 == old.index2 &&
+                        sample.localPosition == old.localPosition,
+                    "Courtyard edit changed geometry or mapping identity");
+            const bool restore =
+                edit == CourtyardEdit::RestoreEcho && slot == kEcho && section == 4;
+            const auto& material = restore ? FindSample(before, kAmber, 4) : old;
+            Require(sample.materialSlot == material.materialSlot &&
+                        sample.materialGeneration == material.materialGeneration,
+                    "Courtyard edit changed the wrong material");
+            const bool moved = edit == CourtyardEdit::MoveAmber && slot == kAmber;
+            Require((sample.worldPosition.x != old.worldPosition.x) == moved &&
+                        sample.worldPosition.y == old.worldPosition.y &&
+                        sample.worldPosition.z == old.worldPosition.z &&
+                        sample.worldPosition.w == old.worldPosition.w,
+                    "Courtyard edit changed the wrong world point");
+            if (restore || moved)
+            {
+                LogSample(sample);
+            }
+        }
+    }
+
+    void CheckConsumption(const render::test::FixedWorkFixture& work,
+                          const render::SceneShaderArtifacts& programs)
+    {
+        auto courtyard = viewer::ViewerScene::CreateCourtyard(0);
+        work.Run(
+            courtyard.GetScene(), programs, kCourtyardStorageBytes, {kConsumptionBytes, 1},
+            [&](render::SceneSession& session)
+            {
+                render::SceneViewDesc view{.extent = {32, 24}};
+                const auto observe =
+                    [&](uint32_t capacity, std::array<uint64_t, 4> uploads, uint64_t tableBytes)
+                {
+                    const auto inputs = render::test::CaptureFrustumInputs(session);
+                    const std::array frames{
+                        work.SubmitFrame(session, view, 9, 25, 25, FixedWorkMode::CompareAll, {},
+                                         {.capacity = capacity, .consume = true})};
+                    const auto& frame = frames.front();
+                    const auto& raster = frame.raster;
+                    const auto& receipt = frame.publication;
+                    Require(receipt.uploadCounts == uploads && receipt.uploadBytes == tableBytes &&
+                                raster.triangles == 4'250,
+                            "Consumption changed direct rendering or scene uploads");
+                    if (receipt.sequence == 1)
+                    {
+                        Require(raster.geometryUploads == 5 &&
+                                    raster.geometryUploadBytes == 74'664 &&
+                                    raster.geometrySectionBytes == 96 &&
+                                    raster.geometryPaddingBytes == 24 &&
+                                    raster.geometryDirectoryBytes == 160 &&
+                                    raster.geometryClearBytes == kCourtyardStorageBytes &&
+                                    raster.geometryClearDispatches == 1,
+                                "Unexpected courtyard residency");
+                    }
+                    else
+                    {
+                        Require(!raster.geometryUploads && !raster.geometryUploadBytes &&
+                                    !raster.geometrySectionBytes && !raster.geometryPaddingBytes &&
+                                    !raster.geometryDirectoryBytes && !raster.geometryClearBytes &&
+                                    !raster.geometryClearDispatches,
+                                "Courtyard edit re-uploaded shared geometry");
+                    }
+                    auto results = work.Collect(session, frames);
+                    const auto& result = results.front();
+                    render::test::CheckAllResult(inputs, result);
+                    const auto& compact = *result.compact;
+                    Require(compact.requestedCount == 25 && compact.effectiveCount == capacity &&
+                                result.checks.size() == capacity && result.loads.empty() &&
+                                result.reservations.empty(),
+                            "Incomplete ordinary courtyard consumption");
+                    std::cout << "Courtyard consumption sequence=" << receipt.sequence
+                              << " revision=" << receipt.revision << " C=" << capacity
+                              << " R/E/D=" << compact.requestedCount << '/'
+                              << compact.effectiveCount << '/' << compact.droppedCount
+                              << " triangles=" << raster.triangles
+                              << " copies=" << (capacity ? 6 : 4) << " bytes="
+                              << 48 + 16 * (result.fixed.size() + compact.list.size()) +
+                                     96 * result.checks.size()
+                              << '\n';
+                    return std::move(results.front());
+                };
+                const auto initial = observe(25, {9, 5, 8, 25}, 2'512);
+                for (const auto& sample : initial.checks)
+                {
+                    LogSample(sample);
+                }
+                for (auto slot : {kAmber, kEcho})
+                {
+                    const auto& face = FindSample(initial, slot, 4);
+                    Require(face.geometrySlot == 3 &&
+                                face.mapSlot == (slot == kAmber ? 12u : 22u) &&
+                                face.materialSlot == (slot == kAmber ? 3u : 5u) &&
+                                face.firstTriangle == 8 && face.triangleCount == 2 &&
+                                face.index0 == 16 && face.index1 == 17 && face.index2 == 18 &&
+                                face.localPosition == glm::vec4(-0.7f, -0.7f, 0.7f, 1),
+                            "Wrong shared cube face or instance override");
+                }
+                const auto instances = courtyard.GetInstances();
+                auto position = instances[kAmber].GetTranslation();
+                position.x += 2;
+                Require(courtyard.Select(instances[kAmber].id) &&
+                            !courtyard.SetSelectedTranslation(position),
+                        "Could not translate Amber");
+                const auto moved = observe(25, {1, 0, 0, 0}, 112);
+                CheckEdit(initial, moved, CourtyardEdit::MoveAmber);
+                Require(courtyard.Select(instances[kEcho].id) &&
+                            !courtyard.SetSelectedMaterialOverride(4, {}),
+                        "Could not clear Echo's override");
+                const auto restored = observe(25, {0, 0, 0, 1}, 32);
+                CheckEdit(moved, restored, CourtyardEdit::RestoreEcho);
+                view.worldToView[3].x = 2;
+                CheckEdit(restored, observe(25, {}, 0), CourtyardEdit::Camera);
+                observe(8, {}, 0);
+                observe(0, {}, 0);
+            });
+    }
 
     void CheckCourtyard(rhi::Device& device, const std::filesystem::path& shaders,
                         const std::filesystem::path& testShaders)
@@ -29,6 +198,7 @@ namespace
         const auto instances = courtyard.GetInstances();
         const auto programs = viewer::SceneShaders::Load(shaders, true, true);
         const render::test::FixedWorkFixture work(device, testShaders);
+        CheckConsumption(work, programs.GetArtifacts());
         auto& scene = courtyard.GetScene();
         constexpr std::array counts{1u, 3u, 1u, 3u, 6u, 3u, 1u, 6u, 1u};
         std::vector<render::GeometryWorkItem> expected;
@@ -66,8 +236,45 @@ namespace
                  });
     }
 
+    void LogLoads(const ObservedWork& result)
+    {
+        std::cout << "Consumption trace sequence=" << result.publication.sequence
+                  << " E=" << result.compact->effectiveCount << " loads:";
+        for (auto count : result.loads)
+        {
+            std::cout << ' ' << count;
+        }
+        std::cout << '\n';
+    }
+
+    void CheckExtraLoad(const ObservedWork& result, const render::GeometryWorkItem& old)
+    {
+        const auto end = result.compact->effectiveCount;
+        Require(end == 7 && old.instanceGeneration && old.geometryGeneration &&
+                    result.compact->list.at(end) == old && !result.checks.at(end).status &&
+                    result.loads.at(end) == 1,
+                "Expected one extra read of an intact, previously valid item");
+        for (size_t i = 0; i < result.loads.size(); ++i)
+        {
+            Require(result.loads[i] == (i <= end ? 1u : 0u), "Unexpected collateral read");
+        }
+        try
+        {
+            render::test::CheckLoadCounts(result);
+        }
+        catch (const std::runtime_error& error)
+        {
+            std::cout << "Expected retained-tail read failure: index=" << end
+                      << " old=" << old.instanceSlot << ':' << old.sectionIndex
+                      << " loads=" << result.loads[end] << " status=" << result.checks[end].status
+                      << " guard intact: " << error.what() << '\n';
+            return;
+        }
+        Require(false, "The load checker accepted a read beyond the effective prefix");
+    }
+
     void CheckCapacities(rhi::Device& device, const std::filesystem::path& shaders,
-                         const std::filesystem::path& testShaders)
+                         const std::filesystem::path& testShaders, bool consume)
     {
         auto courtyard = viewer::ViewerScene::CreateCourtyard(0);
         auto& scene = courtyard.GetScene();
@@ -75,20 +282,19 @@ namespace
         const auto programs = viewer::SceneShaders::Load(shaders, true, true);
         const render::test::FixedWorkFixture work(device, testShaders);
         constexpr render::SceneViewDesc view{.extent = {32, 24}};
-        constexpr uint32_t kAmber = 4;
-        constexpr uint32_t kEcho = 7;
         constexpr uint64_t kRecordedEmptyBytes = 592;
         constexpr uint64_t kEightItemBytes = 576;
         const auto retained = work.CreateList(25);
         work.Run(
             scene, programs.GetArtifacts(), kCourtyardStorageBytes,
-            {kRecordedEmptyBytes + kEightItemBytes, 2},
+            {consume ? kTracedBytes : kRecordedEmptyBytes + kEightItemBytes, 2},
             [&](render::SceneSession& session)
             {
                 const auto observe = [&](uint32_t draws, render::test::CompactOptions options,
                                          std::span<const render::GeometryWorkItem> previous = {})
                 {
                     const auto inputs = render::test::CaptureFrustumInputs(session);
+                    options.consume = consume;
                     const std::array frame{work.SubmitFrame(
                         session, view, 9, 25, draws, FixedWorkMode::CompareAll, {}, options)};
                     auto results = work.Collect(session, frame);
@@ -97,7 +303,13 @@ namespace
                     Require(result.compact->requestedCount == draws &&
                                 result.publication.sequence == session.GetState().sequence,
                             "Stale courtyard demand");
-                    return std::move(*results.front().compact);
+                    if (options.traceLoads)
+                    {
+                        Require(result.loads.size() == options.capacity.value(),
+                                "Missing load evidence");
+                        LogLoads(result);
+                    }
+                    return std::move(results.front());
                 };
                 const auto enable = [&](auto predicate)
                 {
@@ -118,11 +330,13 @@ namespace
                             {
                                 return draws == 25 || (draws == 7 && (slot == 0 || slot == kAmber));
                             });
-                        auto compact = observe(draws,
-                                               {.capacity = 25,
-                                                .retained = preserve ? retained : nullptr,
-                                                .preserve = !previous.empty()},
-                                               previous);
+                        auto result = observe(draws,
+                                              {.capacity = 25,
+                                               .retained = preserve ? retained : nullptr,
+                                               .preserve = !previous.empty(),
+                                               .traceLoads = consume},
+                                              previous);
+                        auto& compact = *result.compact;
                         Require(compact.observedSequence == first + (draws == 25  ? 1
                                                                      : draws == 7 ? 2
                                                                                   : 3),
@@ -140,6 +354,21 @@ namespace
                             previous = std::move(compact.list);
                         }
                     }
+                    if (consume && preserve)
+                    {
+                        // The zero-demand frame kept the previous 25 physical entries intact.
+                        enable([](uint32_t slot) { return slot == 0 || slot == kAmber; });
+                        const auto bad =
+                            observe(7,
+                                    {.capacity = 25,
+                                     .retained = retained,
+                                     .preserve = true,
+                                     .traceLoads = true,
+                                     .fault = render::test::ConsumptionFault::ExtraLoad},
+                                    previous);
+                        CheckExtraLoad(bad, previous.at(7));
+                        enable([](uint32_t) { return false; });
+                    }
                 }
                 observe(0, {.capacity = 0});
                 observe(0, {.capacity = 0, .record = true});
@@ -148,7 +377,11 @@ namespace
                 {
                     for (bool record : {false, true})
                     {
-                        const auto compact = observe(12, {.capacity = c, .record = record});
+                        const auto result =
+                            observe(12, {.capacity = c,
+                                         .record = record,
+                                         .traceLoads = consume && record && c != 0});
+                        const auto& compact = *result.compact;
                         // Either complete six-section block can come first.
                         std::vector<render::GeometryWorkItem> order;
                         const uint32_t first = c ? compact.list.front().instanceSlot : kAmber;
@@ -165,11 +398,32 @@ namespace
                         }
                         order.resize(c);
                         Require(compact.list == order, "Illegal two-cube prefix or tail");
+                        if (consume)
+                        {
+                            std::cout << "Consumed cubes C=" << c << " E=" << compact.effectiveCount
+                                      << " dropped=" << compact.droppedCount;
+                            if (record)
+                            {
+                                for (const auto slot : {kAmber, kEcho})
+                                {
+                                    const auto& block = result.reservations.at(slot);
+                                    std::cout << " slot:base/requested/written=" << slot << ':'
+                                              << block.reservationBase << '/'
+                                              << block.requestedSections << '/'
+                                              << block.writtenSections;
+                                }
+                            }
+                            std::cout << '\n';
+                        }
                     }
                 }
                 observe(12, {.capacity = 8, .guard = true});
                 observe(12, {.capacity = 8, .record = true, .guard = true});
 
+                if (consume)
+                {
+                    return;
+                }
                 // Fill both the byte and group limits with different layouts before one Poll.
                 const auto frozen = render::test::CaptureFrustumInputs(session);
                 const std::array queued{
@@ -334,7 +588,7 @@ namespace
         const auto c = CourtyardView(-0.5f, -10);
         work.Run(
             courtyard.GetScene(), programs.GetArtifacts(), kCourtyardStorageBytes,
-            {2 * kComparisonBytes, 2},
+            {kTracedBytes, 2},
             [&](render::SceneSession& session)
             {
                 const auto inputs = render::test::CaptureFrustumInputs(session);
@@ -343,13 +597,16 @@ namespace
                 auto revision = inputs.revision;
                 auto previousRevision = revision;
                 const auto submit = [&](const render::SceneViewDesc& view,
-                                        FixedWorkMode mode = FixedWorkMode::CompareFrustum)
+                                        FixedWorkMode mode = FixedWorkMode::CompareFrustum,
+                                        bool trace = false)
                 {
-                    const auto frame = work.SubmitFrame(session, view, 9, 25, 25, mode);
+                    const auto frame = work.SubmitFrame(session, view, 9, 25, 25, mode, {},
+                                                        {.consume = trace, .traceLoads = trace});
                     const auto& receipt = frame.publication;
                     const auto& raster = frame.raster;
                     ++sequence;
-                    Require(receipt.sequence == sequence && receipt.revision == revision,
+                    Require(receipt.sequence == sequence && receipt.revision == revision &&
+                                raster.triangles == 4'250,
                             "Camera motion must advance only the submission sequence");
                     if (sequence == 1)
                     {
@@ -373,8 +630,15 @@ namespace
                 const auto single = [&](const render::SceneViewDesc& view,
                                         FixedWorkMode mode = FixedWorkMode::CompareFrustum)
                 {
-                    const std::array frames{submit(view, mode)};
+                    const bool trace = mode == FixedWorkMode::CompareFrustum;
+                    const std::array frames{submit(view, mode, trace)};
                     auto results = work.Collect(session, frames);
+                    if (trace)
+                    {
+                        Require(results.front().loads.size() == 25,
+                                "Missing frustum load evidence");
+                        LogLoads(results.front());
+                    }
                     return std::move(results.front());
                 };
                 const auto checkA = [&](const auto& result)
@@ -383,7 +647,12 @@ namespace
                 { CheckMembers(inputs, result, {0, 5, 6}, {0, 14, 15, 16, 17}); };
                 checkA(single(a));
                 checkB(single(b));
-                CheckMembers(inputs, single(c), {}, {});
+                const auto outside = single(c);
+                CheckMembers(inputs, outside, {}, {});
+                Require(
+                    outside.compact->testedInstances == 9 && !outside.compact->effectiveCount &&
+                        std::ranges::all_of(outside.loads, [](auto count) { return count == 0; }),
+                    "GPU rejection must leave the entire list unread");
                 checkA(single(a));
 
                 // No Poll or wait between the two submissions, and no retained color leases.
@@ -434,7 +703,7 @@ namespace
                 {
                     ++sequence;
                     return work.Observe(session, view, 9, 25, 25, FixedWorkMode::CompareFrustum,
-                                        {.capacity = capacity});
+                                        {.capacity = capacity, .consume = true});
                 };
                 checkA(truncated(a, 3));
                 checkB(truncated(b, 0));
@@ -480,7 +749,10 @@ try
     std::cout << device.GetAdapterInfo().name << '\n';
     CheckCourtyard(device, argv[2], argv[3]);
     CheckCulledCourtyard(device, argv[2], argv[3]);
-    CheckCapacities(device, argv[2], argv[3]);
+    for (bool consume : {false, true})
+    {
+        CheckCapacities(device, argv[2], argv[3], consume);
+    }
     CheckPublicStatistics(device, argv[2], argv[3]);
     rhi::tests::Check(std::move(device).Shutdown());
     return 0;

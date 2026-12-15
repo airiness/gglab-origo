@@ -296,7 +296,7 @@ namespace origo::render::test
                 Take(scene.CreateInstance({control, second.transform}), "Create numeric control");
             std::array<FrustumPlanes, 2> planes{};
             work.Run(
-                scene, shaders, 1024, {kMaps * 32 + 48 + 32},
+                scene, shaders, 1024, {kMaps * 128 + 48},
                 [&](SceneSession& session)
                 {
                     const auto inputs = CaptureFrustumInputs(session);
@@ -377,9 +377,10 @@ namespace origo::render::test
                                         stats.requestedCount == kSections,
                                     "Scale overflow must count once, even when fully truncated");
                                 const auto isolated = CaptureFrustumInputs(session);
-                                const auto actual = work.Observe(session, view, 2, kMaps, kSections,
-                                                                 FixedWorkMode::CompareFrustum,
-                                                                 {.capacity = capacity});
+                                const auto actual =
+                                    work.Observe(session, view, 2, kMaps, kSections,
+                                                 FixedWorkMode::CompareFrustum,
+                                                 {.capacity = capacity, .consume = true});
                                 CheckFrustumResult(isolated, actual, fallbacks);
                             }
                             work.CheckStatistics(session, view, {.frustumCulling = false});

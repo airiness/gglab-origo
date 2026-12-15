@@ -1,0 +1,107 @@
+#include "WorkConsumption.h"
+
+#include <origo/core/Bytes.h>
+
+namespace origo::render::detail
+{
+    namespace rg = rendergraph;
+
+    ConsumedWork WorkConsumer::AddPasses(rg::Graph& graph, ScenePasses& passes,
+                                         const PreparedSceneView& view,
+                                         const std::optional<GeometrySource>& geometry,
+                                         const CompactWorkBatch& batch) const
+    {
+        using Clear = SceneAbi::ClearWorkChecksIndices;
+        using Consume = SceneAbi::ConsumeWorkIndices;
+        constexpr auto compute = rhi::PipelineStage::ComputeShader;
+        constexpr rg::AccessUse uav{rg::Usage::StructuredUav, compute};
+        constexpr rg::AccessUse srv{rg::Usage::ShaderResource, compute};
+        constexpr auto output = rhi::DescriptorKind::StructuredBufferUav;
+        constexpr auto input = rhi::DescriptorKind::StructuredBufferSrv;
+        const auto& plan = batch.plan;
+        const auto groups = PlanSceneDispatch(plan.capacity).groupsX;
+        const rhi::BufferRange checks{0, plan.checkBytes};
+        const rhi::BufferRange loads{0, plan.loadBytes};
+        const auto reset = graph.AddPass("Clear work checks", rg::PassKind::Compute);
+        std::vector<rg::ViewBinding> initial;
+        initial.reserve(plan.loadBytes ? 2 : 1);
+        const auto initialize =
+            [&](const char* name, rhi::BufferRange range, uint32_t offset, uint32_t stride)
+        {
+            const auto buffer = graph.CreateBuffer(
+                name, {range.sizeBytes, rhi::MemoryUsage::GpuOnly,
+                       rhi::BufferUsage::ShaderReadWrite | rhi::BufferUsage::CopySource});
+            const auto write =
+                graph.Write(reset, buffer, uav, range, rg::WriteCoverage::FullOverwrite);
+            initial.push_back({write.token, output, offset, range, stride});
+            return write.version;
+        };
+        ConsumedWork work{
+            initialize("Work checks", checks, offsetof(Clear, checks), sizeof(SceneAbi::WorkCheck)),
+            {},
+            batch.diagnostics};
+        if (plan.loadBytes)
+        {
+            work.loads = initialize("Work loads", loads, offsetof(Clear, loads),
+                                    plan.consumption.loadStrideBytes);
+        }
+        const auto clearViews = initial.size();
+        passes.Add(clearViews, {reset, rg::ComputeCallback{
+                                           [pipeline = clear, capacity = plan.capacity, groups,
+                                            views = std::move(initial)](rg::ComputeContext& context)
+                                           {
+                                               const Clear push{.capacity = capacity};
+                                               static_cast<void>(context.Dispatch(
+                                                   pipeline, {groups, 1, 1},
+                                                   {.push = core::Bytes(push), .views = views},
+                                                   "Clear work checks"));
+                                           }}});
+
+        // Only absence of enabled draws is known here. GPU culling never skips this dispatch.
+        if (!geometry)
+        {
+            return work;
+        }
+        const auto pass = graph.AddPass("Consume work", rg::PassKind::Compute);
+        const auto command = view.Read(graph, pass, compute, compute);
+        const rhi::BufferRange list{0, plan.listBytes};
+        const rhi::BufferRange bucket{0, plan.bucketBytes};
+        std::vector<rg::ViewBinding> views;
+        views.reserve(plan.loadBytes ? 6 : 5);
+        views.push_back({graph.Read(pass, geometry->version, srv, geometry->range),
+                         rhi::DescriptorKind::RawBufferSrv, offsetof(Consume, geometryData),
+                         geometry->range});
+        views.push_back({graph.Read(pass, batch.list, srv, list), input, offsetof(Consume, items),
+                         list, sizeof(SceneAbi::WorkItem)});
+        views.push_back({graph.Read(pass, batch.bucket, srv, bucket), input,
+                         offsetof(Consume, bucket), bucket, sizeof(SceneAbi::WorkBucket)});
+        const auto update = [&](rg::BufferVersion& version, rhi::BufferRange range, uint32_t offset,
+                                uint32_t stride)
+        {
+            const auto write = graph.ReadWrite(pass, version, uav, range);
+            views.push_back({write.token, output, offset, range, stride});
+            version = write.version;
+        };
+        update(work.checks, checks, offsetof(Consume, checks), sizeof(SceneAbi::WorkCheck));
+        update(work.diagnostics, {0, plan.diagnosticsBytes}, offsetof(Consume, diagnostics),
+               sizeof(SceneAbi::WorkDiagnostics));
+        if (work.loads)
+        {
+            update(*work.loads, loads, offsetof(Consume, loads), plan.consumption.loadStrideBytes);
+        }
+        const auto consumeViews = views.size();
+        passes.Add(
+            consumeViews,
+            {pass, rg::ComputeCallback{[pipeline = consume, command, capacity = plan.capacity,
+                                        parameter = inspectionParameter, groups,
+                                        views = std::move(views)](rg::ComputeContext& context)
+                                       {
+                                           const Consume push{.capacity = capacity,
+                                                              .inspectionParameter = parameter};
+                                           static_cast<void>(command.Dispatch(
+                                               context, pipeline, {groups, 1, 1}, core::Bytes(push),
+                                               views, "Consume work"));
+                                       }}});
+        return work;
+    }
+}

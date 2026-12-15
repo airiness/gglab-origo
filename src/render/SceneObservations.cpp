@@ -2,6 +2,7 @@
 
 #include "CompactWorkInspection.h"
 #include "SceneDeviceError.h"
+#include "WorkConsumption.h"
 
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
@@ -104,7 +105,7 @@ namespace origo::render::detail
             {
                 data.fixed.emplace(plan.maps);
             }
-            if (plan.layout == WorkLayout::Comparison)
+            if (plan.ReturnsList())
             {
                 data.list.emplace(plan.listCopyBytes / sizeof(GeometryWorkItem));
             }
@@ -115,6 +116,11 @@ namespace origo::render::detail
             if (group.reads.inspection)
             {
                 group.reads.inspection->Prepare(plan.instances);
+            }
+            if (auto& consumption = group.reads.consumption)
+            {
+                consumption->checks.resize(plan.checkBytes / sizeof(SceneAbi::WorkCheck));
+                consumption->loads.resize(plan.loadBytes);
             }
         }
     }
@@ -203,7 +209,7 @@ namespace origo::render::detail
                 return invalid("diagnostics", "numericFallbacks", diagnostics.numericFallbacks,
                                maxFallbacks);
             }
-            if (diagnostics.invalidWorkItems)
+            if (!plan.ConsumesCompact() && diagnostics.invalidWorkItems)
             {
                 return invalid("diagnostics", "invalidWorkItems", diagnostics.invalidWorkItems, 0);
             }
@@ -235,6 +241,11 @@ namespace origo::render::detail
             {
                 return invalid("bucket", "overflow", bucket.overflow, overflow);
             }
+            if (diagnostics.invalidWorkItems > effective)
+            {
+                return invalid("diagnostics", "invalidWorkItems", diagnostics.invalidWorkItems,
+                               effective);
+            }
             result.testedInstances = counts.testedInstances;
             result.passedInstances = counts.passedInstances;
             result.requestedCount = requested;
@@ -244,6 +255,50 @@ namespace origo::render::detail
             result.overflow = bucket.overflow;
             result.numericFallbacks = diagnostics.numericFallbacks;
             result.invalidWorkItems = diagnostics.invalidWorkItems;
+            return {};
+        }
+
+        std::optional<SceneSessionError> FinishConsumption(WorkConsumptionResult& consumption,
+                                                           GeometryWorkResult& result)
+        {
+            auto& data = std::get<GeometryWorkData>(result.value);
+            const auto& stats = *data.statistics;
+            uint32_t failures = 0;
+            for (uint32_t index = 0; index < stats.effectiveCount; ++index)
+            {
+                const auto status = consumption.checks[index].status;
+                if (status != SceneAbi::kWorkSuccess)
+                {
+                    if (!failures)
+                    {
+                        consumption.firstFailure = index;
+                    }
+                    ++failures;
+                }
+            }
+            // Stash only fully decoded data, never a short map or another publication's arrays.
+            consumption.publication = result.publication;
+            std::optional<GeometryWorkError> error;
+            if (failures != stats.invalidWorkItems)
+            {
+                error = GeometryWorkError{"diagnostics", "invalidWorkItems", stats.invalidWorkItems,
+                                          failures};
+            }
+            else if (failures)
+            {
+                const auto index = *consumption.firstFailure;
+                error = GeometryWorkError{"checks", "status", consumption.checks[index].status,
+                                          SceneAbi::kWorkSuccess};
+            }
+            else if (stats.invalidInputs)
+            {
+                error = GeometryWorkError{"counts", "invalidInputs", stats.invalidInputs, 0};
+            }
+            if (error)
+            {
+                consumption.failed.emplace(std::move(data));
+                return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
+            }
             return {};
         }
 
@@ -303,7 +358,9 @@ namespace origo::render::detail
               Target{reads.counts, "counts", plan.countsBytes},
               Target{reads.bucket, "bucket", plan.bucketBytes},
               Target{reads.diagnostics, "diagnostics", plan.diagnosticsBytes},
-              Target{reads.instanceData, "instanceData", plan.instanceDataBytes}})
+              Target{reads.instanceData, "instanceData", plan.instanceDataBytes},
+              Target{reads.checks, "checks", plan.checkBytes},
+              Target{reads.loads, "loads", plan.loadBytes}})
         {
             const auto& read = target.source;
             const auto bytes = read && read->record ? read->sizeBytes : 0;
@@ -313,6 +370,13 @@ namespace origo::render::detail
                     SceneSessionErrorKind::InvalidWork,
                     GeometryWorkError{target.name, "readbackBytes", bytes, target.bytes}};
             }
+        }
+        if (bool(reads.consumption) != plan.ConsumesCompact())
+        {
+            return SceneSessionError{SceneSessionErrorKind::InvalidWork,
+                                     GeometryWorkError{"checks", "presence",
+                                                       bool(reads.consumption),
+                                                       plan.ConsumesCompact()}};
         }
         const bool inspected = plan.inspection.Enabled();
         if (inspected != bool(reads.inspection))
@@ -344,9 +408,32 @@ namespace origo::render::detail
                 return error;
             }
         }
+        if (plan.checkBytes)
+        {
+            if (auto error =
+                    ReadWork(device, reads.checks, "checks", std::span{reads.consumption->checks}))
+            {
+                return error;
+            }
+        }
+        if (plan.loadBytes)
+        {
+            if (auto error =
+                    ReadWork(device, reads.loads, "loads", std::span{reads.consumption->loads}))
+            {
+                return error;
+            }
+        }
         if (reads.inspection)
         {
-            return InspectCompact(device, reads, plan, result);
+            if (auto error = InspectCompact(device, reads, plan, result))
+            {
+                return error;
+            }
+        }
+        if (reads.consumption)
+        {
+            return FinishConsumption(*reads.consumption, result);
         }
         return {};
     }

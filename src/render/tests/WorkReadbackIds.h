@@ -15,7 +15,9 @@ namespace origo::render::test
             const bool copyList =
                 !statistics && compact && (options.capacity != 0u || options.guard);
             const size_t metadata = compact ? 3 : 0;
-            const auto expected = probes + !statistics + copyList + metadata + options.record;
+            const bool checkItems = options.consume && options.capacity != 0u;
+            const auto expected = probes + !statistics + copyList + metadata + options.record +
+                                  checkItems + (checkItems && options.traceLoads);
             core::Require(created.size() == expected, "Unexpected number of readback targets");
             if (probes)
             {
@@ -38,7 +40,15 @@ namespace origo::render::test
             }
             if (options.record)
             {
-                reservations = created[next];
+                reservations = created[next++];
+            }
+            if (checkItems)
+            {
+                checks = created[next++];
+                if (options.traceLoads)
+                {
+                    loads = created[next];
+                }
             }
         }
 
@@ -49,5 +59,7 @@ namespace origo::render::test
         uint64_t bucket = 0;
         uint64_t diagnostics = 0;
         uint64_t reservations = 0;
+        uint64_t checks = 0;
+        uint64_t loads = 0;
     };
 }

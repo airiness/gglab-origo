@@ -55,12 +55,14 @@ else()
     origo_exclude_sources(SceneShaderTests.cpp shaders/programs.json shaders/ReadSceneTableWords.slang
         shaders/TableReadbackLayout.h shaders/GeometryProbeLayout.h shaders/ProbeGeometry.slang
         shaders/FixedWorkLayout.h shaders/BuildFixedWork.slang shaders/ClearFixedWork.slang
-        shaders/ClearCompactWork.slang shaders/AppendWork.slang)
+        shaders/ClearCompactWork.slang shaders/AppendWork.slang
+        shaders/ClearWorkChecks.slang shaders/ConsumeWork.slang)
 endif()
 
 if(TARGET origo_render_session)
     add_library(origo_render_work_test_support STATIC FixedWorkFixture.cpp FrustumReference.cpp
         CompactWorkReference.cpp WorkReservations.cpp AppendInspection.cpp AppendInspection.h
+        ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
         WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_append.py)
     target_sources(origo_render_work_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
         FILES support/include/origo/render/test/FixedWorkFixture.h
@@ -74,6 +76,7 @@ if(TARGET origo_render_session)
 else()
     origo_exclude_sources(FixedWorkFixture.cpp FrustumReference.cpp CompactWorkReference.cpp WorkReservations.cpp
         AppendInspection.cpp AppendInspection.h WorkGraphChecks.cpp WorkGraphChecks.h
+        ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
         support/include/origo/render/test/FrustumReference.h
         support/include/origo/render/test/FixedWorkFixture.h)
 endif()

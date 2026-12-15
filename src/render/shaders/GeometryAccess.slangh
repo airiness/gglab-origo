@@ -7,8 +7,8 @@ struct ResolvedGeometry
     SceneAbi::GeometryAddress address;
 };
 
-bool ResolveGeometry(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instance,
-                     ByteAddressBuffer storage, uint sizeBytes, out ResolvedGeometry resolved)
+bool ReadGeometry(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instance,
+                  ByteAddressBuffer storage, uint sizeBytes, out ResolvedGeometry resolved)
 {
     resolved = (ResolvedGeometry)0;
     if (instance.geometrySlot >= scene.geometryCapacity ||
@@ -27,13 +27,6 @@ bool ResolveGeometry(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instanc
     uint offset = instance.geometrySlot * SceneAbi::kGeometryAddressStrideBytes;
     uint4 header = storage.Load4(offset);
     uint4 streams = storage.Load4(offset + SceneAbi::kGeometryStreamsOffsetBytes);
-    if (header.x != geometry.generation || (header.w & SceneAbi::kAddressValid) == 0 ||
-        header.y < scene.geometryCapacity * SceneAbi::kGeometryAddressStrideBytes ||
-        header.y > sizeBytes || header.z == 0 || header.z > sizeBytes - header.y ||
-        ((header.y | header.z) & (SceneAbi::kGeometryBlockAlignmentBytes - 1)) != 0)
-    {
-        return false;
-    }
     resolved.description = geometry;
     resolved.address.generation = header.x;
     resolved.address.blockBaseBytes = header.y;
@@ -44,6 +37,42 @@ bool ResolveGeometry(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instanc
     resolved.address.normalOffsetBytes = streams.z;
     resolved.address.sectionOffsetBytes = streams.w;
     return true;
+}
+
+// ReadGeometry bounds the directory. Validate its contents before resolving any block address.
+uint ResolveGeometry(SceneAbi::SceneRoot scene, ResolvedGeometry geometry, uint sizeBytes)
+{
+    let block = geometry.address;
+    if (block.generation != geometry.description.generation)
+    {
+        return SceneAbi::kWorkDirectoryGeneration;
+    }
+    if ((block.flags & SceneAbi::kAddressValid) == 0)
+    {
+        return SceneAbi::kWorkInvalidAddress;
+    }
+    if (block.blockBaseBytes < scene.geometryCapacity * SceneAbi::kGeometryAddressStrideBytes)
+    {
+        return SceneAbi::kWorkDirectoryOverlap;
+    }
+    let alignmentMask = SceneAbi::kGeometryBlockAlignmentBytes - 1;
+    if (block.blockBaseBytes > sizeBytes || block.blockBytes == 0 ||
+        block.blockBytes > sizeBytes - block.blockBaseBytes ||
+        ((block.blockBaseBytes | block.blockBytes) & alignmentMask) != 0)
+    {
+        return SceneAbi::kWorkBlockRange;
+    }
+    return SceneAbi::kWorkSuccess;
+}
+
+bool ResolveGeometry(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instance,
+                     ByteAddressBuffer storage, uint sizeBytes, out ResolvedGeometry resolved)
+{
+    if (!ReadGeometry(scene, instance, storage, sizeBytes, resolved))
+    {
+        return false;
+    }
+    return ResolveGeometry(scene, resolved, sizeBytes) == SceneAbi::kWorkSuccess;
 }
 
 bool ElementAddress(SceneAbi::GeometryAddress block, uint offset, uint element, uint stride,

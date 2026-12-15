@@ -46,6 +46,31 @@
       "sharedHeaders": ["FixedWorkLayout.h"]
     },
     {
+      "name": "ClearWorkChecks",
+      "source": "ClearWorkChecks.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": ["SceneAbi::WorkCheck", "SceneTestAbi::WorkLoad"],
+      "sharedHeaders": ["FixedWorkLayout.h"],
+      "variants": {
+        "Trace": {"ORIGO_TRACE_WORK_LOADS": "1"}
+      }
+    },
+    {
+      "name": "ConsumeWork",
+      "source": "ConsumeWork.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord",
+        "SceneAbi::MaterialRecord", "SceneAbi::MaterialMapRecord",
+        "SceneAbi::WorkItem", "SceneAbi::WorkBucket", "SceneAbi::WorkCheck",
+        "SceneAbi::WorkDiagnostics", "SceneTestAbi::WorkLoad"
+      ],
+      "sharedHeaders": ["FixedWorkLayout.h"],
+      "variants": {
+        "Trace": {"ORIGO_TRACE_WORK_LOADS": "1"}
+      }
+    },
+    {
       "name": "ProbeGeometry",
       "source": "ProbeGeometry.slang",
       "binding": "bindless",

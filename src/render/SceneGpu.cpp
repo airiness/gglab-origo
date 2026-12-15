@@ -683,8 +683,9 @@ namespace origo::render::detail
             }
             if (m_View->work && std::holds_alternative<std::monostate>(status))
             {
-                if (auto error = m_View->work->AddPasses(graph, working->imports, working->passes,
-                                                         working->copies, m_Gpu.m_Device, view))
+                if (auto error =
+                        m_View->work->AddPasses(graph, working->imports, working->passes,
+                                                working->copies, m_Gpu.m_Device, view, source))
                 {
                     return handleFailure(std::move(*error));
                 }

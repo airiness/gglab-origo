@@ -6,9 +6,15 @@
 #include <filesystem>
 #include <functional>
 
+namespace origo::render::detail
+{
+    struct WorkConsumptionResult;
+}
+
 namespace origo::render::test
 {
     struct RetainedWorkList;
+    struct ConsumptionInputs;
     class AppendInspection;
 
     struct WorkReservation
@@ -17,6 +23,27 @@ namespace origo::render::test
         uint32_t reservationBase;
         uint32_t requestedSections;
         uint32_t writtenSections;
+    };
+
+    // Decoded values for app-level tests, independent of the shader record layout.
+    struct WorkSample
+    {
+        uint32_t instanceSlot;
+        uint32_t instanceGeneration;
+        uint32_t sectionIndex;
+        uint32_t mapSlot;
+        uint32_t geometrySlot;
+        uint32_t geometryGeneration;
+        uint32_t materialSlot;
+        uint32_t materialGeneration;
+        uint32_t firstTriangle;
+        uint32_t triangleCount;
+        uint32_t index0;
+        uint32_t index1;
+        uint32_t index2;
+        uint32_t status;
+        glm::vec4 localPosition;
+        glm::vec4 worldPosition;
     };
 
     // Evidence is paired by receipt after Poll. Ordinary results carry no slot decisions.
@@ -33,6 +60,22 @@ namespace origo::render::test
         std::vector<GeometryWorkItem> fixed;
         std::optional<Compact> compact;
         std::vector<WorkReservation> reservations;
+        std::vector<WorkSample> checks;
+        std::vector<uint32_t> loads;
+    };
+
+    void CheckLoadCounts(const ObservedWork& observation);
+
+    enum class ConsumptionFault : uint32_t
+    {
+        None,
+        DirectoryGeneration,
+        InvalidAddress,
+        DirectoryOverlap,
+        PositionRange,
+        SectionRange,
+        ExtraLoad,
+        DuplicateLoad
     };
 
     enum class FixedWorkMode
@@ -58,6 +101,9 @@ namespace origo::render::test
         std::optional<uint32_t> invalidSlot;
         std::shared_ptr<RetainedWorkList> retained;
         bool preserve = false;
+        bool consume = false;
+        bool traceLoads = false;
+        ConsumptionFault fault = ConsumptionFault::None;
     };
 
     // Retain the identity and inputs for deferred checks without holding Scene Color.
@@ -71,6 +117,8 @@ namespace origo::render::test
         uint32_t instances;
         CompactOptions options;
         std::shared_ptr<const AppendInspection> inspection;
+        std::shared_ptr<const ConsumptionInputs> inputs;
+        std::shared_ptr<detail::WorkConsumptionResult> consumption;
     };
 
     struct FixedWorkFrame
@@ -98,7 +146,8 @@ namespace origo::render::test
         [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
         Submit(SceneSession& session, const SceneViewRequest& request,
                FixedWorkMode mode = FixedWorkMode::All, CompactOptions options = {},
-               std::shared_ptr<const AppendInspection>* inspection = nullptr) const;
+               std::shared_ptr<const AppendInspection>* inspection = nullptr,
+               std::shared_ptr<detail::WorkConsumptionResult>* consumption = nullptr) const;
 
         [[nodiscard]] std::shared_ptr<RetainedWorkList> CreateList(uint32_t entries) const;
         [[nodiscard]] FixedWorkSubmission
@@ -129,5 +178,9 @@ namespace origo::render::test
         rhi::OwnedComputePipeline m_ClearRecorded;
         rhi::OwnedComputePipeline m_Preserve;
         rhi::OwnedComputePipeline m_Record;
+        rhi::OwnedComputePipeline m_ClearChecks;
+        rhi::OwnedComputePipeline m_ClearTracedChecks;
+        rhi::OwnedComputePipeline m_Consume;
+        rhi::OwnedComputePipeline m_Trace;
     };
 }

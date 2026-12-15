@@ -17,6 +17,7 @@ namespace origo::render::detail
     };
 
     class CompactWorkInspection;
+    struct WorkConsumptionResult;
 
     struct GeometryWorkReadbacks
     {
@@ -27,10 +28,14 @@ namespace origo::render::detail
         std::optional<SceneReadback> diagnostics;
         std::optional<SceneReadback> instanceData;
         std::shared_ptr<CompactWorkInspection> inspection;
+        std::optional<SceneReadback> checks;
+        std::optional<SceneReadback> loads;
+        std::shared_ptr<WorkConsumptionResult> consumption;
 
         [[nodiscard]] auto Targets()
         {
-            return std::array{&fixed, &list, &counts, &bucket, &diagnostics, &instanceData};
+            return std::array{&fixed,       &list,         &counts, &bucket,
+                              &diagnostics, &instanceData, &checks, &loads};
         }
     };
 
