@@ -117,7 +117,7 @@ namespace origo::render::test
         }
 
         void CheckSamples(const ConsumptionInputs& inputs, const ObservedWork& result,
-                          uint32_t status)
+                          uint32_t expectedStatus, std::optional<GeometryWorkItem> target)
         {
             const auto& compact = result.compact.value();
             Require(result.checks.size() == compact.list.size() &&
@@ -128,11 +128,15 @@ namespace origo::render::test
             // Selection and reservations are checked separately by the scene-specific reference.
             CheckCompactPrefix(inputs.enabled, prefix);
             const uint64_t sequence = result.publication.sequence;
-            const bool success = status == SceneAbi::kWorkSuccess;
-            const bool loadedIndices = success || status == SceneAbi::kWorkPositionRange;
+            bool matched = false;
             for (size_t i = 0; i < prefix.size(); ++i)
             {
                 const auto& item = prefix[i];
+                const bool selected = !target || item == *target;
+                matched |= selected;
+                const auto status = selected ? expectedStatus : SceneAbi::kWorkSuccess;
+                const bool success = status == SceneAbi::kWorkSuccess;
+                const bool loadedIndices = success || status == SceneAbi::kWorkPositionRange;
                 const auto& sample = result.checks[i];
                 const auto check = [&](std::string_view field, uint32_t expected, uint32_t actual)
                 {
@@ -183,6 +187,7 @@ namespace origo::render::test
                 const auto local = success ? glm::vec4(data.positions[index0], 1) : glm::vec4(0);
                 CheckPositions(sequence, i, sample, instance.frustum.objectToWorld, local, success);
             }
+            Require(!target || matched, "Expected fault target missing from the effective prefix");
         }
 
         glm::vec4 Position(const shader::SharedVector<float, 4>& value)
@@ -193,12 +198,12 @@ namespace origo::render::test
     }
 
     void CheckConsumption(const ConsumptionInputs& inputs, const ObservedWork& result,
-                          ConsumptionFault fault)
+                          ConsumptionFault fault, std::optional<GeometryWorkItem> target)
     {
         Require(result.publication.sceneId == inputs.sceneId &&
                     result.publication.revision == inputs.revision,
                 "Wrong frozen scene for consumption");
-        CheckSamples(inputs, result, ExpectedStatus(fault));
+        CheckSamples(inputs, result, ExpectedStatus(fault), target);
     }
 
     void CheckConsumption(const ConsumptionInputs& inputs, ObservedWork& result,
@@ -229,7 +234,7 @@ namespace origo::render::test
     {
         try
         {
-            CheckSamples(inputs, result, SceneAbi::kWorkSuccess);
+            CheckSamples(inputs, result, SceneAbi::kWorkSuccess, {});
         }
         catch (const Difference& difference)
         {

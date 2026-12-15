@@ -2,16 +2,15 @@
 
 #include "DetailedBudgetTests.h"
 #include "DetailedObservationTests.h"
+#include "SceneCancellation.h"
 #include "SceneGpu.h"
 #include "SceneObservationTests.h"
-#include "WorkReadbackIds.h"
+#include "SceneShaderFixture.h"
+#include "WorkSettlementTests.h"
 #include "consumer/GeometryFixture.h"
 
-#include <origo/core/BinaryFile.h>
 #include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
-#include <origo/render/test/FixedWorkFixture.h>
-#include <origo/render/test/WorkBudget.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/test/TestDevice.h>
 
@@ -47,17 +46,6 @@ namespace
         return std::get<Value>(std::move(result));
     }
 
-    std::vector<std::byte> Load(const std::filesystem::path& path)
-    {
-        auto loaded = core::ReadBinaryFile(path);
-        const auto* error = std::get_if<core::BinaryFileError>(&loaded);
-        core::Require(!error || *error != core::BinaryFileError::Read,
-                      "Could not read scene shader container");
-        auto* bytes = std::get_if<std::vector<std::byte>>(&loaded);
-        core::Require(bytes && !bytes->empty(), "Could not open scene shader container");
-        return std::move(*bytes);
-    }
-
     GeometryId CreateGeometry(RenderScene& scene, MaterialId material)
     {
         const std::array sections{GeometrySection{0, 1, material}};
@@ -71,30 +59,7 @@ namespace
         return transform;
     }
 
-    struct CancelControl
-    {
-        CancelControl()
-        {
-            core::Require(!active, "Only one cancellation script may be active per thread");
-            active = this;
-        }
-
-        ~CancelControl()
-        {
-            if (active == this)
-            {
-                active = nullptr;
-            }
-        }
-
-        CancelControl(const CancelControl&) = delete;
-        CancelControl& operator=(const CancelControl&) = delete;
-
-        inline static thread_local CancelControl* active = nullptr;
-        bool allow = false;
-        size_t attempts = 0;
-        const rendergraph::ExecutionBatch* original = nullptr;
-    };
+    using test::CancelControl;
 
     struct Fixture
     {
@@ -752,318 +717,6 @@ namespace
         }
     }
 
-    enum class CollectionPath
-    {
-        Retry,
-        Poll,
-        Close
-    };
-
-    struct MapFault
-    {
-        rhi::RhiErrorKind kind;
-        bool failChecks;
-    };
-
-    void CheckWorkSettlement(const SceneShaderArtifacts& shaders,
-                             std::variant<CollectionPath, MapFault> scenario,
-                             std::variant<test::FixedWorkMode, GeometryWorkInspection> mode,
-                             const std::filesystem::path& directory = {})
-    {
-        using core::Require;
-        constexpr uint32_t kFaces = 6;
-        rhi::test::TestDevice backend{rhi::BindlessDesc{64, 8}};
-        auto scene = Take(RenderScene::Create({1, 1, 1, kFaces}));
-        const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
-        const auto cube = test::Cube();
-        const auto faces = test::Faces(material);
-        const auto mesh =
-            Take(scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), faces},
-                                      {cube.positions, cube.triangleIndices, cube.normals}));
-        const auto instance = Take(scene.CreateInstance({mesh}));
-        const auto* inspection = std::get_if<GeometryWorkInspection>(&mode);
-        const bool statistics = inspection && *inspection == GeometryWorkInspection::Statistics;
-        const bool detailed = inspection && *inspection == GeometryWorkInspection::Detailed;
-        const bool compact =
-            inspection || test::ComparesCompact(std::get<test::FixedWorkMode>(mode));
-        constexpr test::WorkBudget budget{kFaces, kFaces};
-        const uint64_t workBytes = statistics ? test::kStatisticsBytes
-                                   : detailed ? budget.ConsumptionBytes()
-                                   : compact  ? budget.ComparisonBytes()
-                                              : kFaces * test::kItemBytes;
-        std::optional<test::FixedWorkFixture> work;
-        const std::array probes{SceneProbeRequest{instance, 4}};
-        SceneViewRequest request{{.extent = {16, 16}}, probes, true};
-        if (inspection)
-        {
-            request.geometryWork = GeometryWorkRequest{.inspection = *inspection};
-        }
-        else
-        {
-            work.emplace(backend.GetDevice(), directory);
-        }
-        auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders, 1024,
-                                                 {.maxOutstandingBytes = 2 * workBytes}));
-        const auto submit = [&]
-        {
-            return work ? work->Submit(*session, request, std::get<test::FixedWorkMode>(mode))
-                        : session->SubmitView(request);
-        };
-        const auto submitMixed = [&]
-        {
-            auto frame = Take(submit());
-            Require(frame.geometryWorkStatus == GeometryWorkObservationStatus::Submitted &&
-                        frame.publication.probeStatus == SceneProbeStatus::Submitted,
-                    "Expected both work and probe observations to enter the queue");
-            return frame;
-        };
-        const auto script = [&](const ScenePublishReceipt& receipt, size_t before, bool enabled)
-        {
-            const test::WorkReadbackIds ids(backend.GetReadbackIds().subspan(before), probes.size(),
-                                            compact, {.consume = detailed}, statistics);
-            SceneAbi::ProbeResult data{};
-            data.valid = 1;
-            data.revisionLow = static_cast<uint32_t>(receipt.revision);
-            data.serialLow = static_cast<uint32_t>(receipt.sequence);
-            data.instanceSlot = instance.GetSlot();
-            data.instanceGeneration = instance.GetGeneration();
-            data.geometrySlot = mesh.GetSlot();
-            data.geometryGeneration = mesh.GetGeneration();
-            data.materialSlot = material.GetSlot();
-            data.materialGeneration = material.GetGeneration();
-            data.flags = enabled ? SceneAbi::kRasterEnabled : 0;
-            backend.SetReadbackBytes(ids.firstProbe, core::Bytes(data));
-            const uint32_t count = enabled ? kFaces : 0;
-            if (!statistics)
-            {
-                std::array<SceneAbi::WorkItem, kFaces> items{};
-                for (uint32_t i = 0; i < count; ++i)
-                {
-                    items[i] = {instance.GetSlot(), i, instance.GetGeneration(),
-                                mesh.GetGeneration()};
-                }
-                backend.SetReadbackBytes(ids.fixed, core::Bytes(items));
-                if (compact)
-                {
-                    backend.SetReadbackBytes(ids.list, core::Bytes(items));
-                }
-            }
-            if (compact)
-            {
-                backend.SetReadbackBytes(
-                    ids.counts, core::Bytes(SceneAbi::WorkCounts{enabled, enabled, count, 0}));
-                backend.SetReadbackBytes(ids.bucket,
-                                         core::Bytes(SceneAbi::WorkBucket{count, count, 0, 0}));
-                backend.SetReadbackBytes(ids.diagnostics, core::Bytes(SceneAbi::WorkDiagnostics{
-                                                              0, 0, data.serialLow, 0}));
-            }
-            if (detailed)
-            {
-                std::array<SceneAbi::WorkCheck, kFaces> checks{};
-                for (uint32_t i = 0; i < count; ++i)
-                {
-                    const auto& position = cube.positions[4 * i];
-                    checks[i] = {.instanceSlot = instance.GetSlot(),
-                                 .instanceGeneration = instance.GetGeneration(),
-                                 .sectionIndex = i,
-                                 .mapSlot = i,
-                                 .geometrySlot = mesh.GetSlot(),
-                                 .geometryGeneration = mesh.GetGeneration(),
-                                 .materialSlot = material.GetSlot(),
-                                 .materialGeneration = material.GetGeneration(),
-                                 .firstTriangle = 2 * i,
-                                 .triangleCount = 2,
-                                 .index0 = 4 * i,
-                                 .index1 = 4 * i + 1,
-                                 .index2 = 4 * i + 2,
-                                 .status = SceneAbi::kWorkSuccess,
-                                 .localPosition = {{position.x, position.y, position.z, 1}},
-                                 .worldPosition = {{position.x, position.y, position.z, 1}}};
-                }
-                backend.SetReadbackBytes(ids.checks, core::Bytes(checks));
-            }
-            return ids;
-        };
-        const auto first = submitMixed().publication;
-        const auto ids = script(first, 0, true);
-        const size_t copies = backend.GetReadbackIds().size();
-        if (const auto* fault = std::get_if<MapFault>(&scenario))
-        {
-            backend.FailReadback(fault->failChecks ? ids.checks : ids.firstProbe, fault->kind);
-            // Keep a second mixed submission in flight when the first group faults.
-            const auto second = submitMixed().publication;
-            backend.Complete(first.point);
-            const auto failed = session->Poll();
-            const auto& diagnostic = failed.settlement.diagnostic;
-            Require(diagnostic && diagnostic->kind == SceneSessionErrorKind::Terminal &&
-                        std::get<rhi::RhiError>(diagnostic->cause).kind == fault->kind &&
-                        failed.geometryWork.empty() &&
-                        failed.probes.size() == (fault->failChecks ? 1u : 0u) &&
-                        (!fault->failChecks ||
-                         (failed.probes.front().publication.sequence == first.sequence &&
-                          Take(failed.probes.front().value).material == material)) &&
-                        !failed.settlement.probesPending &&
-                        !failed.settlement.geometryWorkPending && !failed.settlement.pendingPoint,
-                    "A terminal map must preserve only already delivered observations");
-            const auto closed = session->Close();
-            const auto again = session->Poll();
-            Require(closed.status == SceneCloseStatus::Faulted && closed.canDestroy &&
-                        again.probes.empty() && again.geometryWork.empty() &&
-                        std::get<SceneSessionError>(submit()).kind ==
-                            SceneSessionErrorKind::Terminal &&
-                        session->GetState().sequence == second.sequence &&
-                        backend.GetSubmitAttempts() == 2 && !backend.GetWaitAttempts() &&
-                        backend.GetMapAttempts() == (fault->failChecks ? copies : 1u) &&
-                        backend.RetainsNativeDevice() ==
-                            (fault->kind == rhi::RhiErrorKind::ExecutionUnknown),
-                    "Quarantine retried a mixed submission or lost its in-flight ownership");
-            session.reset();
-            const auto shutdown = std::move(backend.GetDevice()).Shutdown();
-            Require(shutdown && shutdown->kind == fault->kind && !backend.HasBackendViolations(),
-                    "Fault settlement lost the original error or released in-flight resources");
-            return;
-        }
-        const auto path = std::get<CollectionPath>(scenario);
-        const auto& graph =
-            *std::get<std::shared_ptr<const SceneGraphDiagnostics>>(first.graphDiagnostics);
-        size_t viewReads = 0;
-        for (size_t i = 0; i < graph.run.commands.size(); ++i)
-        {
-            const auto& command = graph.run.commands[i];
-            if (command.name != "Build fixed work" && command.name != "Append work" &&
-                command.name != "Consume work" && command.name != "Draw geometry section")
-            {
-                continue;
-            }
-            const auto bytes = backend.GetRecordedConstantBytes(i);
-            SceneAbi::SceneViewConstants view{};
-            Require(bytes.size() >= sizeof(view), "Missing frozen view constants");
-            std::memcpy(&view, bytes.data(), sizeof(view));
-            Require(view.scene.serialLow == first.sequence && view.scene.serialHigh == 0 &&
-                        view.scene.revisionLow == first.revision,
-                    "Wrong frozen scene root");
-            ++viewReads;
-        }
-        Require(viewReads == kFaces + !statistics + compact + detailed,
-                "Unexpected frozen view reader count");
-
-        CancelControl cancel;
-        request.view.extent = {32, 32};
-        Require(!scene.SetRasterEnabled(instance, false), "Failed to disable the next view");
-        backend.RejectNextSubmit();
-        const auto attempt = submit();
-        Require(std::get<SceneSessionError>(attempt).kind ==
-                        SceneSessionErrorKind::CancellationPending &&
-                    session->GetState().sequence == first.sequence && cancel.attempts == 1 &&
-                    backend.GetLastSubmittedValue() == first.point.GetValue() &&
-                    backend.GetReadbackIds().size() == 2 * copies,
-                "Cancellation published a view or did not retain a second mixed batch");
-        const auto early = session->Poll();
-        Require(early.settlement.cancellationPending && early.settlement.geometryWorkPending &&
-                    early.settlement.probesPending && early.settlement.pendingPoint &&
-                    early.settlement.pendingPoint->GetValue() == first.point.GetValue() &&
-                    early.probes.empty() && early.geometryWork.empty() && !backend.GetMapAttempts(),
-                "An in-flight observation was mapped or cancellation invented a wait point");
-        if (path == CollectionPath::Close)
-        {
-            const auto closing = session->Close();
-            Require(!closing.canDestroy && closing.settlement.pendingPoint &&
-                        Take(backend.GetDevice().GetGraphicsQueue().Wait(
-                            *closing.settlement.pendingPoint, 0)) == rhi::CompletionStatus::Timeout,
-                    "The pending publication must time out before completion");
-            const auto timeout = session->Close();
-            Require(timeout.status == SceneCloseStatus::Pending && !timeout.canDestroy &&
-                        timeout.settlement.cancellationPending &&
-                        timeout.settlement.probesPending &&
-                        timeout.settlement.geometryWorkPending && timeout.settlement.pendingPoint &&
-                        timeout.settlement.pendingPoint->GetValue() == first.point.GetValue() &&
-                        !backend.GetMapAttempts(),
-                    "Timeout released or mapped pending work");
-        }
-        backend.Complete(first.point);
-        if (path == CollectionPath::Close)
-        {
-            const auto close = session->Close();
-            Require(!close.canDestroy && !close.settlement.pendingPoint &&
-                        close.settlement.geometryWorkPending && close.settlement.probesPending &&
-                        !backend.GetMapAttempts(),
-                    "Close consumed the completed observation");
-        }
-        else if (path == CollectionPath::Retry)
-        {
-            Require(std::get<SceneSessionError>(submit()).kind ==
-                        SceneSessionErrorKind::CancellationPending,
-                    "Retry slipped past cancellation");
-        }
-        const auto delivered = session->Poll();
-        const auto& value = std::get<GeometryWorkData>(delivered.geometryWork.at(0).value);
-        Require(delivered.settlement.cancellationPending && !delivered.settlement.pendingPoint &&
-                    !delivered.settlement.geometryWorkPending &&
-                    !delivered.settlement.probesPending && delivered.probes.size() == 1 &&
-                    delivered.geometryWork.size() == 1 &&
-                    delivered.probes[0].publication.sequence == first.sequence &&
-                    Take(delivered.probes[0].value).material == material &&
-                    delivered.geometryWork[0].publication.sequence == first.sequence &&
-                    delivered.geometryWork[0].view.extent == rhi::Extent2D{16, 16} &&
-                    value.fixed.has_value() == !statistics &&
-                    (!value.fixed || value.fixed->at(4).sectionIndex == 4) &&
-                    value.statistics.has_value() == compact &&
-                    (!compact || (value.statistics->requestedCount == kFaces &&
-                                  value.statistics->observedSequence == first.sequence)) &&
-                    value.list.has_value() == (compact && !statistics) &&
-                    (!value.list || value.list->at(4).sectionIndex == 4) &&
-                    value.checks.has_value() == detailed &&
-                    (!detailed ||
-                     (value.checks->size() == kFaces && value.checks->at(4).sectionIndex == 4 &&
-                      value.checks->at(4).status == GeometryWorkStatus::Success &&
-                      value.checks->at(4).index0 == 16)) &&
-                    backend.GetMapAttempts() == copies,
-                "Earlier observations did not survive cancellation");
-        cancel.allow = true;
-        const auto settled = session->Poll();
-        Require(!settled.settlement.cancellationPending && settled.geometryWork.empty() &&
-                    settled.probes.empty() && backend.GetMapAttempts() == copies,
-                "Cancelled observations reached delivery");
-        if (path != CollectionPath::Close)
-        {
-            const auto before = backend.GetReadbackIds().size();
-            const auto retry = submitMixed();
-            Require(retry.publication.sequence == first.sequence + 1 && retry.raster.draws == 0 &&
-                        retry.publication.revision > first.revision,
-                    "Cancellation must preserve the edit and release its reservation");
-            script(retry.publication, before, false);
-            backend.Complete(retry.publication.point);
-            const auto result = session->Poll();
-            const auto& workData = std::get<GeometryWorkData>(result.geometryWork.at(0).value);
-            Require(result.geometryWork.size() == 1 && result.probes.size() == 1 &&
-                        result.probes.front().publication.sequence == retry.publication.sequence &&
-                        !Take(result.probes.front().value).IsRasterEnabled() &&
-                        result.geometryWork.front().publication.sequence ==
-                            retry.publication.sequence &&
-                        result.geometryWork.front().view.extent == rhi::Extent2D{32, 32} &&
-                        (!compact ||
-                         (workData.statistics && !workData.statistics->requestedCount &&
-                          workData.statistics->observedSequence == retry.publication.sequence)) &&
-                        (!detailed ||
-                         (workData.checks && workData.checks->size() == kFaces &&
-                          std::ranges::all_of(
-                              *workData.checks, [](const auto& check)
-                              { return check.status == GeometryWorkStatus::Unwritten; }))) &&
-                        !result.settlement.probesPending &&
-                        !result.settlement.geometryWorkPending &&
-                        backend.GetMapAttempts() == 2 * copies,
-                    "The corrected view lost its observations or reused the rejected batch");
-        }
-        const auto again = session->Poll();
-        const auto closed = session->Close();
-        Require(again.geometryWork.empty() && again.probes.empty() &&
-                    backend.GetMapAttempts() ==
-                        (path == CollectionPath::Close ? copies : 2 * copies) &&
-                    closed.status == SceneCloseStatus::Closed && closed.canDestroy &&
-                    !backend.HasBackendViolations(),
-                "Mixed observations were repeated or leaked at close");
-    }
-
     void CheckPoll(const SceneShaderArtifacts& shaders)
     {
         Fixture fixture(shaders);
@@ -1299,7 +952,8 @@ namespace origo::render::detail
     std::optional<rhi::RhiError> SceneGpu::Work::CancelBatch()
     {
         // A quarantined publication must settle through the real RHI fault path.
-        if (auto* control = CancelControl::active; control && !m_Gpu.m_Scene.IsPublicationUnknown())
+        if (auto* control = test::CancelControl::active;
+            control && !m_Gpu.m_Scene.IsPublicationUnknown())
         {
             if (!control->attempts++)
             {
@@ -1311,7 +965,7 @@ namespace origo::render::detail
             {
                 return rhi::RhiError{"fake cancel", "retain this batch for the next attempt"};
             }
-            CancelControl::active = nullptr;
+            test::CancelControl::active = nullptr;
         }
         return m_Batch->Cancel();
     }
@@ -1327,10 +981,8 @@ try
                   "[test shader directory for fixed-work]");
     const std::string_view test(argv[1]);
     const std::filesystem::path directory(argv[2]);
-    const auto clear = Load(directory / "ClearSceneTable.orsc");
-    const auto scatter = Load(directory / "ScatterSceneTable.orsc");
-    const auto probe = Load(directory / "ProbeScene.orsc");
-    const SceneShaderArtifacts shaders{clear, scatter, probe};
+    test::SceneShaderFixture fixture(directory);
+    const auto shaders = fixture.Metadata();
     if (test == "poll")
     {
         CheckPoll(shaders);
@@ -1355,59 +1007,22 @@ try
     else if (test == "view-settlement" || test == "lighting-validation" ||
              test == "geometry-storage" || test == "fixed-work" || test == "detailed-work")
     {
-        const auto geometry = Load(directory / "Geometry.orsc");
-        const auto composite = Load(directory / "Composite.orsc");
-        const auto clearGeometry = Load(directory / "ClearGeometry.orsc");
-        const SceneShaderArtifacts raster{clear,    scatter,   probe,
-                                          geometry, composite, clearGeometry};
+        const auto raster = fixture.Raster(shaders);
         if (test == "fixed-work" || test == "detailed-work")
         {
-            const auto reset = Load(directory / "ClearCompactWork.orsc");
-            const auto append = Load(directory / "AppendWork.orsc");
-            const auto finalize = Load(directory / "FinalizeWork.orsc");
-            auto programs = raster;
-            programs.clearCompactWork = reset;
-            programs.appendWork = append;
-            programs.finalizeWork = finalize;
-            constexpr std::array paths{CollectionPath::Retry, CollectionPath::Poll,
-                                       CollectionPath::Close};
+            auto programs = fixture.Compact(raster);
             if (test == "fixed-work")
             {
                 CheckFixedCoverage();
                 test::CheckSceneObservations(programs, argv[3]);
-                for (auto path : paths)
-                {
-                    CheckWorkSettlement(raster, path, test::FixedWorkMode::All, argv[3]);
-                    CheckWorkSettlement(programs, path, test::FixedWorkMode::CompareFrustum,
-                                        argv[3]);
-                    CheckWorkSettlement(programs, path, GeometryWorkInspection::Statistics);
-                }
+                test::CheckFixedSettlement(raster, programs, argv[3]);
             }
             else
             {
-                const auto clearFixed = Load(directory / "ClearFixedWork.orsc");
-                const auto buildFixed = Load(directory / "BuildFixedWork.orsc");
-                const auto clearChecks = Load(directory / "ClearWorkChecks.orsc");
-                const auto consume = Load(directory / "ConsumeWork.orsc");
-                programs.clearFixedWork = clearFixed;
-                programs.buildFixedWork = buildFixed;
-                programs.clearWorkChecks = clearChecks;
-                programs.consumeWork = consume;
+                programs = fixture.Detailed(programs);
                 test::CheckDetailedBudget(programs);
                 test::CheckDetailedObservations(programs);
-                for (auto path : paths)
-                {
-                    CheckWorkSettlement(programs, path, GeometryWorkInspection::Detailed);
-                }
-                for (auto kind :
-                     {rhi::RhiErrorKind::DeviceLost, rhi::RhiErrorKind::ExecutionUnknown})
-                {
-                    for (bool failChecks : {false, true})
-                    {
-                        CheckWorkSettlement(programs, MapFault{kind, failChecks},
-                                            GeometryWorkInspection::Detailed);
-                    }
-                }
+                test::CheckDetailedSettlement(programs);
             }
         }
         else if (test == "geometry-storage")

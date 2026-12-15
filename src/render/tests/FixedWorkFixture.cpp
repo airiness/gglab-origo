@@ -32,9 +32,9 @@ namespace origo::render::detail
         }
 
         static auto Submit(SceneSession& session, const SceneViewRequest& request,
-                           GeometryWork work)
+                           GeometryWorkPrograms programs)
         {
-            return session.m_Impl->SubmitView(request, work);
+            return session.m_Impl->SubmitView(request, std::move(programs));
         }
     };
 }
@@ -164,9 +164,9 @@ namespace origo::render::test
                     result.view.clearColor == view.clearColor && MatchesLight(view, result.view) &&
                     MatchesProjection(view, result.worldToClip),
                 "Statistics identity or frozen camera mismatch");
-        if (const auto* failure = std::get_if<SceneSessionError>(&result.value))
+        if (const auto* failure = std::get_if<GeometryWorkFailure>(&result.value))
         {
-            if (const auto* e = std::get_if<GeometryWorkError>(&failure->cause))
+            if (const auto* e = std::get_if<GeometryWorkError>(&failure->error.cause))
             {
                 throw std::runtime_error(std::format("Statistics #{}: {}.{} is {} (expected {})",
                                                      receipt.sequence, e->resource, e->field,
@@ -174,9 +174,7 @@ namespace origo::render::test
             }
             throw std::runtime_error("Statistics readback failed");
         }
-        const auto& data = std::get<GeometryWorkData>(result.value);
-        Require(data.statistics && !data.fixed && !data.list, "Statistics copied an array");
-        const auto& stats = *data.statistics;
+        const auto& stats = std::get<GeometryWorkStatistics>(result.value);
         uint32_t passed = 0;
         uint32_t requested = 0;
         for (const auto& instance : inputs.instances)
@@ -335,11 +333,13 @@ namespace origo::render::test
                              FixedWorkMode mode, CompactOptions options,
                              std::shared_ptr<const WorkEvidence>* inspection) const
     {
-        detail::GeometryWork work{.fixed = m_Programs->Fixed(mode),
-                                  .consumer = m_Programs->Consumer(mode, options),
-                                  .request = {.frustumCulling = mode != FixedWorkMode::All &&
-                                                                mode != FixedWorkMode::CompareAll,
-                                              .capacity = options.capacity}};
+        Require(!request.geometryWork, "A comparison fixture supplies its own work request");
+        auto view = request;
+        view.geometryWork = GeometryWorkRequest{.frustumCulling = mode != FixedWorkMode::All &&
+                                                                  mode != FixedWorkMode::CompareAll,
+                                                .capacity = options.capacity};
+        detail::GeometryWorkPrograms work{.fixed = m_Programs->Fixed(mode),
+                                          .consumer = m_Programs->Consumer(mode, options)};
         std::shared_ptr<WorkEvidence> evidence;
         if (ComparesCompact(mode))
         {
@@ -383,7 +383,7 @@ namespace origo::render::test
                         !options.invalidSlot && !options.retained && !options.preserve,
                     "Compact options require a comparison dispatch");
         }
-        auto result = detail::SceneSessionTestAccess::Submit(session, request, std::move(work));
+        auto result = detail::SceneSessionTestAccess::Submit(session, view, std::move(work));
         const auto* receipt = std::get_if<SceneViewReceipt>(&result);
         const bool granted =
             receipt && receipt->geometryWorkStatus == GeometryWorkObservationStatus::Submitted;
@@ -483,11 +483,11 @@ namespace origo::render::test
             const auto records = request.inspection
                                      ? request.inspection->Reservations(queue, receipt)
                                      : std::span<const WorkReservation>{};
-            Require(data.statistics.has_value() == ComparesCompact(request.mode) &&
-                        data.list.has_value() == data.statistics.has_value() &&
-                        data.fixed.value().size() == request.maps &&
-                        (!data.list ||
-                         data.list->size() == request.options.capacity.value_or(request.maps)) &&
+            const bool compact = ComparesCompact(request.mode);
+            Require(data.fixed.size() == request.maps &&
+                        data.list.size() ==
+                            (compact ? request.options.capacity.value_or(request.maps) : 0u) &&
+                        data.checks.size() == (request.options.consume ? data.list.size() : 0u) &&
                         bool(request.inspection) ==
                             (request.options.guard || request.options.record ||
                              request.options.consume) &&
@@ -496,13 +496,13 @@ namespace origo::render::test
             observations.push_back({receipt,
                                     result.view,
                                     result.worldToClip,
-                                    std::move(*data.fixed),
+                                    std::move(data.fixed),
                                     {},
                                     {records.begin(), records.end()}});
-            if (data.statistics)
+            if (compact)
             {
                 observations.back().compact =
-                    ObservedWork::Compact{*data.statistics, std::move(*data.list)};
+                    ObservedWork::Compact{data.statistics, std::move(data.list)};
             }
             if (request.options.consume)
             {

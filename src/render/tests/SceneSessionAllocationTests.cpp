@@ -1,11 +1,12 @@
+#include "SceneShaderFixture.h"
 #include <origo/render/test/FixedWorkFixture.h>
 #include <origo/render/test/WorkBudget.h>
 
 #include "WorkEvidence.h"
 #include "WorkReadbackIds.h"
+#include "WorkReadbackScript.h"
 #include "shaders/FixedWorkLayout.h"
 
-#include <origo/core/BinaryFile.h>
 #include <origo/core/Bytes.h>
 #include <origo/render/SceneSession.h>
 #include <origo/rhi/test/AllocationCounter.h>
@@ -35,20 +36,9 @@ namespace
         return std::get<Value>(std::move(result));
     }
 
-    std::vector<std::byte> Load(const std::filesystem::path& path)
-    {
-        auto loaded = core::ReadBinaryFile(path);
-        const auto* error = std::get_if<core::BinaryFileError>(&loaded);
-        Require(!error || *error != core::BinaryFileError::Read,
-                "Could not read scene shader container");
-        auto* bytes = std::get_if<std::vector<std::byte>>(&loaded);
-        Require(bytes && !bytes->empty(), "Could not open scene shader container");
-        return std::move(*bytes);
-    }
-
     void CheckHandoff(const SceneShaderArtifacts& shaders, const std::filesystem::path& directory,
-                      std::variant<test::FixedWorkMode, GeometryWorkInspection> mode,
-                      test::CompactOptions options = {}, uint32_t instanceCapacity = 1)
+                      test::WorkMode mode, test::CompactOptions options = {},
+                      uint32_t instanceCapacity = 1)
     {
         rhi::test::TestDevice backend{rhi::BindlessDesc{64, 8}};
         auto scene = Take(RenderScene::Create({instanceCapacity, 1, 1, 1}));
@@ -60,19 +50,16 @@ namespace
             Take(scene.CreateGeometry({3, 1, {}, {1, 1, 0}, sections}, {positions, indices}));
         const auto instance = Take(scene.CreateInstance({geometry, glm::mat4(1.0f)}));
         const auto* publicMode = std::get_if<GeometryWorkInspection>(&mode);
-        const bool statistics = publicMode && *publicMode == GeometryWorkInspection::Statistics;
-        const bool detailed = publicMode && *publicMode == GeometryWorkInspection::Detailed;
-        const bool compact =
-            publicMode || test::ComparesCompact(std::get<test::FixedWorkMode>(mode));
+        const test::WorkCase config(mode);
+        const auto statistics = config.statistics;
+        const auto detailed = config.detailed;
+        const auto compact = config.compact;
         options.consume = options.consume || detailed;
         const auto capacity = options.capacity.value_or(1);
         const test::WorkBudget budget{1, capacity, options.record ? instanceCapacity : 0u};
         const uint64_t recordBytes = test::kReservationBytes * budget.recordedInstances;
         const uint64_t checkBytes = options.consume ? test::kCheckBytes * capacity : 0;
-        const uint64_t workBytes = statistics        ? test::kStatisticsBytes
-                                   : options.consume ? budget.ConsumptionBytes()
-                                   : compact         ? budget.ComparisonBytes()
-                                                     : test::kItemBytes;
+        const auto workBytes = config.Bytes(budget, options.consume);
         auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders, 1024,
                                                  {.maxOutstandingBytes = workBytes}));
         const std::array requests{SceneProbeRequest{instance, 0}};
@@ -97,17 +84,7 @@ namespace
 
         Require(session->Poll().probes.empty() && backend.GetMapAttempts() == 0,
                 "An incomplete probe must not be mapped");
-        SceneAbi::ProbeResult value{};
-        value.valid = 1;
-        value.revisionLow = static_cast<uint32_t>(first.revision);
-        value.serialLow = static_cast<uint32_t>(first.sequence);
-        value.instanceSlot = instance.GetSlot();
-        value.instanceGeneration = instance.GetGeneration();
-        value.geometrySlot = geometry.GetSlot();
-        value.geometryGeneration = geometry.GetGeneration();
-        value.materialSlot = material.GetSlot();
-        value.materialGeneration = material.GetGeneration();
-        value.flags = SceneAbi::kRasterEnabled;
+        auto value = test::ProbeRecord(first, instance, geometry, material, true);
         value.baseColor = {{1, 0, 0, 1}};
         value.transformedPoint = {{1, 2, 3, 1}};
         backend.SetNextReadbackBytes(core::Bytes(value));
@@ -243,38 +220,39 @@ namespace
                     backend.GetMapAttempts() == 1,
                 "Poll lost a group or mapped a probe before preparing work delivery");
         const auto retry = session->Poll();
-        const auto& data = std::get<GeometryWorkData>(retry.geometryWork.at(0).value);
+        const auto& outcome = retry.geometryWork.at(0).value;
+        const auto* data = std::get_if<GeometryWorkDetails>(&outcome);
+        const auto& stats = data ? data->statistics : std::get<GeometryWorkStatistics>(outcome);
         const auto records =
             inspection ? inspection->Reservations(backend.GetDevice().GetGraphicsQueue(), observed)
                        : std::span<const test::WorkReservation>{};
-        Require(retry.probes.size() == 1 && retry.geometryWork.size() == 1 &&
-                    Take(retry.probes.front().value).geometry == geometry &&
-                    data.fixed.has_value() == !statistics &&
-                    (!data.fixed ||
-                     *data.fixed == std::vector<GeometryWorkItem>{{instance.GetSlot(), 0,
-                                                                   instance.GetGeneration(),
-                                                                   geometry.GetGeneration()}}) &&
-                    data.statistics.has_value() == compact &&
-                    (!compact || data.statistics->requestedCount == 1) &&
-                    bool(inspection) == (!publicMode && (options.record || options.consume)) &&
-                    (!inspection || !options.consume ||
-                     (inspection->Details().checks.size() == capacity &&
-                      (!capacity ||
-                       inspection->Details().checks.front().status == SceneAbi::kWorkSuccess))) &&
-                    (!detailed ||
-                     (data.checks && data.checks->size() == capacity &&
-                      (!capacity || (data.checks->front().status == GeometryWorkStatus::Success &&
-                                     data.checks->front().index2 == 2)))) &&
-                    (!options.record || (records.size() == instanceCapacity &&
-                                         records.front().writtenSections == capacity)) &&
-                    data.list.has_value() == (compact && !statistics) &&
-                    (!data.list ||
-                     *data.list == (capacity ? *data.fixed : std::vector<GeometryWorkItem>{})) &&
-                    retry.probes.front().publication.sequence == observed.sequence &&
-                    retry.geometryWork.front().publication.sequence == observed.sequence &&
-                    !retry.settlement.diagnostic && !retry.settlement.probesPending &&
-                    !retry.settlement.geometryWorkPending,
-                "Retry lost an observation after allocation failed");
+        Require(
+            retry.probes.size() == 1 && retry.geometryWork.size() == 1 &&
+                Take(retry.probes.front().value).geometry == geometry &&
+                bool(data) == !statistics &&
+                (!data ||
+                 data->fixed ==
+                     std::vector<GeometryWorkItem>{{instance.GetSlot(), 0, instance.GetGeneration(),
+                                                    geometry.GetGeneration()}}) &&
+                (!compact || stats.requestedCount == 1) &&
+                bool(inspection) == (!publicMode && (options.record || options.consume)) &&
+                (!inspection || !options.consume ||
+                 (inspection->Details().checks.size() == capacity &&
+                  (!capacity ||
+                   inspection->Details().checks.front().status == SceneAbi::kWorkSuccess))) &&
+                (!detailed ||
+                 (data && data->checks.size() == capacity &&
+                  (!capacity || (data->checks.front().status == GeometryWorkStatus::Success &&
+                                 data->checks.front().index2 == 2)))) &&
+                (!options.record || (records.size() == instanceCapacity &&
+                                     records.front().writtenSections == capacity)) &&
+                (!data || data->list == (compact && capacity ? data->fixed
+                                                             : std::vector<GeometryWorkItem>{})) &&
+                retry.probes.front().publication.sequence == observed.sequence &&
+                retry.geometryWork.front().publication.sequence == observed.sequence &&
+                !retry.settlement.diagnostic && !retry.settlement.probesPending &&
+                !retry.settlement.geometryWorkPending,
+            "Retry lost an observation after allocation failed");
         const auto again = session->Poll();
         Require(again.probes.empty() && again.geometryWork.empty() &&
                     backend.GetMapAttempts() == created.size() + 1,
@@ -291,17 +269,8 @@ int main(int argc, char** argv)
 {
     Require(argc == 3, "Expected scene and test shader directories");
     const std::filesystem::path directory(argv[1]);
-    const auto clear = Load(directory / "ClearSceneTable.orsc");
-    const auto scatter = Load(directory / "ScatterSceneTable.orsc");
-    const auto probe = Load(directory / "ProbeScene.orsc");
-    const auto geometry = Load(directory / "Geometry.orsc");
-    const auto composite = Load(directory / "Composite.orsc");
-    const auto clearGeometry = Load(directory / "ClearGeometry.orsc");
-    const auto reset = Load(directory / "ClearCompactWork.orsc");
-    const auto append = Load(directory / "AppendWork.orsc");
-    const auto finalize = Load(directory / "FinalizeWork.orsc");
-    SceneShaderArtifacts programs{clear,         scatter, probe,  geometry, composite,
-                                  clearGeometry, reset,   append, finalize};
+    test::SceneShaderFixture fixture(directory);
+    auto programs = fixture.Compact(fixture.Raster(fixture.Metadata()));
     using origo::render::test::FixedWorkMode;
     for (auto mode : {FixedWorkMode::All, FixedWorkMode::Frustum, FixedWorkMode::CompareAll,
                       FixedWorkMode::CompareFrustum})
@@ -316,14 +285,7 @@ int main(int argc, char** argv)
     CheckHandoff(programs, argv[2], FixedWorkMode::CompareAll, {.capacity = 1, .record = true}, 3);
     CheckHandoff(programs, argv[2], GeometryWorkInspection::Statistics);
     CheckHandoff(programs, argv[2], FixedWorkMode::CompareAll, {.consume = true});
-    const auto clearFixed = Load(directory / "ClearFixedWork.orsc");
-    const auto buildFixed = Load(directory / "BuildFixedWork.orsc");
-    const auto clearChecks = Load(directory / "ClearWorkChecks.orsc");
-    const auto consume = Load(directory / "ConsumeWork.orsc");
-    programs.clearFixedWork = clearFixed;
-    programs.buildFixedWork = buildFixed;
-    programs.clearWorkChecks = clearChecks;
-    programs.consumeWork = consume;
+    programs = fixture.Detailed(programs);
     for (const auto capacity : {0u, 1u})
     {
         CheckHandoff(programs, argv[2], GeometryWorkInspection::Detailed, {.capacity = capacity});

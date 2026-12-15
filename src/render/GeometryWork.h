@@ -5,7 +5,7 @@
 #include "SceneReadback.h"
 #include "WorkConsumption.h"
 
-#include <origo/render/SceneSession.h>
+#include <origo/render/GeometryWorkTypes.h>
 
 namespace origo::render::detail
 {
@@ -26,23 +26,33 @@ namespace origo::render::detail
         std::shared_ptr<CompactWorkInspection> inspection;
     };
 
-    struct GeometryWork
+    struct GeometryWorkPrograms
     {
         std::optional<FixedGeometryWork> fixed;
         std::optional<CompactGeometryWork> compact;
         std::optional<WorkConsumer> consumer;
-        GeometryWorkRequest request;
-        bool readback = false;
-        GeometryWorkPlan plan{};
 
         [[nodiscard]] std::variant<GeometryWorkPlan, GeometryWorkError>
-        Plan(const SceneDesc& scene, const SceneStorageLimits& limits,
+        Plan(GeometryWorkRequest request, const SceneDesc& scene, const SceneStorageLimits& limits,
              uint64_t maxBufferBytes) const;
+    };
+
+    // Graph construction uses only the request frozen in the validated plan.
+    struct GeometryWork
+    {
+        GeometryWorkPrograms programs;
+        GeometryWorkPlan plan;
+
+        [[nodiscard]] WorkCopySources
+        AddComputePasses(rendergraph::Graph& graph,
+                         std::vector<rendergraph::ImportBinding>& imports, ScenePasses& passes,
+                         const PreparedSceneView& view,
+                         const std::optional<GeometrySource>& geometry) const;
 
         [[nodiscard]] std::optional<rhi::RhiError>
-        AddPasses(rendergraph::Graph& graph, std::vector<rendergraph::ImportBinding>& imports,
-                  ScenePasses& passes, SceneReadbackCopies& copies, rhi::Device& device,
-                  const PreparedSceneView& view,
-                  const std::optional<GeometrySource>& geometry) const;
+        AddReadbackPasses(rendergraph::Graph& graph,
+                          std::vector<rendergraph::ImportBinding>& imports, ScenePasses& passes,
+                          SceneReadbackCopies& copies, rhi::Device& device,
+                          const WorkCopySources& sources) const;
     };
 }

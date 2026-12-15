@@ -1,7 +1,7 @@
 #include "WorkPrograms.h"
 
-#include "ConsumptionInspection.h"
 #include "SceneShaderTarget.h"
+#include "WorkPush.h"
 #include "shaders/FixedWorkLayout.h"
 
 #include <SceneTestShaders/AppendWork.h>
@@ -18,6 +18,25 @@ namespace origo::render::test
 {
     using core::Require;
     static_assert(SceneTestAbi::kFaultNone == 0);
+    using ClearReservations = detail::WorkPush<SceneAbi::ClearCompactIndices>;
+    using RecordAppend = detail::WorkPush<SceneAbi::AppendWorkIndices>;
+    using ClearLoads = detail::WorkPush<SceneAbi::ClearWorkChecksIndices>;
+    using TraceConsumption = detail::WorkPush<SceneAbi::ConsumeWorkIndices>;
+    static_assert(offsetof(ClearReservations, data) ==
+                  offsetof(SceneTestAbi::ClearReservations, reservations));
+    static_assert(offsetof(ClearReservations, count) ==
+                  offsetof(SceneTestAbi::ClearReservations, instanceCapacity));
+    static_assert(offsetof(ClearReservations, parameter) ==
+                  offsetof(SceneTestAbi::ClearReservations, guard));
+    static_assert(offsetof(RecordAppend, data) ==
+                  offsetof(SceneTestAbi::RecordAppend, reservations));
+    static_assert(offsetof(RecordAppend, parameter) ==
+                  offsetof(SceneTestAbi::RecordAppend, invalidSlot));
+    static_assert(offsetof(ClearLoads, data) == offsetof(SceneTestAbi::ClearLoads, loads));
+    static_assert(offsetof(TraceConsumption, data) ==
+                  offsetof(SceneTestAbi::TraceConsumption, loads));
+    static_assert(offsetof(TraceConsumption, parameter) ==
+                  offsetof(SceneTestAbi::TraceConsumption, fault));
 
     WorkPrograms::WorkPrograms(rhi::Device& device, const std::filesystem::path& directory)
     {
@@ -55,30 +74,34 @@ namespace origo::render::test
         const auto clearCompact = [&](uint64_t variant)
         {
             return load("ClearCompactWork.orsc", {reset::kProgramId, reset::kLayoutSignature},
-                        variant, 0, sizeof(SceneAbi::ClearCompactIndices));
+                        variant, 0,
+                        variant == reset::kPreserveVariantId ? sizeof(SceneAbi::ClearCompactIndices)
+                                                             : sizeof(ClearReservations));
         };
         m_ClearCompact = clearCompact(reset::kDefaultVariantId);
         m_ClearRecorded = clearCompact(reset::kRecordVariantId);
         m_Preserve = clearCompact(reset::kPreserveVariantId);
         m_Record = load("AppendWork.orsc", {append::kProgramId, append::kLayoutSignature},
                         append::kDefaultVariantId, sizeof(SceneAbi::SceneViewConstants),
-                        sizeof(SceneAbi::AppendWorkIndices));
+                        sizeof(RecordAppend));
         namespace checks = shader::ids::SceneTestShaders::ClearWorkChecks;
         namespace consume = shader::ids::SceneTestShaders::ConsumeWork;
         const auto clearChecks = [&](uint64_t variant)
         {
-            return load("ClearWorkChecks.orsc", {checks::kProgramId, checks::kLayoutSignature},
-                        variant, 0, sizeof(SceneAbi::ClearWorkChecksIndices));
+            return load(
+                "ClearWorkChecks.orsc", {checks::kProgramId, checks::kLayoutSignature}, variant, 0,
+                variant == checks::kTraceVariantId ? sizeof(ClearLoads)
+                                                   : sizeof(SceneAbi::ClearWorkChecksIndices));
         };
         const auto consumer = [&](uint64_t variant)
         {
             return load("ConsumeWork.orsc", {consume::kProgramId, consume::kLayoutSignature},
                         variant, sizeof(SceneAbi::SceneViewConstants),
-                        sizeof(SceneAbi::ConsumeWorkIndices));
+                        variant == consume::kTraceVariantId ? sizeof(TraceConsumption)
+                                                            : sizeof(SceneAbi::ConsumeWorkIndices));
         };
         m_Ordinary = {clearChecks(checks::kDefaultVariantId), consumer(consume::kDefaultVariantId)};
-        m_Traced = {clearChecks(checks::kTraceVariantId), consumer(consume::kTraceVariantId),
-                    sizeof(SceneTestAbi::WorkLoad)};
+        m_Traced = {clearChecks(checks::kTraceVariantId), consumer(consume::kTraceVariantId)};
     }
 
     detail::FixedGeometryWork WorkPrograms::Fixed(FixedWorkMode mode) const
@@ -116,7 +139,6 @@ namespace origo::render::test
             return {};
         }
         const auto& variant = options.traceLoads ? m_Traced : m_Ordinary;
-        return detail::WorkConsumer{variant.clear.GetHandle(), variant.consume.GetHandle(),
-                                    variant.itemStrideBytes, EncodeFault(options.fault)};
+        return detail::WorkConsumer{variant.clear.GetHandle(), variant.consume.GetHandle()};
     }
 }

@@ -2,6 +2,7 @@
 
 #include "GeometryWork.h"
 #include "RenderSceneImpl.h"
+#include "SceneObservations.h"
 #include "SceneProbe.h"
 #include "SceneRaster.h"
 
@@ -17,13 +18,21 @@ namespace origo::render::detail
         std::array<rhi::OwnedComputePipeline, kSceneTables.size()> scatter;
         rhi::OwnedComputePipeline probe;
         rhi::OwnedComputePipeline clearGeometry;
-        rhi::OwnedComputePipeline clearCompactWork;
-        rhi::OwnedComputePipeline appendWork;
-        rhi::OwnedComputePipeline finalizeWork;
-        rhi::OwnedComputePipeline clearFixedWork;
-        rhi::OwnedComputePipeline buildFixedWork;
-        rhi::OwnedComputePipeline clearWorkChecks;
-        rhi::OwnedComputePipeline consumeWork;
+        struct Detailed
+        {
+            rhi::OwnedComputePipeline clearFixed;
+            rhi::OwnedComputePipeline buildFixed;
+            rhi::OwnedComputePipeline clearChecks;
+            rhi::OwnedComputePipeline consume;
+        };
+        struct Compact
+        {
+            rhi::OwnedComputePipeline clear;
+            rhi::OwnedComputePipeline append;
+            rhi::OwnedComputePipeline finalize;
+            std::optional<Detailed> detailed;
+        };
+        std::optional<Compact> work;
 
         [[nodiscard]] static std::variant<SceneGpuPrograms, rhi::RhiError>
         Create(rhi::Device& device, const SceneShaderArtifacts& artifacts);
@@ -34,6 +43,13 @@ namespace origo::render::detail
     {
         SceneViewDesc desc;
         std::optional<GeometryWork> work{};
+    };
+
+    // Borrowed only during graph construction. A cancelled batch never owns the ledger.
+    struct WorkObservation
+    {
+        const GeometryWorkObservations& ledger;
+        GeometryWorkObservations::Reservation reservation;
     };
 
     struct SceneSubmissionData
@@ -63,8 +79,8 @@ namespace origo::render::detail
     template <typename T, typename... ExtraResults>
     using SceneGpuResult =
         std::variant<T, SceneError, SceneResidencyError, SceneDescriptorCapacityError,
-                     SceneStorageError, rhi::RhiError, rendergraph::GraphDiagnostic,
-                     rendergraph::CaptureDiagnostic, ExtraResults...>;
+                     SceneStorageError, GeometryWorkBudgetError, rhi::RhiError,
+                     rendergraph::GraphDiagnostic, rendergraph::CaptureDiagnostic, ExtraResults...>;
 
     using SceneGpuStatus = SceneGpuResult<std::monostate>;
     using SceneGpuSubmission =
@@ -96,6 +112,8 @@ namespace origo::render::detail
             ScenePasses passes;
             std::array<std::optional<rendergraph::AccessToken>, kSceneTables.size()> clears;
             SceneReadbackCopies copies;
+            std::vector<rendergraph::BufferVersion> probeSources;
+            std::optional<WorkCopySources> workSources;
             SceneUpdateCounts uploads{};
         };
 
@@ -109,8 +127,8 @@ namespace origo::render::detail
 
             // An unrecorded scene submission can rebuild against the latest table states while keeping its
             // frozen edits. A read is tied to the publication and snapshots selected at Build.
-            [[nodiscard]] SceneGpuStatus Build();
-            [[nodiscard]] SceneGpuStatus Record();
+            [[nodiscard]] SceneGpuStatus Build(WorkObservation* observation = nullptr);
+            [[nodiscard]] SceneGpuStatus Record(WorkObservation* observation = nullptr);
             [[nodiscard]] SceneGpuSubmission Submit(bool includeGraphDiagnostics = false);
             [[nodiscard]] std::optional<rhi::RhiError> Cancel();
             [[nodiscard]] const rendergraph::SynchronizationPlan* GetSynchronization() const;
@@ -130,10 +148,12 @@ namespace origo::render::detail
             Work(SceneGpu& gpu, std::span<const SceneProbeQuery> queries,
                  std::optional<SceneGpuView> view);
             [[nodiscard]] SceneGpuStatus Assemble(std::unique_ptr<FrameGraph>& graph);
-            [[nodiscard]] SceneGpuStatus Compile(std::unique_ptr<FrameGraph> graph);
+            [[nodiscard]] SceneGpuStatus Compile(std::unique_ptr<FrameGraph> graph,
+                                                 WorkObservation* observation = nullptr);
             [[nodiscard]] SceneGpuStatus
             Record(rendergraph::CapturePool* pool,
-                   std::span<const rendergraph::CaptureRequest> captures);
+                   std::span<const rendergraph::CaptureRequest> captures,
+                   WorkObservation* observation = nullptr);
             [[nodiscard]] std::optional<rhi::RhiError> CancelBatch();
             void SettleWithoutPoint(SceneSubmitStatus status);
             void ReleaseSettled() noexcept;
@@ -175,14 +195,15 @@ namespace origo::render::detail
         [[nodiscard]] uint64_t GetCompletedValue() const { return m_Completed; }
         [[nodiscard]] SceneRaster* GetRaster() const { return m_Raster.get(); }
         [[nodiscard]] std::optional<CompactGeometryWork> GetCompactWork() const;
-        [[nodiscard]] GeometryWork GetGeometryWork(GeometryWorkRequest request) const;
+        [[nodiscard]] GeometryWorkPrograms GetWorkPrograms(GeometryWorkInspection inspection) const;
         void QuarantinePublication() { m_Scene.QuarantinePublication(); }
 
         // Convenience for a scene submission recorded and submitted in one call. A definite rejection is
         // returned after cancelling the batch. Explicit Work retains the batch for retry.
         [[nodiscard]] SceneGpuPublishResult Publish(std::span<const SceneProbeQuery> queries,
                                                     bool includeGraphDiagnostics = false,
-                                                    std::optional<SceneGpuView> view = {});
+                                                    std::optional<SceneGpuView> view = {},
+                                                    WorkObservation* observation = nullptr);
 
     private:
         friend struct SceneGpuTestAccess;

@@ -42,7 +42,21 @@ def module_files(root):
     return files
 
 
+def render_sources(root, target):
+    """Read literal source lists for Render's two targets, including optional builds."""
+    module = Path("src/render")
+    manifest = root / module / "CMakeLists.txt"
+    if not manifest.is_file():
+        return set()
+    text = re.sub(r"#[^\n]*", "", manifest.read_text(encoding="utf-8-sig"))
+    lists = re.findall(rf"\b(?:add_library|target_sources)\(\s*{target}\s+([^)]*)\)", text)
+    return {module / name for group in lists for word in group.split()
+            if Path(name := word.strip('"')).suffix in SOURCE_EXTENSIONS}
+
+
 def check_includes(root, files):
+    render = render_sources(root, "origo_render")
+    session = render_sources(root, "origo_render_session")
     # Windows accepts case-insensitive spellings even though CI runs on Linux.
     paths = {(root / path).resolve().as_posix().casefold(): path for path in files}
     test_files = {path for path, module in files.items()
@@ -81,6 +95,8 @@ def check_includes(root, files):
             for target in candidates:
                 if target in test_files and source not in test_files:
                     visibility = "test-only"
+                elif source in render and target in session:
+                    visibility = "render-session"
                 elif (files[target] != module and target not in public_files
                       and target not in shared_test_files):
                     visibility = "private"

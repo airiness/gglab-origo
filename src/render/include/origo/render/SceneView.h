@@ -46,15 +46,6 @@ namespace origo::render
         uint64_t capacity;
     };
 
-    struct GeometryWorkError
-    {
-        std::string_view resource;
-        std::string_view field;
-        uint64_t actual;
-        uint64_t expected;
-        std::optional<uint32_t> itemIndex{};
-    };
-
     struct SceneRasterStats
     {
         uint64_t geometryUploads;

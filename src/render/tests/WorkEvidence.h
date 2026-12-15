@@ -6,18 +6,23 @@
 
 namespace origo::render::test
 {
+    struct WorkDetails
+    {
+        std::vector<SceneAbi::WorkCheck> checks;
+        std::vector<std::byte> itemData;
+    };
+
     // One instance per submission. No RHI resource or borrowed mapping escapes Poll.
     class WorkEvidence final : public detail::CompactWorkInspection
     {
     public:
         explicit WorkEvidence(const CompactOptions& options);
-        void Prepare(uint32_t instances) override;
+        void Prepare(uint32_t instances, uint32_t capacity) override;
         [[nodiscard]] std::optional<GeometryWorkError>
-        Inspect(const ScenePublishReceipt& publication, std::span<const GeometryWorkItem> suffix,
-                std::span<const std::byte> instanceData,
-                detail::WorkDetails details) noexcept override;
+        Inspect(const ScenePublishReceipt& publication,
+                detail::WorkAuxiliaryData data) noexcept override;
 
-        [[nodiscard]] const detail::WorkDetails& Details() const;
+        [[nodiscard]] const WorkDetails& Details() const;
         [[nodiscard]] bool IsReady() const { return m_Point.has_value(); }
         [[nodiscard]] std::span<const WorkReservation>
         Reservations(const rhi::Queue& queue, const ScenePublishReceipt& publication) const;
@@ -28,6 +33,7 @@ namespace origo::render::test
         uint64_t m_Sequence = 0;
         std::optional<rhi::SyncPoint> m_Point;
         std::vector<WorkReservation> m_Records;
-        detail::WorkDetails m_Details;
+        bool m_Consume;
+        WorkDetails m_Details;
     };
 }

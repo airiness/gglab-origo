@@ -828,8 +828,7 @@ namespace origo::viewer
                              const render::SceneShaderArtifacts& shaders, Check check,
                              uint64_t storageBytes = kViewerGeometryStorageBytes)
         {
-            const auto budget =
-                shaders.appendWork.empty() ? render::GeometryWorkBudget{} : kStatisticsBudget;
+            const auto budget = shaders.work ? kStatisticsBudget : render::GeometryWorkBudget{};
             auto session =
                 Take(render::SceneSession::Create(device, scene, shaders, storageBytes, budget));
             std::exception_ptr failure;
@@ -949,13 +948,16 @@ namespace origo::viewer
                                 MatchesWork(delivered.front(), receipt, view, *work, queue),
                             "Missing or mismatched courtyard statistics");
                         auto& result = delivered.front();
-                        const auto data = Take(std::move(result.value));
-                        core::Require(
-                            data.statistics && !data.fixed && !data.list &&
-                                result.materialMapCapacity == 25 &&
-                                data.statistics->observedSequence == receipt.sequence &&
-                                MatchesCourtyardStatistics(*data.statistics, result.capacity),
-                            "Invalid courtyard statistics");
+                        if (const auto* failure =
+                                std::get_if<render::GeometryWorkFailure>(&result.value))
+                        {
+                            throw std::runtime_error(FormatError(failure->error));
+                        }
+                        const auto& stats = std::get<render::GeometryWorkStatistics>(result.value);
+                        core::Require(result.materialMapCapacity == 25 &&
+                                          stats.observedSequence == receipt.sequence &&
+                                          MatchesCourtyardStatistics(stats, result.capacity),
+                                      "Invalid courtyard statistics");
                     }
                     if (repeat)
                     {

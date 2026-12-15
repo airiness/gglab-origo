@@ -321,7 +321,7 @@ namespace origo::viewer
                     MatchesWork(result, original, first ? viewA : view, work, queue) &&
                         !MatchesWork(result, original, first ? view : viewA, work, queue) &&
                         !MatchesWork(result, c, view, work, queue) &&
-                        Take(result.value).statistics.value().observedSequence ==
+                        std::get<render::GeometryWorkStatistics>(result.value).observedSequence ==
                             original.sequence &&
                         output.GetLastSubmission()->sceneSequence == c.sequence,
                     "Late statistics matched the wrong camera or output");

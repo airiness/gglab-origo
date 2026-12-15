@@ -463,10 +463,10 @@ namespace origo::viewer
                     {
                         Emit(DescribeWork(work));
                     }
-                    if (const auto* error = std::get_if<render::SceneSessionError>(&work.value))
+                    if (const auto* error = std::get_if<render::GeometryWorkFailure>(&work.value))
                     {
                         std::cerr << "Geometry work #" << work.publication.sequence << ": "
-                                  << FormatError(*error) << '\n';
+                                  << FormatError(error->error) << '\n';
                     }
                     m_WorkResult = std::move(work);
                 }
@@ -857,13 +857,12 @@ namespace origo::viewer
                 ImGui::Text("Received #%llu | C %u | eye %.2f %.2f %.2f",
                             static_cast<unsigned long long>(result.publication.sequence),
                             result.capacity, eye.x, eye.y, eye.z);
-                if (const auto* error = std::get_if<render::SceneSessionError>(&result.value))
+                if (const auto* error = std::get_if<render::GeometryWorkFailure>(&result.value))
                 {
-                    ImGui::TextWrapped("%s", FormatError(*error).c_str());
+                    ImGui::TextWrapped("%s", FormatError(error->error).c_str());
                     return;
                 }
-                const auto& stats =
-                    std::get<render::GeometryWorkData>(result.value).statistics.value();
+                const auto& stats = std::get<render::GeometryWorkStatistics>(result.value);
                 ImGui::Text("Tested %u | passed %u | fallbacks %u", stats.testedInstances,
                             stats.passedInstances, stats.numericFallbacks);
                 ImGui::Text("Requested %u | effective %u | dropped %u", stats.requestedCount,

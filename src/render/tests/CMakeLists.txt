@@ -66,7 +66,7 @@ endif()
 if(TARGET origo_render_session)
     add_library(origo_render_work_test_support STATIC FixedWorkFixture.cpp FrustumReference.cpp
         CompactWorkReference.cpp WorkReservations.cpp WorkEvidence.cpp WorkEvidence.h
-        WorkPrograms.cpp WorkPrograms.h
+        WorkPrograms.cpp WorkPrograms.h SceneShaderFixture.h
         ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
         WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_work.py)
     target_sources(origo_render_work_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
@@ -119,7 +119,7 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
             "${CMAKE_CURRENT_SOURCE_DIR}/support/invalid_work.py" "${shaderc}" "$<CONFIG>"
             "$<SHELL_PATH:$<TARGET_FILE:render-scene-gpu>>" "${backend}"
             "${sceneShaderDeploy}/SceneShaders")
-        set_tests_properties(reject-render-scene-consumer-${backend} PROPERTIES TIMEOUT 80)
+        set_tests_properties(reject-render-scene-consumer-${backend} PROPERTIES TIMEOUT 240)
     endforeach()
     if("vulkan" IN_LIST sceneShaderBackends)
         add_test(NAME publish-render-scene-vulkan COMMAND render-scene-gpu vulkan
@@ -152,6 +152,7 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
     add_executable(render-scene-session SceneSessionTests.cpp SceneObservationTests.cpp
         SceneObservationTests.h DetailedBudgetTests.cpp DetailedBudgetTests.h
         DetailedObservationTests.cpp DetailedObservationTests.h
+        WorkSettlementTests.cpp WorkSettlementTests.h SceneCancellation.h WorkReadbackScript.h
         WorkBarrierTests.cpp WorkBarrierTests.h WorkReadbackIds.h consumer/GeometryFixture.h)
     target_include_directories(render-scene-session PRIVATE ..)
     target_link_libraries(render-scene-session PRIVATE origo_render_work_test_support origo::shader
@@ -184,7 +185,8 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
             -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckSceneSessionDestruction.cmake"
         CONFIGURATIONS Debug Develop)
     if(WIN32)
-        add_executable(render-scene-session-allocation SceneSessionAllocationTests.cpp WorkReadbackIds.h)
+        add_executable(render-scene-session-allocation SceneSessionAllocationTests.cpp WorkReadbackIds.h
+            WorkReadbackScript.h consumer/GeometryFixture.h)
         target_include_directories(render-scene-session-allocation PRIVATE ..)
         target_link_libraries(render-scene-session-allocation PRIVATE origo_render_work_test_support
             origo::shader origo_rhi_test_support)

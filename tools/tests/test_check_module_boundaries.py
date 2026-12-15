@@ -6,6 +6,27 @@ from tools.check_module_boundaries import check_includes
 
 
 class TestHeaderBoundaries(unittest.TestCase):
+    def test_render_target_direction(self):
+        module = Path("src/render")
+        base = module / "Base.cpp"
+        public = module / "include/origo/render/Session.h"
+        private = module / "SessionImpl.h"
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / public).parent.mkdir(parents=True)
+            (root / module / "CMakeLists.txt").write_text(
+                "add_library(origo_render STATIC Base.cpp)\n"
+                "add_library(origo_render_session STATIC SessionImpl.h)\n"
+                "target_sources(origo_render_session PUBLIC FILE_SET HEADERS BASE_DIRS include\n"
+                "    FILES include/origo/render/Session.h)\n", encoding="utf-8")
+            (root / base).write_text('#include <origo/render/Session.h>\n#include "SessionImpl.h"\n',
+                                     encoding="utf-8")
+            (root / public).touch()
+            (root / private).write_text('#include <origo/render/Session.h>\n', encoding="utf-8")
+            errors = list(check_includes(root, dict.fromkeys((base, public, private), module)))
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(all("reaches render-session file" in error for error in errors))
+
     def test_test_only_exports(self):
         graph = Path("src/rendergraph")
         render = Path("src/render")

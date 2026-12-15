@@ -57,6 +57,11 @@ namespace origo::render
             return {SceneSessionErrorKind::InvalidWork, error};
         }
 
+        SceneSessionError MakeError(const GeometryWorkBudgetError& error)
+        {
+            return {SceneSessionErrorKind::InvalidWork, error};
+        }
+
         SceneSessionError MakeError(const detail::SceneStorageError& error)
         {
             const auto field = error.boundary == detail::SceneStorageBoundary::Dispatch
@@ -160,15 +165,15 @@ namespace origo::render
                 GeometryWorkError{"geometryWork", "inspection", static_cast<uint32_t>(inspection),
                                   static_cast<uint32_t>(GeometryWorkInspection::Detailed)}};
         }
-        return m_Impl->SubmitView(request, m_Impl->gpu->GetGeometryWork(*request.geometryWork));
+        return m_Impl->SubmitView(request, m_Impl->gpu->GetWorkPrograms(inspection));
     }
 
     std::variant<SceneViewReceipt, SceneSessionError>
     SceneSession::Impl::SubmitView(const SceneViewRequest& request,
-                                   std::optional<detail::GeometryWork> work)
+                                   detail::GeometryWorkPrograms programs)
     {
         auto result = Publish(request.probes, request.includeGraphDiagnostics,
-                              detail::SceneGpuView{request.view, std::move(work)});
+                              RequestedView{request, std::move(programs)});
         if (auto* error = std::get_if<SceneSessionError>(&result))
         {
             return std::move(*error);
@@ -195,10 +200,46 @@ namespace origo::render
         return std::get<SceneCompositeResult>(result);
     }
 
+    std::variant<detail::SceneGpuView, SceneSessionError>
+    SceneSession::Impl::PlanView(RequestedView input) const
+    {
+        detail::SceneGpuView view{input.request.view};
+        if (!input.request.geometryWork)
+        {
+            return view;
+        }
+        constexpr auto operation = "publish scene";
+        auto& programs = input.programs;
+        if (!programs.fixed && !programs.compact)
+        {
+            return MakeError({SceneErrorKind::InvalidScene, operation, "geometryWorkShaders"});
+        }
+        // The omitted z >= 0 half-space is constant only for an affine view.
+        const auto& request = *input.request.geometryWork;
+        const auto& matrix = view.desc.worldToView;
+        if (request.frustumCulling &&
+            (matrix[0].w != 0 || matrix[1].w != 0 || matrix[2].w != 0 || matrix[3].w != 1))
+        {
+            return MakeError({SceneErrorKind::InvalidScene, operation, "worldToView"});
+        }
+        const auto info = *device.GetBindlessInfo();
+        const detail::SceneStorageLimits limits{
+            .maxStorageRangeBytes = info.maxStorageRangeBytes,
+            .storageOffsetAlignmentBytes = info.storageOffsetAlignmentBytes,
+            .maxDispatchGroupsX = device.GetMaxDispatchGroups()[0]};
+        const auto plan = programs.Plan(request, scene.desc, limits, device.GetMaxBufferSize());
+        if (const auto* error = std::get_if<GeometryWorkError>(&plan))
+        {
+            return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
+        }
+        view.work.emplace(std::move(programs), std::get<detail::GeometryWorkPlan>(plan));
+        return view;
+    }
+
     SceneSession::Impl::Publication
     SceneSession::Impl::Publish(std::span<const SceneProbeRequest> requests,
                                 bool includeGraphDiagnostics,
-                                std::optional<detail::SceneGpuView> view)
+                                std::optional<RequestedView> requested)
     {
         if (fault)
         {
@@ -247,43 +288,23 @@ namespace origo::render
                                                   : SceneProbeStatus::Submitted;
         // Prepare both owners before recording. No list nodes are needed for plain views.
         using Status = GeometryWorkObservationStatus;
-        auto workStatus = Status::None;
+        std::optional<detail::SceneGpuView> view;
+        std::optional<detail::WorkObservation> observation;
         std::optional<std::list<ProbeGroup>> prepared;
-        std::optional<detail::GeometryWorkObservations::Reservation> preparedWork;
         try
         {
-            if (view && view->work)
+            if (requested)
             {
-                if (!view->work->fixed && !view->work->compact)
+                auto planned = PlanView(std::move(*requested));
+                if (auto* error = std::get_if<SceneSessionError>(&planned))
                 {
-                    return MakeError(
-                        {SceneErrorKind::InvalidScene, operation, "geometryWorkShaders"});
+                    return std::move(*error);
                 }
-                // The omitted z >= 0 half-space is constant only for an affine view.
-                const auto& matrix = view->desc.worldToView;
-                if (view->work->request.frustumCulling &&
-                    (matrix[0].w != 0 || matrix[1].w != 0 || matrix[2].w != 0 || matrix[3].w != 1))
+                view.emplace(std::get<detail::SceneGpuView>(std::move(planned)));
+                if (view->work)
                 {
-                    return MakeError({SceneErrorKind::InvalidScene, operation, "worldToView"});
+                    observation.emplace(geometryWork);
                 }
-                const auto info = *device.GetBindlessInfo();
-                const detail::SceneStorageLimits limits{
-                    .maxStorageRangeBytes = info.maxStorageRangeBytes,
-                    .storageOffsetAlignmentBytes = info.storageOffsetAlignmentBytes,
-                    .maxDispatchGroupsX = device.GetMaxDispatchGroups()[0]};
-                const auto plan = view->work->Plan(scene.desc, limits, device.GetMaxBufferSize());
-                if (const auto* error = std::get_if<GeometryWorkError>(&plan))
-                {
-                    return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
-                }
-                view->work->plan = std::get<detail::GeometryWorkPlan>(plan);
-                if (auto error = geometryWork.Reserve(preparedWork.emplace(), view->desc,
-                                                      view->work->plan, view->work->request))
-                {
-                    return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
-                }
-                view->work->readback = preparedWork->IsGranted();
-                workStatus = view->work->readback ? Status::Submitted : Status::BudgetFull;
             }
             if (probeCount)
             {
@@ -316,9 +337,14 @@ namespace origo::render
                         prepared->front().readbacks.swap(result.data->readbacks.probes);
                         probes.splice(probes.end(), *prepared);
                     }
-                    if (preparedWork && preparedWork->IsGranted())
+                    const auto workStatus = !observation ? Status::None
+                                            : observation->reservation.IsGranted()
+                                                ? Status::Submitted
+                                                : Status::BudgetFull;
+                    if (workStatus == Status::Submitted)
                     {
-                        geometryWork.Commit(*preparedWork, receipt, result.data->worldToClip,
+                        geometryWork.Commit(observation->reservation, receipt,
+                                            result.data->worldToClip,
                                             std::move(result.data->readbacks.work));
                     }
                     if (result.color)
@@ -345,7 +371,7 @@ namespace origo::render
                 }
             },
             gpu->Publish(std::span(queries).first(probeCount), includeGraphDiagnostics,
-                         std::move(view)));
+                         std::move(view), observation ? &*observation : nullptr));
     }
 
     SceneSettlement SceneSession::Impl::Report(std::optional<SceneSessionError> diagnostic) const

@@ -224,10 +224,6 @@ namespace SceneAbi
         ORIGO_SCENE_UINT counts;
         ORIGO_SCENE_UINT diagnostics;
         ORIGO_SCENE_UINT capacity;
-        ORIGO_SCENE_UINT instanceData;
-        ORIGO_SCENE_UINT instanceCapacity;
-        ORIGO_SCENE_UINT inspectionParameter;
-        ORIGO_SCENE_UINT padding;
     };
 
     ORIGO_SCENE_SHARED(AppendWorkIndices)
@@ -237,9 +233,9 @@ namespace SceneAbi
         ORIGO_SCENE_UINT diagnostics;
         ORIGO_SCENE_UINT frustumCulling;
         ORIGO_SCENE_UINT capacity;
-        ORIGO_SCENE_UINT instanceData;
-        ORIGO_SCENE_UINT inspectionParameter;
-        ORIGO_SCENE_UINT padding;
+        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT padding1;
+        ORIGO_SCENE_UINT padding2;
     };
 
     ORIGO_SCENE_SHARED(FinalizeWorkIndices)
@@ -254,8 +250,8 @@ namespace SceneAbi
     {
         ORIGO_SCENE_UINT checks;
         ORIGO_SCENE_UINT capacity;
-        ORIGO_SCENE_UINT itemData;
-        ORIGO_SCENE_UINT padding;
+        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT padding1;
     };
 
     ORIGO_SCENE_SHARED(ConsumeWorkIndices)
@@ -266,8 +262,8 @@ namespace SceneAbi
         ORIGO_SCENE_UINT checks;
         ORIGO_SCENE_UINT diagnostics;
         ORIGO_SCENE_UINT capacity;
-        ORIGO_SCENE_UINT itemData;
-        ORIGO_SCENE_UINT inspectionParameter;
+        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT padding1;
     };
 
     ORIGO_SCENE_SHARED(SceneViewConstants)

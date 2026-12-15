@@ -95,7 +95,7 @@ namespace origo::render::test
 
     void CheckCompactWork(const ObservedWork& result, Items expected, size_t tested,
                           size_t fallbacks, bool exact, Items previous, size_t invalid,
-                          std::span<const uint32_t> ambiguous)
+                          std::span<const uint32_t> ambiguous, size_t invalidWorkItems)
     {
         const auto& fixed = result.fixed;
         const auto& compact = result.compact.value();
@@ -106,7 +106,8 @@ namespace origo::render::test
         Require(compact.list.size() <= fixed.size() && requested <= fixed.size() &&
                     compact.observedSequence == receipt.sequence &&
                     compact.testedInstances == tested && compact.numericFallbacks == fallbacks &&
-                    compact.invalidInputs == invalid && !compact.invalidWorkItems &&
+                    compact.invalidInputs == invalid &&
+                    compact.invalidWorkItems == invalidWorkItems &&
                     compact.effectiveCount == effective &&
                     compact.droppedCount == requested - effective &&
                     compact.overflow == (requested != effective ? 1u : 0u),

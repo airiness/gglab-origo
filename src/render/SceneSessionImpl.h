@@ -27,14 +27,22 @@ namespace origo::render
             std::vector<detail::SceneReadback> readbacks;
         };
 
+        struct RequestedView
+        {
+            const SceneViewRequest& request;
+            detail::GeometryWorkPrograms programs;
+        };
+
         Impl(rhi::Device& device, RenderScene::Impl& scene, std::unique_ptr<detail::SceneGpu> gpu,
              GeometryWorkBudget budget);
         using Publication = std::variant<ScenePublishReceipt, SceneViewReceipt, SceneSessionError>;
+        [[nodiscard]] std::variant<detail::SceneGpuView, SceneSessionError>
+        PlanView(RequestedView input) const;
         [[nodiscard]] Publication Publish(std::span<const SceneProbeRequest> probes,
                                           bool includeGraphDiagnostics,
-                                          std::optional<detail::SceneGpuView> view = {});
+                                          std::optional<RequestedView> requested = {});
         [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
-        SubmitView(const SceneViewRequest& request, std::optional<detail::GeometryWork> work = {});
+        SubmitView(const SceneViewRequest& request, detail::GeometryWorkPrograms programs = {});
         [[nodiscard]] SceneSettlement Advance();
         [[nodiscard]] SceneSettlement
         Report(std::optional<SceneSessionError> diagnostic = {}) const;

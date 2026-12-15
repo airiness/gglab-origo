@@ -3,16 +3,12 @@
 #include "CompactWorkInspection.h"
 #include "SceneReadback.h"
 
-#include <origo/render/SceneSession.h>
+#include <origo/render/GeometryWorkResult.h>
 
 #include <list>
 
 namespace origo::render::detail
 {
-    [[nodiscard]] std::variant<rhi::ReadbackBufferMapping, SceneSessionError>
-    MapSceneObservation(rhi::Device& device, const SceneReadback& read, uint64_t expectedBytes,
-                        std::string_view workResource = {});
-
     // One graphics queue, in submission order. Completion alone never frees an observation.
     class GeometryWorkObservations
     {
@@ -20,11 +16,9 @@ namespace origo::render::detail
         {
             SceneViewDesc view;
             GeometryWorkPlan plan;
-            GeometryWorkRequest request;
             std::optional<ScenePublishReceipt> publication;
             glm::mat4 worldToClip{1};
             GeometryWorkReadbacks reads;
-            WorkDetails details;
         };
 
     public:
@@ -43,8 +37,8 @@ namespace origo::render::detail
         // The caller serializes submissions. Prepare the list node before recording and
         // splice it only after enqueue. A rejected attempt leaves the ledger untouched.
         [[nodiscard]] std::optional<GeometryWorkBudgetError>
-        Reserve(Reservation& reservation, const SceneViewDesc& view, const GeometryWorkPlan& plan,
-                GeometryWorkRequest request = {}) const;
+        Reserve(Reservation& reservation, const SceneViewDesc& view,
+                const GeometryWorkPlan& plan) const;
         void Commit(Reservation& reservation, const ScenePublishReceipt& publication,
                     const glm::mat4& worldToClip, GeometryWorkReadbacks reads) noexcept;
 

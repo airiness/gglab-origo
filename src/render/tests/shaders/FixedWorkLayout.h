@@ -12,6 +12,42 @@
 
 namespace SceneTestAbi
 {
+    ORIGO_WORK_STRUCT(ClearReservations)
+    {
+        SceneAbi::ClearCompactIndices base;
+        ORIGO_WORK_UINT reservations;
+        ORIGO_WORK_UINT instanceCapacity;
+        ORIGO_WORK_UINT guard;
+        ORIGO_WORK_UINT padding;
+    };
+
+    ORIGO_WORK_STRUCT(RecordAppend)
+    {
+        SceneAbi::AppendWorkIndices base;
+        ORIGO_WORK_UINT reservations;
+        ORIGO_WORK_UINT count;
+        ORIGO_WORK_UINT invalidSlot;
+        ORIGO_WORK_UINT padding;
+    };
+
+    ORIGO_WORK_STRUCT(ClearLoads)
+    {
+        SceneAbi::ClearWorkChecksIndices base;
+        ORIGO_WORK_UINT loads;
+        ORIGO_WORK_UINT count;
+        ORIGO_WORK_UINT padding0;
+        ORIGO_WORK_UINT padding1;
+    };
+
+    ORIGO_WORK_STRUCT(TraceConsumption)
+    {
+        SceneAbi::ConsumeWorkIndices base;
+        ORIGO_WORK_UINT loads;
+        ORIGO_WORK_UINT count;
+        ORIGO_WORK_UINT fault;
+        ORIGO_WORK_UINT padding;
+    };
+
     static const ORIGO_WORK_UINT kWorkUnwritten = 0;
     static const ORIGO_WORK_UINT kWorkEmpty = 1;
     static const ORIGO_WORK_UINT kWorkDisabled = 2;

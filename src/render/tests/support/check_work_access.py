@@ -8,7 +8,8 @@ RENDER = Path(__file__).resolve().parents[2]
 # No named SRV may escape this expression. An extra read through an alias could
 # evade the per-index counter even when every returned item was correct.
 LOAD = "OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkItem>(indices.items)[index]"
-GUARD = "if(!InWorkPrefix(index,effectiveCount)){return;}"
+GUARD = "if(!InWorkPrefix(indices,index,effectiveCount)){return;}"
+INDICES = "SceneAbi::ConsumeWorkIndicesindices,"
 
 
 def normalize(source):
@@ -17,19 +18,25 @@ def normalize(source):
 
 
 def check(code, fixture):
-    accessor = "SceneAbi::WorkItemLoadWorkItem(uintindex){return" + LOAD + ";}"
+    accessor = "SceneAbi::WorkItemLoadWorkItem(" + INDICES + "uintindex){return" + LOAD + ";}"
     if code.count(".items") != 1 or accessor not in code:
         raise ValueError("WorkItem SRV must be indexed once at the recorded index")
     # One definition and one caller: the entry point or the fixture's counting wrapper.
     if code.count("LoadWorkItem(") != 2:
         raise ValueError("Unexpected access to the shared WorkItem loader")
-    if ("effectiveCount=bucket[0].effectiveCount;" not in code or
-            "returneffectiveCount<=indices.capacity&&index<effectiveCount;" not in code):
+    # Pin this small helper in full: matching the read and predicate separately
+    # would allow a second assignment or early success to bypass the guard.
+    prefix = ("boolInWorkPrefix(" + INDICES + "uintindex,outuinteffectiveCount){effectiveCount=0;"
+              "if(index>=indices.capacity){returnfalse;}"
+              "letbucket=OrigoBindless::ResolveStructuredBufferUniform"
+              "<SceneAbi::WorkBucket>(indices.bucket);effectiveCount=bucket[0].effectiveCount;"
+              "returneffectiveCount<=indices.capacity&&index<effectiveCount;}")
+    if prefix not in code or code.count("InWorkPrefix(") != 2:
         raise ValueError("List access must reject a corrupt bucket and the entire suffix")
     main = code[code.index("voidconsumeWork("):]
     if "letindex=thread.x;uinteffectiveCount;" + GUARD not in main:
         raise ValueError("Missing effective-count guard for the dispatch index")
-    load = "LoadTestItem(index,item);" if fixture else "LoadWorkItem(index);"
+    load = "LoadTestItem(indices,index,item);" if fixture else "LoadWorkItem(indices,index);"
     if main.index(GUARD) > main.index(load):
         raise ValueError("WorkItem load precedes the effective-count guard")
     if not fixture:
@@ -37,12 +44,12 @@ def check(code, fixture):
 
     start = code.index("uintLoadTestItem(")
     body = code[start:code.index("}", start)]
-    if ("item=LoadWorkItem(index);" not in body or
+    if ("item=LoadWorkItem(indices,index);" not in body or
             "InterlockedAdd(loads[index].count,1,previous)" not in body):
         raise ValueError("WorkItem access and trace must use the same index")
     # Extra counted loads are allowed only for the two deliberate trace faults.
     calls = re.findall(r"LoadTestItem\(([^;]*)\);", main)
-    expected = ["index,item", "effectiveCount,discarded", "previous,discarded"]
+    expected = ["indices,index,item", "indices,effectiveCount,discarded", "indices,previous,discarded"]
     if code.count("LoadTestItem(") != 1 + len(expected) or calls != expected:
         raise ValueError("Unexpected list load in the fixture")
 
@@ -57,13 +64,15 @@ def check_consumer(common, fixture):
     # Exercise both the shared accessor and the actual entry point, where a
     # second read could leave every result and every reported count unchanged.
     extra = LOAD.replace("[index]", "[min(index+1,indices.capacity-1)]")
-    load = "LoadTestItem(index,item);" if fixture else "LoadWorkItem(index);"
+    load = "LoadTestItem(indices,index,item);" if fixture else "LoadWorkItem(indices,index);"
     for changed in (
         code.replace(LOAD, extra),
         code.replace("return" + LOAD, "letnext=" + extra + ";return" + LOAD),
         code.replace("index<effectiveCount", "index<=effectiveCount"),
+        code.replace("returneffectiveCount<=", "effectiveCount=indices.capacity;returneffectiveCount<="),
+        code.replace("returneffectiveCount<=", "returntrue;returneffectiveCount<="),
         code.replace(GUARD, GUARD + "letnext=" + extra + ";"),
-        code.replace(GUARD, GUARD + "letnext=LoadWorkItem(index);"),
+        code.replace(GUARD, GUARD + "letnext=LoadWorkItem(indices,index);"),
         code.replace(load, load + load),
     ):
         if changed == code:

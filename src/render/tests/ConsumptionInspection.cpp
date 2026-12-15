@@ -49,11 +49,13 @@ namespace origo::render::test
         throw std::logic_error("Unknown consumption fault");
     }
 
-    GeometryWorkData DeliveredWork(const FixedWorkSubmission& request, GeometryWorkResult& result)
+    GeometryWorkDetails DeliveredWork(const FixedWorkSubmission& request,
+                                      GeometryWorkResult& result)
     {
         const auto& receipt = request.publication;
         const auto& inspection = request.inspection;
-        const auto* failure = std::get_if<SceneSessionError>(&result.value);
+        auto* rejection = std::get_if<GeometryWorkFailure>(&result.value);
+        const auto* failure = rejection ? &rejection->error : nullptr;
         const auto* error = failure ? std::get_if<GeometryWorkError>(&failure->cause) : nullptr;
         if (failure && !(error && error->resource == "checks" && error->field == "status" &&
                          failure->kind == SceneSessionErrorKind::InvalidWork &&
@@ -72,16 +74,16 @@ namespace origo::render::test
         if (request.options.consume)
         {
             Require(inspection && inspection->IsReady() && request.inputs &&
-                        inspection->Details().rejected.has_value() == bool(failure),
+                        (!rejection || rejection->evidence),
                     "Missing consumption evidence");
         }
         if (!failure)
         {
-            return std::get<GeometryWorkData>(std::move(result.value));
+            return std::get<GeometryWorkDetails>(std::move(result.value));
         }
         const auto& evidence = inspection->Details();
-        const auto& failed = evidence.rejected.value();
-        const auto& stats = failed.statistics.value();
+        auto& failed = rejection->evidence.value();
+        const auto& stats = failed.statistics;
         const auto prefix = std::span{evidence.checks}.first(stats.effectiveCount);
         const auto first = std::ranges::find_if(prefix, [](const auto& check)
                                                 { return check.status != SceneAbi::kWorkSuccess; });
@@ -95,7 +97,7 @@ namespace origo::render::test
             receipt.sequence, receipt.point.GetValue(), first - prefix.begin(), error->actual,
             stats.invalidInputs, stats.invalidWorkItems, stats.requestedCount, stats.effectiveCount,
             stats.droppedCount, stats.numericFallbacks, stats.observedSequence);
-        return failed;
+        return std::move(failed);
     }
 
     void CheckLoadCounts(const ObservedWork& observation)

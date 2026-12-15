@@ -2,6 +2,7 @@
 
 #include "WorkGraphChecks.h"
 #include "WorkReadbackIds.h"
+#include "WorkReadbackScript.h"
 #include "consumer/GeometryFixture.h"
 #include "shaders/SceneLayout.h"
 
@@ -43,9 +44,9 @@ namespace origo::render::test
             {
                 const auto cube = Cube();
                 const auto faces = Faces(material);
-                geometry = std::get<GeometryId>(
-                    scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), faces},
-                                         {cube.positions, cube.triangleIndices, cube.normals}));
+                geometry = std::get<GeometryId>(scene.CreateGeometry(
+                    {kCubeVertices, kCubeTriangles, glm::vec3(-1), glm::vec3(1), faces},
+                    {cube.positions, cube.triangleIndices, cube.normals}));
                 probe = {std::get<InstanceId>(scene.CreateInstance({geometry})), 0};
                 session = std::get<std::unique_ptr<SceneSession>>(
                     SceneSession::Create(backend.GetDevice(), scene, shaders, 1024, budget));
@@ -68,16 +69,7 @@ namespace origo::render::test
 
             void ScriptProbe(const ScenePublishReceipt& receipt, uint64_t id)
             {
-                SceneAbi::ProbeResult result{};
-                result.valid = 1;
-                result.revisionLow = static_cast<uint32_t>(receipt.revision);
-                result.serialLow = static_cast<uint32_t>(receipt.sequence);
-                result.instanceSlot = probe.instance.GetSlot();
-                result.instanceGeneration = probe.instance.GetGeneration();
-                result.geometrySlot = geometry.GetSlot();
-                result.geometryGeneration = geometry.GetGeneration();
-                result.materialSlot = material.GetSlot();
-                result.materialGeneration = material.GetGeneration();
+                const auto result = ProbeRecord(receipt, probe.instance, geometry, material, true);
                 backend.SetReadbackBytes(id, core::Bytes(result));
             }
 
@@ -96,7 +88,7 @@ namespace origo::render::test
                 const auto& receipt = frame.publication;
                 Require(frame.geometryWorkStatus == expected &&
                             receipt.probeStatus == expectedProbe &&
-                            receipt.sequence == sequence + 1 && frame.raster.draws == 6,
+                            receipt.sequence == sequence + 1 && frame.raster.draws == kCubeFaces,
                         "Detailed work and probe budgets must not change publication or drawing");
                 if (detailed)
                 {
@@ -133,13 +125,14 @@ namespace origo::render::test
                         "Completed frame still holds its transient descriptors");
             }
 
-            SceneSessionError Reject(GeometryWorkRequest work = kDetailed, bool temporary = false)
+            SceneSessionError Reject(GeometryWorkRequest work = kDetailed, bool temporary = false,
+                                     std::span<const SceneProbeRequest> probes = {})
             {
                 const auto sequence = session->GetState().sequence;
                 const auto submissions = backend.GetSubmitAttempts();
                 const auto begins = backend.GetBeginAttempts();
                 auto error = std::get<SceneSessionError>(
-                    session->SubmitView({.view = kView, .geometryWork = work}));
+                    session->SubmitView({.view = kView, .probes = probes, .geometryWork = work}));
                 Require(session->GetState().sequence == sequence &&
                             backend.GetSubmitAttempts() == submissions &&
                             (temporary ? error.kind == SceneSessionErrorKind::Retry
@@ -165,16 +158,17 @@ namespace origo::render::test
                                              { return entry.publication.sequence == sequence; });
                     Require(group != poll.geometryWork.end(),
                             "Expected work observation not delivered");
-                    const auto& data = std::get<GeometryWorkData>(group->value);
+                    const auto* data = std::get_if<GeometryWorkDetails>(&group->value);
+                    const auto& stats =
+                        data ? data->statistics : std::get<GeometryWorkStatistics>(group->value);
                     const auto capacity = request.capacity.value_or(maps);
                     const bool detailed = request.inspection == GeometryWorkInspection::Detailed;
                     Require(group->request.inspection == request.inspection &&
                                 group->materialMapCapacity == maps && group->capacity == capacity &&
-                                data.statistics && data.statistics->observedSequence == sequence &&
-                                (detailed ? data.fixed && data.fixed->size() == maps && data.list &&
-                                                data.list->size() == capacity && data.checks &&
-                                                data.checks->size() == capacity
-                                          : !data.fixed && !data.list && !data.checks),
+                                stats.observedSequence == sequence && bool(data) == detailed &&
+                                (!data ||
+                                 (data->fixed.size() == maps && data->list.size() == capacity &&
+                                  data->checks.size() == capacity)),
                             "Observation was downgraded, truncated or delivered with the wrong "
                             "identity");
                 }
@@ -241,7 +235,27 @@ namespace origo::render::test
         {
             // Redraw: null, four permanent tables, one raw view shared by six draws,
             // fixed clear/build, compact clear/append/finalize and check clear/consume.
-            constexpr uint32_t kRequired = 1 + 4 + 1 + 2 + 8 + 1 + 5;
+            constexpr uint32_t kResident = 1 + 4;
+            constexpr uint32_t kRaster = 1;
+            constexpr uint32_t kFixed = 2;
+            constexpr uint32_t kCompact = 8;
+            constexpr uint32_t kConsumer = 1 + 5;
+            constexpr uint32_t kRequired = kResident + kRaster + kFixed + kCompact + kConsumer;
+            static_assert(kRequired == 22);
+            {
+                Fixture f(shaders, {kDetailedBytes - 1, 1}, kMaps, kRequired - 1);
+                f.Submit(std::nullopt, Status::None);
+                const auto before = f.backend.GetReadbackIds().size();
+                Require(std::holds_alternative<SceneDescriptorCapacityError>(f.Reject().cause) &&
+                            f.backend.GetReadbackIds().size() == before,
+                        "An undersized budget hid permanent descriptor exhaustion");
+                const auto mixed = f.Reject(kDetailed, false, std::span{&f.probe, 1});
+                Require(std::get<SceneDescriptorCapacityError>(mixed.cause).required ==
+                                kRequired + 1 &&
+                            f.backend.GetReadbackIds().size() == before,
+                        "Probe readback was allocated before checking the mixed descriptor demand");
+                f.Close();
+            }
             for (const auto capacity : {kRequired - 1, kRequired})
             {
                 Fixture f(shaders, {kDetailedBytes, 1}, kMaps, capacity);
@@ -250,9 +264,11 @@ namespace origo::render::test
                 {
                     const auto reject = [&]
                     {
+                        const auto before = f.backend.GetReadbackIds().size();
                         const auto error = f.Reject();
                         const auto& demand = std::get<SceneDescriptorCapacityError>(error.cause);
-                        Require(demand.required == kRequired && demand.capacity == capacity,
+                        Require(demand.required == kRequired && demand.capacity == capacity &&
+                                    f.backend.GetReadbackIds().size() == before,
                                 "Permanent descriptor shortage lost the Detailed bindings");
                     };
                     reject();
@@ -302,7 +318,7 @@ namespace origo::render::test
             }
 
             // One group remains, but only 48 bytes fit until Poll delivers both groups.
-            Fixture bytes(shaders, {3'296, 2});
+            Fixture bytes(shaders, {kDetailedBytes + kStatisticsBytes, 2});
             bytes.Submit(kDetailed, Status::Submitted);
             bytes.Submit(kDetailed, Status::BudgetFull, Probe::Submitted);
             bytes.Submit(kStatistics, Status::Submitted, Probe::Submitted);

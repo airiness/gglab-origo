@@ -46,7 +46,8 @@ namespace origo::render::detail
             return {};
         }
 
-        SceneGpuPublishResult RecordAndSubmit(SceneGpu::Work& work, bool includeGraphDiagnostics)
+        SceneGpuPublishResult RecordAndSubmit(SceneGpu::Work& work, bool includeGraphDiagnostics,
+                                              WorkObservation* observation)
         {
             return std::visit(
                 [&work, includeGraphDiagnostics](auto&& recorded) -> SceneGpuPublishResult
@@ -62,7 +63,7 @@ namespace origo::render::detail
                         return std::move(recorded);
                     }
                 },
-                work.Record());
+                work.Record(observation));
         }
     }
 
@@ -84,24 +85,24 @@ namespace origo::render::detail
 
     std::optional<CompactGeometryWork> SceneGpu::GetCompactWork() const
     {
-        if (m_Programs.appendWork.GetHandle() == rhi::ComputePipelineHandle{})
+        if (!m_Programs.work)
         {
             return {};
         }
-        return CompactGeometryWork{m_Programs.clearCompactWork.GetHandle(),
-                                   m_Programs.appendWork.GetHandle(),
-                                   m_Programs.finalizeWork.GetHandle()};
+        const auto& programs = *m_Programs.work;
+        return CompactGeometryWork{programs.clear.GetHandle(), programs.append.GetHandle(),
+                                   programs.finalize.GetHandle()};
     }
 
-    GeometryWork SceneGpu::GetGeometryWork(GeometryWorkRequest request) const
+    GeometryWorkPrograms SceneGpu::GetWorkPrograms(GeometryWorkInspection inspection) const
     {
-        GeometryWork work{.compact = GetCompactWork(), .request = request};
-        if (request.inspection == GeometryWorkInspection::Detailed)
+        GeometryWorkPrograms work{.compact = GetCompactWork()};
+        if (inspection == GeometryWorkInspection::Detailed && m_Programs.work &&
+            m_Programs.work->detailed)
         {
-            work.fixed.emplace(m_Programs.clearFixedWork.GetHandle(),
-                               m_Programs.buildFixedWork.GetHandle());
-            work.consumer.emplace(m_Programs.clearWorkChecks.GetHandle(),
-                                  m_Programs.consumeWork.GetHandle());
+            const auto& programs = *m_Programs.work->detailed;
+            work.fixed.emplace(programs.clearFixed.GetHandle(), programs.buildFixed.GetHandle());
+            work.consumer.emplace(programs.clearChecks.GetHandle(), programs.consume.GetHandle());
         }
         return work;
     }
@@ -163,18 +164,11 @@ namespace origo::render::detail
                 return SceneError{SceneErrorKind::InvalidCapacity, operation, field};
             }
         }
-        if ((!artifacts.clearCompactWork.empty() || !artifacts.appendWork.empty() ||
-             !artifacts.finalizeWork.empty()) &&
-            (!layout || artifacts.clearCompactWork.empty() || artifacts.appendWork.empty() ||
-             artifacts.finalizeWork.empty()))
+        if (artifacts.work && (!layout || !artifacts.work->Complete()))
         {
             return SceneError{SceneErrorKind::InvalidScene, operation, "geometryWorkShaders"};
         }
-        if ((!artifacts.clearFixedWork.empty() || !artifacts.buildFixedWork.empty() ||
-             !artifacts.clearWorkChecks.empty() || !artifacts.consumeWork.empty()) &&
-            (artifacts.appendWork.empty() || artifacts.clearFixedWork.empty() ||
-             artifacts.buildFixedWork.empty() || artifacts.clearWorkChecks.empty() ||
-             artifacts.consumeWork.empty()))
+        if (artifacts.work && artifacts.work->detailed && !artifacts.work->detailed->Complete())
         {
             return SceneError{SceneErrorKind::InvalidScene, operation, "detailedWorkShaders"};
         }
@@ -518,7 +512,7 @@ namespace origo::render::detail
             work->Build());
     }
 
-    SceneGpuStatus SceneGpu::Work::Build()
+    SceneGpuStatus SceneGpu::Work::Build(WorkObservation* observation)
     try
     {
         if (m_Phase != Phase::Unrecorded)
@@ -539,7 +533,7 @@ namespace origo::render::detail
         {
             return status;
         }
-        return Compile(std::move(graph));
+        return Compile(std::move(graph), observation);
     }
     catch (const std::bad_alloc&)
     {
@@ -600,12 +594,9 @@ namespace origo::render::detail
             }
             working->uploads = m_Gpu.AddScatter(*working, *m_Frame);
         }
-        if (auto error = AddSceneProbes(working->copies, graph, working->imports, working->passes,
-                                        m_Gpu.m_Device, m_Gpu.m_Programs.probe.GetHandle(),
-                                        m_Frame->root, versions, m_Queries))
-        {
-            return handleFailure(std::move(*error));
-        }
+        working->probeSources =
+            AddSceneProbes(graph, working->imports, working->passes,
+                           m_Gpu.m_Programs.probe.GetHandle(), m_Frame->root, versions, m_Queries);
         std::vector<RasterInstance> instances;
         std::vector<GeometryReadRequest> reads;
         const auto& scene = m_Gpu.m_Scene;
@@ -704,12 +695,8 @@ namespace origo::render::detail
             }
             if (m_View->work && std::holds_alternative<std::monostate>(status))
             {
-                if (auto error =
-                        m_View->work->AddPasses(graph, working->imports, working->passes,
-                                                working->copies, m_Gpu.m_Device, view, source))
-                {
-                    return handleFailure(std::move(*error));
-                }
+                working->workSources = m_View->work->AddComputePasses(
+                    graph, working->imports, working->passes, view, source);
             }
             if (const auto* error = std::get_if<SceneError>(&status))
             {
@@ -723,7 +710,8 @@ namespace origo::render::detail
         return std::monostate{};
     }
 
-    SceneGpuStatus SceneGpu::Work::Compile(std::unique_ptr<FrameGraph> working)
+    SceneGpuStatus SceneGpu::Work::Compile(std::unique_ptr<FrameGraph> working,
+                                           WorkObservation* observation)
     {
         const auto& views = working->views;
         const auto& versions = working->versions;
@@ -733,6 +721,34 @@ namespace origo::render::detail
         if (required > capacity)
         {
             return SceneDescriptorCapacityError{required, capacity};
+        }
+        // Copies add no shader views. Only charge an observation after the complete
+        // compute and raster binding demand is known to fit the physical heap.
+        if (working->workSources && observation)
+        {
+            const auto& work = *m_View->work;
+            if (auto error =
+                    observation->ledger.Reserve(observation->reservation, m_View->desc, work.plan))
+            {
+                return *error;
+            }
+        }
+        auto copyError = AddProbeReadbacks(working->copies, graph, working->imports,
+                                           working->passes, m_Gpu.m_Device, working->probeSources);
+        if (!copyError && working->workSources && observation &&
+            observation->reservation.IsGranted())
+        {
+            copyError = m_View->work->AddReadbackPasses(graph, working->imports, working->passes,
+                                                        working->copies, m_Gpu.m_Device,
+                                                        *working->workSources);
+        }
+        if (copyError)
+        {
+            if (RequiresQuarantine(*copyError))
+            {
+                SettleWithoutPoint(SceneSubmitStatus::ExecutionUnknown);
+            }
+            return std::move(*copyError);
         }
         const rg::AccessUse tableExport{rg::Usage::ShaderResource,
                                         m_Gpu.m_Raster ? kCompute | rhi::PipelineStage::VertexShader
@@ -751,13 +767,14 @@ namespace origo::render::detail
         return std::monostate{};
     }
 
-    SceneGpuStatus SceneGpu::Work::Record()
+    SceneGpuStatus SceneGpu::Work::Record(WorkObservation* observation)
     {
-        return Record(nullptr, {});
+        return Record(nullptr, {}, observation);
     }
 
     SceneGpuStatus SceneGpu::Work::Record(rg::CapturePool* pool,
-                                          std::span<const rg::CaptureRequest> captures)
+                                          std::span<const rg::CaptureRequest> captures,
+                                          WorkObservation* observation)
     {
         // Capture tokens belong to an already compiled submission, not to a rebuild or a borrowed read.
         if (pool && (!m_Candidate || !m_Plan))
@@ -768,7 +785,7 @@ namespace origo::render::detail
         {
             return SceneError{SceneErrorKind::InUse, "record scene work", "batch"};
         }
-        auto built = Build();
+        auto built = Build(observation);
         if (!std::holds_alternative<std::monostate>(built))
         {
             return built;
@@ -984,7 +1001,7 @@ namespace origo::render::detail
         m_Gpu.m_Points.splice(m_Gpu.m_Points.end(), m_Point);
         data->readbacks = std::move(m_Graph->copies.destinations);
         data->observationDiagnostic = data->readbacks.Route(records);
-        if (m_View && m_View->work && m_View->work->readback)
+        if (m_View && m_View->work)
         {
             data->worldToClip = m_Graph->view->GetWorldToClip();
         }
@@ -1029,7 +1046,8 @@ namespace origo::render::detail
 
     SceneGpuPublishResult SceneGpu::Publish(std::span<const SceneProbeQuery> queries,
                                             bool includeGraphDiagnostics,
-                                            std::optional<SceneGpuView> view)
+                                            std::optional<SceneGpuView> view,
+                                            WorkObservation* observation)
     {
         if (auto error = AdvancePublishCancellation())
         {
@@ -1041,7 +1059,7 @@ namespace origo::render::detail
                 if constexpr (std::is_same_v<std::decay_t<decltype(prepared)>,
                                              std::unique_ptr<Work>>)
                 {
-                    auto result = RecordAndSubmit(*prepared, includeGraphDiagnostics);
+                    auto result = RecordAndSubmit(*prepared, includeGraphDiagnostics, observation);
                     if (std::holds_alternative<SceneSubmission>(result))
                     {
                         return result;

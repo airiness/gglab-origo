@@ -27,6 +27,7 @@ origo_set_msvc_options(origo_render)
 target_sources(origo_render PUBLIC
     FILE_SET HEADERS BASE_DIRS include FILES
         include/origo/render/RenderScene.h
+        include/origo/render/GeometryWorkTypes.h
         include/origo/render/SceneObjectId.h
         include/origo/render/SceneShaderArtifacts.h
 )
@@ -52,22 +53,25 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
     origo_add_shaders(origo_render MANIFEST shaders/programs.json)
     target_compile_definitions(origo_render PRIVATE ORIGO_RENDER_SCENE_SHADERS)
     if(TARGET origo_rhi AND TARGET origo_rendergraph)
-        target_sources(origo_render PRIVATE SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp
+        add_library(origo_render_session STATIC SceneSession.cpp SceneSessionImpl.h
+            SceneObservations.cpp SceneObservations.h GeometryWorkDecoder.cpp GeometryWorkDecoder.h)
+        get_target_property(sceneShaderDirectory origo_render ORIGO_SHADER_GENERATED_DIRECTORY)
+        target_include_directories(origo_render_session PRIVATE "${sceneShaderDirectory}" shaders)
+        target_sources(origo_render_session PRIVATE SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp
             SceneGeometry.cpp SceneGeometry.h SceneGpuPrograms.cpp ScenePasses.h
             FixedGeometryWork.cpp FixedGeometryWork.h GeometryWork.cpp GeometryWork.h
             GeometryWorkPlan.cpp GeometryWorkPlan.h CompactWorkInspection.h
-            WorkConsumption.cpp WorkConsumption.h
+            WorkConsumption.cpp WorkConsumption.h WorkPush.h
             SceneReadback.cpp SceneReadback.h
             SceneProbe.cpp SceneProbe.h PreparedSceneView.cpp PreparedSceneView.h
             SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
         # The session test supplies CancelBatch at link time. Keep it in its own archive member.
         set_source_files_properties(SceneGpuCancellation.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
-        add_library(origo_render_session STATIC SceneSession.cpp SceneSessionImpl.h
-            SceneObservations.cpp SceneObservations.h)
         add_library(origo::render_session ALIAS origo_render_session)
         target_link_libraries(origo_render_session PUBLIC origo::render origo::rhi origo::rendergraph
             PRIVATE origo::shader)
         target_sources(origo_render_session PUBLIC FILE_SET HEADERS BASE_DIRS include FILES
+            include/origo/render/GeometryWorkResult.h include/origo/render/SceneSubmission.h
             include/origo/render/SceneGraphDiagnostics.h include/origo/render/SceneResidency.h
             include/origo/render/SceneSession.h
             include/origo/render/SceneView.h)
@@ -86,11 +90,13 @@ if(NOT (sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE
     origo_exclude_sources(SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp SceneGpuPrograms.cpp
         SceneGeometry.cpp SceneGeometry.h ScenePasses.h FixedGeometryWork.cpp FixedGeometryWork.h
         GeometryWork.cpp GeometryWork.h GeometryWorkPlan.cpp GeometryWorkPlan.h CompactWorkInspection.h
-        WorkConsumption.cpp WorkConsumption.h
+        WorkConsumption.cpp WorkConsumption.h WorkPush.h
         SceneReadback.cpp SceneReadback.h SceneProbe.cpp SceneProbe.h
         PreparedSceneView.cpp PreparedSceneView.h
         SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
     origo_exclude_sources(SceneSession.cpp SceneSessionImpl.h SceneObservations.cpp SceneObservations.h
+        GeometryWorkDecoder.cpp GeometryWorkDecoder.h
+        include/origo/render/GeometryWorkResult.h include/origo/render/SceneSubmission.h
         include/origo/render/SceneGraphDiagnostics.h include/origo/render/SceneResidency.h
         include/origo/render/SceneSession.h include/origo/render/SceneView.h)
 endif()
@@ -109,7 +115,7 @@ else()
         tests/shaders/TableReadbackLayout.h tests/shaders/GeometryProbeLayout.h
         tests/FixedWorkFixture.cpp tests/WorkGraphChecks.cpp tests/WorkGraphChecks.h
         tests/WorkEvidence.cpp tests/WorkEvidence.h
-        tests/WorkPrograms.cpp tests/WorkPrograms.h tests/WorkReadbackIds.h
+        tests/WorkPrograms.cpp tests/WorkPrograms.h tests/WorkReadbackIds.h tests/SceneShaderFixture.h
         tests/ConsumptionReference.cpp tests/ConsumptionReference.h
         tests/ConsumptionInspection.cpp tests/ConsumptionInspection.h
         tests/shaders/ClearWorkChecks.slang tests/shaders/ConsumeWork.slang
@@ -117,6 +123,7 @@ else()
         tests/DetailedWorkTests.cpp tests/DetailedWorkTests.h
         tests/DetailedBudgetTests.cpp tests/DetailedBudgetTests.h
         tests/DetailedObservationTests.cpp tests/DetailedObservationTests.h
+        tests/WorkSettlementTests.cpp tests/WorkSettlementTests.h tests/SceneCancellation.h tests/WorkReadbackScript.h
         tests/FrustumTests.cpp tests/FrustumTests.h
         tests/FrustumReference.cpp tests/CompactWorkReference.cpp tests/support/include/origo/render/test/FrustumReference.h
         tests/support/include/origo/render/test/WorkBudget.h

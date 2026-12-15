@@ -95,7 +95,7 @@ namespace origo::render::test
         FrustumReport Compare(const FrustumInputs& inputs, const ObservedWork& result,
                               std::span<const uint32_t> fallbacks, uint32_t seed, bool replay,
                               bool cull = true, std::span<const GeometryWorkItem> previous = {},
-                              std::optional<uint32_t> invalidSlot = {})
+                              std::optional<uint32_t> invalidSlot = {}, size_t invalidWorkItems = 0)
         {
             const auto& actual = result.fixed;
             Require(result.publication.sceneId == inputs.sceneId &&
@@ -230,7 +230,7 @@ namespace origo::render::test
                 const size_t invalid = invalidSlot ? 1 : 0;
                 CheckCompactWork(result, expected, inputs.instances.size() - invalid,
                                  fallbacks.size(), !report.uncertain && !invalid, previous, invalid,
-                                 ambiguous);
+                                 ambiguous, invalidWorkItems);
                 if (!result.reservations.empty())
                 {
                     CheckReservations(inputs, result, expected, fallbacks, invalidSlot);
@@ -258,9 +258,11 @@ namespace origo::render::test
     }
 
     FrustumReport CheckFrustumResult(const FrustumInputs& inputs, const ObservedWork& result,
-                                     std::span<const uint32_t> fallbackSlots, uint32_t seed)
+                                     std::span<const uint32_t> fallbackSlots, uint32_t seed,
+                                     size_t invalidWorkItems)
     {
-        auto report = Compare(inputs, result, fallbackSlots, seed, false);
+        auto report =
+            Compare(inputs, result, fallbackSlots, seed, false, true, {}, {}, invalidWorkItems);
         std::cout << "Frustum: seed=" << seed << " sequence=" << result.publication.sequence
                   << " extent=" << result.view.extent.width << 'x' << result.view.extent.height
                   << " kept=" << report.retained.size() << " rejected=" << report.rejected

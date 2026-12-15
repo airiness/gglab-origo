@@ -23,7 +23,6 @@ namespace origo::render::test
         {
             rhi::OwnedComputePipeline clear;
             rhi::OwnedComputePipeline consume;
-            uint32_t itemStrideBytes = 0;
         };
 
         rhi::OwnedComputePipeline m_Clear;

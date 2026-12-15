@@ -1,12 +1,19 @@
 #include "FixedWorkLayout.h"
 #include "../../shaders/ConsumeWork.slangh"
 
-uint LoadTestItem(uint index, out SceneAbi::WorkItem item)
-{
-    item = LoadWorkItem(index);
 #if defined(ORIGO_TRACE_WORK_LOADS)
-    let loads =
-        OrigoBindless::ResolveStructuredUavUniform<SceneTestAbi::WorkLoad>(indices.itemData);
+[[vk::push_constant]]
+ConstantBuffer<SceneTestAbi::TraceConsumption> trace : register(b1, space1);
+#else
+[[vk::push_constant]]
+ConstantBuffer<SceneAbi::ConsumeWorkIndices> bindings : register(b1, space1);
+#endif
+
+uint LoadTestItem(SceneAbi::ConsumeWorkIndices indices, uint index, out SceneAbi::WorkItem item)
+{
+    item = LoadWorkItem(indices, index);
+#if defined(ORIGO_TRACE_WORK_LOADS)
+    let loads = OrigoBindless::ResolveStructuredUavUniform<SceneTestAbi::WorkLoad>(trace.loads);
     uint previous;
     InterlockedAdd(loads[index].count, 1, previous);
     // Keep the actual load live even for a repeated read whose check is discarded.
@@ -42,27 +49,32 @@ void ChangeDirectoryInput(uint fault, inout SceneAbi::GeometryAddress address)
 [numthreads(SceneAbi::kTableGroupSize, 1, 1)]
 void consumeWork(uint3 thread: SV_DispatchThreadID)
 {
+#if defined(ORIGO_TRACE_WORK_LOADS)
+    let indices = trace.base;
+#else
+    SceneAbi::ConsumeWorkIndices indices = bindings;
+#endif
     let index = thread.x;
     uint effectiveCount;
-    if (!InWorkPrefix(index, effectiveCount))
+    if (!InWorkPrefix(indices, index, effectiveCount))
     {
         return;
     }
     SceneAbi::WorkItem item;
-    let previous = LoadTestItem(index, item);
+    let previous = LoadTestItem(indices, index, item);
 #if defined(ORIGO_TRACE_WORK_LOADS)
-    let fault = indices.inspectionParameter;
+    let fault = trace.fault;
     if (index == 0)
     {
         SceneAbi::WorkItem discarded;
         if (fault == SceneTestAbi::kFaultExtraLoad && effectiveCount < indices.capacity)
         {
-            LoadTestItem(effectiveCount, discarded);
+            LoadTestItem(indices, effectiveCount, discarded);
         }
         // Thread zero's first increment returns zero. Use that runtime value for a distinct load.
         if (fault == SceneTestAbi::kFaultDuplicateLoad && previous < effectiveCount)
         {
-            LoadTestItem(previous, discarded);
+            LoadTestItem(indices, previous, discarded);
         }
     }
 #endif
@@ -95,5 +107,5 @@ void consumeWork(uint3 thread: SV_DispatchThreadID)
         status = ReadWorkPosition(storage, query);
     }
     query.check.status = status;
-    WriteWorkCheck(index, query.check);
+    WriteWorkCheck(indices, index, query.check);
 }

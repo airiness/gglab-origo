@@ -50,13 +50,31 @@ def compile_invalid_append(shaderc, backend, configuration, fault, scratch):
 
 if __name__ == "__main__":
     shaderc, config, executable, backend, shaders = sys.argv[1:]
-    # Change one consumer input, never its output or the geometry visible to direct draws.
+    # First confirm that a single bad query is delivered with complete evidence.
     with tempfile.TemporaryDirectory(prefix="origo-invalid-consumer-") as scratch:
-        consumer = compile_variant(
-            shaderc, backend, config, Path(scratch), "ConsumeWork.slang",
-            "status = ReadWorkTriangle(storage, item.sectionIndex, query);",
-            "uint section = item.instanceSlot == 1 && item.sectionIndex == 4"
-            " ? query.directory.description.sectionCount : item.sectionIndex;\n"
-            "        status = ReadWorkTriangle(storage, section, query);")
-        sys.exit(subprocess.run([executable, backend, shaders, "--invalid-consumer", consumer],
-                                timeout=45).returncode)
+        root = Path(scratch)
+        query = "status = ReadWorkTriangle(storage, item.sectionIndex, query);"
+        bad_section = ("uint section = item.instanceSlot == 1 && item.sectionIndex == 4"
+                       " ? query.directory.description.sectionCount : item.sectionIndex;\n"
+                       "        status = ReadWorkTriangle(storage, section, query);")
+        consumer = compile_variant(shaderc, backend, config, root / "section",
+                                   "ConsumeWork.slang", query, bad_section)
+        subprocess.run([executable, backend, shaders, "--invalid-consumer", consumer],
+                       timeout=45, check=True)
+
+        def expect_rejection(directory, kernel, diagnostic):
+            result = subprocess.run([executable, backend, directory, "--invalid-consumer", kernel],
+                                    timeout=45, stderr=subprocess.PIPE)
+            if result.returncode != 1 or diagnostic not in result.stderr:
+                raise RuntimeError(f"Expected {diagnostic!r}, got {result.returncode}: {result.stderr!r}")
+            print(f"Detected mixed observation corruption: {result.stderr!r}")
+
+        corrupted = compile_variant(shaderc, backend, config, root / "maps",
+                                    "ConsumeWork.slang", query, bad_section + "\n        query.check.mapSlot = 0;")
+        expect_rejection(shaders, corrupted, b".mapSlot:")
+        fixed = compile_variant(shaderc, backend, config, root / "fallback",
+                                "BuildFixedWork.slangh", "if (decision == ObjectFrustum::Decision.Reject)",
+                                "if (decision != ObjectFrustum::Decision.Keep)")
+        isolated = shutil.copytree(shaders, root / "scene")
+        shutil.copyfile(fixed, isolated / fixed.name)
+        expect_rejection(isolated, consumer, b"False cull:")

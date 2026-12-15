@@ -143,7 +143,7 @@ namespace origo::render::detail
             result.clearGeometry = std::get<rhi::OwnedComputePipeline>(std::move(clear));
         }
 
-        if (!artifacts.appendWork.empty())
+        if (artifacts.work)
         {
             struct Program
             {
@@ -151,75 +151,90 @@ namespace origo::render::detail
                 rhi::OwnedComputePipeline& pipeline;
                 Kernel kernel;
             };
-            for (const auto& program :
-                 {Program{artifacts.clearCompactWork,
-                          result.clearCompactWork,
-                          {"Clear compact work",
-                           {ClearCompactWork::kProgramId, ClearCompactWork::kLayoutSignature},
-                           ClearCompactWork::kDefaultVariantId,
-                           0,
-                           sizeof(SceneAbi::ClearCompactIndices),
-                           kTableGroup}},
-                  Program{artifacts.appendWork,
-                          result.appendWork,
-                          {"Append work",
-                           {AppendWork::kProgramId, AppendWork::kLayoutSignature},
-                           AppendWork::kDefaultVariantId,
-                           sizeof(SceneAbi::SceneViewConstants),
-                           sizeof(SceneAbi::AppendWorkIndices),
-                           kTableGroup}},
-                  Program{artifacts.finalizeWork,
-                          result.finalizeWork,
-                          {"Finalize work",
-                           {FinalizeWork::kProgramId, FinalizeWork::kLayoutSignature},
-                           FinalizeWork::kDefaultVariantId,
-                           0,
-                           sizeof(SceneAbi::FinalizeWorkIndices),
-                           {1, 1, 1}}},
-                  Program{artifacts.clearFixedWork,
-                          result.clearFixedWork,
-                          {"Clear fixed work",
-                           {ClearFixedWork::kProgramId, ClearFixedWork::kLayoutSignature},
-                           ClearFixedWork::kDefaultVariantId,
-                           0,
-                           sizeof(SceneAbi::ClearIndices),
-                           kTableGroup}},
-                  Program{artifacts.buildFixedWork,
-                          result.buildFixedWork,
-                          {"Build fixed work",
-                           {BuildFixedWork::kProgramId, BuildFixedWork::kLayoutSignature},
-                           BuildFixedWork::kDefaultVariantId,
-                           sizeof(SceneAbi::SceneViewConstants),
-                           sizeof(SceneAbi::FixedWorkIndices),
-                           kTableGroup}},
-                  Program{artifacts.clearWorkChecks,
-                          result.clearWorkChecks,
-                          {"Clear work checks",
-                           {ClearWorkChecks::kProgramId, ClearWorkChecks::kLayoutSignature},
-                           ClearWorkChecks::kDefaultVariantId,
-                           0,
-                           sizeof(SceneAbi::ClearWorkChecksIndices),
-                           kTableGroup}},
-                  Program{artifacts.consumeWork,
-                          result.consumeWork,
-                          {"Consume work",
-                           {ConsumeWork::kProgramId, ConsumeWork::kLayoutSignature},
-                           ConsumeWork::kDefaultVariantId,
-                           sizeof(SceneAbi::SceneViewConstants),
-                           sizeof(SceneAbi::ConsumeWorkIndices),
-                           kTableGroup}}})
+            const auto load =
+                [&](std::initializer_list<Program> programs) -> std::optional<rhi::RhiError>
             {
-                // Creation already checked that each optional set is complete.
-                if (program.bytes.empty())
+                for (const auto& program : programs)
                 {
-                    continue;
+                    auto created = CreatePipeline(device, target, program.bytes, program.kernel);
+                    if (auto* error = std::get_if<rhi::RhiError>(&created))
+                    {
+                        return std::move(*error);
+                    }
+                    program.pipeline = std::get<rhi::OwnedComputePipeline>(std::move(created));
                 }
-                auto created = CreatePipeline(device, target, program.bytes, program.kernel);
-                if (auto* error = std::get_if<rhi::RhiError>(&created))
+                return {};
+            };
+            const auto& compact = *artifacts.work;
+            auto& work = result.work.emplace();
+            if (auto error = load(
+                    {Program{compact.clear,
+                             work.clear,
+                             {"Clear compact work",
+                              {ClearCompactWork::kProgramId, ClearCompactWork::kLayoutSignature},
+                              ClearCompactWork::kDefaultVariantId,
+                              0,
+                              sizeof(SceneAbi::ClearCompactIndices),
+                              kTableGroup}},
+                     Program{compact.append,
+                             work.append,
+                             {"Append work",
+                              {AppendWork::kProgramId, AppendWork::kLayoutSignature},
+                              AppendWork::kDefaultVariantId,
+                              sizeof(SceneAbi::SceneViewConstants),
+                              sizeof(SceneAbi::AppendWorkIndices),
+                              kTableGroup}},
+                     Program{compact.finalize,
+                             work.finalize,
+                             {"Finalize work",
+                              {FinalizeWork::kProgramId, FinalizeWork::kLayoutSignature},
+                              FinalizeWork::kDefaultVariantId,
+                              0,
+                              sizeof(SceneAbi::FinalizeWorkIndices),
+                              {1, 1, 1}}}}))
+            {
+                return std::move(*error);
+            }
+            if (compact.detailed)
+            {
+                const auto& shaders = *compact.detailed;
+                auto& detailed = work.detailed.emplace();
+                if (auto error = load(
+                        {Program{shaders.clearFixed,
+                                 detailed.clearFixed,
+                                 {"Clear fixed work",
+                                  {ClearFixedWork::kProgramId, ClearFixedWork::kLayoutSignature},
+                                  ClearFixedWork::kDefaultVariantId,
+                                  0,
+                                  sizeof(SceneAbi::ClearIndices),
+                                  kTableGroup}},
+                         Program{shaders.buildFixed,
+                                 detailed.buildFixed,
+                                 {"Build fixed work",
+                                  {BuildFixedWork::kProgramId, BuildFixedWork::kLayoutSignature},
+                                  BuildFixedWork::kDefaultVariantId,
+                                  sizeof(SceneAbi::SceneViewConstants),
+                                  sizeof(SceneAbi::FixedWorkIndices),
+                                  kTableGroup}},
+                         Program{shaders.clearChecks,
+                                 detailed.clearChecks,
+                                 {"Clear work checks",
+                                  {ClearWorkChecks::kProgramId, ClearWorkChecks::kLayoutSignature},
+                                  ClearWorkChecks::kDefaultVariantId,
+                                  0,
+                                  sizeof(SceneAbi::ClearWorkChecksIndices),
+                                  kTableGroup}},
+                         Program{shaders.consume,
+                                 detailed.consume,
+                                 {"Consume work",
+                                  {ConsumeWork::kProgramId, ConsumeWork::kLayoutSignature},
+                                  ConsumeWork::kDefaultVariantId,
+                                  sizeof(SceneAbi::SceneViewConstants),
+                                  sizeof(SceneAbi::ConsumeWorkIndices),
+                                  kTableGroup}}}))
                 {
                     return std::move(*error);
                 }
-                program.pipeline = std::get<rhi::OwnedComputePipeline>(std::move(created));
             }
         }
         auto probe = CreatePipeline(device, target, artifacts.probe,

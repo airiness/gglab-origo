@@ -27,12 +27,11 @@ namespace origo::render::detail
     {
         rhi::ComputePipelineHandle clear;
         rhi::ComputePipelineHandle consume;
-        uint32_t itemStrideBytes = 0;
-        uint32_t parameter = 0;
 
         [[nodiscard]] ConsumedWork AddPasses(rendergraph::Graph& graph, ScenePasses& passes,
                                              const PreparedSceneView& view,
                                              const std::optional<GeometrySource>& geometry,
-                                             const CompactWorkBatch& batch) const;
+                                             const CompactWorkBatch& batch,
+                                             uint32_t parameter) const;
     };
 }

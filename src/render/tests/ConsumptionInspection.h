@@ -5,7 +5,7 @@
 namespace origo::render::test
 {
     [[nodiscard]] uint32_t EncodeFault(ConsumptionFault fault);
-    [[nodiscard]] GeometryWorkData DeliveredWork(const FixedWorkSubmission& request,
-                                                 GeometryWorkResult& result);
+    [[nodiscard]] GeometryWorkDetails DeliveredWork(const FixedWorkSubmission& request,
+                                                    GeometryWorkResult& result);
     void CheckConsumptionEvidence(const FixedWorkSubmission& request, ObservedWork& observation);
 }

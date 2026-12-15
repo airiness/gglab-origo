@@ -56,13 +56,13 @@ namespace origo::viewer
                               {"capacity", result.capacity},
                               {"frustumCulling", result.request.frustumCulling}};
         record.update(DescribeView(result.view));
-        if (const auto* error = std::get_if<render::SceneSessionError>(&result.value))
+        if (const auto* error = std::get_if<render::GeometryWorkFailure>(&result.value))
         {
-            record["error"] = FormatError(*error);
+            record["error"] = FormatError(error->error);
         }
         else
         {
-            const auto& stats = std::get<render::GeometryWorkData>(result.value).statistics.value();
+            const auto& stats = std::get<render::GeometryWorkStatistics>(result.value);
             record.update({{"observedSequence", stats.observedSequence},
                            {"testedInstances", stats.testedInstances},
                            {"passedInstances", stats.passedInstances},

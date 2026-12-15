@@ -66,7 +66,7 @@ namespace origo::render::test
                         std::span<const uint32_t> expectedSlots = {}, uint32_t seed = 0);
     FrustumReport CheckFrustumResult(const FrustumInputs& inputs, const ObservedWork& result,
                                      std::span<const uint32_t> fallbackSlots = {},
-                                     uint32_t seed = 0);
+                                     uint32_t seed = 0, size_t invalidWorkItems = 0);
 
     void CheckAllResult(const FrustumInputs& inputs, const ObservedWork& result,
                         std::span<const GeometryWorkItem> previous = {},
@@ -84,5 +84,5 @@ namespace origo::render::test
     void CheckCompactWork(const ObservedWork& result, std::span<const GeometryWorkItem> expected,
                           size_t tested, size_t fallbacks, bool exact,
                           std::span<const GeometryWorkItem> previous = {}, size_t invalid = 0,
-                          std::span<const uint32_t> ambiguous = {});
+                          std::span<const uint32_t> ambiguous = {}, size_t invalidWorkItems = 0);
 }

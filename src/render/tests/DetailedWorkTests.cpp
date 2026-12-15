@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <format>
 #include <iostream>
 #include <utility>
@@ -22,6 +23,7 @@ namespace origo::render::test
         using core::Require;
         constexpr SceneDesc kScene{4, 2, 3, 25};
         constexpr uint32_t kMaps = kScene.materialMapCapacity;
+        constexpr auto kTimeoutNs = std::chrono::nanoseconds(std::chrono::seconds(5)).count();
 
         struct Frame
         {
@@ -42,7 +44,8 @@ namespace origo::render::test
                 {.view = view, .includeGraphDiagnostics = true, .geometryWork = request});
             auto& frame = std::get<SceneViewReceipt>(submitted);
             Require(frame.geometryWorkStatus == GeometryWorkObservationStatus::Submitted &&
-                        !frame.publication.observationDiagnostic && frame.raster.draws == 24,
+                        !frame.publication.observationDiagnostic &&
+                        frame.raster.draws == kScene.instanceCapacity * kCubeFaces,
                     "Detailed work changed the direct draws or missed the observation");
             CheckDetailedGraph(frame, kScene.instanceCapacity, kMaps, capacity.value_or(kMaps));
             return {view, request, std::move(frame.publication)};
@@ -60,9 +63,8 @@ namespace origo::render::test
                    std::bit_cast<Bits>(check.worldPosition) == Bits{};
         }
 
-        ObservedWork CheckResult(const rhi::Queue& queue, const Frame& frame,
-                                 const FrustumInputs& frozen, const ConsumptionInputs& geometry,
-                                 GeometryWorkResult& result)
+        void CheckIdentity(const rhi::Queue& queue, const Frame& frame,
+                           const GeometryWorkResult& result)
         {
             const auto& receipt = frame.receipt;
             const auto& view = frame.view;
@@ -84,14 +86,21 @@ namespace origo::render::test
                         result.view.nearPlaneMeters == view.nearPlaneMeters &&
                         result.worldToClip == projection * view.worldToView,
                     "Detailed delivery lost the submitted identity, request or camera");
-            auto* data = std::get_if<GeometryWorkData>(&result.value);
-            Require(data && !result.rejected && data->statistics && data->fixed && data->list &&
-                        data->checks && data->fixed->size() == kMaps &&
-                        data->list->size() == capacity && data->checks->size() == capacity,
+        }
+
+        ObservedWork CheckResult(const rhi::Queue& queue, const Frame& frame,
+                                 const FrustumInputs& frozen, const ConsumptionInputs& geometry,
+                                 GeometryWorkResult& result)
+        {
+            CheckIdentity(queue, frame, result);
+            const auto capacity = result.capacity;
+            auto* data = std::get_if<GeometryWorkDetails>(&result.value);
+            Require(data && data->fixed.size() == kMaps && data->list.size() == capacity &&
+                        data->checks.size() == capacity,
                     "Incomplete Detailed observation");
             ObservedWork work{std::move(result.publication), result.view, result.worldToClip,
-                              std::move(*data->fixed),
-                              ObservedWork::Compact{*data->statistics, std::move(*data->list)}};
+                              std::move(data->fixed),
+                              ObservedWork::Compact{data->statistics, std::move(data->list)}};
             if (frame.request.frustumCulling)
             {
                 const auto report = CheckFrustumResult(frozen, work);
@@ -103,14 +112,15 @@ namespace origo::render::test
                 CheckAllResult(frozen, work);
             }
 
-            work.checks = std::move(*data->checks);
+            work.checks = std::move(data->checks);
             CheckConsumption(geometry, work);
             const auto tail = std::span{work.checks}.subspan(work.compact->effectiveCount);
             Require(std::ranges::all_of(tail, Unwritten), "Nonzero Detailed consumption tail");
             std::cout << std::format(
                 "Detailed sequence={} cameraX={} cull={} M/C={}/{} checks={} bytes={}\n",
-                receipt.sequence, -view.worldToView[3].x, frame.request.frustumCulling, kMaps,
-                capacity, work.checks.size(), WorkBudget{kMaps, capacity}.ConsumptionBytes());
+                frame.receipt.sequence, -frame.view.worldToView[3].x, frame.request.frustumCulling,
+                kMaps, capacity, work.checks.size(),
+                WorkBudget{kMaps, capacity}.ConsumptionBytes());
             return work;
         }
 
@@ -124,7 +134,7 @@ namespace origo::render::test
             Require(first.revision == last.revision && first.sequence < last.sequence &&
                         first.point.GetValue() < last.point.GetValue(),
                     "Expected two distinct publications of one revision");
-            Require(std::get<rhi::CompletionStatus>(queue.Wait(last.point, 5'000'000'000)) ==
+            Require(std::get<rhi::CompletionStatus>(queue.Wait(last.point, kTimeoutNs)) ==
                         rhi::CompletionStatus::Completed,
                     "Timed out waiting for Detailed work");
             auto poll = session.Poll();
@@ -135,11 +145,18 @@ namespace origo::render::test
                     CheckResult(queue, frames[1], frozen, geometry, poll.geometryWork[1])};
         }
 
-        void CheckMixedDiagnostics(SceneSession& session, rhi::Queue& queue, bool invalidConsumer)
+        void CheckMixedDiagnostics(SceneSession& session, rhi::Queue& queue,
+                                   const RenderScene& scene, bool invalidConsumer)
         {
+            const auto frozen = CaptureFrustumInputs(session);
+            const auto geometry =
+                CaptureConsumptionInputs(detail::RenderSceneTestAccess::Read(scene), true);
+            constexpr std::array kFallbacks{0u};
+            auto key = geometry->instances.at(1).frustum.first;
+            key.sectionIndex = 4;
             const auto frame = Submit(session, -12, true, kMaps);
             const auto& receipt = frame.receipt;
-            Require(std::get<rhi::CompletionStatus>(queue.Wait(receipt.point, 5'000'000'000)) ==
+            Require(std::get<rhi::CompletionStatus>(queue.Wait(receipt.point, kTimeoutNs)) ==
                         rhi::CompletionStatus::Completed,
                     "Timed out waiting for mixed diagnostics");
             const auto poll = session.Poll();
@@ -147,54 +164,48 @@ namespace origo::render::test
                         poll.geometryWork.size() == 1 && session.Poll().geometryWork.empty(),
                     "Expected exactly one mixed observation");
             const auto& result = poll.geometryWork.front();
-            const auto* failure = std::get_if<SceneSessionError>(&result.value);
-            Require(bool(failure) == invalidConsumer && bool(result.rejected) == invalidConsumer &&
-                        result.publication.sequence == receipt.sequence &&
-                        result.publication.revision == receipt.revision &&
-                        result.publication.sceneId == receipt.sceneId &&
-                        queue.Owns(result.publication.point) &&
-                        result.publication.point.GetValue() == receipt.point.GetValue(),
+            CheckIdentity(queue, frame, result);
+            const auto* failure = std::get_if<GeometryWorkFailure>(&result.value);
+            Require(bool(failure) == invalidConsumer && (!failure || failure->evidence),
                     "Consumer error changed the publication or lost rejection evidence");
             const auto& data =
-                failure ? *result.rejected : std::get<GeometryWorkData>(result.value);
-            const auto& stats = data.statistics.value();
-            Require(stats.observedSequence == receipt.sequence && stats.numericFallbacks == 1 &&
-                        stats.invalidWorkItems == uint32_t(invalidConsumer) &&
-                        !stats.invalidInputs && stats.testedInstances == 4 &&
-                        stats.passedInstances == 2 && stats.requestedCount == 12 &&
-                        stats.effectiveCount == 12 && data.fixed->size() == kMaps &&
-                        data.list->size() == kMaps && data.checks->size() == kMaps,
-                    "Mixed work diagnostics were overwritten");
-            const auto& checks = *data.checks;
-            const auto target = std::ranges::find_if(
-                checks, [](const auto& check)
-                { return check.instanceSlot == 1 && check.sectionIndex == 4; });
-            Require(target != checks.end(), "Missing consumer target");
-            const auto index = static_cast<uint32_t>(target - checks.begin());
-            Require(index < stats.effectiveCount && data.list->at(index) == data.fixed->at(10) &&
-                        data.list->at(index).instanceSlot == 1 &&
-                        data.list->at(index).sectionIndex == 4 && target->geometrySlot == 1 &&
-                        std::ranges::count(checks, GeometryWorkStatus::Success,
-                                           &GeometryWorkCheck::status) ==
-                            (invalidConsumer ? 11 : 12),
-                    "Consumer fault changed unrelated items");
+                failure ? *failure->evidence : std::get<GeometryWorkDetails>(result.value);
+            const auto& stats = data.statistics;
+            Require(data.fixed.size() == kMaps && data.list.size() == kMaps &&
+                        data.checks.size() == kMaps,
+                    "Incomplete mixed observation");
+            ObservedWork work{result.publication, result.view, result.worldToClip, data.fixed,
+                              ObservedWork::Compact{stats, data.list}};
+            work.checks = data.checks;
+            const auto report = CheckFrustumResult(frozen, work, kFallbacks, 0, invalidConsumer);
+            Require(!report.uncertain && report.retained.size() == 2, "Unexpected mixed selection");
+            CheckConsumption(
+                *geometry, work,
+                invalidConsumer ? ConsumptionFault::SectionRange : ConsumptionFault::None, key);
+            Require(std::ranges::all_of(std::span{data.checks}.subspan(stats.effectiveCount),
+                                        Unwritten),
+                    "Nonzero mixed consumption tail");
+            const auto index =
+                static_cast<uint32_t>(std::ranges::find(data.list, key) - data.list.begin());
+            const auto& target = data.checks.at(index);
             if (failure)
             {
-                const auto& error = std::get<GeometryWorkError>(failure->cause);
-                Require(failure->kind == SceneSessionErrorKind::InvalidWork &&
+                const auto& error = std::get<GeometryWorkError>(failure->error.cause);
+                Require(failure->error.kind == SceneSessionErrorKind::InvalidWork &&
                             error.resource == "checks" && error.field == "status" &&
                             error.itemIndex == index &&
                             error.actual == uint32_t(GeometryWorkStatus::SectionRange) &&
                             error.expected == uint32_t(GeometryWorkStatus::Success) &&
-                            target->status == GeometryWorkStatus::SectionRange &&
-                            !target->materialGeneration && !target->triangleCount,
+                            target.status == GeometryWorkStatus::SectionRange &&
+                            !target.materialGeneration && !target.triangleCount,
                         "Section failure did not stop before dependent reads");
             }
             std::cout << std::format(
                 "Mixed Detailed sequence={} observed={} fallback={} invalid={} "
-                "check[{}] key=1:4 status={} bytes=3248\n",
+                "check[{}] key=1:4 status={} bytes={}\n",
                 receipt.sequence, stats.observedSequence, stats.numericFallbacks,
-                stats.invalidWorkItems, index, uint32_t(target->status));
+                stats.invalidWorkItems, index, uint32_t(target.status),
+                WorkBudget{kMaps, kMaps}.ConsumptionBytes());
         }
 
         void CheckSwappedLists(std::array<ObservedWork, 2>& results, const FrustumInputs& frozen,
@@ -240,8 +251,9 @@ namespace origo::render::test
         const auto mesh = [&](MaterialId material)
         {
             const auto faces = Faces(material);
-            return Take(scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), faces},
-                                             {cube.positions, cube.triangleIndices, cube.normals}),
+            return Take(scene.CreateGeometry(
+                            {kCubeVertices, kCubeTriangles, glm::vec3(-1), glm::vec3(1), faces},
+                            {cube.positions, cube.triangleIndices, cube.normals}),
                         "Create Detailed cube");
         };
         const auto lower = mesh(red);
@@ -268,7 +280,7 @@ namespace origo::render::test
                 extreme[3] = {-12, -1.5f, -6, 1};
                 extreme[0].y = 0x1p-100f;
                 Require(!scene.SetTransform(left, extreme), "Set fallback transform");
-                CheckMixedDiagnostics(session, queue, invalidConsumer);
+                CheckMixedDiagnostics(session, queue, scene, invalidConsumer);
                 if (invalidConsumer)
                 {
                     return;

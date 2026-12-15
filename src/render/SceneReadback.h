@@ -3,7 +3,7 @@
 #include "ScenePasses.h"
 #include "GeometryWorkPlan.h"
 
-#include <origo/render/RenderScene.h>
+#include <origo/render/SceneSubmission.h>
 
 #include <deque>
 
@@ -16,6 +16,10 @@ namespace origo::render::detail
         uint64_t sizeBytes;
         std::optional<rhi::ReadbackRecord> record;
     };
+
+    [[nodiscard]] std::variant<rhi::ReadbackBufferMapping, SceneSessionError>
+    MapSceneObservation(rhi::Device& device, const SceneReadback& read, uint64_t expectedBytes,
+                        std::string_view workResource = {});
 
     class CompactWorkInspection;
 

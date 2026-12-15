@@ -10,12 +10,26 @@
 namespace origo::render::detail
 {
     std::variant<GeometryWorkPlan, GeometryWorkError>
-    PlanGeometryWork(const SceneDesc& scene, WorkLayout layout, uint32_t capacity,
+    PlanGeometryWork(const SceneDesc& scene, WorkLayout layout, GeometryWorkRequest request,
                      const SceneStorageLimits& limits, uint64_t maxBufferBytes,
                      WorkInspectionLayout inspection)
     {
-        GeometryWorkPlan plan{scene.instanceCapacity, scene.materialMapCapacity, capacity, layout,
-                              inspection};
+        const bool detailed = layout == WorkLayout::Detailed;
+        const auto expected =
+            detailed ? GeometryWorkInspection::Detailed : GeometryWorkInspection::Statistics;
+        if (request.inspection != expected)
+        {
+            return GeometryWorkError{"geometryWork", "inspection",
+                                     static_cast<uint32_t>(request.inspection),
+                                     static_cast<uint32_t>(expected)};
+        }
+        const auto capacity = request.capacity.value_or(scene.materialMapCapacity);
+        GeometryWorkPlan plan{scene.instanceCapacity,
+                              scene.materialMapCapacity,
+                              capacity,
+                              layout,
+                              inspection,
+                              request};
         const bool append = plan.GeneratesCompact();
         if (!append)
         {
@@ -29,11 +43,12 @@ namespace origo::render::detail
         {
             return GeometryWorkError{"list", "capacity", capacity, plan.maps};
         }
-        if (!plan.ReturnsList() && inspection.Enabled())
+        if ((!plan.ReturnsList() || detailed) && inspection.Enabled())
         {
             return GeometryWorkError{"comparison", "instrumentation", 1, 0};
         }
-        if (!plan.ConsumesCompact() && inspection.itemStrideBytes)
+        if (!plan.ConsumesCompact() &&
+            (inspection.itemStrideBytes || inspection.checkSuffixEntries))
         {
             return GeometryWorkError{"itemData", "instrumentation", 1, 0};
         }
@@ -68,8 +83,8 @@ namespace origo::render::detail
             bool copy;
             uint32_t suffix = 0;
         };
-        // The instrumented kernel initializes one additional record from thread zero.
-        const uint32_t checkSuffix = inspection.itemStrideBytes ? 1u : 0u;
+        // Auxiliary output belongs to the selected kernel, outside the logical dispatch.
+        const uint32_t checkSuffix = inspection.checkSuffixEntries;
         const uint64_t checks =
             plan.ConsumesCompact() && capacity ? uint64_t{capacity} + checkSuffix : 0;
         if (checks > std::numeric_limits<uint32_t>::max())
@@ -120,7 +135,6 @@ namespace origo::render::detail
                 return GeometryWorkError{buffer.name, "maxStorageRangeBytes", *size,
                                          limits.maxStorageRangeBytes};
             }
-            // A check suffix is initialized by the first thread, not by an extra group.
             const auto dispatch = PlanSceneDispatch(buffer.entries - buffer.suffix);
             if (dispatch.groupsX > maxGroups)
             {

@@ -3,10 +3,8 @@
 
 [[vk::binding(0, 1)]]
 ConstantBuffer<SceneAbi::SceneViewConstants> view : register(b0, space1);
-[[vk::push_constant]]
-ConstantBuffer<SceneAbi::ConsumeWorkIndices> indices : register(b1, space1);
 
-bool InWorkPrefix(uint index, out uint effectiveCount)
+bool InWorkPrefix(SceneAbi::ConsumeWorkIndices indices, uint index, out uint effectiveCount)
 {
     effectiveCount = 0;
     if (index >= indices.capacity)
@@ -21,7 +19,7 @@ bool InWorkPrefix(uint index, out uint effectiveCount)
 }
 
 // All consumers use the same list access, including the fixture that counts each load.
-SceneAbi::WorkItem LoadWorkItem(uint index)
+SceneAbi::WorkItem LoadWorkItem(SceneAbi::ConsumeWorkIndices indices, uint index)
 {
     return OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkItem>(indices.items)[index];
 }
@@ -141,7 +139,7 @@ uint ReadWorkPosition(ByteAddressBuffer storage, inout WorkQuery query)
     return SceneAbi::kWorkSuccess;
 }
 
-void WriteWorkCheck(uint index, SceneAbi::WorkCheck check)
+void WriteWorkCheck(SceneAbi::ConsumeWorkIndices indices, uint index, SceneAbi::WorkCheck check)
 {
     let checks = OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkCheck>(indices.checks);
     checks[index] = check;

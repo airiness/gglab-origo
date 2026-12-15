@@ -24,8 +24,8 @@ namespace ObjectFrustum
         return asfloat(uint(127 + exponent) << 23);
     }
 
-    Decision Test(float4x4 worldToClip, float4x4 objectToWorld, float3 boundsMin, float3 boundsMax,
-                  bool topFirst = false)
+    Decision TestPlanes(float4x4 worldToClip, float4x4 objectToWorld, float3 boundsMin,
+                        float3 boundsMax, uint order[5])
     {
         // Nonzero inputs start at 2^-96, so even cancelling row entries differ by at
         // least 2^-119 or exactly zero. In particular a lost plane coefficient cannot
@@ -75,18 +75,17 @@ namespace ObjectFrustum
         let w = worldToClip[3];
         let left = worldToClip[0];
         let top = -worldToClip[1];
-        float4 rows[5] = { topFirst ? top : left, topFirst ? left : top, -left, -top,
-                           -worldToClip[2] };
+        float4 rows[5] = { left, top, -left, -top, -worldToClip[2] };
         bool outside = false;
         [unroll]
         for (uint i = 0; i < 5; ++i)
         {
-            precise float4 a = abs(w) + abs(rows[i]);
+            precise float4 a = abs(w) + abs(rows[order[i]]);
             if (large && dot(a, upper) >= limit)
             {
                 return Decision.Fallback;
             }
-            precise float4 p = w + rows[i];
+            precise float4 p = w + rows[order[i]];
             precise float4 q = mul(p, objectToWorld);
             precise float scale = dot(a, worldMagnitude);
             let support = select(q.xyz >= 0, boundsMax, boundsMin);
@@ -106,5 +105,11 @@ namespace ObjectFrustum
             outside = outside || maximum < -margin;
         }
         return outside ? Decision.Reject : Decision.Keep;
+    }
+
+    Decision Test(float4x4 worldToClip, float4x4 objectToWorld, float3 boundsMin, float3 boundsMax)
+    {
+        static const uint order[5] = { 0, 1, 2, 3, 4 };
+        return TestPlanes(worldToClip, objectToWorld, boundsMin, boundsMax, order);
     }
 }

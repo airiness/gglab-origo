@@ -1,6 +1,6 @@
 #include "SceneObservations.h"
 
-#include "SceneDeviceError.h"
+#include "GeometryWorkDecoder.h"
 
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
@@ -11,51 +11,9 @@
 
 namespace origo::render::detail
 {
-    std::variant<rhi::ReadbackBufferMapping, SceneSessionError>
-    MapSceneObservation(rhi::Device& device, const SceneReadback& read, uint64_t expectedBytes,
-                        std::string_view workResource)
-    {
-        const auto invalid = [](std::string_view field)
-        {
-            return SceneSessionError{
-                SceneSessionErrorKind::InvalidWork,
-                SceneError{SceneErrorKind::InvalidScene, "read scene observation", field}};
-        };
-        if (!read.record)
-        {
-            return invalid("readbackRecord");
-        }
-        if (read.sizeBytes != expectedBytes)
-        {
-            return invalid("readbackSize");
-        }
-        auto mapped = device.MapReadback(read.buffer.GetHandle(), *read.record);
-        if (auto* failure = std::get_if<rhi::RhiError>(&mapped))
-        {
-            // A nonterminal map failure is delivered once, not retried as a new submission.
-            const auto kind = RequiresQuarantine(*failure) ? SceneSessionErrorKind::Terminal
-                                                           : SceneSessionErrorKind::InvalidWork;
-            return SceneSessionError{kind, std::move(*failure)};
-        }
-        auto& mapping = std::get<rhi::ReadbackBufferMapping>(mapped);
-        if (mapping.GetBytes().size() != expectedBytes)
-        {
-            if (!workResource.empty())
-            {
-                return SceneSessionError{SceneSessionErrorKind::InvalidWork,
-                                         GeometryWorkError{workResource, "mappedBytes",
-                                                           mapping.GetBytes().size(),
-                                                           expectedBytes}};
-            }
-            return invalid("readbackSize");
-        }
-        return std::move(mapping);
-    }
-
     std::optional<GeometryWorkBudgetError>
     GeometryWorkObservations::Reserve(Reservation& reservation, const SceneViewDesc& view,
-                                      const GeometryWorkPlan& plan,
-                                      GeometryWorkRequest request) const
+                                      const GeometryWorkPlan& plan) const
     {
         ORIGO_DEV_ASSERT(!reservation.IsGranted());
         const auto bytes = plan.observationBytes;
@@ -66,7 +24,7 @@ namespace origo::render::detail
         if (m_Groups.size() < m_Budget.maxOutstandingGroups &&
             m_OutstandingBytes <= m_Budget.maxOutstandingBytes - bytes)
         {
-            reservation.m_Group.emplace_back(Group{view, plan, request, {}});
+            reservation.m_Group.emplace_back(Group{view, plan, {}});
         }
         return {};
     }
@@ -96,33 +54,24 @@ namespace origo::render::detail
                 break;
             }
             const auto& plan = group.plan;
-            results.push_back({*group.publication, group.view, group.worldToClip, group.request,
-                               plan.maps, plan.capacity, GeometryWorkData{}});
-            auto& data = std::get<GeometryWorkData>(results.back().value);
+            results.push_back({*group.publication, group.view, group.worldToClip, plan.request,
+                               plan.maps, plan.capacity, GeometryWorkStatistics{}});
             if (plan.GeneratesFixed())
             {
-                data.fixed.emplace(plan.maps);
-            }
-            if (plan.ReturnsList())
-            {
-                data.list.emplace(plan.listCopyBytes / sizeof(GeometryWorkItem));
-            }
-            if (plan.GeneratesCompact())
-            {
-                data.statistics.emplace();
+                auto& data = results.back().value.emplace<GeometryWorkDetails>();
+                data.fixed.resize(plan.maps);
+                if (plan.ReturnsList())
+                {
+                    data.list.resize(plan.capacity);
+                }
+                if (plan.ConsumesCompact())
+                {
+                    data.checks.resize(plan.capacity);
+                }
             }
             if (group.reads.inspection)
             {
-                group.reads.inspection->Prepare(plan.instances);
-            }
-            if (group.request.inspection == GeometryWorkInspection::Detailed)
-            {
-                data.checks.emplace(plan.capacity);
-            }
-            else if (group.reads.inspection)
-            {
-                group.details.checks.resize(plan.checkBytes / sizeof(SceneAbi::WorkCheck));
-                group.details.itemData.resize(plan.itemDataBytes);
+                group.reads.inspection->Prepare(plan.instances, plan.capacity);
             }
         }
     }
@@ -155,8 +104,7 @@ namespace origo::render::detail
 
         std::optional<SceneSessionError>
         ReadCompact(rhi::Device& device, const GeometryWorkReadbacks& reads,
-                    const GeometryWorkPlan& plan, const GeometryWorkRequest& request,
-                    uint64_t sequence, GeometryWorkStatistics& result)
+                    const GeometryWorkPlan& plan, uint64_t sequence, GeometryWorkStatistics& result)
         {
             SceneAbi::WorkDiagnostics diagnostics;
             SceneAbi::WorkCounts counts;
@@ -186,241 +134,97 @@ namespace origo::render::detail
             {
                 return error;
             }
-            if (counts.testedInstances > plan.instances)
+            if (auto error = DecodeStatistics(plan, diagnostics, counts, bucket, result))
             {
-                return invalid("counts", "testedInstances", counts.testedInstances, plan.instances);
-            }
-            if (counts.invalidInputs > plan.instances - counts.testedInstances)
-            {
-                return invalid("counts", "invalidInputs", counts.invalidInputs,
-                               plan.instances - counts.testedInstances);
-            }
-            if (plan.layout == WorkLayout::Statistics && counts.invalidInputs)
-            {
-                return invalid("counts", "invalidInputs", counts.invalidInputs, 0);
-            }
-            if (counts.passedInstances > counts.testedInstances ||
-                (!request.frustumCulling && counts.passedInstances != counts.testedInstances))
-            {
-                return invalid("counts", "passedInstances", counts.passedInstances,
-                               counts.testedInstances);
-            }
-            const auto maxFallbacks = request.frustumCulling ? counts.passedInstances : 0u;
-            if (diagnostics.numericFallbacks > maxFallbacks)
-            {
-                return invalid("diagnostics", "numericFallbacks", diagnostics.numericFallbacks,
-                               maxFallbacks);
-            }
-            if (!plan.ConsumesCompact() && diagnostics.invalidWorkItems)
-            {
-                return invalid("diagnostics", "invalidWorkItems", diagnostics.invalidWorkItems, 0);
-            }
-            const auto requested = counts.requestedCount;
-            if (requested > plan.maps)
-            {
-                return invalid("counts", "requestedCount", requested, plan.maps);
-            }
-            if (requested < counts.passedInstances || (!counts.passedInstances && requested))
-            {
-                return invalid("counts", "requestedCount", requested, counts.passedInstances);
-            }
-            if (bucket.requestedCount != requested)
-            {
-                return invalid("bucket", "requestedCount", bucket.requestedCount, requested);
-            }
-            const auto effective = std::min(requested, plan.capacity);
-            const auto dropped = requested - effective;
-            const uint32_t overflow = dropped != 0;
-            if (bucket.effectiveCount != effective)
-            {
-                return invalid("bucket", "effectiveCount", bucket.effectiveCount, effective);
-            }
-            if (bucket.droppedCount != dropped)
-            {
-                return invalid("bucket", "droppedCount", bucket.droppedCount, dropped);
-            }
-            if (bucket.overflow != overflow)
-            {
-                return invalid("bucket", "overflow", bucket.overflow, overflow);
-            }
-            if (diagnostics.invalidWorkItems > effective)
-            {
-                return invalid("diagnostics", "invalidWorkItems", diagnostics.invalidWorkItems,
-                               effective);
-            }
-            result.testedInstances = counts.testedInstances;
-            result.passedInstances = counts.passedInstances;
-            result.requestedCount = requested;
-            result.invalidInputs = counts.invalidInputs;
-            result.effectiveCount = bucket.effectiveCount;
-            result.droppedCount = bucket.droppedCount;
-            result.overflow = bucket.overflow;
-            result.numericFallbacks = diagnostics.numericFallbacks;
-            result.invalidWorkItems = diagnostics.invalidWorkItems;
-            return {};
-        }
-
-        template <typename Check>
-        std::optional<GeometryWorkError> ValidateConsumption(std::span<Check> checks,
-                                                             const GeometryWorkStatistics& stats)
-        {
-            const auto prefix = checks.first(stats.effectiveCount);
-            const auto invalid = [](const auto& check)
-            { return static_cast<uint32_t>(check.status) != SceneAbi::kWorkSuccess; };
-            const auto failures = static_cast<uint32_t>(std::ranges::count_if(prefix, invalid));
-            if (failures != stats.invalidWorkItems)
-            {
-                return GeometryWorkError{"diagnostics", "invalidWorkItems", stats.invalidWorkItems,
-                                         failures};
-            }
-            if (failures)
-            {
-                const auto first = std::ranges::find_if(prefix, invalid);
-                return GeometryWorkError{"checks", "status", static_cast<uint32_t>(first->status),
-                                         SceneAbi::kWorkSuccess,
-                                         static_cast<uint32_t>(first - prefix.begin())};
-            }
-            if (stats.invalidInputs)
-            {
-                return GeometryWorkError{"counts", "invalidInputs", stats.invalidInputs, 0};
+                return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
             }
             return {};
         }
 
-        glm::vec4 DecodePosition(const shader::SharedVector<float, 4>& position)
+        struct MappedArray
         {
-            const auto& c = position.components;
-            return {c[0], c[1], c[2], c[3]};
-        }
-
-        std::optional<GeometryWorkError> DecodeChecks(std::span<const std::byte> bytes,
-                                                      GeometryWorkData& data)
-        {
-            const auto& stats = *data.statistics;
-            auto& checks = *data.checks;
-            // Read directly into the preallocated semantic result. A mapped byte span need
-            // not satisfy the alignment of the shader record. Keep all items on rejection.
-            std::optional<GeometryWorkError> mismatch;
-            for (uint32_t i = 0; i < checks.size(); ++i)
-            {
-                SceneAbi::WorkCheck record;
-                std::memcpy(&record, bytes.data() + i * sizeof(record), sizeof(record));
-                checks[i] = {record.instanceSlot,
-                             record.instanceGeneration,
-                             record.sectionIndex,
-                             record.mapSlot,
-                             record.geometrySlot,
-                             record.geometryGeneration,
-                             record.materialSlot,
-                             record.materialGeneration,
-                             record.firstTriangle,
-                             record.triangleCount,
-                             record.index0,
-                             record.index1,
-                             record.index2,
-                             static_cast<GeometryWorkStatus>(record.status),
-                             DecodePosition(record.localPosition),
-                             DecodePosition(record.worldPosition)};
-                if (mismatch)
-                {
-                    continue;
-                }
-                if (i >= stats.effectiveCount)
-                {
-                    constexpr SceneAbi::WorkCheck empty{};
-                    if (std::memcmp(&record, &empty, sizeof(record)))
-                    {
-                        mismatch = GeometryWorkError{"checks", "unwrittenTail", 1, 0, i};
-                    }
-                    continue;
-                }
-                const auto& item = (*data.list)[i];
-                const auto match = [&](std::string_view field, uint32_t actual, uint32_t expected)
-                {
-                    if (!mismatch && actual != expected)
-                    {
-                        mismatch = GeometryWorkError{"checks", field, actual, expected, i};
-                    }
-                };
-                match("instanceSlot", record.instanceSlot, item.instanceSlot);
-                match("instanceGeneration", record.instanceGeneration, item.instanceGeneration);
-                match("sectionIndex", record.sectionIndex, item.sectionIndex);
-                match("geometryGeneration", record.geometryGeneration, item.geometryGeneration);
-                match("padding0", record.padding0, 0);
-                match("padding1", record.padding1, 0);
-            }
-            if (mismatch)
-            {
-                return mismatch;
-            }
-            return ValidateConsumption(std::span{checks}, stats);
-        }
-
-        std::optional<SceneSessionError> ReadDetailed(rhi::Device& device,
-                                                      const GeometryWorkReadbacks& reads,
-                                                      const GeometryWorkPlan& plan,
-                                                      GeometryWorkResult& result)
-        {
-            auto& data = std::get<GeometryWorkData>(result.value);
             std::optional<rhi::ReadbackBufferMapping> mapping;
-            if (plan.checkBytes)
+            std::span<const std::byte> bytes;
+
+            std::optional<SceneSessionError> Map(rhi::Device& device,
+                                                 const std::optional<SceneReadback>& source,
+                                                 std::string_view name)
             {
-                auto mapped = MapSceneObservation(device, *reads.checks, plan.checkBytes, "checks");
+                if (!source)
+                {
+                    return {};
+                }
+                auto mapped = MapSceneObservation(device, *source, source->sizeBytes, name);
                 if (auto* error = std::get_if<SceneSessionError>(&mapped))
                 {
                     return std::move(*error);
                 }
                 mapping.emplace(std::get<rhi::ReadbackBufferMapping>(std::move(mapped)));
+                bytes = mapping->GetBytes();
+                return {};
             }
-            const auto bytes = mapping ? mapping->GetBytes() : std::span<const std::byte>{};
-            if (auto error = DecodeChecks(bytes, data))
-            {
-                result.rejected.emplace(std::move(data));
-                return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
-            }
-            return {};
-        }
+        };
 
-        std::optional<SceneSessionError> InspectCompact(rhi::Device& device,
-                                                        const GeometryWorkReadbacks& reads,
-                                                        const GeometryWorkPlan& plan,
-                                                        GeometryWorkResult& result,
-                                                        WorkDetails details)
+        std::optional<SceneSessionError> ReadArrays(rhi::Device& device,
+                                                    const GeometryWorkReadbacks& reads,
+                                                    const GeometryWorkPlan& plan,
+                                                    GeometryWorkResult& result,
+                                                    GeometryWorkDetails& data)
         {
-            auto& data = std::get<GeometryWorkData>(result.value);
-            auto& list = *data.list;
-            const auto suffix = std::span{list}.subspan(plan.capacity);
-            std::optional<rhi::ReadbackBufferMapping> mapping;
-            if (plan.instanceDataBytes)
+            MappedArray list, checks, instances, items;
+            if (auto error = list.Map(device, reads.list, "list"))
             {
-                auto mapped = MapSceneObservation(device, *reads.instanceData,
-                                                  plan.instanceDataBytes, "instanceData");
-                if (auto* error = std::get_if<SceneSessionError>(&mapped))
+                return error;
+            }
+            if (auto error = ReadWork(device, reads.fixed, "fixed", std::span{data.fixed}))
+            {
+                return error;
+            }
+            if (auto error = checks.Map(device, reads.checks, "checks"))
+            {
+                return error;
+            }
+            const auto listBytes = std::span{data.list}.size_bytes();
+            const auto checkBytes = data.checks.size() * sizeof(SceneAbi::WorkCheck);
+            if (list.bytes.size() < listBytes || checks.bytes.size() < checkBytes)
+            {
+                return SceneSessionError{
+                    SceneSessionErrorKind::InvalidWork,
+                    list.bytes.size() < listBytes
+                        ? GeometryWorkError{"list", "mappedBytes", list.bytes.size(), listBytes}
+                        : GeometryWorkError{"checks", "mappedBytes", checks.bytes.size(),
+                                            checkBytes}};
+            }
+            if (listBytes)
+            {
+                std::memcpy(data.list.data(), list.bytes.data(), listBytes);
+            }
+            if (reads.inspection)
+            {
+                if (auto error = items.Map(device, reads.itemData, "itemData"))
                 {
-                    return std::move(*error);
+                    return error;
                 }
-                mapping.emplace(std::get<rhi::ReadbackBufferMapping>(std::move(mapped)));
+                if (auto error = instances.Map(device, reads.instanceData, "instanceData"))
+                {
+                    return error;
+                }
+                if (auto error = reads.inspection->Inspect(
+                        result.publication, {list.bytes.subspan(listBytes), checks.bytes,
+                                             instances.bytes, items.bytes}))
+                {
+                    return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
+                }
             }
-            const auto bytes = mapping ? mapping->GetBytes() : std::span<const std::byte>{};
-            const auto rejection =
-                plan.ConsumesCompact()
-                    ? ValidateConsumption(std::span{details.checks}, *data.statistics)
-                    : std::optional<GeometryWorkError>{};
-            if (rejection)
+            if (plan.ConsumesCompact())
             {
-                // Moving the vector keeps the borrowed suffix valid until Inspect returns.
-                details.rejected.emplace(std::move(data));
+                if (auto error = DecodeChecks(checks.bytes.first(checkBytes), data))
+                {
+                    // Only complete, sequence-matched arrays can be retained as evidence.
+                    result.value = GeometryWorkFailure{{SceneSessionErrorKind::InvalidWork, *error},
+                                                       std::move(data)};
+                }
             }
-            if (auto error = reads.inspection->Inspect(result.publication, suffix, bytes,
-                                                       std::move(details)))
-            {
-                return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
-            }
-            if (rejection)
-            {
-                return SceneSessionError{SceneSessionErrorKind::InvalidWork, *rejection};
-            }
-            list.resize(plan.capacity);
             return {};
         }
     }
@@ -452,62 +256,28 @@ namespace origo::render::detail
                     GeometryWorkError{role.name, "readbackBytes", bytes, expected}};
             }
         }
-        const bool detailed = group.request.inspection == GeometryWorkInspection::Detailed;
-        const bool inspected = plan.inspection.Enabled() || (plan.ConsumesCompact() && !detailed);
-        if (inspected != bool(reads.inspection))
+        // Read the verified shape, never re-derive it from the public request.
+        if (plan.HasInspection() != bool(reads.inspection))
         {
-            return SceneSessionError{
-                SceneSessionErrorKind::InvalidWork,
-                GeometryWorkError{"inspection", "presence", bool(reads.inspection), inspected}};
+            return SceneSessionError{SceneSessionErrorKind::InvalidWork,
+                                     GeometryWorkError{"inspection", "presence",
+                                                       bool(reads.inspection),
+                                                       plan.HasInspection()}};
         }
-        auto& data = std::get<GeometryWorkData>(result.value);
-        if (data.statistics)
+        auto* data = std::get_if<GeometryWorkDetails>(&result.value);
+        if (plan.GeneratesCompact())
         {
-            if (auto error = ReadCompact(device, reads, plan, group.request,
-                                         group.publication->sequence, *data.statistics))
+            auto& stats = data ? data->statistics : std::get<GeometryWorkStatistics>(result.value);
+            if (auto error = ReadCompact(device, reads, plan, group.publication->sequence, stats))
             {
                 return error;
             }
         }
-        if (plan.listCopyBytes)
+        if (!data)
         {
-            if (auto error = ReadWork(device, reads.list, "list", std::span{*data.list}))
-            {
-                return error;
-            }
+            return {};
         }
-        if (plan.GeneratesFixed())
-        {
-            if (auto error = ReadWork(device, reads.fixed, "fixed", std::span{*data.fixed}))
-            {
-                return error;
-            }
-        }
-        if (detailed)
-        {
-            return ReadDetailed(device, reads, plan, result);
-        }
-        if (plan.checkBytes)
-        {
-            if (auto error =
-                    ReadWork(device, reads.checks, "checks", std::span{group.details.checks}))
-            {
-                return error;
-            }
-        }
-        if (plan.itemDataBytes)
-        {
-            if (auto error =
-                    ReadWork(device, reads.itemData, "itemData", std::span{group.details.itemData}))
-            {
-                return error;
-            }
-        }
-        if (reads.inspection)
-        {
-            return InspectCompact(device, reads, plan, result, std::move(group.details));
-        }
-        return {};
+        return ReadArrays(device, reads, plan, result, *data);
     }
 
     std::optional<SceneSessionError>
@@ -525,7 +295,7 @@ namespace origo::render::detail
                     results.erase(it, results.end());
                     return error;
                 }
-                it->value = std::move(*error);
+                it->value = GeometryWorkFailure{std::move(*error)};
             }
         }
         while (m_Groups.begin() != group)

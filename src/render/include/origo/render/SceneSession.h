@@ -1,15 +1,10 @@
 #pragma once
 
-#include <origo/render/RenderScene.h>
-#include <origo/render/SceneGraphDiagnostics.h>
+#include <origo/render/GeometryWorkResult.h>
 #include <origo/render/SceneShaderArtifacts.h>
-#include <origo/render/SceneView.h>
-#include <origo/rendergraph/Capture.h>
-#include <origo/rhi/Queue.h>
 
-#include <array>
-#include <cstddef>
-#include <vector>
+#include <memory>
+#include <span>
 
 namespace origo::rhi
 {
@@ -31,56 +26,10 @@ namespace origo::render
         uint64_t sequence;
     };
 
-    enum class SceneSessionErrorKind
-    {
-        Retry,
-        CancellationPending,
-        InvalidWork,
-        Terminal
-    };
-
-    // Independent of scene probes. A completed group stays charged until Poll delivers it.
-    struct GeometryWorkBudget
-    {
-        uint64_t maxOutstandingBytes = 0;
-        size_t maxOutstandingGroups = 2;
-    };
-
-    struct GeometryWorkBudgetError
-    {
-        uint64_t requiredBytes;
-        size_t requiredGroups;
-        GeometryWorkBudget capacity;
-    };
-
-    struct SceneSessionError
-    {
-        SceneSessionErrorKind kind;
-        std::variant<SceneError, rhi::RhiError, rendergraph::GraphDiagnostic,
-                     rendergraph::CaptureDiagnostic, SceneResidencyError,
-                     SceneDescriptorCapacityError, GeometryWorkBudgetError, GeometryWorkError>
-            cause;
-        std::optional<size_t> queryIndex{};
-    };
-
     struct SceneProbeRequest
     {
         InstanceId instance;
         uint32_t sectionIndex;
-    };
-
-    enum class GeometryWorkInspection
-    {
-        Statistics,
-        Detailed
-    };
-
-    struct GeometryWorkRequest
-    {
-        GeometryWorkInspection inspection = GeometryWorkInspection::Statistics;
-        bool frustumCulling = true;
-        // Defaults to materialMapCapacity. Zero still tests and counts every enabled instance.
-        std::optional<uint32_t> capacity{};
     };
 
     struct SceneViewRequest
@@ -91,35 +40,6 @@ namespace origo::render
         bool includeGraphDiagnostics = false;
         // Independent of direct draws, probes and graph diagnostics.
         std::optional<GeometryWorkRequest> geometryWork{};
-    };
-
-    enum class SceneProbeStatus
-    {
-        None,
-        Submitted,
-        BudgetFull
-    };
-
-    struct ScenePublishReceipt
-    {
-        uint64_t sceneId;
-        uint64_t revision;
-        uint64_t sequence;
-        rhi::SyncPoint point;
-        // Instance, geometry, material and material map entries, respectively.
-        std::array<uint64_t, 4> uploadCounts;
-        uint64_t uploadBytes;
-        SceneProbeStatus probeStatus;
-        SceneGraphDiagnosticsResult graphDiagnostics{};
-        // A batch-level observation failure does not revoke the publication or matched results.
-        std::optional<SceneError> observationDiagnostic{};
-    };
-
-    enum class GeometryWorkObservationStatus
-    {
-        None,
-        Submitted,
-        BudgetFull
     };
 
     struct SceneViewReceipt
@@ -146,93 +66,6 @@ namespace origo::render
         ScenePublishReceipt publication;
         SceneProbeRequest request;
         std::variant<SceneProbeValue, SceneSessionError> value;
-    };
-
-    struct GeometryWorkItem
-    {
-        uint32_t instanceSlot;
-        uint32_t sectionIndex;
-        uint32_t instanceGeneration;
-        uint32_t geometryGeneration;
-
-        bool operator==(const GeometryWorkItem&) const = default;
-    };
-
-    struct GeometryWorkStatistics
-    {
-        uint64_t observedSequence;
-        uint32_t testedInstances;
-        uint32_t passedInstances;
-        uint32_t requestedCount;
-        uint32_t invalidInputs;
-        uint32_t effectiveCount;
-        uint32_t droppedCount;
-        uint32_t overflow;
-        uint32_t numericFallbacks;
-        uint32_t invalidWorkItems;
-    };
-
-    enum class GeometryWorkStatus : uint32_t
-    {
-        Unwritten,
-        Success,
-        DirectoryGeneration,
-        InvalidAddress,
-        DirectoryOverlap,
-        PositionRange,
-        SectionRange,
-        InvalidInstance,
-        InvalidGeometry,
-        BlockRange,
-        InvalidMaterial,
-        IndexRange,
-        NonFinitePosition
-    };
-
-    // Values read by the consumer, not a reconstruction from the current scene.
-    struct GeometryWorkCheck
-    {
-        uint32_t instanceSlot;
-        uint32_t instanceGeneration;
-        uint32_t sectionIndex;
-        uint32_t mapSlot;
-        uint32_t geometrySlot;
-        uint32_t geometryGeneration;
-        uint32_t materialSlot;
-        uint32_t materialGeneration;
-        uint32_t firstTriangle;
-        uint32_t triangleCount;
-        uint32_t index0;
-        uint32_t index1;
-        uint32_t index2;
-        GeometryWorkStatus status;
-        glm::vec4 localPosition;
-        glm::vec4 worldPosition;
-    };
-
-    struct GeometryWorkData
-    {
-        // Statistics returns only the counters. Detailed adds one fixed entry per map
-        // and capacity entries in each paired array (both engaged even for zero capacity).
-        std::optional<GeometryWorkStatistics> statistics;
-        std::optional<std::vector<GeometryWorkItem>> fixed;
-        // Only [0, effectiveCount) contains work. The remaining checks are Unwritten.
-        std::optional<std::vector<GeometryWorkItem>> list;
-        std::optional<std::vector<GeometryWorkCheck>> checks;
-    };
-
-    struct GeometryWorkResult
-    {
-        ScenePublishReceipt publication;
-        SceneViewDesc view;
-        glm::mat4 worldToClip;
-        GeometryWorkRequest request;
-        uint32_t materialMapCapacity;
-        uint32_t capacity;
-        std::variant<GeometryWorkData, SceneSessionError> value;
-        // Complete, identity-checked evidence for a rejected Detailed observation only.
-        // A failed map, missing copy or sequence mismatch never supplies partial arrays.
-        std::optional<GeometryWorkData> rejected{};
     };
 
     struct SceneSettlement

@@ -1,3 +1,4 @@
+#include "SceneShaderFixture.h"
 #include <origo/render/test/FixedWorkFixture.h>
 #include "DetailedWorkTests.h"
 #include "FrustumTests.h"
@@ -78,6 +79,11 @@ namespace
                     throw std::runtime_error(std::format("residency failure {}, slot {}",
                                                          static_cast<int>(value.reason),
                                                          value.geometry.GetSlot()));
+                }
+                else if constexpr (std::is_same_v<Value, GeometryWorkBudgetError>)
+                {
+                    throw std::runtime_error(
+                        std::format("Work needs {} bytes", value.requiredBytes));
                 }
                 else if constexpr (std::is_same_v<Value, SceneDescriptorCapacityError>)
                 {
@@ -244,16 +250,19 @@ namespace origo::render::detail
                 auto& prepared = frame.view.emplace(view, frame.versions);
                 Take(prepared.Prepare(device, frame.graph, frame.imports, frame.views,
                                       gpu->m_Frames->GetTables(), 0, sequence, 0, true));
-                GeometryWork work{
-                    .compact = gpu->GetCompactWork(), .request = {.capacity = 0}, .readback = true};
-                work.plan = std::get<GeometryWorkPlan>(
-                    work.Plan(desc,
-                              {.maxStorageRangeBytes = limits.maxStorageRangeBytes,
-                               .storageOffsetAlignmentBytes = limits.storageOffsetAlignmentBytes,
-                               .maxDispatchGroupsX = device.GetMaxDispatchGroups()[0]},
-                              device.GetMaxBufferSize()));
-                Check(work.AddPasses(frame.graph, frame.imports, frame.passes, frame.copies, device,
-                                     prepared, std::nullopt));
+                const auto programs = gpu->GetWorkPrograms(GeometryWorkInspection::Statistics);
+                const GeometryWork work{
+                    programs,
+                    std::get<GeometryWorkPlan>(programs.Plan(
+                        {.capacity = 0}, desc,
+                        {.maxStorageRangeBytes = limits.maxStorageRangeBytes,
+                         .storageOffsetAlignmentBytes = limits.storageOffsetAlignmentBytes,
+                         .maxDispatchGroupsX = device.GetMaxDispatchGroups()[0]},
+                        device.GetMaxBufferSize()))};
+                const auto sources = work.AddComputePasses(frame.graph, frame.imports, frame.passes,
+                                                           prepared, std::nullopt);
+                Check(work.AddReadbackPasses(frame.graph, frame.imports, frame.passes, frame.copies,
+                                             device, sources));
                 const auto plan = Take(frame.graph.Compile());
                 auto batch =
                     Take(rg::RecordOffscreen(plan, device, frame.imports,
@@ -2249,18 +2258,9 @@ try
                          "Expected --invalid-consumer");
     const std::wstring_view backend = argv[1];
     const std::filesystem::path directory(argv[2]);
-    const auto clear = Load(directory / "ClearSceneTable.orsc");
-    const auto scatter = Load(directory / "ScatterSceneTable.orsc");
-    const auto probe = Load(directory / "ProbeScene.orsc");
-    const SceneShaderArtifacts artifacts{clear, scatter, probe};
-    const auto geometry = Load(directory / "Geometry.orsc");
-    const auto composite = Load(directory / "Composite.orsc");
-    const auto clearGeometry = Load(directory / "ClearGeometry.orsc");
-    const auto reset = Load(directory / "ClearCompactWork.orsc");
-    const auto append = Load(directory / "AppendWork.orsc");
-    const auto finalize = Load(directory / "FinalizeWork.orsc");
-    const SceneShaderArtifacts raster{clear,         scatter, probe,  geometry, composite,
-                                      clearGeometry, reset,   append, finalize};
+    test::SceneShaderFixture fixture(directory);
+    const auto artifacts = fixture.Metadata();
+    const auto raster = fixture.Compact(fixture.Raster(artifacts));
 #ifdef ORIGO_SCENE_FAKE_TESTS
     if (backend == L"fake")
     {
@@ -2296,16 +2296,9 @@ try
     }
 
     {
-        const auto clearFixed = Load(directory / "ClearFixedWork.orsc");
-        const auto buildFixed = Load(directory / "BuildFixedWork.orsc");
-        const auto clearChecks = Load(directory / "ClearWorkChecks.orsc");
-        const auto consume =
-            Load(invalidConsumer ? std::filesystem::path(argv[4]) : directory / "ConsumeWork.orsc");
-        auto detailed = raster;
-        detailed.clearFixedWork = clearFixed;
-        detailed.buildFixedWork = buildFixed;
-        detailed.clearWorkChecks = clearChecks;
-        detailed.consumeWork = consume;
+        const auto detailed = invalidConsumer
+                                  ? fixture.Detailed(raster, std::filesystem::absolute(argv[4]))
+                                  : fixture.Detailed(raster);
         test::CheckDetailedWork(device, detailed, invalidConsumer);
     }
     if (invalidConsumer)

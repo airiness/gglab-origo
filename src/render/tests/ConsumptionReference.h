@@ -84,7 +84,8 @@ namespace origo::render::test
     [[nodiscard]] uint32_t ExpectedStatus(ConsumptionFault fault);
 
     void CheckConsumption(const ConsumptionInputs& inputs, const ObservedWork& result,
-                          ConsumptionFault fault = ConsumptionFault::None);
+                          ConsumptionFault fault = ConsumptionFault::None,
+                          std::optional<GeometryWorkItem> target = {});
 
     void CheckConsumption(const ConsumptionInputs& inputs, ObservedWork& result,
                           std::span<const SceneAbi::WorkCheck> records, ConsumptionFault fault);

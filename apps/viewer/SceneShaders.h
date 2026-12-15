@@ -23,8 +23,13 @@ namespace origo::viewer
                                  bool includeWork = false);
         [[nodiscard]] render::SceneShaderArtifacts GetArtifacts() const
         {
-            return {clear,         scatter,          probe,      geometry,    composite,
-                    clearGeometry, clearCompactWork, appendWork, finalizeWork};
+            render::SceneShaderArtifacts result{clear,    scatter,   probe,
+                                                geometry, composite, clearGeometry};
+            if (!clearCompactWork.empty() || !appendWork.empty() || !finalizeWork.empty())
+            {
+                result.work.emplace(clearCompactWork, appendWork, finalizeWork);
+            }
+            return result;
         }
     };
 }

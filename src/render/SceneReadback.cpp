@@ -1,4 +1,5 @@
 #include "SceneReadback.h"
+#include "SceneDeviceError.h"
 
 #include <origo/rhi/Device.h>
 
@@ -7,6 +8,47 @@
 namespace origo::render::detail
 {
     namespace rg = rendergraph;
+
+    std::variant<rhi::ReadbackBufferMapping, SceneSessionError>
+    MapSceneObservation(rhi::Device& device, const SceneReadback& read, uint64_t expectedBytes,
+                        std::string_view workResource)
+    {
+        const auto invalid = [](std::string_view field)
+        {
+            return SceneSessionError{
+                SceneSessionErrorKind::InvalidWork,
+                SceneError{SceneErrorKind::InvalidScene, "read scene observation", field}};
+        };
+        if (!read.record)
+        {
+            return invalid("readbackRecord");
+        }
+        if (read.sizeBytes != expectedBytes)
+        {
+            return invalid("readbackSize");
+        }
+        auto mapped = device.MapReadback(read.buffer.GetHandle(), *read.record);
+        if (auto* failure = std::get_if<rhi::RhiError>(&mapped))
+        {
+            // A nonterminal map failure is delivered once, not retried as a new submission.
+            const auto kind = RequiresQuarantine(*failure) ? SceneSessionErrorKind::Terminal
+                                                           : SceneSessionErrorKind::InvalidWork;
+            return SceneSessionError{kind, std::move(*failure)};
+        }
+        auto& mapping = std::get<rhi::ReadbackBufferMapping>(mapped);
+        if (mapping.GetBytes().size() != expectedBytes)
+        {
+            if (!workResource.empty())
+            {
+                return SceneSessionError{SceneSessionErrorKind::InvalidWork,
+                                         GeometryWorkError{workResource, "mappedBytes",
+                                                           mapping.GetBytes().size(),
+                                                           expectedBytes}};
+            }
+            return invalid("readbackSize");
+        }
+        return std::move(mapping);
+    }
 
     std::optional<SceneError>
     SceneReadbacks::Route(std::span<const rg::RecordedReadback> records) noexcept

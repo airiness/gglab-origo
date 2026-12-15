@@ -1,7 +1,9 @@
 #include "DetailedObservationTests.h"
 
-#include "SceneObservations.h"
+#include "GeometryWorkDecoder.h"
+#include "SceneGpu.h"
 #include "WorkReadbackIds.h"
+#include "WorkReadbackScript.h"
 #include "consumer/GeometryFixture.h"
 #include "shaders/SceneLayout.h"
 
@@ -19,6 +21,7 @@ namespace origo::render::test
     {
         using core::Require;
         constexpr uint32_t kMaps = 25;
+        constexpr size_t kDetailedCopies = 6; // Three metadata buffers, fixed, list, checks.
         constexpr SceneViewRequest kRequest{
             .view = {.extent = {16, 16}},
             .geometryWork = GeometryWorkRequest{.inspection = GeometryWorkInspection::Detailed}};
@@ -28,7 +31,10 @@ namespace origo::render::test
             rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
             auto scene = std::get<RenderScene>(RenderScene::Create({1, 1, 1, 1}));
             const auto create = [&](const SceneShaderArtifacts& programs)
-            { return SceneSession::Create(backend.GetDevice(), scene, programs, 1024, {176}); };
+            {
+                return SceneSession::Create(backend.GetDevice(), scene, programs, 1024,
+                                            {WorkBudget{1, 1}.ConsumptionBytes()});
+            };
             const auto reject = [&](const SceneShaderArtifacts& programs)
             {
                 const auto result = create(programs);
@@ -37,17 +43,16 @@ namespace origo::render::test
                         "Malformed Detailed program set was not rejected");
             };
             auto incomplete = shaders;
-            for (auto member :
-                 {&SceneShaderArtifacts::clearFixedWork, &SceneShaderArtifacts::buildFixedWork,
-                  &SceneShaderArtifacts::clearWorkChecks, &SceneShaderArtifacts::consumeWork})
+            for (auto member : {&DetailedWorkShaders::clearFixed, &DetailedWorkShaders::buildFixed,
+                                &DetailedWorkShaders::clearChecks, &DetailedWorkShaders::consume})
             {
                 auto missing = shaders;
-                missing.*member = {};
+                missing.work->detailed.value().*member = {};
                 reject(missing);
-                incomplete.*member = {};
             }
+            incomplete.work->detailed.reset();
             auto wrong = shaders;
-            std::swap(wrong.consumeWork, wrong.buildFixedWork);
+            std::swap(wrong.work->detailed->consume, wrong.work->detailed->buildFixed);
             reject(wrong);
             auto session = std::get<std::unique_ptr<SceneSession>>(create(incomplete));
             const auto failure = session->SubmitView(kRequest);
@@ -56,6 +61,38 @@ namespace origo::render::test
                         !backend.GetBeginAttempts() && !session->GetState().sequence &&
                         session->Close().canDestroy,
                     "Detailed silently fell back to statistics");
+
+            constexpr SceneDesc desc{1, 1, 1, kMaps};
+            auto other = std::get<RenderScene>(RenderScene::Create(desc));
+            auto gpu = std::get<std::unique_ptr<detail::SceneGpu>>(
+                detail::SceneGpu::Create(other, backend.GetDevice(), shaders, 1024));
+            const auto request = *kRequest.geometryWork;
+            auto work = gpu->GetWorkPrograms(request.inspection);
+            constexpr detail::SceneStorageLimits limits{65'536, 256, 256, 256};
+            Require(std::holds_alternative<detail::GeometryWorkPlan>(
+                        work.Plan(request, desc, limits, 65'536)),
+                    "Valid Detailed capability rejected");
+            work.consumer.reset();
+            Require(
+                std::get<GeometryWorkError>(work.Plan(request, desc, limits, 65'536)).resource ==
+                        "consumer" &&
+                    !gpu->Close(),
+                "Detailed without a consumer was planned as a comparison");
+        }
+
+        void CheckDecoderRanges()
+        {
+            GeometryWorkDetails data;
+            data.checks.resize(1);
+            SceneAbi::WorkCheck record{};
+            const auto bytes = core::Bytes(record);
+            Require(detail::DecodeChecks({}, data).value().field == "mappedBytes" &&
+                        detail::DecodeChecks(bytes, data).value().field == "entries",
+                    "Decoder accepted a missing check or list entry");
+            data.list.resize(1);
+            data.statistics.effectiveCount = 2;
+            Require(detail::DecodeChecks(bytes, data).value().field == "effectiveCount",
+                    "Decoder accepted an oversized prefix");
         }
 
         void CheckMissingCopy()
@@ -67,12 +104,11 @@ namespace origo::render::test
             auto& queue = device.GetGraphicsQueue();
             constexpr auto bytes = WorkBudget{kMaps, kMaps}.ConsumptionBytes();
             const auto plan = std::get<detail::GeometryWorkPlan>(
-                detail::PlanGeometryWork({2, 1, 1, kMaps}, detail::WorkLayout::Detailed, kMaps,
-                                         {65'536, 256, 256, 256}, 65'536));
+                detail::PlanGeometryWork({2, 1, 1, kMaps}, detail::WorkLayout::Detailed,
+                                         *kRequest.geometryWork, {65'536, 256, 256, 256}, 65'536));
             detail::GeometryWorkObservations observations({bytes, 1});
             detail::GeometryWorkObservations::Reservation slot;
-            Require(!observations.Reserve(slot, kRequest.view, plan, *kRequest.geometryWork) &&
-                        slot.IsGranted(),
+            Require(!observations.Reserve(slot, kRequest.view, plan) && slot.IsGranted(),
                     "Could not reserve a Detailed group");
             auto source = std::get<rhi::OwnedBuffer>(device.CreateBuffer(
                 {bytes, rhi::MemoryUsage::Upload, rhi::BufferUsage::CopySource}));
@@ -105,7 +141,8 @@ namespace origo::render::test
                 }
             }
             const auto point = std::get<rhi::SyncPoint>(queue.Submit(std::move(commands)));
-            Require(records.size() == 5 && !reads.Route(records) && !reads.work.checks->record,
+            Require(records.size() == kDetailedCopies - 1 && !reads.Route(records) &&
+                        !reads.work.checks->record,
                     "Missing checks were routed as a complete group");
             observations.Commit(slot, {1, 1, 1, point, {}, 0, SceneProbeStatus::None}, glm::mat4(1),
                                 std::move(reads.work));
@@ -113,14 +150,15 @@ namespace origo::render::test
             std::vector<GeometryWorkResult> results;
             observations.PrepareResults(point.GetValue(), results);
             Require(!observations.Deliver(device, results) && results.size() == 1 &&
-                        !observations.HasPending() && !results.front().rejected &&
+                        !observations.HasPending() &&
+                        !std::get<GeometryWorkFailure>(results.front().value).evidence &&
                         !backend.GetMapAttempts() && !backend.HasBackendViolations(),
                     "Incomplete Detailed group reached mapping or remained pending");
-            const auto& failure = std::get<SceneSessionError>(results.front().value);
+            const auto& failure = std::get<GeometryWorkFailure>(results.front().value).error;
             const auto& error = std::get<GeometryWorkError>(failure.cause);
             Require(failure.kind == SceneSessionErrorKind::InvalidWork &&
                         error.resource == "checks" && error.field == "readbackBytes" &&
-                        !error.actual && error.expected == 2400,
+                        !error.actual && error.expected == kMaps * kCheckBytes,
                     "Missing checks did not report the expected copy range");
         }
 
@@ -131,12 +169,14 @@ namespace origo::render::test
             Map,
             WrongItem,
             Tail,
+            UnknownStatus,
             FailureCount,
             InvalidInput
         };
 
         ScenePublishReceipt Submit(SceneSession& session, rhi::test::TestDevice& backend,
-                                   Fault fault)
+                                   Fault fault, InstanceId instance, GeometryId geometry,
+                                   MaterialId material)
         {
             const auto before = backend.GetReadbackIds().size();
             auto frame = std::get<SceneViewReceipt>(session.SubmitView(kRequest));
@@ -144,39 +184,30 @@ namespace origo::render::test
                     "Expected a complete Detailed reservation");
             const WorkReadbackIds ids(backend.GetReadbackIds().subspan(before), 0, true,
                                       {.consume = true});
-            const auto serial = static_cast<uint32_t>(frame.publication.sequence);
-            const SceneAbi::WorkDiagnostics diagnostics{0, fault == Fault::FailureCount ? 1u : 0u,
-                                                        serial, fault == Fault::Sequence ? 1u : 0u};
-            backend.SetReadbackBytes(ids.diagnostics, core::Bytes(diagnostics));
-            backend.SetReadbackBytes(
-                ids.counts,
-                core::Bytes(SceneAbi::WorkCounts{1, 1, 6, fault == Fault::InvalidInput ? 1u : 0u}));
-            backend.SetReadbackBytes(ids.bucket, core::Bytes(SceneAbi::WorkBucket{6, 6, 0, 0}));
-            std::array<SceneAbi::WorkItem, kMaps> list{};
-            std::array<SceneAbi::WorkCheck, kMaps> checks{};
-            for (uint32_t i = 0; i < 6; ++i)
+            CubeWorkScript<kMaps> script(frame.publication, instance, geometry, material, true);
+            script.diagnostics.invalidWorkItems = fault == Fault::FailureCount;
+            if (fault == Fault::Sequence)
             {
-                list[i] = {0, i, 1, 1};
-                checks[i] = {.instanceGeneration = 1,
-                             .sectionIndex = i,
-                             .mapSlot = i,
-                             .geometryGeneration = 1,
-                             .materialGeneration = 1,
-                             .firstTriangle = 2 * i,
-                             .triangleCount = 2,
-                             .index0 = 4 * i,
-                             .index1 = 4 * i + 1,
-                             .index2 = 4 * i + 2,
-                             .status = SceneAbi::kWorkSuccess};
+                script.diagnostics.observedSequenceHigh ^= 1;
             }
+            script.counts.invalidInputs = fault == Fault::InvalidInput;
+            backend.SetReadbackBytes(ids.diagnostics, core::Bytes(script.diagnostics));
+            backend.SetReadbackBytes(ids.counts, core::Bytes(script.counts));
+            backend.SetReadbackBytes(ids.bucket, core::Bytes(script.bucket));
+            auto& list = script.items;
+            auto& checks = script.checks;
             backend.SetReadbackBytes(ids.fixed, core::Bytes(list));
             if (fault == Fault::WrongItem)
             {
                 std::swap(list[2], list[3]);
             }
+            if (fault == Fault::UnknownStatus)
+            {
+                checks[1].status = 0xf00du;
+            }
             if (fault == Fault::Tail)
             {
-                checks[6].mapSlot = 5;
+                checks[kCubeFaces].mapSlot = 5;
             }
             backend.SetReadbackBytes(ids.list, core::Bytes(list));
             backend.SetReadbackBytes(ids.checks, core::Bytes(checks));
@@ -190,13 +221,14 @@ namespace origo::render::test
 
         void CheckFailure(const GeometryWorkResult& result, Fault fault)
         {
-            const auto& failure = std::get<SceneSessionError>(result.value);
+            const auto& rejection = std::get<GeometryWorkFailure>(result.value);
+            const auto& failure = rejection.error;
             Require(failure.kind == SceneSessionErrorKind::InvalidWork,
                     "Wrong observation failure class");
             if (fault == Fault::Map)
             {
-                Require(!result.rejected && std::get<rhi::RhiError>(failure.cause).kind ==
-                                                rhi::RhiErrorKind::Backend,
+                Require(!rejection.evidence && std::get<rhi::RhiError>(failure.cause).kind ==
+                                                   rhi::RhiErrorKind::Backend,
                         "A partial observation escaped a failed checks mapping");
                 return;
             }
@@ -206,31 +238,38 @@ namespace origo::render::test
                       << " expected=" << error.expected << '\n';
             if (fault == Fault::Sequence)
             {
-                Require(!result.rejected && error.field == "sequence" &&
+                Require(!rejection.evidence && error.field == "sequence" &&
                             error.expected == result.publication.sequence &&
                             error.actual == (error.expected | (uint64_t{1} << 32)),
                         "A foreign root was matched by its low word");
                 return;
             }
-            const auto& rejected = result.rejected.value();
-            const auto& stats = rejected.statistics.value();
+            const auto& rejected = rejection.evidence.value();
+            const auto& stats = rejected.statistics;
             Require(stats.observedSequence == result.publication.sequence &&
-                        stats.effectiveCount == 6 && rejected.fixed->size() == kMaps &&
-                        rejected.list->size() == kMaps && rejected.checks->size() == kMaps,
+                        stats.effectiveCount == kCubeFaces && rejected.fixed.size() == kMaps &&
+                        rejected.list.size() == kMaps && rejected.checks.size() == kMaps,
                     "Missing rejected data");
             if (fault == Fault::WrongItem)
             {
                 Require(error.itemIndex == 2 && error.field == "sectionIndex" &&
                             error.actual == 2 && error.expected == 3 &&
-                            rejected.list->at(2).sectionIndex == 3 &&
-                            rejected.checks->at(2).sectionIndex == 2,
+                            rejected.list.at(2).sectionIndex == 3 &&
+                            rejected.checks.at(2).sectionIndex == 2,
                         "Unpaired list and checks accepted");
             }
             else if (fault == Fault::Tail)
             {
-                Require(error.itemIndex == 6 && error.field == "unwrittenTail" &&
-                            rejected.checks->at(6).mapSlot == 5,
+                Require(error.itemIndex == kCubeFaces && error.field == "unwrittenTail" &&
+                            rejected.checks.at(kCubeFaces).mapSlot == 5,
                         "A nonzero check tail was hidden");
+            }
+            else if (fault == Fault::UnknownStatus)
+            {
+                Require(error.itemIndex == 1 && error.field == "unknownStatus" &&
+                            error.actual == 0xf00du &&
+                            rejected.checks.at(1).status == GeometryWorkStatus::Unknown,
+                        "Unknown status did not retain the wire value and failing index");
             }
             else if (fault == Fault::FailureCount)
             {
@@ -250,38 +289,39 @@ namespace origo::render::test
     void CheckDetailedObservations(const SceneShaderArtifacts& shaders)
     {
         CheckPrograms(shaders);
+        CheckDecoderRanges();
         CheckMissingCopy();
         rhi::test::TestDevice backend(rhi::BindlessDesc{96, 8});
         auto scene = std::get<RenderScene>(RenderScene::Create({2, 1, 1, kMaps}));
-        const auto faces = Faces(std::get<MaterialId>(scene.CreateMaterial({{1, 0, 0, 1}})));
+        const auto material = std::get<MaterialId>(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto faces = Faces(material);
         const auto cube = Cube();
-        const auto geometry = std::get<GeometryId>(
-            scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), faces},
-                                 {cube.positions, cube.triangleIndices, cube.normals}));
-        static_cast<void>(std::get<InstanceId>(scene.CreateInstance({geometry})));
+        const auto geometry = std::get<GeometryId>(scene.CreateGeometry(
+            {kCubeVertices, kCubeTriangles, glm::vec3(-1), glm::vec3(1), faces},
+            {cube.positions, cube.triangleIndices, cube.normals}));
+        const auto instance = std::get<InstanceId>(scene.CreateInstance({geometry}));
         auto session = std::get<std::unique_ptr<SceneSession>>(
             SceneSession::Create(backend.GetDevice(), scene, shaders, 1024,
                                  {2 * WorkBudget{kMaps, kMaps}.ConsumptionBytes()}));
         for (auto fault : {Fault::Sequence, Fault::Map, Fault::WrongItem, Fault::Tail,
-                           Fault::FailureCount, Fault::InvalidInput})
+                           Fault::UnknownStatus, Fault::FailureCount, Fault::InvalidInput})
         {
             const auto before = backend.GetMapAttempts();
-            const auto bad = Submit(*session, backend, fault);
-            const auto good = Submit(*session, backend, Fault::None);
+            const auto bad = Submit(*session, backend, fault, instance, geometry, material);
+            const auto good = Submit(*session, backend, Fault::None, instance, geometry, material);
             const auto poll = session->Poll();
             Require(!poll.settlement.diagnostic && !poll.settlement.geometryWorkPending &&
                         poll.geometryWork.size() == 2 &&
                         poll.geometryWork[0].publication.sequence == bad.sequence &&
                         poll.geometryWork[1].publication.sequence == good.sequence &&
                         backend.GetMapAttempts() - before ==
-                            (fault == Fault::Sequence ? 7u : 12u) &&
+                            kDetailedCopies + (fault == Fault::Sequence ? 1u : kDetailedCopies) &&
                         session->Poll().geometryWork.empty(),
                     "Incorrect mapping or publication order");
             CheckFailure(poll.geometryWork[0], fault);
-            const auto& data = std::get<GeometryWorkData>(poll.geometryWork[1].value);
-            Require(!poll.geometryWork[1].rejected &&
-                        data.statistics->observedSequence == good.sequence &&
-                        data.checks->at(2).sectionIndex == 2 && data.list->at(2).sectionIndex == 2,
+            const auto& data = std::get<GeometryWorkDetails>(poll.geometryWork[1].value);
+            Require(data.statistics.observedSequence == good.sequence &&
+                        data.checks.at(2).sectionIndex == 2 && data.list.at(2).sectionIndex == 2,
                     "An observation failure contaminated its neighbor");
         }
         Require(session->Close().canDestroy && !backend.HasBackendViolations(),

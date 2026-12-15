@@ -1,10 +1,38 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <span>
 
 namespace origo::render
 {
+    struct DetailedWorkShaders
+    {
+        std::span<const std::byte> clearFixed;
+        std::span<const std::byte> buildFixed;
+        std::span<const std::byte> clearChecks;
+        std::span<const std::byte> consume;
+
+        [[nodiscard]] bool Complete() const
+        {
+            return !clearFixed.empty() && !buildFixed.empty() && !clearChecks.empty() &&
+                   !consume.empty();
+        }
+    };
+
+    struct CompactWorkShaders
+    {
+        std::span<const std::byte> clear;
+        std::span<const std::byte> append;
+        std::span<const std::byte> finalize;
+        std::optional<DetailedWorkShaders> detailed{};
+
+        [[nodiscard]] bool Complete() const
+        {
+            return !clear.empty() && !append.empty() && !finalize.empty();
+        }
+    };
+
     // Shader container bytes borrowed for the duration of pipeline creation.
     struct SceneShaderArtifacts
     {
@@ -15,14 +43,7 @@ namespace origo::render
         std::span<const std::byte> geometry{};
         std::span<const std::byte> composite{};
         std::span<const std::byte> clearGeometry{};
-        // Provide this complete set for either geometry work mode.
-        std::span<const std::byte> clearCompactWork{};
-        std::span<const std::byte> appendWork{};
-        std::span<const std::byte> finalizeWork{};
-        // Detailed observations additionally require all four reference and consumer kernels.
-        std::span<const std::byte> clearFixedWork{};
-        std::span<const std::byte> buildFixedWork{};
-        std::span<const std::byte> clearWorkChecks{};
-        std::span<const std::byte> consumeWork{};
+        // Detailed consumption extends a complete compact generator.
+        std::optional<CompactWorkShaders> work{};
     };
 }
