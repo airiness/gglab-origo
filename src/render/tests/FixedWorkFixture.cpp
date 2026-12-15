@@ -43,10 +43,15 @@ namespace origo::render::test
         // Freeze the same FP32 scalars that the next publication serializes, including
         // unchanged records. No references to editable slots survive this call.
         const auto& scene = detail::SceneSessionTestAccess::Read(session);
-        FrustumInputs inputs{scene.id, scene.acceptedRevision, scene.desc.materialMapCapacity, {}};
+        FrustumInputs inputs{scene.id, scene.acceptedRevision,      scene.desc.materialMapCapacity,
+                             {},       scene.desc.instanceCapacity, {}};
         for (uint32_t slot = 0; slot < scene.instances.size(); ++slot)
         {
             const auto& entry = scene.instances[slot];
+            if (entry.value && !entry.value->rasterEnabled)
+            {
+                inputs.disabled.push_back(slot);
+            }
             if (!entry.value || !entry.value->rasterEnabled)
             {
                 continue;
@@ -110,11 +115,21 @@ namespace origo::render::test
         namespace reset = shader::ids::SceneTestShaders::ClearCompactWork;
         namespace append = shader::ids::SceneTestShaders::AppendWork;
         namespace finish = shader::ids::SceneTestShaders::FinalizeWork;
-        m_ClearCompact = load("ClearCompactWork.orsc", {reset::kProgramId, reset::kLayoutSignature},
-                              reset::kDefaultVariantId, 0, sizeof(SceneAbi::ClearCompactIndices));
-        m_Append = load("AppendWork.orsc", {append::kProgramId, append::kLayoutSignature},
-                        append::kDefaultVariantId, sizeof(SceneAbi::SceneViewConstants),
-                        sizeof(SceneAbi::AppendWorkIndices));
+        const auto clearCompact = [&](uint64_t variant)
+        {
+            return load("ClearCompactWork.orsc", {reset::kProgramId, reset::kLayoutSignature},
+                        variant, 0, sizeof(SceneAbi::ClearCompactIndices));
+        };
+        m_ClearCompact = clearCompact(reset::kDefaultVariantId);
+        m_ClearRecorded = clearCompact(reset::kRecordVariantId);
+        m_Preserve = clearCompact(reset::kPreserveVariantId);
+        const auto generateCompact = [&](uint64_t variant)
+        {
+            return load("AppendWork.orsc", {append::kProgramId, append::kLayoutSignature}, variant,
+                        sizeof(SceneAbi::SceneViewConstants), sizeof(SceneAbi::AppendWorkIndices));
+        };
+        m_Append = generateCompact(append::kDefaultVariantId);
+        m_Record = generateCompact(append::kRecordVariantId);
         m_Finalize = load("FinalizeWork.orsc", {finish::kProgramId, finish::kLayoutSignature},
                           finish::kDefaultVariantId, 0, sizeof(SceneAbi::FinalizeWorkIndices), 1);
     }
@@ -180,9 +195,18 @@ namespace origo::render::test
         }
     }
 
+    std::shared_ptr<detail::RetainedWorkList> FixedWorkFixture::CreateList(uint32_t entries) const
+    {
+        const rhi::BufferDesc desc{16ull * entries, rhi::MemoryUsage::GpuOnly,
+                                   rhi::BufferUsage::ShaderReadWrite |
+                                       rhi::BufferUsage::CopySource};
+        return std::make_shared<detail::RetainedWorkList>(
+            desc, std::get<rhi::OwnedBuffer>(m_Device.CreateBuffer(desc)));
+    }
+
     std::variant<SceneViewReceipt, SceneSessionError>
     FixedWorkFixture::Submit(SceneSession& session, const SceneViewRequest& request,
-                             FixedWorkMode mode) const
+                             FixedWorkMode mode, CompactOptions options) const
     {
         const auto& pipeline = mode == FixedWorkMode::Fallbacks  ? m_Fallbacks
                                : mode == FixedWorkMode::TopFirst ? m_TopFirst
@@ -192,8 +216,35 @@ namespace origo::render::test
                                                     mode != FixedWorkMode::CompareAll};
         if (ComparesCompact(mode))
         {
+            core::Require(!options.invalidSlot || options.record,
+                          "Invalid input requires a decision record");
+            bool preserve = false;
+            if (options.retained)
+            {
+                const auto last = options.retained->state.GetLastUse();
+                auto& queue = m_Device.GetGraphicsQueue();
+                const auto maps =
+                    detail::SceneSessionTestAccess::Read(session).desc.materialMapCapacity;
+                core::Require(!options.record && !options.guard &&
+                                  16ull * options.capacity.value_or(maps) ==
+                                      options.retained->desc.sizeBytes &&
+                                  (!last || (queue.Owns(*last) &&
+                                             std::get<rhi::CompletionStatus>(queue.Query(*last)) ==
+                                                 rhi::CompletionStatus::Completed)),
+                              "A retained list requires the same completed storage");
+                preserve = last.has_value();
+            }
+            const auto& clear = preserve         ? m_Preserve
+                                : options.record ? m_ClearRecorded
+                                                 : m_ClearCompact;
             work.compact = detail::CompactWorkPrograms{
-                m_ClearCompact.GetHandle(), m_Append.GetHandle(), m_Finalize.GetHandle()};
+                clear.GetHandle(), (options.record ? m_Record : m_Append).GetHandle(),
+                m_Finalize.GetHandle()};
+            work.capacity = options.capacity;
+            work.recordReservations = options.record;
+            work.invalidSlot = options.invalidSlot;
+            work.guard = options.guard;
+            work.retained = options.retained;
         }
         return detail::SceneSessionTestAccess::Submit(session, request, work);
     }
@@ -202,7 +253,8 @@ namespace origo::render::test
     {
         namespace rg = rendergraph;
         void CheckCompactGraph(const SceneGraphDiagnostics& snapshot,
-                               const rg::RecordedCommand& build, uint32_t capacity, uint32_t maps)
+                               const rg::RecordedCommand& build, uint32_t capacity, uint32_t maps,
+                               const CompactOptions& options, bool preserve)
         {
             using core::Require;
             const auto& graph = snapshot.graph;
@@ -223,8 +275,17 @@ namespace origo::render::test
                 }
                 return *it;
             };
-            const auto& clear = dispatch("Clear compact work", 1 + (maps - 1) / 64, 3);
-            const auto& append = dispatch("Append work", 1 + (capacity - 1) / 64, 8);
+            const auto logical = options.capacity.value_or(maps);
+            const auto copied = logical + (options.guard ? 1u : 0u);
+            const auto entries = std::max(1u, copied);
+            const auto groups =
+                preserve ? 1u : 1 + (std::max(entries, options.record ? capacity : 0u) - 1) / 64;
+            const auto& clear = dispatch("Clear compact work", groups,
+                                         preserve         ? 2
+                                         : options.record ? 4
+                                                          : 3);
+            const auto& append =
+                dispatch("Append work", 1 + (capacity - 1) / 64, options.record ? 9 : 8);
             const auto& finish = dispatch("Finalize work", 1, 2);
             const auto& init = graph.passes.at(clear.pass).accesses;
             const auto& generate = graph.passes.at(append.pass).accesses;
@@ -243,14 +304,37 @@ namespace origo::render::test
                 return read.input == write.output && read.ranges == write.ranges &&
                        read.sources.size() == 1 && read.sources[0].producer == producer;
             };
+            const auto barrierBefore =
+                [&](const rg::PlannedAccess& access, std::optional<rg::PassIndex> pass)
+            {
+                return std::ranges::any_of(run.barriers,
+                                           [&](const auto& recorded)
+                                           {
+                                               const auto& barrier = recorded.barrier;
+                                               return barrier.resource == access.input.resource &&
+                                                      barrier.beforePass == pass &&
+                                                      access.ranges.size() == 1 &&
+                                                      barrier.physicalRange == access.ranges[0];
+                                           });
+            };
+            const auto& list = generate[5];
+            Require(
+                list.mode == rg::AccessMode::ReadWrite && list.ranges.size() == 1 &&
+                    std::get<rhi::BufferRange>(list.ranges[0]) ==
+                        rhi::BufferRange{0, 16ull * entries} &&
+                    std::get<rhi::BufferDesc>(graph.resources.at(list.input.resource).spec)
+                            .sizeBytes == 16ull * entries &&
+                    (!preserve || (list.sources.size() == 1 && list.sources[0].importedRevision)),
+                "Append must cover the physical list and preserve imported contents");
             for (size_t i = 0; i < init.size(); ++i)
             {
-                const auto& output = generate[5 + i];
+                const auto& output = generate[5 + i + (preserve ? 1 : 0)];
                 Require(init[i].coverage == rg::WriteCoverage::FullOverwrite &&
                             init[i].mode == rg::AccessMode::Write &&
                             init[i].use.usage == rg::Usage::StructuredUav &&
                             output.use == init[i].use && output.mode == rg::AccessMode::ReadWrite &&
-                            follows(output, init[i], clear.pass),
+                            follows(output, init[i], clear.pass) &&
+                            barrierBefore(output, append.pass),
                         "Append lost an initialized UAV version");
             }
             Require(follows(finalize[0], generate[6], append.pass) &&
@@ -280,7 +364,10 @@ namespace origo::render::test
                         "Work copy was not recorded");
                 const auto& read = it->accesses[0];
                 const auto& write = it->accesses[1];
-                Require(follows(read, source, producer) &&
+                const auto pass = static_cast<rg::PassIndex>(it - graph.passes.begin());
+                // Raw was already made visible at Finalize, its next reader may share that barrier.
+                Require((name == "Copy work counts" || barrierBefore(read, pass)) &&
+                            barrierBefore(write, {}) && follows(read, source, producer) &&
                             read.use.usage == rg::Usage::CopySource && read.ranges.size() == 1 &&
                             std::get<rhi::BufferRange>(read.ranges[0]) ==
                                 rhi::BufferRange{0, size} &&
@@ -297,19 +384,42 @@ namespace origo::render::test
                 bytes += size;
             };
             checkCopy("Copy fixed work", fixed.back(), build.pass, 16ull * maps);
-            checkCopy("Copy compact work", generate[5], append.pass, 16ull * maps);
+            if (copied)
+            {
+                checkCopy("Copy compact work", list, append.pass, 16ull * copied);
+            }
+            else
+            {
+                Require(std::ranges::find(graph.passes, "Copy compact work",
+                                          &rg::PlannedPass::name) == graph.passes.end(),
+                        "A dummy item was copied");
+            }
+            if (options.record)
+            {
+                checkCopy("Copy work reservations", generate[8], append.pass, 16ull * capacity);
+            }
+            else
+            {
+                Require(std::ranges::find(graph.passes, "Copy work reservations",
+                                          &rg::PlannedPass::name) == graph.passes.end(),
+                        "Ordinary work copied reservation data");
+            }
             checkCopy("Copy work counts", generate[6], append.pass, 16);
             checkCopy("Copy work diagnostics", generate[7], append.pass, 16);
             checkCopy("Copy work bucket", finalize[1], finish.pass, 16);
             std::cout << "Work graph: clear/append/finalize passes=" << clear.pass << '/'
-                      << append.pass << '/' << finish.pass << " groups=" << 1 + (maps - 1) / 64
-                      << '/' << 1 + (capacity - 1) / 64
-                      << "/1 counts=" << finalize[0].input.resource << ':'
-                      << finalize[0].input.version << " hostCopies=5 bytes=" << bytes << '\n';
+                      << append.pass << '/' << finish.pass << " groups=" << groups << '/'
+                      << 1 + (capacity - 1) / 64 << "/1 counts=" << finalize[0].input.resource
+                      << ':' << finalize[0].input.version << " I/M/C=" << capacity << '/' << maps
+                      << '/' << logical << " listBytes=" << 16ull * entries
+                      << " preserve=" << preserve << " guard=" << options.guard
+                      << " record=" << options.record
+                      << " hostCopies=" << 4 + (copied != 0) + options.record << " bytes=" << bytes
+                      << '\n';
         }
 
         void CheckFixedGraph(const ScenePublishReceipt& receipt, uint32_t capacity, uint32_t maps,
-                             bool draws, bool compare)
+                             bool draws, bool compare, const CompactOptions& options, bool preserve)
         {
             using origo::core::Require;
             const auto& snapshot =
@@ -345,7 +455,7 @@ namespace origo::render::test
             }
             if (compare)
             {
-                CheckCompactGraph(snapshot, build, capacity, maps);
+                CheckCompactGraph(snapshot, build, capacity, maps, options, preserve);
             }
             else
             {
@@ -413,21 +523,30 @@ namespace origo::render::test
         }
     }
 
-    FixedWorkSubmission FixedWorkFixture::SubmitFrame(
-        SceneSession& session, const SceneViewDesc& view, uint32_t capacity, uint32_t maps,
-        uint64_t draws, FixedWorkMode mode, std::span<const SceneProbeRequest> probes) const
+    FixedWorkSubmission FixedWorkFixture::SubmitFrame(SceneSession& session,
+                                                      const SceneViewDesc& view, uint32_t capacity,
+                                                      uint32_t maps, uint64_t draws,
+                                                      FixedWorkMode mode,
+                                                      std::span<const SceneProbeRequest> probes,
+                                                      CompactOptions options) const
     {
-        auto submitted = Submit(
-            session, {.view = view, .probes = probes, .includeGraphDiagnostics = true}, mode);
+        const bool preserve = options.retained && options.retained->state.GetLastUse();
+        auto submitted =
+            Submit(session, {.view = view, .probes = probes, .includeGraphDiagnostics = true}, mode,
+                   options);
         const auto& frame = std::get<SceneViewReceipt>(submitted);
         const auto& receipt = frame.publication;
         core::Require(frame.geometryWorkStatus == GeometryWorkObservationStatus::Submitted &&
                           !receipt.observationDiagnostic && frame.raster.draws == draws,
                       "Unexpected observation status or direct draw count");
-        CheckFixedGraph(receipt, capacity, maps, draws != 0, ComparesCompact(mode));
+        CheckFixedGraph(receipt, capacity, maps, draws != 0, ComparesCompact(mode), options,
+                        preserve);
         std::cout << "Direct draws=" << frame.raster.draws << " tableBytes=" << receipt.uploadBytes
-                  << " geometryBytes=" << frame.raster.geometryUploadBytes << '\n';
-        return {receipt, frame.raster, view, mode};
+                  << " geometryBytes=" << frame.raster.geometryUploadBytes
+                  << " clear/sections/directory/padding=" << frame.raster.geometryClearBytes << '/'
+                  << frame.raster.geometrySectionBytes << '/' << frame.raster.geometryDirectoryBytes
+                  << '/' << frame.raster.geometryPaddingBytes << '\n';
+        return {receipt, frame.raster, view, mode, maps, capacity, options};
     }
 
     std::vector<GeometryWorkResult>
@@ -463,6 +582,14 @@ namespace origo::render::test
                 }
                 throw std::runtime_error("Work observation failed");
             }
+            const auto& request = submissions[i];
+            Require(
+                std::get<std::vector<GeometryWorkItem>>(result.fixed).size() == request.maps &&
+                    (!result.compact || (result.compact->list.size() ==
+                                             request.options.capacity.value_or(request.maps) &&
+                                         result.compact->reservations.size() ==
+                                             (request.options.record ? request.instances : 0u))),
+                "Wrong frozen work or evidence length");
             Require(result.publication.sequence == receipt.sequence &&
                         result.publication.sceneId == receipt.sceneId &&
                         result.publication.revision == receipt.revision &&
@@ -490,6 +617,16 @@ namespace origo::render::test
                     "Probe and work were delivered for different requests");
         }
         return std::move(polled.geometryWork);
+    }
+
+    GeometryWorkResult FixedWorkFixture::Observe(SceneSession& session, const SceneViewDesc& view,
+                                                 uint32_t instances, uint32_t maps, uint32_t draws,
+                                                 FixedWorkMode mode, CompactOptions options) const
+    {
+        const std::array frame{
+            SubmitFrame(session, view, instances, maps, draws, mode, {}, options)};
+        auto results = Collect(session, frame);
+        return std::move(results.front());
     }
 
     void FixedWorkFixture::CheckFrame(SceneSession& session, const FixedWorkFrame& expected,

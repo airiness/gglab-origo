@@ -20,6 +20,8 @@ namespace origo::render::test
         uint64_t revision;
         uint32_t maps;
         std::vector<FrustumInstance> instances;
+        uint32_t slots;
+        std::vector<uint32_t> disabled;
     };
 
     struct FrustumPlanes
@@ -49,10 +51,22 @@ namespace origo::render::test
                                      std::span<const uint32_t> fallbackSlots = {},
                                      uint32_t seed = 0);
 
+    void CheckAllResult(const FrustumInputs& inputs, const GeometryWorkResult& result,
+                        std::span<const GeometryWorkItem> previous = {},
+                        std::optional<uint32_t> invalidSlot = {});
+    void CheckReservations(const FrustumInputs& inputs, const GeometryWorkResult& result,
+                           std::span<const GeometryWorkItem> expected,
+                           std::span<const uint32_t> fallbacks,
+                           std::optional<uint32_t> invalidSlot);
+
     // Expected items are grouped by instance in CPU order, with no holes.
     void CheckCompactBlocks(std::span<const GeometryWorkItem> expected,
                             std::span<const GeometryWorkItem> list);
+    void CheckCompactPrefix(std::span<const GeometryWorkItem> expected,
+                            std::span<const GeometryWorkItem> prefix);
     void CheckCompactWork(const GeometryWorkResult& result,
                           std::span<const GeometryWorkItem> expected, size_t tested,
-                          size_t fallbacks, bool exact);
+                          size_t fallbacks, bool exact,
+                          std::span<const GeometryWorkItem> previous = {}, size_t invalid = 0,
+                          std::span<const uint32_t> ambiguous = {});
 }

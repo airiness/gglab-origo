@@ -255,9 +255,10 @@ namespace origo::render
                     .maxDispatchGroupsX = device.GetMaxDispatchGroups()[0]};
                 const auto layout = view->work->compact ? detail::WorkLayout::Comparison
                                                         : detail::WorkLayout::Fixed;
-                const auto plan =
-                    detail::PlanGeometryWork(scene.desc, layout, scene.desc.materialMapCapacity,
-                                             limits, device.GetMaxBufferSize());
+                const auto& work = *view->work;
+                const auto plan = detail::PlanGeometryWork(
+                    scene.desc, layout, work.capacity.value_or(scene.desc.materialMapCapacity),
+                    limits, device.GetMaxBufferSize(), work.recordReservations, work.guard);
                 if (const auto* error = std::get_if<GeometryWorkError>(&plan))
                 {
                     return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};

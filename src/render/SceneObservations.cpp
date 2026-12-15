@@ -5,6 +5,7 @@
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
 
+#include <algorithm>
 #include <cstring>
 #include <type_traits>
 
@@ -87,9 +88,14 @@ namespace origo::render::detail
             }
             results.push_back({*group.publication, group.view, group.worldToClip,
                                std::vector<GeometryWorkItem>(group.plan.maps)});
-            if (group.plan.listBytes)
+            if (group.plan.append)
             {
-                results.back().compact.emplace().list.resize(group.plan.capacity);
+                auto& compact = results.back().compact.emplace();
+                compact.list.resize(group.plan.listCopyBytes / sizeof(GeometryWorkItem));
+                if (group.plan.reservationBytes)
+                {
+                    compact.reservations.resize(group.plan.instances);
+                }
             }
         }
     }
@@ -190,18 +196,20 @@ namespace origo::render::detail
             {
                 return invalid("bucket", "requestedCount", bucket.requestedCount, requested);
             }
-            // Only lossless comparisons are submitted. No GPU value sizes an allocation.
-            if (bucket.effectiveCount != requested || bucket.effectiveCount > plan.capacity)
+            const auto effective = std::min(requested, plan.capacity);
+            const auto dropped = requested - effective;
+            const uint32_t overflow = dropped != 0;
+            if (bucket.effectiveCount != effective)
             {
-                return invalid("bucket", "effectiveCount", bucket.effectiveCount, requested);
+                return invalid("bucket", "effectiveCount", bucket.effectiveCount, effective);
             }
-            if (bucket.droppedCount)
+            if (bucket.droppedCount != dropped)
             {
-                return invalid("bucket", "droppedCount", bucket.droppedCount, 0);
+                return invalid("bucket", "droppedCount", bucket.droppedCount, dropped);
             }
-            if (bucket.overflow)
+            if (bucket.overflow != overflow)
             {
-                return invalid("bucket", "overflow", bucket.overflow, 0);
+                return invalid("bucket", "overflow", bucket.overflow, overflow);
             }
             result.testedInstances = counts.testedInstances;
             result.passedInstances = counts.passedInstances;
@@ -212,7 +220,36 @@ namespace origo::render::detail
             result.overflow = bucket.overflow;
             result.numericFallbacks = diagnostics.numericFallbacks;
             result.invalidWorkItems = diagnostics.invalidWorkItems;
-            return ReadWork(device, reads.list, "list", std::span{result.list});
+            if (plan.listCopyBytes)
+            {
+                if (auto error = ReadWork(device, reads.list, "list", std::span{result.list}))
+                {
+                    return error;
+                }
+                if (plan.guard)
+                {
+                    constexpr GeometryWorkItem kGuard{0x13579bdf, 0x2468ace0, 0x76543210,
+                                                      0x11223344};
+                    if (result.list.back() != kGuard)
+                    {
+                        return invalid("list", "guard", result.list.back().instanceSlot,
+                                       kGuard.instanceSlot);
+                    }
+                    result.list.pop_back();
+                }
+            }
+            if (plan.reservationBytes)
+            {
+                using Record = GeometryWorkResult::Compact::Reservation;
+                static_assert(sizeof(Record) == sizeof(SceneAbi::WorkReservation));
+                static_assert(offsetof(Record, decision) == 0 &&
+                              offsetof(Record, reservationBase) == 4 &&
+                              offsetof(Record, requestedSections) == 8 &&
+                              offsetof(Record, writtenSections) == 12);
+                return ReadWork(device, reads.reservations, "reservations",
+                                std::span{result.reservations});
+            }
+            return {};
         }
     }
 
@@ -229,6 +266,32 @@ namespace origo::render::detail
                       offsetof(SceneAbi::WorkItem, instanceGeneration));
         static_assert(offsetof(GeometryWorkItem, geometryGeneration) ==
                       offsetof(SceneAbi::WorkItem, geometryGeneration));
+        // Reject incomplete groups before mapping any member, even an equal-sized one.
+        const auto& plan = group.plan;
+        const auto& reads = group.reads;
+        struct Target
+        {
+            const std::optional<SceneReadback>& source;
+            std::string_view name;
+            uint64_t bytes;
+        };
+        for (const auto& target :
+             {Target{reads.fixed, "fixed", plan.fixedBytes},
+              Target{reads.list, "list", plan.listCopyBytes},
+              Target{reads.counts, "counts", plan.countsBytes},
+              Target{reads.bucket, "bucket", plan.bucketBytes},
+              Target{reads.diagnostics, "diagnostics", plan.diagnosticsBytes},
+              Target{reads.reservations, "reservations", plan.reservationBytes}})
+        {
+            const auto& read = target.source;
+            const auto bytes = read && read->record ? read->sizeBytes : 0;
+            if (bytes != target.bytes || (!target.bytes && read))
+            {
+                return SceneSessionError{
+                    SceneSessionErrorKind::InvalidWork,
+                    GeometryWorkError{target.name, "readbackBytes", bytes, target.bytes}};
+            }
+        }
         if (result.compact)
         {
             if (auto error = ReadCompact(device, group.reads, group.plan,

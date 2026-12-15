@@ -60,7 +60,7 @@ endif()
 
 if(TARGET origo_render_session)
     add_library(origo_render_work_test_support STATIC FixedWorkFixture.cpp FrustumReference.cpp
-        CompactWorkReference.cpp)
+        CompactWorkReference.cpp WorkReservations.cpp)
     target_sources(origo_render_work_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
         FILES support/include/origo/render/test/FixedWorkFixture.h
               support/include/origo/render/test/FrustumReference.h)
@@ -71,14 +71,14 @@ if(TARGET origo_render_session)
     set_property(TARGET origo_render_work_test_support PROPERTY FOLDER "Tests/Render")
     origo_source_tree(origo_render_work_test_support .)
 else()
-    origo_exclude_sources(FixedWorkFixture.cpp FrustumReference.cpp CompactWorkReference.cpp
+    origo_exclude_sources(FixedWorkFixture.cpp FrustumReference.cpp CompactWorkReference.cpp WorkReservations.cpp
         support/include/origo/render/test/FrustumReference.h
         support/include/origo/render/test/FixedWorkFixture.h)
 endif()
 
 if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergraph)
     add_executable(render-scene-gpu SceneGpuTests.cpp GeometryProbe.cpp GeometryProbe.h
-        FrustumTests.cpp FrustumTests.h
+        FrustumTests.cpp FrustumTests.h CompactWorkTests.cpp CompactWorkTests.h
         consumer/GeometryFixture.h shaders/GeometryProbeLayout.h shaders/TableReadbackLayout.h)
     target_include_directories(render-scene-gpu PRIVATE .. "${sceneTestShaderHeaders}" shaders)
     target_link_libraries(render-scene-gpu PRIVATE
@@ -120,7 +120,7 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
     endif()
 else()
     origo_exclude_sources(SceneGpuTests.cpp GeometryProbe.cpp GeometryProbe.h
-        FrustumTests.cpp FrustumTests.h)
+        FrustumTests.cpp FrustumTests.h CompactWorkTests.cpp CompactWorkTests.h)
 endif()
 
 if(TARGET origo_render_session AND TARGET origo_rhi_test_support

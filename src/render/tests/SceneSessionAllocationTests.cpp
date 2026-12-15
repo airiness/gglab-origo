@@ -44,7 +44,7 @@ namespace
     }
 
     void CheckHandoff(const SceneShaderArtifacts& shaders, const std::filesystem::path& directory,
-                      test::FixedWorkMode mode)
+                      test::FixedWorkMode mode, test::CompactOptions options = {})
     {
         rhi::test::TestDevice backend{rhi::BindlessDesc{64, 8}};
         auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
@@ -56,7 +56,8 @@ namespace
             Take(scene.CreateGeometry({3, 1, {}, {1, 1, 0}, sections}, {positions, indices}));
         const auto instance = Take(scene.CreateInstance({geometry, glm::mat4(1.0f)}));
         const bool compact = test::ComparesCompact(mode);
-        const uint64_t workBytes = compact ? 80 : 16;
+        const auto capacity = options.capacity.value_or(1);
+        const uint64_t workBytes = compact ? 64 + 16 * capacity + (options.record ? 16 : 0) : 16;
         auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders, 1024,
                                                  {.maxOutstandingBytes = workBytes}));
         const std::array requests{SceneProbeRequest{instance, 0}};
@@ -136,7 +137,8 @@ namespace
                 {
                     rhi::test::AllocationCounter counter(
                         backend, backend.GetLastSubmittedValue() + 1, combined);
-                    return work.Submit(*session, {{.extent = {16, 16}}, requests, true}, mode);
+                    return work.Submit(*session, {{.extent = {16, 16}}, requests, true}, mode,
+                                       options);
                 }())
                 .publication;
         Require(combined.beforeEnqueue && combined.afterEnqueue == 0,
@@ -144,16 +146,27 @@ namespace
         value.serialLow = static_cast<uint32_t>(observed.sequence);
         const SceneAbi::WorkItem item{instance.GetSlot(), 0, instance.GetGeneration(),
                                       geometry.GetGeneration()};
-        const auto ids = backend.GetReadbackIds().last(compact ? 6 : 2);
+        const auto ids = backend.GetReadbackIds().last(compact ? 5 + capacity + options.record : 2);
         backend.SetReadbackBytes(ids[1], core::Bytes(item));
         backend.SetReadbackBytes(ids[0], core::Bytes(value));
         if (compact)
         {
-            backend.SetReadbackBytes(ids[2], core::Bytes(item));
-            backend.SetReadbackBytes(ids[3], core::Bytes(SceneAbi::WorkCounts{1, 1, 1, 0}));
-            backend.SetReadbackBytes(ids[4], core::Bytes(SceneAbi::WorkBucket{1, 1, 0, 0}));
+            if (capacity)
+            {
+                backend.SetReadbackBytes(ids[2], core::Bytes(item));
+            }
+            backend.SetReadbackBytes(ids[2 + capacity],
+                                     core::Bytes(SceneAbi::WorkCounts{1, 1, 1, 0}));
             backend.SetReadbackBytes(
-                ids[5], core::Bytes(SceneAbi::WorkDiagnostics{0, 0, value.serialLow, 0}));
+                ids[3 + capacity],
+                core::Bytes(SceneAbi::WorkBucket{1, capacity, 1 - capacity, 1 - capacity}));
+            backend.SetReadbackBytes(ids[4 + capacity], core::Bytes(SceneAbi::WorkDiagnostics{
+                                                            0, 0, value.serialLow, 0}));
+            if (options.record)
+            {
+                backend.SetReadbackBytes(ids.back(), core::Bytes(SceneAbi::WorkReservation{
+                                                         SceneAbi::kWorkPassed, 0, 1, capacity}));
+            }
         }
         backend.Complete(observed.point);
         const auto closing = session->Close();
@@ -184,8 +197,11 @@ namespace
                     std::vector<GeometryWorkItem>{{instance.GetSlot(), 0, instance.GetGeneration(),
                                                    geometry.GetGeneration()}} &&
                 retry.geometryWork.front().compact.has_value() == compact &&
-                (!compact || retry.geometryWork.front().compact->list ==
-                                 Take(retry.geometryWork.front().fixed)) &&
+                (!compact || (retry.geometryWork.front().compact->reservations.size() ==
+                                  (options.record ? 1u : 0u) &&
+                              retry.geometryWork.front().compact->list ==
+                                  (capacity ? Take(retry.geometryWork.front().fixed)
+                                            : std::vector<GeometryWorkItem>{}))) &&
                 retry.probes.front().publication.sequence == observed.sequence &&
                 retry.geometryWork.front().publication.sequence == observed.sequence,
             "Retry lost an observation after the second allocation failed");
@@ -193,7 +209,7 @@ namespace
         Require(again.probes.empty() && again.geometryWork.empty() &&
                     backend.GetMapAttempts() == ids.size() + 1,
                 "Retry delivered an observation twice");
-        std::cout << "Mixed handoff work bytes=" << workBytes
+        std::cout << "Mixed handoff work bytes=" << workBytes << " record=" << options.record
                   << " allocations after enqueue: " << combined.afterEnqueue << '\n';
         Require(session->Close().canDestroy && !backend.HasBackendViolations(),
                 "The published scene must close without abandoning resources");
@@ -215,6 +231,11 @@ int main(int argc, char** argv)
                       FixedWorkMode::CompareFrustum})
     {
         CheckHandoff({clear, scatter, probe, geometry, composite, clearGeometry}, argv[2], mode);
+    }
+    for (const auto capacity : {0u, 1u})
+    {
+        CheckHandoff({clear, scatter, probe, geometry, composite, clearGeometry}, argv[2],
+                     FixedWorkMode::CompareAll, {.capacity = capacity, .record = true});
     }
     return EXIT_SUCCESS;
 }

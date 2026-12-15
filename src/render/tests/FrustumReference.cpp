@@ -2,6 +2,8 @@
 
 #include <origo/core/Require.h>
 
+#include "shaders/SceneLayout.h"
+
 #include <algorithm>
 #include <cmath>
 #include <format>
@@ -91,7 +93,9 @@ namespace origo::render::test
         }
 
         FrustumReport Compare(const FrustumInputs& inputs, const GeometryWorkResult& result,
-                              std::span<const uint32_t> fallbacks, uint32_t seed, bool replay)
+                              std::span<const uint32_t> fallbacks, uint32_t seed, bool replay,
+                              bool cull = true, std::span<const GeometryWorkItem> previous = {},
+                              std::optional<uint32_t> invalidSlot = {})
         {
             const auto& actual = std::get<std::vector<GeometryWorkItem>>(result.fixed);
             Require(result.publication.sceneId == inputs.sceneId &&
@@ -101,6 +105,20 @@ namespace origo::render::test
             FrustumReport report;
             std::vector<bool> occupied(inputs.maps);
             std::vector<GeometryWorkItem> expected;
+            std::vector<uint32_t> ambiguous;
+            std::vector<bool> visible(inputs.slots);
+            if (result.compact)
+            {
+                const auto& compact = *result.compact;
+                Require(compact.effectiveCount <= compact.list.size(), "Invalid prefix length");
+                for (const auto& item : std::span{compact.list}.first(compact.effectiveCount))
+                {
+                    if (item.instanceSlot < inputs.slots && item.instanceGeneration)
+                    {
+                        visible[item.instanceSlot] = true;
+                    }
+                }
+            }
             for (const auto& instance : inputs.instances)
             {
                 const auto planes = EvaluateCorners(instance, result.worldToClip);
@@ -111,8 +129,8 @@ namespace origo::render::test
                 bool clear = false;
                 for (size_t i = 0; i < planes.maximum.size(); ++i)
                 {
-                    outside |= planes.maximum[i] < 0;
-                    clear |= planes.maximum[i] < -2 * planes.margin[i];
+                    outside |= cull && planes.maximum[i] < 0;
+                    clear |= cull && planes.maximum[i] < -2 * planes.margin[i];
                 }
                 const auto describe = [&]
                 { return Describe(result, instance, planes, seed, fallback, kept); };
@@ -158,20 +176,26 @@ namespace origo::render::test
                 const bool uncertain = outside && !clear && !fallback;
                 if (result.compact)
                 {
-                    const auto& list = result.compact->list;
-                    // Only the tolerance band admits two answers. Infer that choice from
-                    // membership, never from the fixed decision or a GPU counter.
-                    const bool selected =
-                        fallback || !outside ||
-                        (uncertain &&
-                         std::ranges::any_of(
-                             list, [&](const auto& item)
-                             { return item.instanceSlot == slot && item.instanceGeneration; }));
+                    const auto& compact = *result.compact;
+                    const bool recorded = !compact.reservations.empty();
+                    bool selected = fallback || !outside;
                     if (uncertain)
                     {
-                        std::cout << "Boundary choices: fixed=" << kept << " compact=" << selected
+                        const bool unknown = !recorded && compact.overflow && !visible.at(slot);
+                        if (unknown)
+                        {
+                            ambiguous.push_back(instance.sections);
+                        }
+                        selected = recorded ? compact.reservations.at(slot).decision ==
+                                                  SceneAbi::kWorkPassed
+                                            : visible.at(slot);
+                        std::cout << "Boundary choices: fixed=" << kept << " compact="
+                                  << (unknown    ? "unknown"
+                                      : selected ? "1"
+                                                 : "0")
                                   << ' ' << describe() << '\n';
                     }
+                    selected &= slot != invalidSlot;
                     if (selected)
                     {
                         for (uint32_t section = 0; section < instance.sections; ++section)
@@ -203,11 +227,24 @@ namespace origo::render::test
             }
             if (result.compact)
             {
-                CheckCompactWork(result, expected, inputs.instances.size(), fallbacks.size(),
-                                 report.uncertain == 0);
+                const size_t invalid = invalidSlot ? 1 : 0;
+                CheckCompactWork(result, expected, inputs.instances.size() - invalid,
+                                 fallbacks.size(), !report.uncertain && !invalid, previous, invalid,
+                                 ambiguous);
+                if (!result.compact->reservations.empty())
+                {
+                    CheckReservations(inputs, result, expected, fallbacks, invalidSlot);
+                }
             }
             return report;
         }
+    }
+
+    void CheckAllResult(const FrustumInputs& inputs, const GeometryWorkResult& result,
+                        std::span<const GeometryWorkItem> previous,
+                        std::optional<uint32_t> invalidSlot)
+    {
+        Compare(inputs, result, {}, 0, false, false, previous, invalidSlot);
     }
 
     void CheckFallbacks(const FrustumInputs& inputs, const GeometryWorkResult& replay,

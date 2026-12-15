@@ -66,6 +66,118 @@ namespace
                  });
     }
 
+    void CheckCapacities(rhi::Device& device, const std::filesystem::path& shaders,
+                         const std::filesystem::path& testShaders)
+    {
+        auto courtyard = viewer::ViewerScene::CreateCourtyard(0);
+        auto& scene = courtyard.GetScene();
+        const auto instances = courtyard.GetInstances();
+        const auto programs = viewer::SceneShaders::Load(shaders, true);
+        const render::test::FixedWorkFixture work(device, testShaders);
+        constexpr render::SceneViewDesc view{.extent = {32, 24}};
+        const auto retained = work.CreateList(25);
+        work.Run(
+            scene, programs.GetArtifacts(), kCourtyardStorageBytes, {592 + 576, 2},
+            [&](render::SceneSession& session)
+            {
+                const auto observe = [&](uint32_t draws, render::test::CompactOptions options,
+                                         std::span<const render::GeometryWorkItem> previous = {})
+                {
+                    const auto inputs = render::test::CaptureFrustumInputs(session);
+                    const std::array frame{work.SubmitFrame(
+                        session, view, 9, 25, draws, FixedWorkMode::CompareAll, {}, options)};
+                    auto results = work.Collect(session, frame);
+                    const auto& result = results.front();
+                    render::test::CheckAllResult(inputs, result, previous);
+                    Require(result.compact->requestedCount == draws &&
+                                result.publication.sequence == session.GetState().sequence,
+                            "Stale courtyard demand");
+                    return std::move(*results.front().compact);
+                };
+                const auto enable = [&](auto predicate)
+                {
+                    for (uint32_t slot = 0; slot < instances.size(); ++slot)
+                    {
+                        Require(!scene.SetRasterEnabled(instances[slot].id, predicate(slot)),
+                                "Could not change the courtyard selection");
+                    }
+                };
+                for (bool preserve : {false, true})
+                {
+                    std::vector<render::GeometryWorkItem> previous;
+                    const auto first = session.GetState().sequence;
+                    for (const auto draws : {25u, 7u, 0u})
+                    {
+                        enable([&](uint32_t slot)
+                               { return draws == 25 || (draws == 7 && (slot == 0 || slot == 4)); });
+                        auto compact = observe(
+                            draws, {.capacity = 25, .retained = preserve ? retained : nullptr},
+                            previous);
+                        Require(compact.observedSequence == first + (draws == 25  ? 1
+                                                                     : draws == 7 ? 2
+                                                                                  : 3),
+                                "Tail experiment lost a submission");
+                        std::cout << "Tail snapshot preserve=" << preserve << " E=" << draws
+                                  << " list:";
+                        for (const auto& item : compact.list)
+                        {
+                            std::cout << ' ' << item.instanceSlot << ':' << item.sectionIndex << ':'
+                                      << item.instanceGeneration << ':' << item.geometryGeneration;
+                        }
+                        std::cout << '\n';
+                        if (preserve)
+                        {
+                            previous = std::move(compact.list);
+                        }
+                    }
+                }
+                observe(0, {.capacity = 0});
+                observe(0, {.capacity = 0, .record = true});
+                enable([](uint32_t slot) { return slot == 4 || slot == 7; });
+                for (const auto c : {0u, 1u, 6u, 8u, 11u, 12u, 13u})
+                {
+                    for (bool record : {false, true})
+                    {
+                        const auto compact = observe(12, {.capacity = c, .record = record});
+                        // Either complete six-section block can come first.
+                        std::vector<render::GeometryWorkItem> order;
+                        const uint32_t first = c ? compact.list.front().instanceSlot : 4;
+                        for (auto slot : {first, 11u - first})
+                        {
+                            Require(slot == 4 || slot == 7, "Expected Amber or Echo");
+                            const auto& instance = instances[slot];
+                            for (uint32_t section = 0; section < 6; ++section)
+                            {
+                                order.push_back({slot, section, instance.id.GetGeneration(),
+                                                 instance.geometry.GetGeneration()});
+                            }
+                        }
+                        order.resize(c);
+                        Require(compact.list == order, "Illegal two-cube prefix or tail");
+                    }
+                }
+                observe(12, {.capacity = 8, .guard = true});
+                observe(12, {.capacity = 8, .record = true, .guard = true});
+
+                // Fill both the byte and group limits with different layouts before one Poll.
+                const auto frozen = render::test::CaptureFrustumInputs(session);
+                const std::array queued{
+                    work.SubmitFrame(session, view, 9, 25, 12, FixedWorkMode::CompareAll, {},
+                                     {.capacity = 0, .record = true}),
+                    work.SubmitFrame(session, view, 9, 25, 12, FixedWorkMode::CompareAll, {},
+                                     {.capacity = 8})};
+                const auto delayed = work.Collect(session, queued);
+                for (const auto& result : delayed)
+                {
+                    render::test::CheckAllResult(frozen, result);
+                }
+                Require(queued[0].publication.sequence + 1 == queued[1].publication.sequence &&
+                            session.Poll().geometryWork.empty(),
+                        "Delayed results were repeated or lost their submission");
+                std::cout << "Delayed courtyard capacities 0 + 8, bytes 592 + 576\n";
+            });
+    }
+
     render::SceneViewDesc CourtyardView(float x, float z)
     {
         render::SceneViewDesc view{.verticalFovRadians = std::numbers::pi_v<float> / 3,
@@ -255,6 +367,7 @@ try
     std::cout << device.GetAdapterInfo().name << '\n';
     CheckCourtyard(device, argv[2], argv[3]);
     CheckCulledCourtyard(device, argv[2], argv[3]);
+    CheckCapacities(device, argv[2], argv[3]);
     rhi::tests::Check(std::move(device).Shutdown());
     return 0;
 }

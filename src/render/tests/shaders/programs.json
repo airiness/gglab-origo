@@ -26,9 +26,14 @@
       "source": "ClearCompactWork.slang",
       "binding": "bindless",
       "bindlessStructuredTypes": [
-        "SceneAbi::WorkItem", "SceneAbi::WorkCounts", "SceneAbi::WorkDiagnostics"
+        "SceneAbi::WorkItem", "SceneAbi::WorkCounts", "SceneAbi::WorkDiagnostics",
+        "SceneAbi::WorkReservation"
       ],
-      "sharedHeaders": ["FixedWorkLayout.h"]
+      "sharedHeaders": ["FixedWorkLayout.h"],
+      "variants": {
+        "Record": {"ORIGO_RECORD_RESERVATIONS": "1"},
+        "Preserve": {"ORIGO_PRESERVE_LIST": "1"}
+      }
     },
     {
       "name": "AppendWork",
@@ -36,9 +41,12 @@
       "binding": "bindless",
       "bindlessStructuredTypes": [
         "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord", "SceneAbi::WorkItem",
-        "SceneAbi::WorkCounts", "SceneAbi::WorkDiagnostics"
+        "SceneAbi::WorkCounts", "SceneAbi::WorkDiagnostics", "SceneAbi::WorkReservation"
       ],
-      "sharedHeaders": ["FixedWorkLayout.h"]
+      "sharedHeaders": ["FixedWorkLayout.h"],
+      "variants": {
+        "Record": {"ORIGO_RECORD_RESERVATIONS": "1"}
+      }
     },
     {
       "name": "FinalizeWork",

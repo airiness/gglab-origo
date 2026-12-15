@@ -3,10 +3,12 @@
 #include <origo/core/Require.h>
 
 #include <algorithm>
+#include <cstring>
 #include <format>
 #include <iostream>
-#include <map>
+#include <set>
 #include <tuple>
+#include <unordered_map>
 
 namespace origo::render::test
 {
@@ -31,10 +33,10 @@ namespace origo::render::test
         }
     }
 
-    void CheckCompactBlocks(Items expected, Items list)
+    void CheckCompactPrefix(Items expected, Items list)
     {
-        Require(expected.size() <= list.size(), "Missing compact work");
-        std::map<uint32_t, Items> remaining;
+        Require(list.size() <= expected.size(), "Prefix exceeds reference demand");
+        std::unordered_map<uint32_t, Items> remaining;
         for (size_t first = 0; first < expected.size();)
         {
             const auto slot = expected[first].instanceSlot;
@@ -49,7 +51,7 @@ namespace origo::render::test
         }
 
         // Do not reorder either list before testing contiguity and local order.
-        for (size_t index = 0; index < expected.size();)
+        for (size_t index = 0; index < list.size();)
         {
             const auto slot = list[index].instanceSlot;
             const auto it = remaining.find(slot);
@@ -59,8 +61,8 @@ namespace origo::render::test
                     std::format("Unexpected or repeated slot {} at compact[{}]", slot, index));
             }
             const auto block = it->second;
-            Require(block.size() <= expected.size() - index, "Incomplete compact block");
-            for (size_t section = 0; section < block.size(); ++section, ++index)
+            const auto length = std::min(block.size(), list.size() - index);
+            for (size_t section = 0; section < length; ++section, ++index)
             {
                 const auto& item = list[index];
                 if (item != block[section] || !item.instanceGeneration ||
@@ -75,29 +77,78 @@ namespace origo::render::test
             }
             remaining.erase(it);
         }
-        Require(remaining.empty(), "Missing instance block");
+        if (list.size() == expected.size())
+        {
+            Require(remaining.empty(), "Missing instance block");
+            CheckMembers(expected, list);
+        }
+    }
+
+    void CheckCompactBlocks(Items expected, Items list)
+    {
+        Require(expected.size() <= list.size(), "Missing compact work");
+        CheckCompactPrefix(expected, list.first(expected.size()));
         Require(std::ranges::all_of(list.subspan(expected.size()),
                                     [](const auto& item) { return item == GeometryWorkItem{}; }),
                 "Nonzero compact tail");
-        CheckMembers(expected, list.first(expected.size()));
     }
 
     void CheckCompactWork(const GeometryWorkResult& result, Items expected, size_t tested,
-                          size_t fallbacks, bool exact)
+                          size_t fallbacks, bool exact, Items previous, size_t invalid,
+                          std::span<const uint32_t> ambiguous)
     {
         const auto& fixed = std::get<std::vector<GeometryWorkItem>>(result.fixed);
         const auto& compact = result.compact.value();
         const auto& receipt = result.publication;
-        const auto passed = std::ranges::count(expected, 0u, &GeometryWorkItem::sectionIndex);
-        Require(compact.list.size() == fixed.size() && expected.size() <= fixed.size() &&
+        const size_t passed = std::ranges::count(expected, 0u, &GeometryWorkItem::sectionIndex);
+        const size_t requested = compact.requestedCount;
+        const auto effective = std::min(requested, compact.list.size());
+        Require(compact.list.size() <= fixed.size() && requested <= fixed.size() &&
                     compact.observedSequence == receipt.sequence &&
-                    compact.testedInstances == tested && compact.passedInstances == passed &&
-                    compact.numericFallbacks == fallbacks && !compact.invalidInputs &&
-                    !compact.invalidWorkItems && compact.requestedCount == expected.size() &&
-                    compact.effectiveCount == expected.size() && !compact.droppedCount &&
-                    !compact.overflow,
+                    compact.testedInstances == tested && compact.numericFallbacks == fallbacks &&
+                    compact.invalidInputs == invalid && !compact.invalidWorkItems &&
+                    compact.effectiveCount == effective &&
+                    compact.droppedCount == requested - effective &&
+                    compact.overflow == (requested != effective ? 1u : 0u),
                 "Compact counts or identity disagree with the frozen reference");
-        CheckCompactBlocks(expected, compact.list);
+        // An absent boundary instance may have reserved an entirely truncated block.
+        // Check feasibility without assigning such a block to any particular slot.
+        if (ambiguous.empty())
+        {
+            Require(compact.passedInstances == passed && requested == expected.size(),
+                    "Unexpected pass count or demand");
+        }
+        else
+        {
+            std::set<std::pair<size_t, size_t>> possible{{passed, expected.size()}};
+            for (auto sections : ambiguous)
+            {
+                const auto prior = possible;
+                for (auto [count, total] : prior)
+                {
+                    possible.emplace(count + 1, total + sections);
+                }
+            }
+            Require(possible.contains({compact.passedInstances, requested}),
+                    "No legal boundary selection explains the counts");
+        }
+        const Items list = compact.list;
+        const auto prefix = list.first(effective);
+        CheckCompactPrefix(expected, prefix);
+        const auto tail = list.subspan(effective);
+        if (previous.empty())
+        {
+            Require(std::ranges::all_of(tail, [](auto item) { return item == GeometryWorkItem{}; }),
+                    "Nonzero compact tail");
+        }
+        else
+        {
+            Require(
+                previous.size() == list.size() &&
+                    (tail.empty() || !std::memcmp(tail.data(), previous.subspan(effective).data(),
+                                                  tail.size_bytes())),
+                "Retained tail changed");
+        }
         if (exact)
         {
             std::vector<GeometryWorkItem> members;
@@ -108,7 +159,11 @@ namespace origo::render::test
                     members.push_back(item);
                 }
             }
-            CheckMembers(members, Items(compact.list).first(expected.size()));
+            CheckMembers(members, expected);
+            if (!compact.overflow)
+            {
+                CheckMembers(members, prefix);
+            }
         }
         std::cout << std::format(
             "Append scene={} revision={} sequence={} point={} observed={} tested/passed={}/{} "
@@ -117,13 +172,12 @@ namespace origo::render::test
             receipt.sceneId, receipt.revision, receipt.sequence, receipt.point.GetValue(),
             compact.observedSequence, compact.testedInstances, compact.passedInstances,
             compact.requestedCount, compact.effectiveCount, compact.droppedCount, compact.overflow,
-            compact.invalidInputs, compact.invalidWorkItems, compact.numericFallbacks,
-            compact.list.size() - expected.size());
-        for (const auto& item : Items(compact.list).first(std::min<size_t>(expected.size(), 25)))
+            compact.invalidInputs, compact.invalidWorkItems, compact.numericFallbacks, tail.size());
+        for (const auto& item : prefix)
         {
             std::cout << ' ' << item.instanceSlot << ':' << item.sectionIndex << ':'
                       << item.instanceGeneration << ':' << item.geometryGeneration;
         }
-        std::cout << (expected.size() > 25 ? " ...\n" : "\n");
+        std::cout << '\n';
     }
 }

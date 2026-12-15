@@ -1,4 +1,5 @@
 #include "FrustumTests.h"
+#include "CompactWorkTests.h"
 
 #include "consumer/SceneTestSupport.h"
 
@@ -69,15 +70,6 @@ namespace origo::render::test
                         "Could not create the frustum geometry");
         }
 
-        GeometryWorkResult Observe(const FixedWorkFixture& work, SceneSession& session,
-                                   const SceneViewDesc& view, uint32_t capacity, uint32_t maps,
-                                   uint32_t draws, FixedWorkMode mode)
-        {
-            const std::array frame{work.SubmitFrame(session, view, capacity, maps, draws, mode)};
-            auto results = work.Collect(session, frame);
-            return std::move(results.front());
-        }
-
         void CheckPlanes(const SceneShaderArtifacts& shaders, const FixedWorkFixture& work)
         {
             constexpr SceneViewDesc view{.nearPlaneMeters = 1, .extent = {32, 32}};
@@ -132,8 +124,8 @@ namespace origo::render::test
                          work.CheckFrame(session, {view, kCapacity, kMaps, expected},
                                          FixedWorkMode::CompareFrustum);
                          const auto inputs = CaptureFrustumInputs(session);
-                         CheckFallbacks(inputs, Observe(work, session, view, kCapacity, kMaps,
-                                                        kMaps, FixedWorkMode::Fallbacks));
+                         CheckFallbacks(inputs, work.Observe(session, view, kCapacity, kMaps, kMaps,
+                                                             FixedWorkMode::Fallbacks));
                      });
         }
 
@@ -181,10 +173,17 @@ namespace origo::render::test
                         }
                         const auto observe = [&](FixedWorkMode mode)
                         {
-                            return Observe(work, session, view, kCapacity, kMaps,
-                                           kCount * kSections, mode);
+                            return work.Observe(session, view, kCapacity, kMaps, kCount * kSections,
+                                                mode);
                         };
                         const auto result = observe(FixedWorkMode::CompareFrustum);
+                        if (extent.width == extent.height)
+                        {
+                            const auto empty =
+                                work.Observe(session, view, kCapacity, kMaps, kCount * kSections,
+                                             FixedWorkMode::CompareFrustum, {.capacity = 0});
+                            CheckFrustumResult(inputs, empty, {}, kSeed);
+                        }
                         const auto replay = observe(FixedWorkMode::Fallbacks);
                         Require(replay.worldToClip == result.worldToClip,
                                 "Diagnostic projection changed");
@@ -214,7 +213,7 @@ namespace origo::render::test
                     Take(scene.CreateInstance({box, glm::mat4(1), i % 11 != 0}), "Create instance");
             }
             Require(!scene.DestroyInstance(ids[0]), "Could not leave slot zero empty");
-            work.Run(scene, shaders, 1024, {kMaps * 32 + 48},
+            work.Run(scene, shaders, 1024, {kMaps * 32 + 48 + 16 * kCapacity},
                      [&](SceneSession& session)
                      {
                          for (uint32_t round = 0; round < 5; ++round)
@@ -245,9 +244,17 @@ namespace origo::render::test
                              const auto inputs = CaptureFrustumInputs(session);
                              const auto draws =
                                  static_cast<uint32_t>(inputs.instances.size()) * kSections;
-                             const auto result = Observe(work, session, view, kCapacity, kMaps,
-                                                         draws, FixedWorkMode::CompareFrustum);
+                             const auto result = work.Observe(session, view, kCapacity, kMaps,
+                                                              draws, FixedWorkMode::CompareFrustum);
                              const auto report = CheckFrustumResult(inputs, result, fallbacks);
+                             if (!round)
+                             {
+                                 const auto recorded =
+                                     work.Observe(session, view, kCapacity, kMaps, draws,
+                                                  FixedWorkMode::CompareFrustum,
+                                                  {.capacity = 7, .record = true});
+                                 CheckFrustumResult(inputs, recorded, fallbacks);
+                             }
                              Require(report.retained == expected && !report.uncertain,
                                      "Unexpected multi-group membership");
                              std::cout
@@ -283,12 +290,12 @@ namespace origo::render::test
             Take(scene.CreateInstance({control, second.transform}), "Create numeric control");
             std::array<FrustumPlanes, 2> planes{};
             work.Run(
-                scene, shaders, 1024, {kMaps * 32 + 48},
+                scene, shaders, 1024, {kMaps * 32 + 48 + 32},
                 [&](SceneSession& session)
                 {
                     const auto inputs = CaptureFrustumInputs(session);
                     const auto observe = [&](FixedWorkMode mode)
-                    { return Observe(work, session, view, 2, kMaps, kMaps, mode); };
+                    { return work.Observe(session, view, 2, kMaps, kMaps, mode); };
                     const auto result = observe(FixedWorkMode::CompareFrustum);
                     const auto replay = observe(FixedWorkMode::Fallbacks);
                     Require(result.worldToClip == replay.worldToClip,
@@ -309,6 +316,13 @@ namespace origo::render::test
                             "Unexpected numeric pair membership");
                     if (!fallbacks.empty())
                     {
+                        for (auto c : {0u, 1u, kMaps})
+                        {
+                            const auto recorded = work.Observe(session, view, 2, kMaps, kMaps,
+                                                               FixedWorkMode::CompareFrustum,
+                                                               {.capacity = c, .record = true});
+                            CheckFrustumResult(inputs, recorded, fallbacks);
+                        }
                         std::vector<GeometryWorkItem> all;
                         for (const auto& instance : inputs.instances)
                         {
@@ -338,8 +352,8 @@ namespace origo::render::test
                         Require(!scene.SetRasterEnabled(subject, false),
                                 "Could not isolate control");
                         const auto ordinary = CaptureFrustumInputs(session);
-                        const auto single = Observe(work, session, view, 2, kMaps, kSections,
-                                                    FixedWorkMode::CompareFrustum);
+                        const auto single = work.Observe(session, view, 2, kMaps, kSections,
+                                                         FixedWorkMode::CompareFrustum);
                         CheckFrustumResult(ordinary, single);
                     }
                 });
@@ -462,6 +476,7 @@ namespace origo::render::test
     void CheckFrustum(const SceneShaderArtifacts& shaders, const FixedWorkFixture& work)
     {
         CheckBlockOrdering();
+        CheckCompactCapacity(shaders, work);
         CheckPlanes(shaders, work);
         CheckRandomBoxes(shaders, work);
         CheckRightMargin(shaders, work);

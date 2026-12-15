@@ -6,6 +6,11 @@
 #include <filesystem>
 #include <functional>
 
+namespace origo::render::detail
+{
+    struct RetainedWorkList;
+}
+
 namespace origo::render::test
 {
     enum class FixedWorkMode
@@ -23,6 +28,15 @@ namespace origo::render::test
         return mode == FixedWorkMode::CompareAll || mode == FixedWorkMode::CompareFrustum;
     }
 
+    struct CompactOptions
+    {
+        std::optional<uint32_t> capacity;
+        bool record = false;
+        bool guard = false;
+        std::optional<uint32_t> invalidSlot;
+        std::shared_ptr<detail::RetainedWorkList> retained;
+    };
+
     // Retain the identity and inputs for deferred checks without holding Scene Color.
     struct FixedWorkSubmission
     {
@@ -30,6 +44,9 @@ namespace origo::render::test
         SceneRasterStats raster;
         SceneViewDesc view;
         FixedWorkMode mode;
+        uint32_t maps;
+        uint32_t instances;
+        CompactOptions options;
     };
 
     struct FixedWorkFrame
@@ -53,16 +70,22 @@ namespace origo::render::test
 
         [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
         Submit(SceneSession& session, const SceneViewRequest& request,
-               FixedWorkMode mode = FixedWorkMode::All) const;
+               FixedWorkMode mode = FixedWorkMode::All, CompactOptions options = {}) const;
 
+        [[nodiscard]] std::shared_ptr<detail::RetainedWorkList> CreateList(uint32_t entries) const;
         [[nodiscard]] FixedWorkSubmission
         SubmitFrame(SceneSession& session, const SceneViewDesc& view, uint32_t capacity,
                     uint32_t maps, uint64_t draws, FixedWorkMode mode,
-                    std::span<const SceneProbeRequest> probes = {}) const;
+                    std::span<const SceneProbeRequest> probes = {},
+                    CompactOptions options = {}) const;
         [[nodiscard]] std::vector<GeometryWorkResult>
         Collect(SceneSession& session, std::span<const FixedWorkSubmission> submissions,
                 std::span<const SceneProbeRequest> probes = {}) const;
 
+        [[nodiscard]] GeometryWorkResult Observe(SceneSession& session, const SceneViewDesc& view,
+                                                 uint32_t instances, uint32_t maps, uint32_t draws,
+                                                 FixedWorkMode mode,
+                                                 CompactOptions options = {}) const;
         void CheckFrame(SceneSession& session, const FixedWorkFrame& expected,
                         FixedWorkMode mode = FixedWorkMode::All) const;
 
@@ -73,7 +96,10 @@ namespace origo::render::test
         rhi::OwnedComputePipeline m_Fallbacks;
         rhi::OwnedComputePipeline m_TopFirst;
         rhi::OwnedComputePipeline m_ClearCompact;
+        rhi::OwnedComputePipeline m_ClearRecorded;
+        rhi::OwnedComputePipeline m_Preserve;
         rhi::OwnedComputePipeline m_Append;
+        rhi::OwnedComputePipeline m_Record;
         rhi::OwnedComputePipeline m_Finalize;
     };
 }

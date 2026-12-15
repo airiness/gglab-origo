@@ -23,10 +23,11 @@ namespace origo::render::detail
         std::optional<SceneReadback> counts;
         std::optional<SceneReadback> bucket;
         std::optional<SceneReadback> diagnostics;
+        std::optional<SceneReadback> reservations;
 
         [[nodiscard]] auto Targets()
         {
-            return std::array{&fixed, &list, &counts, &bucket, &diagnostics};
+            return std::array{&fixed, &list, &counts, &bucket, &diagnostics, &reservations};
         }
     };
 

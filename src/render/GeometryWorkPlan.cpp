@@ -11,7 +11,8 @@ namespace origo::render::detail
 {
     std::variant<GeometryWorkPlan, GeometryWorkError>
     PlanGeometryWork(const SceneDesc& scene, WorkLayout layout, uint32_t capacity,
-                     const SceneStorageLimits& limits, uint64_t maxBufferBytes)
+                     const SceneStorageLimits& limits, uint64_t maxBufferBytes,
+                     bool recordReservations, bool guard)
     {
         const bool append = layout != WorkLayout::Fixed;
         const bool fixed = layout != WorkLayout::Statistics;
@@ -22,11 +23,25 @@ namespace origo::render::detail
         {
             return GeometryWorkError{"material maps", "minimum capacity", 0, 1};
         }
-        if (append && (!capacity || capacity > plan.maps ||
-                       (layout == WorkLayout::Comparison && capacity != plan.maps)))
+        if (append && capacity > plan.maps)
         {
             return GeometryWorkError{"list", "capacity", capacity, plan.maps};
         }
+        if (layout != WorkLayout::Comparison && (guard || recordReservations))
+        {
+            return GeometryWorkError{"comparison", "instrumentation", 1, 0};
+        }
+        plan.append = append;
+        plan.guard = guard;
+        // The dummy at zero capacity is initialized, but never sent to the host.
+        const uint64_t entries = uint64_t{plan.capacity} + (guard ? 1 : 0);
+        if (entries > std::numeric_limits<uint32_t>::max())
+        {
+            return GeometryWorkError{"list", "entries", entries,
+                                     std::numeric_limits<uint32_t>::max()};
+        }
+        const bool copyList = fixed && entries != 0;
+        plan.listEntries = append ? std::max(1u, static_cast<uint32_t>(entries)) : 0;
         const auto maxGroups = std::min(limits.maxDispatchGroupsX, kSceneMaxDispatchGroupsX);
         const auto groups = PlanSceneDispatch(plan.instances).groupsX;
         if (!groups)
@@ -52,7 +67,9 @@ namespace origo::render::detail
         const std::array buffers{
             Buffer{"fixed", fixed ? plan.maps : 0, sizeof(SceneAbi::WorkItem), plan.fixedBytes,
                    true},
-            Buffer{"list", plan.capacity, sizeof(SceneAbi::WorkItem), plan.listBytes, fixed},
+            Buffer{"list", plan.listEntries, sizeof(SceneAbi::WorkItem), plan.listBytes, copyList},
+            Buffer{"reservations", recordReservations ? plan.instances : 0,
+                   sizeof(SceneAbi::WorkReservation), plan.reservationBytes, true},
             Buffer{"counts", append, sizeof(SceneAbi::WorkCounts), plan.countsBytes, true},
             Buffer{"bucket", append, sizeof(SceneAbi::WorkBucket), plan.bucketBytes, true},
             Buffer{"diagnostics", append, sizeof(SceneAbi::WorkDiagnostics), plan.diagnosticsBytes,
@@ -105,6 +122,7 @@ namespace origo::render::detail
                 plan.observationBytes = *total;
             }
         }
+        plan.listCopyBytes = copyList ? plan.listBytes : 0;
         return plan;
     }
 }

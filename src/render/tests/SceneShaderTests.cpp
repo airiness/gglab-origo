@@ -41,9 +41,24 @@ namespace
     static_assert(offsetof(SceneAbi::WorkDiagnostics, observedSequenceHigh) == 12);
     static_assert(offsetof(SceneAbi::AppendWorkIndices, frustumCulling) == 12);
     static_assert(offsetof(SceneAbi::FinalizeWorkIndices, capacity) == 8);
-    static_assert(ClearCompactWork::kDefaultComputePushSizeBytes == 16);
+    static_assert(sizeof(SceneAbi::WorkReservation) == 16);
+    static_assert(offsetof(SceneAbi::WorkReservation, decision) == 0);
+    static_assert(offsetof(SceneAbi::WorkReservation, reservationBase) == 4);
+    static_assert(offsetof(SceneAbi::WorkReservation, requestedSections) == 8);
+    static_assert(offsetof(SceneAbi::WorkReservation, writtenSections) == 12);
+    static_assert(offsetof(SceneAbi::AppendWorkIndices, capacity) == 16);
+    static_assert(offsetof(SceneAbi::AppendWorkIndices, reservations) == 20);
+    static_assert(offsetof(SceneAbi::AppendWorkIndices, invalidSlot) == 24);
+    static_assert(offsetof(SceneAbi::ClearCompactIndices, reservations) == 16);
+    static_assert(offsetof(SceneAbi::ClearCompactIndices, instanceCapacity) == 20);
+    static_assert(offsetof(SceneAbi::ClearCompactIndices, guard) == 24);
+    static_assert(ClearCompactWork::kDefaultComputePushSizeBytes == 32);
+    static_assert(ClearCompactWork::kRecordComputePushSizeBytes == 32);
+    static_assert(ClearCompactWork::kPreserveComputePushSizeBytes == 32);
     static_assert(AppendWork::kDefaultComputePassSizeBytes == 144);
-    static_assert(AppendWork::kDefaultComputePushSizeBytes == 16);
+    static_assert(AppendWork::kDefaultComputePushSizeBytes == 32);
+    static_assert(AppendWork::kRecordComputePassSizeBytes == 144);
+    static_assert(AppendWork::kRecordComputePushSizeBytes == 32);
     static_assert(FinalizeWork::kDefaultComputePushSizeBytes == 16);
     static_assert(sizeof(SceneAbi::WorkItem) == 16);
     static_assert(sizeof(SceneAbi::FixedWorkIndices) == 16);
@@ -147,13 +162,16 @@ int main(int argc, char** argv)
                      binding, std::array{ClearFixedWork::kDefaultVariantId}, "clearFixedWork",
                      true);
         const std::filesystem::path tests(argv[3]);
-        CheckProgram(tests / "ClearCompactWork.orsc",
-                     {ClearCompactWork::kProgramId, ClearCompactWork::kLayoutSignature}, profile,
-                     binding, std::array{ClearCompactWork::kDefaultVariantId}, "clearCompactWork",
-                     true);
+        CheckProgram(
+            tests / "ClearCompactWork.orsc",
+            {ClearCompactWork::kProgramId, ClearCompactWork::kLayoutSignature}, profile, binding,
+            std::array{ClearCompactWork::kDefaultVariantId, ClearCompactWork::kRecordVariantId,
+                       ClearCompactWork::kPreserveVariantId},
+            "clearCompactWork", true);
         CheckProgram(tests / "AppendWork.orsc",
                      {AppendWork::kProgramId, AppendWork::kLayoutSignature}, profile, binding,
-                     std::array{AppendWork::kDefaultVariantId}, "appendWork", true);
+                     std::array{AppendWork::kDefaultVariantId, AppendWork::kRecordVariantId},
+                     "appendWork", true);
         CheckProgram(tests / "FinalizeWork.orsc",
                      {FinalizeWork::kProgramId, FinalizeWork::kLayoutSignature}, profile, binding,
                      std::array{FinalizeWork::kDefaultVariantId}, "finalizeWork", false);
