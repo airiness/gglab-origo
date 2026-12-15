@@ -206,6 +206,22 @@ namespace origo::rhi::test
     {
         return m_Impl->gpu.CountCalls(fake::Operation::Dispatch);
     }
+    RecordedDispatch TestDevice::GetRecordedDispatch(size_t index) const
+    {
+        const auto& gpu = m_Impl->gpu;
+        const auto& dispatch = gpu.dispatchBindings.at(index);
+        const auto& binding = gpu.bindings.at(dispatch.bindings);
+        core::Require(dispatch.program && dispatch.program->pushSizeBytes <= binding.push.size(),
+                      "Dispatch has no valid compute program");
+        const auto& program = *dispatch.program;
+        return {gpu.dispatches.at(index),
+                program.threads,
+                program.entry,
+                program.bytes,
+                {binding.push.begin(), binding.push.begin() + program.pushSizeBytes},
+                binding.constants ? binding.constants->bytes : std::vector<std::byte>{},
+                binding.targets};
+    }
     size_t TestDevice::GetBeginAttempts() const
     {
         return m_Impl->gpu.CountCalls(fake::Operation::Begin);

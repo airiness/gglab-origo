@@ -177,7 +177,8 @@ def verify_work(records, capacity):
                 and all(entry[k] == frame[k] for k in ("worldToView", "extent", "nearPlaneMeters",
                                                         "verticalFovRadians", "directionalLight", "clearColor"))
                 and entry.get("light") == frame.get("light"), f"unmatched work result: {key}")
-        output = outputs[(entry["scene"], entry["sequence"])]
+        output = outputs.get((entry["scene"], entry["sequence"]))
+        require(output is not None, f"missing output association for work: {key}")
         skipped = output["event"] == "window-no-output"
         require(entry["colorRevision"] == frame["colorRevision"] == output["colorRevision"]
                 and entry["outputSubmissionPoint"] == (None if skipped else output["outputSubmissionPoint"])

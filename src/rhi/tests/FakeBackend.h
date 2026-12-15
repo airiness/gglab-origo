@@ -2,6 +2,8 @@
 
 #include "Backend.h"
 
+#include <origo/rhi/test/TestDevice.h>
+
 #include <array>
 #include <cstdint>
 #include <map>
@@ -107,6 +109,21 @@ namespace origo::rhi::fake
         std::optional<RecordedConstants> constants;
         std::array<std::byte, shader::bindless::kPushDataSizeBytes> push;
         std::vector<detail::BoundDescriptor> descriptors;
+        std::vector<test::RecordedDescriptor> targets;
+    };
+
+    struct ComputeProgram
+    {
+        std::array<uint32_t, 3> threads;
+        std::string entry;
+        std::vector<std::byte> bytes;
+        uint32_t pushSizeBytes;
+    };
+
+    struct DispatchBinding
+    {
+        std::shared_ptr<const ComputeProgram> program;
+        size_t bindings;
     };
 
     struct RecordedTextureBarrier
@@ -147,6 +164,7 @@ namespace origo::rhi::fake
         std::vector<RecordedRendering> renderings;
         std::vector<ColorBlendMode> boundColorBlends;
         std::vector<std::array<uint32_t, 3>> dispatches;
+        std::vector<DispatchBinding> dispatchBindings;
         std::vector<DrawArguments> draws;
         detail::ComputeLimits computeLimits{{1024, 1024, 64}, 1024, {65535, 65535, 65535}};
         LiveObjects live;
@@ -194,6 +212,8 @@ namespace origo::rhi::fake
             uint64_t target;
             uint64_t lastUse = 0;
             bool pending = false;
+            BufferRange range{};
+            uint32_t strideBytes = 0;
         };
         std::map<DescriptorKey, DescriptorUse> descriptorUses;
     };

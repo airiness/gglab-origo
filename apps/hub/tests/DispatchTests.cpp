@@ -58,8 +58,18 @@ namespace origo::hub
                 check(Choice::Reverse, viewer +
                                            " --courtyard-shot reverse --geometry-work detailed:8"
                                            " --window-diagnostics");
-                request.workCapacity.reset();
+                request.choice = Choice::Fixture;
+                Require(MakeCommand(request).Error().find("limit of 4") != std::string::npos,
+                        "Switching to the fixture accepted a courtyard-only capacity");
+                request.workCapacity = 4;
+                check(Choice::Fixture, viewer + " --raster-fixture --geometry-work detailed:4"
+                                                " --window-diagnostics");
                 request.animationTime = 0;
+                request.choice = Choice::Courtyard;
+                request.workCapacity = 26;
+                Require(MakeCommand(request).Error().find("limit of 25") != std::string::npos,
+                        "Oversized courtyard request accepted");
+                request.workCapacity.reset();
                 check(Choice::Courtyard, viewer +
                                              " --courtyard --animation-time 0"
                                              " --geometry-work detailed:auto --window-diagnostics");

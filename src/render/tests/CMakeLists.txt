@@ -68,7 +68,7 @@ if(TARGET origo_render_session)
         CompactWorkReference.cpp WorkReservations.cpp WorkEvidence.cpp WorkEvidence.h
         WorkPrograms.cpp WorkPrograms.h SceneShaderFixture.h
         ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
-        WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_work.py)
+        BufferDependency.cpp BufferDependency.h WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_work.py)
     target_sources(origo_render_work_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
         FILES support/include/origo/render/test/WorkBudget.h
               support/include/origo/render/test/FixedWorkFixture.h
@@ -82,7 +82,8 @@ if(TARGET origo_render_session)
 else()
     origo_exclude_sources(FixedWorkFixture.cpp FrustumReference.cpp CompactWorkReference.cpp WorkReservations.cpp
         WorkEvidence.cpp WorkEvidence.h
-        WorkPrograms.cpp WorkPrograms.h WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_work.py
+        WorkPrograms.cpp WorkPrograms.h BufferDependency.cpp BufferDependency.h
+        WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_work.py
         ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
         support/include/origo/render/test/FrustumReference.h
         support/include/origo/render/test/WorkBudget.h
@@ -147,13 +148,13 @@ else()
         DetailedWorkTests.cpp DetailedWorkTests.h)
 endif()
 
-if(TARGET origo_render_session AND TARGET origo_rhi_test_support
-        AND "spirv_1_6" IN_LIST sceneShaderProfiles)
+if(TARGET origo_render_session AND TARGET origo_rhi_test_support)
     add_executable(render-scene-session SceneSessionTests.cpp SceneObservationTests.cpp
         SceneObservationTests.h DetailedBudgetTests.cpp DetailedBudgetTests.h
         GeometryVisibilityTests.cpp GeometryVisibilityTests.h
         DetailedObservationTests.cpp DetailedObservationTests.h
         WorkSettlementTests.cpp WorkSettlementTests.h SceneCancellation.h WorkReadbackScript.h
+        WorkDispatchChecks.cpp WorkDispatchChecks.h
         WorkBarrierTests.cpp WorkBarrierTests.h WorkReadbackIds.h consumer/GeometryFixture.h)
     target_include_directories(render-scene-session PRIVATE ..)
     target_link_libraries(render-scene-session PRIVATE origo_render_work_test_support origo::shader
@@ -171,15 +172,33 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
             add_test(NAME ${visibilityTest} COMMAND "${CMAKE_COMMAND}" -E env
                 "$<SHELL_PATH:$<TARGET_FILE:render-scene-session>>" "geometry-${backend}"
                 "${sceneShaderDeploy}/SceneShaders")
+            set(badVisibilityTest "reject-render-scene-geometry-visibility-${backend}")
+            add_test(NAME ${badVisibilityTest} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/support/invalid_work.py" --visibility "${shaderc}" "$<CONFIG>"
+                "$<SHELL_PATH:$<TARGET_FILE:render-scene-session>>" "${backend}"
+                "${sceneShaderDeploy}/SceneShaders")
             set_tests_properties(${visibilityTest} PROPERTIES LABELS "gpu" TIMEOUT 45)
+            set_tests_properties(${badVisibilityTest} PROPERTIES LABELS "gpu" TIMEOUT 180)
             foreach(property IN ITEMS ENVIRONMENT FAIL_REGULAR_EXPRESSION)
                 get_test_property(publish-render-scene-${backend} ${property} validation)
                 if(validation)
-                    set_tests_properties(${visibilityTest} PROPERTIES ${property} "${validation}")
+                    set_tests_properties(${visibilityTest} ${badVisibilityTest} PROPERTIES ${property} "${validation}")
                 endif()
             endforeach()
         endforeach()
     endif()
+else()
+    origo_exclude_sources(SceneSessionTests.cpp SceneObservationTests.cpp SceneObservationTests.h
+        DetailedBudgetTests.cpp DetailedBudgetTests.h
+        GeometryVisibilityTests.cpp GeometryVisibilityTests.h
+        DetailedObservationTests.cpp DetailedObservationTests.h
+        WorkSettlementTests.cpp WorkSettlementTests.h SceneCancellation.h WorkReadbackScript.h
+        WorkDispatchChecks.cpp WorkDispatchChecks.h
+        WorkBarrierTests.cpp WorkBarrierTests.h WorkReadbackIds.h)
+endif()
+
+# Only the scripted adapter requires Vulkan shader containers.
+if(TARGET render-scene-session AND "spirv_1_6" IN_LIST sceneShaderProfiles)
     foreach(case IN ITEMS poll close timeout fault)
         add_test(NAME settle-render-scene-session-${case} COMMAND render-scene-session ${case}
             "${sceneShaderDeploy}/SceneShaders")
@@ -216,16 +235,10 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         add_test(NAME handoff-render-scene-submission-without-allocation
             COMMAND render-scene-session-allocation "${sceneShaderDeploy}/SceneShaders"
                 "${sceneTestShaderDeploy}/SceneTestShaders")
-    else()
-        origo_exclude_sources(SceneSessionAllocationTests.cpp)
     endif()
-else()
-    origo_exclude_sources(SceneSessionTests.cpp SceneObservationTests.cpp SceneObservationTests.h
-        DetailedBudgetTests.cpp DetailedBudgetTests.h
-        GeometryVisibilityTests.cpp GeometryVisibilityTests.h
-        DetailedObservationTests.cpp DetailedObservationTests.h
-        WorkBarrierTests.cpp WorkBarrierTests.h
-        SceneSessionAllocationTests.cpp WorkReadbackIds.h)
+endif()
+if(NOT TARGET render-scene-session-allocation)
+    origo_exclude_sources(SceneSessionAllocationTests.cpp)
 endif()
 
 if(TARGET origo_rendergraph AND TARGET origo_rhi_test_support)

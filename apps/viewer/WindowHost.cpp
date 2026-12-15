@@ -72,8 +72,8 @@ namespace origo::viewer
                  const render::SceneShaderArtifacts& shaders, std::span<const std::byte> imgui,
                  const WindowOptions& options)
                 : m_Window(window), m_Device(device), m_Swapchain(swapchain),
-                  m_Output(device, swapchain), m_Diagnostics(options.diagnostics),
-                  m_Shot(options.shot),
+                  m_Output(device, swapchain, [this](const auto& output) { ReportOutput(output); }),
+                  m_Diagnostics(options.diagnostics), m_Shot(options.shot),
                   m_Ui(m_Shot ? nullptr : std::make_unique<app::ImGuiSession>(device, imgui)),
                   m_Scene(CreateWindowScene(options)),
                   m_Camera(options.shot        ? OrbitCamera::ForCourtyardShot(*options.shot)
@@ -233,7 +233,6 @@ namespace origo::viewer
                 {
                     m_Output.Settle();
                 }
-                ReportOutput();
                 if (minimized != m_Minimized && m_Diagnostics)
                 {
                     Emit({{"event", minimized ? "minimized" : "restored"}});
@@ -302,7 +301,6 @@ namespace origo::viewer
                 m_WorkStatus = frame.geometryWorkStatus;
                 auto* work = m_History.Track(frame, view, request);
                 m_MayDeferPoll = ++m_SubmissionsSincePoll < m_PollInterval;
-                CheckObservations(*m_Latest);
                 m_Raster = frame.raster;
                 m_ColorRevision = frame.color.GetContentRevision();
                 m_RequestProbe = m_Latest->probeStatus == render::SceneProbeStatus::BudgetFull;
@@ -353,7 +351,6 @@ namespace origo::viewer
                 // An acquire skip still leaves the scene submission graphics use in flight.
                 m_FramePoints[m_FrameSlot] = submittedOutput ? output->point : m_Latest->point;
                 m_FrameSlot = (m_FrameSlot + 1) % m_FramePoints.size();
-                ReportOutput();
             }
 
             [[nodiscard]] bool IsAnimationPlaying() const
@@ -1118,48 +1115,45 @@ namespace origo::viewer
                 Emit(record);
             }
 
-            void ReportOutput()
+            void ReportOutput(const OutputSubmission& output)
             {
-                const auto& output = m_Output.GetLastSubmission();
-                if (!m_Diagnostics || !output || !output->presentation ||
-                    m_ReportedOutput == output->sceneSequence)
+                if (!m_Diagnostics)
                 {
                     return;
                 }
-                m_ReportedOutput = output->sceneSequence;
                 std::vector<std::string> passes;
-                if (output->graph)
+                if (output.graph)
                 {
-                    for (const auto pass : output->run.passes)
+                    for (const auto pass : output.run.passes)
                     {
-                        passes.push_back(output->graph->passes[pass].name);
+                        passes.push_back(output.graph->passes[pass].name);
                     }
                 }
                 const bool presentExport = std::ranges::any_of(
-                    output->run.barriers,
+                    output.run.barriers,
                     [](const rg::RecordedBarrier& barrier)
                     {
                         return !barrier.barrier.beforePass && barrier.barrier.texture &&
                                barrier.barrier.texture->after == rhi::ImageLayout::Present;
                     });
                 Json record{{"event", "window-output"},
-                            {"scene", output->scene},
-                            {"sceneRevision", output->revision},
-                            {"sceneSubmissionSequence", output->sceneSequence},
-                            {"sceneSubmissionPoint", output->scenePoint.GetValue()},
-                            {"colorRevision", output->colorRevision},
-                            {"outputSubmissionPoint", output->point.GetValue()},
-                            {"generation", output->target.generation},
-                            {"extent", {output->target.extent.width, output->target.extent.height}},
-                            {"draws", output->drawCount},
-                            {"graph", output->graph.has_value()},
+                            {"scene", output.scene},
+                            {"sceneRevision", output.revision},
+                            {"sceneSubmissionSequence", output.sceneSequence},
+                            {"sceneSubmissionPoint", output.scenePoint.GetValue()},
+                            {"colorRevision", output.colorRevision},
+                            {"outputSubmissionPoint", output.point.GetValue()},
+                            {"generation", output.target.generation},
+                            {"extent", {output.target.extent.width, output.target.extent.height}},
+                            {"draws", output.drawCount},
+                            {"graph", output.graph.has_value()},
                             {"passes", passes},
                             {"presentExport", presentExport},
-                            {"status", PresentName(output->presentation)}};
-                if (m_Shot && output->graph)
+                            {"status", PresentName(output.presentation)}};
+                if (m_Shot && output.graph)
                 {
-                    record["graphSnapshot"] = DescribeGraph(*output->graph, output->run);
-                    record["targetFormat"] = output->target.format;
+                    record["graphSnapshot"] = DescribeGraph(*output.graph, output.run);
+                    record["targetFormat"] = output.target.format;
                 }
                 Emit(record);
             }
@@ -1214,7 +1208,6 @@ namespace origo::viewer
             std::vector<render::SceneProbeResult> m_EditProbes;
             std::array<std::optional<rhi::SyncPoint>, 2> m_FramePoints;
             size_t m_FrameSlot = 0;
-            uint64_t m_ReportedOutput = 0;
             int m_GraphSelection = 1;
             bool m_RequestProbe = true;
             bool m_Edited = false;

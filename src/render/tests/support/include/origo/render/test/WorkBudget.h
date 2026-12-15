@@ -12,6 +12,18 @@ namespace origo::render::test
     constexpr uint64_t kMetadataBytes = 16;
     constexpr uint64_t kStatisticsBytes = 3 * kMetadataBytes;
 
+    constexpr uint32_t DetailedDispatches(uint32_t capacity)
+    {
+        // Fixed clear/build, compact clear/append/finalize, optional check clear/consume.
+        return 2 + 3 + (capacity ? 2 : 0);
+    }
+
+    constexpr uint32_t DetailedCopies(uint32_t capacity)
+    {
+        // Fixed array, three metadata buffers, optional list and checks.
+        return 1 + 3 + (capacity ? 2 : 0);
+    }
+
     struct WorkBudget
     {
         uint32_t maps;

@@ -1,4 +1,4 @@
-"""Independent first-triangle samples for the fixed First World courtyard shots."""
+"""Independent first-triangle samples for fixed and interactive First World courtyard views."""
 
 import math
 
@@ -38,14 +38,15 @@ INSTANCES = (
 FIXED = [{"instanceSlot": slot, "instanceGeneration": 1, "geometryGeneration": 1,
           "sectionIndex": section}
          for slot, instance in enumerate(INSTANCES) for section in range(len(instance[1]))]
+AMBER = 4
 
 
-def world_position(shot, slot, position):
+def world_position(slot, position, phase, amber_translation):
     _, _, translation, scale, yaw, tilt = INSTANCES[slot]
-    if slot == 4:
-        yaw += 360 * SHOTS[shot] / 16
-        if shot == "reverse-edited":
-            translation = (-3.4, 0.749, 1.85)
+    if slot == AMBER:
+        yaw += 360 * phase / 16
+        if amber_translation is not None:
+            translation = amber_translation
     x, y, z = (a * b for a, b in zip(position, scale))
     a, b = math.radians(tilt), math.radians(yaw)
     y, z = y * math.cos(a) - z * math.sin(a), y * math.sin(a) + z * math.cos(a)
@@ -54,8 +55,13 @@ def world_position(shot, slot, position):
 
 
 def verify_courtyard_data(data, shot):
-    require(data["testedInstances"] == data["passedInstances"] == 9 and data["requestedCount"] == 25,
-            "fixed views must retain all courtyard instances and sections")
+    verify_pose(data, SHOTS[shot], (-3.4, 0.749, 1.85) if shot == "reverse-edited" else None)
+
+
+def verify_pose(data, phase, amber_translation):
+    require(data["testedInstances"] == data["passedInstances"] == len(INSTANCES)
+            and data["requestedCount"] == len(FIXED),
+            "expected all courtyard instances and sections")
     if "fixed" not in data:
         return
     require(data["fixed"] == FIXED, "wrong fixed instance, generation, map or section")
@@ -63,7 +69,7 @@ def verify_courtyard_data(data, shot):
         slot, section = check["instanceSlot"], check["sectionIndex"]
         geometry, materials, *_ = INSTANCES[slot]
         first, count, indices, local = SECTIONS[geometry][section]
-        world = world_position(shot, slot, local)
+        world = world_position(slot, local, phase, amber_translation)
         require(check["geometrySlot"] == geometry, f"wrong geometry in check[{index}]")
         if check["status"] == 6:  # SectionRange: the consumer stopped before resolving a material.
             require(not any(check[key] for key in ("mapSlot", "materialSlot", "materialGeneration",

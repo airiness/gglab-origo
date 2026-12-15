@@ -211,7 +211,8 @@ namespace origo::render::test
     {
         auto& data = std::get<GeometryWorkDetails>(result.value);
         Require(result.request.inspection == GeometryWorkInspection::Detailed &&
-                    result.request.frustumCulling && result.materialMapCapacity == frozen.maps &&
+                    result.request.frustumCulling == geometry.cull &&
+                    result.materialMapCapacity == frozen.maps &&
                     data.list.size() == result.capacity && data.checks.size() == result.capacity &&
                     data.statistics.observedSequence == result.publication.sequence,
                 "Incomplete or mismatched public Detailed work");
@@ -222,9 +223,16 @@ namespace origo::render::test
                           ObservedWork::Compact{data.statistics, std::move(data.list)},
                           {},
                           std::move(data.checks)};
-        const auto report = CheckFrustumResult(frozen, work);
-        Require(!report.uncertain && report.retained.size() == frozen.instances.size(),
-                "Expected unambiguous visibility for the whole fixed scene");
+        if (geometry.cull)
+        {
+            const auto report = CheckFrustumResult(frozen, work);
+            Require(!report.uncertain && report.retained.size() == frozen.instances.size(),
+                    "Expected unambiguous visibility for the whole fixed scene");
+        }
+        else
+        {
+            CheckAllResult(frozen, work);
+        }
         CheckConsumption(geometry, work);
     }
 

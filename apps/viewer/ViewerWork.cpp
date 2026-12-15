@@ -44,15 +44,20 @@ namespace origo::viewer
         using Status = render::GeometryWorkObservationStatus;
         core::Require(request.has_value() == (frame.geometryWorkStatus != Status::None),
                       "Unexpected geometry work observation status");
-        if (frame.geometryWorkStatus != Status::Submitted)
+        WorkOutput* output = nullptr;
+        if (frame.geometryWorkStatus == Status::Submitted)
         {
-            return nullptr;
+            const auto slot =
+                std::ranges::find_if(m_Pending, [](const auto& entry) { return !entry; });
+            core::Require(slot != m_Pending.end(), "Unexpected work observation count");
+            output =
+                &slot->emplace(frame.publication, view, *request,
+                               WorkOutput{frame.color.GetContentRevision(),
+                                          frame.publication.sceneId, frame.publication.sequence})
+                     .output;
         }
-        const auto slot = std::ranges::find_if(m_Pending, [](const auto& entry) { return !entry; });
-        core::Require(slot != m_Pending.end(), "Unexpected work observation count");
-        return &slot->emplace(frame.publication, view, *request,
-                              WorkOutput{frame.color.GetContentRevision()})
-                    .output;
+        CheckObservations(frame.publication);
+        return output;
     }
 
     size_t WorkHistory::PendingCount() const
@@ -80,7 +85,15 @@ namespace origo::viewer
                     return pending && MatchesWork(work, pending->receipt, pending->view,
                                                   pending->request, m_Queue);
                 });
-            core::Require(slot != m_Pending.end(), "Unmatched geometry work observation");
+            if (slot == m_Pending.end())
+            {
+                if (!rejected)
+                {
+                    rejected = std::make_exception_ptr(std::runtime_error(std::format(
+                        "Unmatched geometry work observation #{}", work.publication.sequence)));
+                }
+                continue;
+            }
             const auto output = (*slot)->output;
             slot->reset();
             if (m_Diagnostics)

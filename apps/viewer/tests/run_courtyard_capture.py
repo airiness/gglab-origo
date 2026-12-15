@@ -10,7 +10,7 @@ import sys
 import tempfile
 import zlib
 
-from courtyard_reference import SHOTS, verify_courtyard_data
+from courtyard_reference import FIXED, SHOTS, verify_courtyard_data
 from viewer_test_support import (
     PREFIX, add_work_options, artifact_hashes, require, validation_environment, validation_evidence,
     verify_work, work_options, work_request,
@@ -106,11 +106,19 @@ def verify_work_graph(graph, status, inspection, capacity):
                     f"{status}: wrong dispatch: {command}")
 
 
+# Expected wire sizes are independent of the renderer's budget planner.
+METADATA_BYTES = 3 * 16
+ITEM_BYTES = 16
+CHECK_BYTES = 96
+
+
 def outstanding_limit(args):
     if args.work_budget is None:
         return 2
-    inspection, capacity = work_request(args.geometry_work, 25)
-    size = 48 + (16 * 25 + 112 * capacity if inspection == "Detailed" else 0)
+    inspection, capacity = work_request(args.geometry_work, len(FIXED))
+    size = METADATA_BYTES
+    if inspection == "Detailed":
+        size += ITEM_BYTES * len(FIXED) + (ITEM_BYTES + CHECK_BYTES) * capacity
     return min(2, args.work_budget // size)
 
 
@@ -121,7 +129,7 @@ def expect_budget_full(args):
 def verify_courtyard_work(records, args, shot):
     work = verify_work(records, args.geometry_work)
     frames = [r for r in records if r["event"] in ("courtyard-capture", "window-publication")]
-    inspection, capacity = work_request(args.geometry_work, 25) if args.geometry_work else (None, 0)
+    inspection, capacity = work_request(args.geometry_work, len(FIXED)) if args.geometry_work else (None, 0)
     for frame in frames:
         verify_view(frame, shot)
         status = frame["geometryWorkStatus"]
@@ -159,7 +167,7 @@ def verify_courtyard_work(records, args, shot):
             require(any(f["geometryWorkStatus"] == "BudgetFull" for f in frames),
                     "window never exhausted the readback budget")
     for entry in work:
-        require(entry["materialMapCapacity"] == 25, "incorrect material map capacity")
+        require(entry["materialMapCapacity"] == len(FIXED), "incorrect material map capacity")
         verify_courtyard_data(entry, shot)
     return work
 

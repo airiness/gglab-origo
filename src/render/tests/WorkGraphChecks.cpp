@@ -1,5 +1,7 @@
 #include "WorkGraphChecks.h"
 
+#include "BufferDependency.h"
+
 #include <origo/core/Require.h>
 #include <origo/render/test/WorkBudget.h>
 
@@ -168,14 +170,6 @@ namespace origo::render::test
                    ProducedBy(read.sources.front(), {producer, write});
         }
 
-        bool Covers(rhi::AccessScope available, rhi::AccessScope required)
-        {
-            return available == required || (required.access == rhi::Access::ShaderRead &&
-                                             available.access == required.access &&
-                                             rhi::IsShaderReadStages(available.stage) &&
-                                             (available.stage & required.stage) == required.stage);
-        }
-
         const rg::PlannedBarrier&
         CheckBarrier(const SceneGraphDiagnostics& snapshot, const rg::PlannedAccess& access,
                      rg::PassIndex producer, std::optional<rg::PassIndex> consumer,
@@ -185,31 +179,54 @@ namespace origo::render::test
             Require(producer < last && (!consumer || last < snapshot.run.passes.size()),
                     "Work dependency was not executed in order");
 
-            // A shared barrier can precede the reader, but must follow this version's writer.
-            const auto covers = [&](const rg::RecordedBarrier& recorded)
+            const auto& graph = snapshot.graph;
+            const auto resource = access.input.resource;
+            const auto location = [&](std::optional<rg::PassIndex> pass)
             {
-                const auto& barrier = recorded.barrier;
-                if (recorded.capture || recorded.afterCopy || barrier.texture ||
-                    barrier.resource != access.input.resource ||
-                    barrier.physicalRange != access.ranges.at(0) ||
-                    !Covers(barrier.source, source) || !Covers(barrier.destination, destination))
-                {
-                    return false;
-                }
-                if (!barrier.beforePass)
-                {
-                    return !consumer;
-                }
-                const auto before = *barrier.beforePass;
-                return before < snapshot.run.passes.size() && producer < before && before <= last;
+                const auto& entries = pass ? graph.passes.at(*pass).accesses : graph.exports;
+                const auto it = std::ranges::find_if(entries, [&](const auto& entry)
+                                                     { return entry.input.resource == resource; });
+                Require(it != entries.end(), "Missing dependency access");
+                const auto index = static_cast<size_t>(it - entries.begin());
+                return pass ? rg::AccessLocation{rg::Boundary::Pass, *pass, index}
+                            : rg::AccessLocation{rg::Boundary::Export, index};
             };
-            const auto it = std::ranges::find_if(snapshot.run.barriers, covers);
-            if (it == snapshot.run.barriers.end())
+            BufferDependency edge{resource,
+                                  access.ranges.at(0),
+                                  location(producer),
+                                  location(consumer),
+                                  rg::HazardKind::ReadAfterWrite,
+                                  source,
+                                  destination};
+            std::optional<rg::AccessLocation> shared;
+            if (destination == kComputeRead)
+            {
+                // Read groups may establish both Vertex and Compute at the first draw or probe.
+                for (auto p = producer + 1; p < last; ++p)
+                {
+                    const auto& accesses = graph.passes.at(p).accesses;
+                    if (std::ranges::any_of(accesses,
+                                            [&](const auto& read)
+                                            {
+                                                return read.input == access.input &&
+                                                       read.mode == rg::AccessMode::Read &&
+                                                       read.use.usage == rg::Usage::ShaderResource;
+                                            }))
+                    {
+                        shared = location(p);
+                        break;
+                    }
+                }
+            }
+            const auto* barrier = edge.Find(graph.synchronization, snapshot.run, shared);
+            edge.kind = rg::HazardKind::WriteAfterWrite;
+            if (!barrier ||
+                (destination == kComputeUav && !edge.Find(graph.synchronization, snapshot.run)))
             {
                 throw WorkBarrierFailure(
                     snapshot, {access.input.resource, producer, consumer, source, destination});
             }
-            return it->barrier;
+            return *barrier;
         }
 
         void CheckDependency(const SceneGraphDiagnostics& snapshot, Output source,
@@ -293,19 +310,6 @@ namespace origo::render::test
             return *std::ranges::find_if(accesses, matches);
         }
 
-        void CheckSharedView(const rg::GraphSnapshot& graph, rg::PassIndex reference,
-                             rg::PassIndex other)
-        {
-            for (const auto name : kViewResources)
-            {
-                const auto& expected = Access(graph, reference, name);
-                const auto& input = Access(graph, other, name);
-                Require(SameContents(expected, input) && input.use == expected.use &&
-                            input.mode == rg::AccessMode::Read && !input.output,
-                        "Work dispatches must read the same frozen view and scattered tables");
-            }
-        }
-
         void CheckRasterInput(const SceneGraphDiagnostics& snapshot, const rg::PlannedAccess& input)
         {
             const auto& draw = Command(snapshot, "Draw geometry section");
@@ -332,6 +336,51 @@ namespace origo::render::test
             }
         }
 
+        void CheckSceneVisibility(const SceneGraphDiagnostics& snapshot,
+                                  const rg::PlannedAccess& read, rg::PassIndex reader, bool storage)
+        {
+            const auto& graph = snapshot.graph;
+            const auto& resource = graph.resources.at(read.input.resource);
+            const auto& desc = Buffer(graph, read);
+            constexpr auto stages = rhi::PipelineStage::VertexShader | kComputeRead.stage;
+            Require(resource.origin == rg::ResourceOrigin::Imported &&
+                        (desc.usage & rhi::BufferUsage::ShaderRead) ==
+                            rhi::BufferUsage::ShaderRead &&
+                        std::ranges::any_of(graph.exports,
+                                            [&](const auto& out)
+                                            {
+                                                return out.mode == rg::AccessMode::Read &&
+                                                       out.use ==
+                                                           rg::AccessUse{rg::Usage::ShaderResource,
+                                                                         stages} &&
+                                                       SameContents(read, out);
+                                            }),
+                    "Work lost the final shared scene range or version");
+            if (!read.input.version)
+            {
+                Require(
+                    !resource.initial.ranges.empty() &&
+                        std::ranges::all_of(resource.initial.ranges,
+                                            [](const auto& range)
+                                            {
+                                                return range.contentRevision && range.gpu &&
+                                                       std::ranges::any_of(
+                                                           range.gpu->visible, [](auto scope)
+                                                           { return Covers(scope, kComputeRead); });
+                                            }),
+                    "Imported scene data was not visible to compute");
+                return;
+            }
+            // A geometry update can leave untouched intervals from a clear or prior submission.
+            const auto latest =
+                std::ranges::find(read.sources, read.input.version, &rg::ContentSource::version);
+            Require(latest != read.sources.end() && latest->producer &&
+                        (!storage || graph.passes.at(*latest->producer).name == "Upload geometry"),
+                    "Missing writer of the final scene version");
+            CheckBarrier(snapshot, read, *latest->producer, reader,
+                         storage ? kCopyWrite : kComputeUav, kComputeRead);
+        }
+
         void CheckInputs(const SceneGraphDiagnostics& snapshot, const ScenePublishReceipt& receipt,
                          const rg::RecordedCommand& command, uint64_t draws)
         {
@@ -351,13 +400,20 @@ namespace origo::render::test
                             input.sources.front().version == input.input.version &&
                             input.sources.front().range == input.ranges.at(0),
                         "Generation did not bind the frozen root and every scene table");
-                Buffer(snapshot.graph, input);
                 if (i && receipt.uploadCounts[i - 1])
                 {
                     Require(input.input.version > 0 && input.sources.front().producer &&
                                 snapshot.graph.passes.at(*input.sources.front().producer)
                                     .name.starts_with("Scatter scene table"),
                             "Generation did not read the scattered table");
+                }
+                if (i)
+                {
+                    CheckSceneVisibility(snapshot, input, command.pass, false);
+                }
+                else
+                {
+                    Buffer(snapshot.graph, input);
                 }
                 if (draws)
                 {
@@ -366,8 +422,25 @@ namespace origo::render::test
             }
         }
 
-        void CheckSceneReads(const SceneGraphDiagnostics& snapshot, rg::PassIndex consume,
-                             bool uploaded)
+        void CheckSharedView(const SceneGraphDiagnostics& snapshot, rg::PassIndex reference,
+                             rg::PassIndex other)
+        {
+            for (const auto name : kViewResources)
+            {
+                const auto& expected = Access(snapshot.graph, reference, name);
+                const auto& input = Access(snapshot.graph, other, name);
+                Require(SameContents(expected, input) && input.use == expected.use &&
+                            input.mode == rg::AccessMode::Read && !input.output,
+                        "Work dispatches must read the same frozen view and scattered tables");
+                if (input.use == kSrv)
+                {
+                    CheckSceneVisibility(snapshot, input, other, false);
+                }
+            }
+        }
+
+        void CheckGeometryRead(const SceneGraphDiagnostics& snapshot, rg::PassIndex consume,
+                               bool uploaded)
         {
             const auto& graph = snapshot.graph;
             const auto& geometry = Access(graph, consume, "Scene geometry");
@@ -375,52 +448,7 @@ namespace origo::render::test
                         !geometry.output && (geometry.input.version != 0) == uploaded,
                     "Consumption did not read the current geometry storage");
             CheckRasterInput(snapshot, geometry);
-            // Geometry may include untouched intervals from the clear or a prior submission.
-            // Its final version, like each table, is exported for both shader stages.
-            for (size_t i = 1; i <= kViewInputs; ++i)
-            {
-                const bool storage = i == kViewInputs;
-                const auto& read = storage ? geometry : Access(graph, consume, kViewResources[i]);
-                const auto& resource = graph.resources.at(read.input.resource);
-                const auto& desc = Buffer(graph, read);
-                constexpr auto stages = rhi::PipelineStage::VertexShader | kComputeRead.stage;
-                Require(resource.origin == rg::ResourceOrigin::Imported &&
-                            (desc.usage & rhi::BufferUsage::ShaderRead) ==
-                                rhi::BufferUsage::ShaderRead &&
-                            std::ranges::any_of(
-                                graph.exports,
-                                [&](const auto& out)
-                                {
-                                    return out.mode == rg::AccessMode::Read &&
-                                           out.use ==
-                                               rg::AccessUse{rg::Usage::ShaderResource, stages} &&
-                                           SameContents(read, out);
-                                }),
-                        "Consumer lost the final shared scene range or version");
-                if (!read.input.version)
-                {
-                    Require(!resource.initial.ranges.empty() &&
-                                std::ranges::all_of(
-                                    resource.initial.ranges,
-                                    [](const auto& range)
-                                    {
-                                        return range.contentRevision && range.gpu &&
-                                               std::ranges::any_of(
-                                                   range.gpu->visible, [](auto scope)
-                                                   { return Covers(scope, kComputeRead); });
-                                    }),
-                            "Imported scene data was not visible to compute");
-                    continue;
-                }
-                const auto latest = std::ranges::find(read.sources, read.input.version,
-                                                      &rg::ContentSource::version);
-                Require(
-                    latest != read.sources.end() && latest->producer &&
-                        (!storage || graph.passes.at(*latest->producer).name == "Upload geometry"),
-                    "Missing writer of the final scene version");
-                CheckBarrier(snapshot, read, *latest->producer, consume,
-                             storage ? kCopyWrite : kComputeUav, kComputeRead);
-            }
+            CheckSceneVisibility(snapshot, geometry, consume, true);
         }
 
         struct Consumption
@@ -483,8 +511,8 @@ namespace origo::render::test
                                            "Work diagnostics", itemData},
                                           true)
                                      .pass;
-            CheckSharedView(graph, append, consume);
-            CheckSceneReads(snapshot, consume, raster.geometryUploads != 0);
+            CheckSharedView(snapshot, append, consume);
+            CheckGeometryRead(snapshot, consume, raster.geometryUploads != 0);
             const auto& geometry = Access(graph, consume, "Scene geometry");
             const auto& list = Access(graph, consume, name);
             const auto& bucket = Access(graph, consume, "Work bucket");
@@ -587,7 +615,7 @@ namespace origo::render::test
                 Dispatch(snapshot, "Finalize work", 1, {"Work counts", "Work bucket"}).pass;
             if (build)
             {
-                CheckSharedView(graph, build->pass, append);
+                CheckSharedView(snapshot, build->pass, append);
             }
             const auto& list = Access(graph, append, listName);
             Require(list.mode == rg::AccessMode::ReadWrite && list.use == kUav &&
@@ -835,15 +863,23 @@ namespace origo::render::test
         }
         const auto ordinary = WorkBudget{maps, capacity}.ConsumptionBytes();
         const auto extra =
-            trace ? kReservationBytes * recordedInstances + kLoadBytes * capacity + kCheckBytes : 0;
-        Require(!receipt.uploadBytes && dispatches == 7 && buffers == (trace ? 8u : 6u) &&
-                    gpuBytes == ordinary + extra && copies == (readback ? (trace ? 8 : 6) : 0) &&
-                    copyBytes == (readback ? gpuBytes : 0),
+            trace ? WorkBudget{maps, capacity, recordedInstances}.TracedBytes() - ordinary : 0;
+        const auto publicCopies = DetailedCopies(capacity);
+        const auto traceCopies = trace ? 1u + (capacity != 0) : 0u; // Reservations, then loads.
+        const auto expectedCopies = publicCopies + traceCopies;
+        // At C=0, Append still binds a one-item physical list. It is never copied.
+        const auto dummy = capacity == 0;
+        Require(!receipt.uploadBytes && dispatches == DetailedDispatches(capacity) &&
+                    buffers == expectedCopies + dummy &&
+                    gpuBytes == ordinary + extra + (dummy ? kItemBytes : 0) &&
+                    copies == (readback ? expectedCopies : 0) &&
+                    copyBytes == (readback ? ordinary + extra : 0),
                 "Resident work recording conflated public and test-only storage or copies");
         std::cout << std::format("{} buffers={} gpuBytes={} copies={} copyBytes={} "
                                  "baseCopies={} baseBytes={} extraCopies={} extraBytes={}\n",
-                                 label, buffers, gpuBytes, copies, copyBytes, readback ? 6 : 0,
-                                 readback ? ordinary : 0, trace ? 2 : 0, extra);
+                                 label, buffers, gpuBytes, copies, copyBytes,
+                                 readback ? publicCopies : 0, readback ? ordinary : 0,
+                                 readback ? traceCopies : 0, readback ? extra : 0);
     }
 
     void CheckStatisticsGraph(const SceneViewReceipt& frame, uint32_t instances, uint32_t maps,

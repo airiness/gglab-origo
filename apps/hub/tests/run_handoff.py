@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "apps/sandbox/tests"))
 sys.path.insert(0, str(ROOT / "apps/viewer/tests"))
 sys.path.insert(0, str(ROOT))
 from win32_sandbox_window import SandboxWindow, bind, check
+from courtyard_reference import verify_courtyard_data
 from run_courtyard_capture import VIEW_FIELDS, adapter_id, verify_view
 from run_window_check import Driver
 from viewer_test_support import PREFIX, validation_evidence, verify_work
@@ -70,6 +71,7 @@ def verify_overview(records, backend):
     for work in delivered:
         frame = frames[work["sequence"]]
         verify_view(frame, "overview")
+        verify_courtyard_data(work, "overview")
         require(not frame["animationPlaying"] and frame["rasterDraws"] == 25
                 and work["inspection"] == "Detailed"
                 and work["testedInstances"] == work["passedInstances"] == 9

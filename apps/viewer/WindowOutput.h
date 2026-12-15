@@ -3,6 +3,7 @@
 #include <origo/app/WindowSubmission.h>
 #include <origo/render/SceneSession.h>
 
+#include <functional>
 #include <memory>
 
 namespace origo::viewer
@@ -28,8 +29,10 @@ namespace origo::viewer
     class WindowOutput
     {
     public:
-        WindowOutput(rhi::Device& device, rhi::Swapchain& swapchain)
-            : m_Swapchain(swapchain), m_Submission(device, swapchain, "Viewer")
+        using Report = std::function<void(const OutputSubmission&)>;
+        WindowOutput(rhi::Device& device, rhi::Swapchain& swapchain, Report report = {})
+            : m_Swapchain(swapchain), m_Submission(device, swapchain, "Viewer"),
+              m_Report(std::move(report))
         {
         }
 
@@ -51,6 +54,7 @@ namespace origo::viewer
     private:
         rhi::Swapchain& m_Swapchain;
         app::WindowSubmission m_Submission;
+        Report m_Report;
         std::optional<render::SceneColor> m_Color;
         std::unique_ptr<OutputSubmission> m_Last;
         std::optional<uint64_t> m_SceneSequenceWithoutOutput;

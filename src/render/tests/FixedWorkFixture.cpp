@@ -48,9 +48,10 @@ namespace origo::render::test
         return detail::SceneSessionTestAccess::Gpu(session);
     }
 
-    std::shared_ptr<const ConsumptionInputs> CaptureDetailedInputs(const SceneSession& session)
+    std::shared_ptr<const ConsumptionInputs> CaptureDetailedInputs(const SceneSession& session,
+                                                                   bool cull)
     {
-        return CaptureConsumptionInputs(detail::SceneSessionTestAccess::Read(session), true);
+        return CaptureConsumptionInputs(detail::SceneSessionTestAccess::Read(session), cull);
     }
 
     FrustumInputs CaptureFrustumInputs(const SceneSession& session)

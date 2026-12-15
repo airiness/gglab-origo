@@ -3,6 +3,7 @@
 #include "OffscreenCheck.h"
 #include "SceneShaders.h"
 #include "ViewerError.h"
+#include "ViewerScene.h"
 #include "WindowHost.h"
 
 #include <origo/core/Require.h>
@@ -197,6 +198,15 @@ namespace origo::viewer
             core::Require(!options.window.animationTime ||
                               (!options.action && options.window.courtyard && !options.window.shot),
                           "--animation-time requires an interactive courtyard");
+            const auto maps =
+                options.window.courtyard ? kCourtyardMapCapacity : kFixtureMapCapacity;
+            if (work.request && work.request->capacity > maps)
+            {
+                throw std::runtime_error(
+                    std::format("--geometry-work capacity {} exceeds the {} limit of {}",
+                                *work.request->capacity,
+                                options.window.courtyard ? "courtyard" : "raster fixture", maps));
+            }
             return options;
         }
 

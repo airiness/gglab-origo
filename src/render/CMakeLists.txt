@@ -114,6 +114,8 @@ else()
         tests/SceneGpuTests.cpp tests/shaders/programs.json tests/shaders/ReadSceneTableWords.slang
         tests/shaders/TableReadbackLayout.h tests/shaders/GeometryProbeLayout.h
         tests/FixedWorkFixture.cpp tests/WorkGraphChecks.cpp tests/WorkGraphChecks.h
+        tests/BufferDependency.cpp tests/BufferDependency.h
+        tests/WorkDispatchChecks.cpp tests/WorkDispatchChecks.h
         tests/WorkEvidence.cpp tests/WorkEvidence.h
         tests/WorkPrograms.cpp tests/WorkPrograms.h tests/WorkReadbackIds.h tests/SceneShaderFixture.h
         tests/ConsumptionReference.cpp tests/ConsumptionReference.h

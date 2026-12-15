@@ -19,6 +19,8 @@ namespace origo::viewer
     struct WorkOutput
     {
         uint64_t colorRevision;
+        uint64_t scene;
+        uint64_t sequence;
         std::optional<rhi::SyncPoint> point{};
     };
 
@@ -38,6 +40,7 @@ namespace origo::viewer
         {
         }
 
+        // Accept the publication before surfacing an independent batch diagnostic.
         WorkOutput* Track(const render::SceneViewReceipt& frame, const render::SceneViewDesc& view,
                           const std::optional<render::GeometryWorkRequest>& request);
         [[nodiscard]] render::ScenePollResult Poll(render::SceneSession& session);

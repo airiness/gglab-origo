@@ -72,12 +72,10 @@ namespace origo::viewer
 
     ViewerScene ViewerScene::CreateCourtyard(double animationTime)
     {
-        constexpr uint32_t kInstances = 9;
         constexpr uint32_t kMeshes = 5;
         constexpr uint32_t kMaterials = 8;
-        constexpr uint32_t kSectionInstances = 25;
-        auto scene =
-            Take(render::RenderScene::Create({kInstances, kMeshes, kMaterials, kSectionInstances}));
+        auto scene = Take(render::RenderScene::Create(
+            {kCourtyardInstances, kMeshes, kMaterials, kCourtyardMapCapacity}));
         std::vector<SceneMaterial> materials;
         materials.reserve(kMaterials);
         const auto addMaterial = [&](const char* label, glm::vec3 color)
@@ -101,7 +99,7 @@ namespace origo::viewer
         const auto block = AddMesh(scene, MakeCube(1.4f), {sand, gold, gold, clay, sand, gold});
         const auto orb = AddMesh(scene, MakeSphere(0.84f, 32, 16), {porcelain});
         std::vector<SceneInstance> instances;
-        instances.reserve(kInstances);
+        instances.reserve(kCourtyardInstances);
         const auto place = [&](Mesh mesh, std::string_view name, const char* label,
                                const glm::mat4& transform,
                                std::optional<render::MaterialOverride> accent = {})

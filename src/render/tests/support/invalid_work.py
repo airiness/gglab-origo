@@ -48,8 +48,25 @@ def compile_invalid_append(shaderc, backend, configuration, fault, scratch):
                            "AppendWork.slangh", *FAULTS[fault])
 
 
-if __name__ == "__main__":
-    shaderc, config, executable, backend, shaders = sys.argv[1:]
+def check_visibility(shaderc, config, executable, backend, shaders):
+    # Both faults preserve Success, every item key and all counts.
+    with tempfile.TemporaryDirectory(prefix="origo-invalid-visibility-") as scratch:
+        root = Path(scratch)
+        isolated = shutil.copytree(shaders, root / "scene")
+        site = "query.check.status = status;"
+        for field, change in (("mapSlot", "query.check.mapSlot = 0;"),
+                              ("worldPosition", "query.check.worldPosition.x += 5;")):
+            program = compile_variant(shaderc, backend, config, root / field, "ConsumeWork.slang",
+                                      site, change + "\n    " + site)
+            shutil.copyfile(program, isolated / program.name)
+            result = subprocess.run([executable, "geometry-" + backend, isolated],
+                                    timeout=45, stderr=subprocess.PIPE, text=True, errors="replace")
+            print(result.stderr, end="")
+            if result.returncode != 1 or "Sequence 2 check[" not in result.stderr or f"].{field}:" not in result.stderr:
+                raise RuntimeError(f"Expected rejection of {field} in the delayed observation")
+
+
+def check_consumer(shaderc, config, executable, backend, shaders):
     # First confirm that a single bad query is delivered with complete evidence.
     with tempfile.TemporaryDirectory(prefix="origo-invalid-consumer-") as scratch:
         root = Path(scratch)
@@ -78,3 +95,10 @@ if __name__ == "__main__":
         isolated = shutil.copytree(shaders, root / "scene")
         shutil.copyfile(fixed, isolated / fixed.name)
         expect_rejection(isolated, consumer, b"False cull:")
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--visibility":
+        check_visibility(*sys.argv[2:])
+    else:
+        check_consumer(*sys.argv[1:])

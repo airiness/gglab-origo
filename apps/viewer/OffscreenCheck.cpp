@@ -421,7 +421,11 @@ namespace origo::viewer
                                                   .geometryWork = work});
                 if (auto* receipt = std::get_if<render::SceneViewReceipt>(&result))
                 {
-                    CheckObservations(receipt->publication);
+                    // With a history, Track owns this check and must first register the group.
+                    if (!history)
+                    {
+                        CheckObservations(receipt->publication);
+                    }
                     return std::move(*receipt);
                 }
                 const auto error = std::get<render::SceneSessionError>(std::move(result));
@@ -851,9 +855,10 @@ namespace origo::viewer
                                         uint32_t capacity)
         {
             // All nine instances are visible in every fixed capture, including the edited shot.
-            constexpr uint32_t kSections = 25;
+            constexpr auto kSections = kCourtyardMapCapacity;
             const auto effective = std::min(kSections, capacity);
-            return stats.testedInstances == 9 && stats.passedInstances == 9 &&
+            return stats.testedInstances == kCourtyardInstances &&
+                   stats.passedInstances == kCourtyardInstances &&
                    stats.requestedCount == kSections && stats.effectiveCount == effective &&
                    stats.droppedCount == kSections - effective &&
                    stats.overflow == (effective < kSections ? 1u : 0u) && !stats.numericFallbacks &&
@@ -872,7 +877,7 @@ namespace origo::viewer
                           "Unexpected work inspection");
             const auto& stats =
                 data ? data->statistics : std::get<render::GeometryWorkStatistics>(result.value);
-            core::Require(result.materialMapCapacity == 25 &&
+            core::Require(result.materialMapCapacity == kCourtyardMapCapacity &&
                               stats.observedSequence == result.publication.sequence &&
                               MatchesCourtyardStatistics(stats, result.capacity),
                           "Invalid courtyard statistics");
@@ -911,6 +916,9 @@ namespace origo::viewer
                           CourtyardShot shot, const std::filesystem::path& image,
                           const WorkOptions& options)
     {
+        constexpr uint64_t kExactFitBytes = 74'944;
+        constexpr uint64_t kUndersizedBytes = kExactFitBytes - 16;
+        constexpr uint64_t kDirectoryBytes = 160;
         const auto time = GetShotTime(shot);
         auto scene = ViewerScene::CreateCourtyardForShot(shot);
         auto view = OrbitCamera::ForCourtyardShot(shot).GetView(kCourtyardShotExtent);
@@ -931,12 +939,12 @@ namespace origo::viewer
                     core::Require(
                         cause && error->kind == render::SceneSessionErrorKind::InvalidWork &&
                             cause->reason == render::SceneResidencyFailure::InsufficientCapacity &&
-                            cause->before.freeBytes == 74'768 && !cause->waitFor &&
-                            !after.publishedRevision && after.sequence == 0 &&
+                            cause->before.freeBytes == kUndersizedBytes - kDirectoryBytes &&
+                            !cause->waitFor && !after.publishedRevision && after.sequence == 0 &&
                             before.acceptedRevision == after.acceptedRevision,
                         "An undersized courtyard must reject the entire candidate");
                 },
-                74'928);
+                kUndersizedBytes);
         }
         std::vector<std::byte> reference;
         auto& queue = device.GetGraphicsQueue();
@@ -986,8 +994,8 @@ namespace origo::viewer
                                 frame.raster.geometryUploadBytes == 74'664 &&
                                 frame.raster.geometrySectionBytes == 96 &&
                                 frame.raster.geometryPaddingBytes == 24 &&
-                                frame.raster.geometryDirectoryBytes == 160 &&
-                                frame.raster.geometryClearBytes == 74'944 &&
+                                frame.raster.geometryDirectoryBytes == kDirectoryBytes &&
+                                frame.raster.geometryClearBytes == kExactFitBytes &&
                                 frame.raster.geometryClearDispatches == 1 &&
                                 frame.raster.draws == 25 && frame.raster.triangles == 4250,
                             "Unexpected initial courtyard storage or draw counts");
@@ -1023,7 +1031,7 @@ namespace origo::viewer
                     Emit(record);
                 }
             },
-            74'944, options.Budget(), &history);
+            kExactFitBytes, options.Budget(), &history);
         std::vector<std::byte> rgb;
         rgb.reserve(reference.size() / 4 * 3);
         for (size_t i = 0; i < reference.size(); i += 4)

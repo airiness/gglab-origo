@@ -14,6 +14,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sandbox" / "tests"))
 from win32_sandbox_window import SandboxWindow, bind, check
 
+from courtyard_reference import AMBER, FIXED, INSTANCES, verify_pose
 from viewer_test_support import (
     PREFIX, add_work_options, artifact_hashes, require, validation_environment, validation_evidence,
     verify_work, work_options, work_request,
@@ -515,6 +516,26 @@ class Driver:
                 "missing successful Viewer shutdown")
 
 
+def verify_interactive_work(records, delivered):
+    frames = {frame["sequence"]: frame for frame in records if frame["event"] == "window-publication"}
+    original = min(frame["revision"] for frame in frames.values())
+    amber_revisions = set()
+    for item in delivered:
+        frame = frames[item["sequence"]]
+        revision = frame["revision"]
+        # The driver changes only Amber X, then enables rotation around the new center.
+        phase = frame["animationPhaseSeconds"]
+        verify_pose(item, phase, (5, 1.51, -0.15) if revision != original else None)
+        if item["inspection"] == "Detailed" and item["capacity"] == len(FIXED):
+            sections = {c["sectionIndex"] for c in item["checks"] if c["instanceSlot"] == AMBER}
+            require(sections == set(range(len(INSTANCES[AMBER][1]))), "missing Amber consumption")
+            if phase == 0:
+                amber_revisions.add(revision)
+    if delivered and delivered[0]["inspection"] == "Detailed" and delivered[0]["capacity"] == len(FIXED):
+        require({original, original + 1} <= amber_revisions,
+                "missing full-capacity Amber observations before and after the edit")
+
+
 def run(args):
     viewer = args.viewer.resolve()
     output = args.output.resolve()
@@ -535,7 +556,9 @@ def run(args):
             driver = Driver(child, reader, args.window_pixels)
             try:
                 driver.drive(args.backend, args.courtyard, args.geometry_work)
-                verify_work(driver.records, args.geometry_work)
+                delivered = verify_work(driver.records, args.geometry_work)
+                if args.courtyard:
+                    verify_interactive_work(driver.records, delivered)
             finally:
                 if child.poll() is None:
                     try:

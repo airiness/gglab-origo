@@ -206,9 +206,45 @@ namespace origo::render::test
         std::cout << "Statistics accepted early copy visibility and combined shader stages\n";
     }
 
+    void CheckLateTableVisibility(SceneViewReceipt frame, uint32_t maps)
+    {
+        const auto original = std::get<std::shared_ptr<const SceneGraphDiagnostics>>(
+            frame.publication.graphDiagnostics);
+        auto trial = std::make_shared<SceneGraphDiagnostics>(*original);
+        frame.publication.graphDiagnostics = std::shared_ptr<const SceneGraphDiagnostics>(trial);
+        const auto build = WorkPass(*trial, "Build fixed work");
+        const auto consume = WorkPass(*trial, "Consume work");
+        const auto& resources = trial->graph.resources;
+        const auto it = std::ranges::find(resources, "instances", &rg::PlannedResource::name);
+        Require(it != resources.end(), "Missing instances table");
+        const auto id = static_cast<rg::ResourceIndex>(it - resources.begin());
+        const auto& inputs = trial->graph.passes.at(build).accesses;
+        const auto input = std::ranges::find_if(inputs, [&](const auto& read)
+                                                { return read.input.resource == id; });
+        Require(input != inputs.end(), "Missing Build table read");
+        constexpr rhi::AccessScope srv{rhi::PipelineStage::ComputeShader, rhi::Access::ShaderRead};
+        const WorkDependency edge{id, input->sources.at(0).producer.value(), build, kWorkUav, srv};
+        auto& barriers = trial->run.barriers;
+        const auto early =
+            std::ranges::find_if(barriers,
+                                 [&](const auto& entry)
+                                 {
+                                     return entry.barrier.resource == id &&
+                                            entry.barrier.destination.access == srv.access &&
+                                            entry.barrier.source == kWorkUav;
+                                 });
+        Require(early != barriers.end(), "Missing original instance visibility");
+        auto late = *early;
+        early->barrier.destination.stage = rhi::PipelineStage::VertexShader;
+        late.barrier.beforePass = consume;
+        late.barrier.destination = srv;
+        barriers.push_back(std::move(late));
+        ExpectDependencyFailure(edge, [&] { CheckDetailedGraph(frame, 1, maps, maps); });
+    }
+
     void CheckDetailedMutations(SceneViewReceipt frame, uint32_t maps, uint32_t capacity)
     {
-        const auto& original = std::get<std::shared_ptr<const SceneGraphDiagnostics>>(
+        const auto original = std::get<std::shared_ptr<const SceneGraphDiagnostics>>(
             frame.publication.graphDiagnostics);
         auto trial = std::make_shared<SceneGraphDiagnostics>(*original);
         frame.publication.graphDiagnostics = std::shared_ptr<const SceneGraphDiagnostics>(trial);
@@ -233,6 +269,10 @@ namespace origo::render::test
         };
         const auto list = edge("Compact work", append, consume, srv);
         const auto diagnostics = edge("Work diagnostics", append, consume);
+        auto& plan = trial->graph.synchronization;
+        const auto savedPlan = std::exchange(plan, {});
+        ExpectDependencyFailure(edge("Fixed geometry work", fixed, build), check);
+        plan = savedPlan;
         const auto challenge = [&](const WorkDependency& dependency)
         {
             // Remove just this recorded edge, leaving the synchronization plan intact.
@@ -242,6 +282,20 @@ namespace origo::render::test
             const auto next = barriers.erase(it);
             ExpectDependencyFailure(dependency, check);
             barriers.insert(next, std::move(saved));
+
+            // Exercise the plan and its precise access links separately from the recording.
+            const auto& recorded = Barrier(*trial, dependency)->barrier;
+            const auto found =
+                std::ranges::find(plan.barriers, recorded.hazards, &rg::PlannedBarrier::hazards);
+            Require(found != plan.barriers.end(), "Missing original planned barrier");
+            auto& planned = *found;
+            const auto links = std::exchange(planned.hazards, {});
+            ExpectDependencyFailure(dependency, check);
+            planned.hazards = links;
+            auto& hazard = plan.hazards.at(links.at(0));
+            ++hazard.later.access;
+            ExpectDependencyFailure(dependency, check);
+            --hazard.later.access;
 
             // Conversely, valid visibility for the right allocation cannot redeem a stale
             // version or a source from the wrong writer.
@@ -342,6 +396,16 @@ namespace origo::render::test
         {
             auto& accesses = reordered->graph.passes.at(pass).accesses;
             std::ranges::reverse(accesses);
+            for (auto& hazard : reordered->graph.synchronization.hazards)
+            {
+                for (auto* location : {&hazard.earlier, &hazard.later})
+                {
+                    if (location->boundary == rg::Boundary::Pass && location->index == pass)
+                    {
+                        location->access = accesses.size() - 1 - location->access;
+                    }
+                }
+            }
             for (auto& command : reordered->run.commands)
             {
                 if (command.pass == pass)

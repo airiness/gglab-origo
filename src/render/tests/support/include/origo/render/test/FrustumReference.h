@@ -59,7 +59,7 @@ namespace origo::render::test
 
     [[nodiscard]] FrustumInputs CaptureFrustumInputs(const SceneSession& session);
     [[nodiscard]] std::shared_ptr<const ConsumptionInputs>
-    CaptureDetailedInputs(const SceneSession& session);
+    CaptureDetailedInputs(const SceneSession& session, bool cull = true);
     void CheckDetailedContents(const FrustumInputs& frozen, const ConsumptionInputs& geometry,
                                GeometryWorkResult result);
     [[nodiscard]] FrustumPlanes EvaluateCorners(const FrustumInstance& instance,

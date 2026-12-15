@@ -31,6 +31,8 @@ apply to windows and `--capture-offscreen`. In a window, the Statistics or Detai
 toggles requests. The panel shows the latest submission separately from the last delivery.
 Only the effective prefix was consumed. A missing instance after truncation does not prove
 culling. Neither truncation nor a skipped observation changes the direct draws.
+Explicit capacity cannot exceed the scene's material map capacity: 25 for the courtyard
+or 4 for the raster fixture. The Viewer checks this before opening the window.
 
 `--work-budget <bytes>` limits outstanding work readbacks (two groups, 96 bytes for statistics
 or 8192 bytes for Detailed by default). On a fixed `--courtyard-shot`, add
@@ -87,6 +89,9 @@ Add `--courtyard` to either Python command, with a fresh output directory, to ve
 courtyard. The checker starts it at a fixed pose to check shared mesh residency, the ring opening,
 and lit and unlit section colors. Then it edits the amber block, plays and pauses the animation,
 and checks that the GPU pose follows the same instance without re-uploading geometry.
+Add `--geometry-work detailed:auto` to verify every consumed section against the original
+geometry and the pose of its submission, including all six Amber sections before and after
+the edit. With `detailed:8` the checker verifies only the retained prefix.
 
 Pass `--offscreen-check` to run the fixed GPU scene sequence without a window.
 
@@ -136,6 +141,8 @@ Capture the fixed 960 × 720 courtyard views from both an actual Win32 client an
 composite. `overview` uses the front oblique camera at 0 seconds. `reverse` uses a higher view
 from the other side at 2 seconds. `reverse-edited` keeps that camera and time and moves only the
 amber block off its plinth. The window shot has no overlay, camera input, or live animation.
+The native capture checks submission, delivery, counts and array sizes. Use the Python
+capture runner for an independent comparison of each triangle, material and vertex position.
 
 ```powershell
 $viewer = "build/viewer-standalone/Develop/origo-viewer.exe"

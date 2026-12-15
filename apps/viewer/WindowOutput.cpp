@@ -55,7 +55,10 @@ namespace origo::viewer
         core::Require(ranges.size() == 1 && ranges.front().contentRevision &&
                           *ranges.front().contentRevision == view.color.GetContentRevision(),
                       "Output did not import the submitted Scene Color revision");
-        core::Require(!work || work->colorRevision == view.color.GetContentRevision(),
+        core::Require(!work ||
+                          (work->scene == publication.sceneId &&
+                           work->sequence == publication.sequence &&
+                           work->colorRevision == view.color.GetContentRevision() && !work->point),
                       "Work observation names a different Scene Color");
         auto pending = std::make_unique<OutputSubmission>(
             OutputSubmission{publication.sceneId,
@@ -106,6 +109,11 @@ namespace origo::viewer
             if (const auto status = m_Submission.Settle())
             {
                 m_Last->presentation = status;
+                // A retry may succeed during shutdown, after the final window tick.
+                if (m_Report)
+                {
+                    m_Report(*m_Last);
+                }
             }
         }
         catch (...)

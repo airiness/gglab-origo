@@ -1,6 +1,7 @@
 #include "DetailedBudgetTests.h"
 
 #include "WorkBarrierTests.h"
+#include "WorkDispatchChecks.h"
 #include "WorkGraphChecks.h"
 #include "WorkReadbackIds.h"
 #include "WorkReadbackScript.h"
@@ -215,12 +216,19 @@ namespace origo::render::test
             Fixture f(shaders, {WorkBudget{kMapSlots, 65}.ConsumptionBytes(), 1}, kMapSlots);
             const auto revision = f.Submit(std::nullopt, Status::None).publication.revision;
             const auto& backend = f.backend;
-            for (const auto capacity : {65u, 64u, 0u})
+            for (const auto [capacity, cull] : {std::pair{65u, true},
+                                                {64u, true},
+                                                {8u, true},
+                                                {7u, true},
+                                                {7u, false},
+                                                {0u, true}})
             {
                 const GeometryWorkRequest request{.inspection = GeometryWorkInspection::Detailed,
+                                                  .frustumCulling = cull,
                                                   .capacity = capacity};
                 const auto sequence = f.session->GetState().sequence + 1;
                 const auto maps = backend.GetMapAttempts();
+                std::optional<ResidentWorkInputs> observed;
                 for (const auto status : {Status::Submitted, Status::BudgetFull})
                 {
                     const auto waits = backend.GetWaitAttempts();
@@ -236,24 +244,37 @@ namespace origo::render::test
                                 backend.GetBeginAttempts() == begins + 1 &&
                                 backend.GetSubmitAttempts() == submissions + 1 &&
                                 backend.GetLastSubmittedValue() == receipt.point.GetValue() &&
-                                backend.GetDispatchAttempts() == dispatches + (capacity ? 7 : 5),
+                                backend.GetDispatchAttempts() ==
+                                    dispatches + DetailedDispatches(capacity),
                             "Detailed compute waited, mapped, re-recorded or split a submission");
                     std::cout << "Resident Detailed sequence=" << receipt.sequence
-                              << " C=" << capacity << " submitted=" << (status == Status::Submitted)
+                              << " C=" << capacity << " cull=" << cull
+                              << " submitted=" << (status == Status::Submitted)
                               << " waits=" << backend.GetWaitAttempts() - waits
                               << " maps=" << backend.GetMapAttempts() - maps
                               << " begins=" << backend.GetBeginAttempts() - begins
                               << " submissions=" << backend.GetSubmitAttempts() - submissions
                               << " dispatches=" << backend.GetDispatchAttempts() - dispatches
                               << '\n';
+                    auto inputs = CheckWorkDispatches(backend, dispatches, shaders, receipt,
+                                                      kMapSlots, request);
+                    if (status == Status::Submitted)
+                    {
+                        observed.emplace(std::move(inputs));
+                    }
+                    else
+                    {
+                        Require(observed == inputs,
+                                "BudgetFull changed the resident buffers or frozen view");
+                    }
+                    CheckResidentRecording(receipt, kMapSlots, capacity, status);
                     if (capacity == 65)
                     {
-                        CheckResidentRecording(receipt, kMapSlots, capacity, status);
                         CheckDetailedMutations(std::move(frame), kMapSlots, capacity);
                     }
                 }
                 f.Deliver({{sequence, request}});
-                Require(backend.GetMapAttempts() == maps + (capacity ? 6 : 4) &&
+                Require(backend.GetMapAttempts() == maps + DetailedCopies(capacity) &&
                             f.session->Poll().geometryWork.empty(),
                         "Expected one completed group and no mapping for BudgetFull");
             }
@@ -376,7 +397,7 @@ namespace origo::render::test
 
             // One group remains, but only 48 bytes fit until Poll delivers both groups.
             Fixture bytes(shaders, {kDetailedBytes + kStatisticsBytes, 2});
-            bytes.Submit(kDetailed, Status::Submitted);
+            CheckLateTableVisibility(bytes.Submit(kDetailed, Status::Submitted), kMaps);
             bytes.Submit(kDetailed, Status::BudgetFull, Probe::Submitted);
             bytes.Submit(kStatistics, Status::Submitted, Probe::Submitted);
             bytes.Deliver({{1}, {3, kStatistics}}, {2, 3});

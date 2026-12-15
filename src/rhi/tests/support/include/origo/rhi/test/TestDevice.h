@@ -3,10 +3,31 @@
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Swapchain.h>
 
+#include <string>
 #include <vector>
 
 namespace origo::rhi::test
 {
+    struct RecordedDescriptor
+    {
+        DescriptorKind kind;
+        uint32_t index;
+        uint64_t resource;
+        BufferRange range;
+        uint32_t strideBytes;
+    };
+
+    struct RecordedDispatch
+    {
+        std::array<uint32_t, 3> groups;
+        std::array<uint32_t, 3> threadGroupSize;
+        std::string entryPoint;
+        std::vector<std::byte> bytecode;
+        std::vector<std::byte> push;
+        std::vector<std::byte> constants;
+        std::vector<RecordedDescriptor> descriptors;
+    };
+
     // Keeps the scripted backend alive while the public device and its children are in use.
     class TestDevice
     {
@@ -46,6 +67,7 @@ namespace origo::rhi::test
         [[nodiscard]] uint64_t GetLastSubmittedValue() const;
         [[nodiscard]] size_t GetSubmitAttempts() const;
         [[nodiscard]] size_t GetDispatchAttempts() const;
+        [[nodiscard]] RecordedDispatch GetRecordedDispatch(size_t index) const;
         [[nodiscard]] size_t GetBeginAttempts() const;
         [[nodiscard]] size_t GetWriteAttempts() const;
         [[nodiscard]] size_t GetWaitAttempts() const;

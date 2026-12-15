@@ -1,5 +1,6 @@
 #include "GeometryVisibilityTests.h"
 
+#include "BufferDependency.h"
 #include "SceneCancellation.h"
 #include "SceneGpu.h"
 #include "WorkReadbackIds.h"
@@ -7,6 +8,7 @@
 
 #include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
+#include <origo/render/test/FrustumReference.h>
 #include <origo/rhi/test/TestDevice.h>
 
 #include <algorithm>
@@ -136,28 +138,9 @@ namespace origo::render::test
             void CheckBarrier(rg::AccessLocation earlier, rg::AccessLocation later,
                               rg::HazardKind kind, Scope source, Scope destination) const
             {
-                const auto covers = [&](const rg::PlannedBarrier& barrier)
-                {
-                    if (barrier.resource != id || barrier.beforePass != later.index ||
-                        barrier.physicalRange != rg::ResourceRange{kStore} ||
-                        barrier.source != source || barrier.destination != destination)
-                    {
-                        return false;
-                    }
-                    return std::ranges::any_of(
-                        barrier.hazards,
-                        [&](size_t index)
-                        {
-                            const auto& hazard = sync.hazards.at(index);
-                            return hazard.kind == kind && hazard.resource == id &&
-                                   hazard.earlier == earlier && hazard.later == later &&
-                                   hazard.physicalRange == barrier.physicalRange;
-                        });
-                };
-                Require(
-                    std::ranges::any_of(sync.barriers, covers) &&
-                        std::ranges::any_of(run.barriers, covers, &rg::RecordedBarrier::barrier),
-                    "Missing planned or recorded whole-store geometry dependency");
+                const BufferDependency edge{id, kStore, earlier, later, kind, source, destination};
+                Require(edge.Find(sync, run),
+                        "Missing planned or recorded whole-store geometry dependency");
             }
 
             void CheckBindings(rg::AccessLocation location, rg::VersionId version,
@@ -347,15 +330,19 @@ namespace origo::render::test
             };
             auto scene = std::get<RenderScene>(RenderScene::Create({1, 4, 1, kCubeFaces}));
             const auto material = std::get<MaterialId>(scene.CreateMaterial({{1, 0, 0, 1}}));
-            const auto create = [&]
+            const auto create = [&](float scale)
             {
-                const auto cube = Cube();
+                auto cube = Cube();
+                for (auto& position : cube.positions)
+                {
+                    position *= scale;
+                }
                 const auto faces = Faces(material);
                 return std::get<GeometryId>(scene.CreateGeometry(
                     {kCubeVertices, kCubeTriangles, glm::vec3(-1), glm::vec3(1), faces},
                     {cube.positions, cube.triangleIndices, cube.normals}));
             };
-            const auto mesh = create();
+            const auto mesh = create(1);
             const auto instance = std::get<InstanceId>(scene.CreateInstance({mesh}));
             auto session = std::get<std::unique_ptr<SceneSession>>(
                 SceneSession::Create(device, scene, shaders, kStore.sizeBytes,
@@ -375,6 +362,9 @@ namespace origo::render::test
             const auto& geometry = Gpu::Geometry(gpu).state;
             const auto original = geometry.GetSnapshot();
             CheckContents(original, original.stateRevision, false);
+            const auto frozen = CaptureFrustumInputs(*session);
+            const auto inputs =
+                CaptureDetailedInputs(*session, kDetailed.geometryWork->frustumCulling);
             if (!cancel)
             {
                 CheckNarrowVisibility(gpu, device);
@@ -428,7 +418,7 @@ namespace origo::render::test
 
             const auto prior = geometry.GetSnapshot();
             const auto priorPoint = geometry.GetLastUse().value();
-            Require(!scene.SetInstanceGeometry(instance, create()),
+            Require(!scene.SetInstanceGeometry(instance, create(0.5f)),
                     "Could not stage the second cube");
             {
                 auto frame = std::get<SceneViewReceipt>(session->SubmitView(kDirect));
@@ -444,7 +434,11 @@ namespace origo::render::test
                 CheckContents(geometry.GetSnapshot(), original.stateRevision, true);
                 complete(frame.publication.point);
             }
-            const auto polled = session->Poll();
+            auto polled = session->Poll();
+            const auto finalRevision = geometry.GetSnapshot().stateRevision;
+            const auto finalPoint = geometry.GetLastUse().value();
+            Require(session->Close().canDestroy && (!backend || !backend->HasBackendViolations()),
+                    "Geometry visibility sequence did not settle");
             if (cancel)
             {
                 Require(polled.geometryWork.empty() && !backend->GetMapAttempts(),
@@ -455,27 +449,13 @@ namespace origo::render::test
                 Require(polled.geometryWork.size() == 1 &&
                             polled.geometryWork.front().publication.sequence == first.sequence + 1,
                         "Missing Detailed observation for B");
-                const auto& data = std::get<GeometryWorkDetails>(polled.geometryWork.front().value);
-                Require(data.statistics.effectiveCount == kCubeFaces &&
-                            data.statistics.observedSequence == first.sequence + 1,
+                auto& result = polled.geometryWork.front();
+                Require(result.capacity == kCubeFaces && !result.request.capacity &&
+                            std::get<GeometryWorkDetails>(result.value).statistics.effectiveCount ==
+                                kCubeFaces,
                         "B did not consume the original cube");
-                for (uint32_t i = 0; i < kCubeFaces; ++i)
-                {
-                    const auto& check = data.checks.at(i);
-                    Require(
-                        check.geometrySlot == mesh.GetSlot() &&
-                            check.geometryGeneration == mesh.GetGeneration() &&
-                            check.sectionIndex == i && check.materialSlot == material.GetSlot() &&
-                            check.index0 == i * kFaceVertices && check.index1 == check.index0 + 1 &&
-                            check.index2 == check.index0 + 2 &&
-                            check.status == GeometryWorkStatus::Success,
-                        "C changed B's original geometry or material");
-                }
+                CheckDetailedContents(frozen, *inputs, std::move(result));
             }
-            const auto finalRevision = geometry.GetSnapshot().stateRevision;
-            const auto finalPoint = geometry.GetLastUse().value();
-            Require(session->Close().canDestroy && (!backend || !backend->HasBackendViolations()),
-                    "Geometry visibility sequence did not settle");
             std::cout << "Geometry A -> " << (cancel ? "cancelled" : "submitted")
                       << " Detailed B -> partial C: state " << original.stateRevision << " -> "
                       << prior.stateRevision << " -> " << finalRevision << ", last use "
