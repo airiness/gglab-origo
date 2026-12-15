@@ -93,6 +93,19 @@ namespace origo::render::detail
                                    m_Programs.finalizeWork.GetHandle()};
     }
 
+    GeometryWork SceneGpu::GetGeometryWork(GeometryWorkRequest request) const
+    {
+        GeometryWork work{.compact = GetCompactWork(), .request = request};
+        if (request.inspection == GeometryWorkInspection::Detailed)
+        {
+            work.fixed.emplace(m_Programs.clearFixedWork.GetHandle(),
+                               m_Programs.buildFixedWork.GetHandle());
+            work.consumer.emplace(m_Programs.clearWorkChecks.GetHandle(),
+                                  m_Programs.consumeWork.GetHandle());
+        }
+        return work;
+    }
+
     SceneGpu::~SceneGpu()
     {
         [[maybe_unused]] const auto error = Close();
@@ -156,6 +169,14 @@ namespace origo::render::detail
              artifacts.finalizeWork.empty()))
         {
             return SceneError{SceneErrorKind::InvalidScene, operation, "geometryWorkShaders"};
+        }
+        if ((!artifacts.clearFixedWork.empty() || !artifacts.buildFixedWork.empty() ||
+             !artifacts.clearWorkChecks.empty() || !artifacts.consumeWork.empty()) &&
+            (artifacts.appendWork.empty() || artifacts.clearFixedWork.empty() ||
+             artifacts.buildFixedWork.empty() || artifacts.clearWorkChecks.empty() ||
+             artifacts.consumeWork.empty()))
+        {
+            return SceneError{SceneErrorKind::InvalidScene, operation, "detailedWorkShaders"};
         }
         if (info && kResidentDescriptors > info->resourceCapacity)
         {

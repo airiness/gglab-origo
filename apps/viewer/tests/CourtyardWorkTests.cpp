@@ -19,9 +19,9 @@ namespace
 {
     using namespace origo;
     using core::Require;
+    using render::GeometryWorkCheck;
     using render::test::FixedWorkMode;
     using render::test::ObservedWork;
-    using render::test::WorkSample;
     constexpr uint32_t kAmber = 4;
     constexpr uint32_t kEcho = 7;
     constexpr uint64_t kCourtyardStorageBytes = 74'944;
@@ -36,17 +36,17 @@ namespace
     static_assert(kConsumptionBytes == 3248 && kTracedBytes == 3744);
     static_assert(WorkBudget{kMaps, 0}.ConsumptionBytes() == 448);
 
-    const WorkSample& FindSample(const ObservedWork& work, uint32_t slot, uint32_t section)
+    const GeometryWorkCheck& FindSample(const ObservedWork& work, uint32_t slot, uint32_t section)
     {
         const auto prefix = std::span{work.checks}.first(work.compact->effectiveCount);
         const auto it = std::ranges::find_if(
-            prefix, [&](const WorkSample& sample)
+            prefix, [&](const GeometryWorkCheck& sample)
             { return sample.instanceSlot == slot && sample.sectionIndex == section; });
         Require(it != prefix.end(), "Missing courtyard consumption key");
         return *it;
     }
 
-    void LogSample(const WorkSample& sample)
+    void LogSample(const GeometryWorkCheck& sample)
     {
         const auto& p = sample.localPosition;
         const auto& w = sample.worldPosition;
@@ -261,7 +261,8 @@ namespace
     {
         const auto end = result.compact->effectiveCount;
         Require(end == 7 && old.instanceGeneration && old.geometryGeneration &&
-                    result.compact->list.at(end) == old && !result.checks.at(end).status &&
+                    result.compact->list.at(end) == old &&
+                    result.checks.at(end).status == render::GeometryWorkStatus::Unwritten &&
                     result.loads.at(end) == 1,
                 "Expected one extra read of an intact, previously valid item");
         for (size_t i = 0; i < result.loads.size(); ++i)
@@ -276,7 +277,8 @@ namespace
         {
             std::cout << "Expected retained-tail read failure: index=" << end
                       << " old=" << old.instanceSlot << ':' << old.sectionIndex
-                      << " loads=" << result.loads[end] << " status=" << result.checks[end].status
+                      << " loads=" << result.loads[end]
+                      << " status=" << static_cast<uint32_t>(result.checks[end].status)
                       << " guard intact: " << error.what() << '\n';
             return;
         }

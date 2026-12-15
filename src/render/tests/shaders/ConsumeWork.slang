@@ -1,10 +1,9 @@
 #include "FixedWorkLayout.h"
 #include "../../shaders/ConsumeWork.slangh"
 
-// Both variants resolve the list only here. Account for the exact index at the load site.
-uint LoadWorkItem(uint index, out SceneAbi::WorkItem item)
+uint LoadTestItem(uint index, out SceneAbi::WorkItem item)
 {
-    item = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkItem>(indices.items)[index];
+    item = LoadWorkItem(index);
 #if defined(ORIGO_TRACE_WORK_LOADS)
     let loads =
         OrigoBindless::ResolveStructuredUavUniform<SceneTestAbi::WorkLoad>(indices.itemData);
@@ -50,7 +49,7 @@ void consumeWork(uint3 thread: SV_DispatchThreadID)
         return;
     }
     SceneAbi::WorkItem item;
-    let previous = LoadWorkItem(index, item);
+    let previous = LoadTestItem(index, item);
 #if defined(ORIGO_TRACE_WORK_LOADS)
     let fault = indices.inspectionParameter;
     if (index == 0)
@@ -58,12 +57,12 @@ void consumeWork(uint3 thread: SV_DispatchThreadID)
         SceneAbi::WorkItem discarded;
         if (fault == SceneTestAbi::kFaultExtraLoad && effectiveCount < indices.capacity)
         {
-            LoadWorkItem(effectiveCount, discarded);
+            LoadTestItem(effectiveCount, discarded);
         }
         // Thread zero's first increment returns zero. Use that runtime value for a distinct load.
         if (fault == SceneTestAbi::kFaultDuplicateLoad && previous < effectiveCount)
         {
-            LoadWorkItem(previous, discarded);
+            LoadTestItem(previous, discarded);
         }
     }
 #endif

@@ -196,8 +196,9 @@ namespace origo::render::detail
         {
             return GeometryWorkError{"geometryWork", "programs", 0, 1};
         }
-        if (consumer && (!fixed || !compact || !compact->inspection || consumer->clear == missing ||
-                         consumer->consume == missing))
+        if (consumer &&
+            (!fixed || !compact || consumer->clear == missing || consumer->consume == missing ||
+             (!compact->inspection && request.inspection != GeometryWorkInspection::Detailed)))
         {
             return GeometryWorkError{"consumer", "programs", 0, 1};
         }

@@ -1,4 +1,5 @@
 #include <origo/render/test/FixedWorkFixture.h>
+#include "DetailedWorkTests.h"
 #include "FrustumTests.h"
 #include "GeometryProbe.h"
 #include "SceneGpu.h"
@@ -2240,12 +2241,14 @@ namespace
 int wmain(int argc, wchar_t** argv)
 try
 {
-    origo::core::Require(
-        argc == 4,
-        "usage: render-scene-gpu vulkan|d3d12|fake <shader directory> <test shader directory>");
+    origo::core::Require(argc == 4 || argc == 5,
+                         "usage: render-scene-gpu vulkan|d3d12|fake <shader directory> "
+                         "<test shader directory> | --invalid-consumer <file>");
+    const bool invalidConsumer = argc == 5;
+    origo::core::Require(!invalidConsumer || std::wstring_view(argv[3]) == L"--invalid-consumer",
+                         "Expected --invalid-consumer");
     const std::wstring_view backend = argv[1];
     const std::filesystem::path directory(argv[2]);
-    const auto geometryProbe = Load(std::filesystem::path(argv[3]) / "ProbeGeometry.orsc");
     const auto clear = Load(directory / "ClearSceneTable.orsc");
     const auto scatter = Load(directory / "ScatterSceneTable.orsc");
     const auto probe = Load(directory / "ProbeScene.orsc");
@@ -2266,7 +2269,8 @@ try
         CheckReboundEndFailure(artifacts);
         CheckSettlement(artifacts);
         CheckPublishFailureRecovery(artifacts);
-        CheckInspectionDescriptors(raster, geometryProbe);
+        CheckInspectionDescriptors(raster,
+                                   Load(std::filesystem::path(argv[3]) / "ProbeGeometry.orsc"));
         CheckGeometryRetry(raster);
         CheckUnknownExecution(raster);
         return 0;
@@ -2291,6 +2295,26 @@ try
         std::cout << detail.label << ": " << detail.value << '\n';
     }
 
+    {
+        const auto clearFixed = Load(directory / "ClearFixedWork.orsc");
+        const auto buildFixed = Load(directory / "BuildFixedWork.orsc");
+        const auto clearChecks = Load(directory / "ClearWorkChecks.orsc");
+        const auto consume =
+            Load(invalidConsumer ? std::filesystem::path(argv[4]) : directory / "ConsumeWork.orsc");
+        auto detailed = raster;
+        detailed.clearFixedWork = clearFixed;
+        detailed.buildFixedWork = buildFixed;
+        detailed.clearWorkChecks = clearChecks;
+        detailed.consumeWork = consume;
+        test::CheckDetailedWork(device, detailed, invalidConsumer);
+    }
+    if (invalidConsumer)
+    {
+        Check(std::move(device).Shutdown());
+        return 0;
+    }
+
+    const auto geometryProbe = Load(std::filesystem::path(argv[3]) / "ProbeGeometry.orsc");
     const auto readWords = Load(std::filesystem::path(argv[3]) / "ReadSceneTableWords.orsc");
     {
         const auto tableReader = CreateTableReader(device, readWords, backend == L"vulkan");

@@ -68,7 +68,7 @@ if(TARGET origo_render_session)
         CompactWorkReference.cpp WorkReservations.cpp WorkEvidence.cpp WorkEvidence.h
         WorkPrograms.cpp WorkPrograms.h
         ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
-        WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_append.py)
+        WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_work.py)
     target_sources(origo_render_work_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
         FILES support/include/origo/render/test/WorkBudget.h
               support/include/origo/render/test/FixedWorkFixture.h
@@ -82,7 +82,7 @@ if(TARGET origo_render_session)
 else()
     origo_exclude_sources(FixedWorkFixture.cpp FrustumReference.cpp CompactWorkReference.cpp WorkReservations.cpp
         WorkEvidence.cpp WorkEvidence.h
-        WorkPrograms.cpp WorkPrograms.h WorkGraphChecks.cpp WorkGraphChecks.h
+        WorkPrograms.cpp WorkPrograms.h WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_work.py
         ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
         support/include/origo/render/test/FrustumReference.h
         support/include/origo/render/test/WorkBudget.h
@@ -92,6 +92,7 @@ endif()
 if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergraph)
     add_executable(render-scene-gpu SceneGpuTests.cpp GeometryProbe.cpp GeometryProbe.h
         FrustumTests.cpp FrustumTests.h CompactWorkTests.cpp CompactWorkTests.h
+        DetailedWorkTests.cpp DetailedWorkTests.h
         consumer/GeometryFixture.h shaders/GeometryProbeLayout.h shaders/TableReadbackLayout.h)
     target_include_directories(render-scene-gpu PRIVATE .. "${sceneTestShaderHeaders}" shaders)
     target_link_libraries(render-scene-gpu PRIVATE
@@ -112,10 +113,19 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
     endif()
 
     origo_get_shader_backends(sceneShaderBackends "${sceneShaderProfiles}")
+    get_target_property(shaderc origo_render ORIGO_SHADERC_COMMAND)
+    foreach(backend IN LISTS sceneShaderBackends)
+        add_test(NAME reject-render-scene-consumer-${backend} COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/support/invalid_work.py" "${shaderc}" "$<CONFIG>"
+            "$<SHELL_PATH:$<TARGET_FILE:render-scene-gpu>>" "${backend}"
+            "${sceneShaderDeploy}/SceneShaders")
+        set_tests_properties(reject-render-scene-consumer-${backend} PROPERTIES TIMEOUT 80)
+    endforeach()
     if("vulkan" IN_LIST sceneShaderBackends)
         add_test(NAME publish-render-scene-vulkan COMMAND render-scene-gpu vulkan
             "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
-        set_tests_properties(publish-render-scene-vulkan PROPERTIES TIMEOUT 45
+        set_tests_properties(publish-render-scene-vulkan PROPERTIES TIMEOUT 45)
+        set_tests_properties(publish-render-scene-vulkan reject-render-scene-consumer-vulkan PROPERTIES
             ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
             FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
     endif()
@@ -126,20 +136,22 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
             "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
         set_tests_properties(publish-render-scene-d3d12 PROPERTIES TIMEOUT 45)
         if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
-            set_tests_properties(publish-render-scene-d3d12 PROPERTIES
+            set_tests_properties(publish-render-scene-d3d12 reject-render-scene-consumer-d3d12 PROPERTIES
                 ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
                 FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
         endif()
     endif()
 else()
     origo_exclude_sources(SceneGpuTests.cpp GeometryProbe.cpp GeometryProbe.h
-        FrustumTests.cpp FrustumTests.h CompactWorkTests.cpp CompactWorkTests.h)
+        FrustumTests.cpp FrustumTests.h CompactWorkTests.cpp CompactWorkTests.h
+        DetailedWorkTests.cpp DetailedWorkTests.h)
 endif()
 
 if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         AND "spirv_1_6" IN_LIST sceneShaderProfiles)
     add_executable(render-scene-session SceneSessionTests.cpp SceneObservationTests.cpp
-        SceneObservationTests.h
+        SceneObservationTests.h DetailedBudgetTests.cpp DetailedBudgetTests.h
+        DetailedObservationTests.cpp DetailedObservationTests.h
         WorkBarrierTests.cpp WorkBarrierTests.h WorkReadbackIds.h consumer/GeometryFixture.h)
     target_include_directories(render-scene-session PRIVATE ..)
     target_link_libraries(render-scene-session PRIVATE origo_render_work_test_support origo::shader
@@ -160,6 +172,8 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         COMMAND render-scene-session geometry-storage "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME settle-fixed-geometry-work COMMAND render-scene-session fixed-work
         "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
+    add_test(NAME settle-render-scene-detailed-work COMMAND render-scene-session detailed-work
+        "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME settle-render-scene-view
         COMMAND render-scene-session view-settlement "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME validate-render-scene-lighting
@@ -186,6 +200,8 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
     endif()
 else()
     origo_exclude_sources(SceneSessionTests.cpp SceneObservationTests.cpp SceneObservationTests.h
+        DetailedBudgetTests.cpp DetailedBudgetTests.h
+        DetailedObservationTests.cpp DetailedObservationTests.h
         WorkBarrierTests.cpp WorkBarrierTests.h
         SceneSessionAllocationTests.cpp WorkReadbackIds.h)
 endif()

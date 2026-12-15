@@ -493,11 +493,11 @@ namespace origo::render::test
                     "triangle={}/{} indices={},{},{} local.w={} world.w={}\n",
                     static_cast<uint32_t>(fault), control.publication.sequence,
                     failed.publication.sequence, bad.requestedCount, bad.effectiveCount,
-                    bad.invalidWorkItems, first.status, first.instanceSlot, first.sectionIndex,
-                    first.geometrySlot, first.geometryGeneration, first.mapSlot, first.materialSlot,
-                    first.materialGeneration, first.firstTriangle, first.triangleCount,
-                    first.index0, first.index1, first.index2, first.localPosition.w,
-                    first.worldPosition.w);
+                    bad.invalidWorkItems, static_cast<uint32_t>(first.status), first.instanceSlot,
+                    first.sectionIndex, first.geometrySlot, first.geometryGeneration, first.mapSlot,
+                    first.materialSlot, first.materialGeneration, first.firstTriangle,
+                    first.triangleCount, first.index0, first.index1, first.index2,
+                    first.localPosition.w, first.worldPosition.w);
                 ExpectConsumptionDifference(*frame.inputs, failed, "status");
             }
 

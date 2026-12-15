@@ -68,7 +68,7 @@ namespace origo::render::test
             std::string_view field;
         };
 
-        void CheckPositions(uint64_t sequence, size_t index, const WorkSample& sample,
+        void CheckPositions(uint64_t sequence, size_t index, const GeometryWorkCheck& sample,
                             const glm::mat4& objectToWorld, const glm::vec4& local, bool success)
         {
             for (int row = 0; row < 4; ++row)
@@ -146,7 +146,7 @@ namespace origo::render::test
                 check("instanceGeneration", item.instanceGeneration, sample.instanceGeneration);
                 check("sectionIndex", item.sectionIndex, sample.sectionIndex);
                 check("geometryGeneration", item.geometryGeneration, sample.geometryGeneration);
-                check("status", status, sample.status);
+                check("status", status, static_cast<uint32_t>(sample.status));
 
                 const auto& instance = inputs.instances[item.instanceSlot];
                 const auto& section = inputs.sections[instance.firstSection + item.sectionIndex];
@@ -192,12 +192,18 @@ namespace origo::render::test
         }
     }
 
-    void CheckConsumption(const ConsumptionInputs& inputs, ObservedWork& result,
-                          std::span<const SceneAbi::WorkCheck> records, ConsumptionFault fault)
+    void CheckConsumption(const ConsumptionInputs& inputs, const ObservedWork& result,
+                          ConsumptionFault fault)
     {
         Require(result.publication.sceneId == inputs.sceneId &&
                     result.publication.revision == inputs.revision,
                 "Wrong frozen scene for consumption");
+        CheckSamples(inputs, result, ExpectedStatus(fault));
+    }
+
+    void CheckConsumption(const ConsumptionInputs& inputs, ObservedWork& result,
+                          std::span<const SceneAbi::WorkCheck> records, ConsumptionFault fault)
+    {
         result.checks.reserve(records.size());
         for (const auto& record : records)
         {
@@ -211,10 +217,11 @@ namespace origo::render::test
                 {record.instanceSlot, record.instanceGeneration, record.sectionIndex,
                  record.mapSlot, record.geometrySlot, record.geometryGeneration,
                  record.materialSlot, record.materialGeneration, record.firstTriangle,
-                 record.triangleCount, record.index0, record.index1, record.index2, record.status,
-                 Position(record.localPosition), Position(record.worldPosition)});
+                 record.triangleCount, record.index0, record.index1, record.index2,
+                 static_cast<GeometryWorkStatus>(record.status), Position(record.localPosition),
+                 Position(record.worldPosition)});
         }
-        CheckSamples(inputs, result, ExpectedStatus(fault));
+        CheckConsumption(inputs, result, fault);
     }
 
     void ExpectConsumptionDifference(const ConsumptionInputs& inputs, const ObservedWork& result,

@@ -1,0 +1,333 @@
+#include "DetailedBudgetTests.h"
+
+#include "WorkGraphChecks.h"
+#include "WorkReadbackIds.h"
+#include "consumer/GeometryFixture.h"
+#include "shaders/SceneLayout.h"
+
+#include <origo/core/Bytes.h>
+#include <origo/core/Require.h>
+#include <origo/render/test/WorkBudget.h>
+#include <origo/rhi/test/TestDevice.h>
+
+#include <algorithm>
+#include <exception>
+#include <initializer_list>
+
+namespace origo::render::test
+{
+    namespace
+    {
+        using core::Require;
+        using Status = GeometryWorkObservationStatus;
+        using Probe = SceneProbeStatus;
+        constexpr SceneViewDesc kView{.extent = {16, 16}};
+        constexpr GeometryWorkRequest kDetailed{.inspection = GeometryWorkInspection::Detailed};
+        constexpr GeometryWorkRequest kStatistics{};
+        constexpr uint32_t kMaps = 25;
+        constexpr uint64_t kDetailedBytes = WorkBudget{kMaps, kMaps}.ConsumptionBytes();
+        static_assert(kDetailedBytes == 3'248 && kDetailedBytes + kStatisticsBytes == 3'296);
+
+        struct ExpectedGroup
+        {
+            uint64_t sequence;
+            GeometryWorkRequest request = kDetailed;
+        };
+
+        struct Fixture
+        {
+            Fixture(const SceneShaderArtifacts& shaders, GeometryWorkBudget budget,
+                    uint32_t maps = kMaps, uint32_t descriptors = 64)
+                : backend(rhi::BindlessDesc{descriptors, 8}, false, 65'536), maps(maps),
+                  scene(std::get<RenderScene>(RenderScene::Create({1, 1, 1, maps})))
+            {
+                const auto cube = Cube();
+                const auto faces = Faces(material);
+                geometry = std::get<GeometryId>(
+                    scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), faces},
+                                         {cube.positions, cube.triangleIndices, cube.normals}));
+                probe = {std::get<InstanceId>(scene.CreateInstance({geometry})), 0};
+                session = std::get<std::unique_ptr<SceneSession>>(
+                    SceneSession::Create(backend.GetDevice(), scene, shaders, 1024, budget));
+            }
+
+            ~Fixture()
+            {
+                // Preserve the original failure if a check throws with undelivered groups.
+                if (std::uncaught_exceptions())
+                {
+                    const auto closed = session->Close();
+                    if (closed.settlement.pendingPoint)
+                    {
+                        backend.Complete(*closed.settlement.pendingPoint);
+                    }
+                    static_cast<void>(session->Poll());
+                    static_cast<void>(session->Close());
+                }
+            }
+
+            void ScriptProbe(const ScenePublishReceipt& receipt, uint64_t id)
+            {
+                SceneAbi::ProbeResult result{};
+                result.valid = 1;
+                result.revisionLow = static_cast<uint32_t>(receipt.revision);
+                result.serialLow = static_cast<uint32_t>(receipt.sequence);
+                result.instanceSlot = probe.instance.GetSlot();
+                result.instanceGeneration = probe.instance.GetGeneration();
+                result.geometrySlot = geometry.GetSlot();
+                result.geometryGeneration = geometry.GetGeneration();
+                result.materialSlot = material.GetSlot();
+                result.materialGeneration = material.GetGeneration();
+                backend.SetReadbackBytes(id, core::Bytes(result));
+            }
+
+            // Complete the frame and retire its descriptors, but do not release either budget.
+            void Submit(std::optional<GeometryWorkRequest> work, Status expected,
+                        Probe expectedProbe = Probe::None)
+            {
+                const auto before = backend.GetReadbackIds().size();
+                const auto sequence = session->GetState().sequence;
+                const bool detailed = work && work->inspection == GeometryWorkInspection::Detailed;
+                const auto frame = std::get<SceneViewReceipt>(session->SubmitView(
+                    {.view = kView,
+                     .probes = std::span(&probe, expectedProbe == Probe::None ? 0u : 1u),
+                     .includeGraphDiagnostics = detailed,
+                     .geometryWork = work}));
+                const auto& receipt = frame.publication;
+                Require(frame.geometryWorkStatus == expected &&
+                            receipt.probeStatus == expectedProbe &&
+                            receipt.sequence == sequence + 1 && frame.raster.draws == 6,
+                        "Detailed work and probe budgets must not change publication or drawing");
+                if (detailed)
+                {
+                    // Also checks the recorded dispatches and absence of copies when full.
+                    CheckDetailedGraph(frame, 1, maps, work->capacity.value_or(maps));
+                }
+                const auto created = backend.GetReadbackIds().subspan(before);
+                const size_t probes = expectedProbe == Probe::Submitted ? 1 : 0;
+                uint64_t probeId = 0;
+                if (expected == Status::Submitted)
+                {
+                    const WorkReadbackIds ids(created, probes, true,
+                                              {.capacity = work->capacity, .consume = detailed},
+                                              !detailed);
+                    probeId = ids.firstProbe;
+                    // The controlled backend's zeroed ranges represent an empty visible set.
+                    backend.SetReadbackBytes(
+                        ids.diagnostics, core::Bytes(SceneAbi::WorkDiagnostics{
+                                             0, 0, static_cast<uint32_t>(receipt.sequence), 0}));
+                }
+                else
+                {
+                    Require(created.size() == probes, "Unobserved work allocated readbacks");
+                    probeId = probes ? created.front() : 0;
+                }
+                if (probes)
+                {
+                    ScriptProbe(receipt, probeId);
+                }
+                backend.Complete(receipt.point);
+                Require(std::get<rhi::CompletionStatus>(
+                            backend.GetDevice().GetGraphicsQueue().Query(receipt.point)) ==
+                            rhi::CompletionStatus::Completed,
+                        "Completed frame still holds its transient descriptors");
+            }
+
+            SceneSessionError Reject(GeometryWorkRequest work = kDetailed, bool temporary = false)
+            {
+                const auto sequence = session->GetState().sequence;
+                const auto submissions = backend.GetSubmitAttempts();
+                const auto begins = backend.GetBeginAttempts();
+                auto error = std::get<SceneSessionError>(
+                    session->SubmitView({.view = kView, .geometryWork = work}));
+                Require(session->GetState().sequence == sequence &&
+                            backend.GetSubmitAttempts() == submissions &&
+                            (temporary ? error.kind == SceneSessionErrorKind::Retry
+                                       : error.kind == SceneSessionErrorKind::InvalidWork &&
+                                             backend.GetBeginAttempts() == begins),
+                        "Rejected Detailed work advanced publication or had the wrong recovery");
+                return error;
+            }
+
+            void Deliver(std::initializer_list<ExpectedGroup> groups,
+                         std::initializer_list<uint64_t> probes = {})
+            {
+                const auto poll = session->Poll();
+                Require(!poll.settlement.diagnostic && !poll.settlement.geometryWorkPending &&
+                            !poll.settlement.probesPending &&
+                            poll.geometryWork.size() == groups.size() &&
+                            poll.probes.size() == probes.size(),
+                        "Unexpected observations after completing all submissions");
+                for (const auto& [sequence, request] : groups)
+                {
+                    const auto group =
+                        std::ranges::find_if(poll.geometryWork, [&](const auto& entry)
+                                             { return entry.publication.sequence == sequence; });
+                    Require(group != poll.geometryWork.end(),
+                            "Expected work observation not delivered");
+                    const auto& data = std::get<GeometryWorkData>(group->value);
+                    const auto capacity = request.capacity.value_or(maps);
+                    const bool detailed = request.inspection == GeometryWorkInspection::Detailed;
+                    Require(group->request.inspection == request.inspection &&
+                                group->materialMapCapacity == maps && group->capacity == capacity &&
+                                data.statistics && data.statistics->observedSequence == sequence &&
+                                (detailed ? data.fixed && data.fixed->size() == maps && data.list &&
+                                                data.list->size() == capacity && data.checks &&
+                                                data.checks->size() == capacity
+                                          : !data.fixed && !data.list && !data.checks),
+                            "Observation was downgraded, truncated or delivered with the wrong "
+                            "identity");
+                }
+                for (const auto sequence : probes)
+                {
+                    Require(std::ranges::any_of(
+                                poll.probes,
+                                [&](const auto& result)
+                                {
+                                    return result.publication.sequence == sequence &&
+                                           std::get<SceneProbeValue>(result.value).material ==
+                                               material;
+                                }),
+                            "Work pressure suppressed an accepted probe");
+                }
+            }
+
+            void Close()
+            {
+                const auto closed = session->Close();
+                Require(closed.canDestroy && closed.status == SceneCloseStatus::Closed &&
+                            !backend.HasBackendViolations(),
+                        "Detailed budget fixture did not settle");
+            }
+
+            rhi::test::TestDevice backend;
+            uint32_t maps;
+            RenderScene scene;
+            MaterialId material = std::get<MaterialId>(scene.CreateMaterial({{1, 0, 0, 1}}));
+            GeometryId geometry;
+            SceneProbeRequest probe{};
+            std::unique_ptr<SceneSession> session;
+        };
+
+        void CheckStorageRange(const SceneShaderArtifacts& shaders)
+        {
+            constexpr GeometryWorkRequest kFits{.inspection = GeometryWorkInspection::Detailed,
+                                                .capacity = 682};
+            static_assert(WorkBudget{683, 682}.ConsumptionBytes() == 87'360);
+            static_assert(WorkBudget{683, 683}.ConsumptionBytes() == 87'472);
+            Fixture f(shaders, {87'472, 1}, 683);
+            const auto reject = [&]
+            {
+                const auto before = f.backend.GetReadbackIds().size();
+                const auto failure =
+                    f.Reject({.inspection = GeometryWorkInspection::Detailed, .capacity = 683});
+                const auto& limit = std::get<GeometryWorkError>(failure.cause);
+                Require(limit.resource == "checks" && limit.field == "maxStorageRangeBytes" &&
+                            limit.actual == 65'568 && limit.expected == 65'536 &&
+                            f.backend.GetReadbackIds().size() == before,
+                        "Observation pressure hid the physical check view limit");
+            };
+            reject();
+            f.Submit(kFits, Status::Submitted);
+            reject();
+            f.Submit(kFits, Status::BudgetFull);
+            f.Deliver({{1, kFits}});
+            f.Submit(kFits, Status::Submitted);
+            f.Deliver({{3, kFits}});
+            f.Close();
+        }
+
+        void CheckDescriptors(const SceneShaderArtifacts& shaders)
+        {
+            // Redraw: null, four permanent tables, one raw view shared by six draws,
+            // fixed clear/build, compact clear/append/finalize and check clear/consume.
+            constexpr uint32_t kRequired = 1 + 4 + 1 + 2 + 8 + 1 + 5;
+            for (const auto capacity : {kRequired - 1, kRequired})
+            {
+                Fixture f(shaders, {kDetailedBytes, 1}, kMaps, capacity);
+                f.Submit(std::nullopt, Status::None);
+                if (capacity < kRequired)
+                {
+                    const auto reject = [&]
+                    {
+                        const auto error = f.Reject();
+                        const auto& demand = std::get<SceneDescriptorCapacityError>(error.cause);
+                        Require(demand.required == kRequired && demand.capacity == capacity,
+                                "Permanent descriptor shortage lost the Detailed bindings");
+                    };
+                    reject();
+                    f.Submit(kStatistics, Status::Submitted);
+                    reject();
+                    f.Deliver({{2, kStatistics}});
+                }
+                else
+                {
+                    auto& device = f.backend.GetDevice();
+                    const auto buffer = std::get<rhi::OwnedBuffer>(device.CreateBuffer(
+                        {16, rhi::MemoryUsage::GpuOnly, rhi::BufferUsage::ShaderRead}));
+                    for (auto status : {Status::Submitted, Status::BudgetFull})
+                    {
+                        {
+                            const auto held =
+                                device.CreateRawBufferSrv(buffer.GetHandle(), {0, 16});
+                            Require(!std::holds_alternative<rhi::RhiError>(held),
+                                    "Could not occupy the last descriptor");
+                            const auto error = f.Reject(kDetailed, true);
+                            Require(std::get<rhi::RhiError>(error.cause).kind ==
+                                        rhi::RhiErrorKind::OutOfDescriptors,
+                                    "Externally held descriptor did not cause retryable pressure");
+                        }
+                        f.Submit(kDetailed, status);
+                    }
+                    f.Deliver({{2}});
+                }
+                f.Close();
+            }
+        }
+
+        void CheckObservationLimits(const SceneShaderArtifacts& shaders)
+        {
+            for (const auto budget :
+                 {GeometryWorkBudget{kDetailedBytes - 1, 2}, GeometryWorkBudget{kDetailedBytes, 0}})
+            {
+                Fixture f(shaders, budget);
+                const auto failure = f.Reject();
+                const auto& demand = std::get<GeometryWorkBudgetError>(failure.cause);
+                Require(demand.requiredBytes == kDetailedBytes && demand.requiredGroups == 1 &&
+                            demand.capacity.maxOutstandingBytes == budget.maxOutstandingBytes &&
+                            demand.capacity.maxOutstandingGroups == budget.maxOutstandingGroups &&
+                            f.backend.GetReadbackIds().empty(),
+                        "Impossible single Detailed observation was treated as temporary");
+                f.Close();
+            }
+
+            // One group remains, but only 48 bytes fit until Poll delivers both groups.
+            Fixture bytes(shaders, {3'296, 2});
+            bytes.Submit(kDetailed, Status::Submitted);
+            bytes.Submit(kDetailed, Status::BudgetFull, Probe::Submitted);
+            bytes.Submit(kStatistics, Status::Submitted, Probe::Submitted);
+            bytes.Deliver({{1}, {3, kStatistics}}, {2, 3});
+            bytes.Submit(kDetailed, Status::Submitted);
+            bytes.Deliver({{4}});
+            bytes.Close();
+
+            // Two full groups would fit in bytes. Fill the independent probe budget first.
+            Fixture groups(shaders, {2 * kDetailedBytes, 1});
+            groups.Submit(std::nullopt, Status::None, Probe::Submitted);
+            groups.Submit(std::nullopt, Status::None, Probe::Submitted);
+            groups.Submit(kDetailed, Status::Submitted, Probe::BudgetFull);
+            groups.Submit(kDetailed, Status::BudgetFull);
+            groups.Deliver({{3}}, {1, 2});
+            groups.Submit(kDetailed, Status::Submitted, Probe::Submitted);
+            groups.Deliver({{5}}, {5});
+            groups.Close();
+        }
+    }
+
+    void CheckDetailedBudget(const SceneShaderArtifacts& shaders)
+    {
+        CheckStorageRange(shaders);
+        CheckDescriptors(shaders);
+        CheckObservationLimits(shaders);
+    }
+}

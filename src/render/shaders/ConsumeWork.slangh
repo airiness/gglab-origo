@@ -20,6 +20,12 @@ bool InWorkPrefix(uint index, out uint effectiveCount)
     return effectiveCount <= indices.capacity && index < effectiveCount;
 }
 
+// All consumers use the same list access, including the fixture that counts each load.
+SceneAbi::WorkItem LoadWorkItem(uint index)
+{
+    return OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkItem>(indices.items)[index];
+}
+
 struct WorkQuery
 {
     SceneAbi::WorkCheck check;

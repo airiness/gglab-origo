@@ -71,7 +71,8 @@ namespace origo::render
 
     enum class GeometryWorkInspection
     {
-        Statistics
+        Statistics,
+        Detailed
     };
 
     struct GeometryWorkRequest
@@ -171,13 +172,53 @@ namespace origo::render
         uint32_t invalidWorkItems;
     };
 
+    enum class GeometryWorkStatus : uint32_t
+    {
+        Unwritten,
+        Success,
+        DirectoryGeneration,
+        InvalidAddress,
+        DirectoryOverlap,
+        PositionRange,
+        SectionRange,
+        InvalidInstance,
+        InvalidGeometry,
+        BlockRange,
+        InvalidMaterial,
+        IndexRange,
+        NonFinitePosition
+    };
+
+    // Values read by the consumer, not a reconstruction from the current scene.
+    struct GeometryWorkCheck
+    {
+        uint32_t instanceSlot;
+        uint32_t instanceGeneration;
+        uint32_t sectionIndex;
+        uint32_t mapSlot;
+        uint32_t geometrySlot;
+        uint32_t geometryGeneration;
+        uint32_t materialSlot;
+        uint32_t materialGeneration;
+        uint32_t firstTriangle;
+        uint32_t triangleCount;
+        uint32_t index0;
+        uint32_t index1;
+        uint32_t index2;
+        GeometryWorkStatus status;
+        glm::vec4 localPosition;
+        glm::vec4 worldPosition;
+    };
+
     struct GeometryWorkData
     {
-        // Statistics returns only these counters. Reference runs can also supply arrays.
+        // Statistics returns only the counters. Detailed adds one fixed entry per map
+        // and capacity entries in each paired array (both engaged even for zero capacity).
         std::optional<GeometryWorkStatistics> statistics;
         std::optional<std::vector<GeometryWorkItem>> fixed;
-        // An engaged, empty list denotes a copied logical capacity of zero.
+        // Only [0, effectiveCount) contains work. The remaining checks are Unwritten.
         std::optional<std::vector<GeometryWorkItem>> list;
+        std::optional<std::vector<GeometryWorkCheck>> checks;
     };
 
     struct GeometryWorkResult
@@ -189,6 +230,9 @@ namespace origo::render
         uint32_t materialMapCapacity;
         uint32_t capacity;
         std::variant<GeometryWorkData, SceneSessionError> value;
+        // Complete, identity-checked evidence for a rejected Detailed observation only.
+        // A failed map, missing copy or sequence mismatch never supplies partial arrays.
+        std::optional<GeometryWorkData> rejected{};
     };
 
     struct SceneSettlement

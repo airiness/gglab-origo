@@ -32,4 +32,6 @@ namespace origo::render::test
     };
 
     void CheckWorkGraph(const FixedWorkSubmission& frame);
+    void CheckDetailedGraph(const SceneViewReceipt& frame, uint32_t instances, uint32_t maps,
+                            uint32_t capacity);
 }

@@ -12,7 +12,7 @@ from run_courtyard_capture import offscreen
 from viewer_test_support import PREFIX, require, validation_environment, validation_evidence
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from src.render.tests.support.invalid_append import compile_invalid_append
+from src.render.tests.support.invalid_work import compile_invalid_append
 
 
 def check_rejection(cmd, env, root, device, fault, expected, strict):

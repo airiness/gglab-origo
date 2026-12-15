@@ -2,9 +2,13 @@
 #include "SceneShaderTarget.h"
 
 #include <SceneShaders/AppendWork.h>
+#include <SceneShaders/BuildFixedWork.h>
 #include <SceneShaders/ClearCompactWork.h>
+#include <SceneShaders/ClearFixedWork.h>
 #include <SceneShaders/ClearGeometry.h>
 #include <SceneShaders/ClearSceneTable.h>
+#include <SceneShaders/ClearWorkChecks.h>
+#include <SceneShaders/ConsumeWork.h>
 #include <SceneShaders/FinalizeWork.h>
 #include <SceneShaders/ProbeScene.h>
 #include <SceneShaders/ScatterSceneTable.h>
@@ -171,8 +175,45 @@ namespace origo::render::detail
                            FinalizeWork::kDefaultVariantId,
                            0,
                            sizeof(SceneAbi::FinalizeWorkIndices),
-                           {1, 1, 1}}}})
+                           {1, 1, 1}}},
+                  Program{artifacts.clearFixedWork,
+                          result.clearFixedWork,
+                          {"Clear fixed work",
+                           {ClearFixedWork::kProgramId, ClearFixedWork::kLayoutSignature},
+                           ClearFixedWork::kDefaultVariantId,
+                           0,
+                           sizeof(SceneAbi::ClearIndices),
+                           kTableGroup}},
+                  Program{artifacts.buildFixedWork,
+                          result.buildFixedWork,
+                          {"Build fixed work",
+                           {BuildFixedWork::kProgramId, BuildFixedWork::kLayoutSignature},
+                           BuildFixedWork::kDefaultVariantId,
+                           sizeof(SceneAbi::SceneViewConstants),
+                           sizeof(SceneAbi::FixedWorkIndices),
+                           kTableGroup}},
+                  Program{artifacts.clearWorkChecks,
+                          result.clearWorkChecks,
+                          {"Clear work checks",
+                           {ClearWorkChecks::kProgramId, ClearWorkChecks::kLayoutSignature},
+                           ClearWorkChecks::kDefaultVariantId,
+                           0,
+                           sizeof(SceneAbi::ClearWorkChecksIndices),
+                           kTableGroup}},
+                  Program{artifacts.consumeWork,
+                          result.consumeWork,
+                          {"Consume work",
+                           {ConsumeWork::kProgramId, ConsumeWork::kLayoutSignature},
+                           ConsumeWork::kDefaultVariantId,
+                           sizeof(SceneAbi::SceneViewConstants),
+                           sizeof(SceneAbi::ConsumeWorkIndices),
+                           kTableGroup}}})
             {
+                // Creation already checked that each optional set is complete.
+                if (program.bytes.empty())
+                {
+                    continue;
+                }
                 auto created = CreatePipeline(device, target, program.bytes, program.kernel);
                 if (auto* error = std::get_if<rhi::RhiError>(&created))
                 {

@@ -47,8 +47,8 @@ namespace
     }
 
     void CheckHandoff(const SceneShaderArtifacts& shaders, const std::filesystem::path& directory,
-                      test::FixedWorkMode mode, test::CompactOptions options = {},
-                      uint32_t instanceCapacity = 1, bool statistics = false)
+                      std::variant<test::FixedWorkMode, GeometryWorkInspection> mode,
+                      test::CompactOptions options = {}, uint32_t instanceCapacity = 1)
     {
         rhi::test::TestDevice backend{rhi::BindlessDesc{64, 8}};
         auto scene = Take(RenderScene::Create({instanceCapacity, 1, 1, 1}));
@@ -59,7 +59,12 @@ namespace
         const auto geometry =
             Take(scene.CreateGeometry({3, 1, {}, {1, 1, 0}, sections}, {positions, indices}));
         const auto instance = Take(scene.CreateInstance({geometry, glm::mat4(1.0f)}));
-        const bool compact = test::ComparesCompact(mode);
+        const auto* publicMode = std::get_if<GeometryWorkInspection>(&mode);
+        const bool statistics = publicMode && *publicMode == GeometryWorkInspection::Statistics;
+        const bool detailed = publicMode && *publicMode == GeometryWorkInspection::Detailed;
+        const bool compact =
+            publicMode || test::ComparesCompact(std::get<test::FixedWorkMode>(mode));
+        options.consume = options.consume || detailed;
         const auto capacity = options.capacity.value_or(1);
         const test::WorkBudget budget{1, capacity, options.record ? instanceCapacity : 0u};
         const uint64_t recordBytes = test::kReservationBytes * budget.recordedInstances;
@@ -139,7 +144,11 @@ namespace
                     "Geometry residency and reader handoff must not allocate after enqueue");
             backend.Complete(frame.publication.point);
         }
-        const test::FixedWorkFixture work(backend.GetDevice(), directory);
+        std::optional<test::FixedWorkFixture> work;
+        if (!publicMode)
+        {
+            work.emplace(backend.GetDevice(), directory);
+        }
         rhi::test::AllocationCounts combined;
         const auto before = backend.GetReadbackIds().size();
         std::shared_ptr<const test::WorkEvidence> inspection;
@@ -149,15 +158,17 @@ namespace
                 {
                     rhi::test::AllocationCounter counter(
                         backend, backend.GetLastSubmittedValue() + 1, combined);
-                    if (statistics)
+                    if (publicMode)
                     {
-                        return session->SubmitView({.view = {.extent = {16, 16}},
-                                                    .probes = requests,
-                                                    .includeGraphDiagnostics = true,
-                                                    .geometryWork = GeometryWorkRequest{}});
+                        return session->SubmitView(
+                            {.view = {.extent = {16, 16}},
+                             .probes = requests,
+                             .includeGraphDiagnostics = true,
+                             .geometryWork = GeometryWorkRequest{.inspection = *publicMode,
+                                                                 .capacity = options.capacity}});
                     }
-                    return work.Submit(*session, {{.extent = {16, 16}}, requests, true}, mode,
-                                       options, &inspection);
+                    return work->Submit(*session, {{.extent = {16, 16}}, requests, true},
+                                        std::get<test::FixedWorkMode>(mode), options, &inspection);
                 }())
                 .publication;
         Require(combined.beforeEnqueue && combined.afterEnqueue == 0,
@@ -215,7 +226,9 @@ namespace
             rhi::test::AllocationCounter counter(backend, backend.GetLastSubmittedValue(),
                                                  delivery);
             // A larger slot count isolates evidence preparation from the one-item fixed/list arrays.
-            counter.FailNextAllocationOfSize(statistics             ? sizeof(GeometryWorkResult)
+            counter.FailNextAllocationOfSize(statistics ? sizeof(GeometryWorkResult)
+                                             : detailed && capacity
+                                                 ? sizeof(GeometryWorkCheck) * capacity
                                              : checkBytes           ? checkBytes
                                              : instanceCapacity > 1 ? recordBytes
                                                                     : sizeof(GeometryWorkItem));
@@ -234,33 +247,40 @@ namespace
         const auto records =
             inspection ? inspection->Reservations(backend.GetDevice().GetGraphicsQueue(), observed)
                        : std::span<const test::WorkReservation>{};
-        Require(
-            retry.probes.size() == 1 && retry.geometryWork.size() == 1 &&
-                Take(retry.probes.front().value).geometry == geometry &&
-                data.fixed.has_value() == !statistics &&
-                (!data.fixed ||
-                 *data.fixed ==
-                     std::vector<GeometryWorkItem>{{instance.GetSlot(), 0, instance.GetGeneration(),
-                                                    geometry.GetGeneration()}}) &&
-                data.statistics.has_value() == compact &&
-                (!compact || data.statistics->requestedCount == 1) &&
-                bool(inspection) == (options.record || options.consume) &&
-                (!options.consume || (inspection->Details().checks.size() == capacity &&
-                                      (!capacity || inspection->Details().checks.front().status ==
-                                                        SceneAbi::kWorkSuccess))) &&
-                (!options.record || (records.size() == instanceCapacity &&
-                                     records.front().writtenSections == capacity)) &&
-                data.list.has_value() == (compact && !statistics) &&
-                (!data.list ||
-                 *data.list == (capacity ? *data.fixed : std::vector<GeometryWorkItem>{})) &&
-                retry.probes.front().publication.sequence == observed.sequence &&
-                retry.geometryWork.front().publication.sequence == observed.sequence,
-            "Retry lost an observation after the second allocation failed");
+        Require(retry.probes.size() == 1 && retry.geometryWork.size() == 1 &&
+                    Take(retry.probes.front().value).geometry == geometry &&
+                    data.fixed.has_value() == !statistics &&
+                    (!data.fixed ||
+                     *data.fixed == std::vector<GeometryWorkItem>{{instance.GetSlot(), 0,
+                                                                   instance.GetGeneration(),
+                                                                   geometry.GetGeneration()}}) &&
+                    data.statistics.has_value() == compact &&
+                    (!compact || data.statistics->requestedCount == 1) &&
+                    bool(inspection) == (!publicMode && (options.record || options.consume)) &&
+                    (!inspection || !options.consume ||
+                     (inspection->Details().checks.size() == capacity &&
+                      (!capacity ||
+                       inspection->Details().checks.front().status == SceneAbi::kWorkSuccess))) &&
+                    (!detailed ||
+                     (data.checks && data.checks->size() == capacity &&
+                      (!capacity || (data.checks->front().status == GeometryWorkStatus::Success &&
+                                     data.checks->front().index2 == 2)))) &&
+                    (!options.record || (records.size() == instanceCapacity &&
+                                         records.front().writtenSections == capacity)) &&
+                    data.list.has_value() == (compact && !statistics) &&
+                    (!data.list ||
+                     *data.list == (capacity ? *data.fixed : std::vector<GeometryWorkItem>{})) &&
+                    retry.probes.front().publication.sequence == observed.sequence &&
+                    retry.geometryWork.front().publication.sequence == observed.sequence &&
+                    !retry.settlement.diagnostic && !retry.settlement.probesPending &&
+                    !retry.settlement.geometryWorkPending,
+                "Retry lost an observation after allocation failed");
         const auto again = session->Poll();
         Require(again.probes.empty() && again.geometryWork.empty() &&
                     backend.GetMapAttempts() == created.size() + 1,
                 "Retry delivered an observation twice");
-        std::cout << "Mixed handoff work bytes=" << workBytes << " record=" << options.record
+        std::cout << "Mixed handoff work bytes=" << workBytes << " detailed=" << detailed
+                  << " record=" << options.record
                   << " allocations after enqueue: " << combined.afterEnqueue << '\n';
         Require(session->Close().canDestroy && !backend.HasBackendViolations(),
                 "The published scene must close without abandoning resources");
@@ -280,8 +300,8 @@ int main(int argc, char** argv)
     const auto reset = Load(directory / "ClearCompactWork.orsc");
     const auto append = Load(directory / "AppendWork.orsc");
     const auto finalize = Load(directory / "FinalizeWork.orsc");
-    const SceneShaderArtifacts programs{clear,         scatter, probe,  geometry, composite,
-                                        clearGeometry, reset,   append, finalize};
+    SceneShaderArtifacts programs{clear,         scatter, probe,  geometry, composite,
+                                  clearGeometry, reset,   append, finalize};
     using origo::render::test::FixedWorkMode;
     for (auto mode : {FixedWorkMode::All, FixedWorkMode::Frustum, FixedWorkMode::CompareAll,
                       FixedWorkMode::CompareFrustum})
@@ -294,7 +314,19 @@ int main(int argc, char** argv)
                      {.capacity = capacity, .record = true});
     }
     CheckHandoff(programs, argv[2], FixedWorkMode::CompareAll, {.capacity = 1, .record = true}, 3);
-    CheckHandoff(programs, argv[2], FixedWorkMode::CompareAll, {}, 1, true);
+    CheckHandoff(programs, argv[2], GeometryWorkInspection::Statistics);
     CheckHandoff(programs, argv[2], FixedWorkMode::CompareAll, {.consume = true});
+    const auto clearFixed = Load(directory / "ClearFixedWork.orsc");
+    const auto buildFixed = Load(directory / "BuildFixedWork.orsc");
+    const auto clearChecks = Load(directory / "ClearWorkChecks.orsc");
+    const auto consume = Load(directory / "ConsumeWork.orsc");
+    programs.clearFixedWork = clearFixed;
+    programs.buildFixedWork = buildFixed;
+    programs.clearWorkChecks = clearChecks;
+    programs.consumeWork = consume;
+    for (const auto capacity : {0u, 1u})
+    {
+        CheckHandoff(programs, argv[2], GeometryWorkInspection::Detailed, {.capacity = capacity});
+    }
     return EXIT_SUCCESS;
 }

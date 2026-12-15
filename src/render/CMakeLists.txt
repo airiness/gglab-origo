@@ -44,6 +44,9 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
         shaders/FloatBits.slangh shaders/ObjectFrustum.slangh
         shaders/AppendWork.slangh shaders/AppendWork.slang shaders/ConsumeWork.slangh
         shaders/ClearCompactWork.slang shaders/FinalizeWork.slang
+        shaders/ClearWork.slangh shaders/BuildFixedWork.slangh
+        shaders/ClearFixedWork.slang shaders/BuildFixedWork.slang
+        shaders/ClearWorkChecks.slang shaders/ConsumeWork.slang
         shaders/GeometryAccess.slangh shaders/ClearGeometry.slang
         shaders/Composite.slang)
     origo_add_shaders(origo_render MANIFEST shaders/programs.json)
@@ -73,7 +76,10 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
     endif()
 else()
     origo_exclude_sources(shaders/AppendWork.slangh shaders/AppendWork.slang shaders/ConsumeWork.slangh
-        shaders/ClearCompactWork.slang shaders/FinalizeWork.slang)
+        shaders/ClearCompactWork.slang shaders/FinalizeWork.slang
+        shaders/ClearWork.slangh shaders/BuildFixedWork.slangh
+        shaders/ClearFixedWork.slang shaders/BuildFixedWork.slang
+        shaders/ClearWorkChecks.slang shaders/ConsumeWork.slang)
 endif()
 if(NOT (sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE)
         AND TARGET origo_rhi AND TARGET origo_rendergraph))
@@ -108,6 +114,9 @@ else()
         tests/ConsumptionInspection.cpp tests/ConsumptionInspection.h
         tests/shaders/ClearWorkChecks.slang tests/shaders/ConsumeWork.slang
         tests/CompactWorkTests.cpp tests/CompactWorkTests.h tests/WorkReservations.cpp
+        tests/DetailedWorkTests.cpp tests/DetailedWorkTests.h
+        tests/DetailedBudgetTests.cpp tests/DetailedBudgetTests.h
+        tests/DetailedObservationTests.cpp tests/DetailedObservationTests.h
         tests/FrustumTests.cpp tests/FrustumTests.h
         tests/FrustumReference.cpp tests/CompactWorkReference.cpp tests/support/include/origo/render/test/FrustumReference.h
         tests/support/include/origo/render/test/WorkBudget.h

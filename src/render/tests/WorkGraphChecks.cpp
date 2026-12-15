@@ -652,17 +652,40 @@ namespace origo::render::test
                           frame.geometryWorkStatus == GeometryWorkObservationStatus::Submitted);
     }
 
-    void CheckWorkGraph(const FixedWorkSubmission& frame)
+    namespace
+    {
+        const rg::RecordedCommand& CheckFixed(const SceneGraphDiagnostics& snapshot,
+                                              const ScenePublishReceipt& publication,
+                                              uint32_t instances, uint32_t maps, uint64_t draws)
+        {
+            const auto& build =
+                Dispatch(snapshot, "Build fixed work", Groups(instances), kViewInputs + 1);
+            const auto clear = Dispatch(snapshot, "Clear fixed work", Groups(maps), 1).pass;
+            const auto& init = snapshot.graph.passes.at(clear).accesses.front();
+            const auto& output = Access(snapshot.graph, build.pass, "Fixed geometry work");
+            CheckClear(snapshot.graph, init, kItemBytes * maps);
+            CheckUpdate(snapshot, {clear, init}, output, build.pass);
+            CheckInputs(snapshot, publication, build, draws);
+            return build;
+        }
+    }
+
+    void CheckDetailedGraph(const SceneViewReceipt& frame, uint32_t instances, uint32_t maps,
+                            uint32_t capacity)
     {
         const auto& snapshot = Snapshot(frame.publication);
         const auto& build =
-            Dispatch(snapshot, "Build fixed work", Groups(frame.instances), kViewInputs + 1);
-        const auto clear = Dispatch(snapshot, "Clear fixed work", Groups(frame.maps), 1).pass;
-        const auto& init = snapshot.graph.passes.at(clear).accesses.front();
-        const auto& output = Access(snapshot.graph, build.pass, "Fixed geometry work");
-        CheckClear(snapshot.graph, init, kItemBytes * frame.maps);
-        CheckUpdate(snapshot, {clear, init}, output, build.pass);
-        CheckInputs(snapshot, frame.publication, build, frame.raster.draws);
+            CheckFixed(snapshot, frame.publication, instances, maps, frame.raster.draws);
+        CheckCompactGraph(snapshot, &build, instances, maps,
+                          {.capacity = capacity, .consume = true}, frame.raster,
+                          frame.geometryWorkStatus == GeometryWorkObservationStatus::Submitted);
+    }
+
+    void CheckWorkGraph(const FixedWorkSubmission& frame)
+    {
+        const auto& snapshot = Snapshot(frame.publication);
+        const auto& build = CheckFixed(snapshot, frame.publication, frame.instances, frame.maps,
+                                       frame.raster.draws);
         if (ComparesCompact(frame.mode))
         {
             CheckCompactGraph(snapshot, &build, frame.instances, frame.maps, frame.options,
@@ -673,6 +696,7 @@ namespace origo::render::test
             Require(Absent(snapshot, "Append work") && Absent(snapshot, "Consume work") &&
                         Absent(snapshot, "Clear work checks"),
                     "Unexpected compact dispatch");
+            const auto& output = Access(snapshot.graph, build.pass, "Fixed geometry work");
             CheckCopy(snapshot, "Copy fixed work", {build.pass, output}, kItemBytes * frame.maps);
         }
     }

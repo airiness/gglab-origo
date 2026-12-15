@@ -1,5 +1,5 @@
 #include "FixedWorkLayout.h"
-#include "origo/shader/Bindless.slangh"
+#include "../../shaders/ClearWork.slangh"
 
 [[vk::push_constant]]
 ConstantBuffer<SceneAbi::ClearIndices> indices : register(b1, space1);
@@ -8,11 +8,5 @@ ConstantBuffer<SceneAbi::ClearIndices> indices : register(b1, space1);
 [numthreads(SceneAbi::kTableGroupSize, 1, 1)]
 void clearFixedWork(uint3 thread: SV_DispatchThreadID)
 {
-    if (thread.x >= indices.capacity)
-    {
-        return;
-    }
-
-    let table = OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkItem>(indices.table);
-    table[thread.x] = (SceneAbi::WorkItem)0;
+    ClearWorkElement(thread.x, indices.capacity, indices.table, (SceneAbi::WorkItem)0);
 }

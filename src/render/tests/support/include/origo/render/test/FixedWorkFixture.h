@@ -21,27 +21,6 @@ namespace origo::render::test
         uint32_t writtenSections;
     };
 
-    // Decoded values for app-level tests, independent of the shader record layout.
-    struct WorkSample
-    {
-        uint32_t instanceSlot;
-        uint32_t instanceGeneration;
-        uint32_t sectionIndex;
-        uint32_t mapSlot;
-        uint32_t geometrySlot;
-        uint32_t geometryGeneration;
-        uint32_t materialSlot;
-        uint32_t materialGeneration;
-        uint32_t firstTriangle;
-        uint32_t triangleCount;
-        uint32_t index0;
-        uint32_t index1;
-        uint32_t index2;
-        uint32_t status;
-        glm::vec4 localPosition;
-        glm::vec4 worldPosition;
-    };
-
     // Evidence is paired by receipt after Poll. Ordinary results carry no slot decisions.
     struct ObservedWork
     {
@@ -56,7 +35,7 @@ namespace origo::render::test
         std::vector<GeometryWorkItem> fixed;
         std::optional<Compact> compact;
         std::vector<WorkReservation> reservations;
-        std::vector<WorkSample> checks;
+        std::vector<GeometryWorkCheck> checks;
         std::vector<uint32_t> loads;
     };
 
@@ -128,7 +107,12 @@ namespace origo::render::test
     void CheckStatisticsGraph(const SceneViewReceipt& frame, uint32_t instances, uint32_t maps,
                               uint32_t capacity);
 
-    // Only tests load the fixed reference programs. The session still owns every submission.
+    // Settle real GPU work before propagating a failed assertion, even without test kernels.
+    void RunWorkSession(rhi::Device& device, RenderScene& scene,
+                        const SceneShaderArtifacts& shaders, uint64_t geometryBytes,
+                        GeometryWorkBudget budget, const std::function<void(SceneSession&)>& check);
+
+    // Tests can substitute instrumented kernels. The session still owns every submission.
     class FixedWorkFixture
     {
     public:
@@ -136,9 +120,11 @@ namespace origo::render::test
 
         ~FixedWorkFixture();
 
-        // Real GPU checks must settle the session before propagating a failed assertion.
         void Run(RenderScene& scene, const SceneShaderArtifacts& shaders, uint64_t geometryBytes,
-                 GeometryWorkBudget budget, const std::function<void(SceneSession&)>& check) const;
+                 GeometryWorkBudget budget, const std::function<void(SceneSession&)>& check) const
+        {
+            RunWorkSession(m_Device, scene, shaders, geometryBytes, budget, check);
+        }
 
         [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
         Submit(SceneSession& session, const SceneViewRequest& request,

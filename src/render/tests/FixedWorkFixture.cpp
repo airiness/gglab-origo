@@ -259,12 +259,12 @@ namespace origo::render::test
 
     FixedWorkFixture::~FixedWorkFixture() = default;
 
-    void FixedWorkFixture::Run(RenderScene& scene, const SceneShaderArtifacts& shaders,
-                               uint64_t geometryBytes, GeometryWorkBudget budget,
-                               const std::function<void(SceneSession&)>& check) const
+    void RunWorkSession(rhi::Device& device, RenderScene& scene,
+                        const SceneShaderArtifacts& shaders, uint64_t geometryBytes,
+                        GeometryWorkBudget budget, const std::function<void(SceneSession&)>& check)
     {
         auto session = std::get<std::unique_ptr<SceneSession>>(
-            SceneSession::Create(m_Device, scene, shaders, geometryBytes, budget));
+            SceneSession::Create(device, scene, shaders, geometryBytes, budget));
         std::exception_ptr failure;
         try
         {
@@ -307,13 +307,13 @@ namespace origo::render::test
                     {
                     }
                 }
-                std::cerr << "Timed out settling the fixed work fixture" << std::endl;
+                std::cerr << "Timed out settling the work session" << std::endl;
                 std::_Exit(EXIT_FAILURE);
             }
             if (closed.settlement.pendingPoint)
             {
-                static_cast<void>(m_Device.GetGraphicsQueue().Wait(*closed.settlement.pendingPoint,
-                                                                   Nanoseconds(kWaitSlice)));
+                static_cast<void>(device.GetGraphicsQueue().Wait(*closed.settlement.pendingPoint,
+                                                                 Nanoseconds(kWaitSlice)));
             }
             const auto result = session->Poll();
             late |= !result.geometryWork.empty() || !result.probes.empty();

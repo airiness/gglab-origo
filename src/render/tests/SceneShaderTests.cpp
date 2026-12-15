@@ -2,11 +2,17 @@
 #include "shaders/FixedWorkLayout.h"
 
 #include <SceneShaders/AppendWork.h>
+#include <SceneShaders/BuildFixedWork.h>
 #include <SceneShaders/ClearCompactWork.h>
+#include <SceneShaders/ClearFixedWork.h>
 #include <SceneShaders/ClearGeometry.h>
-#include <SceneShaders/FinalizeWork.h>
 #include <SceneShaders/ClearSceneTable.h>
+#include <SceneShaders/ClearWorkChecks.h>
+#include <SceneShaders/ConsumeWork.h>
+#include <SceneShaders/FinalizeWork.h>
 #include <SceneShaders/Geometry.h>
+#include <SceneShaders/ProbeScene.h>
+#include <SceneShaders/ScatterSceneTable.h>
 #include <SceneTestShaders/AppendWork.h>
 #include <SceneTestShaders/BuildFixedWork.h>
 #include <SceneTestShaders/ClearCompactWork.h>
@@ -14,8 +20,6 @@
 #include <SceneTestShaders/ClearWorkChecks.h>
 #include <SceneTestShaders/ConsumeWork.h>
 #include <SceneTestShaders/ProbeGeometry.h>
-#include <SceneShaders/ProbeScene.h>
-#include <SceneShaders/ScatterSceneTable.h>
 
 #include <origo/core/BinaryFile.h>
 #include <origo/shader/ShaderContainer.h>
@@ -30,14 +34,7 @@ namespace
 {
     using namespace origo::shader;
     using namespace origo::shader::ids::SceneShaders;
-    namespace ProbeGeometry = origo::shader::ids::SceneTestShaders::ProbeGeometry;
-
-    namespace BuildFixedWork = origo::shader::ids::SceneTestShaders::BuildFixedWork;
-    namespace ClearFixedWork = origo::shader::ids::SceneTestShaders::ClearFixedWork;
-    namespace TestClear = origo::shader::ids::SceneTestShaders::ClearCompactWork;
-    namespace TestAppend = origo::shader::ids::SceneTestShaders::AppendWork;
-    namespace ClearWorkChecks = origo::shader::ids::SceneTestShaders::ClearWorkChecks;
-    namespace ConsumeWork = origo::shader::ids::SceneTestShaders::ConsumeWork;
+    namespace Test = origo::shader::ids::SceneTestShaders;
     static_assert(sizeof(SceneAbi::WorkCounts) == 16);
     static_assert(offsetof(SceneAbi::WorkCounts, requestedCount) == 8);
     static_assert(sizeof(SceneAbi::WorkBucket) == 16);
@@ -60,12 +57,12 @@ namespace
     static_assert(offsetof(SceneAbi::ClearCompactIndices, instanceCapacity) == 20);
     static_assert(offsetof(SceneAbi::ClearCompactIndices, inspectionParameter) == 24);
     static_assert(ClearCompactWork::kDefaultComputePushSizeBytes == 32);
-    static_assert(TestClear::kRecordComputePushSizeBytes == 32);
-    static_assert(TestClear::kPreserveComputePushSizeBytes == 32);
+    static_assert(Test::ClearCompactWork::kRecordComputePushSizeBytes == 32);
+    static_assert(Test::ClearCompactWork::kPreserveComputePushSizeBytes == 32);
     static_assert(AppendWork::kDefaultComputePassSizeBytes == 144);
     static_assert(AppendWork::kDefaultComputePushSizeBytes == 32);
-    static_assert(TestAppend::kDefaultComputePassSizeBytes == 144);
-    static_assert(TestAppend::kDefaultComputePushSizeBytes == 32);
+    static_assert(Test::AppendWork::kDefaultComputePassSizeBytes == 144);
+    static_assert(Test::AppendWork::kDefaultComputePushSizeBytes == 32);
     static_assert(FinalizeWork::kDefaultComputePushSizeBytes == 16);
     static_assert(sizeof(SceneAbi::WorkItem) == 16);
     static_assert(offsetof(SceneAbi::WorkItem, instanceSlot) == 0);
@@ -118,28 +115,34 @@ namespace
     static_assert(offsetof(SceneAbi::ConsumeWorkIndices, itemData) == 24);
     static_assert(offsetof(SceneAbi::ConsumeWorkIndices, inspectionParameter) == 28);
     static_assert(ClearWorkChecks::kDefaultComputePushSizeBytes == 16);
-    static_assert(ClearWorkChecks::kTraceComputePushSizeBytes == 16);
+    static_assert(Test::ClearWorkChecks::kDefaultComputePushSizeBytes == 16);
+    static_assert(Test::ClearWorkChecks::kTraceComputePushSizeBytes == 16);
     static_assert(ConsumeWork::kDefaultComputePassSizeBytes == 144);
     static_assert(ConsumeWork::kDefaultComputePushSizeBytes == 32);
-    static_assert(ConsumeWork::kTraceComputePassSizeBytes == 144);
-    static_assert(ConsumeWork::kTraceComputePushSizeBytes == 32);
+    static_assert(Test::ConsumeWork::kDefaultComputePassSizeBytes == 144);
+    static_assert(Test::ConsumeWork::kDefaultComputePushSizeBytes == 32);
+    static_assert(Test::ConsumeWork::kTraceComputePassSizeBytes == 144);
+    static_assert(Test::ConsumeWork::kTraceComputePushSizeBytes == 32);
     static_assert(sizeof(SceneAbi::FixedWorkIndices) == 16);
     static_assert(offsetof(SceneAbi::FixedWorkIndices, output) == 0);
     static_assert(offsetof(SceneAbi::FixedWorkIndices, frustumCulling) == 4);
     static_assert(BuildFixedWork::kDefaultComputePassSizeBytes == 144);
     static_assert(BuildFixedWork::kDefaultComputePushSizeBytes == 16);
-    static_assert(BuildFixedWork::kFallbacksComputePassSizeBytes == 144);
-    static_assert(BuildFixedWork::kFallbacksComputePushSizeBytes == 16);
-    static_assert(BuildFixedWork::kTopFirstComputePassSizeBytes == 144);
-    static_assert(BuildFixedWork::kTopFirstComputePushSizeBytes == 16);
+    static_assert(Test::BuildFixedWork::kDefaultComputePassSizeBytes == 144);
+    static_assert(Test::BuildFixedWork::kDefaultComputePushSizeBytes == 16);
+    static_assert(Test::BuildFixedWork::kFallbacksComputePassSizeBytes == 144);
+    static_assert(Test::BuildFixedWork::kFallbacksComputePushSizeBytes == 16);
+    static_assert(Test::BuildFixedWork::kTopFirstComputePassSizeBytes == 144);
+    static_assert(Test::BuildFixedWork::kTopFirstComputePushSizeBytes == 16);
     static_assert(ClearFixedWork::kDefaultComputePushSizeBytes == 16);
+    static_assert(Test::ClearFixedWork::kDefaultComputePushSizeBytes == 16);
     static_assert(sizeof(SceneAbi::GeometryRecord) == 48);
     static_assert(sizeof(SceneAbi::GeometryUpdate) == 64);
     static_assert(sizeof(SceneAbi::GeometryClearRecord) == 16);
     static_assert(offsetof(SceneAbi::SceneViewConstants, geometryStorageBytes) == 136);
     static_assert(ClearGeometry::kDefaultComputePushSizeBytes == 16);
-    static_assert(ProbeGeometry::kDefaultComputePassSizeBytes == 144);
-    static_assert(ProbeGeometry::kDefaultComputePushSizeBytes == 16);
+    static_assert(Test::ProbeGeometry::kDefaultComputePassSizeBytes == 144);
+    static_assert(Test::ProbeGeometry::kDefaultComputePushSizeBytes == 16);
     static_assert(Geometry::kDefaultVertexPushSizeBytes == 64);
     static_assert(Geometry::kDefaultVertexPassSizeBytes == 144);
     static_assert(ProbeScene::kDefaultComputePassSizeBytes == 48);
@@ -210,37 +213,58 @@ int main(int argc, char** argv)
         CheckProgram(directory / "ClearGeometry.orsc",
                      {ClearGeometry::kProgramId, ClearGeometry::kLayoutSignature}, profile, binding,
                      std::array{ClearGeometry::kDefaultVariantId}, "clearGeometry", true);
-        CheckProgram(std::filesystem::path(argv[3]) / "ProbeGeometry.orsc",
-                     {ProbeGeometry::kProgramId, ProbeGeometry::kLayoutSignature}, profile, binding,
-                     std::array{ProbeGeometry::kDefaultVariantId}, "probeGeometry", false);
+        const std::filesystem::path tests(argv[3]);
+        CheckProgram(tests / "ProbeGeometry.orsc",
+                     {Test::ProbeGeometry::kProgramId, Test::ProbeGeometry::kLayoutSignature},
+                     profile, binding, std::array{Test::ProbeGeometry::kDefaultVariantId},
+                     "probeGeometry", false);
+        CheckProgram(tests / "BuildFixedWork.orsc",
+                     {Test::BuildFixedWork::kProgramId, Test::BuildFixedWork::kLayoutSignature},
+                     profile, binding,
+                     std::array{Test::BuildFixedWork::kDefaultVariantId,
+                                Test::BuildFixedWork::kFallbacksVariantId,
+                                Test::BuildFixedWork::kTopFirstVariantId},
+                     "buildFixedWork", true);
+        CheckProgram(tests / "ClearFixedWork.orsc",
+                     {Test::ClearFixedWork::kProgramId, Test::ClearFixedWork::kLayoutSignature},
+                     profile, binding, std::array{Test::ClearFixedWork::kDefaultVariantId},
+                     "clearFixedWork", true);
+        CheckProgram(tests / "ClearCompactWork.orsc",
+                     {Test::ClearCompactWork::kProgramId, Test::ClearCompactWork::kLayoutSignature},
+                     profile, binding,
+                     std::array{Test::ClearCompactWork::kDefaultVariantId,
+                                Test::ClearCompactWork::kRecordVariantId,
+                                Test::ClearCompactWork::kPreserveVariantId},
+                     "clearCompactWork", true);
+        CheckProgram(tests / "AppendWork.orsc",
+                     {Test::AppendWork::kProgramId, Test::AppendWork::kLayoutSignature}, profile,
+                     binding, std::array{Test::AppendWork::kDefaultVariantId}, "appendWork", true);
+        CheckProgram(tests / "ClearWorkChecks.orsc",
+                     {Test::ClearWorkChecks::kProgramId, Test::ClearWorkChecks::kLayoutSignature},
+                     profile, binding,
+                     std::array{Test::ClearWorkChecks::kDefaultVariantId,
+                                Test::ClearWorkChecks::kTraceVariantId},
+                     "clearWorkChecks", true);
         CheckProgram(
-            std::filesystem::path(argv[3]) / "BuildFixedWork.orsc",
-            {BuildFixedWork::kProgramId, BuildFixedWork::kLayoutSignature}, profile, binding,
-            std::array{BuildFixedWork::kDefaultVariantId, BuildFixedWork::kFallbacksVariantId,
-                       BuildFixedWork::kTopFirstVariantId},
-            "buildFixedWork", true);
-        CheckProgram(std::filesystem::path(argv[3]) / "ClearFixedWork.orsc",
+            tests / "ConsumeWork.orsc",
+            {Test::ConsumeWork::kProgramId, Test::ConsumeWork::kLayoutSignature}, profile, binding,
+            std::array{Test::ConsumeWork::kDefaultVariantId, Test::ConsumeWork::kTraceVariantId},
+            "consumeWork", true);
+        CheckProgram(directory / "BuildFixedWork.orsc",
+                     {BuildFixedWork::kProgramId, BuildFixedWork::kLayoutSignature}, profile,
+                     binding, std::array{BuildFixedWork::kDefaultVariantId}, "buildFixedWork",
+                     true);
+        CheckProgram(directory / "ClearFixedWork.orsc",
                      {ClearFixedWork::kProgramId, ClearFixedWork::kLayoutSignature}, profile,
                      binding, std::array{ClearFixedWork::kDefaultVariantId}, "clearFixedWork",
                      true);
-        const std::filesystem::path tests(argv[3]);
-        CheckProgram(tests / "ClearCompactWork.orsc",
-                     {TestClear::kProgramId, TestClear::kLayoutSignature}, profile, binding,
-                     std::array{TestClear::kDefaultVariantId, TestClear::kRecordVariantId,
-                                TestClear::kPreserveVariantId},
-                     "clearCompactWork", true);
-        CheckProgram(tests / "AppendWork.orsc",
-                     {TestAppend::kProgramId, TestAppend::kLayoutSignature}, profile, binding,
-                     std::array{TestAppend::kDefaultVariantId}, "appendWork", true);
-        CheckProgram(
-            tests / "ClearWorkChecks.orsc",
-            {ClearWorkChecks::kProgramId, ClearWorkChecks::kLayoutSignature}, profile, binding,
-            std::array{ClearWorkChecks::kDefaultVariantId, ClearWorkChecks::kTraceVariantId},
-            "clearWorkChecks", true);
-        CheckProgram(tests / "ConsumeWork.orsc",
+        CheckProgram(directory / "ClearWorkChecks.orsc",
+                     {ClearWorkChecks::kProgramId, ClearWorkChecks::kLayoutSignature}, profile,
+                     binding, std::array{ClearWorkChecks::kDefaultVariantId}, "clearWorkChecks",
+                     true);
+        CheckProgram(directory / "ConsumeWork.orsc",
                      {ConsumeWork::kProgramId, ConsumeWork::kLayoutSignature}, profile, binding,
-                     std::array{ConsumeWork::kDefaultVariantId, ConsumeWork::kTraceVariantId},
-                     "consumeWork", true);
+                     std::array{ConsumeWork::kDefaultVariantId}, "consumeWork", true);
         CheckProgram(directory / "ClearCompactWork.orsc",
                      {ClearCompactWork::kProgramId, ClearCompactWork::kLayoutSignature}, profile,
                      binding, std::array{ClearCompactWork::kDefaultVariantId}, "clearCompactWork",

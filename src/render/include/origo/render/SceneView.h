@@ -52,6 +52,7 @@ namespace origo::render
         std::string_view field;
         uint64_t actual;
         uint64_t expected;
+        std::optional<uint32_t> itemIndex{};
     };
 
     struct SceneRasterStats

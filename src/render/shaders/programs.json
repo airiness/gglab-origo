@@ -2,6 +2,22 @@
   "namespace": "SceneShaders",
   "programs": [
     {
+      "name": "ClearFixedWork",
+      "source": "ClearFixedWork.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": ["SceneAbi::WorkItem"],
+      "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
+      "name": "BuildFixedWork",
+      "source": "BuildFixedWork.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord", "SceneAbi::WorkItem"
+      ],
+      "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
       "name": "ClearCompactWork",
       "source": "ClearCompactWork.slang",
       "binding": "bindless",
@@ -23,6 +39,25 @@
       "source": "FinalizeWork.slang",
       "binding": "bindless",
       "bindlessStructuredTypes": ["SceneAbi::WorkCounts", "SceneAbi::WorkBucket"],
+      "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
+      "name": "ClearWorkChecks",
+      "source": "ClearWorkChecks.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": ["SceneAbi::WorkCheck"],
+      "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
+      "name": "ConsumeWork",
+      "source": "ConsumeWork.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord",
+        "SceneAbi::MaterialRecord", "SceneAbi::MaterialMapRecord",
+        "SceneAbi::WorkItem", "SceneAbi::WorkBucket", "SceneAbi::WorkCheck",
+        "SceneAbi::WorkDiagnostics"
+      ],
       "sharedHeaders": ["SceneLayout.h"]
     },
     {
