@@ -21,10 +21,10 @@ namespace origo::render::detail
         const auto& plan = batch.plan;
         const auto groups = PlanSceneDispatch(plan.capacity).groupsX;
         const rhi::BufferRange checks{0, plan.checkBytes};
-        const rhi::BufferRange loads{0, plan.loadBytes};
+        const rhi::BufferRange itemData{0, plan.itemDataBytes};
         const auto reset = graph.AddPass("Clear work checks", rg::PassKind::Compute);
         std::vector<rg::ViewBinding> initial;
-        initial.reserve(plan.loadBytes ? 2 : 1);
+        initial.reserve(1 + (plan.itemDataBytes != 0));
         const auto initialize =
             [&](const char* name, rhi::BufferRange range, uint32_t offset, uint32_t stride)
         {
@@ -40,10 +40,10 @@ namespace origo::render::detail
             initialize("Work checks", checks, offsetof(Clear, checks), sizeof(SceneAbi::WorkCheck)),
             {},
             batch.diagnostics};
-        if (plan.loadBytes)
+        if (plan.itemDataBytes)
         {
-            work.loads = initialize("Work loads", loads, offsetof(Clear, loads),
-                                    plan.consumption.loadStrideBytes);
+            work.itemData = initialize("Work item data", itemData, offsetof(Clear, itemData),
+                                       plan.inspection.itemStrideBytes);
         }
         const auto clearViews = initial.size();
         passes.Add(clearViews, {reset, rg::ComputeCallback{
@@ -67,7 +67,10 @@ namespace origo::render::detail
         const rhi::BufferRange list{0, plan.listBytes};
         const rhi::BufferRange bucket{0, plan.bucketBytes};
         std::vector<rg::ViewBinding> views;
-        views.reserve(plan.loadBytes ? 6 : 5);
+        // Geometry, list and bucket are read. Checks and diagnostics are updated.
+        constexpr size_t kInputs = 3;
+        constexpr size_t kOutputs = 2;
+        views.reserve(kInputs + kOutputs + work.itemData.has_value());
         views.push_back({graph.Read(pass, geometry->version, srv, geometry->range),
                          rhi::DescriptorKind::RawBufferSrv, offsetof(Consume, geometryData),
                          geometry->range});
@@ -85,23 +88,23 @@ namespace origo::render::detail
         update(work.checks, checks, offsetof(Consume, checks), sizeof(SceneAbi::WorkCheck));
         update(work.diagnostics, {0, plan.diagnosticsBytes}, offsetof(Consume, diagnostics),
                sizeof(SceneAbi::WorkDiagnostics));
-        if (work.loads)
+        if (work.itemData)
         {
-            update(*work.loads, loads, offsetof(Consume, loads), plan.consumption.loadStrideBytes);
+            update(*work.itemData, itemData, offsetof(Consume, itemData),
+                   plan.inspection.itemStrideBytes);
         }
         const auto consumeViews = views.size();
         passes.Add(
             consumeViews,
-            {pass, rg::ComputeCallback{[pipeline = consume, command, capacity = plan.capacity,
-                                        parameter = inspectionParameter, groups,
-                                        views = std::move(views)](rg::ComputeContext& context)
-                                       {
-                                           const Consume push{.capacity = capacity,
-                                                              .inspectionParameter = parameter};
-                                           static_cast<void>(command.Dispatch(
-                                               context, pipeline, {groups, 1, 1}, core::Bytes(push),
-                                               views, "Consume work"));
-                                       }}});
+            {pass,
+             rg::ComputeCallback{
+                 [pipeline = consume, command, capacity = plan.capacity, parameter = parameter,
+                  groups, views = std::move(views)](rg::ComputeContext& context)
+                 {
+                     const Consume push{.capacity = capacity, .inspectionParameter = parameter};
+                     static_cast<void>(command.Dispatch(context, pipeline, {groups, 1, 1},
+                                                        core::Bytes(push), views, "Consume work"));
+                 }}});
         return work;
     }
 }

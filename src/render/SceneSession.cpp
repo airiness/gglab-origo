@@ -151,9 +151,16 @@ namespace origo::render
         {
             return m_Impl->SubmitView(request);
         }
+        const auto inspection = request.geometryWork->inspection;
+        if (inspection != GeometryWorkInspection::Statistics)
+        {
+            return SceneSessionError{
+                SceneSessionErrorKind::InvalidWork,
+                GeometryWorkError{"geometryWork", "inspection", static_cast<uint32_t>(inspection),
+                                  static_cast<uint32_t>(GeometryWorkInspection::Statistics)}};
+        }
         return m_Impl->SubmitView(request,
-                                  detail::GeometryWork{.layout = detail::WorkLayout::Statistics,
-                                                       .compact = m_Impl->gpu->GetCompactWork(),
+                                  detail::GeometryWork{.compact = m_Impl->gpu->GetCompactWork(),
                                                        .request = *request.geometryWork});
     }
 

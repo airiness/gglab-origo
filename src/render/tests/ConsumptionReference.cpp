@@ -13,31 +13,31 @@
 
 namespace origo::render::test
 {
+    uint32_t ExpectedStatus(ConsumptionFault fault)
+    {
+        switch (fault)
+        {
+        case ConsumptionFault::None:
+        case ConsumptionFault::ExtraLoad:
+        case ConsumptionFault::DuplicateLoad:
+            return SceneAbi::kWorkSuccess;
+        case ConsumptionFault::DirectoryGeneration:
+            return SceneAbi::kWorkDirectoryGeneration;
+        case ConsumptionFault::InvalidAddress:
+            return SceneAbi::kWorkInvalidAddress;
+        case ConsumptionFault::DirectoryOverlap:
+            return SceneAbi::kWorkDirectoryOverlap;
+        case ConsumptionFault::PositionRange:
+            return SceneAbi::kWorkPositionRange;
+        case ConsumptionFault::SectionRange:
+            return SceneAbi::kWorkSectionRange;
+        }
+        throw std::logic_error("Unknown consumption fault");
+    }
+
     namespace
     {
         using core::Require;
-
-        uint32_t ExpectedStatus(ConsumptionFault fault)
-        {
-            switch (fault)
-            {
-            case ConsumptionFault::None:
-            case ConsumptionFault::ExtraLoad:
-            case ConsumptionFault::DuplicateLoad:
-                return SceneAbi::kWorkSuccess;
-            case ConsumptionFault::DirectoryGeneration:
-                return SceneAbi::kWorkDirectoryGeneration;
-            case ConsumptionFault::InvalidAddress:
-                return SceneAbi::kWorkInvalidAddress;
-            case ConsumptionFault::DirectoryOverlap:
-                return SceneAbi::kWorkDirectoryOverlap;
-            case ConsumptionFault::PositionRange:
-                return SceneAbi::kWorkPositionRange;
-            case ConsumptionFault::SectionRange:
-                return SceneAbi::kWorkSectionRange;
-            }
-            throw std::logic_error("Unknown consumption fault");
-        }
 
         bool Uncertain(const FrustumInstance& instance, const glm::mat4& worldToClip)
         {
@@ -218,7 +218,7 @@ namespace origo::render::test
     }
 
     void ExpectConsumptionDifference(const ConsumptionInputs& inputs, const ObservedWork& result,
-                                     std::string_view field)
+                                     std::string_view field, size_t index)
     {
         try
         {
@@ -227,7 +227,7 @@ namespace origo::render::test
         catch (const Difference& difference)
         {
             std::cout << "Expected consumption difference: " << difference.what() << '\n';
-            Require(difference.index == 0 && difference.field == field,
+            Require(difference.index == index && difference.field == field,
                     "Unexpected first consumption difference");
             return;
         }

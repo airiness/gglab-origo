@@ -41,7 +41,7 @@ endif()
 get_target_property(sceneShaderProfiles origo_shader ORIGO_SHADER_PROFILES)
 if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
     target_sources(origo_render PRIVATE shaders/SceneTable.slangh shaders/Geometry.slang
-        shaders/ObjectFrustum.slangh
+        shaders/FloatBits.slangh shaders/ObjectFrustum.slangh
         shaders/AppendWork.slangh shaders/AppendWork.slang shaders/ConsumeWork.slangh
         shaders/ClearCompactWork.slang shaders/FinalizeWork.slang
         shaders/GeometryAccess.slangh shaders/ClearGeometry.slang
@@ -102,18 +102,21 @@ else()
         tests/SceneGpuTests.cpp tests/shaders/programs.json tests/shaders/ReadSceneTableWords.slang
         tests/shaders/TableReadbackLayout.h tests/shaders/GeometryProbeLayout.h
         tests/FixedWorkFixture.cpp tests/WorkGraphChecks.cpp tests/WorkGraphChecks.h
-        tests/AppendInspection.cpp tests/AppendInspection.h tests/WorkReadbackIds.h
+        tests/WorkEvidence.cpp tests/WorkEvidence.h
+        tests/WorkPrograms.cpp tests/WorkPrograms.h tests/WorkReadbackIds.h
         tests/ConsumptionReference.cpp tests/ConsumptionReference.h
         tests/ConsumptionInspection.cpp tests/ConsumptionInspection.h
         tests/shaders/ClearWorkChecks.slang tests/shaders/ConsumeWork.slang
         tests/CompactWorkTests.cpp tests/CompactWorkTests.h tests/WorkReservations.cpp
         tests/FrustumTests.cpp tests/FrustumTests.h
         tests/FrustumReference.cpp tests/CompactWorkReference.cpp tests/support/include/origo/render/test/FrustumReference.h
+        tests/support/include/origo/render/test/WorkBudget.h
         tests/support/include/origo/render/test/FixedWorkFixture.h tests/shaders/FixedWorkLayout.h
         tests/shaders/BuildFixedWork.slang tests/shaders/ClearFixedWork.slang
         tests/shaders/ClearCompactWork.slang tests/shaders/AppendWork.slang
         tests/shaders/ProbeGeometry.slang tests/GeometryProbe.h tests/GeometryProbe.cpp
         tests/SceneSessionTests.cpp tests/SceneObservationTests.cpp tests/SceneObservationTests.h
+        tests/WorkBarrierTests.cpp tests/WorkBarrierTests.h
         tests/SceneSessionAllocationTests.cpp)
 endif()
 

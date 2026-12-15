@@ -28,6 +28,15 @@ namespace SceneTestAbi
         ORIGO_WORK_UINT writtenSections;
     };
 
+    static const ORIGO_WORK_UINT kFaultNone = 0;
+    static const ORIGO_WORK_UINT kFaultDirectoryGeneration = 1;
+    static const ORIGO_WORK_UINT kFaultInvalidAddress = 2;
+    static const ORIGO_WORK_UINT kFaultDirectoryOverlap = 3;
+    static const ORIGO_WORK_UINT kFaultPositionRange = 4;
+    static const ORIGO_WORK_UINT kFaultSectionRange = 5;
+    static const ORIGO_WORK_UINT kFaultExtraLoad = 6;
+    static const ORIGO_WORK_UINT kFaultDuplicateLoad = 7;
+
     ORIGO_WORK_STRUCT(WorkLoad)
     {
         ORIGO_WORK_UINT count;

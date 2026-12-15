@@ -3,6 +3,7 @@
 #include "../ViewerScene.h"
 
 #include <origo/core/Require.h>
+#include <origo/render/test/WorkBudget.h>
 #include <origo/render/test/FixedWorkFixture.h>
 #include <origo/render/test/FrustumReference.h>
 #include <origo/rhi/Device.h>
@@ -24,10 +25,16 @@ namespace
     constexpr uint32_t kAmber = 4;
     constexpr uint32_t kEcho = 7;
     constexpr uint64_t kCourtyardStorageBytes = 74'944;
-    constexpr uint64_t kCourtyardWorkBytes = 400;
-    constexpr uint64_t kComparisonBytes = 2 * kCourtyardWorkBytes + 48;
-    constexpr uint64_t kConsumptionBytes = kComparisonBytes + 96 * 25;
-    constexpr uint64_t kTracedBytes = kConsumptionBytes + 96 + 16 * 25;
+    constexpr uint32_t kInstances = 9;
+    constexpr uint32_t kMaps = 25;
+    constexpr uint64_t kInstanceUploadBytes = 112;
+    using render::test::WorkBudget;
+    constexpr WorkBudget kFull{kMaps, kMaps};
+    constexpr uint64_t kComparisonBytes = kFull.ComparisonBytes();
+    constexpr uint64_t kConsumptionBytes = kFull.ConsumptionBytes();
+    constexpr uint64_t kTracedBytes = kFull.TracedBytes();
+    static_assert(kConsumptionBytes == 3248 && kTracedBytes == 3744);
+    static_assert(WorkBudget{kMaps, 0}.ConsumptionBytes() == 448);
 
     const WorkSample& FindSample(const ObservedWork& work, uint32_t slot, uint32_t section)
     {
@@ -108,9 +115,9 @@ namespace
                     [&](uint32_t capacity, std::array<uint64_t, 4> uploads, uint64_t tableBytes)
                 {
                     const auto inputs = render::test::CaptureFrustumInputs(session);
-                    const std::array frames{
-                        work.SubmitFrame(session, view, 9, 25, 25, FixedWorkMode::CompareAll, {},
-                                         {.capacity = capacity, .consume = true})};
+                    const std::array frames{work.SubmitFrame(
+                        session, view, kInstances, kMaps, kMaps, FixedWorkMode::CompareAll, {},
+                        {.capacity = capacity, .consume = true})};
                     const auto& frame = frames.front();
                     const auto& raster = frame.raster;
                     const auto& receipt = frame.publication;
@@ -140,7 +147,7 @@ namespace
                     const auto& result = results.front();
                     render::test::CheckAllResult(inputs, result);
                     const auto& compact = *result.compact;
-                    Require(compact.requestedCount == 25 && compact.effectiveCount == capacity &&
+                    Require(compact.requestedCount == kMaps && compact.effectiveCount == capacity &&
                                 result.checks.size() == capacity && result.loads.empty() &&
                                 result.reservations.empty(),
                             "Incomplete ordinary courtyard consumption");
@@ -150,12 +157,14 @@ namespace
                               << compact.effectiveCount << '/' << compact.droppedCount
                               << " triangles=" << raster.triangles
                               << " copies=" << (capacity ? 6 : 4) << " bytes="
-                              << 48 + 16 * (result.fixed.size() + compact.list.size()) +
-                                     96 * result.checks.size()
+                              << render::test::kStatisticsBytes +
+                                     render::test::kItemBytes *
+                                         (result.fixed.size() + compact.list.size()) +
+                                     render::test::kCheckBytes * result.checks.size()
                               << '\n';
                     return std::move(results.front());
                 };
-                const auto initial = observe(25, {9, 5, 8, 25}, 2'512);
+                const auto initial = observe(kMaps, {9, 5, 8, 25}, 2'512);
                 for (const auto& sample : initial.checks)
                 {
                     LogSample(sample);
@@ -177,15 +186,15 @@ namespace
                 Require(courtyard.Select(instances[kAmber].id) &&
                             !courtyard.SetSelectedTranslation(position),
                         "Could not translate Amber");
-                const auto moved = observe(25, {1, 0, 0, 0}, 112);
+                const auto moved = observe(kMaps, {1, 0, 0, 0}, kInstanceUploadBytes);
                 CheckEdit(initial, moved, CourtyardEdit::MoveAmber);
                 Require(courtyard.Select(instances[kEcho].id) &&
                             !courtyard.SetSelectedMaterialOverride(4, {}),
                         "Could not clear Echo's override");
-                const auto restored = observe(25, {0, 0, 0, 1}, 32);
+                const auto restored = observe(kMaps, {0, 0, 0, 1}, 32);
                 CheckEdit(moved, restored, CourtyardEdit::RestoreEcho);
                 view.worldToView[3].x = 2;
-                CheckEdit(restored, observe(25, {}, 0), CourtyardEdit::Camera);
+                CheckEdit(restored, observe(kMaps, {}, 0), CourtyardEdit::Camera);
                 observe(8, {}, 0);
                 observe(0, {}, 0);
             });
@@ -212,26 +221,27 @@ namespace
                                     instance.geometry.GetGeneration()});
             }
         }
-        const auto echo = instances[7].id;
-        const std::array probes{render::SceneProbeRequest{instances[4].id, 4},
+        const auto echo = instances[kEcho].id;
+        const std::array probes{render::SceneProbeRequest{instances[kAmber].id, 4},
                                 render::SceneProbeRequest{echo, 4}};
         work.Run(scene, programs.GetArtifacts(), kCourtyardStorageBytes,
                  {.maxOutstandingBytes = kComparisonBytes},
                  [&](render::SceneSession& session)
                  {
                      render::SceneViewDesc view{.extent = {32, 24}};
-                     work.CheckFrame(session, {view, 9, 25, expected});
-                     work.CheckFrame(session, {view, 9, 25, expected}, FixedWorkMode::CompareAll);
+                     work.CheckFrame(session, {view, kInstances, kMaps, expected});
+                     work.CheckFrame(session, {view, kInstances, kMaps, expected},
+                                     FixedWorkMode::CompareAll);
                      view.worldToView[3].x = 2.0f;
-                     work.CheckFrame(session, {view, 9, 25, expected, probes});
+                     work.CheckFrame(session, {view, kInstances, kMaps, expected, probes});
                      core::Require(!scene.SetMaterialOverride(echo, 4, {}),
                                    "Could not restore Echo material");
-                     work.CheckFrame(session, {view, 9, 25, expected, probes});
+                     work.CheckFrame(session, {view, kInstances, kMaps, expected, probes});
                      core::Require(!scene.SetRasterEnabled(echo, false), "Could not disable Echo");
                      std::fill(expected.begin() + 18, expected.begin() + 24,
                                render::GeometryWorkItem{});
-                     work.CheckFrame(session, {view, 9, 19, expected, probes});
-                     work.CheckFrame(session, {view, 9, 19, expected, probes},
+                     work.CheckFrame(session, {view, kInstances, 19, expected, probes});
+                     work.CheckFrame(session, {view, kInstances, 19, expected, probes},
                                      FixedWorkMode::CompareAll);
                  });
     }
@@ -282,9 +292,10 @@ namespace
         const auto programs = viewer::SceneShaders::Load(shaders, true, true);
         const render::test::FixedWorkFixture work(device, testShaders);
         constexpr render::SceneViewDesc view{.extent = {32, 24}};
-        constexpr uint64_t kRecordedEmptyBytes = 592;
-        constexpr uint64_t kEightItemBytes = 576;
-        const auto retained = work.CreateList(25);
+        constexpr uint64_t kRecordedEmptyBytes = WorkBudget{kMaps, 0, kInstances}.ComparisonBytes();
+        constexpr uint64_t kEightItemBytes = WorkBudget{kMaps, 8}.ComparisonBytes();
+        static_assert(kRecordedEmptyBytes == 592 && kEightItemBytes == 576);
+        const auto retained = work.CreateList(kMaps);
         work.Run(
             scene, programs.GetArtifacts(), kCourtyardStorageBytes,
             {consume ? kTracedBytes : kRecordedEmptyBytes + kEightItemBytes, 2},
@@ -295,8 +306,9 @@ namespace
                 {
                     const auto inputs = render::test::CaptureFrustumInputs(session);
                     options.consume = consume;
-                    const std::array frame{work.SubmitFrame(
-                        session, view, 9, 25, draws, FixedWorkMode::CompareAll, {}, options)};
+                    const std::array frame{work.SubmitFrame(session, view, kInstances, kMaps, draws,
+                                                            FixedWorkMode::CompareAll, {},
+                                                            options)};
                     auto results = work.Collect(session, frame);
                     const auto& result = results.front();
                     render::test::CheckAllResult(inputs, result, previous);
@@ -328,18 +340,19 @@ namespace
                         enable(
                             [&](uint32_t slot)
                             {
-                                return draws == 25 || (draws == 7 && (slot == 0 || slot == kAmber));
+                                return draws == kMaps ||
+                                       (draws == 7 && (slot == 0 || slot == kAmber));
                             });
                         auto result = observe(draws,
-                                              {.capacity = 25,
+                                              {.capacity = kMaps,
                                                .retained = preserve ? retained : nullptr,
                                                .preserve = !previous.empty(),
                                                .traceLoads = consume},
                                               previous);
                         auto& compact = *result.compact;
-                        Require(compact.observedSequence == first + (draws == 25  ? 1
-                                                                     : draws == 7 ? 2
-                                                                                  : 3),
+                        Require(compact.observedSequence == first + (draws == kMaps ? 1
+                                                                     : draws == 7   ? 2
+                                                                                    : 3),
                                 "Tail experiment lost a submission");
                         std::cout << "Tail snapshot preserve=" << preserve << " E=" << draws
                                   << " list:";
@@ -360,7 +373,7 @@ namespace
                         enable([](uint32_t slot) { return slot == 0 || slot == kAmber; });
                         const auto bad =
                             observe(7,
-                                    {.capacity = 25,
+                                    {.capacity = kMaps,
                                      .retained = retained,
                                      .preserve = true,
                                      .traceLoads = true,
@@ -426,11 +439,12 @@ namespace
                 }
                 // Fill both the byte and group limits with different layouts before one Poll.
                 const auto frozen = render::test::CaptureFrustumInputs(session);
-                const std::array queued{
-                    work.SubmitFrame(session, view, 9, 25, 12, FixedWorkMode::CompareAll, {},
-                                     {.capacity = 0, .record = true}),
-                    work.SubmitFrame(session, view, 9, 25, 12, FixedWorkMode::CompareAll, {},
-                                     {.capacity = 8})};
+                const std::array queued{work.SubmitFrame(session, view, kInstances, kMaps, 12,
+                                                         FixedWorkMode::CompareAll, {},
+                                                         {.capacity = 0, .record = true}),
+                                        work.SubmitFrame(session, view, kInstances, kMaps, 12,
+                                                         FixedWorkMode::CompareAll, {},
+                                                         {.capacity = 8})};
                 const auto delayed = work.Collect(session, queued);
                 for (const auto& result : delayed)
                 {
@@ -496,7 +510,8 @@ namespace
         const auto c = CourtyardView(-0.5f, -10);
         auto courtyard = viewer::ViewerScene::CreateCourtyard(0);
         work.Run(
-            courtyard.GetScene(), programs.GetArtifacts(), kCourtyardStorageBytes, {96, 2},
+            courtyard.GetScene(), programs.GetArtifacts(), kCourtyardStorageBytes,
+            {2 * render::test::kStatisticsBytes, 2},
             [&](render::SceneSession& session)
             {
                 auto& queue = device.GetGraphicsQueue();
@@ -528,7 +543,7 @@ namespace
                         { return result.publication.sequence == frame.receipt.sequence; });
                     Require(it != poll.geometryWork.end(), "Missing delayed camera");
                     const auto stats = CheckStatisticsResult(queue, frame, *it);
-                    Require(stats.testedInstances == 9 && stats.passedInstances == 3 &&
+                    Require(stats.testedInstances == kInstances && stats.passedInstances == 3 &&
                                 stats.requestedCount == 5,
                             "Expected equal counts for A and B");
                     auto wrong = *it;
@@ -555,25 +570,26 @@ namespace
                                 frame.receipt.sequence > full.receipt.sequence &&
                                 frame.receipt.uploadBytes == upload &&
                                 !frame.raster.geometryUploadBytes &&
-                                !frame.raster.geometryClearBytes && frame.raster.draws == 25,
+                                !frame.raster.geometryClearBytes && frame.raster.draws == kMaps,
                             "Statistics lost a group or changed direct rendering");
                     const auto stats =
                         CheckStatisticsResult(queue, frame, ready.geometryWork.front());
-                    Require(stats.testedInstances == 9 && stats.passedInstances == passed &&
+                    Require(stats.testedInstances == kInstances &&
+                                stats.passedInstances == passed &&
                                 stats.requestedCount == requested,
                             "Unexpected courtyard statistics");
                 };
                 single(c, {.capacity = 0}, 0, 0);
                 single(c, {}, 0, 0);
-                single(a, {.frustumCulling = false}, 9, 25);
-                single(a, {.frustumCulling = false, .capacity = 8}, 9, 25);
-                single(a, {.frustumCulling = false, .capacity = 0}, 9, 25);
+                single(a, {.frustumCulling = false}, kInstances, kMaps);
+                single(a, {.frustumCulling = false, .capacity = 8}, kInstances, kMaps);
+                single(a, {.frustumCulling = false, .capacity = 0}, kInstances, kMaps);
                 single(a, {.capacity = 3}, 3, 5);
                 single(b, {.capacity = 0}, 3, 5);
                 Require(courtyard.Select(courtyard.GetInstances()[1].id) &&
                             !courtyard.SetSelectedTranslation({12, 0.65f, -0.65f}),
                         "Could not edit courtyard");
-                single(a, {}, 2, 2, 112);
+                single(a, {}, 2, 2, kInstanceUploadBytes);
             });
     }
 
@@ -592,7 +608,8 @@ namespace
             [&](render::SceneSession& session)
             {
                 const auto inputs = render::test::CaptureFrustumInputs(session);
-                Require(inputs.instances.size() == 9 && inputs.maps == 25, "Incomplete courtyard");
+                Require(inputs.instances.size() == kInstances && inputs.maps == kMaps,
+                        "Incomplete courtyard");
                 uint64_t sequence = 0;
                 auto revision = inputs.revision;
                 auto previousRevision = revision;
@@ -600,8 +617,9 @@ namespace
                                         FixedWorkMode mode = FixedWorkMode::CompareFrustum,
                                         bool trace = false)
                 {
-                    const auto frame = work.SubmitFrame(session, view, 9, 25, 25, mode, {},
-                                                        {.consume = trace, .traceLoads = trace});
+                    const auto frame =
+                        work.SubmitFrame(session, view, kInstances, kMaps, kMaps, mode, {},
+                                         {.consume = trace, .traceLoads = trace});
                     const auto& receipt = frame.publication;
                     const auto& raster = frame.raster;
                     ++sequence;
@@ -610,7 +628,7 @@ namespace
                             "Camera motion must advance only the submission sequence");
                     if (sequence == 1)
                     {
-                        Require(receipt.uploadBytes == 2512 && raster.geometryUploads == 5 &&
+                        Require(receipt.uploadBytes == 2'512 && raster.geometryUploads == 5 &&
                                     raster.geometryUploadBytes == 74664,
                                 "Unexpected first residency");
                     }
@@ -618,8 +636,9 @@ namespace
                     {
                         const uint64_t edits = revision - previousRevision;
                         Require(receipt.uploadCounts == std::array<uint64_t, 4>{edits, 0, 0, 0} &&
-                                    receipt.uploadBytes == edits * 112 && !raster.geometryUploads &&
-                                    !raster.geometryUploadBytes && !raster.geometryDirectoryBytes &&
+                                    receipt.uploadBytes == edits * kInstanceUploadBytes &&
+                                    !raster.geometryUploads && !raster.geometryUploadBytes &&
+                                    !raster.geometryDirectoryBytes &&
                                     !raster.geometrySectionBytes && !raster.geometryPaddingBytes &&
                                     !raster.geometryClearBytes && !raster.geometryClearDispatches,
                                 "Unexpected table or geometry upload");
@@ -635,7 +654,7 @@ namespace
                     auto results = work.Collect(session, frames);
                     if (trace)
                     {
-                        Require(results.front().loads.size() == 25,
+                        Require(results.front().loads.size() == kMaps,
                                 "Missing frustum load evidence");
                         LogLoads(results.front());
                     }
@@ -650,7 +669,8 @@ namespace
                 const auto outside = single(c);
                 CheckMembers(inputs, outside, {}, {});
                 Require(
-                    outside.compact->testedInstances == 9 && !outside.compact->effectiveCount &&
+                    outside.compact->testedInstances == kInstances &&
+                        !outside.compact->effectiveCount &&
                         std::ranges::all_of(outside.loads, [](auto count) { return count == 0; }),
                     "GPU rejection must leave the entire list unread");
                 checkA(single(a));
@@ -702,7 +722,8 @@ namespace
                 const auto truncated = [&](const render::SceneViewDesc& view, uint32_t capacity)
                 {
                     ++sequence;
-                    return work.Observe(session, view, 9, 25, 25, FixedWorkMode::CompareFrustum,
+                    return work.Observe(session, view, kInstances, kMaps, kMaps,
+                                        FixedWorkMode::CompareFrustum,
                                         {.capacity = capacity, .consume = true});
                 };
                 checkA(truncated(a, 3));

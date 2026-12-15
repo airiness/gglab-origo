@@ -243,10 +243,8 @@ namespace origo::render::detail
                 auto& prepared = frame.view.emplace(view, frame.versions);
                 Take(prepared.Prepare(device, frame.graph, frame.imports, frame.views,
                                       gpu->m_Frames->GetTables(), 0, sequence, 0, true));
-                GeometryWork work{.layout = WorkLayout::Statistics,
-                                  .compact = gpu->GetCompactWork(),
-                                  .request = {.capacity = 0},
-                                  .readback = true};
+                GeometryWork work{
+                    .compact = gpu->GetCompactWork(), .request = {.capacity = 0}, .readback = true};
                 work.plan = std::get<GeometryWorkPlan>(
                     work.Plan(desc,
                               {.maxStorageRangeBytes = limits.maxStorageRangeBytes,

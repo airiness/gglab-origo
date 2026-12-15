@@ -28,7 +28,6 @@ namespace origo::render::detail
 
     struct GeometryWork
     {
-        WorkLayout layout;
         std::optional<FixedGeometryWork> fixed;
         std::optional<CompactGeometryWork> compact;
         std::optional<WorkConsumer> consumer;

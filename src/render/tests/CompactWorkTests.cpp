@@ -5,6 +5,7 @@
 #include "shaders/FixedWorkLayout.h"
 
 #include <origo/render/test/FrustumReference.h>
+#include <origo/render/test/WorkBudget.h>
 
 #include <algorithm>
 #include <array>
@@ -31,13 +32,6 @@ namespace origo::render::test
         constexpr Comparison kComparisons[] = {
             {false, false}, {true, false}, {false, true}, {true, true}};
 
-        constexpr uint64_t TracedBytes(uint32_t maps, uint32_t recordedInstances = 0)
-        {
-            // C = M. Add one check sentinel, C load records and optional Append reservations.
-            return 48 + 16ull * maps + 112ull * maps + 96 + 16ull * maps +
-                   16ull * recordedInstances;
-        }
-
         glm::mat4 Place(float x = 0)
         {
             glm::mat4 matrix(1);
@@ -61,6 +55,58 @@ namespace origo::render::test
                         "Create sectioned triangle");
         }
 
+        void CheckMaterialSlots(const SceneShaderArtifacts& shaders, const FixedWorkFixture& work)
+        {
+            // First make a wrong slot observable even when two sections share a material.
+            // Then give every section a distinct material to cross-check the payload as well.
+            constexpr uint32_t kSections = 6;
+            constexpr uint32_t kSource = 1;
+            constexpr uint32_t kTarget = 5;
+            auto scene = Take(RenderScene::Create({1, 1, kSections, kSections}), "Create scene");
+            const auto shared = Take(scene.CreateMaterial({{1, 0, 0, 1}}), "Create material");
+            const auto mesh = AddSections(scene, shared, kSections);
+            const auto instance = Take(scene.CreateInstance({mesh, Place()}), "Create instance");
+            work.Run(scene, shaders, 1024, {WorkBudget{kSections, kSections}.TracedBytes()},
+                     [&](SceneSession& session)
+                     {
+                         const auto observe = [&](bool trace)
+                         {
+                             const auto inputs = CaptureFrustumInputs(session);
+                             auto result = work.Observe(session, {.extent = {32, 32}}, 1, kSections,
+                                                        kSections, FixedWorkMode::CompareAll,
+                                                        {.consume = true, .traceLoads = trace});
+                             CheckAllResult(inputs, result);
+                             return result;
+                         };
+                         const auto frame = work.SubmitFrame(
+                             session, {.extent = {32, 32}}, 1, kSections, kSections,
+                             FixedWorkMode::CompareAll, {}, {.consume = true});
+                         auto results = work.Collect(session, std::span{&frame, 1});
+                         auto& aliased = results.front();
+                         auto& target = aliased.checks.at(kTarget);
+                         const auto& source = aliased.checks.at(kSource);
+                         Require(source.materialSlot == target.materialSlot &&
+                                     source.mapSlot != target.mapSlot,
+                                 "Expected two slots sharing a material");
+                         target.mapSlot = source.mapSlot;
+                         ExpectConsumptionDifference(*frame.inputs, aliased, "mapSlot", kTarget);
+                         for (uint32_t section = 1; section < kSections; ++section)
+                         {
+                             const auto material =
+                                 Take(scene.CreateMaterial({{0, 1, 0, 1}}), "Create material");
+                             Require(!scene.SetMaterialOverride(instance, section, material),
+                                     "Set distinct section material");
+                         }
+                         for (bool trace : {false, true})
+                         {
+                             const auto distinct = observe(trace);
+                             Require(distinct.checks[kTarget].materialSlot !=
+                                         distinct.checks[kSource].materialSlot,
+                                     "Material alias survived the edit");
+                         }
+                     });
+        }
+
         void CheckOutputCapacity(const SceneShaderArtifacts& shaders, const FixedWorkFixture& work,
                                  uint32_t instances, uint32_t sections, std::string& failures)
         {
@@ -80,7 +126,7 @@ namespace origo::render::test
                 }
             }
             work.Run(
-                scene, shaders, 2048, {TracedBytes(maps, instances)},
+                scene, shaders, 2048, {WorkBudget{maps, maps, instances}.TracedBytes()},
                 [&](SceneSession& session)
                 {
                     for (const auto mode :
@@ -294,7 +340,7 @@ namespace origo::render::test
                           << " legal=" << counts[c] << '\n';
                 strings *= alphabet.size();
             }
-            work.Run(scene, shaders, 1024, {TracedBytes(6, 3)},
+            work.Run(scene, shaders, 1024, {WorkBudget{6, 6, 3}.TracedBytes()},
                      [&](SceneSession& session)
                      {
                          const auto inputs = CaptureFrustumInputs(session);
@@ -329,7 +375,8 @@ namespace origo::render::test
             constexpr uint32_t kInstances = 3;
             constexpr uint32_t kMaps = 6;
             constexpr uint32_t kDemand = 4;
-            constexpr uint64_t kGuardedRecordBytes = TracedBytes(kMaps, kInstances) + 16;
+            constexpr uint64_t kGuardedRecordBytes =
+                WorkBudget{kMaps, kMaps, kInstances, true}.TracedBytes();
             auto scene = Take(RenderScene::Create({kInstances, 1, 1, kMaps}), "Create scene");
             const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}), "Create material");
             const auto mesh = AddSections(scene, material, 2);
@@ -479,7 +526,7 @@ namespace origo::render::test
                     "Rebind must preserve geometry generation but change slots");
             const auto instance = Take(scene.CreateInstance({a, Place(0.5f)}), "Create instance");
             work.Run(
-                scene, shaders, 1024, {2 * TracedBytes(2)},
+                scene, shaders, 1024, {2 * WorkBudget{2, 2}.TracedBytes()},
                 [&](SceneSession& session)
                 {
                     SceneViewDesc view{.extent = {32, 32}};
@@ -601,5 +648,6 @@ namespace origo::render::test
         CheckHiddenReservation(shaders, work);
         CheckMixedTruncation(shaders, work);
         CheckDelayedRebind(shaders, work);
+        CheckMaterialSlots(shaders, work);
     }
 }

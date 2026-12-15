@@ -30,9 +30,8 @@ uint ReadCorner(inout SceneTestAbi::GeometryProbeResult result)
     result.address = geometry.address;
     uint2 section;
     // The final corner must fit, not just the first index.
-    const uint lastTriangle =
-        (0xffffffffu - (SceneAbi::kTriangleCorners - 1)) / SceneAbi::kTriangleCorners;
-    if (!LoadSection(storage, geometry, query.sectionIndex, section) || section.x > lastTriangle)
+    if (!LoadSection(storage, geometry, query.sectionIndex, section) ||
+        section.x > kLastAddressableTriangle)
     {
         return SceneTestAbi::kInvalidSection;
     }

@@ -1,21 +1,17 @@
 #pragma once
 
 #include <origo/render/SceneSession.h>
-#include <origo/rhi/Pipeline.h>
 
 #include <filesystem>
 #include <functional>
-
-namespace origo::render::detail
-{
-    struct WorkConsumptionResult;
-}
+#include <memory>
 
 namespace origo::render::test
 {
     struct RetainedWorkList;
     struct ConsumptionInputs;
-    class AppendInspection;
+    class WorkEvidence;
+    class WorkPrograms;
 
     struct WorkReservation
     {
@@ -116,9 +112,8 @@ namespace origo::render::test
         uint32_t maps;
         uint32_t instances;
         CompactOptions options;
-        std::shared_ptr<const AppendInspection> inspection;
+        std::shared_ptr<const WorkEvidence> inspection;
         std::shared_ptr<const ConsumptionInputs> inputs;
-        std::shared_ptr<detail::WorkConsumptionResult> consumption;
     };
 
     struct FixedWorkFrame
@@ -139,6 +134,8 @@ namespace origo::render::test
     public:
         FixedWorkFixture(rhi::Device& device, const std::filesystem::path& directory);
 
+        ~FixedWorkFixture();
+
         // Real GPU checks must settle the session before propagating a failed assertion.
         void Run(RenderScene& scene, const SceneShaderArtifacts& shaders, uint64_t geometryBytes,
                  GeometryWorkBudget budget, const std::function<void(SceneSession&)>& check) const;
@@ -146,8 +143,7 @@ namespace origo::render::test
         [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
         Submit(SceneSession& session, const SceneViewRequest& request,
                FixedWorkMode mode = FixedWorkMode::All, CompactOptions options = {},
-               std::shared_ptr<const AppendInspection>* inspection = nullptr,
-               std::shared_ptr<detail::WorkConsumptionResult>* consumption = nullptr) const;
+               std::shared_ptr<const WorkEvidence>* inspection = nullptr) const;
 
         [[nodiscard]] std::shared_ptr<RetainedWorkList> CreateList(uint32_t entries) const;
         [[nodiscard]] FixedWorkSubmission
@@ -170,17 +166,6 @@ namespace origo::render::test
 
     private:
         rhi::Device& m_Device;
-        rhi::OwnedComputePipeline m_Clear;
-        rhi::OwnedComputePipeline m_Build;
-        rhi::OwnedComputePipeline m_Fallbacks;
-        rhi::OwnedComputePipeline m_TopFirst;
-        rhi::OwnedComputePipeline m_ClearCompact;
-        rhi::OwnedComputePipeline m_ClearRecorded;
-        rhi::OwnedComputePipeline m_Preserve;
-        rhi::OwnedComputePipeline m_Record;
-        rhi::OwnedComputePipeline m_ClearChecks;
-        rhi::OwnedComputePipeline m_ClearTracedChecks;
-        rhi::OwnedComputePipeline m_Consume;
-        rhi::OwnedComputePipeline m_Trace;
+        std::unique_ptr<WorkPrograms> m_Programs;
     };
 }

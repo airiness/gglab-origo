@@ -4,6 +4,7 @@
 #include "consumer/SceneTestSupport.h"
 
 #include <origo/render/test/FrustumReference.h>
+#include <origo/render/test/WorkBudget.h>
 
 #include <array>
 #include <cmath>
@@ -118,7 +119,7 @@ namespace origo::render::test
             add(plate, Translate(0, 0, -4), true); // No corner is in the frustum
             add(plate, Translate(16, 0, -4), false);
             Require(expected.size() == kMaps, "Missing frustum cases");
-            work.Run(scene, shaders, 1024, {kMaps * 32 + 48},
+            work.Run(scene, shaders, 1024, {WorkBudget{kMaps, kMaps}.ComparisonBytes()},
                      [&](SceneSession& session)
                      {
                          work.CheckFrame(session, {view, kCapacity, kMaps, expected},
@@ -156,7 +157,7 @@ namespace origo::render::test
             Take(scene.CreateInstance({unit, Translate(0, 0, -4), false}), "Create disabled hole");
 
             work.Run(
-                scene, shaders, 1024, {kMaps * 32 + 48},
+                scene, shaders, 1024, {WorkBudget{kMaps, kMaps}.ComparisonBytes()},
                 [&](SceneSession& session)
                 {
                     const auto inputs = CaptureFrustumInputs(session);
@@ -213,7 +214,7 @@ namespace origo::render::test
                     Take(scene.CreateInstance({box, glm::mat4(1), i % 11 != 0}), "Create instance");
             }
             Require(!scene.DestroyInstance(ids[0]), "Could not leave slot zero empty");
-            work.Run(scene, shaders, 1024, {kMaps * 32 + 48 + 16 * kCapacity},
+            work.Run(scene, shaders, 1024, {WorkBudget{kMaps, kMaps, kCapacity}.ComparisonBytes()},
                      [&](SceneSession& session)
                      {
                          for (uint32_t round = 0; round < 5; ++round)
@@ -296,7 +297,7 @@ namespace origo::render::test
                 Take(scene.CreateInstance({control, second.transform}), "Create numeric control");
             std::array<FrustumPlanes, 2> planes{};
             work.Run(
-                scene, shaders, 1024, {kMaps * 128 + 48},
+                scene, shaders, 1024, {WorkBudget{kMaps, kMaps}.ConsumptionBytes()},
                 [&](SceneSession& session)
                 {
                     const auto inputs = CaptureFrustumInputs(session);

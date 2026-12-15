@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ScenePasses.h"
+#include "GeometryWorkPlan.h"
 
 #include <origo/render/RenderScene.h>
 
@@ -17,7 +18,18 @@ namespace origo::render::detail
     };
 
     class CompactWorkInspection;
-    struct WorkConsumptionResult;
+
+    struct WorkCopySources
+    {
+        std::optional<rendergraph::BufferVersion> fixed;
+        std::optional<rendergraph::BufferVersion> list;
+        std::optional<rendergraph::BufferVersion> counts;
+        std::optional<rendergraph::BufferVersion> bucket;
+        std::optional<rendergraph::BufferVersion> diagnostics;
+        std::optional<rendergraph::BufferVersion> instanceData;
+        std::optional<rendergraph::BufferVersion> checks;
+        std::optional<rendergraph::BufferVersion> itemData;
+    };
 
     struct GeometryWorkReadbacks
     {
@@ -29,15 +41,41 @@ namespace origo::render::detail
         std::optional<SceneReadback> instanceData;
         std::shared_ptr<CompactWorkInspection> inspection;
         std::optional<SceneReadback> checks;
-        std::optional<SceneReadback> loads;
-        std::shared_ptr<WorkConsumptionResult> consumption;
-
-        [[nodiscard]] auto Targets()
-        {
-            return std::array{&fixed,       &list,         &counts, &bucket,
-                              &diagnostics, &instanceData, &checks, &loads};
-        }
+        std::optional<SceneReadback> itemData;
     };
+
+    // A single role binds the final graph version, planned copy range and delivery target.
+    // Keep the mapping static so routing after enqueue never needs storage or allocations.
+    struct WorkReadback
+    {
+        const char* name;
+        std::optional<rendergraph::BufferVersion> WorkCopySources::* source;
+        uint64_t GeometryWorkPlan::* bytes;
+        std::optional<SceneReadback> GeometryWorkReadbacks::* target;
+        const char* bufferName;
+        const char* passName;
+    };
+
+    inline constexpr std::array kWorkReadbacks{
+        WorkReadback{"fixed", &WorkCopySources::fixed, &GeometryWorkPlan::fixedBytes,
+                     &GeometryWorkReadbacks::fixed, "Fixed work readback", "Copy fixed work"},
+        WorkReadback{"list", &WorkCopySources::list, &GeometryWorkPlan::listCopyBytes,
+                     &GeometryWorkReadbacks::list, "Compact work readback", "Copy compact work"},
+        WorkReadback{"counts", &WorkCopySources::counts, &GeometryWorkPlan::countsBytes,
+                     &GeometryWorkReadbacks::counts, "Work counts readback", "Copy work counts"},
+        WorkReadback{"bucket", &WorkCopySources::bucket, &GeometryWorkPlan::bucketBytes,
+                     &GeometryWorkReadbacks::bucket, "Work bucket readback", "Copy work bucket"},
+        WorkReadback{"diagnostics", &WorkCopySources::diagnostics,
+                     &GeometryWorkPlan::diagnosticsBytes, &GeometryWorkReadbacks::diagnostics,
+                     "Work diagnostics readback", "Copy work diagnostics"},
+        WorkReadback{"instanceData", &WorkCopySources::instanceData,
+                     &GeometryWorkPlan::instanceDataBytes, &GeometryWorkReadbacks::instanceData,
+                     "Work instance data readback", "Copy work instance data"},
+        WorkReadback{"checks", &WorkCopySources::checks, &GeometryWorkPlan::checkBytes,
+                     &GeometryWorkReadbacks::checks, "Work checks readback", "Copy work checks"},
+        WorkReadback{"itemData", &WorkCopySources::itemData, &GeometryWorkPlan::itemDataBytes,
+                     &GeometryWorkReadbacks::itemData, "Work item data readback",
+                     "Copy work item data"}};
 
     // Probes are indexed by query. Work copies form a single observation.
     struct SceneReadbacks

@@ -1,14 +1,16 @@
 #include "SceneObservationTests.h"
 
-#include "AppendInspection.h"
+#include "WorkEvidence.h"
 #include "SceneGpuEncoding.h"
+#include "GeometryWork.h"
 #include "SceneObservations.h"
-#include "WorkGraphChecks.h"
+#include "WorkBarrierTests.h"
 #include "WorkReadbackIds.h"
 #include "consumer/GeometryFixture.h"
 #include "shaders/FixedWorkLayout.h"
 
 #include <origo/core/Bytes.h>
+#include <origo/render/test/WorkBudget.h>
 #include <origo/core/Require.h>
 #include <origo/render/test/FixedWorkFixture.h>
 #include <origo/rhi/Device.h>
@@ -28,9 +30,8 @@ namespace origo::render::test
         using core::Require;
         using Status = GeometryWorkObservationStatus;
         constexpr uint32_t kFaces = 6;
-        constexpr uint64_t kItemBytes = 16;
         constexpr uint64_t kCubeBytes = kFaces * kItemBytes;
-        constexpr uint64_t kComparisonBytes = 2 * kCubeBytes + 48;
+        constexpr uint64_t kComparisonBytes = WorkBudget{kFaces, kFaces}.ComparisonBytes();
         constexpr uint64_t kStorageBytes = 1024;
         constexpr uint32_t kDirectDescriptors = 19;
         constexpr uint32_t kWorkDescriptors = kDirectDescriptors + 2;
@@ -58,6 +59,20 @@ namespace origo::render::test
             constexpr uint64_t kMaxBufferBytes = 1 << 20;
             const auto plan = [&](WorkLayout layout, uint32_t capacity)
             { return PlanGeometryWork(scene, layout, capacity, kLimits, kMaxBufferBytes); };
+            GeometryWork missing;
+            missing.consumer.emplace();
+            const auto rejected =
+                std::get<GeometryWorkError>(missing.Plan(scene, kLimits, kMaxBufferBytes));
+            missing.fixed.emplace();
+            missing.compact.emplace();
+            const auto incomplete =
+                std::get<GeometryWorkError>(missing.Plan(scene, kLimits, kMaxBufferBytes));
+            const auto mismatch = std::get<GeometryWorkError>(
+                PlanGeometryWork(scene, WorkLayout::Comparison, 1, kLimits, kMaxBufferBytes,
+                                 {.itemStrideBytes = kLoadBytes}));
+            Require(rejected.field == "programs" && incomplete.field == "programs" &&
+                        mismatch.resource == "itemData" && mismatch.field == "instrumentation",
+                    "An incomplete work program set or incompatible inspection was accepted");
             const auto tables = Take(PlanSceneTables(scene, kLimits));
             const auto stats = Take(plan(WorkLayout::Statistics, 683));
             const auto full = Take(plan(WorkLayout::Detailed, 682));
@@ -138,7 +153,7 @@ namespace origo::render::test
             ShortCopy
         };
 
-        void CheckEvidenceIdentity(const AppendInspection& inspection, const rhi::Queue& queue,
+        void CheckEvidenceIdentity(const WorkEvidence& inspection, const rhi::Queue& queue,
                                    const ScenePublishReceipt& receipt)
         {
             const auto reject = [&](const rhi::Queue& owner, const ScenePublishReceipt& other)
@@ -176,7 +191,7 @@ namespace origo::render::test
         }
 
         void CheckRoutedGroup(const GeometryWorkResult& result, bool compact, EvidenceCase trial,
-                              const AppendInspection* inspection, const rhi::Queue& queue,
+                              const WorkEvidence* inspection, const rhi::Queue& queue,
                               size_t mapAttempts)
         {
             if (trial == EvidenceCase::Complete)
@@ -245,7 +260,7 @@ namespace origo::render::test
             const auto b = copy(*fixed);
             const auto c = copy(extra);
             const bool record = trial != EvidenceCase::Absent;
-            std::shared_ptr<AppendInspection> inspection;
+            std::shared_ptr<WorkEvidence> inspection;
             if (compact)
             {
                 reads.work.list = destination(12);
@@ -277,7 +292,7 @@ namespace origo::render::test
                 {
                     backend.SetReadbackBytes(backend.GetReadbackIds().back(),
                                              core::Bytes(SceneAbi::WorkDiagnostics{0, 0, 1, 0}));
-                    inspection = std::make_shared<AppendInspection>(CompactOptions{.record = true});
+                    inspection = std::make_shared<WorkEvidence>(CompactOptions{.record = true});
                     reads.work.inspection = inspection;
                     auto& output = reads.work.instanceData;
                     output = destination(16);
@@ -328,13 +343,14 @@ namespace origo::render::test
                         "Missing work escaped routing");
             }
 
-            detail::GeometryWorkObservations observations({record    ? 96u
-                                                           : compact ? 80u
-                                                                     : kItemBytes});
+            const WorkBudget budget{1, 1, record ? 1u : 0u};
+            detail::GeometryWorkObservations observations(
+                {compact ? budget.ComparisonBytes() : kItemBytes});
             detail::GeometryWorkObservations::Reservation reservation;
             const auto plan = Take(detail::PlanGeometryWork(
                 {1, 1, 1, 1}, compact ? detail::WorkLayout::Comparison : detail::WorkLayout::Fixed,
-                1, kLimits, kItemBytes, {.instanceStrideBytes = record ? 16u : 0u}));
+                1, kLimits, kItemBytes,
+                {.instanceStrideBytes = record ? uint32_t{kReservationBytes} : 0u}));
             Require(!observations.Reserve(reservation, kView, plan) && reservation.IsGranted(),
                     "Could not reserve one work item");
             const ScenePublishReceipt receipt{1, 1, 1, point, {}, 0, SceneProbeStatus::Submitted};
@@ -413,7 +429,7 @@ namespace origo::render::test
             const std::array shuffled{diagnostics, counts, bucket};
             Require(!reads.Route(std::span{shuffled}.first(trial == EvidenceCase::Missing ? 2 : 3)),
                     "Unexpected unclaimed statistics record");
-            detail::GeometryWorkObservations observations({48, 1});
+            detail::GeometryWorkObservations observations({kStatisticsBytes, 1});
             detail::GeometryWorkObservations::Reservation reservation;
             const auto plan = Take(detail::PlanGeometryWork(
                 {1, 1, 1, 1}, detail::WorkLayout::Statistics, 1, kLimits, 16));
@@ -563,7 +579,7 @@ namespace origo::render::test
             FixedWorkFixture work;
             bool statistics;
             std::optional<WorkReadbackIds> ids;
-            std::shared_ptr<const AppendInspection> inspection;
+            std::shared_ptr<const WorkEvidence> inspection;
             RenderScene scene = Take(RenderScene::Create({1, 1, 1, kFaces}));
             MaterialId material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
             GeometryId geometry;
@@ -710,8 +726,8 @@ namespace origo::render::test
                                         const std::filesystem::path& directory, bool statistics)
         {
             rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
-            Fixture f(backend, shaders, directory, {statistics ? 48u : kComparisonBytes, 1},
-                      statistics);
+            Fixture f(backend, shaders, directory,
+                      {statistics ? kStatisticsBytes : kComparisonBytes, 1}, statistics);
             const auto reject = [&](uint64_t WorkReadbackIds::* target, const auto& value,
                                     std::string_view field, uint64_t actual, uint64_t expected)
             {
@@ -786,7 +802,7 @@ namespace origo::render::test
                                       const std::filesystem::path& directory)
         {
             rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
-            Fixture f(backend, shaders, directory, {96, 2}, true);
+            Fixture f(backend, shaders, directory, {2 * kStatisticsBytes, 2}, true);
             const auto check = [&](uint32_t passed, uint32_t fallbacks, uint32_t capacity)
             {
                 const auto start = backend.GetReadbackIds().size();
@@ -915,7 +931,8 @@ namespace origo::render::test
                               const std::filesystem::path& directory)
         {
             rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
-            Fixture f(backend, shaders, directory, {176, 1});
+            Fixture f(backend, shaders, directory,
+                      {WorkBudget{kFaces, 0, 1, true}.ComparisonBytes(), 1});
             // Independent literal values catch coordinated changes to the shared shader constants.
             constexpr std::array words{0x13579bdfu, 0x2468ace0u, 0x76543210u, 0x11223344u};
             constexpr std::array fields{"guard.instanceSlot", "guard.sectionIndex",
@@ -1094,7 +1111,7 @@ namespace origo::render::test
         {
             rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
             Fixture f(backend, shaders, directory,
-                      {statistics ? 48u
+                      {statistics ? kStatisticsBytes
                        : compact  ? kComparisonBytes
                                   : kCubeBytes},
                       statistics);
@@ -1131,7 +1148,7 @@ namespace origo::render::test
             const auto extra = (statistics ? 0u : 2u) + (compact ? 8u : 0u);
             rhi::test::TestDevice backend(rhi::BindlessDesc{kDirectDescriptors + extra, 8});
             Fixture f(backend, shaders, directory,
-                      {statistics ? 48u
+                      {statistics ? kStatisticsBytes
                        : compact  ? kComparisonBytes
                                   : kCubeBytes},
                       statistics);
@@ -1187,7 +1204,7 @@ namespace origo::render::test
                 {
                     rhi::test::TestDevice backend(rhi::BindlessDesc{capacity, 8});
                     Fixture f(backend, shaders, directory,
-                              {statistics ? 48u
+                              {statistics ? kStatisticsBytes
                                : compact  ? kComparisonBytes
                                           : kCubeBytes},
                               statistics);
@@ -1244,7 +1261,7 @@ namespace origo::render::test
             rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
             {
                 Fixture f(backend, shaders, directory,
-                          {2 * (statistics ? 48u
+                          {2 * (statistics ? kStatisticsBytes
                                 : compact  ? kComparisonBytes
                                            : kCubeBytes)},
                           statistics);
@@ -1306,9 +1323,11 @@ namespace origo::render::test
         void CheckStatisticsBudget(const SceneShaderArtifacts& shaders,
                                    const std::filesystem::path& directory)
         {
-            for (const auto budget :
-                 {GeometryWorkBudget{47, 2}, GeometryWorkBudget{48, 0}, GeometryWorkBudget{96, 1},
-                  GeometryWorkBudget{48, 2}, GeometryWorkBudget{96, 2}})
+            for (const auto budget : {GeometryWorkBudget{kStatisticsBytes - 1, 2},
+                                      GeometryWorkBudget{kStatisticsBytes, 0},
+                                      GeometryWorkBudget{2 * kStatisticsBytes, 1},
+                                      GeometryWorkBudget{kStatisticsBytes, 2},
+                                      GeometryWorkBudget{2 * kStatisticsBytes, 2}})
             {
                 rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
                 Fixture f(backend, shaders, directory, budget, true);
@@ -1337,8 +1356,8 @@ namespace origo::render::test
                     }
                 };
                 reject();
-                const auto groups =
-                    std::min<size_t>(budget.maxOutstandingGroups, budget.maxOutstandingBytes / 48);
+                const auto groups = std::min<size_t>(budget.maxOutstandingGroups,
+                                                     budget.maxOutstandingBytes / kStatisticsBytes);
                 if (!groups)
                 {
                     const auto error = std::get<SceneSessionError>(f.Submit(0, true));
@@ -1365,7 +1384,7 @@ namespace origo::render::test
                     Require(frame.geometryWorkStatus == Status::Submitted &&
                                 frame.publication.sequence == i + 1,
                             "Missing statistics group");
-                    CheckStatisticsGraph(frame, 1, 6, 6);
+                    CheckStatisticsGraph(frame, 1, kFaces, kFaces);
                     backend.Complete(frame.publication.point);
                 }
                 reject();
@@ -1379,7 +1398,7 @@ namespace origo::render::test
                                 backend.GetReadbackIds().size() == groups * 3 + 1 &&
                                 backend.GetDispatchAttempts() == dispatches + 4,
                             "BudgetFull suppressed statistics computation or probe");
-                    CheckStatisticsGraph(frame, 1, 6, 0);
+                    CheckStatisticsGraph(frame, 1, kFaces, 0);
                     return frame.publication;
                 }();
                 f.ScriptProbe(full, backend.GetReadbackIds().back());
@@ -1414,150 +1433,14 @@ namespace origo::render::test
             }
         }
 
-        rg::PassIndex WorkPass(const SceneGraphDiagnostics& snapshot, std::string_view name)
-        {
-            const auto& passes = snapshot.graph.passes;
-            const auto it = std::ranges::find(passes, name, &rg::PlannedPass::name);
-            Require(it != passes.end(), "Missing original work pass");
-            return static_cast<rg::PassIndex>(it - passes.begin());
-        }
-
-        constexpr rhi::AccessScope kWorkUav{rhi::PipelineStage::ComputeShader,
-                                            rhi::Access::ShaderReadWrite};
-
-        WorkDependency CopyRead(const SceneGraphDiagnostics& snapshot, std::string_view name,
-                                rg::PassIndex producer)
-        {
-            const auto copy = WorkPass(snapshot, name);
-            const auto& read = snapshot.graph.passes.at(copy).accesses.at(0);
-            return {read.input.resource,
-                    producer,
-                    copy,
-                    kWorkUav,
-                    {rhi::PipelineStage::Copy, rhi::Access::CopyRead}};
-        }
-
-        WorkDependency HostRead(const SceneGraphDiagnostics& snapshot, const WorkDependency& read)
-        {
-            const auto copy = read.consumer.value();
-            const auto& write = snapshot.graph.passes.at(copy).accesses.at(1);
-            return {write.input.resource,
-                    copy,
-                    {},
-                    {rhi::PipelineStage::Copy, rhi::Access::CopyWrite},
-                    {rhi::PipelineStage::Host, rhi::Access::HostRead}};
-        }
-
-        void ExpectDependencyFailure(
-            const WorkDependency& expected, const auto& check,
-            WorkBarrierFailure::Kind kind = WorkBarrierFailure::Kind::MissingVisibility)
-        {
-            try
-            {
-                check();
-            }
-            catch (const WorkBarrierFailure& error)
-            {
-                if (error.kind != kind || error.dependency != expected)
-                {
-                    throw;
-                }
-                std::cout << "Expected synchronization failure: " << error.what() << '\n';
-                return;
-            }
-            throw std::runtime_error(
-                std::format("Accepted broken dependency for resource {}", expected.resource));
-        }
-
-        void CheckBarrierMutations(SceneViewReceipt frame)
-        {
-            using rhi::Access;
-            using rhi::PipelineStage;
-            CheckStatisticsGraph(frame, 1, kFaces, kFaces);
-            const auto original = std::get<std::shared_ptr<const SceneGraphDiagnostics>>(
-                frame.publication.graphDiagnostics);
-            const auto clear = WorkPass(*original, "Clear compact work");
-            const auto append = WorkPass(*original, "Append work");
-            const auto finish = WorkPass(*original, "Finalize work");
-            const auto counts = CopyRead(*original, "Copy work counts", append);
-            const auto bucket = CopyRead(*original, "Copy work bucket", finish);
-            const auto diagnostics = CopyRead(*original, "Copy work diagnostics", append);
-            const WorkDependency initialize{counts.resource, clear, append, kWorkUav, kWorkUav};
-            const WorkDependency finalize{counts.resource,
-                                          append,
-                                          finish,
-                                          kWorkUav,
-                                          {PipelineStage::ComputeShader, Access::ShaderRead}};
-            const auto trial =
-                [&](const WorkDependency& expected, const auto& change, bool reject = true)
-            {
-                // Mutate only the recorded run. The plan still describes a correct submission.
-                auto copy = std::make_shared<SceneGraphDiagnostics>(*original);
-                auto& barriers = copy->run.barriers;
-                const auto matches = [&](const rg::RecordedBarrier& recorded)
-                {
-                    const auto& b = recorded.barrier;
-                    return !recorded.capture && !recorded.afterCopy &&
-                           b.resource == expected.resource &&
-                           b.destination.access == expected.destination.access;
-                };
-                const auto it = std::ranges::find_if(barriers, matches);
-                Require(it != barriers.end(), "Missing original work barrier");
-                change(barriers, it);
-                frame.publication.graphDiagnostics =
-                    std::shared_ptr<const SceneGraphDiagnostics>(copy);
-                const auto check = [&] { CheckStatisticsGraph(frame, 1, kFaces, kFaces); };
-                if (reject)
-                {
-                    ExpectDependencyFailure(expected, check);
-                }
-                else
-                {
-                    check();
-                }
-            };
-            const auto remove = [](auto& barriers, auto it) { barriers.erase(it); };
-            const auto clearSource = [](auto&, auto it) { it->barrier.source = {}; };
-            const auto clearDestination = [](auto&, auto it) { it->barrier.destination = {}; };
-            for (const auto& read : {counts, bucket, diagnostics})
-            {
-                trial(read, remove);
-                trial(read, clearDestination);
-            }
-            trial(counts, clearSource);
-            trial(initialize, clearSource);
-            trial(finalize, clearDestination);
-            trial(HostRead(*original, counts), clearSource);
-            trial(HostRead(*original, bucket), clearDestination);
-            trial(HostRead(*original, diagnostics), remove);
-            trial(finalize, [](auto&, auto it)
-                  { it->barrier.destination.stage = PipelineStage::VertexShader; });
-            trial(counts,
-                  [](auto&, auto it) { it->barrier.destination.access = Access::CopyWrite; });
-            trial(counts,
-                  [](auto&, auto it) { it->barrier.physicalRange = rhi::BufferRange{0, 12}; });
-            trial(counts, [](auto&, auto it) { it->barrier.beforePass.reset(); });
-            trial(counts, [&](auto&, auto it) { it->barrier.beforePass = append; });
-            trial(counts, [&](auto&, auto it) { it->barrier.beforePass = finish; }, false);
-            trial(
-                finalize,
-                [](auto&, auto it)
-                {
-                    it->barrier.destination.stage =
-                        PipelineStage::ComputeShader | PipelineStage::VertexShader;
-                },
-                false);
-            std::cout << "Statistics accepted early copy visibility and combined shader stages\n";
-        }
-
         void CheckStatisticsBarriers(const SceneShaderArtifacts& shaders,
                                      const std::filesystem::path& directory)
         {
             rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
-            Fixture f(backend, shaders, directory, {48, 1}, true);
+            Fixture f(backend, shaders, directory, {kStatisticsBytes, 1}, true);
             auto frame = Take(f.Submit(0, true));
             const auto receipt = frame.publication;
-            CheckBarrierMutations(std::move(frame));
+            CheckStatisticsMutations(std::move(frame), kFaces);
             backend.Complete(receipt.point);
             const auto poll = f.session->Poll();
             Require(!poll.settlement.diagnostic && !poll.settlement.geometryWorkPending &&
@@ -1574,8 +1457,7 @@ namespace origo::render::test
         {
             rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
             // One extra check is the write sentinel. The load trace is a separate 16 B per slot.
-            Fixture f(backend, shaders, directory,
-                      {kComparisonBytes + 96 * (kFaces + 1) + kCubeBytes, 1});
+            Fixture f(backend, shaders, directory, {WorkBudget{kFaces, kFaces}.TracedBytes(), 1});
             auto frame =
                 f.work.SubmitFrame(*f.session, kView, 1, kFaces, kFaces, FixedWorkMode::CompareAll,
                                    {}, {.consume = true, .traceLoads = true});
@@ -1590,76 +1472,65 @@ namespace origo::render::test
                     "Controlled consumption recording did not settle");
             f.Close();
 
-            const auto original = std::get<std::shared_ptr<const SceneGraphDiagnostics>>(
-                frame.publication.graphDiagnostics);
-            const auto append = WorkPass(*original, "Append work");
-            const auto finish = WorkPass(*original, "Finalize work");
-            const auto clear = WorkPass(*original, "Clear work checks");
-            const auto consume = WorkPass(*original, "Consume work");
-            const auto list = CopyRead(*original, "Copy compact work", append);
-            const auto bucket = CopyRead(*original, "Copy work bucket", finish);
-            const auto diagnostics = CopyRead(*original, "Copy work diagnostics", consume);
-            const auto checks = CopyRead(*original, "Copy work checks", consume);
-            const auto loads = CopyRead(*original, "Copy work loads", consume);
-            const auto check = [&] { CheckWorkGraph(frame); };
-            const auto remove = [&](const WorkDependency& expected)
-            {
-                auto copy = std::make_shared<SceneGraphDiagnostics>(*original);
-                auto& barriers = copy->run.barriers;
-                const auto removed = std::erase_if(
-                    barriers,
-                    [&](const rg::RecordedBarrier& recorded)
-                    {
-                        const auto& b = recorded.barrier;
-                        // Diagnostics has two UAV-to-UAV edges. Do not remove the one before Append.
-                        const bool between = b.beforePass ? expected.consumer &&
-                                                                expected.producer < *b.beforePass &&
-                                                                *b.beforePass <= *expected.consumer
-                                                          : !expected.consumer;
-                        return between && !recorded.capture && !recorded.afterCopy &&
-                               b.resource == expected.resource && b.source == expected.source &&
-                               b.destination == expected.destination;
-                    });
-                Require(removed == 1, "Did not isolate a single consumption barrier");
-                frame.publication.graphDiagnostics =
-                    std::shared_ptr<const SceneGraphDiagnostics>(std::move(copy));
-                ExpectDependencyFailure(expected, check);
-            };
-            constexpr rhi::AccessScope srv{rhi::PipelineStage::ComputeShader,
-                                           rhi::Access::ShaderRead};
-            remove({list.resource, append, consume, kWorkUav, srv});
-            remove({bucket.resource, finish, consume, kWorkUav, srv});
-            remove({diagnostics.resource, append, consume, kWorkUav, kWorkUav});
-            remove({checks.resource, clear, consume, kWorkUav, kWorkUav});
-            remove({loads.resource, clear, consume, kWorkUav, kWorkUav});
-            for (const auto& edge : {diagnostics, checks, loads})
-            {
-                remove(edge);
-                remove(HostRead(*original, edge));
-            }
+            CheckConsumptionMutations(std::move(frame));
+        }
 
-            // Keep every recorded barrier. Replacing the copy's content provenance alone with
-            // the version entering Consume must fail even though it is the same 16 B allocation.
-            auto stale = std::make_shared<SceneGraphDiagnostics>(*original);
-            auto& read = stale->graph.passes.at(*diagnostics.consumer).accesses.at(0);
-            const auto& accesses = original->graph.passes.at(consume).accesses;
-            const auto input =
-                std::ranges::find(accesses, std::optional{read.input}, &rg::PlannedAccess::output);
-            Require(input != accesses.end() && input->sources.at(0).producer == append &&
-                        input->input != read.input && input->ranges == read.ranges,
-                    "Missing Append diagnostics before consumption");
-            read.input = input->input;
-            read.sources = input->sources;
-            frame.publication.graphDiagnostics =
-                std::shared_ptr<const SceneGraphDiagnostics>(std::move(stale));
-            ExpectDependencyFailure(diagnostics, check, WorkBarrierFailure::Kind::WrongContent);
+        void CheckConsumptionMapping(const SceneShaderArtifacts& shaders,
+                                     const std::filesystem::path& directory)
+        {
+            rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
+            Fixture f(backend, shaders, directory,
+                      {WorkBudget{kFaces, kFaces, 1}.TracedBytes(), 1});
+            // Fail each mapping after the compact metadata has already been read. No partial
+            // inspection may escape, and the next submission must own fresh evidence.
+            using Target = uint64_t WorkReadbackIds::*;
+            for (auto member :
+                 std::array<Target, 4>{&WorkReadbackIds::checks, &WorkReadbackIds::loads,
+                                       &WorkReadbackIds::reservations, nullptr})
+            {
+                const auto receipt =
+                    Take(f.Submit(0, true, {.record = true, .consume = true, .traceLoads = true}))
+                        .publication;
+                const auto& ids = f.ids.value();
+                std::array<SceneAbi::WorkCheck, kFaces + 1> checks{};
+                for (auto& check : std::span{checks}.first(kFaces))
+                {
+                    check.status = SceneAbi::kWorkSuccess;
+                }
+                checks.back().status = SceneTestAbi::kGuardSlot;
+                backend.SetReadbackBytes(ids.checks, std::as_bytes(std::span{checks}));
+                const auto failed = member ? ids.*member : 0;
+                if (failed)
+                {
+                    backend.FailReadback(failed, rhi::RhiErrorKind::Backend);
+                }
+                backend.Complete(receipt.point);
+                const auto result = f.session->Poll();
+                const auto& group = FindGroup(result, receipt);
+                Require(!result.settlement.diagnostic && result.geometryWork.size() == 1 &&
+                            std::holds_alternative<SceneSessionError>(group.value) ==
+                                bool(failed) &&
+                            f.inspection && f.inspection->IsReady() == !failed &&
+                            f.session->Poll().geometryWork.empty(),
+                        "A partial consumption group escaped mapping or was delivered twice");
+                if (!failed)
+                {
+                    Require(
+                        f.inspection->Reservations(backend.GetDevice().GetGraphicsQueue(), receipt)
+                                    .size() == 1 &&
+                            f.inspection->Details().checks.size() == checks.size() &&
+                            f.inspection->Details().itemData.size() == kLoadBytes * kFaces,
+                        "A failed map contaminated the next observation");
+                }
+            }
+            f.Close();
         }
 
         void CheckStatisticsIsolation(const SceneShaderArtifacts& shaders,
                                       const std::filesystem::path& directory)
         {
             rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
-            Fixture f(backend, shaders, directory, {96, 2}, true);
+            Fixture f(backend, shaders, directory, {2 * kStatisticsBytes, 2}, true);
             const auto first = Take(f.Submit(0, true)).publication;
             backend.FailReadback(f.ids->bucket, rhi::RhiErrorKind::Backend);
             backend.Complete(first.point);
@@ -1711,7 +1582,7 @@ namespace origo::render::test
                     programs.finalizeWork = {};
                 }
                 auto created = SceneSession::Create(backend.GetDevice(), scene, programs,
-                                                    kStorageBytes, {48, 1});
+                                                    kStorageBytes, {kStatisticsBytes, 1});
                 if (mask && mask != 7)
                 {
                     Require(
@@ -1794,6 +1665,7 @@ namespace origo::render::test
         CheckStatisticsBudget(shaders, testShaders);
         CheckStatisticsBarriers(shaders, testShaders);
         CheckConsumptionBarriers(shaders, testShaders);
+        CheckConsumptionMapping(shaders, testShaders);
         CheckStatisticsIsolation(shaders, testShaders);
         CheckCullingObservations(shaders, testShaders);
         CheckStatisticsRouting(EvidenceCase::Complete, 0xffffffffull);

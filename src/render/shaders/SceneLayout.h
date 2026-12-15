@@ -254,7 +254,7 @@ namespace SceneAbi
     {
         ORIGO_SCENE_UINT checks;
         ORIGO_SCENE_UINT capacity;
-        ORIGO_SCENE_UINT loads;
+        ORIGO_SCENE_UINT itemData;
         ORIGO_SCENE_UINT padding;
     };
 
@@ -266,7 +266,7 @@ namespace SceneAbi
         ORIGO_SCENE_UINT checks;
         ORIGO_SCENE_UINT diagnostics;
         ORIGO_SCENE_UINT capacity;
-        ORIGO_SCENE_UINT loads;
+        ORIGO_SCENE_UINT itemData;
         ORIGO_SCENE_UINT inspectionParameter;
     };
 

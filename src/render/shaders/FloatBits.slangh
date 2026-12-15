@@ -1,0 +1,14 @@
+#pragma once
+
+namespace FloatBits
+{
+    uint4 Magnitude(float4 value)
+    {
+        return asuint(value) & 0x7fffffffu;
+    }
+
+    bool Finite(float4 value)
+    {
+        return all(Magnitude(value) < 0x7f800000u);
+    }
+}

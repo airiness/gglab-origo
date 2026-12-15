@@ -1,5 +1,7 @@
 #pragma once
 
+#include "FloatBits.slangh"
+
 namespace ObjectFrustum
 {
     enum Decision
@@ -12,14 +14,9 @@ namespace ObjectFrustum
     // Inspect the stored bits before any arithmetic that could flush an input to zero.
     bool InRange(float4 value, uint upper)
     {
-        let bits = asuint(value) & 0x7fffffffu;
+        let bits = FloatBits::Magnitude(value);
         static const uint kMinimum = (127u - 96u) << 23;
         return all((bits == 0) | (bits >= kMinimum)) && all(bits <= upper);
-    }
-
-    bool Finite(float4 value)
-    {
-        return all((asuint(value) & 0x7fffffffu) < 0x7f800000u);
     }
 
     float PowerOfTwo(int exponent)
@@ -68,7 +65,7 @@ namespace ObjectFrustum
             }
         }
         precise float4 worldMagnitude = mul(abs(objectToWorld), b);
-        if (!Finite(worldMagnitude))
+        if (!FloatBits::Finite(worldMagnitude))
         {
             return Decision.Fallback;
         }
@@ -101,7 +98,8 @@ namespace ObjectFrustum
             // A flushed dot intermediate loses < 2^-126, amplified by at most
             // 2^33 (row sum or support). Even 128 such losses total < 2^-86,
             // below one unit roundoff times the minimum trusted scale (2^-48).
-            if (!Finite(q) || !Finite(float4(maximum, scale, margin, 0)) || scale < PowerOfTwo(-48))
+            if (!FloatBits::Finite(q) || !FloatBits::Finite(float4(maximum, scale, margin, 0)) ||
+                scale < PowerOfTwo(-48))
             {
                 return Decision.Fallback;
             }

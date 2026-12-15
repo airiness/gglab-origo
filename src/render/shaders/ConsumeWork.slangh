@@ -1,4 +1,5 @@
 #include "GeometryAccess.slangh"
+#include "FloatBits.slangh"
 
 [[vk::binding(0, 1)]]
 ConstantBuffer<SceneAbi::SceneViewConstants> view : register(b0, space1);
@@ -19,16 +20,11 @@ bool InWorkPrefix(uint index, out uint effectiveCount)
     return effectiveCount <= indices.capacity && index < effectiveCount;
 }
 
-SceneAbi::WorkItem LoadWorkItem(uint index)
-{
-    let items = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkItem>(indices.items);
-    return items[index];
-}
-
 struct WorkQuery
 {
     SceneAbi::WorkCheck check;
     SceneAbi::InstanceRecord instance;
+    GeometryDirectoryEntry directory;
     ResolvedGeometry geometry;
 };
 
@@ -58,7 +54,8 @@ uint ReadWorkGeometry(SceneAbi::WorkItem item, ByteAddressBuffer storage, out Wo
     {
         return SceneAbi::kWorkInvalidGeometry;
     }
-    if (!ReadGeometry(scene, query.instance, storage, view.geometryStorageBytes, query.geometry))
+    if (!ReadGeometryDirectory(scene, query.instance, storage, view.geometryStorageBytes,
+                               query.directory))
     {
         return SceneAbi::kWorkInvalidGeometry;
     }
@@ -68,10 +65,20 @@ uint ReadWorkGeometry(SceneAbi::WorkItem item, ByteAddressBuffer storage, out Wo
 uint ReadWorkTriangle(ByteAddressBuffer storage, uint section, inout WorkQuery query)
 {
     let scene = view.scene;
-    let status = ResolveGeometry(scene, query.geometry, view.geometryStorageBytes);
-    if (status != SceneAbi::kWorkSuccess)
+    let status =
+        ValidateGeometryAddress(scene, query.directory, view.geometryStorageBytes, query.geometry);
+    switch (status)
     {
-        return status;
+    case GeometryAddressStatus.Valid:
+        break;
+    case GeometryAddressStatus.GenerationMismatch:
+        return SceneAbi::kWorkDirectoryGeneration;
+    case GeometryAddressStatus.InvalidAddress:
+        return SceneAbi::kWorkInvalidAddress;
+    case GeometryAddressStatus.DirectoryOverlap:
+        return SceneAbi::kWorkDirectoryOverlap;
+    default:
+        return SceneAbi::kWorkBlockRange;
     }
     uint2 range;
     if (!LoadSection(storage, query.geometry, section, range))
@@ -81,17 +88,14 @@ uint ReadWorkTriangle(ByteAddressBuffer storage, uint section, inout WorkQuery q
     query.check.firstTriangle = range.x;
     query.check.triangleCount = range.y;
     SceneAbi::MaterialRecord material;
-    if (!ResolveMaterial(scene, query.instance, section, query.check.materialSlot, material))
+    if (!ResolveMaterial(scene, query.instance, section, query.check.mapSlot,
+                         query.check.materialSlot, material))
     {
         return SceneAbi::kWorkInvalidMaterial;
     }
-    query.check.mapSlot = query.instance.materialMapBase + section;
     query.check.materialGeneration = material.generation;
 
-    // The final corner must be representable before forming even the first index address.
-    const uint lastTriangle =
-        (0xffffffffu - (SceneAbi::kTriangleCorners - 1)) / SceneAbi::kTriangleCorners;
-    if (range.x > lastTriangle)
+    if (range.x > kLastAddressableTriangle)
     {
         return SceneAbi::kWorkIndexRange;
     }
@@ -119,12 +123,12 @@ uint ReadWorkPosition(ByteAddressBuffer storage, inout WorkQuery query)
         return SceneAbi::kWorkPositionRange;
     }
     query.check.localPosition = float4(position, 1);
-    if (any((asuint(position) & 0x7fffffffu) >= 0x7f800000u))
+    if (!FloatBits::Finite(query.check.localPosition))
     {
         return SceneAbi::kWorkNonFinitePosition;
     }
     query.check.worldPosition = mul(query.instance.objectToWorld, query.check.localPosition);
-    if (any((asuint(query.check.worldPosition) & 0x7fffffffu) >= 0x7f800000u))
+    if (!FloatBits::Finite(query.check.worldPosition))
     {
         return SceneAbi::kWorkNonFinitePosition;
     }

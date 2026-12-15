@@ -1,6 +1,7 @@
 #include <origo/render/test/FixedWorkFixture.h>
+#include <origo/render/test/WorkBudget.h>
 
-#include "AppendInspection.h"
+#include "WorkEvidence.h"
 #include "WorkReadbackIds.h"
 #include "shaders/FixedWorkLayout.h"
 
@@ -60,11 +61,13 @@ namespace
         const auto instance = Take(scene.CreateInstance({geometry, glm::mat4(1.0f)}));
         const bool compact = test::ComparesCompact(mode);
         const auto capacity = options.capacity.value_or(1);
-        const uint64_t recordBytes = options.record ? 16ull * instanceCapacity : 0;
-        const uint64_t checkBytes = options.consume ? sizeof(SceneAbi::WorkCheck) * capacity : 0;
-        const uint64_t workBytes = statistics ? 48
-                                   : compact  ? 64 + 16 * capacity + recordBytes + checkBytes
-                                              : 16;
+        const test::WorkBudget budget{1, capacity, options.record ? instanceCapacity : 0u};
+        const uint64_t recordBytes = test::kReservationBytes * budget.recordedInstances;
+        const uint64_t checkBytes = options.consume ? test::kCheckBytes * capacity : 0;
+        const uint64_t workBytes = statistics        ? test::kStatisticsBytes
+                                   : options.consume ? budget.ConsumptionBytes()
+                                   : compact         ? budget.ComparisonBytes()
+                                                     : test::kItemBytes;
         auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders, 1024,
                                                  {.maxOutstandingBytes = workBytes}));
         const std::array requests{SceneProbeRequest{instance, 0}};
@@ -139,7 +142,7 @@ namespace
         const test::FixedWorkFixture work(backend.GetDevice(), directory);
         rhi::test::AllocationCounts combined;
         const auto before = backend.GetReadbackIds().size();
-        std::shared_ptr<const test::AppendInspection> inspection;
+        std::shared_ptr<const test::WorkEvidence> inspection;
         const auto observed =
             Take(
                 [&]
@@ -231,24 +234,28 @@ namespace
         const auto records =
             inspection ? inspection->Reservations(backend.GetDevice().GetGraphicsQueue(), observed)
                        : std::span<const test::WorkReservation>{};
-        Require(retry.probes.size() == 1 && retry.geometryWork.size() == 1 &&
-                    Take(retry.probes.front().value).geometry == geometry &&
-                    data.fixed.has_value() == !statistics &&
-                    (!data.fixed ||
-                     *data.fixed == std::vector<GeometryWorkItem>{{instance.GetSlot(), 0,
-                                                                   instance.GetGeneration(),
-                                                                   geometry.GetGeneration()}}) &&
-                    data.statistics.has_value() == compact &&
-                    (!compact || data.statistics->requestedCount == 1) &&
-                    bool(inspection) == options.record &&
-                    (!inspection || (records.size() == instanceCapacity &&
+        Require(
+            retry.probes.size() == 1 && retry.geometryWork.size() == 1 &&
+                Take(retry.probes.front().value).geometry == geometry &&
+                data.fixed.has_value() == !statistics &&
+                (!data.fixed ||
+                 *data.fixed ==
+                     std::vector<GeometryWorkItem>{{instance.GetSlot(), 0, instance.GetGeneration(),
+                                                    geometry.GetGeneration()}}) &&
+                data.statistics.has_value() == compact &&
+                (!compact || data.statistics->requestedCount == 1) &&
+                bool(inspection) == (options.record || options.consume) &&
+                (!options.consume || (inspection->Details().checks.size() == capacity &&
+                                      (!capacity || inspection->Details().checks.front().status ==
+                                                        SceneAbi::kWorkSuccess))) &&
+                (!options.record || (records.size() == instanceCapacity &&
                                      records.front().writtenSections == capacity)) &&
-                    data.list.has_value() == (compact && !statistics) &&
-                    (!data.list ||
-                     *data.list == (capacity ? *data.fixed : std::vector<GeometryWorkItem>{})) &&
-                    retry.probes.front().publication.sequence == observed.sequence &&
-                    retry.geometryWork.front().publication.sequence == observed.sequence,
-                "Retry lost an observation after the second allocation failed");
+                data.list.has_value() == (compact && !statistics) &&
+                (!data.list ||
+                 *data.list == (capacity ? *data.fixed : std::vector<GeometryWorkItem>{})) &&
+                retry.probes.front().publication.sequence == observed.sequence &&
+                retry.geometryWork.front().publication.sequence == observed.sequence,
+            "Retry lost an observation after the second allocation failed");
         const auto again = session->Poll();
         Require(again.probes.empty() && again.geometryWork.empty() &&
                     backend.GetMapAttempts() == created.size() + 1,

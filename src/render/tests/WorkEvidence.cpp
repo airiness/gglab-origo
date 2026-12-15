@@ -1,4 +1,4 @@
-#include "AppendInspection.h"
+#include "WorkEvidence.h"
 
 #include "shaders/FixedWorkLayout.h"
 
@@ -12,6 +12,7 @@ namespace origo::render::test
 {
     namespace
     {
+        constexpr uint32_t kListGuardEntries = 1;
         using Record = SceneTestAbi::WorkReservation;
         static_assert(std::is_trivially_copyable_v<WorkReservation>);
         static_assert(sizeof(Record) == sizeof(WorkReservation));
@@ -48,33 +49,33 @@ namespace origo::render::test
         }
     }
 
-    AppendInspection::AppendInspection(const CompactOptions& options)
-        : CompactWorkInspection(
-              {options.guard ? 1u : 0u, options.record ? uint32_t{sizeof(Record)} : 0u},
-              options.guard ? 1u : 0u,
-              options.invalidSlot.value_or(std::numeric_limits<uint32_t>::max()))
+    WorkEvidence::WorkEvidence(const CompactOptions& options)
+        : CompactWorkInspection(options.guard ? kListGuardEntries : 0u,
+                                options.record ? uint32_t{sizeof(Record)} : 0u,
+                                options.guard ? 1u : 0u,
+                                options.invalidSlot.value_or(std::numeric_limits<uint32_t>::max()))
     {
-        core::Require(options.guard || options.record, "Empty append inspection");
+        core::Require(options.guard || options.record || options.consume, "Empty work inspection");
         core::Require(!options.invalidSlot || options.record,
                       "Invalid input requires a decision record");
     }
 
-    void AppendInspection::Prepare(uint32_t instances)
+    void WorkEvidence::Prepare(uint32_t instances)
     {
-        if (layout.instanceStrideBytes)
+        if (instanceStrideBytes)
         {
             m_Records.resize(instances);
         }
     }
 
-    std::optional<GeometryWorkError>
-    AppendInspection::Inspect(const ScenePublishReceipt& publication,
-                              std::span<const GeometryWorkItem> suffix,
-                              std::span<const std::byte> instanceData) noexcept
+    std::optional<GeometryWorkError> WorkEvidence::Inspect(const ScenePublishReceipt& publication,
+                                                           std::span<const GeometryWorkItem> suffix,
+                                                           std::span<const std::byte> instanceData,
+                                                           detail::WorkDetails details) noexcept
     {
-        if (suffix.size() != layout.listSuffixEntries)
+        if (suffix.size() != listSuffixEntries)
         {
-            return GeometryWorkError{"list", "guardCount", suffix.size(), layout.listSuffixEntries};
+            return GeometryWorkError{"list", "guardCount", suffix.size(), listSuffixEntries};
         }
         if (!suffix.empty())
         {
@@ -92,6 +93,12 @@ namespace origo::render::test
         {
             std::memcpy(m_Records.data(), instanceData.data(), bytes);
         }
+        if (details.rejected)
+        {
+            auto& list = *details.rejected->list;
+            list.resize(list.size() - suffix.size());
+        }
+        m_Details = std::move(details);
         m_SceneId = publication.sceneId;
         m_Revision = publication.revision;
         m_Sequence = publication.sequence;
@@ -99,15 +106,21 @@ namespace origo::render::test
         return {};
     }
 
+    const detail::WorkDetails& WorkEvidence::Details() const
+    {
+        core::Require(IsReady(), "An incomplete work observation has no evidence");
+        return m_Details;
+    }
+
     std::span<const WorkReservation>
-    AppendInspection::Reservations(const rhi::Queue& queue,
-                                   const ScenePublishReceipt& publication) const
+    WorkEvidence::Reservations(const rhi::Queue& queue,
+                               const ScenePublishReceipt& publication) const
     {
         core::Require(m_Point && queue.Owns(*m_Point) && queue.Owns(publication.point) &&
                           m_Point->GetValue() == publication.point.GetValue() &&
                           m_SceneId == publication.sceneId && m_Revision == publication.revision &&
                           m_Sequence == publication.sequence,
-                      "Append evidence does not belong to this submission");
+                      "Work evidence does not belong to this submission");
         return m_Records;
     }
 }

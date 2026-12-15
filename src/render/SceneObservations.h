@@ -1,6 +1,6 @@
 #pragma once
 
-#include "GeometryWorkPlan.h"
+#include "CompactWorkInspection.h"
 #include "SceneReadback.h"
 
 #include <origo/render/SceneSession.h>
@@ -24,6 +24,7 @@ namespace origo::render::detail
             std::optional<ScenePublishReceipt> publication;
             glm::mat4 worldToClip{1};
             GeometryWorkReadbacks reads;
+            WorkDetails details;
         };
 
     public:
@@ -48,7 +49,7 @@ namespace origo::render::detail
                     const glm::mat4& worldToClip, GeometryWorkReadbacks reads) noexcept;
 
         [[nodiscard]] bool HasPending() const { return !m_Groups.empty(); }
-        void PrepareResults(uint64_t completed, std::vector<GeometryWorkResult>& results) const;
+        void PrepareResults(uint64_t completed, std::vector<GeometryWorkResult>& results);
         // Only device faults stop the batch. Individual failures travel with their publication.
         [[nodiscard]] std::optional<SceneSessionError>
         Deliver(rhi::Device& device, std::vector<GeometryWorkResult>& results);
@@ -56,7 +57,7 @@ namespace origo::render::detail
 
     private:
         [[nodiscard]] static std::optional<SceneSessionError>
-        Read(rhi::Device& device, const Group& group, GeometryWorkResult& result);
+        Read(rhi::Device& device, Group& group, GeometryWorkResult& result);
 
         const GeometryWorkBudget m_Budget;
         uint64_t m_OutstandingBytes = 0;

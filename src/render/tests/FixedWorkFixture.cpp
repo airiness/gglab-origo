@@ -1,20 +1,14 @@
 #include <origo/render/test/FixedWorkFixture.h>
+#include <origo/render/test/WorkBudget.h>
 #include <origo/render/test/FrustumReference.h>
 
-#include "AppendInspection.h"
+#include "WorkEvidence.h"
 #include "ConsumptionInspection.h"
 #include "ConsumptionReference.h"
 #include "SceneSessionImpl.h"
-#include "SceneShaderTarget.h"
+#include "WorkPrograms.h"
 #include "WorkGraphChecks.h"
 
-#include <SceneTestShaders/AppendWork.h>
-#include <SceneTestShaders/BuildFixedWork.h>
-#include <SceneTestShaders/ClearCompactWork.h>
-#include <SceneTestShaders/ClearFixedWork.h>
-#include <SceneTestShaders/ClearWorkChecks.h>
-#include <SceneTestShaders/ConsumeWork.h>
-#include <origo/core/BinaryFile.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
 
@@ -85,7 +79,6 @@ namespace origo::render::test
         using core::Require;
         constexpr auto kCompletionTimeout = 5s;
         constexpr auto kWaitSlice = 10ms;
-        constexpr uint64_t kItemBytes = 16;
         constexpr uint64_t Nanoseconds(std::chrono::nanoseconds time)
         {
             return static_cast<uint64_t>(time.count());
@@ -260,68 +253,11 @@ namespace origo::render::test
     };
 
     FixedWorkFixture::FixedWorkFixture(rhi::Device& device, const std::filesystem::path& directory)
-        : m_Device(device)
+        : m_Device(device), m_Programs(std::make_unique<WorkPrograms>(device, directory))
     {
-        namespace clear = shader::ids::SceneTestShaders::ClearFixedWork;
-        namespace build = shader::ids::SceneTestShaders::BuildFixedWork;
-        const auto load = [&](const char* file, shader::ShaderIdentity identity, uint64_t variant,
-                              uint32_t constantBytes, uint32_t pushBytes,
-                              uint32_t threads = SceneAbi::kTableGroupSize)
-        {
-            const auto bytes =
-                std::get<std::vector<std::byte>>(core::ReadBinaryFile(directory / file));
-            const auto target = detail::GetSceneShaderTarget(device.GetBindlessInfo()->strategy);
-            const auto container =
-                std::get<shader::ShaderContainer>(shader::ShaderContainer::Open(bytes));
-            const auto entry = std::get<shader::ShaderEntry>(container.FindEntry(
-                identity, target.MakeKey(variant, shader::ShaderStage::Compute)));
-            Require(entry.threadGroupSize == std::array{threads, 1u, 1u},
-                    "Work dispatch must use the planned group size");
-            return std::get<rhi::OwnedComputePipeline>(device.CreateComputePipeline(
-                {target.DescribeStage(entry, constantBytes, pushBytes), entry.threadGroupSize}));
-        };
-        m_Clear = load("ClearFixedWork.orsc", {clear::kProgramId, clear::kLayoutSignature},
-                       clear::kDefaultVariantId, 0, sizeof(SceneAbi::ClearIndices));
-        const auto generate = [&](uint64_t variant)
-        {
-            return load("BuildFixedWork.orsc", {build::kProgramId, build::kLayoutSignature},
-                        variant, sizeof(SceneAbi::SceneViewConstants),
-                        sizeof(SceneAbi::FixedWorkIndices));
-        };
-        m_Build = generate(build::kDefaultVariantId);
-        m_Fallbacks = generate(build::kFallbacksVariantId);
-        m_TopFirst = generate(build::kTopFirstVariantId);
-        namespace reset = shader::ids::SceneTestShaders::ClearCompactWork;
-        namespace append = shader::ids::SceneTestShaders::AppendWork;
-        const auto clearCompact = [&](uint64_t variant)
-        {
-            return load("ClearCompactWork.orsc", {reset::kProgramId, reset::kLayoutSignature},
-                        variant, 0, sizeof(SceneAbi::ClearCompactIndices));
-        };
-        m_ClearCompact = clearCompact(reset::kDefaultVariantId);
-        m_ClearRecorded = clearCompact(reset::kRecordVariantId);
-        m_Preserve = clearCompact(reset::kPreserveVariantId);
-        m_Record = load("AppendWork.orsc", {append::kProgramId, append::kLayoutSignature},
-                        append::kDefaultVariantId, sizeof(SceneAbi::SceneViewConstants),
-                        sizeof(SceneAbi::AppendWorkIndices));
-        namespace checks = shader::ids::SceneTestShaders::ClearWorkChecks;
-        namespace consume = shader::ids::SceneTestShaders::ConsumeWork;
-        const auto clearChecks = [&](uint64_t variant)
-        {
-            return load("ClearWorkChecks.orsc", {checks::kProgramId, checks::kLayoutSignature},
-                        variant, 0, sizeof(SceneAbi::ClearWorkChecksIndices));
-        };
-        const auto consumer = [&](uint64_t variant)
-        {
-            return load("ConsumeWork.orsc", {consume::kProgramId, consume::kLayoutSignature},
-                        variant, sizeof(SceneAbi::SceneViewConstants),
-                        sizeof(SceneAbi::ConsumeWorkIndices));
-        };
-        m_ClearChecks = clearChecks(checks::kDefaultVariantId);
-        m_ClearTracedChecks = clearChecks(checks::kTraceVariantId);
-        m_Consume = consumer(consume::kDefaultVariantId);
-        m_Trace = consumer(consume::kTraceVariantId);
     }
+
+    FixedWorkFixture::~FixedWorkFixture() = default;
 
     void FixedWorkFixture::Run(RenderScene& scene, const SceneShaderArtifacts& shaders,
                                uint64_t geometryBytes, GeometryWorkBudget budget,
@@ -397,25 +333,14 @@ namespace origo::render::test
     std::variant<SceneViewReceipt, SceneSessionError>
     FixedWorkFixture::Submit(SceneSession& session, const SceneViewRequest& request,
                              FixedWorkMode mode, CompactOptions options,
-                             std::shared_ptr<const AppendInspection>* inspection,
-                             std::shared_ptr<detail::WorkConsumptionResult>* consumption) const
+                             std::shared_ptr<const WorkEvidence>* inspection) const
     {
-        Require((!options.consume || ComparesCompact(mode)) &&
-                    (!options.traceLoads || options.consume) &&
-                    (options.fault == ConsumptionFault::None || options.traceLoads),
-                "Consumer inspection requires a traced comparison");
-        const auto& pipeline = mode == FixedWorkMode::Fallbacks  ? m_Fallbacks
-                               : mode == FixedWorkMode::TopFirst ? m_TopFirst
-                                                                 : m_Build;
-        detail::GeometryWork work{
-            .layout = options.consume         ? detail::WorkLayout::Detailed
-                      : ComparesCompact(mode) ? detail::WorkLayout::Comparison
-                                              : detail::WorkLayout::Fixed,
-            .fixed = detail::FixedGeometryWork{m_Clear.GetHandle(), pipeline.GetHandle()},
-            .request = {.frustumCulling =
-                            mode != FixedWorkMode::All && mode != FixedWorkMode::CompareAll,
-                        .capacity = options.capacity}};
-        std::shared_ptr<AppendInspection> evidence;
+        detail::GeometryWork work{.fixed = m_Programs->Fixed(mode),
+                                  .consumer = m_Programs->Consumer(mode, options),
+                                  .request = {.frustumCulling = mode != FixedWorkMode::All &&
+                                                                mode != FixedWorkMode::CompareAll,
+                                              .capacity = options.capacity}};
+        std::shared_ptr<WorkEvidence> evidence;
         if (ComparesCompact(mode))
         {
             const auto& desc = detail::SceneSessionTestAccess::Read(session).desc;
@@ -442,21 +367,12 @@ namespace origo::render::test
                              std::shared_ptr<rendergraph::ImportedResource>(owner, &owner->state),
                              !options.preserve);
             }
-            if (options.record || options.guard)
+            if (options.record || options.guard || options.consume)
             {
-                evidence = std::make_shared<AppendInspection>(options);
+                evidence = std::make_shared<WorkEvidence>(options);
             }
-            // Ordinary comparisons copy the actual production Append output.
             auto programs = detail::SceneSessionTestAccess::Programs(session);
-            if (options.record)
-            {
-                programs.clear = m_ClearRecorded.GetHandle();
-                programs.append = m_Record.GetHandle();
-            }
-            else if (options.guard || options.preserve)
-            {
-                programs.clear = (options.preserve ? m_Preserve : m_ClearCompact).GetHandle();
-            }
+            m_Programs->ConfigureAppend(programs, options);
             programs.list = std::move(list);
             programs.inspection = evidence;
             work.compact = std::move(programs);
@@ -467,23 +383,10 @@ namespace origo::render::test
                         !options.invalidSlot && !options.retained && !options.preserve,
                     "Compact options require a comparison dispatch");
         }
-        std::shared_ptr<detail::WorkConsumptionResult> checks;
-        if (options.consume)
-        {
-            checks = std::make_shared<detail::WorkConsumptionResult>();
-            work.consumer = detail::WorkConsumer{
-                (options.traceLoads ? m_ClearTracedChecks : m_ClearChecks).GetHandle(),
-                (options.traceLoads ? m_Trace : m_Consume).GetHandle(), checks,
-                ConsumptionLayout(options), static_cast<uint32_t>(options.fault)};
-        }
         auto result = detail::SceneSessionTestAccess::Submit(session, request, std::move(work));
         const auto* receipt = std::get_if<SceneViewReceipt>(&result);
         const bool granted =
             receipt && receipt->geometryWorkStatus == GeometryWorkObservationStatus::Submitted;
-        if (consumption)
-        {
-            *consumption = granted ? std::move(checks) : nullptr;
-        }
         if (inspection)
         {
             *inspection = granted ? std::move(evidence) : nullptr;
@@ -498,15 +401,14 @@ namespace origo::render::test
                                                       std::span<const SceneProbeRequest> probes,
                                                       CompactOptions options) const
     {
-        std::shared_ptr<const AppendInspection> inspection;
-        std::shared_ptr<detail::WorkConsumptionResult> consumption;
+        std::shared_ptr<const WorkEvidence> inspection;
         auto inputs = options.consume
                           ? CaptureConsumptionInputs(detail::SceneSessionTestAccess::Read(session),
                                                      mode == FixedWorkMode::CompareFrustum)
                           : nullptr;
         auto submitted =
             Submit(session, {.view = view, .probes = probes, .includeGraphDiagnostics = true}, mode,
-                   options, &inspection, &consumption);
+                   options, &inspection);
         const auto& frame = std::get<SceneViewReceipt>(submitted);
         const auto& receipt = frame.publication;
         Require(frame.geometryWorkStatus == GeometryWorkObservationStatus::Submitted &&
@@ -520,8 +422,7 @@ namespace origo::render::test
                                        capacity,
                                        options,
                                        std::move(inspection),
-                                       std::move(inputs),
-                                       std::move(consumption)};
+                                       std::move(inputs)};
         CheckWorkGraph(submission);
         std::cout << "Direct draws=" << frame.raster.draws << " tableBytes=" << receipt.uploadBytes
                   << " geometryBytes=" << frame.raster.geometryUploadBytes
@@ -578,7 +479,7 @@ namespace origo::render::test
                     result.view.clearColor == view.clearColor && MatchesLight(view, result.view) &&
                     MatchesProjection(view, result.worldToClip),
                 "Frozen submission identity or projection differs from the reference");
-            auto& data = DeliveredWork(queue, request, result);
+            auto data = DeliveredWork(request, result);
             const auto records = request.inspection
                                      ? request.inspection->Reservations(queue, receipt)
                                      : std::span<const WorkReservation>{};
@@ -588,7 +489,8 @@ namespace origo::render::test
                         (!data.list ||
                          data.list->size() == request.options.capacity.value_or(request.maps)) &&
                         bool(request.inspection) ==
-                            (request.options.guard || request.options.record) &&
+                            (request.options.guard || request.options.record ||
+                             request.options.consume) &&
                         records.size() == (request.options.record ? request.instances : 0u),
                     "Wrong frozen work or evidence length");
             observations.push_back({receipt,

@@ -106,7 +106,7 @@ namespace
     static_assert(sizeof(SceneAbi::ClearWorkChecksIndices) == 16);
     static_assert(offsetof(SceneAbi::ClearWorkChecksIndices, checks) == 0);
     static_assert(offsetof(SceneAbi::ClearWorkChecksIndices, capacity) == 4);
-    static_assert(offsetof(SceneAbi::ClearWorkChecksIndices, loads) == 8);
+    static_assert(offsetof(SceneAbi::ClearWorkChecksIndices, itemData) == 8);
     static_assert(offsetof(SceneAbi::ClearWorkChecksIndices, padding) == 12);
     static_assert(sizeof(SceneAbi::ConsumeWorkIndices) == 32);
     static_assert(offsetof(SceneAbi::ConsumeWorkIndices, geometryData) == 0);
@@ -115,7 +115,7 @@ namespace
     static_assert(offsetof(SceneAbi::ConsumeWorkIndices, checks) == 12);
     static_assert(offsetof(SceneAbi::ConsumeWorkIndices, diagnostics) == 16);
     static_assert(offsetof(SceneAbi::ConsumeWorkIndices, capacity) == 20);
-    static_assert(offsetof(SceneAbi::ConsumeWorkIndices, loads) == 24);
+    static_assert(offsetof(SceneAbi::ConsumeWorkIndices, itemData) == 24);
     static_assert(offsetof(SceneAbi::ConsumeWorkIndices, inspectionParameter) == 28);
     static_assert(ClearWorkChecks::kDefaultComputePushSizeBytes == 16);
     static_assert(ClearWorkChecks::kTraceComputePushSizeBytes == 16);

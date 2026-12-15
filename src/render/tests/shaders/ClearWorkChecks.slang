@@ -15,7 +15,8 @@ void clearWorkChecks(uint3 thread: SV_DispatchThreadID)
     let checks = OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkCheck>(indices.checks);
     checks[thread.x] = (SceneAbi::WorkCheck)0;
 #if defined(ORIGO_TRACE_WORK_LOADS)
-    let loads = OrigoBindless::ResolveStructuredUavUniform<SceneTestAbi::WorkLoad>(indices.loads);
+    let loads =
+        OrigoBindless::ResolveStructuredUavUniform<SceneTestAbi::WorkLoad>(indices.itemData);
     loads[thread.x] = (SceneTestAbi::WorkLoad)0;
     if (thread.x == 0)
     {

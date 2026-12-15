@@ -188,16 +188,39 @@ namespace origo::render::detail
     GeometryWork::Plan(const SceneDesc& scene, const SceneStorageLimits& limits,
                        uint64_t maxBufferBytes) const
     {
-        if (request.inspection != GeometryWorkInspection::Statistics)
+        const rhi::ComputePipelineHandle missing{};
+        if ((!fixed && !compact) ||
+            (fixed && (fixed->clear == missing || fixed->generate == missing)) ||
+            (compact && (compact->clear == missing || compact->append == missing ||
+                         compact->finalize == missing)))
         {
-            return GeometryWorkError{"geometryWork", "inspection",
-                                     static_cast<uint32_t>(request.inspection), 0};
+            return GeometryWorkError{"geometryWork", "programs", 0, 1};
         }
+        if (consumer && (!fixed || !compact || !compact->inspection || consumer->clear == missing ||
+                         consumer->consume == missing))
+        {
+            return GeometryWorkError{"consumer", "programs", 0, 1};
+        }
+        const auto layout = consumer  ? WorkLayout::Detailed
+                            : !fixed  ? WorkLayout::Statistics
+                            : compact ? WorkLayout::Comparison
+                                      : WorkLayout::Fixed;
         const auto capacity = request.capacity.value_or(scene.materialMapCapacity);
-        const auto inspection =
-            compact && compact->inspection ? compact->inspection->layout : WorkInspectionLayout{};
-        return PlanGeometryWork(scene, layout, capacity, limits, maxBufferBytes, inspection,
-                                consumer ? consumer->inspection : ConsumptionInspectionLayout{});
+        WorkInspectionLayout inspection;
+        if (compact && compact->inspection)
+        {
+            inspection.listSuffixEntries = compact->inspection->listSuffixEntries;
+            inspection.instanceStrideBytes = compact->inspection->instanceStrideBytes;
+        }
+        if (consumer)
+        {
+            if (!consumer->itemStrideBytes && consumer->parameter)
+            {
+                return GeometryWorkError{"consumer", "parameter", consumer->parameter, 0};
+            }
+            inspection.itemStrideBytes = consumer->itemStrideBytes;
+        }
+        return PlanGeometryWork(scene, layout, capacity, limits, maxBufferBytes, inspection);
     }
 
     std::optional<rhi::RhiError>
@@ -209,23 +232,28 @@ namespace origo::render::detail
         ORIGO_DEV_ASSERT(plan.GeneratesFixed() == fixed.has_value() &&
                          plan.GeneratesCompact() == compact.has_value() &&
                          plan.ConsumesCompact() == consumer.has_value());
-        std::optional<rg::BufferVersion> reference;
+        WorkCopySources sources;
         if (plan.GeneratesFixed())
         {
-            reference =
+            sources.fixed =
                 fixed->AddPasses(graph, passes, view, plan.fixedBytes, request.frustumCulling);
         }
-        std::optional<CompactBuffers> outputs;
-        std::optional<CompactWorkBatch> batch;
-        std::optional<ConsumedWork> consumed;
         if (plan.GeneratesCompact())
         {
             auto cleared = ClearCompact(graph, passes, imports, *compact, plan);
-            outputs = AppendCompact(graph, passes, view, *this, cleared);
-            batch.emplace(FinalizeCompact(graph, passes, *this, *outputs));
+            const auto outputs = AppendCompact(graph, passes, view, *this, cleared);
+            const auto batch = FinalizeCompact(graph, passes, *this, outputs);
+            sources.list = batch.list;
+            sources.bucket = batch.bucket;
+            sources.counts = outputs.counts;
+            sources.diagnostics = batch.diagnostics;
+            sources.instanceData = outputs.instanceData;
             if (plan.checkBytes)
             {
-                consumed = consumer->AddPasses(graph, passes, view, geometry, *batch);
+                const auto consumed = consumer->AddPasses(graph, passes, view, geometry, batch);
+                sources.checks = consumed.checks;
+                sources.itemData = consumed.itemData;
+                sources.diagnostics = consumed.diagnostics;
             }
         }
         if (!readback)
@@ -234,80 +262,22 @@ namespace origo::render::detail
         }
 
         auto& work = copies.destinations.work;
-        const auto copy = [&](std::optional<SceneReadback>& destination, rg::BufferVersion version,
-                              uint64_t bytes, const char* name,
-                              const char* pass) -> std::optional<rhi::RhiError>
+        work.inspection = compact ? compact->inspection : nullptr;
+        for (const auto& role : kWorkReadbacks)
         {
+            const auto bytes = plan.*role.bytes;
             if (!bytes)
             {
-                return {};
+                continue;
             }
-            auto target = copies.Add(graph, imports, passes, device, version, bytes, name, pass);
+            const auto& source = sources.*role.source;
+            auto target = copies.Add(graph, imports, passes, device, source.value(), bytes,
+                                     role.bufferName, role.passName);
             if (auto* error = std::get_if<rhi::RhiError>(&target))
             {
                 return std::move(*error);
             }
-            destination.emplace(std::get<SceneReadback>(std::move(target)));
-            return {};
-        };
-        if (reference)
-        {
-            if (auto error = copy(work.fixed, *reference, plan.fixedBytes, "Fixed work readback",
-                                  "Copy fixed work"))
-            {
-                return error;
-            }
-        }
-        if (!outputs)
-        {
-            return {};
-        }
-        if (auto error = copy(work.list, batch->list, plan.listCopyBytes, "Compact work readback",
-                              "Copy compact work"))
-        {
-            return error;
-        }
-        if (auto error = copy(work.counts, outputs->counts, plan.countsBytes,
-                              "Work counts readback", "Copy work counts"))
-        {
-            return error;
-        }
-        if (auto error = copy(work.bucket, batch->bucket, plan.bucketBytes, "Work bucket readback",
-                              "Copy work bucket"))
-        {
-            return error;
-        }
-        const auto diagnostics = consumed ? consumed->diagnostics : batch->diagnostics;
-        if (auto error = copy(work.diagnostics, diagnostics, plan.diagnosticsBytes,
-                              "Work diagnostics readback", "Copy work diagnostics"))
-        {
-            return error;
-        }
-        work.inspection = compact->inspection;
-        if (outputs->instanceData)
-        {
-            if (auto error = copy(work.instanceData, *outputs->instanceData, plan.instanceDataBytes,
-                                  "Work instance data readback", "Copy work instance data"))
-            {
-                return error;
-            }
-        }
-        if (plan.ConsumesCompact())
-        {
-            work.consumption = consumer->result;
-        }
-        if (consumed)
-        {
-            if (auto error = copy(work.checks, consumed->checks, plan.checkBytes,
-                                  "Work checks readback", "Copy work checks"))
-            {
-                return error;
-            }
-            if (consumed->loads)
-            {
-                return copy(work.loads, *consumed->loads, plan.loadBytes, "Work loads readback",
-                            "Copy work loads");
-            }
+            (work.*role.target).emplace(std::get<SceneReadback>(std::move(target)));
         }
         return {};
     }

@@ -81,10 +81,12 @@ namespace origo::render::test
         return inputs;
     }
 
+    [[nodiscard]] uint32_t ExpectedStatus(ConsumptionFault fault);
+
     void CheckConsumption(const ConsumptionInputs& inputs, ObservedWork& result,
                           std::span<const SceneAbi::WorkCheck> records, ConsumptionFault fault);
 
     // Challenge content alone, leaving the already-verified receipt and view untouched.
     void ExpectConsumptionDifference(const ConsumptionInputs& inputs, const ObservedWork& result,
-                                     std::string_view field);
+                                     std::string_view field, size_t index = 0);
 }

@@ -1,23 +1,13 @@
 #include "FixedWorkLayout.h"
 #include "../../shaders/ConsumeWork.slangh"
 
+// Both variants resolve the list only here. Account for the exact index at the load site.
+uint LoadWorkItem(uint index, out SceneAbi::WorkItem item)
+{
+    item = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkItem>(indices.items)[index];
 #if defined(ORIGO_TRACE_WORK_LOADS)
-enum ConsumptionFault
-{
-    None,
-    DirectoryGeneration,
-    InvalidAddress,
-    DirectoryOverlap,
-    PositionRange,
-    SectionRange,
-    ExtraLoad,
-    DuplicateLoad
-};
-
-uint TraceLoad(uint index, out SceneAbi::WorkItem item)
-{
-    item = LoadWorkItem(index);
-    let loads = OrigoBindless::ResolveStructuredUavUniform<SceneTestAbi::WorkLoad>(indices.loads);
+    let loads =
+        OrigoBindless::ResolveStructuredUavUniform<SceneTestAbi::WorkLoad>(indices.itemData);
     uint previous;
     InterlockedAdd(loads[index].count, 1, previous);
     // Keep the actual load live even for a repeated read whose check is discarded.
@@ -25,19 +15,23 @@ uint TraceLoad(uint index, out SceneAbi::WorkItem item)
     InterlockedOr(loads[index].sectionIndex, item.sectionIndex);
     InterlockedOr(loads[index].instanceGeneration, item.instanceGeneration);
     return previous;
+#else
+    return 0;
+#endif
 }
 
-void ChangeDirectoryInput(ConsumptionFault fault, inout SceneAbi::GeometryAddress address)
+#if defined(ORIGO_TRACE_WORK_LOADS)
+void ChangeDirectoryInput(uint fault, inout SceneAbi::GeometryAddress address)
 {
-    if (fault == ConsumptionFault.DirectoryGeneration)
+    if (fault == SceneTestAbi::kFaultDirectoryGeneration)
     {
         address.generation = address.generation == 1 ? 2 : 1;
     }
-    if (fault == ConsumptionFault.InvalidAddress)
+    if (fault == SceneTestAbi::kFaultInvalidAddress)
     {
         address.flags &= ~SceneAbi::kAddressValid;
     }
-    if (fault == ConsumptionFault.DirectoryOverlap)
+    if (fault == SceneTestAbi::kFaultDirectoryOverlap)
     {
         let end = view.scene.geometryCapacity * SceneAbi::kGeometryAddressStrideBytes;
         address.blockBaseBytes = end - SceneAbi::kGeometryBlockAlignmentBytes;
@@ -55,25 +49,23 @@ void consumeWork(uint3 thread: SV_DispatchThreadID)
     {
         return;
     }
-#if defined(ORIGO_TRACE_WORK_LOADS)
-    let fault = ConsumptionFault(indices.inspectionParameter);
     SceneAbi::WorkItem item;
-    let previous = TraceLoad(index, item);
+    let previous = LoadWorkItem(index, item);
+#if defined(ORIGO_TRACE_WORK_LOADS)
+    let fault = indices.inspectionParameter;
     if (index == 0)
     {
         SceneAbi::WorkItem discarded;
-        if (fault == ConsumptionFault.ExtraLoad && effectiveCount < indices.capacity)
+        if (fault == SceneTestAbi::kFaultExtraLoad && effectiveCount < indices.capacity)
         {
-            TraceLoad(effectiveCount, discarded);
+            LoadWorkItem(effectiveCount, discarded);
         }
         // Thread zero's first increment returns zero. Use that runtime value for a distinct load.
-        if (fault == ConsumptionFault.DuplicateLoad && previous < effectiveCount)
+        if (fault == SceneTestAbi::kFaultDuplicateLoad && previous < effectiveCount)
         {
-            TraceLoad(previous, discarded);
+            LoadWorkItem(previous, discarded);
         }
     }
-#else
-    let item = LoadWorkItem(index);
 #endif
     let storage = OrigoBindless::ResolveRawBuffer(indices.geometryData);
     WorkQuery query;
@@ -82,10 +74,10 @@ void consumeWork(uint3 thread: SV_DispatchThreadID)
     {
         uint section = item.sectionIndex;
 #if defined(ORIGO_TRACE_WORK_LOADS)
-        ChangeDirectoryInput(fault, query.geometry.address);
-        if (fault == ConsumptionFault.SectionRange)
+        ChangeDirectoryInput(fault, query.directory.address);
+        if (fault == SceneTestAbi::kFaultSectionRange)
         {
-            section = query.geometry.description.sectionCount;
+            section = query.directory.description.sectionCount;
         }
 #endif
         status = ReadWorkTriangle(storage, section, query);
@@ -93,7 +85,7 @@ void consumeWork(uint3 thread: SV_DispatchThreadID)
     if (status == SceneAbi::kWorkSuccess)
     {
 #if defined(ORIGO_TRACE_WORK_LOADS)
-        if (fault == ConsumptionFault.PositionRange)
+        if (fault == SceneTestAbi::kFaultPositionRange)
         {
             // Place the third word at the exclusive end, even for a nonzero first vertex.
             let start = query.geometry.address.blockBytes - 2 * SceneAbi::kGeometryWordBytes;

@@ -1,16 +1,33 @@
 #include "SceneLayout.h"
 #include "origo/shader/Bindless.slangh"
 
+// Directory contents are untrusted until the block and its generation have been checked.
+struct GeometryDirectoryEntry
+{
+    SceneAbi::GeometryRecord description;
+    SceneAbi::GeometryAddress address;
+};
+
+enum GeometryAddressStatus
+{
+    Valid,
+    GenerationMismatch,
+    InvalidAddress,
+    DirectoryOverlap,
+    BlockRange
+};
+
 struct ResolvedGeometry
 {
     SceneAbi::GeometryRecord description;
     SceneAbi::GeometryAddress address;
 };
 
-bool ReadGeometry(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instance,
-                  ByteAddressBuffer storage, uint sizeBytes, out ResolvedGeometry resolved)
+bool ReadGeometryDirectory(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instance,
+                           ByteAddressBuffer storage, uint sizeBytes,
+                           out GeometryDirectoryEntry entry)
 {
-    resolved = (ResolvedGeometry)0;
+    entry = (GeometryDirectoryEntry)0;
     if (instance.geometrySlot >= scene.geometryCapacity ||
         scene.geometryCapacity > sizeBytes / SceneAbi::kGeometryAddressStrideBytes)
     {
@@ -27,52 +44,59 @@ bool ReadGeometry(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instance,
     uint offset = instance.geometrySlot * SceneAbi::kGeometryAddressStrideBytes;
     uint4 header = storage.Load4(offset);
     uint4 streams = storage.Load4(offset + SceneAbi::kGeometryStreamsOffsetBytes);
-    resolved.description = geometry;
-    resolved.address.generation = header.x;
-    resolved.address.blockBaseBytes = header.y;
-    resolved.address.blockBytes = header.z;
-    resolved.address.flags = header.w;
-    resolved.address.positionOffsetBytes = streams.x;
-    resolved.address.indexOffsetBytes = streams.y;
-    resolved.address.normalOffsetBytes = streams.z;
-    resolved.address.sectionOffsetBytes = streams.w;
+    entry.description = geometry;
+    entry.address.generation = header.x;
+    entry.address.blockBaseBytes = header.y;
+    entry.address.blockBytes = header.z;
+    entry.address.flags = header.w;
+    entry.address.positionOffsetBytes = streams.x;
+    entry.address.indexOffsetBytes = streams.y;
+    entry.address.normalOffsetBytes = streams.z;
+    entry.address.sectionOffsetBytes = streams.w;
     return true;
 }
 
-// ReadGeometry bounds the directory. Validate its contents before resolving any block address.
-uint ResolveGeometry(SceneAbi::SceneRoot scene, ResolvedGeometry geometry, uint sizeBytes)
+GeometryAddressStatus ValidateGeometryAddress(SceneAbi::SceneRoot scene,
+                                              GeometryDirectoryEntry entry, uint sizeBytes,
+                                              out ResolvedGeometry resolved)
 {
-    let block = geometry.address;
-    if (block.generation != geometry.description.generation)
+    resolved = (ResolvedGeometry)0;
+    let block = entry.address;
+    if (block.generation != entry.description.generation)
     {
-        return SceneAbi::kWorkDirectoryGeneration;
+        return GeometryAddressStatus.GenerationMismatch;
     }
     if ((block.flags & SceneAbi::kAddressValid) == 0)
     {
-        return SceneAbi::kWorkInvalidAddress;
+        return GeometryAddressStatus.InvalidAddress;
     }
     if (block.blockBaseBytes < scene.geometryCapacity * SceneAbi::kGeometryAddressStrideBytes)
     {
-        return SceneAbi::kWorkDirectoryOverlap;
+        return GeometryAddressStatus.DirectoryOverlap;
     }
     let alignmentMask = SceneAbi::kGeometryBlockAlignmentBytes - 1;
     if (block.blockBaseBytes > sizeBytes || block.blockBytes == 0 ||
         block.blockBytes > sizeBytes - block.blockBaseBytes ||
         ((block.blockBaseBytes | block.blockBytes) & alignmentMask) != 0)
     {
-        return SceneAbi::kWorkBlockRange;
+        return GeometryAddressStatus.BlockRange;
     }
-    return SceneAbi::kWorkSuccess;
+    resolved.description = entry.description;
+    resolved.address = block;
+    return GeometryAddressStatus.Valid;
 }
 
 bool ResolveGeometry(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instance,
                      ByteAddressBuffer storage, uint sizeBytes, out ResolvedGeometry resolved)
 {
-    if (!ReadGeometry(scene, instance, storage, sizeBytes, resolved))
+    resolved = (ResolvedGeometry)0;
+    GeometryDirectoryEntry entry;
+    if (!ReadGeometryDirectory(scene, instance, storage, sizeBytes, entry))
     {
         return false;
     }
-    return ResolveGeometry(scene, resolved, sizeBytes) == SceneAbi::kWorkSuccess;
+    return ValidateGeometryAddress(scene, entry, sizeBytes, resolved) ==
+           GeometryAddressStatus.Valid;
 }
 
 bool ElementAddress(SceneAbi::GeometryAddress block, uint offset, uint element, uint stride,
@@ -103,6 +127,10 @@ bool LoadSection(ByteAddressBuffer storage, ResolvedGeometry geometry, uint sect
     return range.y != 0 && range.x <= geometry.description.triangleCount &&
            range.y <= geometry.description.triangleCount - range.x;
 }
+
+// The final corner must fit before forming even the first index address.
+static const uint kLastAddressableTriangle =
+    (0xffffffffu - (SceneAbi::kTriangleCorners - 1)) / SceneAbi::kTriangleCorners;
 
 bool LoadIndex(ByteAddressBuffer storage, ResolvedGeometry geometry, uint corner, out uint index)
 {
@@ -149,8 +177,9 @@ bool LoadNormal(ByteAddressBuffer storage, ResolvedGeometry geometry, uint index
 }
 
 bool ResolveMaterial(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instance, uint section,
-                     out uint slot, out SceneAbi::MaterialRecord material)
+                     out uint mapSlot, out uint slot, out SceneAbi::MaterialRecord material)
 {
+    mapSlot = 0;
     slot = 0;
     material = (SceneAbi::MaterialRecord)0;
     if (instance.materialMapBase > scene.materialMapCapacity ||
@@ -160,7 +189,9 @@ bool ResolveMaterial(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instanc
     }
     let maps = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::MaterialMapRecord>(
         scene.materialMaps);
-    let mapping = maps[instance.materialMapBase + section];
+    // Several slots can name the same material. Report the exact index used for the load.
+    mapSlot = instance.materialMapBase + section;
+    let mapping = maps[mapSlot];
     if (mapping.materialSlot >= scene.materialCapacity)
     {
         return false;
@@ -170,4 +201,11 @@ bool ResolveMaterial(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instanc
     slot = mapping.materialSlot;
     material = materials[slot];
     return material.generation != 0 && material.generation == mapping.materialGeneration;
+}
+
+bool ResolveMaterial(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instance, uint section,
+                     out uint slot, out SceneAbi::MaterialRecord material)
+{
+    uint mapSlot;
+    return ResolveMaterial(scene, instance, section, mapSlot, slot, material);
 }

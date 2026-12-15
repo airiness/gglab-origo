@@ -1,10 +1,12 @@
 #include "ConsumptionInspection.h"
 
+#include "WorkEvidence.h"
 #include "ConsumptionReference.h"
 #include "shaders/FixedWorkLayout.h"
 
 #include <origo/core/Require.h>
 
+#include <algorithm>
 #include <cstring>
 #include <format>
 #include <iostream>
@@ -19,22 +21,38 @@ namespace origo::render::test
 
         bool ExpectsFailure(ConsumptionFault fault)
         {
-            return fault >= ConsumptionFault::DirectoryGeneration &&
-                   fault <= ConsumptionFault::SectionRange;
+            return ExpectedStatus(fault) != SceneAbi::kWorkSuccess;
         }
     }
 
-    detail::ConsumptionInspectionLayout ConsumptionLayout(const CompactOptions& options)
+    uint32_t EncodeFault(ConsumptionFault fault)
     {
-        return options.traceLoads ? detail::ConsumptionInspectionLayout{1, sizeof(Load)}
-                                  : detail::ConsumptionInspectionLayout{};
+        switch (fault)
+        {
+        case ConsumptionFault::None:
+            return SceneTestAbi::kFaultNone;
+        case ConsumptionFault::DirectoryGeneration:
+            return SceneTestAbi::kFaultDirectoryGeneration;
+        case ConsumptionFault::InvalidAddress:
+            return SceneTestAbi::kFaultInvalidAddress;
+        case ConsumptionFault::DirectoryOverlap:
+            return SceneTestAbi::kFaultDirectoryOverlap;
+        case ConsumptionFault::PositionRange:
+            return SceneTestAbi::kFaultPositionRange;
+        case ConsumptionFault::SectionRange:
+            return SceneTestAbi::kFaultSectionRange;
+        case ConsumptionFault::ExtraLoad:
+            return SceneTestAbi::kFaultExtraLoad;
+        case ConsumptionFault::DuplicateLoad:
+            return SceneTestAbi::kFaultDuplicateLoad;
+        }
+        throw std::logic_error("Unknown consumption fault");
     }
 
-    GeometryWorkData& DeliveredWork(const rhi::Queue& queue, const FixedWorkSubmission& request,
-                                    GeometryWorkResult& result)
+    GeometryWorkData DeliveredWork(const FixedWorkSubmission& request, GeometryWorkResult& result)
     {
         const auto& receipt = request.publication;
-        const auto& evidence = request.consumption;
+        const auto& inspection = request.inspection;
         const auto* failure = std::get_if<SceneSessionError>(&result.value);
         const auto* error = failure ? std::get_if<GeometryWorkError>(&failure->cause) : nullptr;
         if (failure && !(error && error->resource == "checks" && error->field == "status" &&
@@ -53,30 +71,28 @@ namespace origo::render::test
                 "Invalid consumer inputs were delivered as successful work");
         if (request.options.consume)
         {
-            Require(evidence && evidence->publication && request.inputs,
+            Require(inspection && inspection->IsReady() && request.inputs &&
+                        inspection->Details().rejected.has_value() == bool(failure),
                     "Missing consumption evidence");
-            const auto& owner = *evidence->publication;
-            Require(owner.sceneId == receipt.sceneId && owner.revision == receipt.revision &&
-                        owner.sequence == receipt.sequence && queue.Owns(owner.point) &&
-                        owner.point.GetValue() == receipt.point.GetValue() &&
-                        evidence->failed.has_value() == bool(failure),
-                    "Consumer evidence differs from the original publication");
         }
         if (!failure)
         {
-            return std::get<GeometryWorkData>(result.value);
+            return std::get<GeometryWorkData>(std::move(result.value));
         }
-        auto& failed = evidence->failed.value();
+        const auto& evidence = inspection->Details();
+        const auto& failed = evidence.rejected.value();
         const auto& stats = failed.statistics.value();
+        const auto prefix = std::span{evidence.checks}.first(stats.effectiveCount);
+        const auto first = std::ranges::find_if(prefix, [](const auto& check)
+                                                { return check.status != SceneAbi::kWorkSuccess; });
         Require(stats.effectiveCount && stats.invalidWorkItems == stats.effectiveCount &&
-                    !stats.invalidInputs && evidence->firstFailure == 0 &&
-                    error->actual == evidence->checks.front().status &&
-                    error->expected == SceneAbi::kWorkSuccess,
+                    !stats.invalidInputs && first != prefix.end() && first == prefix.begin() &&
+                    error->actual == first->status && error->expected == SceneAbi::kWorkSuccess,
                 "Consumer failure did not retain the first rejected item and actual counts");
         std::cout << std::format(
             "Rejected consumption sequence={} point={} first={} status={} invalid={}/{} "
             "R/E/D={}/{}/{} fallbacks={} observed={}\n",
-            receipt.sequence, receipt.point.GetValue(), *evidence->firstFailure, error->actual,
+            receipt.sequence, receipt.point.GetValue(), first - prefix.begin(), error->actual,
             stats.invalidInputs, stats.invalidWorkItems, stats.requestedCount, stats.effectiveCount,
             stats.droppedCount, stats.numericFallbacks, stats.observedSequence);
         return failed;
@@ -101,14 +117,14 @@ namespace origo::render::test
 
     void CheckConsumptionEvidence(const FixedWorkSubmission& request, ObservedWork& observation)
     {
-        const auto& evidence = *request.consumption;
+        const auto& evidence = request.inspection->Details();
         const auto& work = observation.compact.value();
         const auto capacity = work.list.size();
         const auto effective = work.effectiveCount;
         const bool trace = request.options.traceLoads;
         const auto fault = request.options.fault;
         Require(evidence.checks.size() == capacity + (capacity && trace) &&
-                    evidence.loads.size() == (trace ? capacity * sizeof(Load) : 0),
+                    evidence.itemData.size() == (trace ? capacity * sizeof(Load) : 0),
                 "Consumer readback length differs from the physical views");
         const SceneAbi::WorkCheck empty{};
         for (size_t index = effective; index < capacity; ++index)
@@ -130,7 +146,7 @@ namespace origo::render::test
             for (size_t index = 0; index < capacity; ++index)
             {
                 Load record;
-                std::memcpy(&record, evidence.loads.data() + index * sizeof(Load), sizeof(Load));
+                std::memcpy(&record, evidence.itemData.data() + index * sizeof(Load), sizeof(Load));
                 const auto item = record.count ? work.list[index] : GeometryWorkItem{};
                 Require(record.instanceSlot == item.instanceSlot &&
                             record.sectionIndex == item.sectionIndex &&
@@ -148,9 +164,9 @@ namespace origo::render::test
         std::cout << std::format("Consumption scene={} revision={} sequence={} point={} C/E={}/{} "
                                  "fault={} checks={} loadBytes={} guard={} loads:",
                                  receipt.sceneId, receipt.revision, receipt.sequence,
-                                 receipt.point.GetValue(), capacity, effective,
-                                 static_cast<uint32_t>(fault), capacity * sizeof(empty),
-                                 evidence.loads.size(), capacity && trace ? sizeof(empty) : 0);
+                                 receipt.point.GetValue(), capacity, effective, EncodeFault(fault),
+                                 capacity * sizeof(empty), evidence.itemData.size(),
+                                 capacity && trace ? sizeof(empty) : 0);
         for (auto count : observation.loads)
         {
             std::cout << ' ' << count;

@@ -37,6 +37,10 @@ if(sceneShaderHeaders)
     get_target_property(sceneShaderProfiles origo_shader ORIGO_SHADER_PROFILES)
     add_executable(render-scene-shaders SceneShaderTests.cpp shaders/TableReadbackLayout.h
         shaders/GeometryProbeLayout.h shaders/FixedWorkLayout.h)
+    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    target_sources(render-scene-shaders PRIVATE support/check_work_access.py)
+    add_test(NAME verify-render-scene-work-access COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/support/check_work_access.py")
     origo_add_shaders(render-scene-shaders MANIFEST shaders/programs.json)
     get_target_property(sceneTestShaderDeploy render-scene-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
     get_target_property(sceneTestShaderHeaders render-scene-shaders ORIGO_SHADER_GENERATED_DIRECTORY)
@@ -52,7 +56,7 @@ if(sceneShaderHeaders)
             "${sceneShaderDeploy}/SceneShaders" "${profile}" "${sceneTestShaderDeploy}/SceneTestShaders")
     endforeach()
 else()
-    origo_exclude_sources(SceneShaderTests.cpp shaders/programs.json shaders/ReadSceneTableWords.slang
+    origo_exclude_sources(support/check_work_access.py SceneShaderTests.cpp shaders/programs.json shaders/ReadSceneTableWords.slang
         shaders/TableReadbackLayout.h shaders/GeometryProbeLayout.h shaders/ProbeGeometry.slang
         shaders/FixedWorkLayout.h shaders/BuildFixedWork.slang shaders/ClearFixedWork.slang
         shaders/ClearCompactWork.slang shaders/AppendWork.slang
@@ -61,11 +65,13 @@ endif()
 
 if(TARGET origo_render_session)
     add_library(origo_render_work_test_support STATIC FixedWorkFixture.cpp FrustumReference.cpp
-        CompactWorkReference.cpp WorkReservations.cpp AppendInspection.cpp AppendInspection.h
+        CompactWorkReference.cpp WorkReservations.cpp WorkEvidence.cpp WorkEvidence.h
+        WorkPrograms.cpp WorkPrograms.h
         ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
         WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_append.py)
     target_sources(origo_render_work_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
-        FILES support/include/origo/render/test/FixedWorkFixture.h
+        FILES support/include/origo/render/test/WorkBudget.h
+              support/include/origo/render/test/FixedWorkFixture.h
               support/include/origo/render/test/FrustumReference.h)
     target_include_directories(origo_render_work_test_support PRIVATE .. "${sceneTestShaderHeaders}" shaders)
     target_link_libraries(origo_render_work_test_support PUBLIC origo::render_session PRIVATE origo::shader)
@@ -75,9 +81,11 @@ if(TARGET origo_render_session)
     origo_source_tree(origo_render_work_test_support .)
 else()
     origo_exclude_sources(FixedWorkFixture.cpp FrustumReference.cpp CompactWorkReference.cpp WorkReservations.cpp
-        AppendInspection.cpp AppendInspection.h WorkGraphChecks.cpp WorkGraphChecks.h
+        WorkEvidence.cpp WorkEvidence.h
+        WorkPrograms.cpp WorkPrograms.h WorkGraphChecks.cpp WorkGraphChecks.h
         ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
         support/include/origo/render/test/FrustumReference.h
+        support/include/origo/render/test/WorkBudget.h
         support/include/origo/render/test/FixedWorkFixture.h)
 endif()
 
@@ -131,7 +139,8 @@ endif()
 if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         AND "spirv_1_6" IN_LIST sceneShaderProfiles)
     add_executable(render-scene-session SceneSessionTests.cpp SceneObservationTests.cpp
-        SceneObservationTests.h WorkReadbackIds.h consumer/GeometryFixture.h)
+        SceneObservationTests.h
+        WorkBarrierTests.cpp WorkBarrierTests.h WorkReadbackIds.h consumer/GeometryFixture.h)
     target_include_directories(render-scene-session PRIVATE ..)
     target_link_libraries(render-scene-session PRIVATE origo_render_work_test_support origo::shader
         origo_rhi_test_support)
@@ -177,6 +186,7 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
     endif()
 else()
     origo_exclude_sources(SceneSessionTests.cpp SceneObservationTests.cpp SceneObservationTests.h
+        WorkBarrierTests.cpp WorkBarrierTests.h
         SceneSessionAllocationTests.cpp WorkReadbackIds.h)
 endif()
 
