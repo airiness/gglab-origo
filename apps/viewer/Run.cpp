@@ -80,6 +80,21 @@ namespace origo::viewer
                 {
                     options.window.diagnostics = true;
                 }
+                else if (arg == "--geometry-work")
+                {
+                    core::Require(!options.window.geometryWork && ++i < argc,
+                                  "expected one --geometry-work auto|<capacity>");
+                    auto& request = options.window.geometryWork.emplace();
+                    const std::string_view text = argv[i];
+                    if (text != "auto")
+                    {
+                        const auto* end = text.data() + text.size();
+                        const auto parsed =
+                            std::from_chars(text.data(), end, request.capacity.emplace());
+                        core::Require(parsed.ec == std::errc{} && parsed.ptr == end,
+                                      "expected auto or an unsigned geometry work capacity");
+                    }
+                }
                 else if (arg == "--courtyard")
                 {
                     courtyardRequested = true;
@@ -137,6 +152,9 @@ namespace origo::viewer
                           "--adapter requires a window or an offscreen run");
             core::Require(!options.window.diagnostics || !options.action,
                           "--window-diagnostics requires a window");
+            core::Require(!options.window.geometryWork || !options.action ||
+                              options.action == Action::Capture,
+                          "--geometry-work requires a window or --capture-offscreen");
             core::Require(options.action != Action::Capture || options.window.shot,
                           "--capture-offscreen requires --courtyard-shot");
             core::Require(options.window.courtyard ||
@@ -192,6 +210,7 @@ namespace origo::viewer
                        "overlay-free view\n"
                        "       --capture-offscreen <image.ppm> captures that shot without a "
                        "window\n"
+                       "       --geometry-work auto|<capacity> requests scene statistics\n"
                        "       --window-diagnostics logs window controls and submissions\n";
                 return 0;
             }
@@ -262,9 +281,9 @@ namespace origo::viewer
                     throw std::system_error(*error, "locate Viewer executable");
                 }
                 const auto shaderDirectory = std::get<std::filesystem::path>(directory) / "shaders";
-                const auto shaders =
-                    SceneShaders::Load(shaderDirectory / "SceneShaders",
-                                       window || options.action != Action::Offscreen);
+                const auto shaders = SceneShaders::Load(
+                    shaderDirectory / "SceneShaders", window || options.action != Action::Offscreen,
+                    options.window.geometryWork.has_value());
                 if (window)
                 {
                     RunWindow(*window, *surface, device, shaders.GetArtifacts(),
@@ -278,7 +297,7 @@ namespace origo::viewer
                 else if (options.action == Action::Capture)
                 {
                     CaptureCourtyard(device, shaders.GetArtifacts(), *options.window.shot,
-                                     options.captureImage);
+                                     options.captureImage, options.window.geometryWork);
                 }
                 else
                 {

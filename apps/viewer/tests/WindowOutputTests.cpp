@@ -1,8 +1,10 @@
 #include "../SceneShaders.h"
+#include "../ViewerDiagnostics.h"
 #include "../ViewerError.h"
 #include "../ViewerScene.h"
 #include "../WindowOutput.h"
 
+#include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/test/AllocationCounter.h>
 #include <origo/rhi/test/TestDevice.h>
@@ -215,15 +217,28 @@ namespace origo::viewer
         WindowOutput output(device, swapchain);
         auto scene = ViewerScene::CreateRasterFixture();
         auto session = Take(render::SceneSession::Create(device, scene.GetScene(), shaders,
-                                                         kViewerGeometryStorageBytes));
+                                                         kViewerGeometryStorageBytes, {96, 2}));
         try
         {
             const auto probes = scene.GetProbeRequests();
             render::SceneViewDesc view{.extent = {32, 16}};
+            const auto script = [&](const render::ScenePublishReceipt& receipt)
+            {
+                const auto ids = fixture.GetReadbackIds().last(3);
+                fixture.SetReadbackBytes(ids[0], core::Bytes(std::array{2u, 2u, 4u, 0u}));
+                fixture.SetReadbackBytes(ids[1], core::Bytes(std::array{4u, 0u, 4u, 1u}));
+                fixture.SetReadbackBytes(
+                    ids[2],
+                    core::Bytes(std::array{0u, 0u, static_cast<uint32_t>(receipt.sequence), 0u}));
+            };
+            const render::GeometryWorkRequest work{.capacity = 0};
             auto frameA = Take(session->SubmitView({.view = view,
                                                     .probes = std::span(probes).first(1),
-                                                    .includeGraphDiagnostics = true}));
+                                                    .includeGraphDiagnostics = true,
+                                                    .geometryWork = work}));
             const auto a = frameA.publication;
+            const auto viewA = view;
+            script(a);
             const auto aColor = frameA.color.GetContentRevision();
             output.Render(*session, std::move(frameA), true);
             CheckOutput(output, a, aColor);
@@ -232,9 +247,10 @@ namespace origo::viewer
                           "A did not present");
 
             view.worldToView[3].x = 1;
-            auto frameB =
-                Take(session->SubmitView({.view = view, .includeGraphDiagnostics = true}));
+            auto frameB = Take(session->SubmitView(
+                {.view = view, .includeGraphDiagnostics = true, .geometryWork = work}));
             const auto b = frameB.publication;
+            script(b);
             fixture.SkipNextAcquire(rhi::AcquireStatus::NotReady);
             output.Render(*session, std::move(frameB), true);
             CheckOutput(output, a, aColor);
@@ -258,8 +274,11 @@ namespace origo::viewer
             core::Require(retry && retry->kind == render::SceneSessionErrorKind::Retry,
                           "A's color was not protected by the in-flight output point");
             fixture.Complete(aOutputPoint);
-            auto frameC =
-                Take(session->SubmitView({.view = view, .includeGraphDiagnostics = true}));
+            auto frameC = Take(session->SubmitView(
+                {.view = view, .includeGraphDiagnostics = true, .geometryWork = work}));
+            core::Require(frameC.geometryWorkStatus ==
+                              render::GeometryWorkObservationStatus::BudgetFull,
+                          "Uncollected A and B must retain both statistics groups");
             const auto c = frameC.publication;
             const auto cColor = frameC.color.GetContentRevision();
             core::Require(c.revision == b.revision && cColor != aColor,
@@ -289,14 +308,33 @@ namespace origo::viewer
                                   rhi::PresentStatus::OutOfDate,
                           "Out-of-date present erased C or failed to request a rebuild");
 
+            fixture.Complete(b.point);
             const auto delivered = session->Poll();
-            core::Require(delivered.probes.size() == 1 && fixture.GetMapAttempts() == 1 &&
-                              delivered.probes.front().publication.sequence == a.sequence &&
-                              delivered.probes.front().publication.revision == a.revision &&
-                              delivered.probes.front().publication.point.GetValue() ==
-                                  a.point.GetValue() &&
-                              delivered.probes.front().request.instance == probes.front().instance,
-                          "A's delayed readback lost its original identity after B and C");
+            core::Require(delivered.geometryWork.size() == 2 && fixture.GetMapAttempts() == 7,
+                          "Missing statistics from skipped acquisition");
+            for (const auto& result : delivered.geometryWork)
+            {
+                const bool first = result.publication.sequence == a.sequence;
+                const auto& original = first ? a : b;
+                auto& queue = device.GetGraphicsQueue();
+                core::Require(
+                    MatchesWork(result, original, first ? viewA : view, work, queue) &&
+                        !MatchesWork(result, original, first ? view : viewA, work, queue) &&
+                        !MatchesWork(result, c, view, work, queue) &&
+                        Take(result.value).statistics.value().observedSequence ==
+                            original.sequence &&
+                        output.GetLastSubmission()->sceneSequence == c.sequence,
+                    "Late statistics matched the wrong camera or output");
+            }
+            core::Require(
+                delivered.geometryWork[0].publication.sequence !=
+                        delivered.geometryWork[1].publication.sequence &&
+                    session->Poll().geometryWork.empty() && delivered.probes.size() == 1 &&
+                    delivered.probes.front().publication.sequence == a.sequence &&
+                    delivered.probes.front().publication.revision == a.revision &&
+                    delivered.probes.front().publication.point.GetValue() == a.point.GetValue() &&
+                    delivered.probes.front().request.instance == probes.front().instance,
+                "A's delayed readback lost its original identity after B and C");
 
             fixture.Complete(output.GetLastSubmission()->point);
             core::Require(Take(swapchain.Rebuild({48, 20})) == rhi::RebuildStatus::Rebuilt,
@@ -362,7 +400,7 @@ try
         origo::viewer::CheckCourtyardAnimation();
         return 0;
     }
-    const auto shaders = origo::viewer::SceneShaders::Load(argv[1], true);
+    const auto shaders = origo::viewer::SceneShaders::Load(argv[1], true, true);
     origo::viewer::CheckWindowSettlement(shaders.GetArtifacts());
     std::cout << "Viewer scene and output submissions settled independently\n";
     return 0;

@@ -93,11 +93,11 @@ namespace origo::render::test
                 "Nonzero compact tail");
     }
 
-    void CheckCompactWork(const GeometryWorkResult& result, Items expected, size_t tested,
+    void CheckCompactWork(const ObservedWork& result, Items expected, size_t tested,
                           size_t fallbacks, bool exact, Items previous, size_t invalid,
                           std::span<const uint32_t> ambiguous)
     {
-        const auto& fixed = std::get<std::vector<GeometryWorkItem>>(result.fixed);
+        const auto& fixed = result.fixed;
         const auto& compact = result.compact.value();
         const auto& receipt = result.publication;
         const size_t passed = std::ranges::count(expected, 0u, &GeometryWorkItem::sectionIndex);

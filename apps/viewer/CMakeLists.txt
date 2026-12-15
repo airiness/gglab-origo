@@ -39,7 +39,8 @@ origo_source_tree(origo-viewer .)
 
 get_target_property(sceneShaders origo_render ORIGO_SHADER_DEPLOY_DIRECTORY)
 set(deployCommands)
-foreach(program IN ITEMS ClearSceneTable ScatterSceneTable ProbeScene Geometry Composite ClearGeometry)
+foreach(program IN ITEMS ClearSceneTable ScatterSceneTable ProbeScene Geometry Composite ClearGeometry
+        ClearCompactWork AppendWork FinalizeWork)
     list(APPEND deployCommands COMMAND "${CMAKE_COMMAND}"
         "-DINPUT=${sceneShaders}/SceneShaders/${program}.orsc"
         "-DOUTPUT=$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders/${program}.orsc"
@@ -100,6 +101,13 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
                 --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}" --offscreen-only)
             set_tests_properties(${captureTestName} PROPERTIES LABELS "gpu;viewer"
                 SKIP_RETURN_CODE 77 TIMEOUT 60)
+            set(statsTest "origo-viewer-statistics-${backendName}")
+            add_test(NAME ${statsTest} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_courtyard_capture.py"
+                --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}"
+                --offscreen-only --geometry-work 0)
+            set_tests_properties(${statsTest} PROPERTIES LABELS "gpu;viewer"
+                SKIP_RETURN_CODE 77 TIMEOUT 60)
         endif()
     endforeach()
 else()
@@ -110,9 +118,9 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
     AND "spirv_1_6" IN_LIST viewerProfiles AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-viewer-window-tests tests/WindowOutputTests.cpp
         Courtyard.cpp SceneShaders.cpp SceneShaders.h ViewerScene.cpp ViewerScene.h
-        ViewerError.h WindowOutput.cpp WindowOutput.h)
+        ViewerDiagnostics.cpp ViewerDiagnostics.h ViewerError.h WindowOutput.cpp WindowOutput.h)
     target_link_libraries(origo-viewer-window-tests PRIVATE origo::render_session
-        origo::app_imgui origo_rhi_test_support origo_viewer_geometry)
+        origo::app_imgui origo_rhi_test_support origo_viewer_geometry nlohmann_json::nlohmann_json)
     origo_set_msvc_options(origo-viewer-window-tests)
     set_property(TARGET origo-viewer-window-tests PROPERTY FOLDER "Tests/Viewer")
     origo_source_tree(origo-viewer-window-tests .)

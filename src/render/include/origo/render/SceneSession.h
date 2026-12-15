@@ -69,12 +69,27 @@ namespace origo::render
         uint32_t sectionIndex;
     };
 
+    enum class GeometryWorkInspection
+    {
+        Statistics
+    };
+
+    struct GeometryWorkRequest
+    {
+        GeometryWorkInspection inspection = GeometryWorkInspection::Statistics;
+        bool frustumCulling = true;
+        // Defaults to materialMapCapacity. Zero still tests and counts every enabled instance.
+        std::optional<uint32_t> capacity{};
+    };
+
     struct SceneViewRequest
     {
         SceneViewDesc view;
         // Borrowed until SubmitView returns.
         std::span<const SceneProbeRequest> probes{};
         bool includeGraphDiagnostics = false;
+        // Independent of direct draws, probes and graph diagnostics.
+        std::optional<GeometryWorkRequest> geometryWork{};
     };
 
     enum class SceneProbeStatus
@@ -142,30 +157,38 @@ namespace origo::render
         bool operator==(const GeometryWorkItem&) const = default;
     };
 
+    struct GeometryWorkStatistics
+    {
+        uint64_t observedSequence;
+        uint32_t testedInstances;
+        uint32_t passedInstances;
+        uint32_t requestedCount;
+        uint32_t invalidInputs;
+        uint32_t effectiveCount;
+        uint32_t droppedCount;
+        uint32_t overflow;
+        uint32_t numericFallbacks;
+        uint32_t invalidWorkItems;
+    };
+
+    struct GeometryWorkData
+    {
+        // Statistics returns only these counters. Reference runs can also supply arrays.
+        std::optional<GeometryWorkStatistics> statistics;
+        std::optional<std::vector<GeometryWorkItem>> fixed;
+        // An engaged, empty list denotes a copied logical capacity of zero.
+        std::optional<std::vector<GeometryWorkItem>> list;
+    };
+
     struct GeometryWorkResult
     {
-        // Only the first effectiveCount entries of a copied list describe current work.
-        struct Compact
-        {
-            uint64_t observedSequence;
-            uint32_t testedInstances;
-            uint32_t passedInstances;
-            uint32_t requestedCount;
-            uint32_t invalidInputs;
-            uint32_t effectiveCount;
-            uint32_t droppedCount;
-            uint32_t overflow;
-            uint32_t numericFallbacks;
-            uint32_t invalidWorkItems;
-            std::vector<GeometryWorkItem> list;
-        };
-
         ScenePublishReceipt publication;
         SceneViewDesc view;
         glm::mat4 worldToClip;
-        // One slot per material map entry, or the error for the entire observation group.
-        std::variant<std::vector<GeometryWorkItem>, SceneSessionError> fixed;
-        std::optional<Compact> compact{};
+        GeometryWorkRequest request;
+        uint32_t materialMapCapacity;
+        uint32_t capacity;
+        std::variant<GeometryWorkData, SceneSessionError> value;
     };
 
     struct SceneSettlement

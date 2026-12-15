@@ -147,7 +147,13 @@ namespace origo::render
     std::variant<SceneViewReceipt, SceneSessionError>
     SceneSession::SubmitView(const SceneViewRequest& request)
     {
-        return m_Impl->SubmitView(request);
+        if (!request.geometryWork)
+        {
+            return m_Impl->SubmitView(request);
+        }
+        return m_Impl->SubmitView(request,
+                                  detail::GeometryWork{.compact = m_Impl->gpu->GetCompactWork(),
+                                                       .request = *request.geometryWork});
     }
 
     std::variant<SceneViewReceipt, SceneSessionError>
@@ -241,9 +247,14 @@ namespace origo::render
         {
             if (view && view->work)
             {
+                if (!view->work->fixed && !view->work->compact)
+                {
+                    return MakeError(
+                        {SceneErrorKind::InvalidScene, operation, "geometryWorkShaders"});
+                }
                 // The omitted z >= 0 half-space is constant only for an affine view.
                 const auto& matrix = view->desc.worldToView;
-                if (view->work->frustumCulling &&
+                if (view->work->request.frustumCulling &&
                     (matrix[0].w != 0 || matrix[1].w != 0 || matrix[2].w != 0 || matrix[3].w != 1))
                 {
                     return MakeError({SceneErrorKind::InvalidScene, operation, "worldToView"});
@@ -259,8 +270,8 @@ namespace origo::render
                     return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
                 }
                 view->work->plan = std::get<detail::GeometryWorkPlan>(plan);
-                if (auto error =
-                        geometryWork.Reserve(preparedWork.emplace(), view->desc, view->work->plan))
+                if (auto error = geometryWork.Reserve(preparedWork.emplace(), view->desc,
+                                                      view->work->plan, view->work->request))
                 {
                     return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
                 }

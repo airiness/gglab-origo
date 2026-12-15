@@ -4,6 +4,8 @@
 #include "FixedGeometryWork.h"
 #include "SceneReadback.h"
 
+#include <origo/render/SceneSession.h>
+
 namespace origo::render::detail
 {
     struct CompactListImport
@@ -19,16 +21,15 @@ namespace origo::render::detail
         rhi::ComputePipelineHandle clear;
         rhi::ComputePipelineHandle append;
         rhi::ComputePipelineHandle finalize;
-        std::optional<uint32_t> capacity;
         std::optional<CompactListImport> list;
         std::shared_ptr<CompactWorkInspection> inspection;
     };
 
     struct GeometryWork
     {
-        FixedGeometryWork fixed;
+        std::optional<FixedGeometryWork> fixed;
         std::optional<CompactGeometryWork> compact;
-        bool frustumCulling = false;
+        GeometryWorkRequest request;
         bool readback = false;
         GeometryWorkPlan plan{};
 

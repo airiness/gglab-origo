@@ -249,6 +249,11 @@ namespace origo::render::test
                              const auto report = CheckFrustumResult(inputs, result, fallbacks);
                              if (!round)
                              {
+                                 work.CheckStatistics(session, view, {.capacity = 7}, fallbacks);
+                                 const auto compact =
+                                     work.Observe(session, view, kCapacity, kMaps, draws,
+                                                  FixedWorkMode::CompareFrustum, {.capacity = 7});
+                                 CheckFrustumResult(inputs, compact, fallbacks);
                                  const auto recorded =
                                      work.Observe(session, view, kCapacity, kMaps, draws,
                                                   FixedWorkMode::CompareFrustum,
@@ -287,7 +292,8 @@ namespace origo::render::test
                                      : AddBox(scene, material, second.low, second.high);
             const auto subject =
                 Take(scene.CreateInstance({mesh, first.transform}), "Create numeric case");
-            Take(scene.CreateInstance({control, second.transform}), "Create numeric control");
+            const auto comparison =
+                Take(scene.CreateInstance({control, second.transform}), "Create numeric control");
             std::array<FrustumPlanes, 2> planes{};
             work.Run(
                 scene, shaders, 1024, {kMaps * 32 + 48 + 32},
@@ -300,7 +306,7 @@ namespace origo::render::test
                     const auto replay = observe(FixedWorkMode::Fallbacks);
                     Require(result.worldToClip == replay.worldToClip,
                             "Diagnostic projection changed");
-                    const auto& items = std::get<std::vector<GeometryWorkItem>>(result.fixed);
+                    const auto& items = result.fixed;
                     std::cout << "Numeric pair scene=" << inputs.sceneId
                               << " uninstrumented generations:";
                     for (const auto& item : items)
@@ -355,6 +361,29 @@ namespace origo::render::test
                         const auto single = work.Observe(session, view, 2, kMaps, kSections,
                                                          FixedWorkMode::CompareFrustum);
                         CheckFrustumResult(ordinary, single);
+                        work.CheckStatistics(session, view);
+                        if (swapPlanes)
+                        {
+                            Require(!scene.SetRasterEnabled(comparison, false) &&
+                                        !scene.SetRasterEnabled(subject, true),
+                                    "Could not isolate extreme instance");
+                            for (const auto capacity : {kMaps, 0u})
+                            {
+                                const auto stats = work.CheckStatistics(
+                                    session, view, {.capacity = capacity}, fallbacks);
+                                Require(
+                                    stats.testedInstances == 1 && stats.passedInstances == 1 &&
+                                        stats.numericFallbacks == 1 &&
+                                        stats.requestedCount == kSections,
+                                    "Scale overflow must count once, even when fully truncated");
+                                const auto isolated = CaptureFrustumInputs(session);
+                                const auto actual = work.Observe(session, view, 2, kMaps, kSections,
+                                                                 FixedWorkMode::CompareFrustum,
+                                                                 {.capacity = capacity});
+                                CheckFrustumResult(isolated, actual, fallbacks);
+                            }
+                            work.CheckStatistics(session, view, {.frustumCulling = false});
+                        }
                     }
                 });
             return planes;

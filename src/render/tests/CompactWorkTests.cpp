@@ -80,7 +80,7 @@ namespace origo::render::test
                                   << " last=" << last.instanceSlot << ':' << last.sectionIndex
                                   << ':' << last.instanceGeneration << ':'
                                   << last.geometryGeneration << '\n';
-                        Require(std::get<std::vector<GeometryWorkItem>>(result.fixed) == expected,
+                        Require(result.fixed == expected,
                                 "Wrong fixed output for visible instances");
                         try
                         {
@@ -336,6 +336,7 @@ namespace origo::render::test
                                 "The two generation fields must be distinguishable");
                     }
                     const auto frozen = CaptureFrustumInputs(session);
+                    work.CheckStatistics(session, view, {.capacity = 3});
                     for (uint32_t c = 0; c <= kMaps; ++c)
                     {
                         for (bool record : {false, true})
@@ -393,7 +394,7 @@ namespace origo::render::test
                          // Hold the visible evidence constant while changing only the hidden block.
                          auto sample = result;
                          auto& compact = sample.compact.value();
-                         const auto& fixed = std::get<Items>(sample.fixed);
+                         const auto& fixed = sample.fixed;
                          std::copy_n(fixed.begin(), 6, compact.list.begin());
                          auto& records = sample.reservations;
                          records = {{SceneTestAbi::kWorkPassed, 0, 6, 6},

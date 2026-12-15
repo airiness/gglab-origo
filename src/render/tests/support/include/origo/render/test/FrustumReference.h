@@ -31,6 +31,23 @@ namespace origo::render::test
         std::array<double, 5> margin;
     };
 
+    struct StatisticsFrame
+    {
+        FrustumInputs inputs;
+        SceneViewDesc view;
+        GeometryWorkRequest request;
+        ScenePublishReceipt receipt;
+        SceneRasterStats raster;
+    };
+
+    [[nodiscard]] StatisticsFrame SubmitStatistics(
+        SceneSession& session, const SceneViewDesc& view, GeometryWorkRequest request = {},
+        GeometryWorkObservationStatus expected = GeometryWorkObservationStatus::Submitted);
+    GeometryWorkStatistics CheckStatisticsResult(const rhi::Queue& queue,
+                                                 const StatisticsFrame& frame,
+                                                 const GeometryWorkResult& result,
+                                                 std::span<const uint32_t> fallbacks = {});
+
     struct FrustumReport
     {
         std::vector<uint32_t> retained;
@@ -64,9 +81,8 @@ namespace origo::render::test
                             std::span<const GeometryWorkItem> list);
     void CheckCompactPrefix(std::span<const GeometryWorkItem> expected,
                             std::span<const GeometryWorkItem> prefix);
-    void CheckCompactWork(const GeometryWorkResult& result,
-                          std::span<const GeometryWorkItem> expected, size_t tested,
-                          size_t fallbacks, bool exact,
+    void CheckCompactWork(const ObservedWork& result, std::span<const GeometryWorkItem> expected,
+                          size_t tested, size_t fallbacks, bool exact,
                           std::span<const GeometryWorkItem> previous = {}, size_t invalid = 0,
                           std::span<const uint32_t> ambiguous = {});
 }

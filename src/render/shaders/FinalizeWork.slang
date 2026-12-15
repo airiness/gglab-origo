@@ -1,4 +1,4 @@
-#include "FixedWorkLayout.h"
+#include "SceneLayout.h"
 #include "origo/shader/Bindless.slangh"
 
 [[vk::push_constant]]

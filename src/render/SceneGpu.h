@@ -17,6 +17,9 @@ namespace origo::render::detail
         std::array<rhi::OwnedComputePipeline, kSceneTables.size()> scatter;
         rhi::OwnedComputePipeline probe;
         rhi::OwnedComputePipeline clearGeometry;
+        rhi::OwnedComputePipeline clearCompactWork;
+        rhi::OwnedComputePipeline appendWork;
+        rhi::OwnedComputePipeline finalizeWork;
 
         [[nodiscard]] static std::variant<SceneGpuPrograms, rhi::RhiError>
         Create(rhi::Device& device, const SceneShaderArtifacts& artifacts);
@@ -167,6 +170,7 @@ namespace origo::render::detail
         [[nodiscard]] std::optional<rhi::SyncPoint> GetPendingCompletion() const;
         [[nodiscard]] uint64_t GetCompletedValue() const { return m_Completed; }
         [[nodiscard]] SceneRaster* GetRaster() const { return m_Raster.get(); }
+        [[nodiscard]] std::optional<CompactGeometryWork> GetCompactWork() const;
         void QuarantinePublication() { m_Scene.QuarantinePublication(); }
 
         // Convenience for a scene submission recorded and submitted in one call. A definite rejection is

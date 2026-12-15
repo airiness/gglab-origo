@@ -82,6 +82,17 @@ namespace origo::render::detail
         m_Scene.gpuAttached = true;
     }
 
+    std::optional<CompactGeometryWork> SceneGpu::GetCompactWork() const
+    {
+        if (m_Programs.appendWork.GetHandle() == rhi::ComputePipelineHandle{})
+        {
+            return {};
+        }
+        return CompactGeometryWork{m_Programs.clearCompactWork.GetHandle(),
+                                   m_Programs.appendWork.GetHandle(),
+                                   m_Programs.finalizeWork.GetHandle()};
+    }
+
     SceneGpu::~SceneGpu()
     {
         [[maybe_unused]] const auto error = Close();
@@ -138,6 +149,13 @@ namespace origo::render::detail
                                                                         : "geometryStorageBytes";
                 return SceneError{SceneErrorKind::InvalidCapacity, operation, field};
             }
+        }
+        if ((!artifacts.clearCompactWork.empty() || !artifacts.appendWork.empty() ||
+             !artifacts.finalizeWork.empty()) &&
+            (!layout || artifacts.clearCompactWork.empty() || artifacts.appendWork.empty() ||
+             artifacts.finalizeWork.empty()))
+        {
+            return SceneError{SceneErrorKind::InvalidScene, operation, "geometryWorkShaders"};
         }
         if (info && kResidentDescriptors > info->resourceCapacity)
         {

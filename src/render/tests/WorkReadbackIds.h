@@ -10,18 +10,22 @@ namespace origo::render::test
     struct WorkReadbackIds
     {
         WorkReadbackIds(std::span<const uint64_t> created, size_t probes, bool compact,
-                        const CompactOptions& options)
+                        const CompactOptions& options, bool statistics = false)
         {
-            const bool copyList = compact && (options.capacity != 0u || options.guard);
+            const bool copyList =
+                !statistics && compact && (options.capacity != 0u || options.guard);
             const size_t metadata = compact ? 3 : 0;
-            const auto expected = probes + 1 + copyList + metadata + options.record;
+            const auto expected = probes + !statistics + copyList + metadata + options.record;
             core::Require(created.size() == expected, "Unexpected number of readback targets");
             if (probes)
             {
                 firstProbe = created.front();
             }
             size_t next = probes;
-            fixed = created[next++];
+            if (!statistics)
+            {
+                fixed = created[next++];
+            }
             if (copyList)
             {
                 list = created[next++];

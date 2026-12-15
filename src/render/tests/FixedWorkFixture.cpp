@@ -10,7 +10,6 @@
 #include <SceneTestShaders/BuildFixedWork.h>
 #include <SceneTestShaders/ClearCompactWork.h>
 #include <SceneTestShaders/ClearFixedWork.h>
-#include <SceneTestShaders/FinalizeWork.h>
 #include <origo/core/BinaryFile.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
@@ -29,6 +28,10 @@ namespace origo::render::detail
     struct SceneSessionTestAccess
     {
         static const auto& Read(const SceneSession& session) { return session.m_Impl->scene; }
+        static auto Programs(const SceneSession& session)
+        {
+            return session.m_Impl->gpu->GetCompactWork().value();
+        }
 
         static auto Submit(SceneSession& session, const SceneViewRequest& request,
                            GeometryWork work)
@@ -117,6 +120,130 @@ namespace origo::render::test
         }
     }
 
+    StatisticsFrame SubmitStatistics(SceneSession& session, const SceneViewDesc& view,
+                                     GeometryWorkRequest request,
+                                     GeometryWorkObservationStatus expected)
+    {
+        auto inputs = CaptureFrustumInputs(session);
+        uint64_t draws = 0;
+        for (const auto& instance : inputs.instances)
+        {
+            draws += instance.sections;
+        }
+        auto submitted = session.SubmitView(
+            {.view = view, .includeGraphDiagnostics = true, .geometryWork = request});
+        const auto& frame = std::get<SceneViewReceipt>(submitted);
+        Require(frame.geometryWorkStatus == expected && !frame.publication.observationDiagnostic &&
+                    frame.raster.draws == draws && frame.publication.sceneId == inputs.sceneId &&
+                    frame.publication.revision == inputs.revision,
+                "Statistics changed the direct draws, observation status or scene identity");
+        CheckStatisticsGraph(frame, inputs.slots, inputs.maps,
+                             request.capacity.value_or(inputs.maps));
+        return {std::move(inputs), view, request, frame.publication, frame.raster};
+    }
+
+    GeometryWorkStatistics CheckStatisticsResult(const rhi::Queue& queue,
+                                                 const StatisticsFrame& frame,
+                                                 const GeometryWorkResult& result,
+                                                 std::span<const uint32_t> fallbacks)
+    {
+        const auto& receipt = frame.receipt;
+        const auto& inputs = frame.inputs;
+        const auto& view = frame.view;
+        const auto capacity = frame.request.capacity.value_or(inputs.maps);
+        Require(receipt.sceneId == result.publication.sceneId &&
+                    receipt.revision == result.publication.revision &&
+                    receipt.sequence == result.publication.sequence && queue.Owns(receipt.point) &&
+                    queue.Owns(result.publication.point) &&
+                    receipt.point.GetValue() == result.publication.point.GetValue() &&
+                    result.materialMapCapacity == inputs.maps && result.capacity == capacity &&
+                    result.request.inspection == GeometryWorkInspection::Statistics &&
+                    result.request.capacity == frame.request.capacity &&
+                    result.request.frustumCulling == frame.request.frustumCulling &&
+                    result.view.extent == view.extent &&
+                    result.view.worldToView == view.worldToView &&
+                    result.view.verticalFovRadians == view.verticalFovRadians &&
+                    result.view.nearPlaneMeters == view.nearPlaneMeters &&
+                    result.view.clearColor == view.clearColor && MatchesLight(view, result.view) &&
+                    MatchesProjection(view, result.worldToClip),
+                "Statistics identity or frozen camera mismatch");
+        if (const auto* failure = std::get_if<SceneSessionError>(&result.value))
+        {
+            if (const auto* e = std::get_if<GeometryWorkError>(&failure->cause))
+            {
+                throw std::runtime_error(std::format("Statistics #{}: {}.{} is {} (expected {})",
+                                                     receipt.sequence, e->resource, e->field,
+                                                     e->actual, e->expected));
+            }
+            throw std::runtime_error("Statistics readback failed");
+        }
+        const auto& data = std::get<GeometryWorkData>(result.value);
+        Require(data.statistics && !data.fixed && !data.list, "Statistics copied an array");
+        const auto& stats = *data.statistics;
+        uint32_t passed = 0;
+        uint32_t requested = 0;
+        for (const auto& instance : inputs.instances)
+        {
+            const auto planes = EvaluateCorners(instance, result.worldToClip);
+            bool outside = false;
+            bool inside = true;
+            for (size_t i = 0; i < planes.maximum.size(); ++i)
+            {
+                outside |= planes.maximum[i] < -2 * planes.margin[i];
+                inside &= planes.maximum[i] >= 0;
+            }
+            // Use exact samples here. The reference/list suite separately tests ambiguous choices.
+            const bool fallback =
+                std::ranges::find(fallbacks, instance.first.instanceSlot) != fallbacks.end();
+            Require(!frame.request.frustumCulling || fallback || inside || outside,
+                    "Ambiguous instance in an exact statistics case");
+            if (!frame.request.frustumCulling || fallback || inside)
+            {
+                ++passed;
+                requested += instance.sections;
+            }
+        }
+        const auto effective = std::min(requested, capacity);
+        std::cout << std::format(
+            "Statistics scene={} revision={} sequence={} point={} observed={} viewXZ={}/{} cull={} "
+            "M/C={}/{} tested/passed={}/{} R/E/D/overflow={}/{}/{}/{} "
+            "invalid/items/fallbacks={}/{}/{} draws={} table/geometry/clear={}/{}/{}\n",
+            receipt.sceneId, receipt.revision, receipt.sequence, receipt.point.GetValue(),
+            stats.observedSequence, view.worldToView[3].x, view.worldToView[3].z,
+            frame.request.frustumCulling, inputs.maps, capacity, stats.testedInstances,
+            stats.passedInstances, stats.requestedCount, stats.effectiveCount, stats.droppedCount,
+            stats.overflow, stats.invalidInputs, stats.invalidWorkItems, stats.numericFallbacks,
+            frame.raster.draws, receipt.uploadBytes, frame.raster.geometryUploadBytes,
+            frame.raster.geometryClearBytes);
+        Require(stats.observedSequence == receipt.sequence &&
+                    stats.testedInstances == inputs.instances.size() &&
+                    stats.passedInstances == passed && requested <= inputs.maps &&
+                    stats.requestedCount == requested && stats.effectiveCount == effective &&
+                    stats.droppedCount == requested - effective &&
+                    stats.overflow == (requested > capacity ? 1u : 0u) && !stats.invalidInputs &&
+                    !stats.invalidWorkItems && stats.numericFallbacks == fallbacks.size(),
+                "Statistics disagree with frozen eight-corner reference");
+        return stats;
+    }
+
+    GeometryWorkStatistics
+    FixedWorkFixture::CheckStatistics(SceneSession& session, const SceneViewDesc& view,
+                                      GeometryWorkRequest request,
+                                      std::span<const uint32_t> fallbacks) const
+    {
+        const auto frame = SubmitStatistics(session, view, request);
+        auto& queue = m_Device.GetGraphicsQueue();
+        Require(std::get<rhi::CompletionStatus>(
+                    queue.Wait(frame.receipt.point, Nanoseconds(kCompletionTimeout))) ==
+                    rhi::CompletionStatus::Completed,
+                "Timed out waiting for statistics");
+        const auto polled = session.Poll();
+        Require(polled.geometryWork.size() == 1 && polled.probes.empty() &&
+                    !polled.settlement.diagnostic && !polled.settlement.geometryWorkPending,
+                "Expected exactly one statistics delivery");
+        return CheckStatisticsResult(queue, frame, polled.geometryWork.front(), fallbacks);
+    }
+
     struct RetainedWorkList
     {
         RetainedWorkList(rhi::BufferDesc description, rhi::OwnedBuffer owned)
@@ -162,7 +289,6 @@ namespace origo::render::test
         m_TopFirst = generate(build::kTopFirstVariantId);
         namespace reset = shader::ids::SceneTestShaders::ClearCompactWork;
         namespace append = shader::ids::SceneTestShaders::AppendWork;
-        namespace finish = shader::ids::SceneTestShaders::FinalizeWork;
         const auto clearCompact = [&](uint64_t variant)
         {
             return load("ClearCompactWork.orsc", {reset::kProgramId, reset::kLayoutSignature},
@@ -171,15 +297,9 @@ namespace origo::render::test
         m_ClearCompact = clearCompact(reset::kDefaultVariantId);
         m_ClearRecorded = clearCompact(reset::kRecordVariantId);
         m_Preserve = clearCompact(reset::kPreserveVariantId);
-        const auto generateCompact = [&](uint64_t variant)
-        {
-            return load("AppendWork.orsc", {append::kProgramId, append::kLayoutSignature}, variant,
-                        sizeof(SceneAbi::SceneViewConstants), sizeof(SceneAbi::AppendWorkIndices));
-        };
-        m_Append = generateCompact(append::kDefaultVariantId);
-        m_Record = generateCompact(append::kRecordVariantId);
-        m_Finalize = load("FinalizeWork.orsc", {finish::kProgramId, finish::kLayoutSignature},
-                          finish::kDefaultVariantId, 0, sizeof(SceneAbi::FinalizeWorkIndices), 1);
+        m_Record = load("AppendWork.orsc", {append::kProgramId, append::kLayoutSignature},
+                        append::kDefaultVariantId, sizeof(SceneAbi::SceneViewConstants),
+                        sizeof(SceneAbi::AppendWorkIndices));
     }
 
     void FixedWorkFixture::Run(RenderScene& scene, const SceneShaderArtifacts& shaders,
@@ -260,9 +380,11 @@ namespace origo::render::test
         const auto& pipeline = mode == FixedWorkMode::Fallbacks  ? m_Fallbacks
                                : mode == FixedWorkMode::TopFirst ? m_TopFirst
                                                                  : m_Build;
-        detail::GeometryWork work{.fixed = {m_Clear.GetHandle(), pipeline.GetHandle()},
-                                  .frustumCulling = mode != FixedWorkMode::All &&
-                                                    mode != FixedWorkMode::CompareAll};
+        detail::GeometryWork work{
+            .fixed = detail::FixedGeometryWork{m_Clear.GetHandle(), pipeline.GetHandle()},
+            .request = {.frustumCulling =
+                            mode != FixedWorkMode::All && mode != FixedWorkMode::CompareAll,
+                        .capacity = options.capacity}};
         std::shared_ptr<AppendInspection> evidence;
         if (ComparesCompact(mode))
         {
@@ -294,13 +416,20 @@ namespace origo::render::test
             {
                 evidence = std::make_shared<AppendInspection>(options);
             }
-            const auto& clear = options.preserve ? m_Preserve
-                                : options.record ? m_ClearRecorded
-                                                 : m_ClearCompact;
-            work.compact = detail::CompactGeometryWork{
-                clear.GetHandle(),      (options.record ? m_Record : m_Append).GetHandle(),
-                m_Finalize.GetHandle(), options.capacity,
-                std::move(list),        evidence};
+            // Ordinary comparisons copy the actual production Append output.
+            auto programs = detail::SceneSessionTestAccess::Programs(session);
+            if (options.record)
+            {
+                programs.clear = m_ClearRecorded.GetHandle();
+                programs.append = m_Record.GetHandle();
+            }
+            else if (options.guard || options.preserve)
+            {
+                programs.clear = (options.preserve ? m_Preserve : m_ClearCompact).GetHandle();
+            }
+            programs.list = std::move(list);
+            programs.inspection = evidence;
+            work.compact = std::move(programs);
         }
         else
         {
@@ -372,7 +501,7 @@ namespace origo::render::test
             const auto& request = submissions[i];
             const auto& receipt = request.publication;
             const auto& view = request.view;
-            if (const auto* failure = std::get_if<SceneSessionError>(&result.fixed))
+            if (const auto* failure = std::get_if<SceneSessionError>(&result.value))
             {
                 if (const auto* error = std::get_if<GeometryWorkError>(&failure->cause))
                 {
@@ -382,13 +511,15 @@ namespace origo::render::test
                 }
                 throw std::runtime_error("Work observation failed");
             }
+            auto& data = std::get<GeometryWorkData>(result.value);
             Require(result.publication.sequence == receipt.sequence &&
                         result.publication.sceneId == receipt.sceneId &&
                         result.publication.revision == receipt.revision &&
                         result.view.extent == view.extent &&
                         result.publication.point.GetValue() == receipt.point.GetValue() &&
                         queue.Owns(receipt.point) && queue.Owns(result.publication.point) &&
-                        result.compact.has_value() == ComparesCompact(request.mode) &&
+                        data.statistics.has_value() == ComparesCompact(request.mode) &&
+                        data.list.has_value() == data.statistics.has_value() &&
                         std::get<rhi::CompletionStatus>(queue.Query(result.publication.point)) ==
                             rhi::CompletionStatus::Completed &&
                         result.view.worldToView == view.worldToView &&
@@ -401,14 +532,24 @@ namespace origo::render::test
             const auto records = request.inspection
                                      ? request.inspection->Reservations(queue, receipt)
                                      : std::span<const WorkReservation>{};
-            Require(std::get<std::vector<GeometryWorkItem>>(result.fixed).size() == request.maps &&
-                        (!result.compact || result.compact->list.size() ==
-                                                request.options.capacity.value_or(request.maps)) &&
+            Require(data.fixed.value().size() == request.maps &&
+                        (!data.list ||
+                         data.list->size() == request.options.capacity.value_or(request.maps)) &&
                         bool(request.inspection) ==
                             (request.options.guard || request.options.record) &&
                         records.size() == (request.options.record ? request.instances : 0u),
                     "Wrong frozen work or evidence length");
-            observations.push_back({std::move(result), {records.begin(), records.end()}});
+            observations.push_back({receipt,
+                                    result.view,
+                                    result.worldToClip,
+                                    std::move(*data.fixed),
+                                    {},
+                                    {records.begin(), records.end()}});
+            if (data.statistics)
+            {
+                observations.back().compact =
+                    ObservedWork::Compact{*data.statistics, std::move(*data.list)};
+            }
         }
         for (size_t i = 0; i < probes.size(); ++i)
         {
@@ -441,7 +582,7 @@ namespace origo::render::test
                                        draws, mode, probes);
         const auto results = Collect(session, std::span{&frame, 1}, probes);
         const auto& receipt = frame.publication;
-        const auto& actual = std::get<std::vector<GeometryWorkItem>>(results.front().fixed);
+        const auto& actual = results.front().fixed;
         Require(actual.size() == items.size(), "Incorrect fixed array size");
         for (size_t i = 0; i < items.size(); ++i)
         {

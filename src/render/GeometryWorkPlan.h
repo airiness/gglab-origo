@@ -6,7 +6,7 @@
 
 namespace origo::render::detail
 {
-    // Storage layouts only. Session submissions use Fixed or Comparison.
+    // Detailed is a range calculation only.
     enum class WorkLayout
     {
         Fixed,

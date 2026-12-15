@@ -228,6 +228,69 @@ namespace origo::render::detail
 {
     struct SceneGpuTestAccess
     {
+        static void CheckSequenceCarry(rhi::Device& device, const SceneShaderArtifacts& shaders)
+        {
+            // Separate graphs with synthetic roots, no session publication or counter mutation.
+            constexpr SceneDesc desc{1, 1, 1, 1};
+            auto scene = Take(RenderScene::Create(desc));
+            auto gpu = Take(SceneGpu::Create(scene, device, shaders, 1024));
+            const auto limits = *device.GetBindlessInfo();
+            for (const auto sequence : {0xffffffffull, 0x100000000ull})
+            {
+                SceneGpu::FrameGraph frame(*gpu);
+                gpu->AddClears(frame);
+                const SceneViewDesc view{.extent = {16, 16}};
+                auto& prepared = frame.view.emplace(view, frame.versions);
+                Take(prepared.Prepare(device, frame.graph, frame.imports, frame.views,
+                                      gpu->m_Frames->GetTables(), 0, sequence, 0, true));
+                GeometryWork work{
+                    .compact = gpu->GetCompactWork(), .request = {.capacity = 0}, .readback = true};
+                work.plan = std::get<GeometryWorkPlan>(
+                    work.Plan(desc,
+                              {.maxStorageRangeBytes = limits.maxStorageRangeBytes,
+                               .storageOffsetAlignmentBytes = limits.storageOffsetAlignmentBytes,
+                               .maxDispatchGroupsX = device.GetMaxDispatchGroups()[0]},
+                              device.GetMaxBufferSize()));
+                Check(work.AddPasses(frame.graph, frame.imports, frame.passes, frame.copies, device,
+                                     prepared));
+                const auto plan = Take(frame.graph.Compile());
+                auto batch =
+                    Take(rg::RecordOffscreen(plan, device, frame.imports,
+                                             frame.passes.GetCallbacks(), gpu->m_Transients.get()));
+                if (const auto error = batch.GetRecordingError())
+                {
+                    Check(batch.Cancel());
+                    Check(error);
+                }
+                auto submission = batch.Submit();
+                if (std::holds_alternative<rg::SubmitNotEnqueued>(submission))
+                {
+                    Check(batch.Cancel());
+                }
+                const auto result = Take(std::move(submission));
+                Wait(device, result.point);
+                auto& reads = frame.copies.destinations;
+                core::Require(!reads.Route(result.readbacks) && result.readbacks.size() == 3,
+                              "Missing synthetic statistics copies");
+                const auto& read = reads.work.diagnostics.value();
+                const auto mapping =
+                    Take(device.MapReadback(read.buffer.GetHandle(), read.record.value()));
+                SceneAbi::WorkDiagnostics diagnostics{};
+                core::Require(mapping.GetBytes().size() == sizeof(diagnostics),
+                              "Short diagnostic copy");
+                std::memcpy(&diagnostics, mapping.GetBytes().data(), sizeof(diagnostics));
+                const auto low = diagnostics.observedSequenceLow;
+                const auto high = diagnostics.observedSequenceHigh;
+                const auto observed = low | (uint64_t{high} << 32);
+                std::cout << "Synthetic GPU root sequence=" << sequence << " low/high=" << low
+                          << '/' << high << " observed=" << observed
+                          << " point=" << result.point.GetValue() << '\n';
+                core::Require(low == static_cast<uint32_t>(sequence) && high == sequence >> 32 &&
+                                  observed == sequence,
+                              "GPU sequence carry mismatch");
+            }
+        }
+
         static auto CreateCopyable(RenderScene& scene, rhi::Device& device,
                                    const SceneShaderArtifacts& artifacts)
         {
@@ -1206,6 +1269,7 @@ namespace
                 {.maxOutstandingBytes = desc.materialMapCapacity * 2 * kExpectedItemBytes + 48},
                 [&](SceneSession& session)
                 {
+                    work.CheckStatistics(session, view, {.capacity = 0});
                     work.CheckFrame(session, {view, desc.instanceCapacity, 0,
                                               FixedItems(desc.materialMapCapacity)});
                     work.CheckFrame(
@@ -1306,6 +1370,7 @@ namespace
                      work.CheckFrame(session, {view, 2, 0, FixedItems(8)});
                      work.CheckFrame(session, {view, 2, 0, FixedItems(8)},
                                      test::FixedWorkMode::CompareFrustum);
+                     work.CheckStatistics(session, view);
                  });
     }
 
@@ -2188,7 +2253,11 @@ try
     const auto geometry = Load(directory / "Geometry.orsc");
     const auto composite = Load(directory / "Composite.orsc");
     const auto clearGeometry = Load(directory / "ClearGeometry.orsc");
-    const SceneShaderArtifacts raster{clear, scatter, probe, geometry, composite, clearGeometry};
+    const auto reset = Load(directory / "ClearCompactWork.orsc");
+    const auto append = Load(directory / "AppendWork.orsc");
+    const auto finalize = Load(directory / "FinalizeWork.orsc");
+    const SceneShaderArtifacts raster{clear,         scatter, probe,  geometry, composite,
+                                      clearGeometry, reset,   append, finalize};
 #ifdef ORIGO_SCENE_FAKE_TESTS
     if (backend == L"fake")
     {
@@ -2237,6 +2306,7 @@ try
         const test::FixedWorkFixture work(device, argv[3]);
         CheckFixedGeometryWork(raster, work);
         test::CheckFrustum(raster, work);
+        SceneGpuTestAccess::CheckSequenceCarry(device, raster);
     }
     CheckPublicPublication(device, artifacts);
     CheckEditBoundaries(device, artifacts);

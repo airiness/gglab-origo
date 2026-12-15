@@ -20,8 +20,18 @@ namespace origo::render::test
     };
 
     // Evidence is paired by receipt after Poll. Ordinary results carry no slot decisions.
-    struct ObservedWork : GeometryWorkResult
+    struct ObservedWork
     {
+        struct Compact : GeometryWorkStatistics
+        {
+            std::vector<GeometryWorkItem> list;
+        };
+
+        ScenePublishReceipt publication;
+        SceneViewDesc view;
+        glm::mat4 worldToClip;
+        std::vector<GeometryWorkItem> fixed;
+        std::optional<Compact> compact;
         std::vector<WorkReservation> reservations;
     };
 
@@ -72,6 +82,9 @@ namespace origo::render::test
         std::span<const SceneProbeRequest> probes{};
     };
 
+    void CheckStatisticsGraph(const SceneViewReceipt& frame, uint32_t instances, uint32_t maps,
+                              uint32_t capacity);
+
     // Only tests load the fixed reference programs. The session still owns every submission.
     class FixedWorkFixture
     {
@@ -102,6 +115,9 @@ namespace origo::render::test
                                            FixedWorkMode mode, CompactOptions options = {}) const;
         void CheckFrame(SceneSession& session, const FixedWorkFrame& expected,
                         FixedWorkMode mode = FixedWorkMode::All) const;
+        GeometryWorkStatistics CheckStatistics(SceneSession& session, const SceneViewDesc& view,
+                                               GeometryWorkRequest request = {},
+                                               std::span<const uint32_t> fallbacks = {}) const;
 
     private:
         rhi::Device& m_Device;
@@ -112,8 +128,6 @@ namespace origo::render::test
         rhi::OwnedComputePipeline m_ClearCompact;
         rhi::OwnedComputePipeline m_ClearRecorded;
         rhi::OwnedComputePipeline m_Preserve;
-        rhi::OwnedComputePipeline m_Append;
         rhi::OwnedComputePipeline m_Record;
-        rhi::OwnedComputePipeline m_Finalize;
     };
 }

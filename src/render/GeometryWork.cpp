@@ -50,7 +50,9 @@ namespace origo::render::detail
             {
                 if (!programs.list)
                 {
-                    return storage("Compact work", plan.listBytes);
+                    return storage("Compact work", plan.listBytes,
+                                   plan.listCopyBytes ? kStorage
+                                                      : rhi::BufferUsage::ShaderReadWrite);
                 }
                 const auto& input = *programs.list;
                 auto version = graph.ImportBuffer("Imported compact work", input.handle, input.desc,
@@ -128,7 +130,7 @@ namespace origo::render::detail
                        {pass, rg::ComputeCallback{
                                   [pipeline = programs.append, command,
                                    groups = PlanSceneDispatch(plan.instances).groupsX,
-                                   frustum = work.frustumCulling, capacity = plan.capacity,
+                                   frustum = work.request.frustumCulling, capacity = plan.capacity,
                                    parameter = inspection ? inspection->appendParameter : 0u,
                                    views](rg::ComputeContext& context)
                                   {
@@ -185,11 +187,16 @@ namespace origo::render::detail
         {
             return PlanGeometryWork(scene, WorkLayout::Fixed, 0, limits, maxBufferBytes);
         }
-        const auto capacity = compact->capacity.value_or(scene.materialMapCapacity);
+        if (request.inspection != GeometryWorkInspection::Statistics)
+        {
+            return GeometryWorkError{"geometryWork", "inspection",
+                                     static_cast<uint32_t>(request.inspection), 0};
+        }
+        const auto capacity = request.capacity.value_or(scene.materialMapCapacity);
         const auto inspection =
             compact->inspection ? compact->inspection->layout : WorkInspectionLayout{};
-        return PlanGeometryWork(scene, WorkLayout::Comparison, capacity, limits, maxBufferBytes,
-                                inspection);
+        const auto layout = fixed ? WorkLayout::Comparison : WorkLayout::Statistics;
+        return PlanGeometryWork(scene, layout, capacity, limits, maxBufferBytes, inspection);
     }
 
     std::optional<rhi::RhiError>
@@ -200,7 +207,8 @@ namespace origo::render::detail
         std::optional<rg::BufferVersion> reference;
         if (plan.GeneratesFixed())
         {
-            reference = fixed.AddPasses(graph, passes, view, plan.fixedBytes, frustumCulling);
+            reference =
+                fixed->AddPasses(graph, passes, view, plan.fixedBytes, request.frustumCulling);
         }
         std::optional<CompactBuffers> outputs;
         std::optional<rg::BufferVersion> bucket;

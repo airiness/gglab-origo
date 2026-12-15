@@ -42,6 +42,8 @@ get_target_property(sceneShaderProfiles origo_shader ORIGO_SHADER_PROFILES)
 if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
     target_sources(origo_render PRIVATE shaders/SceneTable.slangh shaders/Geometry.slang
         shaders/ObjectFrustum.slangh
+        shaders/AppendWork.slangh shaders/AppendWork.slang
+        shaders/ClearCompactWork.slang shaders/FinalizeWork.slang
         shaders/GeometryAccess.slangh shaders/ClearGeometry.slang
         shaders/Composite.slang)
     origo_add_shaders(origo_render MANIFEST shaders/programs.json)
@@ -68,6 +70,9 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
         origo_set_msvc_options(origo_render_session)
         origo_source_tree(origo_render_session .)
     endif()
+else()
+    origo_exclude_sources(shaders/AppendWork.slangh shaders/AppendWork.slang
+        shaders/ClearCompactWork.slang shaders/FinalizeWork.slang)
 endif()
 if(NOT (sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE)
         AND TARGET origo_rhi AND TARGET origo_rendergraph))
@@ -101,7 +106,7 @@ else()
         tests/FrustumReference.cpp tests/CompactWorkReference.cpp tests/support/include/origo/render/test/FrustumReference.h
         tests/support/include/origo/render/test/FixedWorkFixture.h tests/shaders/FixedWorkLayout.h
         tests/shaders/BuildFixedWork.slang tests/shaders/ClearFixedWork.slang
-        tests/shaders/ClearCompactWork.slang tests/shaders/AppendWork.slang tests/shaders/FinalizeWork.slang
+        tests/shaders/ClearCompactWork.slang tests/shaders/AppendWork.slang
         tests/shaders/ProbeGeometry.slang tests/GeometryProbe.h tests/GeometryProbe.cpp
         tests/SceneSessionTests.cpp tests/SceneObservationTests.cpp tests/SceneObservationTests.h
         tests/SceneSessionAllocationTests.cpp)

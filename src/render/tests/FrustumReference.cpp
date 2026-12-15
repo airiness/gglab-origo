@@ -62,7 +62,7 @@ namespace origo::render::test
     {
         using core::Require;
 
-        std::string Describe(const GeometryWorkResult& result, const FrustumInstance& instance,
+        std::string Describe(const ObservedWork& result, const FrustumInstance& instance,
                              const FrustumPlanes& planes, uint32_t seed, bool fallback, bool kept)
         {
             const auto& receipt = result.publication;
@@ -97,7 +97,7 @@ namespace origo::render::test
                               bool cull = true, std::span<const GeometryWorkItem> previous = {},
                               std::optional<uint32_t> invalidSlot = {})
         {
-            const auto& actual = std::get<std::vector<GeometryWorkItem>>(result.fixed);
+            const auto& actual = result.fixed;
             Require(result.publication.sceneId == inputs.sceneId &&
                         result.publication.revision == inputs.revision &&
                         actual.size() == inputs.maps,

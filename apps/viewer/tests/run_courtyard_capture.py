@@ -11,7 +11,7 @@ import tempfile
 import zlib
 
 from viewer_test_support import (
-    PREFIX, artifact_hashes, require, validation_environment, validation_evidence,
+    PREFIX, artifact_hashes, require, validation_environment, validation_evidence, verify_work,
 )
 
 
@@ -109,6 +109,11 @@ def offscreen(cmd, env, cwd, out, shot, args):
     device, = [record for record in records if record["event"] == "device"]
     require(device["backend"] == args.backend, "incorrect offscreen backend")
     initial, repeat = [record for record in records if record["event"] == "courtyard-capture"]
+    work = verify_work(records, args.geometry_work)
+    if args.geometry_work is not None:
+        require(len(work) == 2 and all(item["testedInstances"] == item["passedInstances"] == 9
+                and item["requestedCount"] == item["materialMapCapacity"] == 25 for item in work),
+                "expected statistics for both offscreen submissions")
     require(not initial["repeat"] and repeat["repeat"]
             and initial["scene"] == repeat["scene"] and initial["sceneRevision"] == repeat["sceneRevision"]
             and initial["outputSubmissionPoint"] < repeat["sceneSubmissionPoint"]
@@ -125,7 +130,7 @@ def offscreen(cmd, env, cwd, out, shot, args):
                       frame["outputSubmissionPoint"], frame["colorRevision"], "Offscreen output")
     rgb = read_ppm(image)
     verify_image(rgb)
-    return rgb, {"device": device, "frames": [initial, repeat], "nativeLog": logpath.name,
+    return rgb, {"device": device, "frames": [initial, repeat], "nativeLog": logpath.name, "work": work,
                  "validation": validation_evidence(text, args.backend, args.strict_validation),
                  "image": save_png(out / "offscreen.png", rgb)}
 
@@ -184,6 +189,10 @@ def capture_window(cmd, env, cwd, out, shot, offscreen_view, args):
                 verify_geometry(frame, False)
                 frames.append({"scene": frame, "output": output})
             driver.finish()
+            work = verify_work(driver.records, args.geometry_work)
+            require(all(item["testedInstances"] == item["passedInstances"] == 9
+                        and item["requestedCount"] == item["materialMapCapacity"] == 25 for item in work),
+                    "unexpected statistics for a fixed window shot")
         finally:
             if process.poll() is None:
                 try:
@@ -194,7 +203,7 @@ def capture_window(cmd, env, cwd, out, shot, offscreen_view, args):
                     process.kill()
                     process.wait()
     text = logpath.read_text(encoding="utf-8", errors="replace") if args.strict_validation else ""
-    return rgb, {"device": device, "initialScene": initial, "frames": frames,
+    return rgb, {"device": device, "initialScene": initial, "frames": frames, "work": work,
                  "nativeLog": logpath.name,
                  "validation": validation_evidence(text, args.backend, args.strict_validation),
                  "image": save_png(out / "window.png", rgb)}
@@ -223,6 +232,8 @@ def run(args, cwd, out):
         path = out / shot
         path.mkdir()
         cmd = [str(viewer), "--backend", args.backend, "--courtyard-shot", shot]
+        if args.geometry_work is not None:
+            cmd.extend(("--geometry-work", args.geometry_work))
         if args.adapter:
             cmd.extend(("--adapter", args.adapter))
         captured = offscreen(cmd, env, cwd, path, shot, args)
@@ -268,6 +279,7 @@ def main():
     parser.add_argument("--backend", required=True, choices=("vulkan", "d3d12"))
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
     parser.add_argument("--strict-validation", action="store_true")
+    parser.add_argument("--geometry-work", help="request statistics with auto or an explicit capacity")
     parser.add_argument("--offscreen-only", action="store_true", help="do not require a Win32 desktop")
     parser.add_argument("--output", type=Path, help="new evidence directory")
     parser.add_argument("--reference", type=Path, help="compare RGB hashes to a same-device manifest")

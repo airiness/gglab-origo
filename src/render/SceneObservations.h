@@ -20,6 +20,7 @@ namespace origo::render::detail
         {
             SceneViewDesc view;
             GeometryWorkPlan plan;
+            GeometryWorkRequest request;
             std::optional<ScenePublishReceipt> publication;
             glm::mat4 worldToClip{1};
             GeometryWorkReadbacks reads;
@@ -41,8 +42,8 @@ namespace origo::render::detail
         // The caller serializes submissions. Prepare the list node before recording and
         // splice it only after enqueue. A rejected attempt leaves the ledger untouched.
         [[nodiscard]] std::optional<GeometryWorkBudgetError>
-        Reserve(Reservation& reservation, const SceneViewDesc& view,
-                const GeometryWorkPlan& plan) const;
+        Reserve(Reservation& reservation, const SceneViewDesc& view, const GeometryWorkPlan& plan,
+                GeometryWorkRequest request = {}) const;
         void Commit(Reservation& reservation, const ScenePublishReceipt& publication,
                     const glm::mat4& worldToClip, GeometryWorkReadbacks reads) noexcept;
 

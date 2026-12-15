@@ -2,6 +2,30 @@
   "namespace": "SceneShaders",
   "programs": [
     {
+      "name": "ClearCompactWork",
+      "source": "ClearCompactWork.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": ["SceneAbi::WorkItem", "SceneAbi::WorkCounts", "SceneAbi::WorkDiagnostics"],
+      "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
+      "name": "AppendWork",
+      "source": "AppendWork.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord", "SceneAbi::WorkItem",
+        "SceneAbi::WorkCounts", "SceneAbi::WorkDiagnostics"
+      ],
+      "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
+      "name": "FinalizeWork",
+      "source": "FinalizeWork.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": ["SceneAbi::WorkCounts", "SceneAbi::WorkBucket"],
+      "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
       "name": "ClearSceneTable",
       "source": "ClearSceneTable.slang",
       "binding": "bindless",

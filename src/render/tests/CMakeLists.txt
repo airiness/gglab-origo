@@ -55,7 +55,7 @@ else()
     origo_exclude_sources(SceneShaderTests.cpp shaders/programs.json shaders/ReadSceneTableWords.slang
         shaders/TableReadbackLayout.h shaders/GeometryProbeLayout.h shaders/ProbeGeometry.slang
         shaders/FixedWorkLayout.h shaders/BuildFixedWork.slang shaders/ClearFixedWork.slang
-        shaders/ClearCompactWork.slang shaders/AppendWork.slang shaders/FinalizeWork.slang)
+        shaders/ClearCompactWork.slang shaders/AppendWork.slang)
 endif()
 
 if(TARGET origo_render_session)

@@ -1,9 +1,82 @@
 #include "ViewerDiagnostics.h"
 
-#include <origo/render/SceneSession.h>
+#include "ViewerError.h"
 
 namespace origo::viewer
 {
+    const char* WorkStatusName(render::GeometryWorkObservationStatus status)
+    {
+        using Status = render::GeometryWorkObservationStatus;
+        switch (status)
+        {
+        case Status::None:
+            return "None";
+        case Status::Submitted:
+            return "Submitted";
+        case Status::BudgetFull:
+            return "BudgetFull";
+        }
+        std::terminate();
+    }
+
+    bool MatchesWork(const render::GeometryWorkResult& result,
+                     const render::ScenePublishReceipt& receipt, const render::SceneViewDesc& view,
+                     const render::GeometryWorkRequest& request, const rhi::Queue& queue)
+    {
+        const auto& actual = result.publication;
+        return actual.sceneId == receipt.sceneId && actual.revision == receipt.revision &&
+               actual.sequence == receipt.sequence && queue.Owns(actual.point) &&
+               queue.Owns(receipt.point) && actual.point.GetValue() == receipt.point.GetValue() &&
+               result.view.worldToView == view.worldToView && result.view.extent == view.extent &&
+               result.view.verticalFovRadians == view.verticalFovRadians &&
+               result.view.nearPlaneMeters == view.nearPlaneMeters &&
+               result.view.clearColor == view.clearColor &&
+               result.view.directionalLight.has_value() == view.directionalLight.has_value() &&
+               (!view.directionalLight ||
+                (result.view.directionalLight->towardLight == view.directionalLight->towardLight &&
+                 result.view.directionalLight->ambient == view.directionalLight->ambient &&
+                 result.view.directionalLight->intensity == view.directionalLight->intensity)) &&
+               result.request.inspection == request.inspection &&
+               result.request.frustumCulling == request.frustumCulling &&
+               result.request.capacity == request.capacity &&
+               result.capacity == request.capacity.value_or(result.materialMapCapacity);
+    }
+
+    nlohmann::json DescribeWork(const render::GeometryWorkResult& result)
+    {
+        const auto& receipt = result.publication;
+        nlohmann::json record{{"event", "geometry-work"},
+                              {"scene", receipt.sceneId},
+                              {"revision", receipt.revision},
+                              {"sequence", receipt.sequence},
+                              {"point", receipt.point.GetValue()},
+                              {"queue", "graphics"},
+                              {"worldToClip", math::ToColumnMajorArray(result.worldToClip)},
+                              {"materialMapCapacity", result.materialMapCapacity},
+                              {"capacity", result.capacity},
+                              {"frustumCulling", result.request.frustumCulling}};
+        record.update(DescribeView(result.view));
+        if (const auto* error = std::get_if<render::SceneSessionError>(&result.value))
+        {
+            record["error"] = FormatError(*error);
+        }
+        else
+        {
+            const auto& stats = std::get<render::GeometryWorkData>(result.value).statistics.value();
+            record.update({{"observedSequence", stats.observedSequence},
+                           {"testedInstances", stats.testedInstances},
+                           {"passedInstances", stats.passedInstances},
+                           {"requestedCount", stats.requestedCount},
+                           {"effectiveCount", stats.effectiveCount},
+                           {"droppedCount", stats.droppedCount},
+                           {"overflow", stats.overflow},
+                           {"invalidInputs", stats.invalidInputs},
+                           {"invalidWorkItems", stats.invalidWorkItems},
+                           {"numericFallbacks", stats.numericFallbacks}});
+        }
+        return record;
+    }
+
     nlohmann::json DescribeProbeValue(const render::SceneProbeValue& value)
     {
         const auto& rgba = value.baseColor;

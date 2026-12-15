@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sandbox" / "tests"
 from win32_sandbox_window import SandboxWindow, bind, check
 
 from viewer_test_support import (
-    PREFIX, artifact_hashes, require, validation_environment, validation_evidence,
+    PREFIX, artifact_hashes, require, validation_environment, validation_evidence, verify_work,
 )
 
 
@@ -404,12 +404,25 @@ class Driver:
         require(stopped["animationPhaseSeconds"] == phase and stopped["revision"] == held["revision"],
                 "the manual animation switch must keep the sculpture paused after deselection")
 
-    def drive(self, backend, courtyard=False):
+    def drive(self, backend, courtyard=False, work=None):
         self.wait("Viewer window", self.window.find)
         device = self.wait("device", lambda: self.event("device"))
         require(device["backend"] == backend, "wrong Viewer backend")
         initial = self.wait("first scene view", lambda: self.event("window-publication"))
         first = self.check_pair(initial)
+        if work is not None:
+            result = self.wait("initial statistics", lambda: self.event("geometry-work",
+                match=lambda entry: entry["sequence"] == initial["sequence"]))
+            require((result["testedInstances"], result["passedInstances"], result["requestedCount"])
+                    == ((9, 9, 25) if courtyard else (2, 2, 4)), "incorrect initial work counts")
+            for status in ("None", "Submitted"):
+                start = len(self.records)
+                self.click("Statistics")
+                scene = self.wait(f"work {status}", lambda: self.event("window-publication", start,
+                    lambda entry: entry["geometryWorkStatus"] == status))
+                require(scene["bytes"] == scene["geometryBytes"] == 0
+                        and scene["rasterDraws"] == initial["rasterDraws"], "work toggle changed geometry")
+                self.check_pair(scene)
         if courtyard:
             self.check_courtyard(initial)
             self.finish()
@@ -506,6 +519,8 @@ def run(args):
     output.mkdir(parents=True, exist_ok=False)
     env = validation_environment(args.backend, strict=True)
     command = [str(viewer), "--backend", args.backend, "--window-diagnostics"]
+    if args.geometry_work is not None:
+        command.extend(("--geometry-work", args.geometry_work))
     if args.courtyard:
         command.extend(("--animation-time", "0"))
     else:
@@ -518,7 +533,8 @@ def run(args):
             child = subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
             driver = Driver(child, reader, args.window_pixels)
             try:
-                driver.drive(args.backend, args.courtyard)
+                driver.drive(args.backend, args.courtyard, args.geometry_work)
+                verify_work(driver.records, args.geometry_work)
             finally:
                 if child.poll() is None:
                     try:
@@ -547,6 +563,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="new evidence directory")
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
     parser.add_argument("--window-pixels", action="store_true", help="verify pixels captured from the window")
+    parser.add_argument("--geometry-work", help="request statistics and check the panel toggle")
     parser.add_argument("--courtyard", action="store_true", help="verify the default First World courtyard")
     args = parser.parse_args()
     try:

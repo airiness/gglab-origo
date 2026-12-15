@@ -47,7 +47,7 @@ namespace
 
     void CheckHandoff(const SceneShaderArtifacts& shaders, const std::filesystem::path& directory,
                       test::FixedWorkMode mode, test::CompactOptions options = {},
-                      uint32_t instanceCapacity = 1)
+                      uint32_t instanceCapacity = 1, bool statistics = false)
     {
         rhi::test::TestDevice backend{rhi::BindlessDesc{64, 8}};
         auto scene = Take(RenderScene::Create({instanceCapacity, 1, 1, 1}));
@@ -61,7 +61,9 @@ namespace
         const bool compact = test::ComparesCompact(mode);
         const auto capacity = options.capacity.value_or(1);
         const uint64_t recordBytes = options.record ? 16ull * instanceCapacity : 0;
-        const uint64_t workBytes = compact ? 64 + 16 * capacity + recordBytes : 16;
+        const uint64_t workBytes = statistics ? 48
+                                   : compact  ? 64 + 16 * capacity + recordBytes
+                                              : 16;
         auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders, 1024,
                                                  {.maxOutstandingBytes = workBytes}));
         const std::array requests{SceneProbeRequest{instance, 0}};
@@ -143,6 +145,13 @@ namespace
                 {
                     rhi::test::AllocationCounter counter(
                         backend, backend.GetLastSubmittedValue() + 1, combined);
+                    if (statistics)
+                    {
+                        return session->SubmitView({.view = {.extent = {16, 16}},
+                                                    .probes = requests,
+                                                    .includeGraphDiagnostics = true,
+                                                    .geometryWork = GeometryWorkRequest{}});
+                    }
                     return work.Submit(*session, {{.extent = {16, 16}}, requests, true}, mode,
                                        options, &inspection);
                 }())
@@ -153,12 +162,15 @@ namespace
         const SceneAbi::WorkItem item{instance.GetSlot(), 0, instance.GetGeneration(),
                                       geometry.GetGeneration()};
         const auto created = backend.GetReadbackIds().subspan(before);
-        const test::WorkReadbackIds ids(created, requests.size(), compact, options);
-        backend.SetReadbackBytes(ids.fixed, core::Bytes(item));
+        const test::WorkReadbackIds ids(created, requests.size(), compact, options, statistics);
+        if (!statistics)
+        {
+            backend.SetReadbackBytes(ids.fixed, core::Bytes(item));
+        }
         backend.SetReadbackBytes(ids.firstProbe, core::Bytes(value));
         if (compact)
         {
-            if (capacity)
+            if (capacity && !statistics)
             {
                 backend.SetReadbackBytes(ids.list, core::Bytes(item));
             }
@@ -186,8 +198,9 @@ namespace
             rhi::test::AllocationCounter counter(backend, backend.GetLastSubmittedValue(),
                                                  delivery);
             // A larger slot count isolates evidence preparation from the one-item fixed/list arrays.
-            counter.FailNextAllocationOfSize(instanceCapacity > 1 ? recordBytes
-                                                                  : sizeof(GeometryWorkItem));
+            counter.FailNextAllocationOfSize(statistics             ? sizeof(GeometryWorkResult)
+                                             : instanceCapacity > 1 ? recordBytes
+                                                                    : sizeof(GeometryWorkItem));
             return session->Poll();
         }();
         Require((!inspection || !inspection->IsReady()) && failed.probes.empty() &&
@@ -199,25 +212,28 @@ namespace
                     backend.GetMapAttempts() == 1,
                 "Poll lost a group or mapped a probe before preparing work delivery");
         const auto retry = session->Poll();
+        const auto& data = std::get<GeometryWorkData>(retry.geometryWork.at(0).value);
         const auto records =
             inspection ? inspection->Reservations(backend.GetDevice().GetGraphicsQueue(), observed)
                        : std::span<const test::WorkReservation>{};
-        Require(
-            retry.probes.size() == 1 && retry.geometryWork.size() == 1 &&
-                Take(retry.probes.front().value).geometry == geometry &&
-                Take(retry.geometryWork.front().fixed) ==
-                    std::vector<GeometryWorkItem>{{instance.GetSlot(), 0, instance.GetGeneration(),
-                                                   geometry.GetGeneration()}} &&
-                retry.geometryWork.front().compact.has_value() == compact &&
-                bool(inspection) == options.record &&
-                (!inspection || (records.size() == instanceCapacity &&
-                                 records.front().writtenSections == capacity)) &&
-                (!compact || retry.geometryWork.front().compact->list ==
-                                 (capacity ? Take(retry.geometryWork.front().fixed)
-                                           : std::vector<GeometryWorkItem>{})) &&
-                retry.probes.front().publication.sequence == observed.sequence &&
-                retry.geometryWork.front().publication.sequence == observed.sequence,
-            "Retry lost an observation after the second allocation failed");
+        Require(retry.probes.size() == 1 && retry.geometryWork.size() == 1 &&
+                    Take(retry.probes.front().value).geometry == geometry &&
+                    data.fixed.has_value() == !statistics &&
+                    (!data.fixed ||
+                     *data.fixed == std::vector<GeometryWorkItem>{{instance.GetSlot(), 0,
+                                                                   instance.GetGeneration(),
+                                                                   geometry.GetGeneration()}}) &&
+                    data.statistics.has_value() == compact &&
+                    (!compact || data.statistics->requestedCount == 1) &&
+                    bool(inspection) == options.record &&
+                    (!inspection || (records.size() == instanceCapacity &&
+                                     records.front().writtenSections == capacity)) &&
+                    data.list.has_value() == (compact && !statistics) &&
+                    (!data.list ||
+                     *data.list == (capacity ? *data.fixed : std::vector<GeometryWorkItem>{})) &&
+                    retry.probes.front().publication.sequence == observed.sequence &&
+                    retry.geometryWork.front().publication.sequence == observed.sequence,
+                "Retry lost an observation after the second allocation failed");
         const auto again = session->Poll();
         Require(again.probes.empty() && again.geometryWork.empty() &&
                     backend.GetMapAttempts() == created.size() + 1,
@@ -239,18 +255,23 @@ int main(int argc, char** argv)
     const auto geometry = Load(directory / "Geometry.orsc");
     const auto composite = Load(directory / "Composite.orsc");
     const auto clearGeometry = Load(directory / "ClearGeometry.orsc");
+    const auto reset = Load(directory / "ClearCompactWork.orsc");
+    const auto append = Load(directory / "AppendWork.orsc");
+    const auto finalize = Load(directory / "FinalizeWork.orsc");
+    const SceneShaderArtifacts programs{clear,         scatter, probe,  geometry, composite,
+                                        clearGeometry, reset,   append, finalize};
     using origo::render::test::FixedWorkMode;
     for (auto mode : {FixedWorkMode::All, FixedWorkMode::Frustum, FixedWorkMode::CompareAll,
                       FixedWorkMode::CompareFrustum})
     {
-        CheckHandoff({clear, scatter, probe, geometry, composite, clearGeometry}, argv[2], mode);
+        CheckHandoff(programs, argv[2], mode);
     }
     for (const auto capacity : {0u, 1u})
     {
-        CheckHandoff({clear, scatter, probe, geometry, composite, clearGeometry}, argv[2],
-                     FixedWorkMode::CompareAll, {.capacity = capacity, .record = true});
+        CheckHandoff(programs, argv[2], FixedWorkMode::CompareAll,
+                     {.capacity = capacity, .record = true});
     }
-    CheckHandoff({clear, scatter, probe, geometry, composite, clearGeometry}, argv[2],
-                 FixedWorkMode::CompareAll, {.capacity = 1, .record = true}, 3);
+    CheckHandoff(programs, argv[2], FixedWorkMode::CompareAll, {.capacity = 1, .record = true}, 3);
+    CheckHandoff(programs, argv[2], FixedWorkMode::CompareAll, {}, 1, true);
     return EXIT_SUCCESS;
 }

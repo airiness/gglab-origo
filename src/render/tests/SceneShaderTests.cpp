@@ -1,14 +1,16 @@
 #include "SceneTablePlan.h"
 #include "shaders/FixedWorkLayout.h"
 
+#include <SceneShaders/AppendWork.h>
+#include <SceneShaders/ClearCompactWork.h>
 #include <SceneShaders/ClearGeometry.h>
+#include <SceneShaders/FinalizeWork.h>
 #include <SceneShaders/ClearSceneTable.h>
 #include <SceneShaders/Geometry.h>
 #include <SceneTestShaders/AppendWork.h>
 #include <SceneTestShaders/BuildFixedWork.h>
 #include <SceneTestShaders/ClearCompactWork.h>
 #include <SceneTestShaders/ClearFixedWork.h>
-#include <SceneTestShaders/FinalizeWork.h>
 #include <SceneTestShaders/ProbeGeometry.h>
 #include <SceneShaders/ProbeScene.h>
 #include <SceneShaders/ScatterSceneTable.h>
@@ -30,9 +32,8 @@ namespace
 
     namespace BuildFixedWork = origo::shader::ids::SceneTestShaders::BuildFixedWork;
     namespace ClearFixedWork = origo::shader::ids::SceneTestShaders::ClearFixedWork;
-    namespace ClearCompactWork = origo::shader::ids::SceneTestShaders::ClearCompactWork;
-    namespace AppendWork = origo::shader::ids::SceneTestShaders::AppendWork;
-    namespace FinalizeWork = origo::shader::ids::SceneTestShaders::FinalizeWork;
+    namespace TestClear = origo::shader::ids::SceneTestShaders::ClearCompactWork;
+    namespace TestAppend = origo::shader::ids::SceneTestShaders::AppendWork;
     static_assert(sizeof(SceneAbi::WorkCounts) == 16);
     static_assert(offsetof(SceneAbi::WorkCounts, requestedCount) == 8);
     static_assert(sizeof(SceneAbi::WorkBucket) == 16);
@@ -54,12 +55,12 @@ namespace
     static_assert(offsetof(SceneAbi::ClearCompactIndices, instanceCapacity) == 20);
     static_assert(offsetof(SceneAbi::ClearCompactIndices, inspectionParameter) == 24);
     static_assert(ClearCompactWork::kDefaultComputePushSizeBytes == 32);
-    static_assert(ClearCompactWork::kRecordComputePushSizeBytes == 32);
-    static_assert(ClearCompactWork::kPreserveComputePushSizeBytes == 32);
+    static_assert(TestClear::kRecordComputePushSizeBytes == 32);
+    static_assert(TestClear::kPreserveComputePushSizeBytes == 32);
     static_assert(AppendWork::kDefaultComputePassSizeBytes == 144);
     static_assert(AppendWork::kDefaultComputePushSizeBytes == 32);
-    static_assert(AppendWork::kRecordComputePassSizeBytes == 144);
-    static_assert(AppendWork::kRecordComputePushSizeBytes == 32);
+    static_assert(TestAppend::kDefaultComputePassSizeBytes == 144);
+    static_assert(TestAppend::kDefaultComputePushSizeBytes == 32);
     static_assert(FinalizeWork::kDefaultComputePushSizeBytes == 16);
     static_assert(sizeof(SceneAbi::WorkItem) == 16);
     static_assert(sizeof(SceneAbi::FixedWorkIndices) == 16);
@@ -163,17 +164,22 @@ int main(int argc, char** argv)
                      binding, std::array{ClearFixedWork::kDefaultVariantId}, "clearFixedWork",
                      true);
         const std::filesystem::path tests(argv[3]);
-        CheckProgram(
-            tests / "ClearCompactWork.orsc",
-            {ClearCompactWork::kProgramId, ClearCompactWork::kLayoutSignature}, profile, binding,
-            std::array{ClearCompactWork::kDefaultVariantId, ClearCompactWork::kRecordVariantId,
-                       ClearCompactWork::kPreserveVariantId},
-            "clearCompactWork", true);
+        CheckProgram(tests / "ClearCompactWork.orsc",
+                     {TestClear::kProgramId, TestClear::kLayoutSignature}, profile, binding,
+                     std::array{TestClear::kDefaultVariantId, TestClear::kRecordVariantId,
+                                TestClear::kPreserveVariantId},
+                     "clearCompactWork", true);
         CheckProgram(tests / "AppendWork.orsc",
+                     {TestAppend::kProgramId, TestAppend::kLayoutSignature}, profile, binding,
+                     std::array{TestAppend::kDefaultVariantId}, "appendWork", true);
+        CheckProgram(directory / "ClearCompactWork.orsc",
+                     {ClearCompactWork::kProgramId, ClearCompactWork::kLayoutSignature}, profile,
+                     binding, std::array{ClearCompactWork::kDefaultVariantId}, "clearCompactWork",
+                     true);
+        CheckProgram(directory / "AppendWork.orsc",
                      {AppendWork::kProgramId, AppendWork::kLayoutSignature}, profile, binding,
-                     std::array{AppendWork::kDefaultVariantId, AppendWork::kRecordVariantId},
-                     "appendWork", true);
-        CheckProgram(tests / "FinalizeWork.orsc",
+                     std::array{AppendWork::kDefaultVariantId}, "appendWork", true);
+        CheckProgram(directory / "FinalizeWork.orsc",
                      {FinalizeWork::kProgramId, FinalizeWork::kLayoutSignature}, profile, binding,
                      std::array{FinalizeWork::kDefaultVariantId}, "finalizeWork", false);
         CheckProgram(directory / "ProbeScene.orsc",

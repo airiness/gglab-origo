@@ -55,7 +55,8 @@ namespace origo::render::detail
 
     std::optional<GeometryWorkBudgetError>
     GeometryWorkObservations::Reserve(Reservation& reservation, const SceneViewDesc& view,
-                                      const GeometryWorkPlan& plan) const
+                                      const GeometryWorkPlan& plan,
+                                      GeometryWorkRequest request) const
     {
         ORIGO_DEV_ASSERT(!reservation.IsGranted());
         const auto bytes = plan.observationBytes;
@@ -66,7 +67,7 @@ namespace origo::render::detail
         if (m_Groups.size() < m_Budget.maxOutstandingGroups &&
             m_OutstandingBytes <= m_Budget.maxOutstandingBytes - bytes)
         {
-            reservation.m_Group.emplace_back(Group{view, plan, {}});
+            reservation.m_Group.emplace_back(Group{view, plan, request, {}});
         }
         return {};
     }
@@ -96,13 +97,20 @@ namespace origo::render::detail
                 break;
             }
             const auto& plan = group.plan;
-            results.push_back(
-                {*group.publication, group.view, group.worldToClip,
-                 std::vector<GeometryWorkItem>(plan.fixedBytes / sizeof(GeometryWorkItem))});
+            results.push_back({*group.publication, group.view, group.worldToClip, group.request,
+                               plan.maps, plan.capacity, GeometryWorkData{}});
+            auto& data = std::get<GeometryWorkData>(results.back().value);
+            if (plan.GeneratesFixed())
+            {
+                data.fixed.emplace(plan.maps);
+            }
+            if (plan.layout == WorkLayout::Comparison)
+            {
+                data.list.emplace(plan.listCopyBytes / sizeof(GeometryWorkItem));
+            }
             if (plan.GeneratesCompact())
             {
-                auto& compact = results.back().compact.emplace();
-                compact.list.resize(plan.listCopyBytes / sizeof(GeometryWorkItem));
+                data.statistics.emplace();
             }
             if (group.reads.inspection)
             {
@@ -137,11 +145,9 @@ namespace origo::render::detail
             return {};
         }
 
-        std::optional<SceneSessionError> ReadCompact(rhi::Device& device,
-                                                     const GeometryWorkReadbacks& reads,
-                                                     const GeometryWorkPlan& plan,
-                                                     uint64_t sequence,
-                                                     GeometryWorkResult::Compact& result)
+        std::optional<SceneSessionError>
+        ReadCompact(rhi::Device& device, const GeometryWorkReadbacks& reads,
+                    const GeometryWorkPlan& plan, uint64_t sequence, GeometryWorkStatistics& result)
         {
             SceneAbi::WorkDiagnostics diagnostics;
             SceneAbi::WorkCounts counts;
@@ -179,6 +185,10 @@ namespace origo::render::detail
             {
                 return invalid("counts", "invalidInputs", counts.invalidInputs,
                                plan.instances - counts.testedInstances);
+            }
+            if (plan.layout == WorkLayout::Statistics && counts.invalidInputs)
+            {
+                return invalid("counts", "invalidInputs", counts.invalidInputs, 0);
             }
             if (counts.passedInstances > counts.testedInstances)
             {
@@ -231,13 +241,6 @@ namespace origo::render::detail
             result.overflow = bucket.overflow;
             result.numericFallbacks = diagnostics.numericFallbacks;
             result.invalidWorkItems = diagnostics.invalidWorkItems;
-            if (plan.listCopyBytes)
-            {
-                if (auto error = ReadWork(device, reads.list, "list", std::span{result.list}))
-                {
-                    return error;
-                }
-            }
             return {};
         }
 
@@ -246,7 +249,7 @@ namespace origo::render::detail
                                                         const GeometryWorkPlan& plan,
                                                         GeometryWorkResult& result)
         {
-            auto& list = result.compact->list;
+            auto& list = *std::get<GeometryWorkData>(result.value).list;
             const auto suffix = std::span{list}.subspan(plan.capacity);
             std::optional<rhi::ReadbackBufferMapping> mapping;
             if (plan.instanceDataBytes)
@@ -315,18 +318,25 @@ namespace origo::render::detail
                 SceneSessionErrorKind::InvalidWork,
                 GeometryWorkError{"inspection", "presence", bool(reads.inspection), inspected}};
         }
-        if (result.compact)
+        auto& data = std::get<GeometryWorkData>(result.value);
+        if (data.statistics)
         {
             if (auto error = ReadCompact(device, group.reads, group.plan,
-                                         group.publication->sequence, *result.compact))
+                                         group.publication->sequence, *data.statistics))
+            {
+                return error;
+            }
+        }
+        if (plan.listCopyBytes)
+        {
+            if (auto error = ReadWork(device, reads.list, "list", std::span{*data.list}))
             {
                 return error;
             }
         }
         if (plan.GeneratesFixed())
         {
-            auto& items = std::get<std::vector<GeometryWorkItem>>(result.fixed);
-            if (auto error = ReadWork(device, reads.fixed, "fixed", std::span{items}))
+            if (auto error = ReadWork(device, reads.fixed, "fixed", std::span{*data.fixed}))
             {
                 return error;
             }
@@ -353,8 +363,7 @@ namespace origo::render::detail
                     results.erase(it, results.end());
                     return error;
                 }
-                it->fixed = std::move(*error);
-                it->compact.reset();
+                it->value = std::move(*error);
             }
         }
         while (m_Groups.begin() != group)

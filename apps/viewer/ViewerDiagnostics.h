@@ -1,18 +1,21 @@
 #pragma once
 
-#include <origo/render/SceneView.h>
+#include <origo/render/SceneSession.h>
 
 #include <iostream>
 
 #include <nlohmann/json.hpp>
 
-namespace origo::render
-{
-    struct SceneProbeValue;
-}
-
 namespace origo::viewer
 {
+    constexpr render::GeometryWorkBudget kStatisticsBudget{96, 2};
+    [[nodiscard]] const char* WorkStatusName(render::GeometryWorkObservationStatus status);
+    [[nodiscard]] nlohmann::json DescribeWork(const render::GeometryWorkResult& result);
+    [[nodiscard]] bool MatchesWork(const render::GeometryWorkResult& result,
+                                   const render::ScenePublishReceipt& receipt,
+                                   const render::SceneViewDesc& view,
+                                   const render::GeometryWorkRequest& request,
+                                   const rhi::Queue& queue);
     inline void Emit(const nlohmann::json& record)
     {
         std::cout << "ORIGO_VIEWER " << record.dump() << std::endl;

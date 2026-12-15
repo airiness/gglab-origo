@@ -1,0 +1,117 @@
+#include "SceneLayout.h"
+#include "ObjectFrustum.slangh"
+#include "origo/shader/Bindless.slangh"
+
+[[vk::binding(0, 1)]]
+ConstantBuffer<SceneAbi::SceneViewConstants> view : register(b0, space1);
+[[vk::push_constant]]
+ConstantBuffer<SceneAbi::AppendWorkIndices> indices : register(b1, space1);
+
+enum WorkDecision
+{
+    Empty,
+    Disabled,
+    Invalid,
+    Culled,
+    Passed,
+    Fallback
+};
+
+struct Reservation
+{
+    uint base;
+    uint requested;
+    uint written;
+};
+
+bool beginWork(uint slot, out SceneAbi::InstanceRecord instance)
+{
+    let scene = view.scene;
+    if (slot == 0)
+    {
+        let diagnostics = OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkDiagnostics>(
+            indices.diagnostics);
+        diagnostics[0].observedSequenceLow = scene.serialLow;
+        diagnostics[0].observedSequenceHigh = scene.serialHigh;
+    }
+    if (slot >= scene.instanceCapacity)
+    {
+        instance = (SceneAbi::InstanceRecord)0;
+        return false;
+    }
+    let instances =
+        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::InstanceRecord>(scene.instances);
+    instance = instances[slot];
+    return true;
+}
+
+WorkDecision reserveWork(uint slot, SceneAbi::InstanceRecord instance, out Reservation record)
+{
+    record = (Reservation)0;
+    let scene = view.scene;
+    if (instance.generation == 0)
+    {
+        return WorkDecision.Empty;
+    }
+    if ((instance.flags & SceneAbi::kRasterEnabled) == 0)
+    {
+        return WorkDecision.Disabled;
+    }
+
+    let counts = OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkCounts>(indices.counts);
+    if (instance.geometrySlot >= scene.geometryCapacity)
+    {
+        InterlockedAdd(counts[0].invalidInputs, 1);
+        return WorkDecision.Invalid;
+    }
+    let geometries =
+        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::GeometryRecord>(scene.geometries);
+    let geometry = geometries[instance.geometrySlot];
+    let n = geometry.sectionCount;
+    if (geometry.generation == 0 || geometry.generation != instance.geometryGeneration || n == 0 ||
+        instance.materialMapBase > scene.materialMapCapacity ||
+        n > scene.materialMapCapacity - instance.materialMapBase)
+    {
+        InterlockedAdd(counts[0].invalidInputs, 1);
+        return WorkDecision.Invalid;
+    }
+    InterlockedAdd(counts[0].testedInstances, 1);
+    var outcome = WorkDecision.Passed;
+    if (indices.frustumCulling != 0)
+    {
+        let decision = ObjectFrustum::Test(view.worldToClip, instance.objectToWorld,
+                                           geometry.boundsMin.xyz, geometry.boundsMax.xyz);
+        if (decision == ObjectFrustum::Decision.Reject)
+        {
+            return WorkDecision.Culled;
+        }
+        if (decision == ObjectFrustum::Decision.Fallback)
+        {
+            outcome = WorkDecision.Fallback;
+            let diagnostics = OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkDiagnostics>(
+                indices.diagnostics);
+            InterlockedAdd(diagnostics[0].numericFallbacks, 1);
+        }
+    }
+    InterlockedAdd(counts[0].passedInstances, 1);
+
+    // Disjoint frozen map intervals bound the sum of all reservations by the map capacity.
+    let capacity = indices.capacity;
+    uint base;
+    InterlockedAdd(counts[0].requestedCount, n, base);
+    record.base = base;
+    record.requested = n;
+    let fit = base < capacity ? min(n, capacity - base) : 0;
+    let items = OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkItem>(indices.items);
+    for (uint section = 0; section < fit; ++section)
+    {
+        SceneAbi::WorkItem item;
+        item.instanceSlot = slot;
+        item.sectionIndex = section;
+        item.instanceGeneration = instance.generation;
+        item.geometryGeneration = geometry.generation;
+        items[base + section] = item;
+        ++record.written;
+    }
+    return outcome;
+}

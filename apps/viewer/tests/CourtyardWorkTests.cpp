@@ -27,7 +27,7 @@ namespace
     {
         auto courtyard = viewer::ViewerScene::CreateCourtyard();
         const auto instances = courtyard.GetInstances();
-        const auto programs = viewer::SceneShaders::Load(shaders, true);
+        const auto programs = viewer::SceneShaders::Load(shaders, true, true);
         const render::test::FixedWorkFixture work(device, testShaders);
         auto& scene = courtyard.GetScene();
         constexpr std::array counts{1u, 3u, 1u, 3u, 6u, 3u, 1u, 6u, 1u};
@@ -72,7 +72,7 @@ namespace
         auto courtyard = viewer::ViewerScene::CreateCourtyard(0);
         auto& scene = courtyard.GetScene();
         const auto instances = courtyard.GetInstances();
-        const auto programs = viewer::SceneShaders::Load(shaders, true);
+        const auto programs = viewer::SceneShaders::Load(shaders, true, true);
         const render::test::FixedWorkFixture work(device, testShaders);
         constexpr render::SceneViewDesc view{.extent = {32, 24}};
         constexpr uint32_t kAmber = 4;
@@ -231,11 +231,103 @@ namespace
         std::cout << '\n';
     }
 
+    void CheckPublicStatistics(rhi::Device& device, const std::filesystem::path& shaders,
+                               const std::filesystem::path& testShaders)
+    {
+        using namespace render::test;
+        const auto programs = viewer::SceneShaders::Load(shaders, true, true);
+        const FixedWorkFixture work(device, testShaders);
+        const auto a = CourtyardView(-0.5f, 0);
+        const auto b = CourtyardView(3.5f, 0);
+        const auto c = CourtyardView(-0.5f, -10);
+        auto courtyard = viewer::ViewerScene::CreateCourtyard(0);
+        work.Run(
+            courtyard.GetScene(), programs.GetArtifacts(), kCourtyardStorageBytes, {96, 2},
+            [&](render::SceneSession& session)
+            {
+                auto& queue = device.GetGraphicsQueue();
+                const auto wait = [&](const StatisticsFrame& frame)
+                {
+                    Require(rhi::tests::Take(queue.Wait(frame.receipt.point, 5'000'000'000)) ==
+                                rhi::CompletionStatus::Completed,
+                            "Statistics timeout");
+                };
+                const std::array frames{SubmitStatistics(session, a), SubmitStatistics(session, b)};
+                wait(frames.back());
+                const auto full = SubmitStatistics(
+                    session, c, {.capacity = 0}, render::GeometryWorkObservationStatus::BudgetFull);
+                wait(full);
+                Require(frames[0].receipt.revision == frames[1].receipt.revision &&
+                            frames[0].receipt.sequence + 1 == frames[1].receipt.sequence &&
+                            !frames[1].receipt.uploadBytes &&
+                            !frames[1].raster.geometryUploadBytes && !full.receipt.uploadBytes &&
+                            !full.raster.geometryUploadBytes,
+                        "Camera or capacity change republished scene data");
+                const auto poll = session.Poll();
+                Require(poll.geometryWork.size() == 2 && !poll.settlement.geometryWorkPending &&
+                            session.Poll().geometryWork.empty(),
+                        "Missing or repeated delayed statistics");
+                for (const auto& frame : frames)
+                {
+                    const auto it = std::ranges::find_if(
+                        poll.geometryWork, [&](const auto& result)
+                        { return result.publication.sequence == frame.receipt.sequence; });
+                    Require(it != poll.geometryWork.end(), "Missing delayed camera");
+                    const auto stats = CheckStatisticsResult(queue, frame, *it);
+                    Require(stats.testedInstances == 9 && stats.passedInstances == 3 &&
+                                stats.requestedCount == 5,
+                            "Expected equal counts for A and B");
+                    auto wrong = *it;
+                    wrong.view = frame.view.worldToView == a.worldToView ? b : a;
+                    try
+                    {
+                        CheckStatisticsResult(queue, frame, wrong);
+                    }
+                    catch (const std::runtime_error& error)
+                    {
+                        std::cout << "Expected delayed camera failure: " << error.what() << '\n';
+                        continue;
+                    }
+                    Require(false, "Late statistics attached to a different camera");
+                }
+                const auto single = [&](const render::SceneViewDesc& view,
+                                        render::GeometryWorkRequest request, uint32_t passed,
+                                        uint32_t requested, uint64_t upload = 0)
+                {
+                    const auto frame = SubmitStatistics(session, view, request);
+                    wait(frame);
+                    const auto ready = session.Poll();
+                    Require(ready.geometryWork.size() == 1 &&
+                                frame.receipt.sequence > full.receipt.sequence &&
+                                frame.receipt.uploadBytes == upload &&
+                                !frame.raster.geometryUploadBytes &&
+                                !frame.raster.geometryClearBytes && frame.raster.draws == 25,
+                            "Statistics lost a group or changed direct rendering");
+                    const auto stats =
+                        CheckStatisticsResult(queue, frame, ready.geometryWork.front());
+                    Require(stats.testedInstances == 9 && stats.passedInstances == passed &&
+                                stats.requestedCount == requested,
+                            "Unexpected courtyard statistics");
+                };
+                single(c, {.capacity = 0}, 0, 0);
+                single(c, {}, 0, 0);
+                single(a, {.frustumCulling = false}, 9, 25);
+                single(a, {.frustumCulling = false, .capacity = 8}, 9, 25);
+                single(a, {.frustumCulling = false, .capacity = 0}, 9, 25);
+                single(a, {.capacity = 3}, 3, 5);
+                single(b, {.capacity = 0}, 3, 5);
+                Require(courtyard.Select(courtyard.GetInstances()[1].id) &&
+                            !courtyard.SetSelectedTranslation({12, 0.65f, -0.65f}),
+                        "Could not edit courtyard");
+                single(a, {}, 2, 2, 112);
+            });
+    }
+
     void CheckCulledCourtyard(rhi::Device& device, const std::filesystem::path& shaders,
                               const std::filesystem::path& testShaders)
     {
         auto courtyard = viewer::ViewerScene::CreateCourtyard(0);
-        const auto programs = viewer::SceneShaders::Load(shaders, true);
+        const auto programs = viewer::SceneShaders::Load(shaders, true, true);
         const render::test::FixedWorkFixture work(device, testShaders);
         const auto a = CourtyardView(-0.5f, 0);
         const auto b = CourtyardView(3.5f, 0);
@@ -337,6 +429,16 @@ namespace
                 {
                     render::test::CheckFallbacks(inputs, single(view, FixedWorkMode::Fallbacks));
                 }
+                // Read the actual compact list in separate comparison submissions.
+                const auto truncated = [&](const render::SceneViewDesc& view, uint32_t capacity)
+                {
+                    ++sequence;
+                    return work.Observe(session, view, 9, 25, 25, FixedWorkMode::CompareFrustum,
+                                        {.capacity = capacity});
+                };
+                checkA(truncated(a, 3));
+                checkB(truncated(b, 0));
+                CheckMembers(inputs, truncated(c, 0), {}, {});
 
                 Require(courtyard.Select(courtyard.GetInstances()[1].id) &&
                             !courtyard.SetSelectedTranslation({12, 0.65f, -0.65f}),
@@ -379,6 +481,7 @@ try
     CheckCourtyard(device, argv[2], argv[3]);
     CheckCulledCourtyard(device, argv[2], argv[3]);
     CheckCapacities(device, argv[2], argv[3]);
+    CheckPublicStatistics(device, argv[2], argv[3]);
     rhi::tests::Check(std::move(device).Shutdown());
     return 0;
 }
