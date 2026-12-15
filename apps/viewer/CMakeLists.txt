@@ -67,6 +67,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     endif()
     origo_source_tree(origo-viewer-work-tests .)
     get_target_property(testShaders render-scene-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
+    get_target_property(shaderc origo_render ORIGO_SHADERC_COMMAND)
     foreach(backend IN ITEMS Vulkan D3D12)
         string(TOUPPER "${backend}" backendUpper)
         if(ORIGO_ENABLE_${backendUpper})
@@ -108,6 +109,13 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
                 --offscreen-only --geometry-work 0)
             set_tests_properties(${statsTest} PROPERTIES LABELS "gpu;viewer"
                 SKIP_RETURN_CODE 77 TIMEOUT 60)
+            set(invalidWorkTest "origo-viewer-invalid-courtyard-work-${backendName}")
+            add_test(NAME ${invalidWorkTest} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_invalid_courtyard_work.py"
+                --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}"
+                --shaderc "${shaderc}")
+            set_tests_properties(${invalidWorkTest} PROPERTIES LABELS "gpu;viewer"
+                SKIP_RETURN_CODE 77 TIMEOUT 90)
         endif()
     endforeach()
 else()

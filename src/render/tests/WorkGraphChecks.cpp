@@ -3,10 +3,22 @@
 #include <origo/core/Require.h>
 
 #include <algorithm>
+#include <format>
 #include <iostream>
 
 namespace origo::render::test
 {
+    WorkBarrierFailure::WorkBarrierFailure(const SceneGraphDiagnostics& snapshot,
+                                           WorkDependency required)
+        : std::runtime_error(std::format(
+              "Missing work barrier for {}: {} -> {}",
+              snapshot.graph.resources.at(required.resource).name,
+              snapshot.graph.passes.at(required.producer).name,
+              required.consumer ? snapshot.graph.passes.at(*required.consumer).name : "HostRead")),
+          dependency(required)
+    {
+    }
+
     namespace
     {
         namespace rg = rendergraph;
@@ -20,6 +32,13 @@ namespace origo::render::test
         constexpr size_t kCounts = kList + 1;
         constexpr size_t kDiagnostics = kCounts + 1;
         constexpr size_t kRecords = kDiagnostics + 1;
+        constexpr rhi::AccessScope kComputeUav{rhi::PipelineStage::ComputeShader,
+                                               rhi::Access::ShaderReadWrite};
+        constexpr rhi::AccessScope kComputeRead{rhi::PipelineStage::ComputeShader,
+                                                rhi::Access::ShaderRead};
+        constexpr rhi::AccessScope kCopyRead{rhi::PipelineStage::Copy, rhi::Access::CopyRead};
+        constexpr rhi::AccessScope kCopyWrite{rhi::PipelineStage::Copy, rhi::Access::CopyWrite};
+        constexpr rhi::AccessScope kHostRead{rhi::PipelineStage::Host, rhi::Access::HostRead};
 
         uint32_t Groups(uint32_t count)
         {
@@ -42,6 +61,7 @@ namespace origo::render::test
             Require(std::get<std::array<uint32_t, 3>>(command.arguments) ==
                             std::array{groups, 1u, 1u} &&
                         command.accesses.size() == bindings &&
+                        snapshot.graph.passes.at(command.pass).kind == rg::PassKind::Compute &&
                         snapshot.graph.passes.at(command.pass).accesses.size() == bindings,
                     "Incorrect work dispatch or binding count");
             for (size_t i = 0; i < bindings; ++i)
@@ -54,22 +74,54 @@ namespace origo::render::test
         bool Follows(const rg::PlannedAccess& read, const rg::PlannedAccess& write,
                      rg::PassIndex producer)
         {
-            return read.input == write.output && read.ranges == write.ranges &&
-                   read.sources.size() == 1 && read.sources[0].producer == producer;
+            return read.input == write.output && read.ranges.size() == 1 &&
+                   read.ranges == write.ranges && read.sources.size() == 1 &&
+                   read.sources[0].producer == producer &&
+                   read.sources[0].version == read.input.version &&
+                   read.sources[0].range == read.ranges[0];
         }
 
-        bool HasBarrier(const SceneGraphDiagnostics& snapshot, const rg::PlannedAccess& access,
-                        std::optional<rg::PassIndex> pass)
+        bool Covers(rhi::AccessScope available, rhi::AccessScope required)
         {
-            return std::ranges::any_of(snapshot.run.barriers,
-                                       [&](const auto& recorded)
-                                       {
-                                           const auto& barrier = recorded.barrier;
-                                           return barrier.resource == access.input.resource &&
-                                                  barrier.beforePass == pass &&
-                                                  access.ranges.size() == 1 &&
-                                                  barrier.physicalRange == access.ranges[0];
-                                       });
+            return available == required || (required.access == rhi::Access::ShaderRead &&
+                                             available.access == required.access &&
+                                             rhi::IsShaderReadStages(available.stage) &&
+                                             (available.stage & required.stage) == required.stage);
+        }
+
+        void CheckBarrier(const SceneGraphDiagnostics& snapshot, const rg::PlannedAccess& access,
+                          rg::PassIndex producer, std::optional<rg::PassIndex> consumer,
+                          rhi::AccessScope source, rhi::AccessScope destination)
+        {
+            const auto& passes = snapshot.run.passes;
+            const auto first = std::ranges::find(passes, producer);
+            const auto last = consumer ? std::ranges::find(passes, *consumer) : passes.end();
+            Require(first < last && (!consumer || last != passes.end()),
+                    "Work dependency was not executed in order");
+
+            // A shared barrier can precede the reader, but must follow this version's writer.
+            const auto covers = [&](const rg::RecordedBarrier& recorded)
+            {
+                const auto& barrier = recorded.barrier;
+                if (recorded.capture || recorded.afterCopy || barrier.texture ||
+                    barrier.resource != access.input.resource ||
+                    barrier.physicalRange != access.ranges.at(0) ||
+                    !Covers(barrier.source, source) || !Covers(barrier.destination, destination))
+                {
+                    return false;
+                }
+                if (!barrier.beforePass)
+                {
+                    return !consumer;
+                }
+                const auto before = std::ranges::find(passes, *barrier.beforePass);
+                return before != passes.end() && first < before && before <= last;
+            };
+            if (!std::ranges::any_of(snapshot.run.barriers, covers))
+            {
+                throw WorkBarrierFailure(
+                    snapshot, {access.input.resource, producer, consumer, source, destination});
+            }
         }
 
         void CheckCompactGraph(const SceneGraphDiagnostics& snapshot,
@@ -120,49 +172,52 @@ namespace origo::render::test
                 Require(init[i].coverage == rg::WriteCoverage::FullOverwrite &&
                             init[i].mode == rg::AccessMode::Write &&
                             init[i].use.usage == rg::Usage::StructuredUav &&
-                            output.use == init[i].use && output.mode == rg::AccessMode::ReadWrite &&
-                            Follows(output, init[i], clear.pass) &&
-                            HasBarrier(snapshot, output, append.pass),
+                            init[i].use.stages == kComputeUav.stage && output.use == init[i].use &&
+                            output.mode == rg::AccessMode::ReadWrite &&
+                            Follows(output, init[i], clear.pass),
                         "Append lost an initialized UAV version");
+                CheckBarrier(snapshot, output, clear.pass, append.pass, kComputeUav, kComputeUav);
             }
             Require(Follows(finalize[0], generate[kCounts], append.pass) &&
+                        finalize[0].mode == rg::AccessMode::Read &&
                         finalize[0].use.usage == rg::Usage::ShaderResource &&
-                        finalize[0].use.stages == rhi::PipelineStage::ComputeShader &&
+                        finalize[0].use.stages == kComputeRead.stage &&
                         finalize[1].mode == rg::AccessMode::Write &&
                         finalize[1].use.usage == rg::Usage::StructuredUav &&
-                        finalize[1].coverage == rg::WriteCoverage::FullOverwrite &&
-                        HasBarrier(snapshot, finalize[0], finish.pass),
+                        finalize[1].use.stages == kComputeUav.stage &&
+                        finalize[1].coverage == rg::WriteCoverage::FullOverwrite,
                     "Finalize must read synchronized raw counts and write the entire bucket");
+            CheckBarrier(snapshot, finalize[0], append.pass, finish.pass, kComputeUav,
+                         kComputeRead);
 
             uint64_t bytes = 0;
             const auto checkCopy = [&](std::string_view name, const rg::PlannedAccess& source,
                                        rg::PassIndex producer, uint64_t size)
             {
                 const auto it = std::ranges::find(graph.passes, name, &rg::PlannedPass::name);
-                Require(it != graph.passes.end() && it->accesses.size() == 2 &&
-                            std::ranges::find(snapshot.run.passes,
-                                              static_cast<size_t>(it - graph.passes.begin())) !=
-                                snapshot.run.passes.end(),
-                        "Work copy was not recorded");
+                Require(it != graph.passes.end() && it->kind == rg::PassKind::Copy &&
+                            it->accesses.size() == 2,
+                        "Missing work copy pass");
                 const auto& read = it->accesses[0];
                 const auto& write = it->accesses[1];
                 const auto pass = static_cast<rg::PassIndex>(it - graph.passes.begin());
-                // Raw was made visible at Finalize. Its next reader may share that barrier.
-                Require((name == "Copy work counts" || HasBarrier(snapshot, read, pass)) &&
-                            HasBarrier(snapshot, write, {}) && Follows(read, source, producer) &&
-                            read.use.usage == rg::Usage::CopySource && read.ranges.size() == 1 &&
+                Require(Follows(read, source, producer) && read.mode == rg::AccessMode::Read &&
+                            read.use.usage == rg::Usage::CopySource &&
                             std::get<rhi::BufferRange>(read.ranges[0]) ==
                                 rhi::BufferRange{0, size} &&
-                            write.ranges == read.ranges &&
+                            write.ranges == read.ranges && write.mode == rg::AccessMode::Write &&
+                            write.coverage == rg::WriteCoverage::FullOverwrite &&
                             write.use.usage == rg::Usage::CopyDestination &&
                             std::ranges::any_of(graph.exports,
                                                 [&](const auto& host)
                                                 {
-                                                    return host.input == write.output &&
-                                                           host.ranges == write.ranges &&
+                                                    return host.mode == rg::AccessMode::Read &&
+                                                           Follows(host, write, pass) &&
                                                            host.use.usage == rg::Usage::HostRead;
                                                 }),
                         "Readback did not copy and export the final work range");
+                CheckBarrier(snapshot, read, producer, pass, kComputeUav, kCopyRead);
+                CheckBarrier(snapshot, write, pass, {}, kCopyWrite, kHostRead);
                 bytes += size;
             };
             if (!build)

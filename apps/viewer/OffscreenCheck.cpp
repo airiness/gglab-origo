@@ -859,6 +859,19 @@ namespace origo::viewer
                 std::rethrow_exception(failure);
             }
         }
+
+        bool MatchesCourtyardStatistics(const render::GeometryWorkStatistics& stats,
+                                        uint32_t capacity)
+        {
+            // All nine instances are visible in every fixed capture, including the edited shot.
+            constexpr uint32_t kSections = 25;
+            const auto effective = std::min(kSections, capacity);
+            return stats.testedInstances == 9 && stats.passedInstances == 9 &&
+                   stats.requestedCount == kSections && stats.effectiveCount == effective &&
+                   stats.droppedCount == kSections - effective &&
+                   stats.overflow == (effective < kSections ? 1u : 0u) && !stats.numericFallbacks &&
+                   !stats.invalidInputs && !stats.invalidWorkItems;
+        }
     }
 
     void RunOffscreenCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders)
@@ -935,12 +948,14 @@ namespace origo::viewer
                             probes.empty() && delivered.size() == 1 &&
                                 MatchesWork(delivered.front(), receipt, view, *work, queue),
                             "Missing or mismatched courtyard statistics");
-                        auto data = Take(std::move(delivered.front().value));
-                        core::Require(data.statistics && !data.fixed && !data.list &&
-                                          data.statistics->testedInstances == 9 &&
-                                          !data.statistics->numericFallbacks &&
-                                          delivered.front().materialMapCapacity == 25,
-                                      "Invalid courtyard statistics");
+                        auto& result = delivered.front();
+                        const auto data = Take(std::move(result.value));
+                        core::Require(
+                            data.statistics && !data.fixed && !data.list &&
+                                result.materialMapCapacity == 25 &&
+                                data.statistics->observedSequence == receipt.sequence &&
+                                MatchesCourtyardStatistics(*data.statistics, result.capacity),
+                            "Invalid courtyard statistics");
                     }
                     if (repeat)
                     {

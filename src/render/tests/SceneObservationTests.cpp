@@ -3,6 +3,7 @@
 #include "AppendInspection.h"
 #include "SceneGpuEncoding.h"
 #include "SceneObservations.h"
+#include "WorkGraphChecks.h"
 #include "WorkReadbackIds.h"
 #include "consumer/GeometryFixture.h"
 #include "shaders/FixedWorkLayout.h"
@@ -753,7 +754,7 @@ namespace origo::render::test
                    0);
             reject(&WorkReadbackIds::bucket, SceneAbi::WorkBucket{6, 6, 0, 1}, "overflow", 1, 0);
             reject(&WorkReadbackIds::diagnostics, SceneAbi::WorkDiagnostics{2, 0, 8, 0},
-                   "numericFallbacks", 2, 1);
+                   "numericFallbacks", 2, statistics ? 1u : 0u);
             reject(&WorkReadbackIds::diagnostics, SceneAbi::WorkDiagnostics{0, 1, 9, 0},
                    "invalidWorkItems", 1, 0);
             if (statistics)
@@ -761,6 +762,109 @@ namespace origo::render::test
                 reject(&WorkReadbackIds::counts, SceneAbi::WorkCounts{0, 0, 0, 1}, "invalidInputs",
                        1, 0);
             }
+            f.Close();
+        }
+
+        const GeometryWorkResult& FindGroup(const ScenePollResult& poll,
+                                            const ScenePublishReceipt& receipt)
+        {
+            const auto it = std::ranges::find_if(
+                poll.geometryWork,
+                [&](const auto& result)
+                {
+                    const auto& publication = result.publication;
+                    return publication.sceneId == receipt.sceneId &&
+                           publication.revision == receipt.revision &&
+                           publication.sequence == receipt.sequence &&
+                           publication.point.GetValue() == receipt.point.GetValue();
+                });
+            Require(it != poll.geometryWork.end(), "Lost a statistics group");
+            return *it;
+        }
+
+        void CheckCullingObservations(const SceneShaderArtifacts& shaders,
+                                      const std::filesystem::path& directory)
+        {
+            rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
+            Fixture f(backend, shaders, directory, {96, 2}, true);
+            const auto check = [&](uint32_t passed, uint32_t fallbacks, uint32_t capacity)
+            {
+                const auto start = backend.GetReadbackIds().size();
+                const auto first =
+                    Take(f.session->SubmitView(
+                             {.view = kView,
+                              .probes = std::span{f.requests}.first(1),
+                              .geometryWork = GeometryWorkRequest{.frustumCulling = false,
+                                                                  .capacity = capacity}}))
+                        .publication;
+                const WorkReadbackIds ids(backend.GetReadbackIds().subspan(start), 1, true, {},
+                                          true);
+                f.ScriptProbe(first, ids.firstProbe);
+                const auto requested = passed * kFaces;
+                const auto effective = std::min(requested, capacity);
+                backend.SetReadbackBytes(
+                    ids.counts, core::Bytes(SceneAbi::WorkCounts{1, passed, requested, 0}));
+                backend.SetReadbackBytes(
+                    ids.bucket,
+                    core::Bytes(SceneAbi::WorkBucket{requested, effective, requested - effective,
+                                                     requested > effective ? 1u : 0u}));
+                backend.SetReadbackBytes(
+                    ids.diagnostics, core::Bytes(SceneAbi::WorkDiagnostics{
+                                         fallbacks, 0, static_cast<uint32_t>(first.sequence), 0}));
+                backend.Complete(first.point);
+
+                // The next request enables culling. A fallback is legal for this group only.
+                const auto second = Take(f.Submit(0, true)).publication;
+                backend.SetReadbackBytes(f.ids->diagnostics,
+                                         core::Bytes(SceneAbi::WorkDiagnostics{
+                                             1, 0, static_cast<uint32_t>(second.sequence), 0}));
+                backend.Complete(second.point);
+                const auto poll = f.session->Poll();
+                const auto& group = FindGroup(poll, first);
+                const auto& next = FindGroup(poll, second);
+                const auto& other = std::get<GeometryWorkData>(next.value).statistics.value();
+                const auto drained = f.session->Poll();
+                Require(!poll.settlement.diagnostic && !poll.settlement.geometryWorkPending &&
+                            poll.geometryWork.size() == 2 && poll.probes.size() == 1 &&
+                            poll.probes.front().publication.sequence == first.sequence &&
+                            Take(poll.probes.front().value).material == f.material &&
+                            backend.GetDevice().GetGraphicsQueue().Owns(group.publication.point) &&
+                            group.view.extent == kView.extent && !group.request.frustumCulling &&
+                            group.request.capacity == capacity && group.capacity == capacity &&
+                            group.materialMapCapacity == kFaces && next.request.frustumCulling &&
+                            other.observedSequence == second.sequence &&
+                            other.numericFallbacks == 1 && drained.geometryWork.empty() &&
+                            drained.probes.empty(),
+                        "Culling validation lost a receipt, probe or sibling group");
+                const auto* failure = std::get_if<SceneSessionError>(&group.value);
+                std::cout << "Unculled statistics: passed=" << passed << " fallbacks=" << fallbacks
+                          << " capacity=" << capacity << " rejected=" << bool(failure) << '\n';
+                if (!passed || fallbacks)
+                {
+                    Require(failure && failure->kind == SceneSessionErrorKind::InvalidWork,
+                            "Accepted culling or a numeric fallback with culling disabled");
+                    const auto& error = std::get<GeometryWorkError>(failure->cause);
+                    Require(error.resource == (passed ? "diagnostics" : "counts") &&
+                                error.field == (passed ? "numericFallbacks" : "passedInstances") &&
+                                error.actual == (passed ? fallbacks : 0u) &&
+                                error.expected == (passed ? 0u : 1u),
+                            "Wrong unculled statistics diagnostic");
+                }
+                else
+                {
+                    const auto& stats = std::get<GeometryWorkData>(group.value).statistics.value();
+                    Require(stats.observedSequence == first.sequence &&
+                                stats.passedInstances == 1 && stats.requestedCount == kFaces &&
+                                stats.effectiveCount == capacity &&
+                                stats.droppedCount == kFaces - capacity && !stats.numericFallbacks,
+                            "Valid unculled statistics were lost");
+                }
+            };
+            check(1, 0, kFaces);
+            check(1, 0, 0);
+            check(0, 0, kFaces);
+            check(1, 1, kFaces);
+            check(1, 2, kFaces);
             f.Close();
         }
 
@@ -1310,6 +1414,143 @@ namespace origo::render::test
             }
         }
 
+        void CheckBarrierMutations(SceneViewReceipt frame)
+        {
+            using rhi::Access;
+            using rhi::PipelineStage;
+            CheckStatisticsGraph(frame, 1, kFaces, kFaces);
+            const auto original = std::get<std::shared_ptr<const SceneGraphDiagnostics>>(
+                frame.publication.graphDiagnostics);
+            const auto pass = [&](std::string_view name)
+            {
+                const auto& passes = original->graph.passes;
+                const auto it = std::ranges::find(passes, name, &rg::PlannedPass::name);
+                Require(it != passes.end(), "Missing original work pass");
+                return static_cast<rg::PassIndex>(it - passes.begin());
+            };
+            const auto clear = pass("Clear compact work");
+            const auto append = pass("Append work");
+            const auto finish = pass("Finalize work");
+            constexpr rhi::AccessScope uav{PipelineStage::ComputeShader, Access::ShaderReadWrite};
+            const auto copyRead = [&](std::string_view name, rg::PassIndex producer)
+            {
+                const auto copy = pass(name);
+                const auto& read = original->graph.passes.at(copy).accesses.at(0);
+                return WorkDependency{read.input.resource,
+                                      producer,
+                                      copy,
+                                      uav,
+                                      {PipelineStage::Copy, Access::CopyRead}};
+            };
+            const auto hostRead = [&](const WorkDependency& read)
+            {
+                const auto copy = read.consumer.value();
+                const auto& write = original->graph.passes.at(copy).accesses.at(1);
+                return WorkDependency{write.input.resource,
+                                      copy,
+                                      {},
+                                      {PipelineStage::Copy, Access::CopyWrite},
+                                      {PipelineStage::Host, Access::HostRead}};
+            };
+            const auto counts = copyRead("Copy work counts", append);
+            const auto bucket = copyRead("Copy work bucket", finish);
+            const auto diagnostics = copyRead("Copy work diagnostics", append);
+            const WorkDependency initialize{counts.resource, clear, append, uav, uav};
+            const WorkDependency finalize{counts.resource,
+                                          append,
+                                          finish,
+                                          uav,
+                                          {PipelineStage::ComputeShader, Access::ShaderRead}};
+            const auto trial =
+                [&](const WorkDependency& expected, const auto& change, bool reject = true)
+            {
+                // Mutate only the recorded run. The plan still describes a correct submission.
+                auto copy = std::make_shared<SceneGraphDiagnostics>(*original);
+                auto& barriers = copy->run.barriers;
+                const auto matches = [&](const rg::RecordedBarrier& recorded)
+                {
+                    const auto& b = recorded.barrier;
+                    return !recorded.capture && !recorded.afterCopy &&
+                           b.resource == expected.resource &&
+                           b.destination.access == expected.destination.access;
+                };
+                const auto it = std::ranges::find_if(barriers, matches);
+                Require(it != barriers.end(), "Missing original work barrier");
+                change(barriers, it);
+                frame.publication.graphDiagnostics =
+                    std::shared_ptr<const SceneGraphDiagnostics>(copy);
+                try
+                {
+                    CheckStatisticsGraph(frame, 1, kFaces, kFaces);
+                }
+                catch (const WorkBarrierFailure& error)
+                {
+                    if (!reject || error.dependency != expected)
+                    {
+                        throw;
+                    }
+                    std::cout << "Expected synchronization failure: " << error.what() << '\n';
+                    return;
+                }
+                if (reject)
+                {
+                    throw std::runtime_error(
+                        std::format("Accepted broken barrier for resource {}", expected.resource));
+                }
+            };
+            const auto remove = [](auto& barriers, auto it) { barriers.erase(it); };
+            const auto clearSource = [](auto&, auto it) { it->barrier.source = {}; };
+            const auto clearDestination = [](auto&, auto it) { it->barrier.destination = {}; };
+            for (const auto& read : {counts, bucket, diagnostics})
+            {
+                trial(read, remove);
+                trial(read, clearDestination);
+            }
+            trial(counts, clearSource);
+            trial(initialize, clearSource);
+            trial(finalize, clearDestination);
+            trial(hostRead(counts), clearSource);
+            trial(hostRead(bucket), clearDestination);
+            trial(hostRead(diagnostics), remove);
+            trial(finalize, [](auto&, auto it)
+                  { it->barrier.destination.stage = PipelineStage::VertexShader; });
+            trial(counts,
+                  [](auto&, auto it) { it->barrier.destination.access = Access::CopyWrite; });
+            trial(counts,
+                  [](auto&, auto it) { it->barrier.physicalRange = rhi::BufferRange{0, 12}; });
+            trial(counts, [](auto&, auto it) { it->barrier.beforePass.reset(); });
+            trial(counts, [&](auto&, auto it) { it->barrier.beforePass = append; });
+            trial(counts, [&](auto&, auto it) { it->barrier.beforePass = finish; }, false);
+            trial(
+                finalize,
+                [](auto&, auto it)
+                {
+                    it->barrier.destination.stage =
+                        PipelineStage::ComputeShader | PipelineStage::VertexShader;
+                },
+                false);
+            std::cout << "Statistics accepted early copy visibility and combined shader stages\n";
+        }
+
+        void CheckStatisticsBarriers(const SceneShaderArtifacts& shaders,
+                                     const std::filesystem::path& directory)
+        {
+            rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
+            Fixture f(backend, shaders, directory, {48, 1}, true);
+            auto frame = Take(f.Submit(0, true));
+            const auto receipt = frame.publication;
+            CheckBarrierMutations(std::move(frame));
+            backend.Complete(receipt.point);
+            const auto poll = f.session->Poll();
+            Require(!poll.settlement.diagnostic && !poll.settlement.geometryWorkPending &&
+                        poll.geometryWork.size() == 1 &&
+                        Take(FindGroup(poll, receipt).value).statistics.value().observedSequence ==
+                            receipt.sequence,
+                    "Barrier mutations affected the original statistics group");
+            f.Close();
+            std::cout << "Statistics barrier fixture settled its original observation\n";
+        }
+
         void CheckStatisticsIsolation(const SceneShaderArtifacts& shaders,
                                       const std::filesystem::path& directory)
         {
@@ -1335,22 +1576,15 @@ namespace origo::render::test
             Require(poll.geometryWork.size() == 2 && !poll.settlement.geometryWorkPending &&
                         !poll.settlement.diagnostic && backend.GetMapAttempts() == 6,
                     "A map failure prevented another group from settling");
-            const auto find = [&](const ScenePublishReceipt& receipt) -> const GeometryWorkResult&
-            {
-                const auto it = std::ranges::find_if(
-                    poll.geometryWork, [&](const auto& result)
-                    { return result.publication.sequence == receipt.sequence; });
-                Require(it != poll.geometryWork.end(), "Lost a statistics group");
-                return *it;
-            };
-            const auto& failure = std::get<SceneSessionError>(find(first).value);
-            const auto& data = std::get<GeometryWorkData>(find(second).value);
+            const auto& failure = std::get<SceneSessionError>(FindGroup(poll, first).value);
+            const auto& data = std::get<GeometryWorkData>(FindGroup(poll, second).value);
             Require(std::get<rhi::RhiError>(failure.cause).kind == rhi::RhiErrorKind::Backend &&
                         data.statistics && data.statistics->observedSequence == second.sequence &&
                         data.statistics->droppedCount == kFaces && !data.list && !data.fixed &&
                         f.session->Poll().geometryWork.empty(),
                     "A failed bucket map damaged the other statistics group");
             f.Close();
+            std::cout << "Statistics isolation settled the failed bucket and zero-capacity group\n";
         }
 
         void CheckStatisticsPrograms(const SceneShaderArtifacts& shaders)
@@ -1454,7 +1688,9 @@ namespace origo::render::test
         CheckWorkPlan();
         CheckStatisticsPrograms(shaders);
         CheckStatisticsBudget(shaders, testShaders);
+        CheckStatisticsBarriers(shaders, testShaders);
         CheckStatisticsIsolation(shaders, testShaders);
+        CheckCullingObservations(shaders, testShaders);
         CheckStatisticsRouting(EvidenceCase::Complete, 0xffffffffull);
         for (auto trial : {EvidenceCase::Complete, EvidenceCase::Missing, EvidenceCase::WrongHandle,
                            EvidenceCase::SwappedRecords, EvidenceCase::ShortDeclaration,

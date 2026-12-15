@@ -61,7 +61,7 @@ endif()
 if(TARGET origo_render_session)
     add_library(origo_render_work_test_support STATIC FixedWorkFixture.cpp FrustumReference.cpp
         CompactWorkReference.cpp WorkReservations.cpp AppendInspection.cpp AppendInspection.h
-        WorkGraphChecks.cpp WorkGraphChecks.h)
+        WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_append.py)
     target_sources(origo_render_work_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
         FILES support/include/origo/render/test/FixedWorkFixture.h
               support/include/origo/render/test/FrustumReference.h)

@@ -147,7 +147,8 @@ namespace origo::render::detail
 
         std::optional<SceneSessionError>
         ReadCompact(rhi::Device& device, const GeometryWorkReadbacks& reads,
-                    const GeometryWorkPlan& plan, uint64_t sequence, GeometryWorkStatistics& result)
+                    const GeometryWorkPlan& plan, const GeometryWorkRequest& request,
+                    uint64_t sequence, GeometryWorkStatistics& result)
         {
             SceneAbi::WorkDiagnostics diagnostics;
             SceneAbi::WorkCounts counts;
@@ -190,15 +191,17 @@ namespace origo::render::detail
             {
                 return invalid("counts", "invalidInputs", counts.invalidInputs, 0);
             }
-            if (counts.passedInstances > counts.testedInstances)
+            if (counts.passedInstances > counts.testedInstances ||
+                (!request.frustumCulling && counts.passedInstances != counts.testedInstances))
             {
                 return invalid("counts", "passedInstances", counts.passedInstances,
                                counts.testedInstances);
             }
-            if (diagnostics.numericFallbacks > counts.passedInstances)
+            const auto maxFallbacks = request.frustumCulling ? counts.passedInstances : 0u;
+            if (diagnostics.numericFallbacks > maxFallbacks)
             {
                 return invalid("diagnostics", "numericFallbacks", diagnostics.numericFallbacks,
-                               counts.passedInstances);
+                               maxFallbacks);
             }
             if (diagnostics.invalidWorkItems)
             {
@@ -321,7 +324,7 @@ namespace origo::render::detail
         auto& data = std::get<GeometryWorkData>(result.value);
         if (data.statistics)
         {
-            if (auto error = ReadCompact(device, group.reads, group.plan,
+            if (auto error = ReadCompact(device, reads, plan, group.request,
                                          group.publication->sequence, *data.statistics))
             {
                 return error;
