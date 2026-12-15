@@ -12,13 +12,15 @@ namespace origo::render::detail
     std::variant<GeometryWorkPlan, GeometryWorkError>
     PlanGeometryWork(const SceneDesc& scene, WorkLayout layout, uint32_t capacity,
                      const SceneStorageLimits& limits, uint64_t maxBufferBytes,
-                     bool recordReservations, bool guard)
+                     WorkInspectionLayout inspection)
     {
-        const bool append = layout != WorkLayout::Fixed;
-        const bool fixed = layout != WorkLayout::Statistics;
-        const bool detailed = layout == WorkLayout::Detailed;
-        GeometryWorkPlan plan{scene.instanceCapacity, scene.materialMapCapacity,
-                              append ? capacity : 0};
+        GeometryWorkPlan plan{scene.instanceCapacity, scene.materialMapCapacity, capacity, layout,
+                              inspection};
+        const bool append = plan.GeneratesCompact();
+        if (!append)
+        {
+            plan.capacity = 0;
+        }
         if (!plan.maps)
         {
             return GeometryWorkError{"material maps", "minimum capacity", 0, 1};
@@ -27,20 +29,18 @@ namespace origo::render::detail
         {
             return GeometryWorkError{"list", "capacity", capacity, plan.maps};
         }
-        if (layout != WorkLayout::Comparison && (guard || recordReservations))
+        if (layout != WorkLayout::Comparison && inspection.Enabled())
         {
             return GeometryWorkError{"comparison", "instrumentation", 1, 0};
         }
-        plan.append = append;
-        plan.guard = guard;
-        // The dummy at zero capacity is initialized, but never sent to the host.
-        const uint64_t entries = uint64_t{plan.capacity} + (guard ? 1 : 0);
+        // Zero capacity still needs a defined view. Copy only explicitly requested entries.
+        const uint64_t entries = uint64_t{plan.capacity} + inspection.listSuffixEntries;
         if (entries > std::numeric_limits<uint32_t>::max())
         {
             return GeometryWorkError{"list", "entries", entries,
                                      std::numeric_limits<uint32_t>::max()};
         }
-        const bool copyList = fixed && entries != 0;
+        const bool copyList = plan.CopiesList();
         plan.listEntries = append ? std::max(1u, static_cast<uint32_t>(entries)) : 0;
         const auto maxGroups = std::min(limits.maxDispatchGroupsX, kSceneMaxDispatchGroupsX);
         const auto groups = PlanSceneDispatch(plan.instances).groupsX;
@@ -63,18 +63,20 @@ namespace origo::render::detail
             uint64_t& bytes;
             bool copy;
         };
-        constexpr uint32_t kCheckStride = 6 * 16;
+        constexpr uint32_t kCheckVectorCount = 6;
+        constexpr uint32_t kCheckStride = kCheckVectorCount * sizeof(uint32_t[4]);
         const std::array buffers{
-            Buffer{"fixed", fixed ? plan.maps : 0, sizeof(SceneAbi::WorkItem), plan.fixedBytes,
-                   true},
+            Buffer{"fixed", plan.GeneratesFixed() ? plan.maps : 0, sizeof(SceneAbi::WorkItem),
+                   plan.fixedBytes, true},
             Buffer{"list", plan.listEntries, sizeof(SceneAbi::WorkItem), plan.listBytes, copyList},
-            Buffer{"reservations", recordReservations ? plan.instances : 0,
-                   sizeof(SceneAbi::WorkReservation), plan.reservationBytes, true},
+            Buffer{"instanceData", inspection.instanceStrideBytes ? plan.instances : 0,
+                   inspection.instanceStrideBytes, plan.instanceDataBytes, true},
             Buffer{"counts", append, sizeof(SceneAbi::WorkCounts), plan.countsBytes, true},
             Buffer{"bucket", append, sizeof(SceneAbi::WorkBucket), plan.bucketBytes, true},
             Buffer{"diagnostics", append, sizeof(SceneAbi::WorkDiagnostics), plan.diagnosticsBytes,
                    true},
-            Buffer{"checks", detailed ? capacity : 0, kCheckStride, plan.checkBytes, true}};
+            Buffer{"checks", layout == WorkLayout::Detailed ? capacity : 0, kCheckStride,
+                   plan.checkBytes, true}};
         for (const auto& buffer : buffers)
         {
             if (!buffer.entries)

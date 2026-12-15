@@ -1,6 +1,8 @@
 #include <origo/render/test/FixedWorkFixture.h>
 
-#include "shaders/SceneLayout.h"
+#include "AppendInspection.h"
+#include "WorkReadbackIds.h"
+#include "shaders/FixedWorkLayout.h"
 
 #include <origo/core/BinaryFile.h>
 #include <origo/core/Bytes.h>
@@ -44,10 +46,11 @@ namespace
     }
 
     void CheckHandoff(const SceneShaderArtifacts& shaders, const std::filesystem::path& directory,
-                      test::FixedWorkMode mode, test::CompactOptions options = {})
+                      test::FixedWorkMode mode, test::CompactOptions options = {},
+                      uint32_t instanceCapacity = 1)
     {
         rhi::test::TestDevice backend{rhi::BindlessDesc{64, 8}};
-        auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
+        auto scene = Take(RenderScene::Create({instanceCapacity, 1, 1, 1}));
         const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
         const std::array sections{GeometrySection{0, 1, material}};
         constexpr std::array<glm::vec3, 3> positions{{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}};
@@ -57,7 +60,8 @@ namespace
         const auto instance = Take(scene.CreateInstance({geometry, glm::mat4(1.0f)}));
         const bool compact = test::ComparesCompact(mode);
         const auto capacity = options.capacity.value_or(1);
-        const uint64_t workBytes = compact ? 64 + 16 * capacity + (options.record ? 16 : 0) : 16;
+        const uint64_t recordBytes = options.record ? 16ull * instanceCapacity : 0;
+        const uint64_t workBytes = compact ? 64 + 16 * capacity + recordBytes : 16;
         auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders, 1024,
                                                  {.maxOutstandingBytes = workBytes}));
         const std::array requests{SceneProbeRequest{instance, 0}};
@@ -131,6 +135,8 @@ namespace
         }
         const test::FixedWorkFixture work(backend.GetDevice(), directory);
         rhi::test::AllocationCounts combined;
+        const auto before = backend.GetReadbackIds().size();
+        std::shared_ptr<const test::AppendInspection> inspection;
         const auto observed =
             Take(
                 [&]
@@ -138,7 +144,7 @@ namespace
                     rhi::test::AllocationCounter counter(
                         backend, backend.GetLastSubmittedValue() + 1, combined);
                     return work.Submit(*session, {{.extent = {16, 16}}, requests, true}, mode,
-                                       options);
+                                       options, &inspection);
                 }())
                 .publication;
         Require(combined.beforeEnqueue && combined.afterEnqueue == 0,
@@ -146,26 +152,27 @@ namespace
         value.serialLow = static_cast<uint32_t>(observed.sequence);
         const SceneAbi::WorkItem item{instance.GetSlot(), 0, instance.GetGeneration(),
                                       geometry.GetGeneration()};
-        const auto ids = backend.GetReadbackIds().last(compact ? 5 + capacity + options.record : 2);
-        backend.SetReadbackBytes(ids[1], core::Bytes(item));
-        backend.SetReadbackBytes(ids[0], core::Bytes(value));
+        const auto created = backend.GetReadbackIds().subspan(before);
+        const test::WorkReadbackIds ids(created, requests.size(), compact, options);
+        backend.SetReadbackBytes(ids.fixed, core::Bytes(item));
+        backend.SetReadbackBytes(ids.firstProbe, core::Bytes(value));
         if (compact)
         {
             if (capacity)
             {
-                backend.SetReadbackBytes(ids[2], core::Bytes(item));
+                backend.SetReadbackBytes(ids.list, core::Bytes(item));
             }
-            backend.SetReadbackBytes(ids[2 + capacity],
-                                     core::Bytes(SceneAbi::WorkCounts{1, 1, 1, 0}));
+            backend.SetReadbackBytes(ids.counts, core::Bytes(SceneAbi::WorkCounts{1, 1, 1, 0}));
+            backend.SetReadbackBytes(ids.bucket, core::Bytes(SceneAbi::WorkBucket{
+                                                     1, capacity, 1 - capacity, 1 - capacity}));
             backend.SetReadbackBytes(
-                ids[3 + capacity],
-                core::Bytes(SceneAbi::WorkBucket{1, capacity, 1 - capacity, 1 - capacity}));
-            backend.SetReadbackBytes(ids[4 + capacity], core::Bytes(SceneAbi::WorkDiagnostics{
-                                                            0, 0, value.serialLow, 0}));
+                ids.diagnostics, core::Bytes(SceneAbi::WorkDiagnostics{0, 0, value.serialLow, 0}));
             if (options.record)
             {
-                backend.SetReadbackBytes(ids.back(), core::Bytes(SceneAbi::WorkReservation{
-                                                         SceneAbi::kWorkPassed, 0, 1, capacity}));
+                std::vector<SceneTestAbi::WorkReservation> records(
+                    instanceCapacity, {SceneTestAbi::kWorkEmpty, 0, 0, 0});
+                records.front() = {SceneTestAbi::kWorkPassed, 0, 1, capacity};
+                backend.SetReadbackBytes(ids.reservations, std::as_bytes(std::span{records}));
             }
         }
         backend.Complete(observed.point);
@@ -178,18 +185,23 @@ namespace
             rhi::test::AllocationCounts delivery;
             rhi::test::AllocationCounter counter(backend, backend.GetLastSubmittedValue(),
                                                  delivery);
-            counter.FailNextAllocationOfSize(sizeof(GeometryWorkItem));
+            // A larger slot count isolates evidence preparation from the one-item fixed/list arrays.
+            counter.FailNextAllocationOfSize(instanceCapacity > 1 ? recordBytes
+                                                                  : sizeof(GeometryWorkItem));
             return session->Poll();
         }();
-        Require(failed.probes.empty() && failed.geometryWork.empty() &&
-                    failed.settlement.probesPending && failed.settlement.geometryWorkPending &&
-                    failed.settlement.diagnostic &&
+        Require((!inspection || !inspection->IsReady()) && failed.probes.empty() &&
+                    failed.geometryWork.empty() && failed.settlement.probesPending &&
+                    failed.settlement.geometryWorkPending && failed.settlement.diagnostic &&
                     failed.settlement.diagnostic->kind == SceneSessionErrorKind::Retry &&
                     std::get<SceneError>(failed.settlement.diagnostic->cause).kind ==
                         SceneErrorKind::OutOfMemory &&
                     backend.GetMapAttempts() == 1,
                 "Poll lost a group or mapped a probe before preparing work delivery");
         const auto retry = session->Poll();
+        const auto records =
+            inspection ? inspection->Reservations(backend.GetDevice().GetGraphicsQueue(), observed)
+                       : std::span<const test::WorkReservation>{};
         Require(
             retry.probes.size() == 1 && retry.geometryWork.size() == 1 &&
                 Take(retry.probes.front().value).geometry == geometry &&
@@ -197,17 +209,18 @@ namespace
                     std::vector<GeometryWorkItem>{{instance.GetSlot(), 0, instance.GetGeneration(),
                                                    geometry.GetGeneration()}} &&
                 retry.geometryWork.front().compact.has_value() == compact &&
-                (!compact || (retry.geometryWork.front().compact->reservations.size() ==
-                                  (options.record ? 1u : 0u) &&
-                              retry.geometryWork.front().compact->list ==
-                                  (capacity ? Take(retry.geometryWork.front().fixed)
-                                            : std::vector<GeometryWorkItem>{}))) &&
+                bool(inspection) == options.record &&
+                (!inspection || (records.size() == instanceCapacity &&
+                                 records.front().writtenSections == capacity)) &&
+                (!compact || retry.geometryWork.front().compact->list ==
+                                 (capacity ? Take(retry.geometryWork.front().fixed)
+                                           : std::vector<GeometryWorkItem>{})) &&
                 retry.probes.front().publication.sequence == observed.sequence &&
                 retry.geometryWork.front().publication.sequence == observed.sequence,
             "Retry lost an observation after the second allocation failed");
         const auto again = session->Poll();
         Require(again.probes.empty() && again.geometryWork.empty() &&
-                    backend.GetMapAttempts() == ids.size() + 1,
+                    backend.GetMapAttempts() == created.size() + 1,
                 "Retry delivered an observation twice");
         std::cout << "Mixed handoff work bytes=" << workBytes << " record=" << options.record
                   << " allocations after enqueue: " << combined.afterEnqueue << '\n';
@@ -237,5 +250,7 @@ int main(int argc, char** argv)
         CheckHandoff({clear, scatter, probe, geometry, composite, clearGeometry}, argv[2],
                      FixedWorkMode::CompareAll, {.capacity = capacity, .record = true});
     }
+    CheckHandoff({clear, scatter, probe, geometry, composite, clearGeometry}, argv[2],
+                 FixedWorkMode::CompareAll, {.capacity = 1, .record = true}, 3);
     return EXIT_SUCCESS;
 }

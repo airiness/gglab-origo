@@ -15,16 +15,25 @@ namespace origo::render::detail
         Detailed
     };
 
+    // Optional outputs of a comparison kernel. Neither changes the logical work capacity.
+    struct WorkInspectionLayout
+    {
+        uint32_t listSuffixEntries = 0;
+        uint32_t instanceStrideBytes = 0;
+
+        [[nodiscard]] bool Enabled() const { return listSuffixEntries || instanceStrideBytes; }
+    };
+
     struct GeometryWorkPlan
     {
         uint32_t instances;
         uint32_t maps;
         uint32_t capacity;
-        bool append = false;
-        bool guard = false;
+        WorkLayout layout;
+        WorkInspectionLayout inspection;
         uint32_t listEntries = 0;
         uint64_t listCopyBytes = 0;
-        uint64_t reservationBytes = 0;
+        uint64_t instanceDataBytes = 0;
         uint64_t fixedBytes = 0;
         uint64_t listBytes = 0;
         uint64_t countsBytes = 0;
@@ -32,10 +41,18 @@ namespace origo::render::detail
         uint64_t diagnosticsBytes = 0;
         uint64_t checkBytes = 0;
         uint64_t observationBytes = 0;
+
+        [[nodiscard]] bool GeneratesFixed() const { return layout != WorkLayout::Statistics; }
+        [[nodiscard]] bool GeneratesCompact() const { return layout != WorkLayout::Fixed; }
+        [[nodiscard]] bool CopiesList() const
+        {
+            return (layout == WorkLayout::Comparison || layout == WorkLayout::Detailed) &&
+                   (capacity || inspection.listSuffixEntries);
+        }
     };
 
     [[nodiscard]] std::variant<GeometryWorkPlan, GeometryWorkError>
     PlanGeometryWork(const SceneDesc& scene, WorkLayout layout, uint32_t capacity,
                      const SceneStorageLimits& limits, uint64_t maxBufferBytes,
-                     bool recordReservations = false, bool guard = false);
+                     WorkInspectionLayout inspection = {});
 }

@@ -1,5 +1,6 @@
 #include "SceneObservations.h"
 
+#include "CompactWorkInspection.h"
 #include "SceneDeviceError.h"
 
 #include <origo/core/DevAssert.h>
@@ -12,7 +13,8 @@
 namespace origo::render::detail
 {
     std::variant<rhi::ReadbackBufferMapping, SceneSessionError>
-    MapSceneObservation(rhi::Device& device, const SceneReadback& read, uint64_t expectedBytes)
+    MapSceneObservation(rhi::Device& device, const SceneReadback& read, uint64_t expectedBytes,
+                        std::string_view workResource)
     {
         const auto invalid = [](std::string_view field)
         {
@@ -39,6 +41,13 @@ namespace origo::render::detail
         auto& mapping = std::get<rhi::ReadbackBufferMapping>(mapped);
         if (mapping.GetBytes().size() != expectedBytes)
         {
+            if (!workResource.empty())
+            {
+                return SceneSessionError{SceneSessionErrorKind::InvalidWork,
+                                         GeometryWorkError{workResource, "mappedBytes",
+                                                           mapping.GetBytes().size(),
+                                                           expectedBytes}};
+            }
             return invalid("readbackSize");
         }
         return std::move(mapping);
@@ -86,16 +95,18 @@ namespace origo::render::detail
             {
                 break;
             }
-            results.push_back({*group.publication, group.view, group.worldToClip,
-                               std::vector<GeometryWorkItem>(group.plan.maps)});
-            if (group.plan.append)
+            const auto& plan = group.plan;
+            results.push_back(
+                {*group.publication, group.view, group.worldToClip,
+                 std::vector<GeometryWorkItem>(plan.fixedBytes / sizeof(GeometryWorkItem))});
+            if (plan.GeneratesCompact())
             {
                 auto& compact = results.back().compact.emplace();
-                compact.list.resize(group.plan.listCopyBytes / sizeof(GeometryWorkItem));
-                if (group.plan.reservationBytes)
-                {
-                    compact.reservations.resize(group.plan.instances);
-                }
+                compact.list.resize(plan.listCopyBytes / sizeof(GeometryWorkItem));
+            }
+            if (group.reads.inspection)
+            {
+                group.reads.inspection->Prepare(plan.instances);
             }
         }
     }
@@ -116,7 +127,7 @@ namespace origo::render::detail
                     GeometryWorkError{name, "readbackBytes",
                                       source && source->record ? source->sizeBytes : 0, bytes}};
             }
-            auto mapped = MapSceneObservation(device, *source, bytes);
+            auto mapped = MapSceneObservation(device, *source, bytes, name);
             if (auto* error = std::get_if<SceneSessionError>(&mapped))
             {
                 return std::move(*error);
@@ -226,29 +237,34 @@ namespace origo::render::detail
                 {
                     return error;
                 }
-                if (plan.guard)
-                {
-                    constexpr GeometryWorkItem kGuard{0x13579bdf, 0x2468ace0, 0x76543210,
-                                                      0x11223344};
-                    if (result.list.back() != kGuard)
-                    {
-                        return invalid("list", "guard", result.list.back().instanceSlot,
-                                       kGuard.instanceSlot);
-                    }
-                    result.list.pop_back();
-                }
             }
-            if (plan.reservationBytes)
+            return {};
+        }
+
+        std::optional<SceneSessionError> InspectCompact(rhi::Device& device,
+                                                        const GeometryWorkReadbacks& reads,
+                                                        const GeometryWorkPlan& plan,
+                                                        GeometryWorkResult& result)
+        {
+            auto& list = result.compact->list;
+            const auto suffix = std::span{list}.subspan(plan.capacity);
+            std::optional<rhi::ReadbackBufferMapping> mapping;
+            if (plan.instanceDataBytes)
             {
-                using Record = GeometryWorkResult::Compact::Reservation;
-                static_assert(sizeof(Record) == sizeof(SceneAbi::WorkReservation));
-                static_assert(offsetof(Record, decision) == 0 &&
-                              offsetof(Record, reservationBase) == 4 &&
-                              offsetof(Record, requestedSections) == 8 &&
-                              offsetof(Record, writtenSections) == 12);
-                return ReadWork(device, reads.reservations, "reservations",
-                                std::span{result.reservations});
+                auto mapped = MapSceneObservation(device, *reads.instanceData,
+                                                  plan.instanceDataBytes, "instanceData");
+                if (auto* error = std::get_if<SceneSessionError>(&mapped))
+                {
+                    return std::move(*error);
+                }
+                mapping.emplace(std::get<rhi::ReadbackBufferMapping>(std::move(mapped)));
             }
+            const auto bytes = mapping ? mapping->GetBytes() : std::span<const std::byte>{};
+            if (auto error = reads.inspection->Inspect(result.publication, suffix, bytes))
+            {
+                return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
+            }
+            list.resize(plan.capacity);
             return {};
         }
     }
@@ -281,7 +297,7 @@ namespace origo::render::detail
               Target{reads.counts, "counts", plan.countsBytes},
               Target{reads.bucket, "bucket", plan.bucketBytes},
               Target{reads.diagnostics, "diagnostics", plan.diagnosticsBytes},
-              Target{reads.reservations, "reservations", plan.reservationBytes}})
+              Target{reads.instanceData, "instanceData", plan.instanceDataBytes}})
         {
             const auto& read = target.source;
             const auto bytes = read && read->record ? read->sizeBytes : 0;
@@ -292,6 +308,13 @@ namespace origo::render::detail
                     GeometryWorkError{target.name, "readbackBytes", bytes, target.bytes}};
             }
         }
+        const bool inspected = plan.inspection.Enabled();
+        if (inspected != bool(reads.inspection))
+        {
+            return SceneSessionError{
+                SceneSessionErrorKind::InvalidWork,
+                GeometryWorkError{"inspection", "presence", bool(reads.inspection), inspected}};
+        }
         if (result.compact)
         {
             if (auto error = ReadCompact(device, group.reads, group.plan,
@@ -300,8 +323,19 @@ namespace origo::render::detail
                 return error;
             }
         }
-        auto& items = std::get<std::vector<GeometryWorkItem>>(result.fixed);
-        return ReadWork(device, group.reads.fixed, "fixed", std::span{items});
+        if (plan.GeneratesFixed())
+        {
+            auto& items = std::get<std::vector<GeometryWorkItem>>(result.fixed);
+            if (auto error = ReadWork(device, reads.fixed, "fixed", std::span{items}))
+            {
+                return error;
+            }
+        }
+        if (reads.inspection)
+        {
+            return InspectCompact(device, reads, plan, result);
+        }
+        return {};
     }
 
     std::optional<SceneSessionError>

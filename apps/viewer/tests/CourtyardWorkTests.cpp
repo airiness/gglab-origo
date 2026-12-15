@@ -75,9 +75,14 @@ namespace
         const auto programs = viewer::SceneShaders::Load(shaders, true);
         const render::test::FixedWorkFixture work(device, testShaders);
         constexpr render::SceneViewDesc view{.extent = {32, 24}};
+        constexpr uint32_t kAmber = 4;
+        constexpr uint32_t kEcho = 7;
+        constexpr uint64_t kRecordedEmptyBytes = 592;
+        constexpr uint64_t kEightItemBytes = 576;
         const auto retained = work.CreateList(25);
         work.Run(
-            scene, programs.GetArtifacts(), kCourtyardStorageBytes, {592 + 576, 2},
+            scene, programs.GetArtifacts(), kCourtyardStorageBytes,
+            {kRecordedEmptyBytes + kEightItemBytes, 2},
             [&](render::SceneSession& session)
             {
                 const auto observe = [&](uint32_t draws, render::test::CompactOptions options,
@@ -108,11 +113,16 @@ namespace
                     const auto first = session.GetState().sequence;
                     for (const auto draws : {25u, 7u, 0u})
                     {
-                        enable([&](uint32_t slot)
-                               { return draws == 25 || (draws == 7 && (slot == 0 || slot == 4)); });
-                        auto compact = observe(
-                            draws, {.capacity = 25, .retained = preserve ? retained : nullptr},
-                            previous);
+                        enable(
+                            [&](uint32_t slot)
+                            {
+                                return draws == 25 || (draws == 7 && (slot == 0 || slot == kAmber));
+                            });
+                        auto compact = observe(draws,
+                                               {.capacity = 25,
+                                                .retained = preserve ? retained : nullptr,
+                                                .preserve = !previous.empty()},
+                                               previous);
                         Require(compact.observedSequence == first + (draws == 25  ? 1
                                                                      : draws == 7 ? 2
                                                                                   : 3),
@@ -133,7 +143,7 @@ namespace
                 }
                 observe(0, {.capacity = 0});
                 observe(0, {.capacity = 0, .record = true});
-                enable([](uint32_t slot) { return slot == 4 || slot == 7; });
+                enable([](uint32_t slot) { return slot == kAmber || slot == kEcho; });
                 for (const auto c : {0u, 1u, 6u, 8u, 11u, 12u, 13u})
                 {
                     for (bool record : {false, true})
@@ -141,10 +151,11 @@ namespace
                         const auto compact = observe(12, {.capacity = c, .record = record});
                         // Either complete six-section block can come first.
                         std::vector<render::GeometryWorkItem> order;
-                        const uint32_t first = c ? compact.list.front().instanceSlot : 4;
-                        for (auto slot : {first, 11u - first})
+                        const uint32_t first = c ? compact.list.front().instanceSlot : kAmber;
+                        Require(first == kAmber || first == kEcho, "Expected Amber or Echo");
+                        const auto second = first == kAmber ? kEcho : kAmber;
+                        for (auto slot : {first, second})
                         {
-                            Require(slot == 4 || slot == 7, "Expected Amber or Echo");
                             const auto& instance = instances[slot];
                             for (uint32_t section = 0; section < 6; ++section)
                             {
@@ -188,7 +199,7 @@ namespace
     }
 
     void CheckMembers(const render::test::FrustumInputs& inputs,
-                      const render::GeometryWorkResult& result, const std::vector<uint32_t>& slots,
+                      const render::test::ObservedWork& result, const std::vector<uint32_t>& slots,
                       const std::vector<uint32_t>& positions)
     {
         std::vector<uint32_t> predicted;

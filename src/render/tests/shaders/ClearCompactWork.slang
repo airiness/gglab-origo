@@ -13,12 +13,13 @@ void clearCompactWork(uint3 thread: SV_DispatchThreadID)
     {
         let items = OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkItem>(indices.items);
         SceneAbi::WorkItem item = (SceneAbi::WorkItem)0;
-        if (indices.guard != 0 && thread.x == indices.capacity - 1)
+        let guard = indices.inspectionParameter != 0;
+        if (guard && thread.x == indices.capacity - 1)
         {
-            item.instanceSlot = 0x13579bdf;
-            item.sectionIndex = 0x2468ace0;
-            item.instanceGeneration = 0x76543210;
-            item.geometryGeneration = 0x11223344;
+            item.instanceSlot = SceneTestAbi::kGuardSlot;
+            item.sectionIndex = SceneTestAbi::kGuardSection;
+            item.instanceGeneration = SceneTestAbi::kGuardInstanceGeneration;
+            item.geometryGeneration = SceneTestAbi::kGuardGeometryGeneration;
         }
         items[thread.x] = item;
     }
@@ -26,9 +27,9 @@ void clearCompactWork(uint3 thread: SV_DispatchThreadID)
 #if defined(ORIGO_RECORD_RESERVATIONS)
     if (thread.x < indices.instanceCapacity)
     {
-        let records = OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkReservation>(
-            indices.reservations);
-        records[thread.x] = (SceneAbi::WorkReservation)0;
+        let records = OrigoBindless::ResolveStructuredUavUniform<SceneTestAbi::WorkReservation>(
+            indices.instanceData);
+        records[thread.x] = (SceneTestAbi::WorkReservation)0;
     }
 #endif
     if (thread.x == 0)

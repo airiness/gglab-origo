@@ -1,6 +1,6 @@
 #include <origo/render/test/FrustumReference.h>
 
-#include "shaders/SceneLayout.h"
+#include "shaders/FixedWorkLayout.h"
 
 #include <origo/core/Require.h>
 
@@ -10,35 +10,35 @@
 
 namespace origo::render::test
 {
-    void CheckReservations(const FrustumInputs& inputs, const GeometryWorkResult& result,
+    void CheckReservations(const FrustumInputs& inputs, const ObservedWork& result,
                            std::span<const GeometryWorkItem> expected,
                            std::span<const uint32_t> fallbacks, std::optional<uint32_t> invalidSlot)
     {
         using core::Require;
         const auto& compact = result.compact.value();
-        const auto& records = compact.reservations;
+        const auto& records = result.reservations;
         Require(records.size() == inputs.slots && compact.effectiveCount <= compact.list.size(),
                 "Incomplete reservation observation");
-        std::vector<uint32_t> decisions(inputs.slots, SceneAbi::kWorkEmpty);
+        std::vector<uint32_t> decisions(inputs.slots, SceneTestAbi::kWorkEmpty);
         std::vector<const FrustumInstance*> instances(inputs.slots);
         for (const auto slot : inputs.disabled)
         {
-            decisions.at(slot) = SceneAbi::kWorkDisabled;
+            decisions.at(slot) = SceneTestAbi::kWorkDisabled;
         }
         for (const auto& instance : inputs.instances)
         {
             const auto slot = instance.first.instanceSlot;
             instances.at(slot) = &instance;
             decisions.at(slot) =
-                slot == invalidSlot ? SceneAbi::kWorkInvalid : SceneAbi::kWorkCulled;
+                slot == invalidSlot ? SceneTestAbi::kWorkInvalid : SceneTestAbi::kWorkCulled;
         }
         for (const auto& item : expected)
         {
-            decisions.at(item.instanceSlot) = SceneAbi::kWorkPassed;
+            decisions.at(item.instanceSlot) = SceneTestAbi::kWorkPassed;
         }
         for (const auto slot : fallbacks)
         {
-            decisions.at(slot) = SceneAbi::kWorkFallback;
+            decisions.at(slot) = SceneTestAbi::kWorkFallback;
         }
 
         // Identify every misplaced decision, including blocks beyond the visible prefix.
@@ -71,11 +71,11 @@ namespace origo::render::test
         for (uint32_t slot = 0; slot < inputs.slots; ++slot)
         {
             const auto& r = records[slot];
-            const bool pass =
-                r.decision == SceneAbi::kWorkPassed || r.decision == SceneAbi::kWorkFallback;
-            tested += pass || r.decision == SceneAbi::kWorkCulled;
-            invalid += r.decision == SceneAbi::kWorkInvalid;
-            fallbackCount += r.decision == SceneAbi::kWorkFallback;
+            const bool pass = r.decision == SceneTestAbi::kWorkPassed ||
+                              r.decision == SceneTestAbi::kWorkFallback;
+            tested += pass || r.decision == SceneTestAbi::kWorkCulled;
+            invalid += r.decision == SceneTestAbi::kWorkInvalid;
+            fallbackCount += r.decision == SceneTestAbi::kWorkFallback;
             if (!pass)
             {
                 Require(!r.requestedSections && !r.writtenSections, "Skipped slot reserved work");

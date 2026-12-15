@@ -2,7 +2,7 @@
 
 #include <origo/core/Require.h>
 
-#include "shaders/SceneLayout.h"
+#include "shaders/FixedWorkLayout.h"
 
 #include <algorithm>
 #include <cmath>
@@ -92,7 +92,7 @@ namespace origo::render::test
             return out.str();
         }
 
-        FrustumReport Compare(const FrustumInputs& inputs, const GeometryWorkResult& result,
+        FrustumReport Compare(const FrustumInputs& inputs, const ObservedWork& result,
                               std::span<const uint32_t> fallbacks, uint32_t seed, bool replay,
                               bool cull = true, std::span<const GeometryWorkItem> previous = {},
                               std::optional<uint32_t> invalidSlot = {})
@@ -177,7 +177,7 @@ namespace origo::render::test
                 if (result.compact)
                 {
                     const auto& compact = *result.compact;
-                    const bool recorded = !compact.reservations.empty();
+                    const bool recorded = !result.reservations.empty();
                     bool selected = fallback || !outside;
                     if (uncertain)
                     {
@@ -186,8 +186,8 @@ namespace origo::render::test
                         {
                             ambiguous.push_back(instance.sections);
                         }
-                        selected = recorded ? compact.reservations.at(slot).decision ==
-                                                  SceneAbi::kWorkPassed
+                        selected = recorded ? result.reservations.at(slot).decision ==
+                                                  SceneTestAbi::kWorkPassed
                                             : visible.at(slot);
                         std::cout << "Boundary choices: fixed=" << kept << " compact="
                                   << (unknown    ? "unknown"
@@ -231,7 +231,7 @@ namespace origo::render::test
                 CheckCompactWork(result, expected, inputs.instances.size() - invalid,
                                  fallbacks.size(), !report.uncertain && !invalid, previous, invalid,
                                  ambiguous);
-                if (!result.compact->reservations.empty())
+                if (!result.reservations.empty())
                 {
                     CheckReservations(inputs, result, expected, fallbacks, invalidSlot);
                 }
@@ -240,14 +240,14 @@ namespace origo::render::test
         }
     }
 
-    void CheckAllResult(const FrustumInputs& inputs, const GeometryWorkResult& result,
+    void CheckAllResult(const FrustumInputs& inputs, const ObservedWork& result,
                         std::span<const GeometryWorkItem> previous,
                         std::optional<uint32_t> invalidSlot)
     {
         Compare(inputs, result, {}, 0, false, false, previous, invalidSlot);
     }
 
-    void CheckFallbacks(const FrustumInputs& inputs, const GeometryWorkResult& replay,
+    void CheckFallbacks(const FrustumInputs& inputs, const ObservedWork& replay,
                         std::span<const uint32_t> expectedSlots, uint32_t seed)
     {
         const auto report = Compare(inputs, replay, expectedSlots, seed, true);
@@ -257,7 +257,7 @@ namespace origo::render::test
                   << " instances=" << report.retained.size() << '\n';
     }
 
-    FrustumReport CheckFrustumResult(const FrustumInputs& inputs, const GeometryWorkResult& result,
+    FrustumReport CheckFrustumResult(const FrustumInputs& inputs, const ObservedWork& result,
                                      std::span<const uint32_t> fallbackSlots, uint32_t seed)
     {
         auto report = Compare(inputs, result, fallbackSlots, seed, false);

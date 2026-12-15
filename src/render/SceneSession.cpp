@@ -253,12 +253,7 @@ namespace origo::render
                     .maxStorageRangeBytes = info.maxStorageRangeBytes,
                     .storageOffsetAlignmentBytes = info.storageOffsetAlignmentBytes,
                     .maxDispatchGroupsX = device.GetMaxDispatchGroups()[0]};
-                const auto layout = view->work->compact ? detail::WorkLayout::Comparison
-                                                        : detail::WorkLayout::Fixed;
-                const auto& work = *view->work;
-                const auto plan = detail::PlanGeometryWork(
-                    scene.desc, layout, work.capacity.value_or(scene.desc.materialMapCapacity),
-                    limits, device.GetMaxBufferSize(), work.recordReservations, work.guard);
+                const auto plan = view->work->Plan(scene.desc, limits, device.GetMaxBufferSize());
                 if (const auto* error = std::get_if<GeometryWorkError>(&plan))
                 {
                     return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};

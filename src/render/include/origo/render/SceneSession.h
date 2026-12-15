@@ -144,7 +144,7 @@ namespace origo::render
 
     struct GeometryWorkResult
     {
-        // Test comparisons retain both observations, including the unused list tail.
+        // Only the first effectiveCount entries of a copied list describe current work.
         struct Compact
         {
             uint64_t observedSequence;
@@ -158,16 +158,6 @@ namespace origo::render
             uint32_t numericFallbacks;
             uint32_t invalidWorkItems;
             std::vector<GeometryWorkItem> list;
-
-            // Present only for an instrumented comparison. Indexed by instance slot.
-            struct Reservation
-            {
-                uint32_t decision;
-                uint32_t reservationBase;
-                uint32_t requestedSections;
-                uint32_t writtenSections;
-            };
-            std::vector<Reservation> reservations;
         };
 
         ScenePublishReceipt publication;

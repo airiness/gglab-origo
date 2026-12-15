@@ -6,13 +6,25 @@
 #include <filesystem>
 #include <functional>
 
-namespace origo::render::detail
-{
-    struct RetainedWorkList;
-}
-
 namespace origo::render::test
 {
+    struct RetainedWorkList;
+    class AppendInspection;
+
+    struct WorkReservation
+    {
+        uint32_t decision;
+        uint32_t reservationBase;
+        uint32_t requestedSections;
+        uint32_t writtenSections;
+    };
+
+    // Evidence is paired by receipt after Poll. Ordinary results carry no slot decisions.
+    struct ObservedWork : GeometryWorkResult
+    {
+        std::vector<WorkReservation> reservations;
+    };
+
     enum class FixedWorkMode
     {
         All,
@@ -34,7 +46,8 @@ namespace origo::render::test
         bool record = false;
         bool guard = false;
         std::optional<uint32_t> invalidSlot;
-        std::shared_ptr<detail::RetainedWorkList> retained;
+        std::shared_ptr<RetainedWorkList> retained;
+        bool preserve = false;
     };
 
     // Retain the identity and inputs for deferred checks without holding Scene Color.
@@ -47,6 +60,7 @@ namespace origo::render::test
         uint32_t maps;
         uint32_t instances;
         CompactOptions options;
+        std::shared_ptr<const AppendInspection> inspection;
     };
 
     struct FixedWorkFrame
@@ -70,22 +84,22 @@ namespace origo::render::test
 
         [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
         Submit(SceneSession& session, const SceneViewRequest& request,
-               FixedWorkMode mode = FixedWorkMode::All, CompactOptions options = {}) const;
+               FixedWorkMode mode = FixedWorkMode::All, CompactOptions options = {},
+               std::shared_ptr<const AppendInspection>* inspection = nullptr) const;
 
-        [[nodiscard]] std::shared_ptr<detail::RetainedWorkList> CreateList(uint32_t entries) const;
+        [[nodiscard]] std::shared_ptr<RetainedWorkList> CreateList(uint32_t entries) const;
         [[nodiscard]] FixedWorkSubmission
         SubmitFrame(SceneSession& session, const SceneViewDesc& view, uint32_t capacity,
                     uint32_t maps, uint64_t draws, FixedWorkMode mode,
                     std::span<const SceneProbeRequest> probes = {},
                     CompactOptions options = {}) const;
-        [[nodiscard]] std::vector<GeometryWorkResult>
+        [[nodiscard]] std::vector<ObservedWork>
         Collect(SceneSession& session, std::span<const FixedWorkSubmission> submissions,
                 std::span<const SceneProbeRequest> probes = {}) const;
 
-        [[nodiscard]] GeometryWorkResult Observe(SceneSession& session, const SceneViewDesc& view,
-                                                 uint32_t instances, uint32_t maps, uint32_t draws,
-                                                 FixedWorkMode mode,
-                                                 CompactOptions options = {}) const;
+        [[nodiscard]] ObservedWork Observe(SceneSession& session, const SceneViewDesc& view,
+                                           uint32_t instances, uint32_t maps, uint32_t draws,
+                                           FixedWorkMode mode, CompactOptions options = {}) const;
         void CheckFrame(SceneSession& session, const FixedWorkFrame& expected,
                         FixedWorkMode mode = FixedWorkMode::All) const;
 

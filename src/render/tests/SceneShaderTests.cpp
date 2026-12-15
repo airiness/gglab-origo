@@ -1,4 +1,5 @@
 #include "SceneTablePlan.h"
+#include "shaders/FixedWorkLayout.h"
 
 #include <SceneShaders/ClearGeometry.h>
 #include <SceneShaders/ClearSceneTable.h>
@@ -41,17 +42,17 @@ namespace
     static_assert(offsetof(SceneAbi::WorkDiagnostics, observedSequenceHigh) == 12);
     static_assert(offsetof(SceneAbi::AppendWorkIndices, frustumCulling) == 12);
     static_assert(offsetof(SceneAbi::FinalizeWorkIndices, capacity) == 8);
-    static_assert(sizeof(SceneAbi::WorkReservation) == 16);
-    static_assert(offsetof(SceneAbi::WorkReservation, decision) == 0);
-    static_assert(offsetof(SceneAbi::WorkReservation, reservationBase) == 4);
-    static_assert(offsetof(SceneAbi::WorkReservation, requestedSections) == 8);
-    static_assert(offsetof(SceneAbi::WorkReservation, writtenSections) == 12);
+    static_assert(sizeof(SceneTestAbi::WorkReservation) == 16);
+    static_assert(offsetof(SceneTestAbi::WorkReservation, decision) == 0);
+    static_assert(offsetof(SceneTestAbi::WorkReservation, reservationBase) == 4);
+    static_assert(offsetof(SceneTestAbi::WorkReservation, requestedSections) == 8);
+    static_assert(offsetof(SceneTestAbi::WorkReservation, writtenSections) == 12);
     static_assert(offsetof(SceneAbi::AppendWorkIndices, capacity) == 16);
-    static_assert(offsetof(SceneAbi::AppendWorkIndices, reservations) == 20);
-    static_assert(offsetof(SceneAbi::AppendWorkIndices, invalidSlot) == 24);
-    static_assert(offsetof(SceneAbi::ClearCompactIndices, reservations) == 16);
+    static_assert(offsetof(SceneAbi::AppendWorkIndices, instanceData) == 20);
+    static_assert(offsetof(SceneAbi::AppendWorkIndices, inspectionParameter) == 24);
+    static_assert(offsetof(SceneAbi::ClearCompactIndices, instanceData) == 16);
     static_assert(offsetof(SceneAbi::ClearCompactIndices, instanceCapacity) == 20);
-    static_assert(offsetof(SceneAbi::ClearCompactIndices, guard) == 24);
+    static_assert(offsetof(SceneAbi::ClearCompactIndices, inspectionParameter) == 24);
     static_assert(ClearCompactWork::kDefaultComputePushSizeBytes == 32);
     static_assert(ClearCompactWork::kRecordComputePushSizeBytes == 32);
     static_assert(ClearCompactWork::kPreserveComputePushSizeBytes == 32);

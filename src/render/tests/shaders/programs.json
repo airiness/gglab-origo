@@ -27,7 +27,7 @@
       "binding": "bindless",
       "bindlessStructuredTypes": [
         "SceneAbi::WorkItem", "SceneAbi::WorkCounts", "SceneAbi::WorkDiagnostics",
-        "SceneAbi::WorkReservation"
+        "SceneTestAbi::WorkReservation"
       ],
       "sharedHeaders": ["FixedWorkLayout.h"],
       "variants": {
@@ -41,7 +41,7 @@
       "binding": "bindless",
       "bindlessStructuredTypes": [
         "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord", "SceneAbi::WorkItem",
-        "SceneAbi::WorkCounts", "SceneAbi::WorkDiagnostics", "SceneAbi::WorkReservation"
+        "SceneAbi::WorkCounts", "SceneAbi::WorkDiagnostics", "SceneTestAbi::WorkReservation"
       ],
       "sharedHeaders": ["FixedWorkLayout.h"],
       "variants": {

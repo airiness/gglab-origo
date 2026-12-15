@@ -1,8 +1,10 @@
 #include "SceneObservationTests.h"
 
+#include "AppendInspection.h"
 #include "SceneObservations.h"
+#include "WorkReadbackIds.h"
 #include "consumer/GeometryFixture.h"
-#include "shaders/SceneLayout.h"
+#include "shaders/FixedWorkLayout.h"
 
 #include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
@@ -58,6 +60,10 @@ namespace origo::render::test
             const auto stats = Take(plan(WorkLayout::Statistics, 683));
             const auto full = Take(plan(WorkLayout::Detailed, 682));
             const auto error = std::get<GeometryWorkError>(plan(WorkLayout::Detailed, 683));
+            Require(!stats.GeneratesFixed() && stats.GeneratesCompact() && !stats.CopiesList() &&
+                        !stats.listCopyBytes && full.GeneratesFixed() && full.GeneratesCompact() &&
+                        full.CopiesList() && full.listCopyBytes == 10'912,
+                    "Execution and list delivery must follow the selected layout");
             Require(tables.back().sizeBytes == 10'928 && !stats.fixedBytes &&
                         stats.listBytes == 10'928 && !stats.checkBytes &&
                         stats.observationBytes == 48 && full.fixedBytes == 10'928 &&
@@ -80,14 +86,24 @@ namespace origo::render::test
                         "Readback budget must be checked against copied ranges only");
             }
             const auto zero = Take(plan(WorkLayout::Comparison, 0));
-            const auto over = std::get<GeometryWorkError>(PlanGeometryWork(
-                {4097, 1, 1, 1}, WorkLayout::Comparison, 0, kLimits, kMaxBufferBytes, true));
+            const auto over = std::get<GeometryWorkError>(
+                PlanGeometryWork({4097, 1, 1, 1}, WorkLayout::Comparison, 0, kLimits,
+                                 kMaxBufferBytes, {.instanceStrideBytes = 16}));
             const auto guard = std::get<GeometryWorkError>(
                 PlanGeometryWork({1, 1, 1, 4096}, WorkLayout::Comparison, 4096, kLimits,
-                                 kMaxBufferBytes, false, true));
-            Require(zero.append && !zero.listCopyBytes && zero.listBytes == 16 &&
-                        zero.observationBytes == 10976 && over.resource == "reservations" &&
-                        over.actual == 65552 && guard.resource == "list" && guard.actual == 65552,
+                                 kMaxBufferBytes, {.listSuffixEntries = 1}));
+            const auto protectedZero =
+                Take(PlanGeometryWork(scene, WorkLayout::Comparison, 0, kLimits, kMaxBufferBytes,
+                                      {.listSuffixEntries = 1, .instanceStrideBytes = 16}));
+            Require(protectedZero.GeneratesCompact() && protectedZero.CopiesList() &&
+                        protectedZero.listCopyBytes == 16 && !protectedZero.capacity &&
+                        protectedZero.instanceDataBytes == 32 &&
+                        protectedZero.observationBytes == 11024,
+                    "Extra inspection ranges changed the logical list capacity");
+            Require(zero.GeneratesCompact() && !zero.CopiesList() && !zero.listCopyBytes &&
+                        zero.listBytes == 16 && zero.observationBytes == 10976 &&
+                        over.resource == "instanceData" && over.actual == 65552 &&
+                        guard.resource == "list" && guard.actual == 65552,
                     "Physical limits must include the dummy, guard and reservation array");
             auto limits = kLimits;
             limits.maxDispatchGroupsX = 1;
@@ -109,7 +125,91 @@ namespace origo::render::test
                       << error.expected << '\n';
         }
 
-        void CheckRouting(bool compact, bool record = false)
+        enum class EvidenceCase
+        {
+            Absent,
+            Complete,
+            Missing,
+            WrongHandle,
+            SwappedRecords,
+            ShortDeclaration,
+            ShortCopy
+        };
+
+        void CheckEvidenceIdentity(const AppendInspection& inspection, const rhi::Queue& queue,
+                                   const ScenePublishReceipt& receipt)
+        {
+            const auto reject = [&](const rhi::Queue& owner, const ScenePublishReceipt& other)
+            {
+                try
+                {
+                    static_cast<void>(inspection.Reservations(owner, other));
+                }
+                catch (const std::runtime_error&)
+                {
+                    return;
+                }
+                Require(false, "Another submission claimed the recorded dispatch");
+            };
+            for (auto field : {&ScenePublishReceipt::sceneId, &ScenePublishReceipt::revision,
+                               &ScenePublishReceipt::sequence})
+            {
+                auto other = receipt;
+                ++(other.*field);
+                reject(queue, other);
+            }
+
+            // Either the claimed receipt or the saved evidence can be foreign to the caller.
+            rhi::test::TestDevice backend;
+            auto& foreign = backend.GetDevice().GetGraphicsQueue();
+            auto other = receipt;
+            other.point = Take(foreign.Submit(Take(foreign.Begin())));
+            backend.Complete(other.point);
+            Require(other.point.GetValue() == receipt.point.GetValue() && !queue.Owns(other.point),
+                    "Expected equal values on distinct queues");
+            reject(queue, other);
+            reject(foreign, other);
+            std::cout << "Append evidence rejected scene, revision, sequence and foreign queue "
+                         "mismatches\n";
+        }
+
+        void CheckRoutedGroup(const GeometryWorkResult& result, bool compact, EvidenceCase trial,
+                              const AppendInspection* inspection, const rhi::Queue& queue,
+                              size_t mapAttempts)
+        {
+            if (trial == EvidenceCase::Complete)
+            {
+                const auto records = inspection->Reservations(queue, result.publication);
+                Require(result.compact && records.size() == 1 &&
+                            records.front().decision == SceneTestAbi::kWorkEmpty &&
+                            mapAttempts == 6,
+                        "Shuffled evidence not delivered");
+                CheckEvidenceIdentity(*inspection, queue, result.publication);
+                return;
+            }
+            const auto& failure = std::get<SceneSessionError>(result.fixed);
+            Require(failure.kind == SceneSessionErrorKind::InvalidWork && !result.compact &&
+                        (!inspection || !inspection->IsReady()),
+                    "Partial observation escaped");
+            if (trial == EvidenceCase::SwappedRecords)
+            {
+                Require(std::holds_alternative<rhi::RhiError>(failure.cause) && mapAttempts == 3,
+                        "RHI accepted a foreign copy record");
+                return;
+            }
+            const auto& error = std::get<GeometryWorkError>(failure.cause);
+            const bool mapped = trial == EvidenceCase::ShortCopy;
+            const bool shortRange = mapped || trial == EvidenceCase::ShortDeclaration;
+            Require(error.resource == (inspection ? "instanceData"
+                                       : compact  ? "diagnostics"
+                                                  : "fixed") &&
+                        error.field == (mapped ? "mappedBytes" : "readbackBytes") &&
+                        error.actual == (shortRange ? 12u : 0u) && error.expected == 16 &&
+                        mapAttempts == (mapped ? 6u : 0u),
+                    "Incorrect error or mapping count for an incomplete group");
+        }
+
+        void CheckRouting(bool compact, EvidenceCase trial = EvidenceCase::Absent)
         {
             // The test owns the copies and their opaque serials. Never borrow a session's groups.
             rhi::test::TestDevice backend;
@@ -123,11 +223,11 @@ namespace origo::render::test
                 return detail::SceneReadback{
                     index, Take(device.CreateReadbackBuffer(kItemBytes)), kItemBytes, {}};
             };
-            const auto copy = [&](const detail::SceneReadback& target)
+            const auto copy = [&](const detail::SceneReadback& target, uint64_t bytes = kItemBytes)
             {
                 const auto handle = target.buffer.GetHandle();
-                const auto record = Take(
-                    commands.CopyBufferToReadback(source.GetHandle(), handle, {0, 0, kItemBytes}));
+                const auto record =
+                    Take(commands.CopyBufferToReadback(source.GetHandle(), handle, {0, 0, bytes}));
                 Require(!commands.Barrier(handle,
                                           {rhi::PipelineStage::Copy, rhi::Access::CopyWrite},
                                           {rhi::PipelineStage::Host, rhi::Access::HostRead}),
@@ -142,31 +242,18 @@ namespace origo::render::test
             const auto a = copy(reads.probes.front());
             const auto b = copy(*fixed);
             const auto c = copy(extra);
+            const bool record = trial != EvidenceCase::Absent;
+            std::shared_ptr<AppendInspection> inspection;
             if (compact)
             {
                 reads.work.list = destination(12);
                 reads.work.counts = destination(13);
                 reads.work.bucket = destination(14);
                 reads.work.diagnostics = destination(15);
-                const auto list = copy(*reads.work.list);
+                auto list = copy(*reads.work.list);
                 const auto counts = copy(*reads.work.counts);
                 const auto bucket = copy(*reads.work.bucket);
                 const auto diagnostics = copy(*reads.work.diagnostics);
-                if (record)
-                {
-                    reads.work.reservations = destination(16);
-                    const auto evidence = copy(*reads.work.reservations);
-                    Require(!reads.Route(
-                                std::array{evidence, diagnostics, counts, a, bucket, b, list}) &&
-                                reads.work.reservations->record,
-                            "Shuffled reservation missing");
-                    auto swapped = evidence;
-                    swapped.buffer = list.buffer;
-                    Require(!reads.Route(
-                                std::array{list, swapped, diagnostics, counts, a, bucket, b}) &&
-                                !reads.work.reservations->record && reads.work.list->record,
-                            "A swapped reservation buffer was accepted");
-                }
                 const auto otherValid = [&]
                 {
                     return reads.probes.front().record && fixed->record &&
@@ -186,9 +273,37 @@ namespace origo::render::test
                         "Missing work target was claimed");
                 if (record)
                 {
-                    Require(!reads.Route(std::array{list, diagnostics, counts, a, bucket, b}) &&
-                                otherValid() && !reads.work.reservations->record,
-                            "Missing reservations were accepted");
+                    backend.SetReadbackBytes(backend.GetReadbackIds().back(),
+                                             core::Bytes(SceneAbi::WorkDiagnostics{0, 0, 1, 0}));
+                    inspection = std::make_shared<AppendInspection>(CompactOptions{.record = true});
+                    reads.work.inspection = inspection;
+                    auto& output = reads.work.instanceData;
+                    output = destination(16);
+                    const auto bytes = trial == EvidenceCase::ShortCopy ? 12u : 16u;
+                    auto evidence = copy(*output, bytes);
+                    backend.SetReadbackBytes(backend.GetReadbackIds().back(),
+                                             core::Bytes(SceneTestAbi::WorkReservation{
+                                                             SceneTestAbi::kWorkEmpty, 0, 0, 0})
+                                                 .first(bytes));
+                    if (trial == EvidenceCase::ShortDeclaration)
+                    {
+                        output->sizeBytes = 12;
+                    }
+                    if (trial == EvidenceCase::WrongHandle)
+                    {
+                        evidence.buffer = list.buffer;
+                    }
+                    if (trial == EvidenceCase::SwappedRecords)
+                    {
+                        std::swap(evidence.record, list.record);
+                    }
+                    const std::array shuffled{list, diagnostics, counts, a, bucket, b, evidence};
+                    const bool missing = trial == EvidenceCase::Missing;
+                    Require(!reads.Route(std::span{shuffled}.first(shuffled.size() - missing)) &&
+                                otherValid() && reads.work.diagnostics->record &&
+                                output->record.has_value() ==
+                                    (!missing && trial != EvidenceCase::WrongHandle),
+                            "A reservation record was lost or attributed to the wrong target");
                 }
             }
             const auto point = Take(queue.Submit(std::move(commands)));
@@ -217,7 +332,7 @@ namespace origo::render::test
             detail::GeometryWorkObservations::Reservation reservation;
             const auto plan = Take(detail::PlanGeometryWork(
                 {1, 1, 1, 1}, compact ? detail::WorkLayout::Comparison : detail::WorkLayout::Fixed,
-                1, kLimits, kItemBytes, record));
+                1, kLimits, kItemBytes, {.instanceStrideBytes = record ? 16u : 0u}));
             Require(!observations.Reserve(reservation, kView, plan) && reservation.IsGranted(),
                     "Could not reserve one work item");
             const ScenePublishReceipt receipt{1, 1, 1, point, {}, 0, SceneProbeStatus::Submitted};
@@ -225,14 +340,22 @@ namespace origo::render::test
             backend.Complete(point);
             std::vector<GeometryWorkResult> results;
             observations.PrepareResults(point.GetValue(), results);
-            Require(
-                !observations.Deliver(device, results) && results.size() == 1 &&
-                    std::get<GeometryWorkError>(std::get<SceneSessionError>(results[0].fixed).cause)
-                            .resource == (record    ? "reservations"
-                                          : compact ? "diagnostics"
-                                                    : "fixed") &&
-                    !results[0].compact && !backend.GetMapAttempts() && !observations.HasPending(),
-                "Missing work must deliver one observation error without mapping");
+            Require(!observations.Deliver(device, results) && results.size() == 1 &&
+                        !observations.HasPending() &&
+                        results.front().publication.sequence == receipt.sequence,
+                    "Work must settle once with the original identity");
+            const auto& result = results.front();
+            CheckRoutedGroup(result, compact, trial, inspection.get(), queue,
+                             backend.GetMapAttempts());
+            std::cout << "Readback routing: compact=" << compact << " evidence=" << int(trial)
+                      << " maps=" << backend.GetMapAttempts()
+                      << " success=" << result.compact.has_value() << '\n';
+            results.clear();
+            observations.PrepareResults(point.GetValue(), results);
+            detail::GeometryWorkObservations::Reservation retry;
+            Require(results.empty() && !observations.Reserve(retry, kView, plan) &&
+                        retry.IsGranted(),
+                    "Delivery repeated or the group budget was not released");
             Require(std::holds_alternative<rhi::ReadbackBufferMapping>(
                         detail::MapSceneObservation(device, probe, kItemBytes)) &&
                         !backend.HasBackendViolations(),
@@ -273,30 +396,33 @@ namespace origo::render::test
 
             auto Submit(size_t count = 0, bool compact = false, CompactOptions options = {})
             {
-                auto result =
-                    work.Submit(*session, {kView, std::span(requests).first(count), true},
-                                compact ? FixedWorkMode::CompareAll : FixedWorkMode::All, options);
+                const auto before = backend.GetReadbackIds().size();
+                ids.reset();
+                auto result = work.Submit(*session, {kView, std::span(requests).first(count), true},
+                                          compact ? FixedWorkMode::CompareAll : FixedWorkMode::All,
+                                          options, &inspection);
                 const auto* frame = std::get_if<SceneViewReceipt>(&result);
                 if (compact && frame && frame->geometryWorkStatus == Status::Submitted)
                 {
                     const auto capacity = options.capacity.value_or(kFaces);
-                    const size_t copies = 4 + (capacity != 0) + options.record;
-                    const auto ids = backend.GetReadbackIds().last(copies);
-                    const auto raw = capacity ? 2 : 1;
-                    backend.SetReadbackBytes(ids[raw],
+                    const auto probes =
+                        frame->publication.probeStatus == SceneProbeStatus::Submitted ? count : 0;
+                    ids.emplace(backend.GetReadbackIds().subspan(before), probes, compact, options);
+                    backend.SetReadbackBytes(ids->counts,
                                              core::Bytes(SceneAbi::WorkCounts{1, 1, kFaces, 0}));
-                    backend.SetReadbackBytes(ids[raw + 1], core::Bytes(SceneAbi::WorkBucket{
-                                                               kFaces, capacity, kFaces - capacity,
-                                                               capacity < kFaces ? 1u : 0u}));
+                    backend.SetReadbackBytes(ids->bucket, core::Bytes(SceneAbi::WorkBucket{
+                                                              kFaces, capacity, kFaces - capacity,
+                                                              capacity < kFaces ? 1u : 0u}));
                     backend.SetReadbackBytes(
-                        ids[raw + 2],
+                        ids->diagnostics,
                         core::Bytes(SceneAbi::WorkDiagnostics{
                             0, 0, static_cast<uint32_t>(frame->publication.sequence), 0}));
                     if (options.record)
                     {
-                        backend.SetReadbackBytes(ids.back(),
-                                                 core::Bytes(SceneAbi::WorkReservation{
-                                                     SceneAbi::kWorkPassed, 0, kFaces, capacity}));
+                        backend.SetReadbackBytes(
+                            ids->reservations,
+                            core::Bytes(SceneTestAbi::WorkReservation{SceneTestAbi::kWorkPassed, 0,
+                                                                      kFaces, capacity}));
                     }
                 }
                 return result;
@@ -327,6 +453,8 @@ namespace origo::render::test
 
             rhi::test::TestDevice& backend;
             FixedWorkFixture work;
+            std::optional<WorkReadbackIds> ids;
+            std::shared_ptr<const AppendInspection> inspection;
             RenderScene scene = Take(RenderScene::Create({1, 1, 1, kFaces}));
             MaterialId material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
             GeometryId geometry;
@@ -474,13 +602,12 @@ namespace origo::render::test
         {
             rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
             Fixture f(backend, shaders, directory, {kComparisonBytes, 1});
-            const auto reject = [&](size_t target, const auto& value, std::string_view field,
-                                    uint64_t actual, uint64_t expected)
+            const auto reject = [&](uint64_t WorkReadbackIds::* target, const auto& value,
+                                    std::string_view field, uint64_t actual, uint64_t expected)
             {
                 const auto receipt = Take(f.Submit(1, true)).publication;
-                const auto ids = backend.GetReadbackIds().last(6);
-                f.ScriptProbe(receipt, ids.front());
-                backend.SetReadbackBytes(ids[target], core::Bytes(value));
+                f.ScriptProbe(receipt, f.ids->firstProbe);
+                backend.SetReadbackBytes(f.ids.value().*target, core::Bytes(value));
                 backend.Complete(receipt.point);
                 const auto result = f.session->Poll();
                 const auto& group = result.geometryWork.at(0);
@@ -497,15 +624,113 @@ namespace origo::render::test
                 std::cout << "Expected work error " << error.resource << '.' << error.field
                           << " actual=" << error.actual << " expected=" << error.expected << '\n';
             };
-            reject(5, SceneAbi::WorkDiagnostics{0, 0, 1, 1}, "sequence", 0x100000001ull, 1);
-            reject(3, SceneAbi::WorkCounts{1, 2, 6, 0}, "passedInstances", 2, 1);
-            reject(3, SceneAbi::WorkCounts{1, 1, 7, 0}, "requestedCount", 7, 6);
-            reject(4, SceneAbi::WorkBucket{5, 5, 0, 0}, "requestedCount", 5, 6);
-            reject(4, SceneAbi::WorkBucket{6, 0xffffffffu, 0, 0}, "effectiveCount", 0xffffffffu, 6);
-            reject(4, SceneAbi::WorkBucket{6, 6, 1, 0}, "droppedCount", 1, 0);
-            reject(4, SceneAbi::WorkBucket{6, 6, 0, 1}, "overflow", 1, 0);
-            reject(5, SceneAbi::WorkDiagnostics{2, 0, 8, 0}, "numericFallbacks", 2, 1);
-            reject(5, SceneAbi::WorkDiagnostics{0, 1, 9, 0}, "invalidWorkItems", 1, 0);
+            reject(&WorkReadbackIds::diagnostics, SceneAbi::WorkDiagnostics{0, 0, 1, 1}, "sequence",
+                   0x100000001ull, 1);
+            reject(&WorkReadbackIds::counts, SceneAbi::WorkCounts{1, 2, 6, 0}, "passedInstances", 2,
+                   1);
+            reject(&WorkReadbackIds::counts, SceneAbi::WorkCounts{1, 1, 7, 0}, "requestedCount", 7,
+                   6);
+            reject(&WorkReadbackIds::bucket, SceneAbi::WorkBucket{5, 5, 0, 0}, "requestedCount", 5,
+                   6);
+            reject(&WorkReadbackIds::bucket, SceneAbi::WorkBucket{6, 0xffffffffu, 0, 0},
+                   "effectiveCount", 0xffffffffu, 6);
+            reject(&WorkReadbackIds::bucket, SceneAbi::WorkBucket{6, 6, 1, 0}, "droppedCount", 1,
+                   0);
+            reject(&WorkReadbackIds::bucket, SceneAbi::WorkBucket{6, 6, 0, 1}, "overflow", 1, 0);
+            reject(&WorkReadbackIds::diagnostics, SceneAbi::WorkDiagnostics{2, 0, 8, 0},
+                   "numericFallbacks", 2, 1);
+            reject(&WorkReadbackIds::diagnostics, SceneAbi::WorkDiagnostics{0, 1, 9, 0},
+                   "invalidWorkItems", 1, 0);
+            f.Close();
+        }
+
+        void CheckRetainedList(const SceneShaderArtifacts& shaders,
+                               const std::filesystem::path& directory)
+        {
+            rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
+            Fixture f(backend, shaders, directory, {kComparisonBytes, 1});
+            const auto list = f.work.CreateList(kFaces);
+            const CompactOptions initialize{.retained = list};
+            const CompactOptions preserve{.retained = list, .preserve = true};
+            const auto reject = [&](const CompactOptions& options)
+            {
+                const auto attempts = backend.GetBeginAttempts();
+                const auto sequence = f.session->GetState().sequence;
+                try
+                {
+                    static_cast<void>(f.Submit(0, true, options));
+                }
+                catch (const std::runtime_error&)
+                {
+                    Require(attempts == backend.GetBeginAttempts() &&
+                                sequence == f.session->GetState().sequence,
+                            "Invalid list reuse reached recording");
+                    return;
+                }
+                Require(false, "Invalid retained list accepted");
+            };
+            reject(preserve);
+            const auto first = Take(f.Submit(0, true, initialize)).publication;
+            reject(preserve);
+            backend.Complete(first.point);
+            Require(f.session->Poll().geometryWork.at(0).compact.has_value(),
+                    "Retained list initialization failed");
+            reject(initialize);
+            reject({.capacity = kFaces - 1, .retained = list, .preserve = true});
+            const auto next = Take(f.Submit(0, true, preserve)).publication;
+            backend.Complete(next.point);
+            Require(next.sequence == first.sequence + 1 &&
+                        f.session->Poll().geometryWork.at(0).compact.has_value(),
+                    "Completed list could not be reused");
+            f.Close();
+            std::cout
+                << "Retained list rejected undefined, pending, reinitialized and resized storage\n";
+        }
+
+        void CheckGuardErrors(const SceneShaderArtifacts& shaders,
+                              const std::filesystem::path& directory)
+        {
+            rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
+            Fixture f(backend, shaders, directory, {176, 1});
+            // Independent literal values catch coordinated changes to the shared shader constants.
+            constexpr std::array words{0x13579bdfu, 0x2468ace0u, 0x76543210u, 0x11223344u};
+            constexpr std::array fields{"guard.instanceSlot", "guard.sectionIndex",
+                                        "guard.instanceGeneration", "guard.geometryGeneration"};
+            for (size_t i = 0; i <= words.size(); ++i)
+            {
+                auto data = words;
+                if (i < words.size())
+                {
+                    data[i] = 0;
+                }
+                const auto receipt =
+                    Take(f.Submit(1, true, {.capacity = 0, .record = true, .guard = true}))
+                        .publication;
+                f.ScriptProbe(receipt, f.ids->firstProbe);
+                backend.SetReadbackBytes(f.ids->list, core::Bytes(data));
+                backend.Complete(receipt.point);
+                const auto result = f.session->Poll();
+                const auto& group = result.geometryWork.at(0);
+                Require(group.publication.sequence == receipt.sequence &&
+                            Take(result.probes.at(0).value).material == f.material &&
+                            f.session->Poll().geometryWork.empty(),
+                        "Guard damaged independent delivery");
+                if (i == words.size())
+                {
+                    const auto& queue = backend.GetDevice().GetGraphicsQueue();
+                    Require(group.compact && group.compact->list.empty() && f.inspection &&
+                                f.inspection->Reservations(queue, receipt).size() == 1,
+                            "Valid zero-capacity guard or evidence lost");
+                    continue;
+                }
+                const auto error =
+                    std::get<GeometryWorkError>(std::get<SceneSessionError>(group.fixed).cause);
+                Require(!group.compact && !f.inspection->IsReady() && error.resource == "list" &&
+                            error.field == fields[i] && !error.actual && error.expected == words[i],
+                        "Guard diagnostic did not report the changed word");
+                std::cout << "Expected guard error: " << error.field << " actual=" << error.actual
+                          << " expected=" << error.expected << '\n';
+            }
             f.Close();
         }
 
@@ -545,6 +770,10 @@ namespace origo::render::test
                 };
                 reject();
                 const auto first = Take(f.Submit(0, true, zero)).publication;
+                const auto evidence = f.inspection;
+                const auto& queue = backend.GetDevice().GetGraphicsQueue();
+                Require(bool(evidence) == record && (!evidence || !evidence->IsReady()),
+                        "Premature zero-capacity evidence");
                 Require(first.sequence == 1 && first.uploadBytes &&
                             backend.GetReadbackIds().size() == (record ? 5u : 4u),
                         "Corrected capacity must publish the original edits");
@@ -553,7 +782,7 @@ namespace origo::render::test
                 const auto dispatches = backend.GetDispatchAttempts();
                 {
                     const auto full = Take(f.Submit(0, true, zero));
-                    Require(full.geometryWorkStatus == Status::BudgetFull &&
+                    Require(!f.inspection && full.geometryWorkStatus == Status::BudgetFull &&
                                 backend.GetReadbackIds().size() == (record ? 5u : 4u) &&
                                 backend.GetDispatchAttempts() == dispatches + 5 &&
                                 full.raster.draws == kFaces,
@@ -562,19 +791,22 @@ namespace origo::render::test
                 }
                 const auto polled = f.session->Poll();
                 const auto& compact = polled.geometryWork.at(0).compact.value();
+                const auto records = evidence ? evidence->Reservations(queue, first)
+                                              : std::span<const WorkReservation>{};
                 Require(polled.geometryWork.size() == 1 && compact.observedSequence == 1 &&
                             compact.list.empty() && compact.requestedCount == 6 &&
                             !compact.effectiveCount && compact.droppedCount == 6 &&
                             compact.overflow == 1 &&
-                            compact.reservations.size() == (record ? 1u : 0u),
+                            (!record || (records.size() == 1 && !records.front().writtenSections)),
                         "Zero capacity was confused with an absent observation");
                 const auto third = Take(f.Submit(1, true, zero)).publication;
-                const auto ids = backend.GetReadbackIds().last(record ? 6 : 5);
-                f.ScriptProbe(third, ids.front());
-                backend.FailReadback(ids.back(), rhi::RhiErrorKind::Backend);
+                f.ScriptProbe(third, f.ids->firstProbe);
+                backend.FailReadback(record ? f.ids->reservations : f.ids->diagnostics,
+                                     rhi::RhiErrorKind::Backend);
                 backend.Complete(third.point);
                 const auto failed = f.session->Poll();
-                Require(!failed.geometryWork.at(0).compact &&
+                Require((!f.inspection || !f.inspection->IsReady()) &&
+                            !failed.geometryWork.at(0).compact &&
                             std::holds_alternative<SceneSessionError>(
                                 failed.geometryWork.at(0).fixed) &&
                             Take(failed.probes.at(0).value).material == f.material &&
@@ -602,23 +834,27 @@ namespace origo::render::test
                     const auto first = Take(f.Submit(0, true, options)).publication;
                     backend.Complete(first.point);
                     const auto result = f.session->Poll();
-                    const auto& compact = *result.geometryWork.at(0).compact;
+                    const auto& compact = result.geometryWork.at(0).compact.value();
+                    const auto& queue = backend.GetDevice().GetGraphicsQueue();
+                    Require(f.inspection != nullptr, "Missing reservation evidence");
+                    const auto records = f.inspection->Reservations(queue, first);
                     Require(compact.effectiveCount == 2 && compact.droppedCount == 4 &&
-                                compact.overflow && compact.reservations.at(0).writtenSections == 2,
+                                compact.overflow && records.size() == 1 &&
+                                records.front().writtenSections == 2,
                             "Valid truncation rejected");
                     for (const auto bucket :
                          {SceneAbi::WorkBucket{6, 3, 3, 1}, SceneAbi::WorkBucket{6, 2, 3, 1},
                           SceneAbi::WorkBucket{6, 2, 4, 0}, SceneAbi::WorkBucket{6, 2, 4, 2}})
                     {
                         const auto receipt = Take(f.Submit(0, true, options)).publication;
-                        backend.SetReadbackBytes(backend.GetReadbackIds().last(6)[3],
-                                                 core::Bytes(bucket));
+                        backend.SetReadbackBytes(f.ids->bucket, core::Bytes(bucket));
                         backend.Complete(receipt.point);
                         const auto bad = f.session->Poll();
                         const auto& group = bad.geometryWork.at(0);
                         const auto error = std::get<GeometryWorkError>(
                             std::get<SceneSessionError>(group.fixed).cause);
-                        Require(!group.compact && error.resource == "bucket",
+                        Require(!group.compact && !f.inspection->IsReady() &&
+                                    error.resource == "bucket",
                                 "Corrupt truncation accepted");
                         std::cout << "Expected truncated " << error.field
                                   << " actual=" << error.actual << " expected=" << error.expected
@@ -854,7 +1090,14 @@ namespace origo::render::test
                                 const std::filesystem::path& testShaders)
     {
         CheckWorkPlan();
-        CheckRouting(true, true);
+        for (auto trial : {EvidenceCase::Complete, EvidenceCase::Missing, EvidenceCase::WrongHandle,
+                           EvidenceCase::SwappedRecords, EvidenceCase::ShortDeclaration,
+                           EvidenceCase::ShortCopy})
+        {
+            CheckRouting(true, trial);
+        }
+        CheckRetainedList(shaders, testShaders);
+        CheckGuardErrors(shaders, testShaders);
         CheckTruncatedObservations(shaders, testShaders);
         CheckObservationValidation(shaders, testShaders);
         CheckFixtureFailure(shaders, testShaders);

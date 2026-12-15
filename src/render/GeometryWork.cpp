@@ -15,130 +15,140 @@ namespace origo::render::detail
         constexpr auto kFull = rg::WriteCoverage::FullOverwrite;
         constexpr auto kStorage = rhi::BufferUsage::ShaderReadWrite | rhi::BufferUsage::CopySource;
         constexpr auto kOutput = rhi::DescriptorKind::StructuredBufferUav;
-
         constexpr uint32_t kStride = sizeof(SceneAbi::WorkItem);
         static_assert(sizeof(SceneAbi::WorkCounts) == kStride &&
-                      sizeof(SceneAbi::WorkDiagnostics) == kStride &&
-                      sizeof(SceneAbi::WorkReservation) == kStride);
+                      sizeof(SceneAbi::WorkDiagnostics) == kStride);
 
-        struct CompactOutputs
+        struct CompactBuffers
         {
             rg::BufferVersion list;
             rg::BufferVersion counts;
-            rg::BufferVersion bucket;
             rg::BufferVersion diagnostics;
-            std::optional<rg::BufferVersion> reservations;
+            std::optional<rg::BufferVersion> instanceData;
         };
 
-        CompactOutputs AddCompactPasses(rg::Graph& graph, ScenePasses& passes,
-                                        const PreparedSceneView& view, const GeometryWork& work,
-                                        std::vector<rg::ImportBinding>& imports)
+        CompactBuffers ClearCompact(rg::Graph& graph, ScenePasses& passes,
+                                    std::vector<rg::ImportBinding>& imports,
+                                    const CompactGeometryWork& programs,
+                                    const GeometryWorkPlan& plan)
         {
-            const auto& plan = work.plan;
-            const auto programs = *work.compact;
-            const rhi::BufferRange reservationRange{0, plan.reservationBytes};
-            const rhi::BufferRange listRange{0, plan.listBytes};
-            const rhi::BufferRange countsRange{0, plan.countsBytes};
-            const rhi::BufferRange diagnosticsRange{0, plan.diagnosticsBytes};
-            const rhi::BufferRange bucketRange{0, plan.bucketBytes};
-            const auto reset = graph.AddPass("Clear compact work", rg::PassKind::Compute);
             using Clear = SceneAbi::ClearCompactIndices;
-            using Append = SceneAbi::AppendWorkIndices;
-            std::vector<rg::ViewBinding> clearViews;
-            const auto initialize =
-                [&](rg::BufferVersion input, rhi::BufferRange range, uint32_t offset)
+            const auto pass = graph.AddPass("Clear compact work", rg::PassKind::Compute);
+            std::vector<rg::ViewBinding> views;
+            const auto initialize = [&](rg::BufferVersion input, uint64_t bytes, uint32_t offset,
+                                        uint32_t stride = kStride)
             {
-                const auto write = graph.Write(reset, input, kUav, range, kFull);
-                clearViews.push_back({write.token, kOutput, offset, range, kStride});
+                const rhi::BufferRange range{0, bytes};
+                const auto write = graph.Write(pass, input, kUav, range, kFull);
+                views.push_back({write.token, kOutput, offset, range, stride});
                 return write.version;
             };
-            const auto storageFor =
-                [&](const char* name, rhi::BufferRange range, rhi::BufferUsage usage = kStorage)
+            const auto storage =
+                [&](const char* name, uint64_t bytes, rhi::BufferUsage usage = kStorage)
+            { return graph.CreateBuffer(name, {bytes, rhi::MemoryUsage::GpuOnly, usage}); };
+            auto list = [&]
             {
-                return graph.CreateBuffer(name,
-                                          {range.sizeBytes, rhi::MemoryUsage::GpuOnly, usage});
-            };
-            auto initialList = [&]
-            {
-                if (!work.retained)
+                if (!programs.list)
                 {
-                    return storageFor("Compact work", listRange);
+                    return storage("Compact work", plan.listBytes);
                 }
-                auto& owner = *work.retained;
-                auto version = graph.ImportBuffer("Retained compact work", owner.buffer.GetHandle(),
-                                                  owner.desc, owner.state.GetSnapshot());
-                rg::AddImportBinding(imports, {version.GetResourceIndex(), owner.state});
+                const auto& input = *programs.list;
+                auto version = graph.ImportBuffer("Imported compact work", input.handle, input.desc,
+                                                  input.state->GetSnapshot());
+                rg::AddImportBinding(imports, {version.GetResourceIndex(), *input.state});
                 return version;
             }();
-            const bool preserve = work.retained && work.retained->state.GetLastUse();
-            if (!preserve)
+            const bool clearList = !programs.list || programs.list->initialize;
+            if (clearList)
             {
-                initialList = initialize(initialList, listRange, offsetof(Clear, items));
+                list = initialize(list, plan.listBytes, offsetof(Clear, items));
             }
-            const auto zero = initialize(
-                storageFor("Work counts", countsRange, kStorage | rhi::BufferUsage::ShaderRead),
-                countsRange, offsetof(Clear, counts));
-            const auto cleared = initialize(storageFor("Work diagnostics", diagnosticsRange),
-                                            diagnosticsRange, offsetof(Clear, diagnostics));
-            std::optional<rg::BufferVersion> reservations;
-            if (plan.reservationBytes)
-            {
-                reservations = initialize(storageFor("Work reservations", reservationRange),
-                                          reservationRange, offsetof(Clear, reservations));
-            }
-            const auto clearEntries = preserve ? 0u : plan.listEntries;
-            const auto slots = reservations ? plan.instances : 0u;
-            const auto clearGroups = PlanSceneDispatch(std::max({1u, clearEntries, slots})).groupsX;
-            passes.Add(clearViews.size(),
-                       {reset, rg::ComputeCallback{
-                                   [pipeline = programs.clear, clearGroups, clearEntries, slots,
-                                    guard = plan.guard, clearViews](rg::ComputeContext& context)
-                                   {
-                                       const Clear clearPush{.capacity = clearEntries,
-                                                             .instanceCapacity = slots,
-                                                             .guard = guard ? 1u : 0u};
-                                       static_cast<void>(context.Dispatch(
-                                           pipeline, {clearGroups, 1, 1},
-                                           {.push = core::Bytes(clearPush), .views = clearViews},
-                                           "Clear compact work"));
-                                   }}});
-
-            const auto append = graph.AddPass("Append work", rg::PassKind::Compute);
-            const auto command = view.Read(graph, append, kCompute, kCompute);
-            std::vector<rg::ViewBinding> appendViews;
-            const auto update =
-                [&](rg::BufferVersion input, rhi::BufferRange range, uint32_t offset)
-            {
-                const auto write = graph.ReadWrite(append, input, kUav, range);
-                appendViews.push_back({write.token, kOutput, offset, range, kStride});
-                return write.version;
-            };
-            const auto list = update(initialList, listRange, offsetof(Append, items));
-            const auto counts = update(zero, countsRange, offsetof(Append, counts));
+            const auto counts = initialize(
+                storage("Work counts", plan.countsBytes, kStorage | rhi::BufferUsage::ShaderRead),
+                plan.countsBytes, offsetof(Clear, counts));
             const auto diagnostics =
-                update(cleared, diagnosticsRange, offsetof(Append, diagnostics));
-            if (reservations)
+                initialize(storage("Work diagnostics", plan.diagnosticsBytes),
+                           plan.diagnosticsBytes, offsetof(Clear, diagnostics));
+            const auto& inspection = programs.inspection;
+            std::optional<rg::BufferVersion> instanceData;
+            if (plan.instanceDataBytes)
             {
-                reservations =
-                    update(*reservations, reservationRange, offsetof(Append, reservations));
+                instanceData = initialize(storage("Work instance data", plan.instanceDataBytes),
+                                          plan.instanceDataBytes, offsetof(Clear, instanceData),
+                                          plan.inspection.instanceStrideBytes);
             }
-            passes.Add(appendViews.size(),
-                       {append, rg::ComputeCallback{
-                                    [pipeline = programs.append, command,
-                                     groups = PlanSceneDispatch(plan.instances).groupsX,
-                                     frustum = work.frustumCulling, capacity = plan.capacity,
-                                     invalid = work.invalidSlot.value_or(plan.instances),
-                                     appendViews](rg::ComputeContext& context)
-                                    {
-                                        const Append appendPush{.frustumCulling = frustum ? 1u : 0u,
-                                                                .capacity = capacity,
-                                                                .invalidSlot = invalid};
-                                        static_cast<void>(command.Dispatch(
-                                            context, pipeline, {groups, 1, 1},
-                                            core::Bytes(appendPush), appendViews, "Append work"));
-                                    }}});
+            const auto entries = clearList ? plan.listEntries : 0u;
+            const auto slots = instanceData ? plan.instances : 0u;
+            const auto groups = PlanSceneDispatch(std::max({1u, entries, slots})).groupsX;
+            passes.Add(views.size(),
+                       {pass, rg::ComputeCallback{
+                                  [pipeline = programs.clear, groups, entries, slots,
+                                   parameter = inspection ? inspection->clearParameter : 0u,
+                                   views](rg::ComputeContext& context)
+                                  {
+                                      const Clear push{.capacity = entries,
+                                                       .instanceCapacity = slots,
+                                                       .inspectionParameter = parameter};
+                                      static_cast<void>(context.Dispatch(
+                                          pipeline, {groups, 1, 1},
+                                          {.push = core::Bytes(push), .views = views},
+                                          "Clear compact work"));
+                                  }}});
+            return {list, counts, diagnostics, instanceData};
+        }
 
-            // The reservation count alone is not a completion signal for list writes.
+        CompactBuffers AppendCompact(rg::Graph& graph, ScenePasses& passes,
+                                     const PreparedSceneView& view, const GeometryWork& work,
+                                     CompactBuffers buffers)
+        {
+            using Append = SceneAbi::AppendWorkIndices;
+            const auto& plan = work.plan;
+            const auto& programs = *work.compact;
+            const auto& inspection = programs.inspection;
+            const auto pass = graph.AddPass("Append work", rg::PassKind::Compute);
+            const auto command = view.Read(graph, pass, kCompute, kCompute);
+            std::vector<rg::ViewBinding> views;
+            const auto update = [&](rg::BufferVersion& buffer, uint64_t bytes, uint32_t offset,
+                                    uint32_t stride = kStride)
+            {
+                const rhi::BufferRange range{0, bytes};
+                const auto write = graph.ReadWrite(pass, buffer, kUav, range);
+                views.push_back({write.token, kOutput, offset, range, stride});
+                buffer = write.version;
+            };
+            update(buffers.list, plan.listBytes, offsetof(Append, items));
+            update(buffers.counts, plan.countsBytes, offsetof(Append, counts));
+            update(buffers.diagnostics, plan.diagnosticsBytes, offsetof(Append, diagnostics));
+            if (buffers.instanceData)
+            {
+                update(*buffers.instanceData, plan.instanceDataBytes,
+                       offsetof(Append, instanceData), plan.inspection.instanceStrideBytes);
+            }
+            passes.Add(views.size(),
+                       {pass, rg::ComputeCallback{
+                                  [pipeline = programs.append, command,
+                                   groups = PlanSceneDispatch(plan.instances).groupsX,
+                                   frustum = work.frustumCulling, capacity = plan.capacity,
+                                   parameter = inspection ? inspection->appendParameter : 0u,
+                                   views](rg::ComputeContext& context)
+                                  {
+                                      const Append push{.frustumCulling = frustum ? 1u : 0u,
+                                                        .capacity = capacity,
+                                                        .inspectionParameter = parameter};
+                                      static_cast<void>(command.Dispatch(
+                                          context, pipeline, {groups, 1, 1}, core::Bytes(push),
+                                          views, "Append work"));
+                                  }}});
+            return buffers;
+        }
+
+        // The reservation count alone is not a completion signal for list writes.
+        rg::BufferVersion FinalizeCompact(rg::Graph& graph, ScenePasses& passes,
+                                          const GeometryWork& work, rg::BufferVersion counts)
+        {
+            const auto& plan = work.plan;
+            const rhi::BufferRange countsRange{0, plan.countsBytes};
+            const rhi::BufferRange bucketRange{0, plan.bucketBytes};
             const auto finish = graph.AddPass("Finalize work", rg::PassKind::Compute);
             const auto raw =
                 graph.Read(finish, counts, {rg::Usage::ShaderResource, kCompute}, countsRange);
@@ -146,25 +156,40 @@ namespace origo::render::detail
                 "Work bucket", {plan.bucketBytes, rhi::MemoryUsage::GpuOnly, kStorage});
             const auto bucket = graph.Write(finish, storage, kUav, bucketRange, kFull);
             using Finalize = SceneAbi::FinalizeWorkIndices;
-            const std::array finalViews{
-                rg::ViewBinding{raw, rhi::DescriptorKind::StructuredBufferSrv,
-                                offsetof(Finalize, counts), countsRange,
-                                sizeof(SceneAbi::WorkCounts)},
-                rg::ViewBinding{bucket.token, kOutput, offsetof(Finalize, bucket), bucketRange,
-                                sizeof(SceneAbi::WorkBucket)}};
-            passes.Add(finalViews.size(),
+            const std::array views{rg::ViewBinding{raw, rhi::DescriptorKind::StructuredBufferSrv,
+                                                   offsetof(Finalize, counts), countsRange,
+                                                   sizeof(SceneAbi::WorkCounts)},
+                                   rg::ViewBinding{bucket.token, kOutput,
+                                                   offsetof(Finalize, bucket), bucketRange,
+                                                   sizeof(SceneAbi::WorkBucket)}};
+            passes.Add(views.size(),
                        {finish, rg::ComputeCallback{
-                                    [pipeline = programs.finalize, capacity = plan.capacity,
-                                     finalViews](rg::ComputeContext& context)
+                                    [pipeline = work.compact->finalize, capacity = plan.capacity,
+                                     views](rg::ComputeContext& context)
                                     {
                                         const Finalize push{.capacity = capacity};
                                         static_cast<void>(context.Dispatch(
                                             pipeline, {1, 1, 1},
-                                            {.push = core::Bytes(push), .views = finalViews},
+                                            {.push = core::Bytes(push), .views = views},
                                             "Finalize work"));
                                     }}});
-            return {list, counts, bucket.version, diagnostics, reservations};
+            return bucket.version;
         }
+    }
+
+    std::variant<GeometryWorkPlan, GeometryWorkError>
+    GeometryWork::Plan(const SceneDesc& scene, const SceneStorageLimits& limits,
+                       uint64_t maxBufferBytes) const
+    {
+        if (!compact)
+        {
+            return PlanGeometryWork(scene, WorkLayout::Fixed, 0, limits, maxBufferBytes);
+        }
+        const auto capacity = compact->capacity.value_or(scene.materialMapCapacity);
+        const auto inspection =
+            compact->inspection ? compact->inspection->layout : WorkInspectionLayout{};
+        return PlanGeometryWork(scene, WorkLayout::Comparison, capacity, limits, maxBufferBytes,
+                                inspection);
     }
 
     std::optional<rhi::RhiError>
@@ -172,12 +197,18 @@ namespace origo::render::detail
                             ScenePasses& passes, SceneReadbackCopies& copies, rhi::Device& device,
                             const PreparedSceneView& view) const
     {
-        const auto reference =
-            fixed.AddPasses(graph, passes, view, plan.fixedBytes, frustumCulling);
-        std::optional<CompactOutputs> outputs;
-        if (compact)
+        std::optional<rg::BufferVersion> reference;
+        if (plan.GeneratesFixed())
         {
-            outputs = AddCompactPasses(graph, passes, view, *this, imports);
+            reference = fixed.AddPasses(graph, passes, view, plan.fixedBytes, frustumCulling);
+        }
+        std::optional<CompactBuffers> outputs;
+        std::optional<rg::BufferVersion> bucket;
+        if (plan.GeneratesCompact())
+        {
+            auto cleared = ClearCompact(graph, passes, imports, *compact, plan);
+            outputs = AppendCompact(graph, passes, view, *this, cleared);
+            bucket = FinalizeCompact(graph, passes, *this, outputs->counts);
         }
         if (!readback)
         {
@@ -201,10 +232,13 @@ namespace origo::render::detail
             destination.emplace(std::get<SceneReadback>(std::move(target)));
             return {};
         };
-        if (auto error = copy(work.fixed, reference, plan.fixedBytes, "Fixed work readback",
-                              "Copy fixed work"))
+        if (reference)
         {
-            return error;
+            if (auto error = copy(work.fixed, *reference, plan.fixedBytes, "Fixed work readback",
+                                  "Copy fixed work"))
+            {
+                return error;
+            }
         }
         if (!outputs)
         {
@@ -220,8 +254,8 @@ namespace origo::render::detail
         {
             return error;
         }
-        if (auto error = copy(work.bucket, outputs->bucket, plan.bucketBytes,
-                              "Work bucket readback", "Copy work bucket"))
+        if (auto error = copy(work.bucket, *bucket, plan.bucketBytes, "Work bucket readback",
+                              "Copy work bucket"))
         {
             return error;
         }
@@ -230,10 +264,11 @@ namespace origo::render::detail
         {
             return error;
         }
-        if (outputs->reservations)
+        work.inspection = compact->inspection;
+        if (outputs->instanceData)
         {
-            return copy(work.reservations, *outputs->reservations, plan.reservationBytes,
-                        "Work reservations readback", "Copy work reservations");
+            return copy(work.instanceData, *outputs->instanceData, plan.instanceDataBytes,
+                        "Work instance data readback", "Copy work instance data");
         }
         return {};
     }

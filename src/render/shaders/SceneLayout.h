@@ -73,21 +73,6 @@ namespace SceneAbi
         ORIGO_SCENE_UINT geometryGeneration;
     };
 
-    static const ORIGO_SCENE_UINT kWorkEmpty = 1;
-    static const ORIGO_SCENE_UINT kWorkDisabled = 2;
-    static const ORIGO_SCENE_UINT kWorkInvalid = 3;
-    static const ORIGO_SCENE_UINT kWorkCulled = 4;
-    static const ORIGO_SCENE_UINT kWorkPassed = 5;
-    static const ORIGO_SCENE_UINT kWorkFallback = 6;
-
-    ORIGO_SCENE_SHARED(WorkReservation)
-    {
-        ORIGO_SCENE_UINT decision;
-        ORIGO_SCENE_UINT reservationBase;
-        ORIGO_SCENE_UINT requestedSections;
-        ORIGO_SCENE_UINT writtenSections;
-    };
-
     ORIGO_SCENE_SHARED(WorkCounts)
     {
         ORIGO_SCENE_UINT testedInstances;
@@ -203,9 +188,9 @@ namespace SceneAbi
         ORIGO_SCENE_UINT counts;
         ORIGO_SCENE_UINT diagnostics;
         ORIGO_SCENE_UINT capacity;
-        ORIGO_SCENE_UINT reservations;
+        ORIGO_SCENE_UINT instanceData;
         ORIGO_SCENE_UINT instanceCapacity;
-        ORIGO_SCENE_UINT guard;
+        ORIGO_SCENE_UINT inspectionParameter;
         ORIGO_SCENE_UINT padding;
     };
 
@@ -216,8 +201,8 @@ namespace SceneAbi
         ORIGO_SCENE_UINT diagnostics;
         ORIGO_SCENE_UINT frustumCulling;
         ORIGO_SCENE_UINT capacity;
-        ORIGO_SCENE_UINT reservations;
-        ORIGO_SCENE_UINT invalidSlot;
+        ORIGO_SCENE_UINT instanceData;
+        ORIGO_SCENE_UINT inspectionParameter;
         ORIGO_SCENE_UINT padding;
     };
 

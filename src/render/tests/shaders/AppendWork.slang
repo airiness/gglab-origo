@@ -7,7 +7,7 @@ ConstantBuffer<SceneAbi::SceneViewConstants> view : register(b0, space1);
 [[vk::push_constant]]
 ConstantBuffer<SceneAbi::AppendWorkIndices> indices : register(b1, space1);
 
-uint reserveWork(uint slot, inout SceneAbi::WorkReservation record)
+uint reserveWork(uint slot, inout SceneTestAbi::WorkReservation record)
 {
     let scene = view.scene;
     let instances =
@@ -15,25 +15,26 @@ uint reserveWork(uint slot, inout SceneAbi::WorkReservation record)
     var instance = instances[slot];
 #if defined(ORIGO_RECORD_RESERVATIONS)
     // Corrupt only the local input to exercise the real range check.
-    if (slot == indices.invalidSlot)
+    let invalidSlot = indices.inspectionParameter;
+    if (slot == invalidSlot)
     {
         instance.geometrySlot = scene.geometryCapacity;
     }
 #endif
     if (instance.generation == 0)
     {
-        return SceneAbi::kWorkEmpty;
+        return SceneTestAbi::kWorkEmpty;
     }
     if ((instance.flags & SceneAbi::kRasterEnabled) == 0)
     {
-        return SceneAbi::kWorkDisabled;
+        return SceneTestAbi::kWorkDisabled;
     }
 
     let counts = OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkCounts>(indices.counts);
     if (instance.geometrySlot >= scene.geometryCapacity)
     {
         InterlockedAdd(counts[0].invalidInputs, 1);
-        return SceneAbi::kWorkInvalid;
+        return SceneTestAbi::kWorkInvalid;
     }
     let geometries =
         OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::GeometryRecord>(scene.geometries);
@@ -44,21 +45,21 @@ uint reserveWork(uint slot, inout SceneAbi::WorkReservation record)
         n > scene.materialMapCapacity - instance.materialMapBase)
     {
         InterlockedAdd(counts[0].invalidInputs, 1);
-        return SceneAbi::kWorkInvalid;
+        return SceneTestAbi::kWorkInvalid;
     }
     InterlockedAdd(counts[0].testedInstances, 1);
-    uint outcome = SceneAbi::kWorkPassed;
+    uint outcome = SceneTestAbi::kWorkPassed;
     if (indices.frustumCulling != 0)
     {
         let decision = ObjectFrustum::Test(view.worldToClip, instance.objectToWorld,
                                            geometry.boundsMin.xyz, geometry.boundsMax.xyz);
         if (decision == ObjectFrustum::Decision.Reject)
         {
-            return SceneAbi::kWorkCulled;
+            return SceneTestAbi::kWorkCulled;
         }
         if (decision == ObjectFrustum::Decision.Fallback)
         {
-            outcome = SceneAbi::kWorkFallback;
+            outcome = SceneTestAbi::kWorkFallback;
             let diagnostics = OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkDiagnostics>(
                 indices.diagnostics);
             InterlockedAdd(diagnostics[0].numericFallbacks, 1);
@@ -103,12 +104,12 @@ void appendWork(uint3 thread: SV_DispatchThreadID)
     {
         return;
     }
-    SceneAbi::WorkReservation record = (SceneAbi::WorkReservation)0;
+    SceneTestAbi::WorkReservation record = (SceneTestAbi::WorkReservation)0;
     let decision = reserveWork(thread.x, record);
 #if defined(ORIGO_RECORD_RESERVATIONS)
     record.decision = decision;
-    let records =
-        OrigoBindless::ResolveStructuredUavUniform<SceneAbi::WorkReservation>(indices.reservations);
+    let records = OrigoBindless::ResolveStructuredUavUniform<SceneTestAbi::WorkReservation>(
+        indices.instanceData);
     records[thread.x] = record;
 #endif
 }

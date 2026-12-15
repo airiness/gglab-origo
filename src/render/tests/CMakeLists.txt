@@ -60,7 +60,8 @@ endif()
 
 if(TARGET origo_render_session)
     add_library(origo_render_work_test_support STATIC FixedWorkFixture.cpp FrustumReference.cpp
-        CompactWorkReference.cpp WorkReservations.cpp)
+        CompactWorkReference.cpp WorkReservations.cpp AppendInspection.cpp AppendInspection.h
+        WorkGraphChecks.cpp WorkGraphChecks.h)
     target_sources(origo_render_work_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
         FILES support/include/origo/render/test/FixedWorkFixture.h
               support/include/origo/render/test/FrustumReference.h)
@@ -72,6 +73,7 @@ if(TARGET origo_render_session)
     origo_source_tree(origo_render_work_test_support .)
 else()
     origo_exclude_sources(FixedWorkFixture.cpp FrustumReference.cpp CompactWorkReference.cpp WorkReservations.cpp
+        AppendInspection.cpp AppendInspection.h WorkGraphChecks.cpp WorkGraphChecks.h
         support/include/origo/render/test/FrustumReference.h
         support/include/origo/render/test/FixedWorkFixture.h)
 endif()
@@ -126,7 +128,7 @@ endif()
 if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         AND "spirv_1_6" IN_LIST sceneShaderProfiles)
     add_executable(render-scene-session SceneSessionTests.cpp SceneObservationTests.cpp
-        SceneObservationTests.h consumer/GeometryFixture.h)
+        SceneObservationTests.h WorkReadbackIds.h consumer/GeometryFixture.h)
     target_include_directories(render-scene-session PRIVATE ..)
     target_link_libraries(render-scene-session PRIVATE origo_render_work_test_support origo::shader
         origo_rhi_test_support)
@@ -156,7 +158,7 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
             -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckSceneSessionDestruction.cmake"
         CONFIGURATIONS Debug Develop)
     if(WIN32)
-        add_executable(render-scene-session-allocation SceneSessionAllocationTests.cpp)
+        add_executable(render-scene-session-allocation SceneSessionAllocationTests.cpp WorkReadbackIds.h)
         target_include_directories(render-scene-session-allocation PRIVATE ..)
         target_link_libraries(render-scene-session-allocation PRIVATE origo_render_work_test_support
             origo::shader origo_rhi_test_support)
@@ -172,7 +174,7 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
     endif()
 else()
     origo_exclude_sources(SceneSessionTests.cpp SceneObservationTests.cpp SceneObservationTests.h
-        SceneSessionAllocationTests.cpp)
+        SceneSessionAllocationTests.cpp WorkReadbackIds.h)
 endif()
 
 if(TARGET origo_rendergraph AND TARGET origo_rhi_test_support)

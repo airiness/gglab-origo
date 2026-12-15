@@ -16,6 +16,8 @@ namespace origo::render::detail
         std::optional<rhi::ReadbackRecord> record;
     };
 
+    class CompactWorkInspection;
+
     struct GeometryWorkReadbacks
     {
         std::optional<SceneReadback> fixed;
@@ -23,11 +25,12 @@ namespace origo::render::detail
         std::optional<SceneReadback> counts;
         std::optional<SceneReadback> bucket;
         std::optional<SceneReadback> diagnostics;
-        std::optional<SceneReadback> reservations;
+        std::optional<SceneReadback> instanceData;
+        std::shared_ptr<CompactWorkInspection> inspection;
 
         [[nodiscard]] auto Targets()
         {
-            return std::array{&fixed, &list, &counts, &bucket, &diagnostics, &reservations};
+            return std::array{&fixed, &list, &counts, &bucket, &diagnostics, &instanceData};
         }
     };
 

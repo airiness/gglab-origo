@@ -1,6 +1,6 @@
 #pragma once
 
-#include <origo/render/SceneSession.h>
+#include <origo/render/test/FixedWorkFixture.h>
 
 namespace origo::render::test
 {
@@ -45,16 +45,16 @@ namespace origo::render::test
                                                 const glm::mat4& worldToClip);
 
     // Replays only emit the intervals that took a numerical fallback.
-    void CheckFallbacks(const FrustumInputs& inputs, const GeometryWorkResult& replay,
+    void CheckFallbacks(const FrustumInputs& inputs, const ObservedWork& replay,
                         std::span<const uint32_t> expectedSlots = {}, uint32_t seed = 0);
-    FrustumReport CheckFrustumResult(const FrustumInputs& inputs, const GeometryWorkResult& result,
+    FrustumReport CheckFrustumResult(const FrustumInputs& inputs, const ObservedWork& result,
                                      std::span<const uint32_t> fallbackSlots = {},
                                      uint32_t seed = 0);
 
-    void CheckAllResult(const FrustumInputs& inputs, const GeometryWorkResult& result,
+    void CheckAllResult(const FrustumInputs& inputs, const ObservedWork& result,
                         std::span<const GeometryWorkItem> previous = {},
                         std::optional<uint32_t> invalidSlot = {});
-    void CheckReservations(const FrustumInputs& inputs, const GeometryWorkResult& result,
+    void CheckReservations(const FrustumInputs& inputs, const ObservedWork& result,
                            std::span<const GeometryWorkItem> expected,
                            std::span<const uint32_t> fallbacks,
                            std::optional<uint32_t> invalidSlot);

@@ -1,6 +1,7 @@
 #include "CompactWorkTests.h"
 
 #include "consumer/SceneTestSupport.h"
+#include "shaders/FixedWorkLayout.h"
 
 #include <origo/render/test/FrustumReference.h>
 
@@ -295,6 +296,79 @@ namespace origo::render::test
                      });
         }
 
+        void CheckMixedTruncation(const SceneShaderArtifacts& shaders, const FixedWorkFixture& work)
+        {
+            constexpr SceneViewDesc view{.extent = {32, 32}};
+            constexpr uint32_t kInstances = 3;
+            constexpr uint32_t kMaps = 6;
+            constexpr uint32_t kDemand = 4;
+            constexpr uint64_t kGuardedRecordBytes = 304;
+            auto scene = Take(RenderScene::Create({kInstances, 1, 1, kMaps}), "Create scene");
+            const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}), "Create material");
+            const auto mesh = AddSections(scene, material, 2);
+            std::array<InstanceId, kInstances> original;
+            for (auto& id : original)
+            {
+                id = Take(scene.CreateInstance({mesh, Place()}), "Occupy instance slot");
+            }
+            work.Run(
+                scene, shaders, 2048, {kGuardedRecordBytes},
+                [&](SceneSession& session)
+                {
+                    const auto publish = [&](uint32_t draws)
+                    {
+                        const auto frozen = CaptureFrustumInputs(session);
+                        const auto result = work.Observe(session, view, kInstances, kMaps, draws,
+                                                         FixedWorkMode::CompareAll);
+                        CheckAllResult(frozen, result);
+                    };
+                    publish(kMaps);
+                    for (const auto id : original)
+                    {
+                        Require(!scene.DestroyInstance(id), "Destroy instance before reuse");
+                    }
+                    publish(0);
+                    for (float x : {-1.0f, 1.0f, 16.0f})
+                    {
+                        const auto id =
+                            Take(scene.CreateInstance({mesh, Place(x)}), "Recycle instance");
+                        Require(id.GetGeneration() == 2 && mesh.GetGeneration() == 1,
+                                "The two generation fields must be distinguishable");
+                    }
+                    const auto frozen = CaptureFrustumInputs(session);
+                    for (uint32_t c = 0; c <= kMaps; ++c)
+                    {
+                        for (bool record : {false, true})
+                        {
+                            std::cout << "Mixed truncation C=" << c << " record=" << record << '\n';
+                            const auto result =
+                                work.Observe(session, view, kInstances, kMaps, kMaps,
+                                             FixedWorkMode::CompareFrustum,
+                                             {.capacity = c, .record = record, .guard = true});
+                            const auto& compact = result.compact.value();
+                            const auto kept = std::min(c, kDemand);
+                            Require(compact.testedInstances == 3 && compact.passedInstances == 2 &&
+                                        compact.requestedCount == kDemand &&
+                                        compact.effectiveCount == kept &&
+                                        compact.droppedCount == kDemand - kept &&
+                                        compact.overflow == (c < kDemand),
+                                    "Mixed truncation expected 3 tested, 2 passed, 4 requested");
+                            const auto report = CheckFrustumResult(frozen, result);
+                            Require(report.retained == std::vector{0u, 1u} && !report.uncertain,
+                                    "Expected two visible instances and one clear rejection");
+                            for (uint32_t i = 0; i < kept; ++i)
+                            {
+                                const auto& item = compact.list[i];
+                                Require(item.instanceSlot < 2 && item.sectionIndex == i % 2 &&
+                                            item.instanceGeneration == 2 &&
+                                            item.geometryGeneration == 1,
+                                        "Wrong slot, section or generation in a truncated block");
+                            }
+                        }
+                    }
+                });
+        }
+
         void CheckHiddenReservation(const SceneShaderArtifacts& shaders,
                                     const FixedWorkFixture& work)
         {
@@ -321,12 +395,14 @@ namespace origo::render::test
                          auto& compact = sample.compact.value();
                          const auto& fixed = std::get<Items>(sample.fixed);
                          std::copy_n(fixed.begin(), 6, compact.list.begin());
-                         auto& records = compact.reservations;
-                         records = {{5, 0, 6, 6}, {5, 6, 6, 0}, {4, 0, 0, 0}};
+                         auto& records = sample.reservations;
+                         records = {{SceneTestAbi::kWorkPassed, 0, 6, 6},
+                                    {SceneTestAbi::kWorkPassed, 6, 6, 0},
+                                    {SceneTestAbi::kWorkCulled, 0, 0, 0}};
                          const auto ordinary = [&]
                          {
                              auto copy = sample;
-                             copy.compact->reservations.clear();
+                             copy.reservations.clear();
                              CheckFrustumResult(inputs, copy);
                          };
                          ordinary();
@@ -336,9 +412,9 @@ namespace origo::render::test
                          ordinary();
                          ExpectFailure("B/D substitution", check);
                          std::swap(records[1], records[2]);
-                         records[1].decision = 0;
+                         records[1].decision = SceneTestAbi::kWorkUnwritten;
                          ExpectFailure("unwritten decision", check);
-                         records[1].decision = 5;
+                         records[1].decision = SceneTestAbi::kWorkPassed;
                          records[1].reservationBase = 5;
                          ExpectFailure("overlapping reservation", check);
                          records[1].reservationBase = 6;
@@ -362,5 +438,6 @@ namespace origo::render::test
         CheckTwoBlocks();
         CheckPermutations(shaders, work);
         CheckHiddenReservation(shaders, work);
+        CheckMixedTruncation(shaders, work);
     }
 }

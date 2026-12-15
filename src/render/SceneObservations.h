@@ -10,7 +10,8 @@
 namespace origo::render::detail
 {
     [[nodiscard]] std::variant<rhi::ReadbackBufferMapping, SceneSessionError>
-    MapSceneObservation(rhi::Device& device, const SceneReadback& read, uint64_t expectedBytes);
+    MapSceneObservation(rhi::Device& device, const SceneReadback& read, uint64_t expectedBytes,
+                        std::string_view workResource = {});
 
     // One graphics queue, in submission order. Completion alone never frees an observation.
     class GeometryWorkObservations
