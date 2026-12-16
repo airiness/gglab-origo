@@ -24,13 +24,5 @@ namespace origo::rhi::detail
                 const char* operation, BindingBatch& batch,
                 const TextureSlot* colorTarget = nullptr, const TextureSlot* depthTarget = nullptr,
                 TextureSubresource colorSubresource = {}, TextureSubresource depthSubresource = {});
-
-        // Contract tests use this to record bindings without a pipeline.
-        [[nodiscard]] static std::optional<RhiError>
-        RecordCompute(CommandList& list, const BindingArguments& arguments,
-                      BindingRequirements requirements = {});
-#if ORIGO_DEVELOPMENT_BUILD
-        [[nodiscard]] static const DeviceDescriptors* GetRegistry(const Device& device);
-#endif
     };
 }

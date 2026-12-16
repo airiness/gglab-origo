@@ -63,6 +63,15 @@ namespace origo::rhi::tests
                 kBytes};
     }
 
+    inline OwnedComputePipeline MakeComputePipeline(Device& device, uint32_t passSizeBytes = 0,
+                                                    uint32_t pushSizeBytes = 0)
+    {
+        auto shader = FakeShader(ShaderStage::Compute);
+        shader.passSizeBytes = passSizeBytes;
+        shader.pushSizeBytes = pushSizeBytes;
+        return Take(device.CreateComputePipeline({shader, {1, 1, 1}}));
+    }
+
     struct ContractCase
     {
         std::string_view name;

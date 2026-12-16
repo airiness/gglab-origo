@@ -67,7 +67,7 @@ namespace origo::rhi::fake
     struct Call
     {
         Operation operation;
-        // The timeline value of a submission, present or wait, otherwise zero.
+        // Timeline value, resource id or descriptor index, depending on the operation.
         uint64_t value = 0;
     };
 
