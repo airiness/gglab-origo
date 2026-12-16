@@ -416,9 +416,9 @@ namespace origo::rhi::test
     }
 
     std::vector<std::byte> RunBindlessContainerProbe(std::span<const std::byte> bytes,
+                                                     std::span<const std::byte> stages,
                                                      const Fixture& fixture, Capacity capacity,
-                                                     std::string_view adapterFilter,
-                                                     const std::filesystem::path& pipelineArtifact)
+                                                     std::string_view adapterFilter)
     {
         const auto opened = shader::ShaderContainer::Open(bytes);
         if (const auto* error = std::get_if<shader::ContainerError>(&opened))
@@ -436,7 +436,7 @@ namespace origo::rhi::test
         {
             auto device = CreateDevice(instance, request, adapterFilter, true);
             auto compute = OpenCompute(device, container);
-            CheckPipelineCreation(device, pipelineArtifact);
+            CheckDevicePipelines(device, stages);
             {
                 Scene scene(device, fixture);
                 expected = Readback(device, scene, compute.GetHandle(), fixture);

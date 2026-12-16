@@ -214,9 +214,10 @@ int main(int argc, char** argv)
                              : DrawProbeCase::DepthAttachmentRollback);
             return 0;
         }
-        CheckReadback(RunBindlessContainerProbe(shader, MakeFixture(), capacity, adapterFilter,
-                                                std::filesystem::path(argv[1]).parent_path() /
-                                                    "PipelineStages.orsc"));
+        const auto stages =
+            LoadShader(std::filesystem::path(argv[1]).parent_path() / "PipelineStages.orsc");
+        CheckReadback(
+            RunBindlessContainerProbe(shader, stages, MakeFixture(), capacity, adapterFilter));
         return 0;
     }
     catch (const AdapterUnavailable& error)

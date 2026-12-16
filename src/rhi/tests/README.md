@@ -16,8 +16,10 @@ command.
   `Dispatch` calls. `bindless-close-failure` checks failed command close and
   failed reset on cancellation in separate recordings.
   `origo-rhi-vulkan-classification` and `origo-rhi-d3d12-classification` check
-  how each backend classifies native results, and `origo-rhi-adapter-selection`
-  checks the shared adapter selection.
+  how each backend classifies native results. The Vulkan test also checks the
+  exact bindless layout budget and diagnostics for exceeding the combined
+  stage or pool limit, even when GPU probes are disabled.
+  `origo-rhi-adapter-selection` checks the shared adapter selection.
 - **Readback and queues.** `origo-rhi-readback` and `origo-rhi-readback-d3d12`
   run the same resource and retirement checks on each backend. The texture
   transfer tests also check an execution-only discard after a clear, followed
@@ -57,8 +59,8 @@ Khronos Vulkan validation layer for the Vulkan run. From the repository root,
 build the enabled probe targets and run their CTest entries from that build:
 
 ```powershell
-cmake --build $build --config Develop --target origo-rhi-bindless-vulkan-device origo-rhi-bindless-d3d12-device
-ctest --test-dir $build -C Develop -V -R '^origo-rhi-bindless-'
+cmake --build $build --config Develop --target origo-rhi-vulkan-result-tests origo-rhi-bindless-vulkan-device origo-rhi-bindless-d3d12-device
+ctest --test-dir $build -C Develop -V -R '^origo-rhi-(bindless-|vulkan-classification$)'
 ```
 
 Both `-device` targets consume the containers from
@@ -79,11 +81,14 @@ cancelling the old list. The fixture rejects mismatched or incomplete descriptor
 sets before dispatch. For a direct Vulkan `-device` run, enable the Khronos
 synchronization validation layer.
 
-The base `-device` cases also check native graphics and compute pipeline
-retirement. They hold a submitted batch behind a queue gate, reject new work
-using retired handles, and verify that each pipeline is destroyed once after
-completion. The shader sample's `WriteBuffer` cases separately check compute
-readback for both variants without a queue gate.
+Both capacities check the `PipelineStages` draw pixel and compute result.
+Vulkan checks the fragment resource limits against each device's actual
+descriptor capacity. The small-capacity run checks creation rollback once
+and tests retirement with both aligned and one-byte-offset shader views.
+It holds submitted work behind a queue gate, rejects new work using retired
+handles and verifies one native destruction per pipeline after completion.
+The shader sample's `WriteBuffer` cases separately check compute readback for
+both variants without a queue gate.
 
 `origo-rhi-bindless-artifact` checks the container keys and compiler rejections.
 It uses the locked DXC validator and disassembler for DXIL. Make `spirv-val`

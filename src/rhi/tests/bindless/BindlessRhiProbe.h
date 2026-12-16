@@ -19,7 +19,7 @@ namespace origo::rhi::test
 
     void CheckIndependentBindings(Device& device, ComputePipelineHandle compute,
                                   const Fixture& fixture);
-    void CheckPipelineCreation(Device& device, const std::filesystem::path& artifact);
+    void CheckDevicePipelines(Device& device, std::span<const std::byte> stages);
     void CheckPipelineBindings(Device& device, std::span<const std::byte> bytes);
     void CheckDrawVertexCounts(Device& device, std::span<const std::byte> bytes);
     void CheckColorAttachmentLifetime(Device& device, std::span<const std::byte> bytes);
@@ -43,6 +43,8 @@ namespace origo::rhi::test
     AllocationTotals NativeAllocationTotals(Device& device);
     void CheckGeneratedVertices(Device& device, std::span<const std::byte> producer,
                                 std::span<const std::byte> consumer);
+    void CheckPipelineLimits(Device& device, const GraphicsPipelineDesc& graphics,
+                             const ComputePipelineDesc& compute);
     void CheckPipelineRollback(Device& device, const GraphicsPipelineDesc& graphics,
                                const ComputePipelineDesc& compute);
     void ObservePipelineDestruction(Queue& queue, GraphicsPipelineHandle graphics,

@@ -109,6 +109,11 @@ namespace origo::rhi::test
             static_cast<const d3d12::Buffer&>(RhiTestAccess::GetBufferBackend(device, readback)));
     }
 
+    void CheckPipelineLimits(Device&, const GraphicsPipelineDesc&, const ComputePipelineDesc&)
+    {
+        // Direct heap capacity is checked at device creation, not PSO creation.
+    }
+
     void CheckPipelineRollback(Device& device, const GraphicsPipelineDesc& graphics,
                                const ComputePipelineDesc& compute)
     {
