@@ -341,10 +341,6 @@ namespace origo::viewer
                 }
                 else if (options.action == Action::Capture)
                 {
-                    if (*options.window.shot == CourtyardShot::Overview)
-                    {
-                        CheckCourtyardCapacity(device, shaders.GetArtifacts());
-                    }
                     CaptureCourtyard(device, shaders.GetArtifacts(), *options.window.shot,
                                      options.captureImage, options.window.work);
                 }

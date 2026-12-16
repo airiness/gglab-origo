@@ -46,9 +46,7 @@ def verify_geometry(frame, first):
     fields = ("geometryUploads", "geometryBytes", "geometryDirectoryBytes", "geometrySectionBytes",
               "geometryPaddingBytes", "geometryClearBytes", "geometryClearDispatches")
     actual = [frame[name] for name in fields]
-    # Offscreen uses the exact-fit fixture. The window exercises the normal Viewer budget.
-    storage = 74944 if frame["event"] == "courtyard-capture" else 128 * 1024
-    expected = [5, 74664, 160, 96, 24, storage, 1] if first else [0] * len(fields)
+    expected = [5, 74664, 160, 96, 24, 128 * 1024, 1] if first else [0] * len(fields)
     require(actual == expected, f"unexpected geometry storage traffic {actual}")
 
 

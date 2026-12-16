@@ -133,8 +133,9 @@ Use the same runner commands above with `--world` and fresh evidence directories
 also loads `ClearGeometry.orsc`, `Geometry.orsc` and `Composite.orsc` from the deployed
 `shaders/SceneShaders/` directory. The Viewer budgets 128 KiB for shared geometry, including
 its address directory and space for mesh replacement. The first draw clears the buffer and
-uploads each mesh once. Offscreen courtyard captures separately check an exact fit at 74,944
-bytes and reject a 74,928-byte buffer.
+uploads each mesh once. Window and offscreen captures use the same budget.
+The `origo-viewer-courtyard-work-*` tests separately check an exact fit at
+74,944 bytes and rejection of a 74,928-byte buffer.
 The GPU-enabled CTest entries are `origo-viewer-world-vulkan` and `origo-viewer-world-d3d12`.
 
 ### Courtyard image baseline
