@@ -84,18 +84,6 @@ namespace origo::rhi::detail
             }
         }
 
-        template <typename Handle> static bool BindPipeline(Queue& queue, Handle handle)
-        {
-            auto* slot = PipelineRegistry<Handle>(queue).Find(handle);
-            if (!slot)
-            {
-                return false;
-            }
-            queue.m_Impl->UseResource(*slot);
-            slot->backend->Bind(queue.m_Impl->Commands());
-            return true;
-        }
-
         template <typename Handle> static size_t PipelineCount(Queue& queue)
         {
             size_t count = 0;

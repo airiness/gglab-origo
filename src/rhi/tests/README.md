@@ -69,11 +69,13 @@ path, `--adapter` and a case-sensitive adapter-name substring. Add
 For a direct D3D12 run, set `ORIGO_D3D12_DEBUG_LAYER=1` after deploying the layer.
 Exit 77 indicates that no matching hardware adapter meets the probe requirements.
 
-The `-device` targets create views and record through the RHI. Both capacities check
+The `-device` targets use `CommandList::Dispatch` for both capacities. They check
 mixed reads, boundary sentinels, cross-type slot reuse and gated execution after
-the device enters quarantine. The small-capacity run also checks red/cyan material
-replacement after submitting or cancelling the old list. For a direct Vulkan
-`-device` run, enable the Khronos synchronization validation layer.
+the device enters quarantine. The small-capacity run also checks independent
+bindings on one list and red/cyan material replacement after submitting or
+cancelling the old list. The fixture rejects mismatched or incomplete descriptor
+sets before dispatch. For a direct Vulkan `-device` run, enable the Khronos
+synchronization validation layer.
 
 The base `-device` cases also check native graphics and compute pipeline
 retirement. They hold a submitted batch behind a queue gate, reject new work

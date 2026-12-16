@@ -25,7 +25,7 @@ namespace origo::rhi::detail
                 const TextureSlot* colorTarget = nullptr, const TextureSlot* depthTarget = nullptr,
                 TextureSubresource colorSubresource = {}, TextureSubresource depthSubresource = {});
 
-        // Lets ABI probes record bindings independently of production pipeline and dispatch code.
+        // Contract tests use this to record bindings without a pipeline.
         [[nodiscard]] static std::optional<RhiError>
         RecordCompute(CommandList& list, const BindingArguments& arguments,
                       BindingRequirements requirements = {});
