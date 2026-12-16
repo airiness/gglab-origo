@@ -1,25 +1,42 @@
 #pragma once
 
 #include <origo/core/Bytes.h>
+#include <origo/rhi/Device.h>
 
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 namespace origo::render::detail
 {
-    // A kernel with an auxiliary output can append one binding block. Ordinary
-    // pipelines receive only their own reflected constants, including their padding.
+    // The first word can be patched with a graph binding. Only the program owner
+    // knows the layout of the remaining constants.
+    struct WorkBindings
+    {
+        uint32_t data = 0;
+        std::array<std::byte, 12> constants{};
+    };
+
+    struct WorkKernel
+    {
+        rhi::ComputePipelineHandle pipeline;
+        std::optional<WorkBindings> bindings{};
+    };
+
     template <typename Indices> struct WorkPush
     {
         Indices indices;
-        uint32_t data = 0;
-        uint32_t count = 0;
-        uint32_t parameter = 0;
-        uint32_t padding = 0;
+        WorkBindings bindings{};
 
-        [[nodiscard]] std::span<const std::byte> Bytes(bool extended) const
+        [[nodiscard]] std::span<const std::byte> Bytes(const WorkKernel& kernel)
         {
-            return extended ? core::Bytes(*this) : core::Bytes(indices);
+            if (!kernel.bindings)
+            {
+                return core::Bytes(indices);
+            }
+            bindings = *kernel.bindings;
+            return core::Bytes(*this);
         }
     };
 }

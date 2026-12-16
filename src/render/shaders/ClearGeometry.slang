@@ -5,7 +5,7 @@
 ConstantBuffer<SceneAbi::ClearIndices> indices : register(b1, space1);
 
 [shader("compute")]
-[numthreads(SceneAbi::kTableGroupSize, 1, 1)]
+[numthreads(SceneAbi::kGeometryClearGroupSize, 1, 1)]
 void clearGeometry(uint3 thread: SV_DispatchThreadID)
 {
     if (thread.x >= indices.capacity)

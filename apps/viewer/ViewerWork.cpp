@@ -20,12 +20,13 @@ namespace origo::viewer
         {
             return {};
         }
-        // Two full courtyard observations fit; the renderer computes and enforces actual charges.
-        constexpr uint64_t kDetailedBytes = 8 * 1024;
-        constexpr uint64_t kStatisticsBytes = 96;
-        return {budgetBytes.value_or(request->inspection == render::GeometryWorkInspection::Detailed
-                                         ? kDetailedBytes
-                                         : kStatisticsBytes)};
+        // Allow two outstanding courtyard views. The renderer determines actual copy sizes.
+        constexpr uint64_t kDetailedAllowance = 4 * 1024;
+        constexpr uint64_t kStatisticsAllowance = 48;
+        const auto perView = request->inspection == render::GeometryWorkInspection::Detailed
+                                 ? kDetailedAllowance
+                                 : kStatisticsAllowance;
+        return {budgetBytes.value_or(perView * kViewerWorkGroups), kViewerWorkGroups};
     }
 
     const render::GeometryWorkDetails* GetWorkDetails(const render::GeometryWorkResult& result)
@@ -35,6 +36,28 @@ namespace origo::viewer
             return failure->evidence ? &*failure->evidence : nullptr;
         }
         return std::get_if<render::GeometryWorkDetails>(&result.value);
+    }
+
+    std::optional<size_t> FollowedItem::Find(uint64_t sceneId,
+                                             const render::GeometryWorkDetails& data) const
+    {
+        if (sceneId == scene)
+        {
+            const auto prefix = std::span{data.list}.first(data.statistics.effectiveCount);
+            const auto match =
+                std::ranges::find_if(prefix,
+                                     [&](const auto& item)
+                                     {
+                                         return item.instanceSlot == key.instanceSlot &&
+                                                item.instanceGeneration == key.instanceGeneration &&
+                                                item.sectionIndex == key.sectionIndex;
+                                     });
+            if (match != prefix.end())
+            {
+                return static_cast<size_t>(match - prefix.begin());
+            }
+        }
+        return {};
     }
 
     WorkOutput* WorkHistory::Track(const render::SceneViewReceipt& frame,
@@ -72,64 +95,65 @@ namespace origo::viewer
                                    { return entry && entry->receipt.sequence == sequence; });
     }
 
-    render::ScenePollResult WorkHistory::Poll(render::SceneSession& session)
+    void WorkHistory::Deliver(render::GeometryWorkResult& work)
     {
-        auto batch = session.Poll();
-        std::exception_ptr rejected;
-        for (auto& work : batch.geometryWork)
+        const auto slot = std::ranges::find_if(
+            m_Pending, [&](const auto& pending)
+            { return pending && SameSubmission(work.publication, pending->receipt, m_Queue); });
+        if (slot == m_Pending.end())
         {
-            const auto slot = std::ranges::find_if(
-                m_Pending,
-                [&](const auto& pending)
-                {
-                    return pending && MatchesWork(work, pending->receipt, pending->view,
-                                                  pending->request, m_Queue);
-                });
-            if (slot == m_Pending.end())
+            throw std::runtime_error(
+                std::format("Unmatched geometry work observation #{}", work.publication.sequence));
+        }
+        // A known submission cannot be redelivered, even when its contents are rejected.
+        const auto pending = std::move(**slot);
+        slot->reset();
+        if (!MatchesWork(work, pending.receipt, pending.view, pending.request, m_Queue))
+        {
+            throw std::runtime_error(
+                std::format("Mismatched geometry work contents #{}", work.publication.sequence));
+        }
+        const auto& output = pending.output;
+        if (m_Diagnostics)
+        {
+            auto record = DescribeWork(work);
+            record["colorRevision"] = output.colorRevision;
+            record["outputSubmissionPoint"] =
+                output.point ? nlohmann::json(output.point->GetValue()) : nlohmann::json(nullptr);
+            Emit(record);
+        }
+        if (m_Validate)
+        {
+            m_Validate(work);
+        }
+        else if (const auto* failure = std::get_if<render::GeometryWorkFailure>(&work.value))
+        {
+            std::cerr << "Geometry work #" << work.publication.sequence << ": "
+                      << FormatError(failure->error) << '\n';
+        }
+        m_Latest.emplace(std::move(work), output);
+    }
+
+    std::exception_ptr WorkHistory::Settle(std::span<render::GeometryWorkResult> results,
+                                           const render::SceneSettlement& settlement)
+    {
+        std::exception_ptr rejected;
+        for (auto& work : results)
+        {
+            try
+            {
+                Deliver(work);
+            }
+            catch (...)
             {
                 if (!rejected)
                 {
-                    rejected = std::make_exception_ptr(std::runtime_error(std::format(
-                        "Unmatched geometry work observation #{}", work.publication.sequence)));
-                }
-                continue;
-            }
-            const auto output = (*slot)->output;
-            slot->reset();
-            if (m_Diagnostics)
-            {
-                auto record = DescribeWork(work);
-                record["colorRevision"] = output.colorRevision;
-                record["outputSubmissionPoint"] = output.point
-                                                      ? nlohmann::json(output.point->GetValue())
-                                                      : nlohmann::json(nullptr);
-                Emit(record);
-            }
-            if (m_Validate)
-            {
-                // A rejected result must not discard another delivery in the same Poll.
-                try
-                {
-                    m_Validate(work);
-                }
-                catch (...)
-                {
-                    if (!rejected)
-                    {
-                        rejected = std::current_exception();
-                    }
+                    rejected = std::current_exception();
                 }
             }
-            else if (const auto* failure = std::get_if<render::GeometryWorkFailure>(&work.value))
-            {
-                std::cerr << "Geometry work #" << work.publication.sequence << ": "
-                          << FormatError(failure->error) << '\n';
-            }
-            m_Latest.emplace(std::move(work), output);
         }
-        batch.geometryWork.clear();
-        if (batch.settlement.diagnostic &&
-            batch.settlement.diagnostic->kind == render::SceneSessionErrorKind::Terminal)
+        if (settlement.diagnostic &&
+            settlement.diagnostic->kind == render::SceneSessionErrorKind::Terminal)
         {
             // Terminal settlement abandons undeliverable groups, not successful publications.
             for (auto& slot : m_Pending)
@@ -143,16 +167,12 @@ namespace origo::viewer
                               {"revision", slot->receipt.revision},
                               {"sequence", slot->receipt.sequence},
                               {"point", slot->receipt.point.GetValue()},
-                              {"error", FormatError(*batch.settlement.diagnostic)}});
+                              {"error", FormatError(*settlement.diagnostic)}});
                     }
                     slot.reset();
                 }
             }
         }
-        if (rejected)
-        {
-            std::rethrow_exception(rejected);
-        }
-        return batch;
+        return rejected;
     }
 }

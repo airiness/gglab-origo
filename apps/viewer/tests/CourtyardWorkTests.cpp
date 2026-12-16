@@ -3,6 +3,7 @@
 #include "../SceneShaders.h"
 #include "../ViewerError.h"
 #include "../ViewerScene.h"
+#include "../ViewerWork.h"
 
 #include <origo/core/Require.h>
 #include <origo/render/test/WorkBudget.h>
@@ -263,7 +264,7 @@ namespace
     void CheckExtraLoad(const ObservedWork& result, const render::GeometryWorkItem& old)
     {
         const auto end = result.compact->effectiveCount;
-        Require(end == 7 && old.instanceGeneration && old.geometryGeneration &&
+        Require(old.instanceGeneration && old.geometryGeneration &&
                     result.compact->list.at(end) == old &&
                     result.checks.at(end).status == render::GeometryWorkStatus::Unwritten &&
                     result.loads.at(end) == 1,
@@ -385,6 +386,8 @@ namespace
                                      .traceLoads = true,
                                      .fault = render::test::ConsumptionFault::ExtraLoad},
                                     previous);
+                        Require(bad.compact->effectiveCount == 7,
+                                "Expected seven retained sections");
                         CheckExtraLoad(bad, previous.at(7));
                         enable([](uint32_t) { return false; });
                     }
@@ -518,7 +521,7 @@ namespace
         auto courtyard = viewer::ViewerScene::CreateCourtyard(0);
         work.Run(
             courtyard.GetScene(), programs.GetArtifacts(), kCourtyardStorageBytes,
-            {2 * render::test::kStatisticsBytes, 2},
+            viewer::WorkOptions{render::GeometryWorkRequest{}}.Budget(),
             [&](render::SceneSession& session)
             {
                 auto& queue = device.GetGraphicsQueue();
@@ -703,7 +706,9 @@ namespace
             auto scene = viewer::ViewerScene::CreateCourtyardForShot(shot);
             render::test::RunWorkSession(
                 device, scene.GetScene(), programs.GetArtifacts(), kCourtyardStorageBytes,
-                {2 * kConsumptionBytes},
+                viewer::WorkOptions{render::GeometryWorkRequest{
+                                        .inspection = render::GeometryWorkInspection::Detailed}}
+                    .Budget(),
                 [&](render::SceneSession& session)
                 {
                     const auto frozen = render::test::CaptureFrustumInputs(session);
@@ -714,6 +719,35 @@ namespace
                         WaitForScene(queue, frames.front().receipt);
                         std::cout << viewer::GetShotName(shot) << ' ';
                         CheckDeliveries(session, queue, frames, frozen, *geometry);
+                    }
+                    if (shot == Shot::Overview)
+                    {
+                        const auto frame = viewer::Take(session.SubmitView(
+                            {.view = CourtyardView(-0.5f, -10),
+                             .includeGraphDiagnostics = true,
+                             .geometryWork = render::GeometryWorkRequest{
+                                 .inspection = render::GeometryWorkInspection::Detailed}}));
+                        render::test::CheckDetailedGraph(frame, kInstances, kMaps, kMaps);
+                        WaitForScene(queue, frame.publication);
+                        const auto poll = session.Poll();
+                        const auto& data =
+                            std::get<render::GeometryWorkDetails>(poll.geometryWork.at(0).value);
+                        Require(frame.raster.draws == kMaps &&
+                                    data.statistics.testedInstances == kInstances &&
+                                    !data.statistics.effectiveCount && data.list.size() == kMaps &&
+                                    data.checks.size() == kMaps &&
+                                    std::ranges::all_of(
+                                        data.list, [](const auto& item)
+                                        { return item == render::GeometryWorkItem{}; }) &&
+                                    std::ranges::all_of(
+                                        data.checks,
+                                        [](const auto& check)
+                                        {
+                                            return check.status ==
+                                                   render::GeometryWorkStatus::Unwritten;
+                                        }),
+                                "Public consumer modified the empty prefix tail");
+                        std::cout << "Public courtyard all outside C=" << kMaps << " E=0\n";
                     }
                     if (shot == Shot::Reverse)
                     {
@@ -805,6 +839,42 @@ namespace
                         std::ranges::all_of(outside.loads, [](auto count) { return count == 0; }),
                     "GPU rejection must leave the entire list unread");
                 checkA(single(a));
+
+                // Keep all draws enabled so Consume really runs at E=0. Reuse a completely
+                // populated list; even the first item is a plausible stale read.
+                const auto retained = work.CreateList(kMaps);
+                const auto trace = [&](bool initialize, render::test::ConsumptionFault fault)
+                {
+                    ++sequence;
+                    return work.Observe(session, initialize ? a : c, kInstances, kMaps, kMaps,
+                                        initialize ? FixedWorkMode::CompareAll
+                                                   : FixedWorkMode::CompareFrustum,
+                                        {.retained = retained,
+                                         .preserve = !initialize,
+                                         .consume = true,
+                                         .traceLoads = true,
+                                         .fault = fault});
+                };
+                using Fault = render::test::ConsumptionFault;
+                const auto full = trace(true, Fault::None);
+                render::test::CheckAllResult(inputs, full);
+                for (const auto fault : {Fault::None, Fault::ExtraLoad})
+                {
+                    const auto empty = trace(false, fault);
+                    Require(!empty.compact->effectiveCount &&
+                                empty.compact->testedInstances == kInstances &&
+                                empty.compact->list == full.compact->list &&
+                                empty.loads.size() == kMaps,
+                            "Empty frustum prefix lost its retained list");
+                    if (fault == Fault::ExtraLoad)
+                    {
+                        CheckExtraLoad(empty, full.compact->list.front());
+                    }
+                    else
+                    {
+                        render::test::CheckLoadCounts(empty);
+                    }
+                }
 
                 // No Poll or wait between the two submissions, and no retained color leases.
                 const std::array frames{submit(a), submit(b)};

@@ -3,6 +3,7 @@
 #include "GeometryWorkPlan.h"
 #include "PreparedSceneView.h"
 #include "SceneGeometry.h"
+#include "WorkPush.h"
 
 namespace origo::render::detail
 {
@@ -25,13 +26,12 @@ namespace origo::render::detail
 
     struct WorkConsumer
     {
-        rhi::ComputePipelineHandle clear;
-        rhi::ComputePipelineHandle consume;
+        WorkKernel clear;
+        WorkKernel consume;
 
         [[nodiscard]] ConsumedWork AddPasses(rendergraph::Graph& graph, ScenePasses& passes,
                                              const PreparedSceneView& view,
                                              const std::optional<GeometrySource>& geometry,
-                                             const CompactWorkBatch& batch,
-                                             uint32_t parameter) const;
+                                             const CompactWorkBatch& batch) const;
     };
 }

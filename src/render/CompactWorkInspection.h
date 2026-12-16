@@ -23,18 +23,10 @@ namespace origo::render::detail
     class CompactWorkInspection
     {
     public:
-        CompactWorkInspection(WorkInspectionLayout layout, uint32_t clearParameter,
-                              uint32_t appendParameter, uint32_t consumeParameter)
-            : layout(layout), clearParameter(clearParameter), appendParameter(appendParameter),
-              consumeParameter(consumeParameter)
-        {
-        }
+        explicit CompactWorkInspection(WorkInspectionLayout layout) : layout(layout) {}
         virtual ~CompactWorkInspection() = default;
 
         const WorkInspectionLayout layout;
-        const uint32_t clearParameter;
-        const uint32_t appendParameter;
-        const uint32_t consumeParameter;
 
         // Prepare can be retried before any mapping. No borrowed span survives Inspect.
         virtual void Prepare(uint32_t instances, uint32_t capacity) = 0;

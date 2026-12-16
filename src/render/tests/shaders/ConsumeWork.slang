@@ -9,10 +9,9 @@ ConstantBuffer<SceneTestAbi::TraceConsumption> trace : register(b1, space1);
 ConstantBuffer<SceneAbi::ConsumeWorkIndices> bindings : register(b1, space1);
 #endif
 
-uint LoadTestItem(SceneAbi::ConsumeWorkIndices indices, uint index, out SceneAbi::WorkItem item)
-{
-    item = LoadWorkItem(indices, index);
 #if defined(ORIGO_TRACE_WORK_LOADS)
+uint RecordLoad(uint index, SceneAbi::WorkItem item)
+{
     let loads = OrigoBindless::ResolveStructuredUavUniform<SceneTestAbi::WorkLoad>(trace.loads);
     uint previous;
     InterlockedAdd(loads[index].count, 1, previous);
@@ -21,12 +20,16 @@ uint LoadTestItem(SceneAbi::ConsumeWorkIndices indices, uint index, out SceneAbi
     InterlockedOr(loads[index].sectionIndex, item.sectionIndex);
     InterlockedOr(loads[index].instanceGeneration, item.instanceGeneration);
     return previous;
-#else
-    return 0;
-#endif
 }
 
-#if defined(ORIGO_TRACE_WORK_LOADS)
+// Only the two intentional negative controls can read outside the ordinary loader.
+void InjectLoad(SceneAbi::ConsumeWorkIndices indices, uint index)
+{
+    let item =
+        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkItem>(indices.items)[index];
+    RecordLoad(index, item);
+}
+
 void ChangeDirectoryInput(uint fault, inout SceneAbi::GeometryAddress address)
 {
     if (fault == SceneTestAbi::kFaultDirectoryGeneration)
@@ -46,7 +49,7 @@ void ChangeDirectoryInput(uint fault, inout SceneAbi::GeometryAddress address)
 #endif
 
 [shader("compute")]
-[numthreads(SceneAbi::kTableGroupSize, 1, 1)]
+[numthreads(SceneAbi::kWorkGroupSize, 1, 1)]
 void consumeWork(uint3 thread: SV_DispatchThreadID)
 {
 #if defined(ORIGO_TRACE_WORK_LOADS)
@@ -56,26 +59,25 @@ void consumeWork(uint3 thread: SV_DispatchThreadID)
 #endif
     let index = thread.x;
     uint effectiveCount;
-    if (!InWorkPrefix(indices, index, effectiveCount))
+    SceneAbi::WorkItem item;
+    if (!TryLoadWorkItem(indices, index, effectiveCount, item))
     {
+#if defined(ORIGO_TRACE_WORK_LOADS)
+        if (trace.fault == SceneTestAbi::kFaultExtraLoad && index == effectiveCount &&
+            index < indices.capacity)
+        {
+            InjectLoad(indices, index);
+        }
+#endif
         return;
     }
-    SceneAbi::WorkItem item;
-    let previous = LoadTestItem(indices, index, item);
 #if defined(ORIGO_TRACE_WORK_LOADS)
+    let previous = RecordLoad(index, item);
     let fault = trace.fault;
-    if (index == 0)
+    // Thread zero's first increment returns zero. Use that runtime value for a distinct load.
+    if (fault == SceneTestAbi::kFaultDuplicateLoad && index == 0 && previous < effectiveCount)
     {
-        SceneAbi::WorkItem discarded;
-        if (fault == SceneTestAbi::kFaultExtraLoad && effectiveCount < indices.capacity)
-        {
-            LoadTestItem(indices, effectiveCount, discarded);
-        }
-        // Thread zero's first increment returns zero. Use that runtime value for a distinct load.
-        if (fault == SceneTestAbi::kFaultDuplicateLoad && previous < effectiveCount)
-        {
-            LoadTestItem(indices, previous, discarded);
-        }
+        InjectLoad(indices, previous);
     }
 #endif
     let storage = OrigoBindless::ResolveRawBuffer(indices.geometryData);

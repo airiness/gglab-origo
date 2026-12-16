@@ -36,8 +36,8 @@ namespace origo::hub
         void ChangeBackend(rhi::BackendKind backend);
         Request Current() const;
         bool Navigation(float width, float height);
-        void DeviceFields(float x, float width);
-        void ViewerFields(float x, float width);
+        float DeviceFields(float x, float width);
+        float ViewerFields(float x, float width, float top);
         std::string Validate(const Command& command);
         void ShowStatus(const std::optional<LastRun>& last, float width);
 

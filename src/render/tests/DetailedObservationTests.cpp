@@ -82,17 +82,46 @@ namespace origo::render::test
 
         void CheckDecoderRanges()
         {
+            const auto plan = std::get<detail::GeometryWorkPlan>(
+                detail::PlanGeometryWork({2, 1, 1, kMaps}, {true, true, true},
+                                         *kRequest.geometryWork, {65'536, 256, 256, 256}, 65'536));
             GeometryWorkDetails data;
             data.checks.resize(1);
             SceneAbi::WorkCheck record{};
             const auto bytes = core::Bytes(record);
-            Require(detail::DecodeChecks({}, data).value().field == "mappedBytes" &&
-                        detail::DecodeChecks(bytes, data).value().field == "entries",
+            Require(detail::DecodeChecks(plan, {}, data).value().field == "mappedBytes" &&
+                        detail::DecodeChecks(plan, bytes, data).value().field == "entries",
                     "Decoder accepted a missing check or list entry");
             data.list.resize(1);
             data.statistics.effectiveCount = 2;
-            Require(detail::DecodeChecks(bytes, data).value().field == "effectiveCount",
+            Require(detail::DecodeChecks(plan, bytes, data).value().field == "effectiveCount",
                     "Decoder accepted an oversized prefix");
+            data.statistics.effectiveCount = 0;
+            data.list[0] = {0, 0, 1, 1};
+            const auto error = detail::DecodeChecks(plan, bytes, data).value();
+            Require(error.resource == "list" && error.itemIndex == 0 &&
+                        error.field == "unwrittenTail",
+                    "Empty prefix accepted a stale list");
+            data.statistics.effectiveCount = 1;
+            record.instanceGeneration = record.geometryGeneration = record.materialGeneration = 1;
+            record.status = SceneAbi::kWorkSuccess;
+            Require(!detail::DecodeChecks(plan, bytes, data), "Valid zero slots were rejected");
+            const auto reject =
+                [&](uint32_t SceneAbi::WorkCheck::* field, uint32_t value, std::string_view name)
+            {
+                const auto original = record.*field;
+                record.*field = value;
+                const auto cause = detail::DecodeChecks(plan, bytes, data).value();
+                Require(cause.field == name && cause.actual == value && cause.itemIndex == 0,
+                        "Invalid successful check lost its field or index");
+                record.*field = original;
+            };
+            reject(&SceneAbi::WorkCheck::materialGeneration, 0, "materialGeneration");
+            reject(&SceneAbi::WorkCheck::materialSlot, 1, "materialSlot");
+            reject(&SceneAbi::WorkCheck::geometrySlot, 1, "geometrySlot");
+            reject(&SceneAbi::WorkCheck::mapSlot, kMaps, "mapSlot");
+            data.list[0].sectionIndex = 1;
+            reject(&SceneAbi::WorkCheck::sectionIndex, 1, "sectionIndex");
         }
 
         void CheckMissingCopy()
@@ -104,7 +133,7 @@ namespace origo::render::test
             auto& queue = device.GetGraphicsQueue();
             constexpr auto bytes = WorkBudget{kMaps, kMaps}.ConsumptionBytes();
             const auto plan = std::get<detail::GeometryWorkPlan>(
-                detail::PlanGeometryWork({2, 1, 1, kMaps}, detail::WorkLayout::Detailed,
+                detail::PlanGeometryWork({2, 1, 1, kMaps}, {true, true, true},
                                          *kRequest.geometryWork, {65'536, 256, 256, 256}, 65'536));
             detail::GeometryWorkObservations observations({bytes, 1});
             detail::GeometryWorkObservations::Reservation slot;
@@ -169,6 +198,12 @@ namespace origo::render::test
             Map,
             WrongItem,
             Tail,
+            ListTail,
+            ZeroInstance,
+            ZeroGeometry,
+            UnwrittenItem,
+            BadSlot,
+            GpuError,
             UnknownStatus,
             FailureCount,
             InvalidInput
@@ -208,6 +243,31 @@ namespace origo::render::test
             if (fault == Fault::Tail)
             {
                 checks[kCubeFaces].mapSlot = 5;
+            }
+            if (fault == Fault::ListTail)
+            {
+                list[kCubeFaces] = list[0];
+            }
+            if (fault == Fault::ZeroInstance || fault == Fault::GpuError)
+            {
+                list[1].instanceGeneration = checks[1].instanceGeneration = 0;
+                if (fault == Fault::GpuError)
+                {
+                    checks[1].status = SceneAbi::kWorkInvalidInstance;
+                }
+            }
+            if (fault == Fault::ZeroGeometry)
+            {
+                list[1].geometryGeneration = checks[1].geometryGeneration = 0;
+            }
+            if (fault == Fault::UnwrittenItem)
+            {
+                list[0] = {};
+                checks[0].instanceGeneration = checks[0].geometryGeneration = 0;
+            }
+            if (fault == Fault::BadSlot)
+            {
+                list[1].instanceSlot = checks[1].instanceSlot = 2;
             }
             backend.SetReadbackBytes(ids.list, core::Bytes(list));
             backend.SetReadbackBytes(ids.checks, core::Bytes(checks));
@@ -264,6 +324,36 @@ namespace origo::render::test
                             rejected.checks.at(kCubeFaces).mapSlot == 5,
                         "A nonzero check tail was hidden");
             }
+            else if (fault == Fault::ListTail)
+            {
+                Require(error.resource == "list" && error.itemIndex == kCubeFaces &&
+                            error.field == "unwrittenTail" &&
+                            rejected.list.at(kCubeFaces).instanceGeneration != 0,
+                        "A nonzero list tail was hidden");
+            }
+            else if (fault == Fault::ZeroInstance || fault == Fault::ZeroGeometry ||
+                     fault == Fault::BadSlot)
+            {
+                const auto field = fault == Fault::ZeroInstance   ? "instanceGeneration"
+                                   : fault == Fault::ZeroGeometry ? "geometryGeneration"
+                                                                  : "instanceSlot";
+                Require(error.itemIndex == 1 && error.field == field &&
+                            rejected.checks.at(1).status == GeometryWorkStatus::Success,
+                        "Two invalid records vouched for each other");
+            }
+            else if (fault == Fault::GpuError)
+            {
+                Require(error.itemIndex == 1 && error.field == "status" &&
+                            error.actual == SceneAbi::kWorkInvalidInstance,
+                        "A bad failure count hid the GPU error");
+            }
+            else if (fault == Fault::UnwrittenItem)
+            {
+                Require(error.itemIndex == 0 && error.field == "instanceGeneration" &&
+                            rejected.list.front() == GeometryWorkItem{} &&
+                            rejected.checks.front().status == GeometryWorkStatus::Success,
+                        "A matching unwritten item was accepted as successful");
+            }
             else if (fault == Fault::UnknownStatus)
             {
                 Require(error.itemIndex == 1 && error.field == "unknownStatus" &&
@@ -303,8 +393,10 @@ namespace origo::render::test
         auto session = std::get<std::unique_ptr<SceneSession>>(
             SceneSession::Create(backend.GetDevice(), scene, shaders, 1024,
                                  {2 * WorkBudget{kMaps, kMaps}.ConsumptionBytes()}));
-        for (auto fault : {Fault::Sequence, Fault::Map, Fault::WrongItem, Fault::Tail,
-                           Fault::UnknownStatus, Fault::FailureCount, Fault::InvalidInput})
+        for (auto fault :
+             {Fault::Sequence, Fault::Map, Fault::WrongItem, Fault::Tail, Fault::UnknownStatus,
+              Fault::FailureCount, Fault::InvalidInput, Fault::ListTail, Fault::ZeroInstance,
+              Fault::ZeroGeometry, Fault::UnwrittenItem, Fault::BadSlot, Fault::GpuError})
         {
             const auto before = backend.GetMapAttempts();
             const auto bad = Submit(*session, backend, fault, instance, geometry, material);

@@ -25,7 +25,7 @@ uint encodeDecision(WorkDecision decision)
 }
 
 [shader("compute")]
-[numthreads(SceneAbi::kTableGroupSize, 1, 1)]
+[numthreads(SceneAbi::kWorkGroupSize, 1, 1)]
 void appendWork(uint3 thread: SV_DispatchThreadID)
 {
     SceneAbi::InstanceRecord instance;

@@ -1,4 +1,5 @@
 #include "FixedGeometryWork.h"
+#include "GeometryWorkPlan.h"
 
 #include <origo/core/Bytes.h>
 
@@ -34,7 +35,7 @@ namespace origo::render::detail
                                {
                                    const SceneAbi::ClearIndices push{.capacity = capacity};
                                    static_cast<void>(context.Dispatch(
-                                       pipeline, {PlanSceneDispatch(push.capacity).groupsX, 1, 1},
+                                       pipeline, {PlanWorkDispatch(push.capacity).groupsX, 1, 1},
                                        {.push = core::Bytes(push), .views = std::span{&output, 1}},
                                        "Clear fixed work"));
                                }}});
@@ -47,7 +48,7 @@ namespace origo::render::detail
         const SceneAbi::FixedWorkIndices indices{.frustumCulling = frustumCulling ? 1u : 0u};
         passes.Add(1, {build, rg::ComputeCallback{
                                   [pipeline = generate, command, indices,
-                                   groups = PlanSceneDispatch(root.instanceCapacity).groupsX,
+                                   groups = PlanWorkDispatch(root.instanceCapacity).groupsX,
                                    output = buildOutput](rg::ComputeContext& context)
                                   {
                                       static_cast<void>(command.Dispatch(

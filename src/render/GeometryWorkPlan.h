@@ -6,13 +6,17 @@
 
 namespace origo::render::detail
 {
-    enum class WorkLayout
+    [[nodiscard]] constexpr SceneDispatch PlanWorkDispatch(uint32_t count)
     {
-        Fixed,
-        Comparison,
-        Statistics,
-        Detailed,
-        InspectedConsumption
+        return PlanSceneDispatch(count, SceneAbi::kWorkGroupSize);
+    }
+
+    // Execution is fixed before observation admission. BudgetFull never removes a stage.
+    struct WorkStages
+    {
+        bool fixed = false;
+        bool compact = false;
+        bool consume = false;
     };
 
     // Optional outputs of comparison kernels leave the logical work capacity unchanged.
@@ -22,11 +26,12 @@ namespace origo::render::detail
         uint32_t instanceStrideBytes = 0;
         uint32_t itemStrideBytes = 0;
         uint32_t checkSuffixEntries = 0;
+        bool rawChecks = false;
 
         [[nodiscard]] bool Enabled() const
         {
             return listSuffixEntries || instanceStrideBytes || itemStrideBytes ||
-                   checkSuffixEntries;
+                   checkSuffixEntries || rawChecks;
         }
     };
 
@@ -35,11 +40,16 @@ namespace origo::render::detail
         uint32_t instances;
         uint32_t maps;
         uint32_t capacity;
-        WorkLayout layout;
+        WorkStages stages;
         WorkInspectionLayout inspection;
         GeometryWorkRequest request;
+        uint32_t geometries;
+        uint32_t materials;
+        bool clearList = true;
         uint32_t listEntries = 0;
+        uint64_t fixedCopyBytes = 0;
         uint64_t listCopyBytes = 0;
+        uint64_t checkCopyBytes = 0;
         uint64_t instanceDataBytes = 0;
         uint64_t fixedBytes = 0;
         uint64_t listBytes = 0;
@@ -50,20 +60,11 @@ namespace origo::render::detail
         uint64_t itemDataBytes = 0;
         uint64_t observationBytes = 0;
 
-        [[nodiscard]] bool GeneratesFixed() const { return layout != WorkLayout::Statistics; }
-        [[nodiscard]] bool GeneratesCompact() const { return layout != WorkLayout::Fixed; }
-        [[nodiscard]] bool ConsumesCompact() const
+        [[nodiscard]] bool ReturnsDetails() const
         {
-            return layout == WorkLayout::Detailed || layout == WorkLayout::InspectedConsumption;
+            return request.inspection == GeometryWorkInspection::Detailed;
         }
-        [[nodiscard]] bool HasInspection() const
-        {
-            return layout == WorkLayout::InspectedConsumption || inspection.Enabled();
-        }
-        [[nodiscard]] bool ReturnsList() const
-        {
-            return layout == WorkLayout::Comparison || ConsumesCompact();
-        }
+        [[nodiscard]] bool ReturnsList() const { return stages.compact && ReturnsDetails(); }
         [[nodiscard]] bool CopiesList() const
         {
             return ReturnsList() && (capacity || inspection.listSuffixEntries);
@@ -71,7 +72,7 @@ namespace origo::render::detail
     };
 
     [[nodiscard]] std::variant<GeometryWorkPlan, GeometryWorkError>
-    PlanGeometryWork(const SceneDesc& scene, WorkLayout layout, GeometryWorkRequest request,
+    PlanGeometryWork(const SceneDesc& scene, WorkStages stages, GeometryWorkRequest request,
                      const SceneStorageLimits& limits, uint64_t maxBufferBytes,
-                     WorkInspectionLayout inspection = {});
+                     WorkInspectionLayout inspection = {}, bool clearList = true);
 }

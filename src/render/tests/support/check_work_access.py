@@ -1,94 +1,146 @@
-"""Keep production and fixture list accesses on the same guarded, countable path."""
+"""Source regression guard for the two consumers, not a proof about compiled memory traffic."""
 
 from pathlib import Path
 import re
 
 
 RENDER = Path(__file__).resolve().parents[2]
-# No named SRV may escape this expression. An extra read through an alias could
-# evade the per-index counter even when every returned item was correct.
+TRACE = "#if defined(ORIGO_TRACE_WORK_LOADS)"
 LOAD = "OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkItem>(indices.items)[index]"
-GUARD = "if(!InWorkPrefix(indices,index,effectiveCount)){return;}"
-INDICES = "SceneAbi::ConsumeWorkIndicesindices,"
+BOUND = "if (effectiveCount > indices.capacity || index >= effectiveCount) { return false; }"
+LOADER = f"""
+bool TryLoadWorkItem(SceneAbi::ConsumeWorkIndices indices, uint index,
+                     out uint effectiveCount, out SceneAbi::WorkItem item)
+{{
+    item = (SceneAbi::WorkItem)0;
+    effectiveCount = 0;
+    if (index >= indices.capacity) {{ return false; }}
+    let bucket = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkBucket>(indices.bucket);
+    effectiveCount = bucket[0].effectiveCount;
+    {BOUND}
+    item = {LOAD};
+    return true;
+}}
+"""
+INJECT = f"""
+void InjectLoad(SceneAbi::ConsumeWorkIndices indices, uint index)
+{{
+    let item = {LOAD};
+    RecordLoad(index, item);
+}}
+"""
+SELECT = f"""
+{TRACE}
+    let indices = trace.base;
+#else
+    SceneAbi::ConsumeWorkIndices indices = bindings;
+#endif
+"""
+EXTRA = f"""
+{TRACE}
+    if (trace.fault == SceneTestAbi::kFaultExtraLoad && index == effectiveCount &&
+        index < indices.capacity)
+    {{
+        InjectLoad(indices, index);
+    }}
+#endif
+"""
+RECORD = f"""
+{TRACE}
+    let previous = RecordLoad(index, item);
+    let fault = trace.fault;
+    if (fault == SceneTestAbi::kFaultDuplicateLoad && index == 0 && previous < effectiveCount)
+    {{
+        InjectLoad(indices, previous);
+    }}
+#endif
+"""
+CALL = "if (!TryLoadWorkItem(indices, index, effectiveCount, item))"
+COUNT = "InterlockedAdd(loads[index].count, 1, previous);"
+TRACE_START = f"""
+uint RecordLoad(uint index, SceneAbi::WorkItem item)
+{{
+    let loads = OrigoBindless::ResolveStructuredUavUniform<SceneTestAbi::WorkLoad>(trace.loads);
+    uint previous;
+    {COUNT}
+"""
 
 
-def normalize(source):
-    code = re.sub(r"//[^\n]*|/\*.*?\*/", "", source, flags=re.DOTALL)
-    return re.sub(r"\s+", "", code)
+def tokens(source):
+    code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.DOTALL)
+    code = re.sub(r"\bconst\s+uint\s+(\w+)\s*=", r"let \1 =", code)
+    return " ".join(re.findall(r"\w+|[^\s\w]", code))
 
 
-def check(code, fixture):
-    accessor = "SceneAbi::WorkItemLoadWorkItem(" + INDICES + "uintindex){return" + LOAD + ";}"
-    if code.count(".items") != 1 or accessor not in code:
-        raise ValueError("WorkItem SRV must be indexed once at the recorded index")
-    # One definition and one caller: the entry point or the fixture's counting wrapper.
-    if code.count("LoadWorkItem(") != 2:
-        raise ValueError("Unexpected access to the shared WorkItem loader")
-    # Pin this small helper in full: matching the read and predicate separately
-    # would allow a second assignment or early success to bypass the guard.
-    prefix = ("boolInWorkPrefix(" + INDICES + "uintindex,outuinteffectiveCount){effectiveCount=0;"
-              "if(index>=indices.capacity){returnfalse;}"
-              "letbucket=OrigoBindless::ResolveStructuredBufferUniform"
-              "<SceneAbi::WorkBucket>(indices.bucket);effectiveCount=bucket[0].effectiveCount;"
-              "returneffectiveCount<=indices.capacity&&index<effectiveCount;}")
-    if prefix not in code or code.count("InWorkPrefix(") != 2:
-        raise ValueError("List access must reject a corrupt bucket and the entire suffix")
-    main = code[code.index("voidconsumeWork("):]
-    if "letindex=thread.x;uinteffectiveCount;" + GUARD not in main:
-        raise ValueError("Missing effective-count guard for the dispatch index")
-    load = "LoadTestItem(indices,index,item);" if fixture else "LoadWorkItem(indices,index);"
-    if main.index(GUARD) > main.index(load):
-        raise ValueError("WorkItem load precedes the effective-count guard")
-    if not fixture:
-        return
-
-    start = code.index("uintLoadTestItem(")
-    body = code[start:code.index("}", start)]
-    if ("item=LoadWorkItem(indices,index);" not in body or
-            "InterlockedAdd(loads[index].count,1,previous)" not in body):
-        raise ValueError("WorkItem access and trace must use the same index")
-    # Extra counted loads are allowed only for the two deliberate trace faults.
-    calls = re.findall(r"LoadTestItem\(([^;]*)\);", main)
-    expected = ["indices,index,item", "indices,effectiveCount,discarded", "indices,previous,discarded"]
-    if code.count("LoadTestItem(") != 1 + len(expected) or calls != expected:
-        raise ValueError("Unexpected list load in the fixture")
+def check(common, entry, fixture):
+    # Match complete straight-line regions including their enclosing braces. Finding a
+    # predicate somewhere before a load would allow an enclosing branch to bypass it.
+    if common.count(tokens(LOADER)) != 1 or common.count(". items") != 1:
+        raise ValueError("Changed guarded loader or extra shared list access")
+    start = f"""
+    void consumeWork(uint3 thread: SV_DispatchThreadID)
+    {{
+        {SELECT if fixture else ""}
+        let index = thread.x;
+        uint effectiveCount;
+        SceneAbi::WorkItem item;
+        {CALL}
+        {{
+            {EXTRA if fixture else ""}
+            return;
+        }}
+        {RECORD if fixture else ""}
+    """
+    if entry.count(tokens(start)) != 1 or entry.count("consumeWork (") != 1:
+        raise ValueError("Entry must use the dispatch index and reject a failed load")
+    if (common + entry).count("TryLoadWorkItem (") != 2 or entry.count(". items") != int(fixture):
+        raise ValueError("Unexpected list access")
+    if fixture and (tokens(INJECT) not in entry or entry.count("InjectLoad (") != 3 or
+                    entry.count("RecordLoad (") != 3 or
+                    tokens(TRACE_START) not in entry):
+        raise ValueError("Unexpected fault injection or load trace")
 
 
 def check_consumer(common, fixture):
     directory = RENDER / "tests/shaders" if fixture else RENDER / "shaders"
-    entry = normalize((directory / "ConsumeWork.slang").read_text(encoding="utf-8"))
+    entry = (directory / "ConsumeWork.slang").read_text(encoding="utf-8")
     prefix = "../../shaders/" if fixture else ""
-    include = f'#include"{prefix}ConsumeWork.slangh"'
-    code = entry.replace(include, common)
-    check(code, fixture)
-    # Exercise both the shared accessor and the actual entry point, where a
-    # second read could leave every result and every reported count unchanged.
-    extra = LOAD.replace("[index]", "[min(index+1,indices.capacity-1)]")
-    load = "LoadTestItem(indices,index,item);" if fixture else "LoadWorkItem(indices,index);"
-    for changed in (
-        code.replace(LOAD, extra),
-        code.replace("return" + LOAD, "letnext=" + extra + ";return" + LOAD),
-        code.replace("index<effectiveCount", "index<=effectiveCount"),
-        code.replace("returneffectiveCount<=", "effectiveCount=indices.capacity;returneffectiveCount<="),
-        code.replace("returneffectiveCount<=", "returntrue;returneffectiveCount<="),
-        code.replace(GUARD, GUARD + "letnext=" + extra + ";"),
-        code.replace(GUARD, GUARD + "letnext=LoadWorkItem(indices,index);"),
-        code.replace(load, load + load),
-    ):
-        if changed == code:
-            raise ValueError("Missing list-load mutation site")
+    if tokens(entry).count(tokens(f'#include "{prefix}ConsumeWork.slangh"')) != 1:
+        raise ValueError("Missing shared access path")
+    check(tokens(common), tokens(entry), fixture)
+    check(tokens(common), tokens(entry.replace("let index", "const uint index")), fixture)
+
+    def reject(source, site, replacement):
+        original = tokens(source)
+        if original.count(tokens(site)) != 1:
+            raise ValueError(f"Expected a unique mutation site: {site}")
+        changed = original.replace(tokens(site), tokens(replacement))
         try:
-            check(changed, fixture)
+            if source is common:
+                check(changed, tokens(entry), fixture)
+            else:
+                check(tokens(common), changed, fixture)
         except ValueError:
-            continue
-        raise ValueError("Uncounted list access escaped the source check")
+            return
+        raise ValueError(f"List access mutation escaped the source check: {replacement}")
 
-
-def main():
-    common = normalize((RENDER / "shaders/ConsumeWork.slangh").read_text(encoding="utf-8"))
-    check_consumer(common, fixture=False)
-    check_consumer(common, fixture=True)
+    reject(common, BOUND, "if (index != 0) {" + BOUND + "}")
+    reject(common, "index >= indices.capacity", "index > indices.capacity")
+    reject(common, BOUND, BOUND.replace("index >=", "index >"))
+    reject(common, BOUND, "effectiveCount = indices.capacity;" + BOUND)
+    reject(common, BOUND, "return true;" + BOUND)
+    reject(common, LOAD, LOAD.replace("[index]", "[index + 1]"))
+    reject(common, "item = " + LOAD, f"let extra = {LOAD}; item = {LOAD}")
+    reject(entry, CALL, "if (thread.x != 0) " + CALL)
+    reject(entry, CALL, f"let extra = {LOAD}; " + CALL)
+    reject(entry, CALL, "TryLoadWorkItem(indices, index, effectiveCount, item);" + CALL)
+    if fixture:
+        reject(entry, COUNT, "if (index != 0) " + COUNT)
+        reject(entry, EXTRA, "InjectLoad(indices, index);")
+        reject(entry, "RecordLoad(index, item); }", "RecordLoad(0, item); }")
 
 
 if __name__ == "__main__":
-    main()
+    shared = (RENDER / "shaders/ConsumeWork.slangh").read_text(encoding="utf-8")
+    check_consumer(shared, fixture=False)
+    check_consumer(shared, fixture=True)

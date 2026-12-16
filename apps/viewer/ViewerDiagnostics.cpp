@@ -85,6 +85,14 @@ namespace origo::viewer
         std::terminate();
     }
 
+    bool SameSubmission(const render::ScenePublishReceipt& actual,
+                        const render::ScenePublishReceipt& receipt, const rhi::Queue& queue)
+    {
+        return actual.sceneId == receipt.sceneId && actual.sequence == receipt.sequence &&
+               queue.Owns(actual.point) && queue.Owns(receipt.point) &&
+               actual.point.GetValue() == receipt.point.GetValue();
+    }
+
     bool MatchesWork(const render::GeometryWorkResult& result,
                      const render::ScenePublishReceipt& receipt, const render::SceneViewDesc& view,
                      const render::GeometryWorkRequest& request, const rhi::Queue& queue)
@@ -94,9 +102,7 @@ namespace origo::viewer
             view.verticalFovRadians,
             static_cast<float>(view.extent.width) / static_cast<float>(view.extent.height),
             view.nearPlaneMeters);
-        return actual.sceneId == receipt.sceneId && actual.revision == receipt.revision &&
-               actual.sequence == receipt.sequence && queue.Owns(actual.point) &&
-               queue.Owns(receipt.point) && actual.point.GetValue() == receipt.point.GetValue() &&
+        return SameSubmission(actual, receipt, queue) && actual.revision == receipt.revision &&
                result.view.worldToView == view.worldToView && result.view.extent == view.extent &&
                result.worldToClip == projection * view.worldToView &&
                result.view.verticalFovRadians == view.verticalFovRadians &&

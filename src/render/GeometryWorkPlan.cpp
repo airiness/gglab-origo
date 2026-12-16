@@ -10,27 +10,32 @@
 namespace origo::render::detail
 {
     std::variant<GeometryWorkPlan, GeometryWorkError>
-    PlanGeometryWork(const SceneDesc& scene, WorkLayout layout, GeometryWorkRequest request,
+    PlanGeometryWork(const SceneDesc& scene, WorkStages stages, GeometryWorkRequest request,
                      const SceneStorageLimits& limits, uint64_t maxBufferBytes,
-                     WorkInspectionLayout inspection)
+                     WorkInspectionLayout inspection, bool clearList)
     {
-        const bool detailed = layout == WorkLayout::Detailed;
-        const auto expected =
-            detailed ? GeometryWorkInspection::Detailed : GeometryWorkInspection::Statistics;
-        if (request.inspection != expected)
+        if ((!stages.fixed && !stages.compact) || (stages.consume && !stages.compact))
         {
-            return GeometryWorkError{"geometryWork", "inspection",
-                                     static_cast<uint32_t>(request.inspection),
-                                     static_cast<uint32_t>(expected)};
+            return GeometryWorkError{"geometryWork", "stages", 0, 1};
         }
         const auto capacity = request.capacity.value_or(scene.materialMapCapacity);
         GeometryWorkPlan plan{scene.instanceCapacity,
                               scene.materialMapCapacity,
                               capacity,
-                              layout,
+                              stages,
                               inspection,
-                              request};
-        const bool append = plan.GeneratesCompact();
+                              request,
+                              scene.geometryCapacity,
+                              scene.materialCapacity,
+                              clearList};
+        const bool append = stages.compact;
+        if (plan.ReturnsDetails() ? !stages.fixed : !append)
+        {
+            return GeometryWorkError{
+                "geometryWork", "inspection", static_cast<uint32_t>(request.inspection),
+                static_cast<uint32_t>(stages.fixed ? GeometryWorkInspection::Detailed
+                                                   : GeometryWorkInspection::Statistics)};
+        }
         if (!append)
         {
             plan.capacity = 0;
@@ -43,12 +48,12 @@ namespace origo::render::detail
         {
             return GeometryWorkError{"list", "capacity", capacity, plan.maps};
         }
-        if ((!plan.ReturnsList() || detailed) && inspection.Enabled())
+        if (!plan.ReturnsList() && inspection.Enabled())
         {
             return GeometryWorkError{"comparison", "instrumentation", 1, 0};
         }
-        if (!plan.ConsumesCompact() &&
-            (inspection.itemStrideBytes || inspection.checkSuffixEntries))
+        if (!stages.consume &&
+            (inspection.itemStrideBytes || inspection.checkSuffixEntries || inspection.rawChecks))
         {
             return GeometryWorkError{"itemData", "instrumentation", 1, 0};
         }
@@ -62,7 +67,7 @@ namespace origo::render::detail
         const bool copyList = plan.CopiesList();
         plan.listEntries = append ? std::max(1u, static_cast<uint32_t>(entries)) : 0;
         const auto maxGroups = std::min(limits.maxDispatchGroupsX, kSceneMaxDispatchGroupsX);
-        const auto groups = PlanSceneDispatch(plan.instances).groupsX;
+        const auto groups = PlanWorkDispatch(plan.instances).groupsX;
         if (!groups)
         {
             return GeometryWorkError{"generation", "minimum groupsX", 0, 1};
@@ -85,16 +90,15 @@ namespace origo::render::detail
         };
         // Auxiliary output belongs to the selected kernel, outside the logical dispatch.
         const uint32_t checkSuffix = inspection.checkSuffixEntries;
-        const uint64_t checks =
-            plan.ConsumesCompact() && capacity ? uint64_t{capacity} + checkSuffix : 0;
+        const uint64_t checks = stages.consume && capacity ? uint64_t{capacity} + checkSuffix : 0;
         if (checks > std::numeric_limits<uint32_t>::max())
         {
             return GeometryWorkError{"checks", "entries", checks,
                                      std::numeric_limits<uint32_t>::max()};
         }
         const std::array buffers{
-            Buffer{"fixed", plan.GeneratesFixed() ? plan.maps : 0, sizeof(SceneAbi::WorkItem),
-                   plan.fixedBytes, true},
+            Buffer{"fixed", stages.fixed ? plan.maps : 0, sizeof(SceneAbi::WorkItem),
+                   plan.fixedBytes, plan.ReturnsDetails()},
             Buffer{"list", plan.listEntries, sizeof(SceneAbi::WorkItem), plan.listBytes, copyList},
             Buffer{"instanceData", inspection.instanceStrideBytes ? plan.instances : 0,
                    inspection.instanceStrideBytes, plan.instanceDataBytes, true},
@@ -103,7 +107,7 @@ namespace origo::render::detail
             Buffer{"diagnostics", append, sizeof(SceneAbi::WorkDiagnostics), plan.diagnosticsBytes,
                    true},
             Buffer{"checks", static_cast<uint32_t>(checks), sizeof(SceneAbi::WorkCheck),
-                   plan.checkBytes, true, checkSuffix},
+                   plan.checkBytes, plan.ReturnsDetails(), checkSuffix},
             Buffer{"itemData", inspection.itemStrideBytes ? capacity : 0,
                    inspection.itemStrideBytes, plan.itemDataBytes, true}};
         for (const auto& buffer : buffers)
@@ -135,7 +139,7 @@ namespace origo::render::detail
                 return GeometryWorkError{buffer.name, "maxStorageRangeBytes", *size,
                                          limits.maxStorageRangeBytes};
             }
-            const auto dispatch = PlanSceneDispatch(buffer.entries - buffer.suffix);
+            const auto dispatch = PlanWorkDispatch(buffer.entries - buffer.suffix);
             if (dispatch.groupsX > maxGroups)
             {
                 return GeometryWorkError{buffer.name, "groupsX", dispatch.groupsX, maxGroups};
@@ -153,7 +157,9 @@ namespace origo::render::detail
                 plan.observationBytes = *total;
             }
         }
+        plan.fixedCopyBytes = plan.ReturnsDetails() ? plan.fixedBytes : 0;
         plan.listCopyBytes = copyList ? plan.listBytes : 0;
+        plan.checkCopyBytes = plan.ReturnsDetails() ? plan.checkBytes : 0;
         return plan;
     }
 }

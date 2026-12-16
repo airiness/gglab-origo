@@ -10,7 +10,7 @@ ConstantBuffer<SceneAbi::ClearWorkChecksIndices> indices : register(b1, space1);
 #endif
 
 [shader("compute")]
-[numthreads(SceneAbi::kTableGroupSize, 1, 1)]
+[numthreads(SceneAbi::kWorkGroupSize, 1, 1)]
 void clearWorkChecks(uint3 thread: SV_DispatchThreadID)
 {
 #if defined(ORIGO_TRACE_WORK_LOADS)

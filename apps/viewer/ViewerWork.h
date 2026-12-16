@@ -3,9 +3,13 @@
 #include <origo/render/SceneSession.h>
 
 #include <array>
+#include <exception>
+#include <stdexcept>
 
 namespace origo::viewer
 {
+    inline constexpr size_t kViewerWorkGroups = 2;
+
     struct WorkOptions
     {
         std::optional<render::GeometryWorkRequest> request;
@@ -30,6 +34,15 @@ namespace origo::viewer
         WorkOutput output;
     };
 
+    struct FollowedItem
+    {
+        uint64_t scene;
+        render::GeometryWorkItem key;
+
+        [[nodiscard]] std::optional<size_t> Find(uint64_t sceneId,
+                                                 const render::GeometryWorkDetails& data) const;
+    };
+
     // Only Submitted observations have a slot. Output can fail or be skipped independently.
     class WorkHistory
     {
@@ -43,7 +56,8 @@ namespace origo::viewer
         // Accept the publication before surfacing an independent batch diagnostic.
         WorkOutput* Track(const render::SceneViewReceipt& frame, const render::SceneViewDesc& view,
                           const std::optional<render::GeometryWorkRequest>& request);
-        [[nodiscard]] render::ScenePollResult Poll(render::SceneSession& session);
+        [[nodiscard]] std::exception_ptr Settle(std::span<render::GeometryWorkResult> results,
+                                                const render::SceneSettlement& settlement);
         [[nodiscard]] size_t PendingCount() const;
         [[nodiscard]] bool IsPending(uint64_t sequence) const;
         [[nodiscard]] const auto& GetLatest() const { return m_Latest; }
@@ -57,13 +71,53 @@ namespace origo::viewer
             WorkOutput output;
         };
 
+        void Deliver(render::GeometryWorkResult& work);
+
         const rhi::Queue& m_Queue;
         bool m_Diagnostics;
         Validate m_Validate;
-        std::array<std::optional<Pending>, render::GeometryWorkBudget{}.maxOutstandingGroups>
-            m_Pending;
+        std::array<std::optional<Pending>, kViewerWorkGroups> m_Pending;
         std::optional<DeliveredWork> m_Latest;
     };
+
+    // Poll transfers both channels exactly once. Finish every delivery before reporting errors.
+    template <typename ReceiveProbe>
+    render::SceneSettlement DispatchObservations(render::ScenePollResult batch, WorkHistory* work,
+                                                 ReceiveProbe&& receive)
+    {
+        std::exception_ptr rejected;
+        for (auto& probe : batch.probes)
+        {
+            try
+            {
+                receive(std::move(probe));
+            }
+            catch (...)
+            {
+                if (!rejected)
+                {
+                    rejected = std::current_exception();
+                }
+            }
+        }
+        if (work)
+        {
+            auto error = work->Settle(batch.geometryWork, batch.settlement);
+            if (!rejected)
+            {
+                rejected = error;
+            }
+        }
+        else if (!batch.geometryWork.empty() && !rejected)
+        {
+            throw std::runtime_error("Unrequested geometry work");
+        }
+        if (rejected)
+        {
+            std::rethrow_exception(rejected);
+        }
+        return std::move(batch.settlement);
+    }
 
     [[nodiscard]] const render::GeometryWorkDetails*
     GetWorkDetails(const render::GeometryWorkResult& result);

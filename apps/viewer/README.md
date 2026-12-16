@@ -29,6 +29,8 @@ Without `--geometry-work`, the Viewer only draws the scene. Use `--geometry-work
 `detailed:0` for the fixed reference, compact list and per-item GPU checks. The same options
 apply to windows and `--capture-offscreen`. In a window, the Statistics or Detailed checkbox
 toggles requests. The panel shows the latest submission separately from the last delivery.
+Choose **Follow item** to track the selected instance generation and section across Append
+reordering. The panel reports absence if the key is missing from the latest effective prefix.
 Only the effective prefix was consumed. A missing instance after truncation does not prove
 culling. Neither truncation nor a skipped observation changes the direct draws.
 Explicit capacity cannot exceed the scene's material map capacity: 25 for the courtyard

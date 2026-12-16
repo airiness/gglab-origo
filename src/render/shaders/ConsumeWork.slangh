@@ -4,8 +4,11 @@
 [[vk::binding(0, 1)]]
 ConstantBuffer<SceneAbi::SceneViewConstants> view : register(b0, space1);
 
-bool InWorkPrefix(SceneAbi::ConsumeWorkIndices indices, uint index, out uint effectiveCount)
+// Keep the physical read and both bounds in a single control-flow region.
+bool TryLoadWorkItem(SceneAbi::ConsumeWorkIndices indices, uint index, out uint effectiveCount,
+                     out SceneAbi::WorkItem item)
 {
+    item = (SceneAbi::WorkItem)0;
     effectiveCount = 0;
     if (index >= indices.capacity)
     {
@@ -15,13 +18,12 @@ bool InWorkPrefix(SceneAbi::ConsumeWorkIndices indices, uint index, out uint eff
         OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkBucket>(indices.bucket);
     effectiveCount = bucket[0].effectiveCount;
     // Reject a corrupt bucket rather than converting it to an apparently valid full list.
-    return effectiveCount <= indices.capacity && index < effectiveCount;
-}
-
-// All consumers use the same list access, including the fixture that counts each load.
-SceneAbi::WorkItem LoadWorkItem(SceneAbi::ConsumeWorkIndices indices, uint index)
-{
-    return OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkItem>(indices.items)[index];
+    if (effectiveCount > indices.capacity || index >= effectiveCount)
+    {
+        return false;
+    }
+    item = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkItem>(indices.items)[index];
+    return true;
 }
 
 struct WorkQuery

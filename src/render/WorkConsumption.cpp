@@ -10,7 +10,7 @@ namespace origo::render::detail
     ConsumedWork WorkConsumer::AddPasses(rg::Graph& graph, ScenePasses& passes,
                                          const PreparedSceneView& view,
                                          const std::optional<GeometrySource>& geometry,
-                                         const CompactWorkBatch& batch, uint32_t parameter) const
+                                         const CompactWorkBatch& batch) const
     {
         using Clear = SceneAbi::ClearWorkChecksIndices;
         using Consume = SceneAbi::ConsumeWorkIndices;
@@ -20,7 +20,7 @@ namespace origo::render::detail
         constexpr auto output = rhi::DescriptorKind::StructuredBufferUav;
         constexpr auto input = rhi::DescriptorKind::StructuredBufferSrv;
         const auto& plan = batch.plan;
-        const auto groups = PlanSceneDispatch(plan.capacity).groupsX;
+        const auto groups = PlanWorkDispatch(plan.capacity).groupsX;
         const rhi::BufferRange checks{0, plan.checkBytes};
         const rhi::BufferRange itemData{0, plan.itemDataBytes};
         const auto reset = graph.AddPass("Clear work checks", rg::PassKind::Compute);
@@ -43,22 +43,22 @@ namespace origo::render::detail
             batch.diagnostics};
         if (plan.itemDataBytes)
         {
-            work.itemData = initialize("Work item data", itemData, offsetof(WorkPush<Clear>, data),
-                                       plan.inspection.itemStrideBytes);
+            work.itemData =
+                initialize("Work item data", itemData, offsetof(WorkPush<Clear>, bindings),
+                           plan.inspection.itemStrideBytes);
         }
         const auto clearViews = initial.size();
-        const bool extended = work.itemData.has_value();
-        passes.Add(clearViews,
-                   {reset, rg::ComputeCallback{
-                               [pipeline = clear, capacity = plan.capacity, groups, extended,
-                                views = std::move(initial)](rg::ComputeContext& context)
-                               {
-                                   const WorkPush<Clear> push{.indices = {.capacity = capacity}};
-                                   static_cast<void>(context.Dispatch(
-                                       pipeline, {groups, 1, 1},
-                                       {.push = push.Bytes(extended), .views = views},
-                                       "Clear work checks"));
-                               }}});
+        passes.Add(
+            clearViews,
+            {reset, rg::ComputeCallback{[kernel = clear, capacity = plan.capacity, groups,
+                                         views = std::move(initial)](rg::ComputeContext& context)
+                                        {
+                                            WorkPush<Clear> push{.indices = {.capacity = capacity}};
+                                            static_cast<void>(context.Dispatch(
+                                                kernel.pipeline, {groups, 1, 1},
+                                                {.push = push.Bytes(kernel), .views = views},
+                                                "Clear work checks"));
+                                        }}});
 
         // Only absence of enabled draws is known here. GPU culling never skips this dispatch.
         if (!geometry)
@@ -93,22 +93,20 @@ namespace origo::render::detail
                sizeof(SceneAbi::WorkDiagnostics));
         if (work.itemData)
         {
-            update(*work.itemData, itemData, offsetof(WorkPush<Consume>, data),
+            update(*work.itemData, itemData, offsetof(WorkPush<Consume>, bindings),
                    plan.inspection.itemStrideBytes);
         }
         const auto consumeViews = views.size();
-        passes.Add(
-            consumeViews,
-            {pass, rg::ComputeCallback{
-                       [pipeline = consume, command, capacity = plan.capacity, parameter, extended,
-                        groups, views = std::move(views)](rg::ComputeContext& context)
-                       {
-                           const WorkPush<Consume> push{.indices = {.capacity = capacity},
-                                                        .parameter = parameter};
-                           static_cast<void>(command.Dispatch(context, pipeline, {groups, 1, 1},
-                                                              push.Bytes(extended), views,
-                                                              "Consume work"));
-                       }}});
+        passes.Add(consumeViews,
+                   {pass, rg::ComputeCallback{
+                              [kernel = consume, command, capacity = plan.capacity, groups,
+                               views = std::move(views)](rg::ComputeContext& context)
+                              {
+                                  WorkPush<Consume> push{.indices = {.capacity = capacity}};
+                                  static_cast<void>(
+                                      command.Dispatch(context, kernel.pipeline, {groups, 1, 1},
+                                                       push.Bytes(kernel), views, "Consume work"));
+                              }}});
         return work;
     }
 }

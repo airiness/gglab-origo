@@ -58,10 +58,14 @@ namespace origo::render::test
             using namespace detail;
             constexpr SceneDesc scene{2, 1, 1, 683};
             constexpr uint64_t kMaxBufferBytes = 1 << 20;
-            const auto plan = [&](WorkLayout layout, uint32_t capacity)
+            constexpr WorkStages kAppend{.compact = true};
+            constexpr WorkStages kCompare{.fixed = true, .compact = true};
+            constexpr WorkStages kConsume{.fixed = true, .compact = true, .consume = true};
+            constexpr auto kDetails = GeometryWorkInspection::Detailed;
+            const auto plan = [&](WorkStages stages, uint32_t capacity)
             {
-                return PlanGeometryWork(scene, layout,
-                                        {.inspection = layout == WorkLayout::Detailed
+                return PlanGeometryWork(scene, stages,
+                                        {.inspection = stages.fixed
                                                            ? GeometryWorkInspection::Detailed
                                                            : GeometryWorkInspection::Statistics,
                                          .capacity = capacity},
@@ -76,17 +80,24 @@ namespace origo::render::test
             const auto incomplete =
                 std::get<GeometryWorkError>(missing.Plan({}, scene, kLimits, kMaxBufferBytes));
             const auto mismatch = std::get<GeometryWorkError>(
-                PlanGeometryWork(scene, WorkLayout::Comparison, {.capacity = 1}, kLimits,
+                PlanGeometryWork(scene, kCompare, {.inspection = kDetails, .capacity = 1}, kLimits,
                                  kMaxBufferBytes, {.itemStrideBytes = kLoadBytes}));
             Require(rejected.field == "programs" && incomplete.field == "programs" &&
                         mismatch.resource == "itemData" && mismatch.field == "instrumentation",
                     "An incomplete work program set or incompatible inspection was accepted");
             const auto tables = Take(PlanSceneTables(scene, kLimits));
-            const auto stats = Take(plan(WorkLayout::Statistics, 683));
-            const auto full = Take(plan(WorkLayout::Detailed, 682));
-            const auto error = std::get<GeometryWorkError>(plan(WorkLayout::Detailed, 683));
-            Require(!stats.GeneratesFixed() && stats.GeneratesCompact() && !stats.CopiesList() &&
-                        !stats.listCopyBytes && full.GeneratesFixed() && full.GeneratesCompact() &&
+            const auto stats = Take(plan(kAppend, 683));
+            const auto full = Take(plan(kConsume, 682));
+            const auto error = std::get<GeometryWorkError>(plan(kConsume, 683));
+            const auto metadata = Take(
+                PlanGeometryWork(scene, kConsume, {.capacity = 682}, kLimits, kMaxBufferBytes));
+            Require(metadata.checkBytes == full.checkBytes &&
+                        metadata.fixedBytes == full.fixedBytes && !metadata.fixedCopyBytes &&
+                        !metadata.listCopyBytes && !metadata.checkCopyBytes &&
+                        metadata.observationBytes == stats.observationBytes,
+                    "Readback selection changed the execution resources");
+            Require(!stats.stages.fixed && stats.stages.compact && !stats.CopiesList() &&
+                        !stats.listCopyBytes && full.stages.fixed && full.stages.compact &&
                         full.CopiesList() && full.listCopyBytes == 10'912,
                     "Execution and list delivery must follow the selected layout");
             Require(tables.back().sizeBytes == 10'928 && !stats.fixedBytes &&
@@ -110,22 +121,22 @@ namespace origo::render::test
                             reservation.IsGranted(),
                         "Readback budget must be checked against copied ranges only");
             }
-            const auto zero = Take(plan(WorkLayout::Comparison, 0));
+            const auto zero = Take(plan(kCompare, 0));
             const auto over = std::get<GeometryWorkError>(
-                PlanGeometryWork({4097, 1, 1, 1}, WorkLayout::Comparison, {.capacity = 0}, kLimits,
-                                 kMaxBufferBytes, {.instanceStrideBytes = 16}));
-            const auto guard = std::get<GeometryWorkError>(
-                PlanGeometryWork({1, 1, 1, 4096}, WorkLayout::Comparison, {.capacity = 4096},
-                                 kLimits, kMaxBufferBytes, {.listSuffixEntries = 1}));
+                PlanGeometryWork({4097, 1, 1, 1}, kCompare, {.inspection = kDetails, .capacity = 0},
+                                 kLimits, kMaxBufferBytes, {.instanceStrideBytes = 16}));
+            const auto guard = std::get<GeometryWorkError>(PlanGeometryWork(
+                {1, 1, 1, 4096}, kCompare, {.inspection = kDetails, .capacity = 4096}, kLimits,
+                kMaxBufferBytes, {.listSuffixEntries = 1}));
             const auto protectedZero = Take(PlanGeometryWork(
-                scene, WorkLayout::Comparison, {.capacity = 0}, kLimits, kMaxBufferBytes,
+                scene, kCompare, {.inspection = kDetails, .capacity = 0}, kLimits, kMaxBufferBytes,
                 {.listSuffixEntries = 1, .instanceStrideBytes = 16}));
-            Require(protectedZero.GeneratesCompact() && protectedZero.CopiesList() &&
+            Require(protectedZero.stages.compact && protectedZero.CopiesList() &&
                         protectedZero.listCopyBytes == 16 && !protectedZero.capacity &&
                         protectedZero.instanceDataBytes == 32 &&
                         protectedZero.observationBytes == 11024,
                     "Extra inspection ranges changed the logical list capacity");
-            Require(zero.GeneratesCompact() && !zero.CopiesList() && !zero.listCopyBytes &&
+            Require(zero.stages.compact && !zero.CopiesList() && !zero.listCopyBytes &&
                         zero.listBytes == 16 && zero.observationBytes == 10976 &&
                         over.resource == "instanceData" && over.actual == 65552 &&
                         guard.resource == "list" && guard.actual == 65552,
@@ -134,9 +145,10 @@ namespace origo::render::test
             limits.maxDispatchGroupsX = 1;
             const auto failure = [&](SceneDesc input, uint64_t bytes)
             {
-                return std::get<GeometryWorkError>(
-                    PlanGeometryWork(input, WorkLayout::Comparison,
-                                     {.capacity = input.materialMapCapacity}, limits, bytes));
+                return std::get<GeometryWorkError>(PlanGeometryWork(
+                    input, kCompare,
+                    {.inspection = kDetails, .capacity = input.materialMapCapacity}, limits,
+                    bytes));
             };
             Require(failure({65, 1, 1, 1}, 1000).resource == "generation" &&
                         failure({1, 1, 1, 65}, 2000).field == "groupsX" &&
@@ -359,9 +371,9 @@ namespace origo::render::test
                 {compact ? budget.ComparisonBytes() : kItemBytes});
             detail::GeometryWorkObservations::Reservation reservation;
             const auto plan = Take(detail::PlanGeometryWork(
-                {1, 1, 1, 1}, compact ? detail::WorkLayout::Comparison : detail::WorkLayout::Fixed,
-                {.capacity = 1}, kLimits, kItemBytes,
-                {.instanceStrideBytes = record ? uint32_t{kReservationBytes} : 0u}));
+                {1, 1, 1, 1}, {.fixed = true, .compact = compact},
+                {.inspection = GeometryWorkInspection::Detailed, .capacity = 1}, kLimits,
+                kItemBytes, {.instanceStrideBytes = record ? uint32_t{kReservationBytes} : 0u}));
             Require(!observations.Reserve(reservation, kView, plan) && reservation.IsGranted(),
                     "Could not reserve one work item");
             const ScenePublishReceipt receipt{1, 1, 1, point, {}, 0, SceneProbeStatus::Submitted};
@@ -442,8 +454,8 @@ namespace origo::render::test
                     "Unexpected unclaimed statistics record");
             detail::GeometryWorkObservations observations({kStatisticsBytes, 1});
             detail::GeometryWorkObservations::Reservation reservation;
-            const auto plan = Take(detail::PlanGeometryWork(
-                {1, 1, 1, 1}, detail::WorkLayout::Statistics, {.capacity = 1}, kLimits, 16));
+            const auto plan = Take(detail::PlanGeometryWork({1, 1, 1, 1}, {.compact = true},
+                                                            {.capacity = 1}, kLimits, 16));
             Require(!observations.Reserve(reservation, kView, plan) && reservation.IsGranted(),
                     "Missing statistics reservation");
             const ScenePublishReceipt receipt{1, 1, sequence, point, {}, 0, SceneProbeStatus::None};
@@ -742,7 +754,9 @@ namespace origo::render::test
                 backend.Complete(receipt.point);
                 const auto result = f.session->Poll();
                 const auto& group = result.geometryWork.at(0);
-                const auto& failure = std::get<GeometryWorkFailure>(group.value).error;
+                const auto& rejection = std::get<GeometryWorkFailure>(group.value);
+                Require(!rejection.evidence, "Unverified statistics escaped as evidence");
+                const auto& failure = rejection.error;
                 const auto& error = std::get<GeometryWorkError>(failure.cause);
                 Require(!result.settlement.diagnostic &&
                             failure.kind == SceneSessionErrorKind::InvalidWork &&
@@ -1499,11 +1513,12 @@ namespace origo::render::test
                     Take(f.Submit(0, true, {.record = true, .consume = true, .traceLoads = true}))
                         .publication;
                 const auto& ids = f.ids.value();
+                const CubeWorkScript<kFaces> script(receipt, f.instance, f.geometry, f.material,
+                                                    true);
+                backend.SetReadbackBytes(ids.list, core::Bytes(script.items));
+                backend.SetReadbackBytes(ids.fixed, core::Bytes(script.items));
                 std::array<SceneAbi::WorkCheck, kFaces + 1> checks{};
-                for (auto& check : std::span{checks}.first(kFaces))
-                {
-                    check.status = SceneAbi::kWorkSuccess;
-                }
+                std::ranges::copy(script.checks, checks.begin());
                 checks.back().status = SceneTestAbi::kGuardSlot;
                 backend.SetReadbackBytes(ids.checks, std::as_bytes(std::span{checks}));
                 const auto failed = member ? ids.*member : 0;

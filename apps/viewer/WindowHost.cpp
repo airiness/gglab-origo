@@ -428,30 +428,31 @@ namespace origo::viewer
             render::SceneSettlement Poll()
             {
                 m_SubmissionsSincePoll = 0;
-                auto result = m_History.Poll(*m_Session);
-                for (auto& probe : result.probes)
-                {
-                    if (m_Diagnostics)
+                return DispatchObservations(
+                    m_Session->Poll(), &m_History,
+                    [this](auto&& probe)
                     {
-                        ReportProbe(probe);
-                    }
-                    if (m_LastEdit && m_LastEdit->sequence == probe.publication.sequence)
-                    {
-                        if (!m_EditProbes.empty() &&
-                            m_EditProbes.front().publication.sequence != probe.publication.sequence)
+                        if (m_Diagnostics)
                         {
-                            m_EditProbes.clear();
+                            ReportProbe(probe);
                         }
-                        m_EditProbes.push_back(probe);
-                    }
-                    if (!m_Probes.empty() &&
-                        m_Probes.front().publication.sequence != probe.publication.sequence)
-                    {
-                        m_Probes.clear();
-                    }
-                    m_Probes.push_back(std::move(probe));
-                }
-                return std::move(result.settlement);
+                        if (m_LastEdit && m_LastEdit->sequence == probe.publication.sequence)
+                        {
+                            if (!m_EditProbes.empty() &&
+                                m_EditProbes.front().publication.sequence !=
+                                    probe.publication.sequence)
+                            {
+                                m_EditProbes.clear();
+                            }
+                            m_EditProbes.push_back(probe);
+                        }
+                        if (!m_Probes.empty() &&
+                            m_Probes.front().publication.sequence != probe.publication.sequence)
+                        {
+                            m_Probes.clear();
+                        }
+                        m_Probes.push_back(std::move(probe));
+                    });
             }
 
             void Close(std::exception_ptr& failure)
@@ -833,6 +834,28 @@ namespace origo::viewer
                 }
                 ImGui::Text("Scene #%llu: %s", static_cast<unsigned long long>(m_Latest->sequence),
                             WorkStatusName(m_WorkStatus));
+                const auto& latest = m_History.GetLatest();
+                const auto* details = latest ? GetWorkDetails(latest->result) : nullptr;
+                if (m_Followed || (details && details->statistics.effectiveCount))
+                {
+                    ImGui::SameLine();
+                    bool follow = m_Followed.has_value();
+                    if (ImGui::Checkbox("Follow item", &follow))
+                    {
+                        if (follow)
+                        {
+                            const auto index = std::min(static_cast<uint32_t>(m_ItemIndex),
+                                                        details->statistics.effectiveCount - 1);
+                            m_Followed.emplace(latest->result.publication.sceneId,
+                                               details->list[index]);
+                        }
+                        else
+                        {
+                            m_Followed.reset();
+                        }
+                    }
+                    Control("Follow item");
+                }
                 if (m_WorkStatus == render::GeometryWorkObservationStatus::BudgetFull)
                 {
                     ImGui::TextUnformatted("No readback; actual counts unknown");
@@ -841,7 +864,6 @@ namespace origo::viewer
                 {
                     ImGui::TextUnformatted("Awaiting collection");
                 }
-                const auto& latest = m_History.GetLatest();
                 if (!latest)
                 {
                     return;
@@ -861,7 +883,7 @@ namespace origo::viewer
                 {
                     ImGui::TextUnformatted("No output for this scene");
                 }
-                const auto* data = GetWorkDetails(result);
+                const auto* data = details;
                 if (const auto* error = std::get_if<render::GeometryWorkFailure>(&result.value))
                 {
                     ImGui::TextWrapped("Rejected: %s", FormatError(error->error).c_str());
@@ -882,17 +904,41 @@ namespace origo::viewer
                             stats.invalidInputs, stats.invalidWorkItems);
                 if (data)
                 {
-                    DrawChecks(*data);
+                    DrawChecks(result.publication, *data);
                 }
             }
 
-            void DrawChecks(const render::GeometryWorkDetails& data)
+            void DrawChecks(const render::ScenePublishReceipt& receipt,
+                            const render::GeometryWorkDetails& data)
             {
                 const auto count = data.statistics.effectiveCount;
                 if (data.statistics.overflow)
                 {
                     ImGui::TextWrapped(
                         "Truncated: absent instances have unknown reservation decisions.");
+                }
+                if (m_Followed)
+                {
+                    const auto index = m_Followed->Find(receipt.sceneId, data);
+                    const auto& key = m_Followed->key;
+                    if (m_Diagnostics)
+                    {
+                        Emit({{"event", "follow-item"},
+                              {"scene", receipt.sceneId},
+                              {"sequence", receipt.sequence},
+                              {"instanceSlot", key.instanceSlot},
+                              {"instanceGeneration", key.instanceGeneration},
+                              {"sectionIndex", key.sectionIndex},
+                              {"index", index ? nlohmann::json(*index) : nlohmann::json(nullptr)}});
+                    }
+                    if (!index)
+                    {
+                        ImGui::TextWrapped("Instance %u:%u section %u is absent from this prefix.",
+                                           key.instanceSlot, key.instanceGeneration,
+                                           key.sectionIndex);
+                        return;
+                    }
+                    m_ItemIndex = static_cast<int>(*index);
                 }
                 if (!count)
                 {
@@ -901,7 +947,9 @@ namespace origo::viewer
                 }
                 const auto last = static_cast<int>(count - 1);
                 m_ItemIndex = std::min(m_ItemIndex, last);
+                ImGui::BeginDisabled(m_Followed.has_value());
                 ImGui::SliderInt("Item", &m_ItemIndex, 0, last, "%d", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::EndDisabled();
                 const auto index = static_cast<size_t>(m_ItemIndex);
                 const auto& item = data.list[index];
                 const auto& check = data.checks[index];
@@ -1186,6 +1234,7 @@ namespace origo::viewer
             uint32_t m_SubmissionsSincePoll = 0;
             bool m_MayDeferPoll = false;
             int m_ItemIndex = 0;
+            std::optional<FollowedItem> m_Followed;
             std::optional<std::pair<render::InstanceId, Edit>> m_Edit;
             std::optional<uint32_t> m_ProbeSection;
             rhi::Extent2D m_InputExtent{};

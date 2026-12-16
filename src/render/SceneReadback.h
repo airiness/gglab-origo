@@ -61,7 +61,7 @@ namespace origo::render::detail
     };
 
     inline constexpr std::array kWorkReadbacks{
-        WorkReadback{"fixed", &WorkCopySources::fixed, &GeometryWorkPlan::fixedBytes,
+        WorkReadback{"fixed", &WorkCopySources::fixed, &GeometryWorkPlan::fixedCopyBytes,
                      &GeometryWorkReadbacks::fixed, "Fixed work readback", "Copy fixed work"},
         WorkReadback{"list", &WorkCopySources::list, &GeometryWorkPlan::listCopyBytes,
                      &GeometryWorkReadbacks::list, "Compact work readback", "Copy compact work"},
@@ -75,7 +75,7 @@ namespace origo::render::detail
         WorkReadback{"instanceData", &WorkCopySources::instanceData,
                      &GeometryWorkPlan::instanceDataBytes, &GeometryWorkReadbacks::instanceData,
                      "Work instance data readback", "Copy work instance data"},
-        WorkReadback{"checks", &WorkCopySources::checks, &GeometryWorkPlan::checkBytes,
+        WorkReadback{"checks", &WorkCopySources::checks, &GeometryWorkPlan::checkCopyBytes,
                      &GeometryWorkReadbacks::checks, "Work checks readback", "Copy work checks"},
         WorkReadback{"itemData", &WorkCopySources::itemData, &GeometryWorkPlan::itemDataBytes,
                      &GeometryWorkReadbacks::itemData, "Work item data readback",

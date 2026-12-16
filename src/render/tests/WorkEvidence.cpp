@@ -1,12 +1,10 @@
 #include "WorkEvidence.h"
 
-#include "ConsumptionInspection.h"
 #include "shaders/FixedWorkLayout.h"
 
 #include <origo/core/Require.h>
 
 #include <cstring>
-#include <limits>
 #include <type_traits>
 
 namespace origo::render::test
@@ -54,11 +52,7 @@ namespace origo::render::test
         : CompactWorkInspection({options.guard ? kListGuardEntries : 0u,
                                  options.record ? uint32_t{sizeof(Record)} : 0u,
                                  options.traceLoads ? uint32_t{sizeof(SceneTestAbi::WorkLoad)} : 0u,
-                                 options.traceLoads ? 1u : 0u},
-                                options.guard ? 1u : 0u,
-                                options.invalidSlot.value_or(std::numeric_limits<uint32_t>::max()),
-                                EncodeFault(options.fault)),
-          m_Consume(options.consume)
+                                 options.traceLoads ? 1u : 0u, options.consume})
     {
         core::Require(options.guard || options.record || options.consume, "Empty work inspection");
         core::Require(!options.invalidSlot || options.record,
@@ -71,7 +65,7 @@ namespace origo::render::test
         {
             m_Records.resize(instances);
         }
-        if (m_Consume && capacity)
+        if (layout.rawChecks && capacity)
         {
             m_Details.checks.resize(capacity + layout.checkSuffixEntries);
             m_Details.itemData.resize(size_t{capacity} * layout.itemStrideBytes);

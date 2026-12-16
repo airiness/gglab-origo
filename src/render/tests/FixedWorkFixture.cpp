@@ -348,11 +348,14 @@ namespace origo::render::test
     {
         Require(!request.geometryWork, "A comparison fixture supplies its own work request");
         auto view = request;
-        view.geometryWork = GeometryWorkRequest{.frustumCulling = mode != FixedWorkMode::All &&
+        view.geometryWork = GeometryWorkRequest{.inspection = GeometryWorkInspection::Detailed,
+                                                .frustumCulling = mode != FixedWorkMode::All &&
                                                                   mode != FixedWorkMode::CompareAll,
                                                 .capacity = options.capacity};
-        detail::GeometryWorkPrograms work{.fixed = m_Programs->Fixed(mode),
-                                          .consumer = m_Programs->Consumer(mode, options)};
+        detail::GeometryWorkPrograms work{
+            .stages = {.fixed = true, .compact = ComparesCompact(mode), .consume = options.consume},
+            .fixed = m_Programs->Fixed(mode),
+            .consumer = m_Programs->Consumer(mode, options)};
         std::shared_ptr<WorkEvidence> evidence;
         if (ComparesCompact(mode))
         {
@@ -385,7 +388,7 @@ namespace origo::render::test
                 evidence = std::make_shared<WorkEvidence>(options);
             }
             auto programs = detail::SceneSessionTestAccess::Programs(session);
-            m_Programs->ConfigureAppend(programs, options);
+            m_Programs->ConfigureAppend(programs, options, desc.instanceCapacity);
             programs.list = std::move(list);
             programs.inspection = evidence;
             work.compact = std::move(programs);
@@ -482,6 +485,7 @@ namespace origo::render::test
                                             ? request.options.capacity.value_or(request.maps)
                                             : 0u) &&
                     result.request.capacity == request.options.capacity &&
+                    result.request.inspection == GeometryWorkInspection::Detailed &&
                     result.request.frustumCulling == (request.mode != FixedWorkMode::All &&
                                                       request.mode != FixedWorkMode::CompareAll) &&
                     std::get<rhi::CompletionStatus>(queue.Query(result.publication.point)) ==

@@ -28,6 +28,8 @@ struct OrigoSharedAttribute
 namespace SceneAbi
 {
     static const ORIGO_SCENE_UINT kTableGroupSize = 64;
+    static const ORIGO_SCENE_UINT kGeometryClearGroupSize = 64;
+    static const ORIGO_SCENE_UINT kWorkGroupSize = 64;
     static const ORIGO_SCENE_UINT kRasterEnabled = 1;
     static const ORIGO_SCENE_UINT kAddressValid = 1;
     static const ORIGO_SCENE_UINT kAddressHasNormals = 2;

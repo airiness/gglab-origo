@@ -43,9 +43,9 @@ namespace origo::render::detail
         uint32_t tailThreads;
     };
 
-    [[nodiscard]] constexpr SceneDispatch PlanSceneDispatch(uint32_t count)
+    [[nodiscard]] constexpr SceneDispatch
+    PlanSceneDispatch(uint32_t count, uint32_t groupSize = SceneAbi::kTableGroupSize)
     {
-        constexpr auto groupSize = SceneAbi::kTableGroupSize;
         if (count == 0)
         {
             return {};

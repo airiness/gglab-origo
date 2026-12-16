@@ -33,7 +33,6 @@ namespace origo::render::test
         uint64_t m_Sequence = 0;
         std::optional<rhi::SyncPoint> m_Point;
         std::vector<WorkReservation> m_Records;
-        bool m_Consume;
         WorkDetails m_Details;
     };
 }

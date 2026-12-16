@@ -13,8 +13,8 @@ namespace origo::render::test
     public:
         WorkPrograms(rhi::Device& device, const std::filesystem::path& directory);
         [[nodiscard]] detail::FixedGeometryWork Fixed(FixedWorkMode mode) const;
-        void ConfigureAppend(detail::CompactGeometryWork& programs,
-                             const CompactOptions& options) const;
+        void ConfigureAppend(detail::CompactGeometryWork& programs, const CompactOptions& options,
+                             uint32_t instances) const;
         [[nodiscard]] std::optional<detail::WorkConsumer>
         Consumer(FixedWorkMode mode, const CompactOptions& options) const;
 

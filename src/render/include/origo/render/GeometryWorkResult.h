@@ -8,7 +8,8 @@ namespace origo::render
     {
         SceneSessionError error;
         // Complete, identity-checked data for a rejected Detailed observation only.
-        // Failed mappings, missing copies and sequence mismatches have no evidence.
+        // Statistics failures report the offending field only. Failed mappings,
+        // missing copies and sequence or count structure errors have no evidence.
         std::optional<GeometryWorkDetails> evidence{};
     };
 

@@ -65,8 +65,7 @@ namespace origo::render::detail
                 rg::AddImportBinding(imports, {version.GetResourceIndex(), *input.state});
                 return version;
             }();
-            const bool clearList = !programs.list || programs.list->initialize;
-            if (clearList)
+            if (plan.clearList)
             {
                 list = initialize(list, plan.listBytes, offsetof(Clear, items));
             }
@@ -76,33 +75,27 @@ namespace origo::render::detail
             const auto diagnostics =
                 initialize(storage("Work diagnostics", plan.diagnosticsBytes),
                            plan.diagnosticsBytes, offsetof(Clear, diagnostics));
-            const auto& inspection = programs.inspection;
             std::optional<rg::BufferVersion> instanceData;
             if (plan.instanceDataBytes)
             {
-                instanceData = initialize(storage("Work instance data", plan.instanceDataBytes),
-                                          plan.instanceDataBytes, offsetof(WorkPush<Clear>, data),
-                                          plan.inspection.instanceStrideBytes);
+                instanceData = initialize(
+                    storage("Work instance data", plan.instanceDataBytes), plan.instanceDataBytes,
+                    offsetof(WorkPush<Clear>, bindings), plan.inspection.instanceStrideBytes);
             }
-            const auto entries = clearList ? plan.listEntries : 0u;
+            const auto entries = plan.clearList ? plan.listEntries : 0u;
             const auto slots = instanceData ? plan.instances : 0u;
-            const auto groups = PlanSceneDispatch(std::max({1u, entries, slots})).groupsX;
+            const auto groups = PlanWorkDispatch(std::max({1u, entries, slots})).groupsX;
             passes.Add(
                 views.size(),
-                {pass, rg::ComputeCallback{
-                           [pipeline = programs.clear, groups, entries, slots,
-                            extended = bool(instanceData) || plan.inspection.listSuffixEntries != 0,
-                            parameter = inspection ? inspection->clearParameter : 0u,
-                            views](rg::ComputeContext& context)
-                           {
-                               const WorkPush<Clear> push{.indices = {.capacity = entries},
-                                                          .count = slots,
-                                                          .parameter = parameter};
-                               static_cast<void>(
-                                   context.Dispatch(pipeline, {groups, 1, 1},
-                                                    {.push = push.Bytes(extended), .views = views},
-                                                    "Clear compact work"));
-                           }}});
+                {pass,
+                 rg::ComputeCallback{
+                     [kernel = programs.clear, groups, entries, views](rg::ComputeContext& context)
+                     {
+                         WorkPush<Clear> push{.indices = {.capacity = entries}};
+                         static_cast<void>(context.Dispatch(
+                             kernel.pipeline, {groups, 1, 1},
+                             {.push = push.Bytes(kernel), .views = views}, "Clear compact work"));
+                     }}});
             return {list, counts, diagnostics, instanceData};
         }
 
@@ -113,7 +106,6 @@ namespace origo::render::detail
             using Append = SceneAbi::AppendWorkIndices;
             const auto& plan = work.plan;
             const auto& programs = *work.programs.compact;
-            const auto& inspection = programs.inspection;
             const auto pass = graph.AddPass("Append work", rg::PassKind::Compute);
             const auto command = view.Read(graph, pass, kCompute, kCompute);
             std::vector<rg::ViewBinding> views;
@@ -131,24 +123,21 @@ namespace origo::render::detail
             if (buffers.instanceData)
             {
                 update(*buffers.instanceData, plan.instanceDataBytes,
-                       offsetof(WorkPush<Append>, data), plan.inspection.instanceStrideBytes);
+                       offsetof(WorkPush<Append>, bindings), plan.inspection.instanceStrideBytes);
             }
             passes.Add(views.size(),
                        {pass, rg::ComputeCallback{
-                                  [pipeline = programs.append, command,
-                                   groups = PlanSceneDispatch(plan.instances).groupsX,
+                                  [kernel = programs.append, command,
+                                   groups = PlanWorkDispatch(plan.instances).groupsX,
                                    frustum = plan.request.frustumCulling, capacity = plan.capacity,
-                                   extended = bool(buffers.instanceData),
-                                   parameter = inspection ? inspection->appendParameter : 0u,
                                    views](rg::ComputeContext& context)
                                   {
-                                      const WorkPush<Append> push{
+                                      WorkPush<Append> push{
                                           .indices = {.frustumCulling = frustum ? 1u : 0u,
-                                                      .capacity = capacity},
-                                          .parameter = parameter};
+                                                      .capacity = capacity}};
                                       static_cast<void>(command.Dispatch(
-                                          context, pipeline, {groups, 1, 1}, push.Bytes(extended),
-                                          views, "Append work"));
+                                          context, kernel.pipeline, {groups, 1, 1},
+                                          push.Bytes(kernel), views, "Append work"));
                                   }}});
             return buffers;
         }
@@ -194,26 +183,21 @@ namespace origo::render::detail
                                const SceneStorageLimits& limits, uint64_t maxBufferBytes) const
     {
         const rhi::ComputePipelineHandle missing{};
-        if ((!fixed && !compact) ||
+        if (stages.fixed != bool(fixed) || stages.compact != bool(compact) ||
+            (!fixed && !compact) ||
             (fixed && (fixed->clear == missing || fixed->generate == missing)) ||
-            (compact && (compact->clear == missing || compact->append == missing ||
-                         compact->finalize == missing)))
+            (compact && (compact->clear.pipeline == missing ||
+                         compact->append.pipeline == missing || compact->finalize == missing)))
         {
             return GeometryWorkError{"geometryWork", "programs", 0, 1};
         }
-        const bool detailed = request.inspection == GeometryWorkInspection::Detailed;
         const auto* receiver = compact ? compact->inspection.get() : nullptr;
-        if ((detailed && (!consumer || receiver || !compact || compact->list)) ||
-            (consumer && (!fixed || !compact || consumer->clear == missing ||
-                          consumer->consume == missing || (!receiver && !detailed))))
+        if (stages.consume != bool(consumer) ||
+            (consumer && (!compact || consumer->clear.pipeline == missing ||
+                          consumer->consume.pipeline == missing)))
         {
             return GeometryWorkError{"consumer", "programs", 0, 1};
         }
-        const auto layout = detailed   ? WorkLayout::Detailed
-                            : consumer ? WorkLayout::InspectedConsumption
-                            : !fixed   ? WorkLayout::Statistics
-                            : compact  ? WorkLayout::Comparison
-                                       : WorkLayout::Fixed;
         const auto inspection = receiver ? receiver->layout : WorkInspectionLayout{};
         if (compact && compact->list &&
             (!fixed || !compact->list->state || inspection.listSuffixEntries ||
@@ -221,12 +205,20 @@ namespace origo::render::detail
         {
             return GeometryWorkError{"list", "import", 1, 0};
         }
-        if ((receiver && !consumer && !inspection.Enabled()) ||
-            (receiver && receiver->consumeParameter && !inspection.itemStrideBytes))
+        const bool instances = inspection.instanceStrideBytes != 0;
+        const bool items = inspection.itemStrideBytes != 0;
+        if ((receiver && !inspection.Enabled()) ||
+            (compact &&
+             (bool(compact->clear.bindings) != (instances || inspection.listSuffixEntries) ||
+              bool(compact->append.bindings) != instances)) ||
+            (consumer && (bool(consumer->clear.bindings) != items ||
+                          bool(consumer->consume.bindings) != items)))
         {
             return GeometryWorkError{"inspection", "layout", 0, 1};
         }
-        return PlanGeometryWork(scene, layout, request, limits, maxBufferBytes, inspection);
+        const bool clearList = !compact || !compact->list || compact->list->initialize;
+        return PlanGeometryWork(scene, stages, request, limits, maxBufferBytes, inspection,
+                                clearList);
     }
 
     WorkCopySources
@@ -234,19 +226,15 @@ namespace origo::render::detail
                                    ScenePasses& passes, const PreparedSceneView& view,
                                    const std::optional<GeometrySource>& geometry) const
     {
-        const auto& [fixed, compact, consumer] = programs;
-        ORIGO_DEV_ASSERT(plan.GeneratesFixed() == fixed.has_value() &&
-                         plan.GeneratesCompact() == compact.has_value() &&
-                         plan.ConsumesCompact() == consumer.has_value());
         WorkCopySources sources;
-        if (plan.GeneratesFixed())
+        if (plan.stages.fixed)
         {
-            sources.fixed =
-                fixed->AddPasses(graph, passes, view, plan.fixedBytes, plan.request.frustumCulling);
+            sources.fixed = programs.fixed->AddPasses(graph, passes, view, plan.fixedBytes,
+                                                      plan.request.frustumCulling);
         }
-        if (plan.GeneratesCompact())
+        if (plan.stages.compact)
         {
-            auto cleared = ClearCompact(graph, passes, imports, *compact, plan);
+            auto cleared = ClearCompact(graph, passes, imports, *programs.compact, plan);
             const auto outputs = AppendCompact(graph, passes, view, *this, cleared);
             const auto batch = FinalizeCompact(graph, passes, *this, outputs);
             sources.list = batch.list;
@@ -256,9 +244,8 @@ namespace origo::render::detail
             sources.instanceData = outputs.instanceData;
             if (plan.checkBytes)
             {
-                const auto consumed = consumer->AddPasses(
-                    graph, passes, view, geometry, batch,
-                    compact->inspection ? compact->inspection->consumeParameter : 0u);
+                const auto consumed =
+                    programs.consumer->AddPasses(graph, passes, view, geometry, batch);
                 sources.checks = consumed.checks;
                 sources.itemData = consumed.itemData;
                 sources.diagnostics = consumed.diagnostics;

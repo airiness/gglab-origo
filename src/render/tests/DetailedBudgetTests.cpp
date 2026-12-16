@@ -173,7 +173,12 @@ namespace origo::render::test
                                 stats.observedSequence == sequence && bool(data) == detailed &&
                                 (!data ||
                                  (data->fixed.size() == maps && data->list.size() == capacity &&
-                                  data->checks.size() == capacity)),
+                                  data->checks.size() == capacity && !stats.effectiveCount &&
+                                  std::ranges::all_of(data->list, [](const auto& item)
+                                                      { return item == GeometryWorkItem{}; }) &&
+                                  std::ranges::all_of(
+                                      data->checks, [](const auto& check)
+                                      { return check.status == GeometryWorkStatus::Unwritten; }))),
                             "Observation was downgraded, truncated or delivered with the wrong "
                             "identity");
                 }

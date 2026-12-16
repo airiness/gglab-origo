@@ -2,7 +2,7 @@
 #include "../../shaders/BuildFixedWork.slangh"
 
 [shader("compute")]
-[numthreads(SceneAbi::kTableGroupSize, 1, 1)]
+[numthreads(SceneAbi::kWorkGroupSize, 1, 1)]
 void buildFixedWork(uint3 thread: SV_DispatchThreadID)
 {
 #if defined(ORIGO_FRUSTUM_TOP_FIRST) || defined(ORIGO_FRUSTUM_FALLBACKS_ONLY)

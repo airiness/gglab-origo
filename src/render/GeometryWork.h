@@ -19,8 +19,8 @@ namespace origo::render::detail
 
     struct CompactGeometryWork
     {
-        rhi::ComputePipelineHandle clear;
-        rhi::ComputePipelineHandle append;
+        WorkKernel clear;
+        WorkKernel append;
         rhi::ComputePipelineHandle finalize;
         std::optional<CompactListImport> list;
         std::shared_ptr<CompactWorkInspection> inspection;
@@ -28,6 +28,7 @@ namespace origo::render::detail
 
     struct GeometryWorkPrograms
     {
+        WorkStages stages;
         std::optional<FixedGeometryWork> fixed;
         std::optional<CompactGeometryWork> compact;
         std::optional<WorkConsumer> consumer;

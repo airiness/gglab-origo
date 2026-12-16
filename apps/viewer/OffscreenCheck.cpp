@@ -54,15 +54,13 @@ namespace origo::viewer
                                         std::vector<render::SceneProbeResult>& probes,
                                         WorkHistory* work = nullptr)
         {
-            auto result = work ? work->Poll(session) : session.Poll();
-            std::ranges::move(result.probes, std::back_inserter(probes));
-            core::Require(result.geometryWork.empty(), "Unrequested offscreen work");
-            if (result.settlement.diagnostic &&
-                result.settlement.diagnostic->kind == ErrorKind::Terminal)
+            auto settlement = DispatchObservations(session.Poll(), work, [&](auto&& probe)
+                                                   { probes.push_back(std::move(probe)); });
+            if (settlement.diagnostic && settlement.diagnostic->kind == ErrorKind::Terminal)
             {
-                throw std::runtime_error(FormatError(*result.settlement.diagnostic));
+                throw std::runtime_error(FormatError(*settlement.diagnostic));
             }
-            return std::move(result.settlement);
+            return settlement;
         }
 
         render::SceneCloseResult FinishSession(render::SceneSession& session, rhi::Queue& queue,
@@ -851,6 +849,30 @@ namespace origo::viewer
             }
         }
 
+        // Independent capture golden for five meshes, including the directory and block padding.
+        constexpr uint64_t kStreamBytes = 74'664;
+        constexpr uint64_t kSectionBytes = 96;
+        constexpr uint64_t kPaddingBytes = 24;
+        constexpr uint64_t kDirectoryBytes = 160;
+        constexpr uint64_t kExactFitBytes =
+            kStreamBytes + kSectionBytes + kPaddingBytes + kDirectoryBytes;
+
+        void CheckInitialCourtyard(const render::SceneViewReceipt& frame)
+        {
+            const auto& receipt = frame.publication;
+            const auto& raster = frame.raster;
+            core::Require(receipt.uploadCounts == std::array<uint64_t, 4>{9, 5, 8, 25} &&
+                              receipt.uploadBytes == 2'512 && raster.geometryUploads == 5 &&
+                              raster.geometryUploadBytes == kStreamBytes &&
+                              raster.geometrySectionBytes == kSectionBytes &&
+                              raster.geometryPaddingBytes == kPaddingBytes &&
+                              raster.geometryDirectoryBytes == kDirectoryBytes &&
+                              raster.geometryClearBytes == kExactFitBytes &&
+                              raster.geometryClearDispatches == 1 && raster.draws == 25 &&
+                              raster.triangles == 4'250,
+                          "Unexpected initial courtyard storage or draw counts");
+        }
+
         bool MatchesCourtyardStatistics(const render::GeometryWorkStatistics& stats,
                                         uint32_t capacity)
         {
@@ -912,40 +934,43 @@ namespace origo::viewer
                         { CheckSequence(scene, session, device); });
     }
 
+    void CheckCourtyardCapacity(rhi::Device& device, const render::SceneShaderArtifacts& shaders)
+    {
+        constexpr uint64_t kBlockAlignmentBytes = 16;
+        constexpr uint64_t kUndersizedBytes = kExactFitBytes - kBlockAlignmentBytes;
+        constexpr auto shot = CourtyardShot::Overview;
+        auto view = OrbitCamera::ForCourtyardShot(shot).GetView(kCourtyardShotExtent);
+        view.directionalLight = kCourtyardLight;
+        auto limited = ViewerScene::CreateCourtyardForShot(shot);
+        RunCheckedScene(
+            device, limited.GetScene(), shaders,
+            [&](render::SceneSession& session)
+            {
+                const auto before = session.GetState();
+                const auto rejected = session.SubmitView({.view = view});
+                const auto* error = std::get_if<render::SceneSessionError>(&rejected);
+                const auto* cause =
+                    error ? std::get_if<render::SceneResidencyError>(&error->cause) : nullptr;
+                const auto after = session.GetState();
+                core::Require(
+                    cause && error->kind == render::SceneSessionErrorKind::InvalidWork &&
+                        cause->reason == render::SceneResidencyFailure::InsufficientCapacity &&
+                        cause->before.freeBytes == kUndersizedBytes - kDirectoryBytes &&
+                        !cause->waitFor && !after.publishedRevision && after.sequence == 0 &&
+                        before.acceptedRevision == after.acceptedRevision,
+                    "An undersized courtyard must reject the entire candidate");
+            },
+            kUndersizedBytes);
+    }
+
     void CaptureCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
                           CourtyardShot shot, const std::filesystem::path& image,
                           const WorkOptions& options)
     {
-        constexpr uint64_t kExactFitBytes = 74'944;
-        constexpr uint64_t kUndersizedBytes = kExactFitBytes - 16;
-        constexpr uint64_t kDirectoryBytes = 160;
         const auto time = GetShotTime(shot);
         auto scene = ViewerScene::CreateCourtyardForShot(shot);
         auto view = OrbitCamera::ForCourtyardShot(shot).GetView(kCourtyardShotExtent);
         view.directionalLight = kCourtyardLight;
-        if (shot == CourtyardShot::Overview)
-        {
-            auto limited = ViewerScene::CreateCourtyardForShot(shot);
-            RunCheckedScene(
-                device, limited.GetScene(), shaders,
-                [&](render::SceneSession& session)
-                {
-                    const auto before = session.GetState();
-                    const auto rejected = session.SubmitView({.view = view});
-                    const auto* error = std::get_if<render::SceneSessionError>(&rejected);
-                    const auto* cause =
-                        error ? std::get_if<render::SceneResidencyError>(&error->cause) : nullptr;
-                    const auto after = session.GetState();
-                    core::Require(
-                        cause && error->kind == render::SceneSessionErrorKind::InvalidWork &&
-                            cause->reason == render::SceneResidencyFailure::InsufficientCapacity &&
-                            cause->before.freeBytes == kUndersizedBytes - kDirectoryBytes &&
-                            !cause->waitFor && !after.publishedRevision && after.sequence == 0 &&
-                            before.acceptedRevision == after.acceptedRevision,
-                        "An undersized courtyard must reject the entire candidate");
-                },
-                kUndersizedBytes);
-        }
         std::vector<std::byte> reference;
         auto& queue = device.GetGraphicsQueue();
         WorkHistory history(queue, true, CheckCourtyardWork);
@@ -988,17 +1013,7 @@ namespace origo::viewer
                     }
                     else
                     {
-                        core::Require(
-                            receipt.uploadCounts == std::array<uint64_t, 4>{9, 5, 8, 25} &&
-                                receipt.uploadBytes == 2512 && frame.raster.geometryUploads == 5 &&
-                                frame.raster.geometryUploadBytes == 74'664 &&
-                                frame.raster.geometrySectionBytes == 96 &&
-                                frame.raster.geometryPaddingBytes == 24 &&
-                                frame.raster.geometryDirectoryBytes == kDirectoryBytes &&
-                                frame.raster.geometryClearBytes == kExactFitBytes &&
-                                frame.raster.geometryClearDispatches == 1 &&
-                                frame.raster.draws == 25 && frame.raster.triangles == 4250,
-                            "Unexpected initial courtyard storage or draw counts");
+                        CheckInitialCourtyard(frame);
                         revision = receipt.revision;
                         reference = std::move(capture.pixels.bytes);
                     }

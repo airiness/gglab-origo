@@ -90,19 +90,23 @@ namespace origo::render::detail
             return {};
         }
         const auto& programs = *m_Programs.work;
-        return CompactGeometryWork{programs.clear.GetHandle(), programs.append.GetHandle(),
+        return CompactGeometryWork{{programs.clear.GetHandle()},
+                                   {programs.append.GetHandle()},
                                    programs.finalize.GetHandle()};
     }
 
     GeometryWorkPrograms SceneGpu::GetWorkPrograms(GeometryWorkInspection inspection) const
     {
-        GeometryWorkPrograms work{.compact = GetCompactWork()};
-        if (inspection == GeometryWorkInspection::Detailed && m_Programs.work &&
-            m_Programs.work->detailed)
+        const bool detailed = inspection == GeometryWorkInspection::Detailed;
+        GeometryWorkPrograms work{
+            .stages = {.fixed = detailed, .compact = true, .consume = detailed},
+            .compact = GetCompactWork()};
+        if (detailed && m_Programs.work && m_Programs.work->detailed)
         {
             const auto& programs = *m_Programs.work->detailed;
             work.fixed.emplace(programs.clearFixed.GetHandle(), programs.buildFixed.GetHandle());
-            work.consumer.emplace(programs.clearChecks.GetHandle(), programs.consume.GetHandle());
+            work.consumer.emplace(WorkKernel{programs.clearChecks.GetHandle()},
+                                  WorkKernel{programs.consume.GetHandle()});
         }
         return work;
     }
@@ -461,6 +465,7 @@ namespace origo::render::detail
     SceneGpuResult<std::unique_ptr<SceneGpu::Work>>
     SceneGpu::PrepareSceneSubmission(std::span<const SceneProbeQuery> queries,
                                      std::optional<SceneGpuView> view)
+    try
     {
         if (m_Closed)
         {
@@ -481,9 +486,14 @@ namespace origo::render::detail
         work->m_Sequence = m_Scene.sceneSubmissionSequence + 1;
         return work;
     }
+    catch (const std::bad_alloc&)
+    {
+        return SceneError{SceneErrorKind::OutOfMemory, "prepare scene submission", "candidate"};
+    }
 
     SceneGpuResult<std::unique_ptr<SceneGpu::Work>>
     SceneGpu::PrepareRead(std::span<const SceneProbeQuery> queries)
+    try
     {
         if (m_Scene.IsPublicationUnknown())
         {
@@ -510,6 +520,10 @@ namespace origo::render::detail
                 }
             },
             work->Build());
+    }
+    catch (const std::bad_alloc&)
+    {
+        return SceneError{SceneErrorKind::OutOfMemory, "prepare scene read", "candidate"};
     }
 
     SceneGpuStatus SceneGpu::Work::Build(WorkObservation* observation)

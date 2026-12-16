@@ -1,6 +1,7 @@
 #include "WorkPrograms.h"
 
 #include "SceneShaderTarget.h"
+#include "ConsumptionInspection.h"
 #include "WorkPush.h"
 #include "shaders/FixedWorkLayout.h"
 
@@ -14,6 +15,9 @@
 #include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
 
+#include <cstring>
+#include <limits>
+
 namespace origo::render::test
 {
     using core::Require;
@@ -22,21 +26,21 @@ namespace origo::render::test
     using RecordAppend = detail::WorkPush<SceneAbi::AppendWorkIndices>;
     using ClearLoads = detail::WorkPush<SceneAbi::ClearWorkChecksIndices>;
     using TraceConsumption = detail::WorkPush<SceneAbi::ConsumeWorkIndices>;
-    static_assert(offsetof(ClearReservations, data) ==
+    static_assert(offsetof(ClearReservations, bindings) ==
                   offsetof(SceneTestAbi::ClearReservations, reservations));
-    static_assert(offsetof(ClearReservations, count) ==
-                  offsetof(SceneTestAbi::ClearReservations, instanceCapacity));
-    static_assert(offsetof(ClearReservations, parameter) ==
-                  offsetof(SceneTestAbi::ClearReservations, guard));
-    static_assert(offsetof(RecordAppend, data) ==
+    static_assert(offsetof(RecordAppend, bindings) ==
                   offsetof(SceneTestAbi::RecordAppend, reservations));
-    static_assert(offsetof(RecordAppend, parameter) ==
-                  offsetof(SceneTestAbi::RecordAppend, invalidSlot));
-    static_assert(offsetof(ClearLoads, data) == offsetof(SceneTestAbi::ClearLoads, loads));
-    static_assert(offsetof(TraceConsumption, data) ==
+    static_assert(offsetof(ClearLoads, bindings) == offsetof(SceneTestAbi::ClearLoads, loads));
+    static_assert(offsetof(TraceConsumption, bindings) ==
                   offsetof(SceneTestAbi::TraceConsumption, loads));
-    static_assert(offsetof(TraceConsumption, parameter) ==
-                  offsetof(SceneTestAbi::TraceConsumption, fault));
+
+    template <typename Push> detail::WorkBindings Bindings(const Push& push)
+    {
+        static_assert(sizeof(Push) == sizeof(push.base) + sizeof(detail::WorkBindings));
+        detail::WorkBindings bindings;
+        std::memcpy(&bindings, core::Bytes(push).data() + sizeof(push.base), sizeof(bindings));
+        return bindings;
+    }
 
     WorkPrograms::WorkPrograms(rhi::Device& device, const std::filesystem::path& directory)
     {
@@ -44,7 +48,7 @@ namespace origo::render::test
         namespace build = shader::ids::SceneTestShaders::BuildFixedWork;
         const auto load = [&](const char* file, shader::ShaderIdentity identity, uint64_t variant,
                               uint32_t constantBytes, uint32_t pushBytes,
-                              uint32_t threads = SceneAbi::kTableGroupSize)
+                              uint32_t threads = SceneAbi::kWorkGroupSize)
         {
             const auto bytes =
                 std::get<std::vector<std::byte>>(core::ReadBinaryFile(directory / file));
@@ -113,17 +117,27 @@ namespace origo::render::test
     }
 
     void WorkPrograms::ConfigureAppend(detail::CompactGeometryWork& programs,
-                                       const CompactOptions& options) const
+                                       const CompactOptions& options, uint32_t instances) const
     {
         // Ordinary comparisons keep the production Append pipeline.
+        if (options.record || options.guard)
+        {
+            const auto& clear = options.record ? m_ClearRecorded : m_ClearCompact;
+            programs.clear = {
+                clear.GetHandle(),
+                Bindings(SceneTestAbi::ClearReservations{
+                    .instanceCapacity = options.record ? instances : 0u, .guard = options.guard})};
+        }
+        else if (options.preserve)
+        {
+            programs.clear = {m_Preserve.GetHandle()};
+        }
         if (options.record)
         {
-            programs.clear = m_ClearRecorded.GetHandle();
-            programs.append = m_Record.GetHandle();
-        }
-        else if (options.guard || options.preserve)
-        {
-            programs.clear = (options.preserve ? m_Preserve : m_ClearCompact).GetHandle();
+            programs.append = {
+                m_Record.GetHandle(),
+                Bindings(SceneTestAbi::RecordAppend{.invalidSlot = options.invalidSlot.value_or(
+                                                        std::numeric_limits<uint32_t>::max())})};
         }
     }
 
@@ -138,7 +152,14 @@ namespace origo::render::test
         {
             return {};
         }
-        const auto& variant = options.traceLoads ? m_Traced : m_Ordinary;
-        return detail::WorkConsumer{variant.clear.GetHandle(), variant.consume.GetHandle()};
+        if (options.traceLoads)
+        {
+            return detail::WorkConsumer{
+                {m_Traced.clear.GetHandle(), Bindings(SceneTestAbi::ClearLoads{})},
+                {m_Traced.consume.GetHandle(),
+                 Bindings(SceneTestAbi::TraceConsumption{.fault = EncodeFault(options.fault)})}};
+        }
+        return detail::WorkConsumer{{m_Ordinary.clear.GetHandle()},
+                                    {m_Ordinary.consume.GetHandle()}};
     }
 }

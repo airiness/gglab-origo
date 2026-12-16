@@ -42,29 +42,44 @@ namespace origo::render::detail
             }
         }
 
-        std::optional<GeometryWorkError>
-        ValidateConsumption(std::span<const GeometryWorkCheck> checks,
-                            const GeometryWorkStatistics& stats)
+        std::optional<GeometryWorkError> ValidateSuccess(const GeometryWorkPlan& plan,
+                                                         const GeometryWorkCheck& check,
+                                                         uint32_t index)
         {
-            const auto prefix = checks.first(stats.effectiveCount);
-            const auto invalid = [](const auto& check)
-            { return check.status != GeometryWorkStatus::Success; };
-            const auto failures = static_cast<uint32_t>(std::ranges::count_if(prefix, invalid));
-            if (failures != stats.invalidWorkItems)
+            // Bounds come from the frozen scene, never from either GPU record.
+            const auto invalid = [index](std::string_view field, uint32_t actual, uint32_t expected)
+            { return GeometryWorkError{"checks", field, actual, expected, index}; };
+            if (!check.instanceGeneration)
             {
-                return GeometryWorkError{"diagnostics", "invalidWorkItems", stats.invalidWorkItems,
-                                         failures};
+                return invalid("instanceGeneration", 0, 1);
             }
-            if (failures)
+            if (!check.geometryGeneration)
             {
-                const auto first = std::ranges::find_if(prefix, invalid);
-                return GeometryWorkError{"checks", "status", static_cast<uint32_t>(first->status),
-                                         SceneAbi::kWorkSuccess,
-                                         static_cast<uint32_t>(first - prefix.begin())};
+                return invalid("geometryGeneration", 0, 1);
             }
-            if (stats.invalidInputs)
+            if (!check.materialGeneration)
             {
-                return GeometryWorkError{"counts", "invalidInputs", stats.invalidInputs, 0};
+                return invalid("materialGeneration", 0, 1);
+            }
+            if (check.instanceSlot >= plan.instances)
+            {
+                return invalid("instanceSlot", check.instanceSlot, plan.instances - 1);
+            }
+            if (check.geometrySlot >= plan.geometries)
+            {
+                return invalid("geometrySlot", check.geometrySlot, plan.geometries - 1);
+            }
+            if (check.materialSlot >= plan.materials)
+            {
+                return invalid("materialSlot", check.materialSlot, plan.materials - 1);
+            }
+            if (check.mapSlot >= plan.maps)
+            {
+                return invalid("mapSlot", check.mapSlot, plan.maps - 1);
+            }
+            if (check.sectionIndex > check.mapSlot)
+            {
+                return invalid("sectionIndex", check.sectionIndex, check.mapSlot);
             }
             return {};
         }
@@ -95,7 +110,7 @@ namespace origo::render::detail
             return invalid("counts", "invalidInputs", counts.invalidInputs,
                            plan.instances - counts.testedInstances);
         }
-        if (plan.layout == WorkLayout::Statistics && counts.invalidInputs)
+        if (!plan.ReturnsDetails() && counts.invalidInputs)
         {
             return invalid("counts", "invalidInputs", counts.invalidInputs, 0);
         }
@@ -111,7 +126,7 @@ namespace origo::render::detail
             return invalid("diagnostics", "numericFallbacks", diagnostics.numericFallbacks,
                            maxFallbacks);
         }
-        if (!plan.ConsumesCompact() && diagnostics.invalidWorkItems)
+        if ((!plan.stages.consume || !plan.ReturnsDetails()) && diagnostics.invalidWorkItems)
         {
             return invalid("diagnostics", "invalidWorkItems", diagnostics.invalidWorkItems, 0);
         }
@@ -160,7 +175,8 @@ namespace origo::render::detail
         return {};
     }
 
-    std::optional<GeometryWorkError> DecodeChecks(std::span<const std::byte> bytes,
+    std::optional<GeometryWorkError> DecodeChecks(const GeometryWorkPlan& plan,
+                                                  std::span<const std::byte> bytes,
                                                   GeometryWorkDetails& data)
     {
         const auto& stats = data.statistics;
@@ -182,6 +198,7 @@ namespace origo::render::detail
         // Read directly into the preallocated semantic result. A mapped byte span need
         // not satisfy the alignment of the shader record. Keep all items on rejection.
         std::optional<GeometryWorkError> mismatch;
+        std::optional<GeometryWorkError> gpuFailure;
         for (uint32_t i = 0; i < checks.size(); ++i)
         {
             SceneAbi::WorkCheck record;
@@ -202,14 +219,17 @@ namespace origo::render::detail
                          DecodeWorkStatus(record.status),
                          DecodePosition(record.localPosition),
                          DecodePosition(record.worldPosition)};
-            if (mismatch)
+            // Failure records can intentionally contain the bad key and partial outputs.
+            // Keep their first concrete status ahead of secondary count or key errors.
+            if (i < stats.effectiveCount && record.status != SceneAbi::kWorkSuccess && !gpuFailure)
             {
-                continue;
+                const auto field =
+                    checks[i].status == GeometryWorkStatus::Unknown ? "unknownStatus" : "status";
+                gpuFailure =
+                    GeometryWorkError{"checks", field, record.status, SceneAbi::kWorkSuccess, i};
             }
-            if (checks[i].status == GeometryWorkStatus::Unknown)
+            if (gpuFailure || mismatch)
             {
-                mismatch = GeometryWorkError{"checks", "unknownStatus", record.status,
-                                             SceneAbi::kWorkSuccess, i};
                 continue;
             }
             if (i >= stats.effectiveCount)
@@ -218,6 +238,10 @@ namespace origo::render::detail
                 if (std::memcmp(&record, &empty, sizeof(record)))
                 {
                     mismatch = GeometryWorkError{"checks", "unwrittenTail", 1, 0, i};
+                }
+                else if (plan.clearList && data.list[i] != GeometryWorkItem{})
+                {
+                    mismatch = GeometryWorkError{"list", "unwrittenTail", 1, 0, i};
                 }
                 continue;
             }
@@ -235,12 +259,28 @@ namespace origo::render::detail
             match("geometryGeneration", record.geometryGeneration, item.geometryGeneration);
             match("padding0", record.padding0, 0);
             match("padding1", record.padding1, 0);
+            if (!mismatch)
+            {
+                mismatch = ValidateSuccess(plan, checks[i], i);
+            }
+        }
+        if (gpuFailure)
+        {
+            return gpuFailure;
         }
         if (mismatch)
         {
             return mismatch;
         }
-        return ValidateConsumption(std::span{checks}, stats);
+        if (stats.invalidWorkItems)
+        {
+            return GeometryWorkError{"diagnostics", "invalidWorkItems", stats.invalidWorkItems, 0};
+        }
+        if (stats.invalidInputs)
+        {
+            return GeometryWorkError{"counts", "invalidInputs", stats.invalidInputs, 0};
+        }
+        return {};
     }
 
 }

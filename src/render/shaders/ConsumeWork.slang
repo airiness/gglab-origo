@@ -4,16 +4,16 @@
 ConstantBuffer<SceneAbi::ConsumeWorkIndices> indices : register(b1, space1);
 
 [shader("compute")]
-[numthreads(SceneAbi::kTableGroupSize, 1, 1)]
+[numthreads(SceneAbi::kWorkGroupSize, 1, 1)]
 void consumeWork(uint3 thread: SV_DispatchThreadID)
 {
     let index = thread.x;
     uint effectiveCount;
-    if (!InWorkPrefix(indices, index, effectiveCount))
+    SceneAbi::WorkItem item;
+    if (!TryLoadWorkItem(indices, index, effectiveCount, item))
     {
         return;
     }
-    let item = LoadWorkItem(indices, index);
     let storage = OrigoBindless::ResolveRawBuffer(indices.geometryData);
     WorkQuery query;
     uint status = ReadWorkGeometry(item, storage, query);

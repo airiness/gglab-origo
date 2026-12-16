@@ -56,7 +56,7 @@ namespace origo::render::detail
             const auto& plan = group.plan;
             results.push_back({*group.publication, group.view, group.worldToClip, plan.request,
                                plan.maps, plan.capacity, GeometryWorkStatistics{}});
-            if (plan.GeneratesFixed())
+            if (plan.ReturnsDetails())
             {
                 auto& data = results.back().value.emplace<GeometryWorkDetails>();
                 data.fixed.resize(plan.maps);
@@ -64,7 +64,7 @@ namespace origo::render::detail
                 {
                     data.list.resize(plan.capacity);
                 }
-                if (plan.ConsumesCompact())
+                if (plan.stages.consume)
                 {
                     data.checks.resize(plan.capacity);
                 }
@@ -216,9 +216,9 @@ namespace origo::render::detail
                     return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
                 }
             }
-            if (plan.ConsumesCompact())
+            if (plan.stages.consume)
             {
-                if (auto error = DecodeChecks(checks.bytes.first(checkBytes), data))
+                if (auto error = DecodeChecks(plan, checks.bytes.first(checkBytes), data))
                 {
                     // Only complete, sequence-matched arrays can be retained as evidence.
                     result.value = GeometryWorkFailure{{SceneSessionErrorKind::InvalidWork, *error},
@@ -257,15 +257,15 @@ namespace origo::render::detail
             }
         }
         // Read the verified shape, never re-derive it from the public request.
-        if (plan.HasInspection() != bool(reads.inspection))
+        if (plan.inspection.Enabled() != bool(reads.inspection))
         {
             return SceneSessionError{SceneSessionErrorKind::InvalidWork,
                                      GeometryWorkError{"inspection", "presence",
                                                        bool(reads.inspection),
-                                                       plan.HasInspection()}};
+                                                       plan.inspection.Enabled()}};
         }
         auto* data = std::get_if<GeometryWorkDetails>(&result.value);
-        if (plan.GeneratesCompact())
+        if (plan.stages.compact)
         {
             auto& stats = data ? data->statistics : std::get<GeometryWorkStatistics>(result.value);
             if (auto error = ReadCompact(device, reads, plan, group.publication->sequence, stats))

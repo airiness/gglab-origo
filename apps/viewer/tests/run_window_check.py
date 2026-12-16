@@ -418,6 +418,21 @@ class Driver:
                 match=lambda entry: entry["sequence"] == initial["sequence"]))
             require((result["testedInstances"], result["passedInstances"], result["requestedCount"])
                     == ((9, 9, 25) if courtyard else (2, 2, 4)), "incorrect initial work counts")
+            if inspection == "Detailed" and result["effectiveCount"]:
+                self.wait("follow control", lambda: self.event("control", match=lambda e: e["name"] == "Follow item"))
+                self.click("Follow item")
+                first_item = self.wait("follow item", lambda: self.event("follow-item"))
+                later = self.wait("follow next submission", lambda: self.event("follow-item",
+                    match=lambda e: e["sequence"] > first_item["sequence"]))
+                keys = ("scene", "instanceSlot", "instanceGeneration", "sectionIndex")
+                require(all(first_item[k] == later[k] for k in keys), "follow changed instance or section")
+                for item in (first_item, later):
+                    data = self.event("geometry-work", match=lambda e: e["sequence"] == item["sequence"])
+                    matches = [i for i, entry in enumerate(data["list"][:data["effectiveCount"]])
+                               if all(entry[k] == item[k] for k in keys[1:])]
+                    require(matches == ([] if item["index"] is None else [item["index"]]),
+                            "followed item not located by identity in the delivered prefix")
+                self.click("Follow item")
             for status in ("None", "Submitted"):
                 start = len(self.records)
                 self.click(inspection)

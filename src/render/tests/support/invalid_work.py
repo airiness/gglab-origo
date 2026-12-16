@@ -54,7 +54,8 @@ def check_visibility(shaderc, config, executable, backend, shaders):
         root = Path(scratch)
         isolated = shutil.copytree(shaders, root / "scene")
         site = "query.check.status = status;"
-        for field, change in (("mapSlot", "query.check.mapSlot = 0;"),
+        # Keep section <= mapSlot < M so the independent reference must catch the wrong map.
+        for field, change in (("mapSlot", "query.check.mapSlot = view.scene.materialMapCapacity - 1;"),
                               ("worldPosition", "query.check.worldPosition.x += 5;")):
             program = compile_variant(shaderc, backend, config, root / field, "ConsumeWork.slang",
                                       site, change + "\n    " + site)

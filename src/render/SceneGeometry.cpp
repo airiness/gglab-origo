@@ -110,7 +110,7 @@ namespace origo::render::detail
         }
 
         const auto info = *m_Device.GetBindlessInfo();
-        const uint64_t limit = kStride * SceneAbi::kTableGroupSize * m_MaxGroups;
+        const uint64_t limit = kStride * SceneAbi::kGeometryClearGroupSize * m_MaxGroups;
         uint64_t chunk = m_Layout.sizeBytes;
         if (!m_Initialized && chunk > limit)
         {
@@ -183,7 +183,10 @@ namespace origo::render::detail
                          const auto count = static_cast<uint32_t>(range.sizeBytes / kStride);
                          const SceneAbi::ClearIndices push{.capacity = count};
                          if (context.Dispatch(
-                                 pipeline, {PlanSceneDispatch(count).groupsX, 1, 1},
+                                 pipeline,
+                                 {PlanSceneDispatch(count, SceneAbi::kGeometryClearGroupSize)
+                                      .groupsX,
+                                  1, 1},
                                  {.push = core::Bytes(push), .views = std::span{&view, 1}},
                                  "Clear geometry"))
                          {

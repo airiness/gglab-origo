@@ -10,7 +10,7 @@ ConstantBuffer<SceneTestAbi::ClearReservations> recording : register(b1, space1)
 #endif
 
 [shader("compute")]
-[numthreads(SceneAbi::kTableGroupSize, 1, 1)]
+[numthreads(SceneAbi::kWorkGroupSize, 1, 1)]
 void clearCompactWork(uint3 thread: SV_DispatchThreadID)
 {
 #if !defined(ORIGO_PRESERVE_LIST)

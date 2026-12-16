@@ -30,6 +30,7 @@ namespace origo::render::detail
             ScatterSceneTable::kDefaultVariantId, ScatterSceneTable::kGeometryVariantId,
             ScatterSceneTable::kMaterialVariantId, ScatterSceneTable::kMaterialMapVariantId};
         constexpr std::array kTableGroup{SceneAbi::kTableGroupSize, 1u, 1u};
+        constexpr std::array kWorkGroup{SceneAbi::kWorkGroupSize, 1u, 1u};
         static_assert(ClearCompactWork::kDefaultComputePushSizeBytes ==
                       sizeof(SceneAbi::ClearCompactIndices));
         static_assert(AppendWork::kDefaultComputePassSizeBytes ==
@@ -135,7 +136,7 @@ namespace origo::render::detail
                                 ClearGeometry::kDefaultVariantId,
                                 0,
                                 sizeof(SceneAbi::ClearIndices),
-                                kTableGroup});
+                                {SceneAbi::kGeometryClearGroupSize, 1u, 1u}});
             if (auto* error = std::get_if<rhi::RhiError>(&clear))
             {
                 return std::move(*error);
@@ -175,7 +176,7 @@ namespace origo::render::detail
                               ClearCompactWork::kDefaultVariantId,
                               0,
                               sizeof(SceneAbi::ClearCompactIndices),
-                              kTableGroup}},
+                              kWorkGroup}},
                      Program{compact.append,
                              work.append,
                              {"Append work",
@@ -183,7 +184,7 @@ namespace origo::render::detail
                               AppendWork::kDefaultVariantId,
                               sizeof(SceneAbi::SceneViewConstants),
                               sizeof(SceneAbi::AppendWorkIndices),
-                              kTableGroup}},
+                              kWorkGroup}},
                      Program{compact.finalize,
                              work.finalize,
                              {"Finalize work",
@@ -207,7 +208,7 @@ namespace origo::render::detail
                                   ClearFixedWork::kDefaultVariantId,
                                   0,
                                   sizeof(SceneAbi::ClearIndices),
-                                  kTableGroup}},
+                                  kWorkGroup}},
                          Program{shaders.buildFixed,
                                  detailed.buildFixed,
                                  {"Build fixed work",
@@ -215,7 +216,7 @@ namespace origo::render::detail
                                   BuildFixedWork::kDefaultVariantId,
                                   sizeof(SceneAbi::SceneViewConstants),
                                   sizeof(SceneAbi::FixedWorkIndices),
-                                  kTableGroup}},
+                                  kWorkGroup}},
                          Program{shaders.clearChecks,
                                  detailed.clearChecks,
                                  {"Clear work checks",
@@ -223,7 +224,7 @@ namespace origo::render::detail
                                   ClearWorkChecks::kDefaultVariantId,
                                   0,
                                   sizeof(SceneAbi::ClearWorkChecksIndices),
-                                  kTableGroup}},
+                                  kWorkGroup}},
                          Program{shaders.consume,
                                  detailed.consume,
                                  {"Consume work",
@@ -231,7 +232,7 @@ namespace origo::render::detail
                                   ConsumeWork::kDefaultVariantId,
                                   sizeof(SceneAbi::SceneViewConstants),
                                   sizeof(SceneAbi::ConsumeWorkIndices),
-                                  kTableGroup}}}))
+                                  kWorkGroup}}}))
                 {
                     return std::move(*error);
                 }

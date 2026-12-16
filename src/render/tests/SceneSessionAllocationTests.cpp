@@ -3,6 +3,7 @@
 #include <origo/render/test/WorkBudget.h>
 
 #include "WorkEvidence.h"
+#include "SceneGpu.h"
 #include "WorkReadbackIds.h"
 #include "WorkReadbackScript.h"
 #include "shaders/FixedWorkLayout.h"
@@ -63,6 +64,52 @@ namespace
         auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders, 1024,
                                                  {.maxOutstandingBytes = workBytes}));
         const std::array requests{SceneProbeRequest{instance, 0}};
+        const auto submitPublic = [&]
+        {
+            return session->SubmitView(
+                {.view = {.extent = {16, 16}},
+                 .probes = requests,
+                 .includeGraphDiagnostics = true,
+                 .geometryWork =
+                     GeometryWorkRequest{.inspection = *publicMode, .capacity = options.capacity}});
+        };
+        const auto rejectCandidate = [&]
+        {
+            const auto submitted = backend.GetLastSubmittedValue();
+            const auto readbacks = backend.GetReadbackIds().size();
+            for (auto bytes : {sizeof(detail::SceneGpu::Work), sizeof(detail::SceneProbeQuery)})
+            {
+                const auto state = session->GetState();
+                rhi::test::AllocationCounts trial;
+                const auto result = [&]
+                {
+                    rhi::test::AllocationCounter counter(backend, submitted + 1, trial);
+                    counter.FailNextAllocationOfSize(bytes);
+                    return submitPublic();
+                }();
+                const auto& error = std::get<SceneSessionError>(result);
+                const auto& cause = std::get<SceneError>(error.cause);
+                Require(error.kind == SceneSessionErrorKind::InvalidWork &&
+                            cause.kind == SceneErrorKind::OutOfMemory && cause.field == "candidate",
+                        "Candidate allocation failure lost its cause");
+                const auto after = session->GetState();
+                const auto poll = session->Poll();
+                Require(backend.GetLastSubmittedValue() == submitted &&
+                            backend.GetReadbackIds().size() == readbacks &&
+                            after.sequence == state.sequence &&
+                            after.publishedRevision == state.publishedRevision &&
+                            state.acceptedRevision == after.acceptedRevision &&
+                            !poll.settlement.geometryWorkPending &&
+                            !poll.settlement.probesPending && !poll.settlement.diagnostic,
+                        "Failed candidate changed publication state");
+                std::cout << "Candidate OOM bytes=" << bytes << " sequence=" << after.sequence
+                          << " outstanding groups=0\n";
+            }
+        };
+        if (detailed)
+        {
+            rejectCandidate();
+        }
         rhi::test::AllocationCounts counts;
         auto publication = [&]
         {
@@ -76,7 +123,7 @@ namespace
         Require(counts.beforeEnqueue > 0 && counts.afterEnqueue == 0,
                 "Scene submission must not allocate after successful enqueue");
         const auto first = Take(std::move(publication));
-        Require(first.probeStatus == SceneProbeStatus::Submitted &&
+        Require(first.sequence == 1 && first.probeStatus == SceneProbeStatus::Submitted &&
                     first.point.GetValue() == backend.GetLastSubmittedValue() &&
                     std::holds_alternative<std::shared_ptr<const SceneGraphDiagnostics>>(
                         first.graphDiagnostics),
@@ -129,6 +176,11 @@ namespace
         rhi::test::AllocationCounts combined;
         const auto before = backend.GetReadbackIds().size();
         std::shared_ptr<const test::WorkEvidence> inspection;
+        const auto sequence = session->GetState().sequence;
+        if (detailed)
+        {
+            rejectCandidate();
+        }
         const auto observed =
             Take(
                 [&]
@@ -137,18 +189,14 @@ namespace
                         backend, backend.GetLastSubmittedValue() + 1, combined);
                     if (publicMode)
                     {
-                        return session->SubmitView(
-                            {.view = {.extent = {16, 16}},
-                             .probes = requests,
-                             .includeGraphDiagnostics = true,
-                             .geometryWork = GeometryWorkRequest{.inspection = *publicMode,
-                                                                 .capacity = options.capacity}});
+                        return submitPublic();
                     }
                     return work->Submit(*session, {{.extent = {16, 16}}, requests, true},
                                         std::get<test::FixedWorkMode>(mode), options, &inspection);
                 }())
                 .publication;
-        Require(combined.beforeEnqueue && combined.afterEnqueue == 0,
+        Require(observed.sequence == sequence + 1 && combined.beforeEnqueue &&
+                    combined.afterEnqueue == 0,
                 "A mixed observation allocated after successful enqueue");
         value.serialLow = static_cast<uint32_t>(observed.sequence);
         const SceneAbi::WorkItem item{instance.GetSlot(), 0, instance.GetGeneration(),

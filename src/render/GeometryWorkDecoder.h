@@ -12,6 +12,7 @@ namespace origo::render::detail
                      const SceneAbi::WorkCounts& counts, const SceneAbi::WorkBucket& bucket,
                      GeometryWorkStatistics& result);
 
-    [[nodiscard]] std::optional<GeometryWorkError> DecodeChecks(std::span<const std::byte> bytes,
+    [[nodiscard]] std::optional<GeometryWorkError> DecodeChecks(const GeometryWorkPlan& plan,
+                                                                std::span<const std::byte> bytes,
                                                                 GeometryWorkDetails& data);
 }
