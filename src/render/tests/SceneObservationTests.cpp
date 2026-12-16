@@ -1277,72 +1277,6 @@ namespace origo::render::test
             }
         }
 
-        void CheckMapFailure(const SceneShaderArtifacts& shaders,
-                             const std::filesystem::path& directory, bool failWork,
-                             rhi::RhiErrorKind kind, bool compact, bool statistics = false)
-        {
-            rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
-            {
-                Fixture f(backend, shaders, directory,
-                          {2 * (statistics ? kStatisticsBytes
-                                : compact  ? kComparisonBytes
-                                           : kCubeBytes)},
-                          statistics);
-                const auto receipt = Take(f.Submit(1, compact)).publication;
-                const auto ids = f.backend.GetReadbackIds();
-                f.ScriptProbe(receipt, ids[0]);
-                f.backend.FailReadback(failWork ? ids.back() : ids.front(), kind);
-                if (kind != rhi::RhiErrorKind::Backend)
-                {
-                    // Leave the second mixed batch in flight when the first batch faults.
-                    const auto second = Take(f.Submit(1, compact));
-                    Require(second.geometryWorkStatus == Status::Submitted &&
-                                second.publication.probeStatus == SceneProbeStatus::Submitted,
-                            "Both types of observation must be in flight at the fault");
-                }
-                f.backend.Complete(receipt.point);
-                const auto result = f.session->Poll();
-                if (kind != rhi::RhiErrorKind::Backend)
-                {
-                    Require(result.settlement.diagnostic &&
-                                result.settlement.diagnostic->kind ==
-                                    SceneSessionErrorKind::Terminal &&
-                                result.geometryWork.empty() &&
-                                result.probes.size() == (failWork ? 1u : 0u) &&
-                                !result.settlement.geometryWorkPending &&
-                                !result.settlement.probesPending,
-                            "A terminal map must stop delivery and settle the remaining groups");
-                    const auto closed = f.session->Close();
-                    Require(closed.canDestroy && closed.status == SceneCloseStatus::Faulted &&
-                                f.session->Poll().geometryWork.empty() &&
-                                f.backend.GetMapAttempts() == (failWork ? 2u : 1u),
-                            "A terminal observation was retried");
-                }
-                else
-                {
-                    Require(!result.settlement.diagnostic && result.geometryWork.size() == 1 &&
-                                result.probes.size() == 1 &&
-                                std::holds_alternative<GeometryWorkFailure>(
-                                    result.geometryWork[0].value) == failWork &&
-                                std::holds_alternative<SceneSessionError>(result.probes[0].value) !=
-                                    failWork &&
-                                f.session->GetState().sequence == receipt.sequence,
-                            "One failed map damaged the other destination or publication");
-                    const auto again = f.session->Poll();
-                    Require(again.probes.empty() && again.geometryWork.empty() &&
-                                f.backend.GetMapAttempts() ==
-                                    (compact && !failWork ? (statistics ? 4u : 6u) : 2u),
-                            "An observation error was delivered twice");
-                    f.Close();
-                }
-            }
-            const auto shutdown = std::move(backend.GetDevice()).Shutdown();
-            Require((kind == rhi::RhiErrorKind::Backend ? !shutdown
-                                                        : shutdown && shutdown->kind == kind) &&
-                        !backend.HasBackendViolations(),
-                    "Shutdown lost the original fault or released an in-flight resource");
-        }
-
         void CheckStatisticsBudget(const SceneShaderArtifacts& shaders,
                                    const std::filesystem::path& directory)
         {
@@ -1719,21 +1653,9 @@ namespace origo::render::test
             CheckRouting(compact);
             CheckBudget(shaders, testShaders, compact);
             CheckDescriptors(shaders, testShaders, compact);
-            for (bool failWork : {false, true})
-            {
-                for (auto kind : {rhi::RhiErrorKind::Backend, rhi::RhiErrorKind::DeviceLost,
-                                  rhi::RhiErrorKind::ExecutionUnknown})
-                {
-                    CheckMapFailure(shaders, testShaders, failWork, kind, compact);
-                    if (compact)
-                    {
-                        CheckMapFailure(shaders, testShaders, failWork, kind, true, true);
-                    }
-                }
-            }
             std::cout << "Settled work: compact=" << compact
                       << " descriptors=" << (compact ? 29 : 21)
-                      << " plus probes; routing/budget/map faults passed\n";
+                      << " plus probes; routing/budget passed\n";
         }
     }
 }

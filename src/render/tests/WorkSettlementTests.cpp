@@ -30,14 +30,8 @@ namespace origo::render::test
             Close
         };
 
-        struct MapFault
-        {
-            rhi::RhiErrorKind kind;
-            bool failChecks;
-        };
-
-        constexpr std::array kPaths{CollectionPath::Retry, CollectionPath::Poll,
-                                    CollectionPath::Close};
+        constexpr std::array kMapErrors{rhi::RhiErrorKind::Backend, rhi::RhiErrorKind::DeviceLost,
+                                        rhi::RhiErrorKind::ExecutionUnknown};
 
         struct MixedSubmission
         {
@@ -119,28 +113,59 @@ namespace origo::render::test
                 }
                 return ids;
             }
-            void CheckTerminal(MapFault fault)
+
+            void CheckIsolation(const ScenePublishReceipt& first, bool probe)
             {
-                const auto first = SubmitMixed().publication;
-                const auto ids = Script(first, 0, true);
-                const size_t copies = backend.GetReadbackIds().size();
-                backend.FailReadback(fault.failChecks ? ids.checks : ids.firstProbe, fault.kind);
+                backend.Complete(first.point);
+                const auto result = session->Poll();
+                Require(!result.settlement.diagnostic && result.geometryWork.size() == 1 &&
+                            result.probes.size() == 1 &&
+                            result.geometryWork.front().publication.sequence == first.sequence &&
+                            result.probes.front().publication.sequence == first.sequence &&
+                            session->GetState().sequence == first.sequence,
+                        "A failed map damaged the other destination or publication");
+                const auto& workValue = result.geometryWork.front().value;
+                const auto& probeValue = result.probes.front().value;
+                if (probe)
+                {
+                    const auto& error = std::get<SceneSessionError>(probeValue);
+                    const auto& details = std::get<GeometryWorkDetails>(workValue);
+                    Require(std::get<rhi::RhiError>(error.cause).kind ==
+                                    rhi::RhiErrorKind::Backend &&
+                                details.checks.at(kProbeFace).status == GeometryWorkStatus::Success,
+                            "Probe failure damaged the work group");
+                }
+                else
+                {
+                    const auto& failure = std::get<GeometryWorkFailure>(workValue);
+                    const auto& error = std::get<rhi::RhiError>(failure.error.cause);
+                    Require(!failure.evidence && error.kind == rhi::RhiErrorKind::Backend &&
+                                Take(probeValue).material == material,
+                            "Partial work escaped or damaged a probe");
+                }
+                const auto again = session->Poll();
+                const auto closed = session->Close();
+                Require(again.probes.empty() && again.geometryWork.empty() && closed.canDestroy &&
+                            closed.status == SceneCloseStatus::Closed,
+                        "An observation error was delivered twice or blocked close");
+            }
+
+            void CheckTerminal(const ScenePublishReceipt& first, bool probe, rhi::RhiErrorKind kind)
+            {
                 // Keep a second mixed submission in flight when the first group faults.
                 const auto second = SubmitMixed().publication;
                 backend.Complete(first.point);
                 const auto failed = session->Poll();
                 const auto& diagnostic = failed.settlement.diagnostic;
-                Require(diagnostic && diagnostic->kind == SceneSessionErrorKind::Terminal &&
-                            std::get<rhi::RhiError>(diagnostic->cause).kind == fault.kind &&
-                            failed.geometryWork.empty() &&
-                            failed.probes.size() == (fault.failChecks ? 1u : 0u) &&
-                            (!fault.failChecks ||
-                             (failed.probes.front().publication.sequence == first.sequence &&
-                              Take(failed.probes.front().value).material == material)) &&
-                            !failed.settlement.probesPending &&
-                            !failed.settlement.geometryWorkPending &&
-                            !failed.settlement.pendingPoint,
-                        "A terminal map must preserve only already delivered observations");
+                Require(
+                    diagnostic && diagnostic->kind == SceneSessionErrorKind::Terminal &&
+                        std::get<rhi::RhiError>(diagnostic->cause).kind == kind &&
+                        failed.geometryWork.empty() && failed.probes.size() == (probe ? 0u : 1u) &&
+                        (probe || (failed.probes.front().publication.sequence == first.sequence &&
+                                   Take(failed.probes.front().value).material == material)) &&
+                        !failed.settlement.probesPending &&
+                        !failed.settlement.geometryWorkPending && !failed.settlement.pendingPoint,
+                    "A terminal map must preserve only already delivered observations");
                 const auto closed = session->Close();
                 const auto again = session->Poll();
                 Require(closed.status == SceneCloseStatus::Faulted && closed.canDestroy &&
@@ -149,13 +174,39 @@ namespace origo::render::test
                                 SceneSessionErrorKind::Terminal &&
                             session->GetState().sequence == second.sequence &&
                             backend.GetSubmitAttempts() == 2 && !backend.GetWaitAttempts() &&
-                            backend.GetMapAttempts() == (fault.failChecks ? copies : 1u) &&
                             backend.RetainsNativeDevice() ==
-                                (fault.kind == rhi::RhiErrorKind::ExecutionUnknown),
+                                (kind == rhi::RhiErrorKind::ExecutionUnknown),
                         "Quarantine retried a mixed submission or lost its in-flight ownership");
+            }
+
+            void CheckMapFailure(rhi::RhiErrorKind kind, uint64_t WorkReadbackIds::* target)
+            {
+                const auto first = SubmitMixed().publication;
+                const auto ids = Script(first, 0, true);
+                const auto copies = backend.GetReadbackIds().size();
+                const bool probe = target == &WorkReadbackIds::firstProbe;
+                const bool terminal = kind != rhi::RhiErrorKind::Backend;
+                Require(ids.*target != 0, "Missing map fault target");
+                backend.FailReadback(ids.*target, kind);
+                if (terminal)
+                {
+                    CheckTerminal(first, probe, kind);
+                }
+                else
+                {
+                    CheckIsolation(first, probe);
+                }
+
+                // Probe first, then fixed or diagnostics. Detailed checks map last.
+                const auto workMaps = target == &WorkReadbackIds::checks ? copies : 2u;
+                const auto expectedMaps = probe ? (terminal ? 1u : copies) : workMaps;
+                Require(backend.GetMapAttempts() == expectedMaps,
+                        "Unexpected map count after fault");
                 session.reset();
+                work.reset();
                 const auto shutdown = std::move(backend.GetDevice()).Shutdown();
-                Require(shutdown && shutdown->kind == fault.kind && !backend.HasBackendViolations(),
+                Require((terminal ? shutdown && shutdown->kind == kind : !shutdown) &&
+                            !backend.HasBackendViolations(),
                         "Fault settlement lost the original error or released in-flight resources");
             }
 
@@ -343,28 +394,34 @@ namespace origo::render::test
                               const SceneShaderArtifacts& compact,
                               const std::filesystem::path& directory)
     {
-        for (auto path : kPaths)
+        // Exercise each result shape once. The detailed case covers all collection paths.
+        MixedSubmission(raster, FixedWorkMode::All, directory)
+            .CheckCancellation(CollectionPath::Poll);
+        MixedSubmission(compact, FixedWorkMode::CompareFrustum, directory)
+            .CheckCancellation(CollectionPath::Poll);
+        MixedSubmission(compact, GeometryWorkInspection::Statistics)
+            .CheckCancellation(CollectionPath::Poll);
+        for (auto kind : kMapErrors)
         {
-            MixedSubmission(raster, FixedWorkMode::All, directory).CheckCancellation(path);
-            MixedSubmission(compact, FixedWorkMode::CompareFrustum, directory)
-                .CheckCancellation(path);
-            MixedSubmission(compact, GeometryWorkInspection::Statistics).CheckCancellation(path);
+            MixedSubmission(raster, FixedWorkMode::All, directory)
+                .CheckMapFailure(kind, &WorkReadbackIds::fixed);
+            MixedSubmission(compact, GeometryWorkInspection::Statistics)
+                .CheckMapFailure(kind, &WorkReadbackIds::diagnostics);
         }
     }
 
     void CheckDetailedSettlement(const SceneShaderArtifacts& shaders)
     {
-        for (auto path : kPaths)
+        for (auto path : {CollectionPath::Retry, CollectionPath::Poll, CollectionPath::Close})
         {
             MixedSubmission(shaders, GeometryWorkInspection::Detailed).CheckCancellation(path);
         }
-        for (auto kind : {rhi::RhiErrorKind::DeviceLost, rhi::RhiErrorKind::ExecutionUnknown})
+        for (auto kind : kMapErrors)
         {
-            for (bool failChecks : {false, true})
-            {
-                MixedSubmission(shaders, GeometryWorkInspection::Detailed)
-                    .CheckTerminal({kind, failChecks});
-            }
+            MixedSubmission(shaders, GeometryWorkInspection::Detailed)
+                .CheckMapFailure(kind, &WorkReadbackIds::firstProbe);
+            MixedSubmission(shaders, GeometryWorkInspection::Detailed)
+                .CheckMapFailure(kind, &WorkReadbackIds::checks);
         }
     }
 }
