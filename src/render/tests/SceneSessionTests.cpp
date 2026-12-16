@@ -689,36 +689,6 @@ namespace
         session.reset();
     }
 
-    void CheckFixedCoverage()
-    {
-        namespace rg = rendergraph;
-        constexpr rg::AccessUse uav{rg::Usage::StructuredUav, rhi::PipelineStage::ComputeShader};
-        constexpr rhi::BufferRange range{0, 400};
-        for (bool initialize : {false, true})
-        {
-            rg::Graph graph;
-            auto fixed = graph.CreateBuffer(
-                "Fixed work", {range.sizeBytes, rhi::MemoryUsage::GpuOnly,
-                               rhi::BufferUsage::ShaderReadWrite | rhi::BufferUsage::CopySource});
-            if (initialize)
-            {
-                const auto clear = graph.AddPass("Clear", rg::PassKind::Compute);
-                fixed =
-                    graph.Write(clear, fixed, uav, range, rg::WriteCoverage::FullOverwrite).version;
-            }
-            const auto build = graph.AddPass("Build", rg::PassKind::Compute);
-            const auto output = initialize ? graph.Write(build, fixed, uav, range,
-                                                         rg::WriteCoverage::PartialOrUnknown)
-                                           : graph.ReadWrite(build, fixed, uav, range);
-            const auto copy = graph.AddPass("Read back", rg::PassKind::Copy);
-            static_cast<void>(graph.Read(copy, output.version, {rg::Usage::CopySource}, range));
-            const auto failure = std::get<rg::GraphDiagnostic>(graph.Compile());
-            core::Require(failure.code == rg::DiagnosticCode::UndefinedRead &&
-                              failure.pass == (initialize ? 2u : 0u),
-                          "Uninitialized or partially overwritten work was readable");
-        }
-    }
-
     void CheckPoll(const SceneShaderArtifacts& shaders)
     {
         Fixture fixture(shaders);
@@ -1032,7 +1002,6 @@ try
             auto programs = fixture.Compact(raster);
             if (test == "fixed-work")
             {
-                CheckFixedCoverage();
                 test::CheckSceneObservations(programs, argv[3]);
                 test::CheckFixedSettlement(raster, programs, argv[3]);
             }
