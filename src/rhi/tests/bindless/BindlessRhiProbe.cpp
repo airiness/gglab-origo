@@ -457,17 +457,21 @@ namespace origo::rhi::test
             compute.reset();
             Check(std::move(device).Shutdown());
         }
-        for (const bool submitOld : {true, false})
+        // Replacement uses its own fixed heap, independent of the requested capacity.
+        if (capacity.resources == kSmallCapacity.resources)
         {
-            auto device = CreateDevice(instance, {11, 3}, adapterFilter, false);
-            auto compute = OpenCompute(device, container);
-            if (submitOld)
+            for (const bool submitOld : {true, false})
             {
-                CheckIndependentBindings(device, *compute, fixture);
+                auto device = CreateDevice(instance, {11, 3}, adapterFilter, false);
+                auto compute = OpenCompute(device, container);
+                if (submitOld)
+                {
+                    CheckIndependentBindings(device, *compute, fixture);
+                }
+                CheckVersionReplacement(device, *compute, fixture, submitOld);
+                compute.reset();
+                Check(std::move(device).Shutdown());
             }
-            CheckVersionReplacement(device, *compute, fixture, submitOld);
-            compute.reset();
-            Check(std::move(device).Shutdown());
         }
 
         auto device = CreateDevice(instance, request, adapterFilter, false);

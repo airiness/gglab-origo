@@ -55,15 +55,13 @@ Khronos Vulkan validation layer for the Vulkan run. From the repository root,
 build the enabled probe targets and run their CTest entries from that build:
 
 ```powershell
-cmake --build $build --config Develop --target origo-rhi-bindless-vulkan-probe origo-rhi-bindless-d3d12-probe
 cmake --build $build --config Develop --target origo-rhi-bindless-vulkan-device origo-rhi-bindless-d3d12-device
 ctest --test-dir $build -C Develop -V -R '^origo-rhi-bindless-'
 ```
 
-The standalone `-probe` targets share one Slang source and use the locked tools
-to generate native bytecode. Both `-device` targets consume the containers from
+Both `-device` targets consume the containers from
 `origo-rhi-bindless-shaders`, which compiles one manifest for the enabled
-profiles. Find both sets of artifacts under `src/rhi/tests/bindless` in the build
+profiles. Find the containers under `src/rhi/tests/bindless/DeviceShaders` in the build
 directory. CTest runs each enabled backend with small and default descriptor
 capacities. To select an adapter, run the executable directly with its artifact
 path, `--adapter` and a case-sensitive adapter-name substring. Add
@@ -71,10 +69,10 @@ path, `--adapter` and a case-sensitive adapter-name substring. Add
 For a direct D3D12 run, set `ORIGO_D3D12_DEBUG_LAYER=1` after deploying the layer.
 Exit 77 indicates that no matching hardware adapter meets the probe requirements.
 
-The `-device` targets create views and record through the RHI. Readbacks cover
-cross-type slot reuse, red/cyan material replacement after submitting or
-cancelling the old list, and gated execution after the device enters quarantine.
-The tests supply the native compute pipeline and queue gate. For a direct Vulkan
+The `-device` targets create views and record through the RHI. Both capacities check
+mixed reads, boundary sentinels, cross-type slot reuse and gated execution after
+the device enters quarantine. The small-capacity run also checks red/cyan material
+replacement after submitting or cancelling the old list. For a direct Vulkan
 `-device` run, enable the Khronos synchronization validation layer.
 
 The base `-device` cases also check native graphics and compute pipeline

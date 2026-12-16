@@ -8,7 +8,6 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
-#include <type_traits>
 #include <utility>
 
 namespace origo::rhi::test
@@ -52,8 +51,7 @@ namespace origo::rhi::test
             return fixture;
         }
 
-        template <typename Element>
-        std::vector<Element> LoadShader(const std::filesystem::path& path)
+        std::vector<std::byte> LoadShader(const std::filesystem::path& path)
         {
             auto loaded = core::ReadBinaryFile(path);
             if (const auto* error = std::get_if<core::BinaryFileError>(&loaded);
@@ -62,20 +60,11 @@ namespace origo::rhi::test
                 throw std::runtime_error("Cannot read shader bytecode: " + path.string());
             }
             auto* bytes = std::get_if<std::vector<std::byte>>(&loaded);
-            if (!bytes || bytes->empty() || bytes->size() % sizeof(Element) != 0)
+            if (!bytes || bytes->empty())
             {
                 throw std::runtime_error("Invalid shader bytecode size: " + path.string());
             }
-            if constexpr (std::is_same_v<Element, std::byte>)
-            {
-                return std::move(*bytes);
-            }
-            else
-            {
-                std::vector<Element> words(bytes->size() / sizeof(Element));
-                std::memcpy(words.data(), bytes->data(), bytes->size());
-                return words;
-            }
+            return std::move(*bytes);
         }
 
         void CheckReadback(std::span<const std::byte> bytes)
@@ -135,9 +124,7 @@ int main(int argc, char** argv)
         }
         auto capacity = kSmallCapacity;
         std::string_view adapterFilter;
-#ifdef ORIGO_BINDLESS_DEVICE_PROBE
         std::string_view deviceProbe;
-#endif
         for (int index = 2; index < argc; ++index)
         {
             const std::string_view argument = argv[index];
@@ -149,7 +136,6 @@ int main(int argc, char** argv)
             {
                 capacity = kDefaultCapacity;
             }
-#ifdef ORIGO_BINDLESS_DEVICE_PROBE
             else if ((argument == "--pipeline-bindings" || argument == "--draw-vertex-counts" ||
                       argument == "--color-attachment-lifetime" ||
                       argument == "--draw-system-values" || argument == "--generated-vertices" ||
@@ -162,14 +148,12 @@ int main(int argc, char** argv)
             {
                 deviceProbe = argument;
             }
-#endif
             else
             {
                 throw std::runtime_error("Unknown argument: " + std::string(argument));
             }
         }
-#ifdef ORIGO_BINDLESS_DEVICE_PROBE
-        const auto shader = LoadShader<std::byte>(argv[1]);
+        const auto shader = LoadShader(argv[1]);
         if (deviceProbe == "--pipeline-bindings")
         {
             RunPipelineBindingsProbe(shader, adapterFilter);
@@ -192,8 +176,8 @@ int main(int argc, char** argv)
         }
         if (deviceProbe == "--generated-vertices")
         {
-            const auto producer = LoadShader<std::byte>(
-                std::filesystem::path(argv[1]).parent_path() / "GenerateVertices.orsc");
+            const auto producer =
+                LoadShader(std::filesystem::path(argv[1]).parent_path() / "GenerateVertices.orsc");
             RunGeneratedVerticesProbe(producer, shader, adapterFilter);
             return 0;
         }
@@ -233,10 +217,6 @@ int main(int argc, char** argv)
         CheckReadback(RunBindlessContainerProbe(shader, MakeFixture(), capacity, adapterFilter,
                                                 std::filesystem::path(argv[1]).parent_path() /
                                                     "PipelineStages.orsc"));
-#else
-        const auto shader = LoadShader<uint32_t>(argv[1]);
-        CheckReadback(RunBindlessProbe(shader, MakeFixture(), capacity, adapterFilter));
-#endif
         return 0;
     }
     catch (const AdapterUnavailable& error)

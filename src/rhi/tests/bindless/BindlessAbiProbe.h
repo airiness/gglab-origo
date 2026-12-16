@@ -65,8 +65,6 @@ namespace origo::rhi::test
         BufferView{7, 6 * kViewAlignment, 2 * 16, 16},
         BufferView{8, 7 * kViewAlignment, 2 * 16, 16},
     };
-    constexpr std::array<std::span<const BufferView>, 3> kBufferViewGroups{
-        kTableViews, kRawInputViews, kStructuredInputViews};
 
     struct Fixture
     {
@@ -79,9 +77,6 @@ namespace origo::rhi::test
         using std::runtime_error::runtime_error;
     };
 
-    [[nodiscard]] std::vector<std::byte> RunBindlessProbe(std::span<const uint32_t> shader,
-                                                          const Fixture& fixture, Capacity capacity,
-                                                          std::string_view adapterFilter);
     [[nodiscard]] std::vector<std::byte>
     RunBindlessContainerProbe(std::span<const std::byte> bytes, const Fixture& fixture,
                               Capacity capacity, std::string_view adapterFilter,
