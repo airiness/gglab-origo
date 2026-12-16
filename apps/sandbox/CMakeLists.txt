@@ -162,18 +162,17 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND
         find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
     endif()
     foreach(backend IN LISTS triangleBackends)
-        set(testName "origo-sandbox-triangle-${backend}")
-        add_test(NAME ${testName}
-            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_triangle_smoke.py"
-                --sandbox "$<TARGET_FILE:origo-sandbox>" --backend "${backend}")
-        set_tests_properties(${testName} PROPERTIES LABELS "gpu;sandbox" SKIP_RETURN_CODE 77 TIMEOUT 75)
         if(TARGET origo_rendergraph)
             set(testName "origo-sandbox-triangle-graph-${backend}")
-            add_test(NAME ${testName}
-                COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_triangle_smoke.py"
-                        --sandbox "$<TARGET_FILE:origo-sandbox>" --backend "${backend}" --compare-graph)
-            set_tests_properties(${testName} PROPERTIES LABELS "gpu;sandbox" SKIP_RETURN_CODE 77 TIMEOUT 75)
+            set(triangleArgs --compare-graph)
+        else()
+            set(testName "origo-sandbox-triangle-${backend}")
+            set(triangleArgs)
         endif()
+        add_test(NAME ${testName}
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_triangle_smoke.py"
+                --sandbox "$<TARGET_FILE:origo-sandbox>" --backend "${backend}" ${triangleArgs})
+        set_tests_properties(${testName} PROPERTIES LABELS "gpu;sandbox" SKIP_RETURN_CODE 77 TIMEOUT 75)
         if(TARGET origo-sandbox-overlay-tests)
             set(testName "origo-sandbox-graph-overlay-${backend}")
             add_test(NAME ${testName}
