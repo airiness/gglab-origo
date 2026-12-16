@@ -258,8 +258,7 @@ def offscreen(cmd, env, cwd, out, shot, args):
     verify_image(rgb)
     return rgb, {"device": device, "frames": [initial, repeat], "nativeLog": logpath.name,
                  **work_evidence(work),
-                 "validation": validation_evidence(text, args.backend, args.strict_validation),
-                 "image": save_png(out / "offscreen.png", rgb)}
+                 "validation": validation_evidence(text, args.backend, args.strict_validation)}
 
 
 def capture_window(cmd, env, cwd, out, shot, offscreen_view, args):
@@ -383,7 +382,8 @@ def run(args, cwd, out):
     env = validation_environment(args.backend, args.strict_validation)
     images = {}
     cases = {}
-    for shot in SHOTS:
+    shots = (args.check_shot,) if args.check_shot else SHOTS
+    for shot in shots:
         path = out / shot
         path.mkdir()
         cmd = [str(viewer), "--backend", args.backend, "--courtyard-shot", shot]
@@ -394,6 +394,11 @@ def run(args, cwd, out):
         if captured is None:
             return 77
         rgb, evidence = captured
+        if args.check_shot:
+            statuses = "/".join(frame["geometryWorkStatus"] for frame in evidence["frames"])
+            print(f"{args.backend}: {shot} offscreen check and identical zero-edit repeat passed ({statuses})")
+            return 0
+        evidence["image"] = save_png(path / "offscreen.png", rgb)
         images[shot] = rgb
         case = {"offscreen": evidence}
         if not args.offscreen_only:
@@ -437,9 +442,13 @@ def main():
     parser.add_argument("--strict-validation", action="store_true")
     add_work_options(parser, fixed_shots=True)
     parser.add_argument("--offscreen-only", action="store_true", help="do not require a Win32 desktop")
+    parser.add_argument("--check-shot", choices=SHOTS,
+                        help="check one offscreen shot and its repeat without creating a baseline")
     parser.add_argument("--output", type=Path, help="new evidence directory")
     parser.add_argument("--reference", type=Path, help="compare RGB hashes to a same-device manifest")
     args = parser.parse_args()
+    if args.check_shot and (not args.offscreen_only or args.output or args.reference):
+        parser.error("--check-shot requires --offscreen-only without --output or --reference")
     if not args.offscreen_only and args.output is None:
         parser.error("window capture requires --output")
     try:

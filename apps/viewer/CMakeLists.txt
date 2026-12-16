@@ -70,6 +70,16 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     origo_source_tree(origo-viewer-work-tests .)
     get_target_property(testShaders render-scene-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
     get_target_property(shaderc origo_render ORIGO_SHADERC_COMMAND)
+
+    function(origo_viewer_capture_test backend name)
+        set(testName "origo-viewer-${name}-${backend}")
+        add_test(NAME ${testName} COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_courtyard_capture.py"
+            --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backend}" --offscreen-only ${ARGN})
+        set_tests_properties(${testName} PROPERTIES LABELS "gpu;viewer"
+            SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endfunction()
+
     foreach(backend IN ITEMS Vulkan D3D12)
         string(TOUPPER "${backend}" backendUpper)
         if(ORIGO_ENABLE_${backendUpper})
@@ -98,33 +108,15 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
                 --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}" --world)
             set_tests_properties(${worldTestName} PROPERTIES LABELS "gpu;viewer"
                 SKIP_RETURN_CODE 77 TIMEOUT 50)
-            set(captureTestName "origo-viewer-courtyard-capture-${backendName}")
-            add_test(NAME ${captureTestName} COMMAND "${Python3_EXECUTABLE}" -B
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_courtyard_capture.py"
-                --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}" --offscreen-only)
-            set_tests_properties(${captureTestName} PROPERTIES LABELS "gpu;viewer"
-                SKIP_RETURN_CODE 77 TIMEOUT 60)
-            set(statsTest "origo-viewer-statistics-${backendName}")
-            add_test(NAME ${statsTest} COMMAND "${Python3_EXECUTABLE}" -B
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_courtyard_capture.py"
-                --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}"
-                --offscreen-only --geometry-work 0)
-            set_tests_properties(${statsTest} PROPERTIES LABELS "gpu;viewer"
-                SKIP_RETURN_CODE 77 TIMEOUT 60)
-            foreach(mode IN ITEMS auto 8 0 deferred)
-                set(detailedTest "origo-viewer-detailed-${mode}-${backendName}")
-                if(mode STREQUAL "deferred")
-                    set(workArgs --geometry-work detailed:auto --work-budget 3248 --work-poll-interval 2)
-                else()
-                    set(workArgs --geometry-work "detailed:${mode}")
-                endif()
-                add_test(NAME ${detailedTest} COMMAND "${Python3_EXECUTABLE}" -B
-                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_courtyard_capture.py"
-                    --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}"
-                    --offscreen-only ${workArgs})
-                set_tests_properties(${detailedTest} PROPERTIES LABELS "gpu;viewer"
-                    SKIP_RETURN_CODE 77 TIMEOUT 60)
-            endforeach()
+            # Compare cameras and the edit for direct rendering and full consumption.
+            # Capacity and delivery checks only need one pose and its unchanged repeat.
+            origo_viewer_capture_test(${backendName} courtyard-capture)
+            origo_viewer_capture_test(${backendName} statistics --geometry-work 0 --check-shot overview)
+            origo_viewer_capture_test(${backendName} detailed-auto --geometry-work detailed:auto)
+            origo_viewer_capture_test(${backendName} detailed-8 --geometry-work detailed:8 --check-shot reverse)
+            origo_viewer_capture_test(${backendName} detailed-0 --geometry-work detailed:0 --check-shot overview)
+            origo_viewer_capture_test(${backendName} detailed-deferred --geometry-work detailed:auto
+                --work-budget 3248 --work-poll-interval 2 --check-shot reverse-edited)
             set(invalidWorkTest "origo-viewer-invalid-courtyard-work-${backendName}")
             add_test(NAME ${invalidWorkTest} COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_invalid_courtyard_work.py"
