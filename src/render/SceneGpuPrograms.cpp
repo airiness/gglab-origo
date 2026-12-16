@@ -1,7 +1,15 @@
 #include "SceneGpu.h"
 #include "SceneShaderTarget.h"
 
+#include <SceneShaders/AppendWork.h>
+#include <SceneShaders/BuildFixedWork.h>
+#include <SceneShaders/ClearCompactWork.h>
+#include <SceneShaders/ClearFixedWork.h>
+#include <SceneShaders/ClearGeometry.h>
 #include <SceneShaders/ClearSceneTable.h>
+#include <SceneShaders/ClearWorkChecks.h>
+#include <SceneShaders/ConsumeWork.h>
+#include <SceneShaders/FinalizeWork.h>
 #include <SceneShaders/ProbeScene.h>
 #include <SceneShaders/ScatterSceneTable.h>
 
@@ -22,6 +30,15 @@ namespace origo::render::detail
             ScatterSceneTable::kDefaultVariantId, ScatterSceneTable::kGeometryVariantId,
             ScatterSceneTable::kMaterialVariantId, ScatterSceneTable::kMaterialMapVariantId};
         constexpr std::array kTableGroup{SceneAbi::kTableGroupSize, 1u, 1u};
+        constexpr std::array kWorkGroup{SceneAbi::kWorkGroupSize, 1u, 1u};
+        static_assert(ClearCompactWork::kDefaultComputePushSizeBytes ==
+                      sizeof(SceneAbi::ClearCompactIndices));
+        static_assert(AppendWork::kDefaultComputePassSizeBytes ==
+                      sizeof(SceneAbi::SceneViewConstants));
+        static_assert(AppendWork::kDefaultComputePushSizeBytes ==
+                      sizeof(SceneAbi::AppendWorkIndices));
+        static_assert(FinalizeWork::kDefaultComputePushSizeBytes ==
+                      sizeof(SceneAbi::FinalizeWorkIndices));
 
         struct Kernel
         {
@@ -110,6 +127,117 @@ namespace origo::render::detail
             result.scatter[i] = std::get<rhi::OwnedComputePipeline>(std::move(scatter));
         }
 
+        if (!artifacts.geometry.empty())
+        {
+            auto clear =
+                CreatePipeline(device, target, artifacts.clearGeometry,
+                               {"Clear geometry",
+                                {ClearGeometry::kProgramId, ClearGeometry::kLayoutSignature},
+                                ClearGeometry::kDefaultVariantId,
+                                0,
+                                sizeof(SceneAbi::ClearIndices),
+                                {SceneAbi::kGeometryClearGroupSize, 1u, 1u}});
+            if (auto* error = std::get_if<rhi::RhiError>(&clear))
+            {
+                return std::move(*error);
+            }
+            result.clearGeometry = std::get<rhi::OwnedComputePipeline>(std::move(clear));
+        }
+
+        if (artifacts.work)
+        {
+            struct Program
+            {
+                std::span<const std::byte> bytes;
+                rhi::OwnedComputePipeline& pipeline;
+                Kernel kernel;
+            };
+            const auto load =
+                [&](std::initializer_list<Program> programs) -> std::optional<rhi::RhiError>
+            {
+                for (const auto& program : programs)
+                {
+                    auto created = CreatePipeline(device, target, program.bytes, program.kernel);
+                    if (auto* error = std::get_if<rhi::RhiError>(&created))
+                    {
+                        return std::move(*error);
+                    }
+                    program.pipeline = std::get<rhi::OwnedComputePipeline>(std::move(created));
+                }
+                return {};
+            };
+            const auto& compact = *artifacts.work;
+            auto& work = result.work.emplace();
+            if (auto error = load(
+                    {Program{compact.clear,
+                             work.clear,
+                             {"Clear compact work",
+                              {ClearCompactWork::kProgramId, ClearCompactWork::kLayoutSignature},
+                              ClearCompactWork::kDefaultVariantId,
+                              0,
+                              sizeof(SceneAbi::ClearCompactIndices),
+                              kWorkGroup}},
+                     Program{compact.append,
+                             work.append,
+                             {"Append work",
+                              {AppendWork::kProgramId, AppendWork::kLayoutSignature},
+                              AppendWork::kDefaultVariantId,
+                              sizeof(SceneAbi::SceneViewConstants),
+                              sizeof(SceneAbi::AppendWorkIndices),
+                              kWorkGroup}},
+                     Program{compact.finalize,
+                             work.finalize,
+                             {"Finalize work",
+                              {FinalizeWork::kProgramId, FinalizeWork::kLayoutSignature},
+                              FinalizeWork::kDefaultVariantId,
+                              0,
+                              sizeof(SceneAbi::FinalizeWorkIndices),
+                              {1, 1, 1}}}}))
+            {
+                return std::move(*error);
+            }
+            if (compact.detailed)
+            {
+                const auto& shaders = *compact.detailed;
+                auto& detailed = work.detailed.emplace();
+                if (auto error = load(
+                        {Program{shaders.clearFixed,
+                                 detailed.clearFixed,
+                                 {"Clear fixed work",
+                                  {ClearFixedWork::kProgramId, ClearFixedWork::kLayoutSignature},
+                                  ClearFixedWork::kDefaultVariantId,
+                                  0,
+                                  sizeof(SceneAbi::ClearIndices),
+                                  kWorkGroup}},
+                         Program{shaders.buildFixed,
+                                 detailed.buildFixed,
+                                 {"Build fixed work",
+                                  {BuildFixedWork::kProgramId, BuildFixedWork::kLayoutSignature},
+                                  BuildFixedWork::kDefaultVariantId,
+                                  sizeof(SceneAbi::SceneViewConstants),
+                                  sizeof(SceneAbi::FixedWorkIndices),
+                                  kWorkGroup}},
+                         Program{shaders.clearChecks,
+                                 detailed.clearChecks,
+                                 {"Clear work checks",
+                                  {ClearWorkChecks::kProgramId, ClearWorkChecks::kLayoutSignature},
+                                  ClearWorkChecks::kDefaultVariantId,
+                                  0,
+                                  sizeof(SceneAbi::ClearWorkChecksIndices),
+                                  kWorkGroup}},
+                         Program{shaders.consume,
+                                 detailed.consume,
+                                 {"Consume work",
+                                  {ConsumeWork::kProgramId, ConsumeWork::kLayoutSignature},
+                                  ConsumeWork::kDefaultVariantId,
+                                  sizeof(SceneAbi::SceneViewConstants),
+                                  sizeof(SceneAbi::ConsumeWorkIndices),
+                                  kWorkGroup}}}))
+                {
+                    return std::move(*error);
+                }
+            }
+        }
         auto probe = CreatePipeline(device, target, artifacts.probe,
                                     {"Probe scene",
                                      {ProbeScene::kProgramId, ProbeScene::kLayoutSignature},

@@ -23,6 +23,15 @@ namespace origo::viewer
         return text;
     }
 
+    inline void CheckObservations(const render::ScenePublishReceipt& receipt)
+    {
+        if (receipt.observationDiagnostic)
+        {
+            throw std::runtime_error(std::format("scene submission {}: {}", receipt.sequence,
+                                                 FormatError(*receipt.observationDiagnostic)));
+        }
+    }
+
     inline std::string FormatError(const rendergraph::GraphDiagnostic& error)
     {
         return std::format("graph diagnostic {} (layer {})", static_cast<int>(error.code),
@@ -33,6 +42,37 @@ namespace origo::viewer
     {
         return std::format("capture diagnostic {} (request {})", static_cast<int>(error.code),
                            error.request);
+    }
+
+    inline std::string FormatError(const render::SceneDescriptorCapacityError& error)
+    {
+        return std::format("scene needs {} resource descriptors (capacity {})", error.required,
+                           error.capacity);
+    }
+
+    inline std::string FormatError(const render::GeometryWorkError& error)
+    {
+        const auto item = error.itemIndex ? std::format("[{}]", *error.itemIndex) : "";
+        return std::format("{}{}: {} is {} (expected {})", error.resource, item, error.field,
+                           error.actual, error.expected);
+    }
+
+    inline std::string FormatError(const render::GeometryWorkBudgetError& error)
+    {
+        return std::format(
+            "work observation needs {} bytes in {} groups (capacity {} bytes, {} groups)",
+            error.requiredBytes, error.requiredGroups, error.capacity.maxOutstandingBytes,
+            error.capacity.maxOutstandingGroups);
+    }
+
+    inline std::string FormatError(const render::SceneResidencyError& error)
+    {
+        return std::format("geometry {}:{} needs {} bytes (reason {}, capacity {}, free {}, "
+                           "largest {}, retiring {})",
+                           error.geometry.GetSlot(), error.geometry.GetGeneration(),
+                           error.requiredBlockBytes, static_cast<int>(error.reason),
+                           error.before.blockCapacityBytes, error.before.freeBytes,
+                           error.before.largestFreeBytes, error.before.retiringBytes);
     }
 
     inline std::string FormatError(const render::SceneSessionError& error)

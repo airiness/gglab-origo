@@ -1,12 +1,14 @@
 #pragma once
 
 #include <origo/math/Math.h>
+#include <origo/render/SceneResidency.h>
 #include <origo/rendergraph/Execution.h>
 
 #include <array>
 #include <memory>
 #include <numbers>
 #include <optional>
+#include <string_view>
 
 namespace origo::render
 {
@@ -37,12 +39,25 @@ namespace origo::render
         std::optional<SceneDirectionalLight> directionalLight{};
     };
 
+    // Total heap slots, including reserved slots and the session's resident table views.
+    struct SceneDescriptorCapacityError
+    {
+        uint64_t required;
+        uint64_t capacity;
+    };
+
     struct SceneRasterStats
     {
         uint64_t geometryUploads;
+        // Position, index and optional normal streams only. The remaining traffic is separate.
         uint64_t geometryUploadBytes;
         uint64_t draws;
         uint64_t triangles;
+        uint64_t geometrySectionBytes;
+        uint64_t geometryPaddingBytes;
+        uint64_t geometryDirectoryBytes;
+        uint64_t geometryClearBytes;
+        uint64_t geometryClearDispatches;
     };
 
     enum class SceneOutputEncoding

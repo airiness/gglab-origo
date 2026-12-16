@@ -7,6 +7,12 @@
 
 namespace origo::viewer
 {
+    // Budget for the bundled scenes, with room for edits while old blocks retire.
+    inline constexpr uint64_t kViewerGeometryStorageBytes = 128 * 1024;
+    inline constexpr uint32_t kFixtureMapCapacity = 4;
+    inline constexpr uint32_t kCourtyardMapCapacity = 25;
+    inline constexpr uint32_t kCourtyardInstances = 9;
+
     enum class CourtyardShot;
 
     namespace tests

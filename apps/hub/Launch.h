@@ -4,6 +4,7 @@
 #include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Instance.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -27,6 +28,13 @@ namespace origo::hub
         Watch
     };
 
+    enum class WorkMode
+    {
+        None,
+        Statistics,
+        Detailed
+    };
+
     using QuitQuery = std::function<bool()>;
 
     struct Request
@@ -37,6 +45,8 @@ namespace origo::hub
         std::optional<rhi::AdapterRequest> adapter;
         std::optional<double> animationTime;
         bool diagnostics = false;
+        WorkMode work = WorkMode::None;
+        std::optional<uint32_t> workCapacity;
 
         bool operator==(const Request&) const = default;
     };

@@ -1,24 +1,19 @@
 #include "SceneFrameStorage.h"
 
+#include "SceneDeviceError.h"
+
+#include <origo/core/CheckedArithmetic.h>
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Queue.h>
 
-#include <cstring>
+#include <algorithm>
 #include <format>
 #include <limits>
+#include <numeric>
 
 namespace origo::render::detail
 {
-    namespace
-    {
-        bool RequiresQuarantine(const rhi::RhiError& error)
-        {
-            return error.kind == rhi::RhiErrorKind::DeviceLost ||
-                   error.kind == rhi::RhiErrorKind::ExecutionUnknown;
-        }
-    }
-
     SceneFrameStorage::Buffer::Buffer(rhi::OwnedBuffer buffer, uint64_t bytes)
         : owner(std::move(buffer)), imported(owner.GetHandle()), sizeBytes(bytes)
     {
@@ -87,6 +82,22 @@ namespace origo::render::detail
         return version;
     }
 
+    SceneRootCommand SceneRootBinding::Read(rendergraph::Graph& graph, rendergraph::PassHandle pass,
+                                            rendergraph::BufferVersion constants,
+                                            const SceneTableVersions& tables,
+                                            rhi::PipelineStage constantStages,
+                                            rhi::PipelineStage tableStages) const
+    {
+        const auto constant = graph.Read(
+            pass, constants, {rendergraph::Usage::ConstantBuffer, constantStages}, GetSlice());
+        const auto read = [&](size_t i)
+        {
+            return graph.Read(pass, tables[i], {rendergraph::Usage::ShaderResource, tableStages},
+                              m_Frozen->GetViews()[i].GetRange());
+        };
+        return Bind(constant, {read(0), read(1), read(2), read(3)});
+    }
+
     SceneRootCommand SceneRootBinding::Bind(rendergraph::AccessToken constant,
                                             const SceneTableReads& reads) const
     {
@@ -102,7 +113,8 @@ namespace origo::render::detail
     }
 
     std::variant<std::unique_ptr<SceneFrameStorage>, SceneStorageError, SceneError, rhi::RhiError>
-    SceneFrameStorage::Create(rhi::Device& device, const SceneDesc& desc, uint32_t slotCount)
+    SceneFrameStorage::Create(rhi::Device& device, const SceneDesc& desc, uint32_t slotCount,
+                              SceneScatterLimits scatter)
     {
         constexpr auto operation = "create scene frame storage";
         if (slotCount == 0)
@@ -117,21 +129,38 @@ namespace origo::render::detail
                                  {},
                                  rhi::RhiErrorKind::InvalidUsage};
         }
-        const SceneStorageLimits limits{
-            .maxStorageRangeBytes = bindless->maxStorageRangeBytes,
+        SceneStorageLimits limits{
+            .maxStorageRangeBytes =
+                std::min(bindless->maxStorageRangeBytes, device.GetMaxBufferSize()),
             .storageOffsetAlignmentBytes = bindless->storageOffsetAlignmentBytes,
             .maxConstantRangeBytes = bindless->maxConstantRangeBytes,
-            .constantOffsetAlignmentBytes = bindless->constantOffsetAlignmentBytes};
+            .constantOffsetAlignmentBytes = bindless->constantOffsetAlignmentBytes,
+            .maxDispatchGroupsX = device.GetMaxDispatchGroups()[0]};
         const auto tables = PlanSceneTables(desc, limits);
         if (const auto* error = std::get_if<SceneStorageError>(&tables))
         {
             return *error;
         }
         const auto rootBytes = PlanSceneRootSlice(limits);
-        if (!rootBytes || *rootBytes > std::numeric_limits<std::size_t>::max())
+        if (!rootBytes || *rootBytes > device.GetMaxBufferSize() ||
+            *rootBytes > std::numeric_limits<std::size_t>::max())
         {
             return SceneError{SceneErrorKind::InvalidCapacity, operation, "sceneRootSlice"};
         }
+        const auto alignment = limits.storageOffsetAlignmentBytes;
+        if (!alignment || !scatter.alignment)
+        {
+            return SceneError{SceneErrorKind::InvalidCapacity, operation, "scatterAlignment"};
+        }
+        const auto combined = core::TryMultiply(alignment / std::gcd(alignment, scatter.alignment),
+                                                scatter.alignment);
+        if (!combined)
+        {
+            return SceneError{SceneErrorKind::InvalidCapacity, operation, "scatterAlignment"};
+        }
+        limits.storageOffsetAlignmentBytes = *combined;
+        limits.maxStorageRangeBytes = std::min(limits.maxStorageRangeBytes, scatter.maxRangeBytes);
+        limits.maxDispatchGroupsX = std::min(limits.maxDispatchGroupsX, scatter.maxGroupsX);
         return std::unique_ptr<SceneFrameStorage>(new SceneFrameStorage(
             device, limits, std::get<SceneTableAllocations>(tables), *rootBytes, slotCount));
     }
@@ -221,6 +250,12 @@ namespace origo::render::detail
             return *error;
         }
         auto& scatter = std::get<SceneScatterPlan>(plan);
+        // Each view may fit while the combined, aligned staging allocation does not.
+        if (scatter.bufferBytes > m_Device.GetMaxBufferSize())
+        {
+            return SceneError{SceneErrorKind::InvalidCapacity, "prepare scene scatter",
+                              "maxBufferSize"};
+        }
         const auto failed = [&slot](rhi::RhiError error)
         {
             if (RequiresQuarantine(error))
@@ -246,25 +281,12 @@ namespace origo::render::detail
         {
             return failed(std::move(*error));
         }
-        std::array<std::vector<uint32_t>, kSceneTables.size()> uploadSlots;
         for (const auto& batch : scatter.batches)
         {
             const auto bytes = EncodeSceneScatterBatch(update, batch);
             if (auto error = slot.updates->imported.WriteBuffer(m_Device, batch.offsetBytes, bytes))
             {
                 return failed(std::move(*error));
-            }
-            if (m_RecordUploadSlots)
-            {
-                auto& slots = uploadSlots[static_cast<size_t>(batch.table)];
-                const auto stride = DescribeSceneTable(batch.table).updateStride;
-                slots.reserve(slots.size() + batch.count);
-                for (size_t i = 0; i < batch.count; ++i)
-                {
-                    uint32_t target;
-                    std::memcpy(&target, bytes.data() + i * stride, sizeof(target));
-                    slots.push_back(target);
-                }
             }
         }
 
@@ -277,11 +299,8 @@ namespace origo::render::detail
         }
         slot.phase = Phase::Prepared;
         // The caller can now use one final import snapshot for every scatter batch.
-        return PreparedSceneFrame{{this, index, ++slot.generation},
-                                  std::move(rootBinding),
-                                  updates,
-                                  std::move(scatter),
-                                  std::move(uploadSlots)};
+        return PreparedSceneFrame{
+            {this, index, ++slot.generation}, std::move(rootBinding), updates, std::move(scatter)};
     }
 
     bool SceneFrameStorage::Settle(SceneFrameToken token, SceneSubmitStatus status,

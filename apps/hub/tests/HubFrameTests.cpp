@@ -147,14 +147,27 @@ namespace origo::hub
                         "Copy must not launch a window");
                 ImGui::Render();
             };
+            const auto checkHiddenCapacity = [&]
+            {
+                const auto isCapacityControl = [](const HubControl& item)
+                { return item.name == "work-auto" || item.name == "work-capacity"; };
+                Require(std::ranges::none_of(panel.GetControls(), isCapacityControl),
+                        "capacity controls must be hidden when geometry work is disabled");
+            };
             draw();
+            checkHiddenCapacity();
             auto& io = ImGui::GetIO();
-            const auto copy = control("copy");
-            io.AddMousePosEvent((copy.left + copy.right) * 0.5f, (copy.top + copy.bottom) * 0.5f);
-            io.AddMouseButtonEvent(0, true);
-            draw();
-            io.AddMouseButtonEvent(0, false);
-            draw();
+            const auto click = [&](const char* name)
+            {
+                const auto item = control(name);
+                io.AddMousePosEvent((item.left + item.right) * 0.5f,
+                                    (item.top + item.bottom) * 0.5f);
+                io.AddMouseButtonEvent(0, true);
+                draw();
+                io.AddMouseButtonEvent(0, false);
+                draw();
+            };
+            click("copy");
             const auto failure = control("run-failure");
             const auto notice = control("copy-notice");
             const auto warning = control("settings-warning");
@@ -164,6 +177,31 @@ namespace origo::hub
             Require(clipboard ==
                         MakeCommand(preferences.saved.last).CopyText(preferences.directory),
                     "Copy did not receive the standalone launch command");
+            click("work-statistics");
+            click("work-auto");
+            click("copy");
+            Require(clipboard.find("'--geometry-work' '0'") != std::string::npos,
+                    "explicit zero capacity was not copied");
+            click("work-detailed");
+            click("copy");
+            Require(clipboard.find("'--geometry-work' 'detailed:0'") != std::string::npos,
+                    "switching inspection lost the explicit capacity");
+            click("clear");
+            click("copy");
+            Require(clipboard.find("--geometry-work") == std::string::npos,
+                    "Viewer options leaked into Sandbox");
+            click("fixed-shot");
+            click("work-none");
+            checkHiddenCapacity();
+            click("copy");
+            Require(clipboard ==
+                        MakeCommand(preferences.saved.last).CopyText(preferences.directory),
+                    "disabling inspection changed the original launch command");
+            click("work-detailed");
+            control("work-capacity");
+            click("copy");
+            Require(clipboard.find("'--geometry-work' 'detailed:0'") != std::string::npos,
+                    "re-enabling inspection lost the explicit capacity");
         }
 
         void CheckRecordingFailure(const std::vector<std::byte>& shader)

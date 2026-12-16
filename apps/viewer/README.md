@@ -22,6 +22,28 @@ and the GPU readback reports Right's transformed point at `(6, 2, 3, 1)` while L
 `(-1, 2, 3, 1)`. Use **Raster enabled** to hide the selected instance, or pick **Default**, **Red**,
 or **Green** for either section.
 
+## Inspect generated geometry work
+
+Without `--geometry-work`, the Viewer only draws the scene. Use `--geometry-work auto` or
+`--geometry-work 8` for statistics. Use `--geometry-work detailed:auto`, `detailed:8` or
+`detailed:0` for the fixed reference, compact list and per-item GPU checks. The same options
+apply to windows and `--capture-offscreen`. In a window, the Statistics or Detailed checkbox
+toggles requests. The panel shows the latest submission separately from the last delivery.
+Choose **Follow item** to track the selected instance generation and section across Append
+reordering. The panel reports absence if the key is missing from the latest effective prefix.
+Only the effective prefix was consumed. A missing instance after truncation does not prove
+culling. Neither truncation nor a skipped observation changes the direct draws.
+Explicit capacity cannot exceed the scene's material map capacity: 25 for the courtyard
+or 4 for the raster fixture. The Viewer checks this before opening the window.
+
+`--work-budget <bytes>` limits outstanding work readbacks (two groups, 96 bytes for statistics
+or 8192 bytes for Detailed by default). On a fixed `--courtyard-shot`, add
+`--geometry-work detailed:auto --work-budget 3248 --work-poll-interval 2` to defer collection
+until the next submission. The first full courtyard observation occupies the budget. The next
+submission still runs the same computation but reports `BudgetFull`: its counts are unknown.
+Collection also runs during retries and shutdown. `--window-diagnostics` logs the original view,
+scene and output points, and any complete evidence from a rejected observation.
+
 ## Build and run
 
 From the repository root on Windows, with the VS 2026 toolchain:
@@ -69,6 +91,9 @@ Add `--courtyard` to either Python command, with a fresh output directory, to ve
 courtyard. The checker starts it at a fixed pose to check shared mesh residency, the ring opening,
 and lit and unlit section colors. Then it edits the amber block, plays and pauses the animation,
 and checks that the GPU pose follows the same instance without re-uploading geometry.
+Add `--geometry-work detailed:auto` to verify every consumed section against the original
+geometry and the pose of its submission, including all six Amber sections before and after
+the edit. With `detailed:8` the checker verifies only the retained prefix.
 
 Pass `--offscreen-check` to run the fixed GPU scene sequence without a window.
 
@@ -105,7 +130,11 @@ and nonuniform transforms, and interpolated normals. Reversing the light must ch
 without a scene-table or geometry upload.
 
 Use the same runner commands above with `--world` and fresh evidence directories. This check
-also loads `Geometry.orsc` and `Composite.orsc` from the deployed `shaders/SceneShaders/` directory.
+also loads `ClearGeometry.orsc`, `Geometry.orsc` and `Composite.orsc` from the deployed
+`shaders/SceneShaders/` directory. The Viewer budgets 128 KiB for shared geometry, including
+its address directory and space for mesh replacement. The first draw clears the buffer and
+uploads each mesh once. Offscreen courtyard captures separately check an exact fit at 74,944
+bytes and reject a 74,928-byte buffer.
 The GPU-enabled CTest entries are `origo-viewer-world-vulkan` and `origo-viewer-world-d3d12`.
 
 ### Courtyard image baseline
@@ -114,6 +143,8 @@ Capture the fixed 960 × 720 courtyard views from both an actual Win32 client an
 composite. `overview` uses the front oblique camera at 0 seconds. `reverse` uses a higher view
 from the other side at 2 seconds. `reverse-edited` keeps that camera and time and moves only the
 amber block off its plinth. The window shot has no overlay, camera input, or live animation.
+The native capture checks submission, delivery, counts and array sizes. Use the Python
+capture runner for an independent comparison of each triangle, material and vertex position.
 
 ```powershell
 $viewer = "build/viewer-standalone/Develop/origo-viewer.exe"

@@ -201,6 +201,8 @@ void otherEntry() {}
             "output;\n        ORIGO_PROBE_UINT value;\n        ORIGO_PROBE_UINT padding;",
             "output;\n        ORIGO_PROBE_UINT value;\n        uint2 padding;"),
          [], "Bindless push block"),
+        ("bare vector structured type", source, header, ["uint4"],
+         "Bindless structured type 'uint4' is missing OrigoShared"),
         ("unknown structured type", source, header, ["MissingRecord"], "MissingRecord"),
         ("unmarked structured type", source + "\nstruct Unmarked { uint value; };\n",
          header, ["Unmarked"], "Unmarked"),
@@ -215,6 +217,8 @@ void otherEntry() {}
         (scratch / "ReadBindings.slang").write_text(shader_source, encoding="utf-8")
         (scratch / "BindlessProbeShared.h").write_text(shared_header, encoding="utf-8")
         run(*command, expected_error=diagnosis)
+        if extra_types == ["uint4"] and options.spirv and options.dxc_tools:
+            run(*command[:-1], "--dxil", expected_error=diagnosis)
         print(f"Rejected {name}")
 
 

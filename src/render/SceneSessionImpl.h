@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SceneGpu.h"
+#include "SceneObservations.h"
 
 #include <origo/render/SceneSession.h>
 
@@ -23,10 +24,25 @@ namespace origo::render
             std::optional<ScenePublishReceipt> publication;
             std::array<ProbeIdentity, kProbeLimit> identities;
             size_t count;
-            detail::SceneProbeReadbacks readbacks;
+            std::vector<detail::SceneReadback> readbacks;
         };
 
-        Impl(rhi::Device& device, RenderScene::Impl& scene, std::unique_ptr<detail::SceneGpu> gpu);
+        struct RequestedView
+        {
+            const SceneViewRequest& request;
+            detail::GeometryWorkPrograms programs;
+        };
+
+        Impl(rhi::Device& device, RenderScene::Impl& scene, std::unique_ptr<detail::SceneGpu> gpu,
+             GeometryWorkBudget budget);
+        using Publication = std::variant<ScenePublishReceipt, SceneViewReceipt, SceneSessionError>;
+        [[nodiscard]] std::variant<detail::SceneGpuView, SceneSessionError>
+        PlanView(RequestedView input) const;
+        [[nodiscard]] Publication Publish(std::span<const SceneProbeRequest> probes,
+                                          bool includeGraphDiagnostics,
+                                          std::optional<RequestedView> requested = {});
+        [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
+        SubmitView(const SceneViewRequest& request, detail::GeometryWorkPrograms programs = {});
         [[nodiscard]] SceneSettlement Advance();
         [[nodiscard]] SceneSettlement
         Report(std::optional<SceneSessionError> diagnostic = {}) const;
@@ -38,6 +54,7 @@ namespace origo::render
         RenderScene::Impl& scene;
         std::unique_ptr<detail::SceneGpu> gpu;
         std::list<ProbeGroup> probes;
+        detail::GeometryWorkObservations geometryWork;
         std::optional<ScenePublishReceipt> published;
         std::optional<SceneSessionError> fault;
         bool closing = false;

@@ -10,12 +10,13 @@ import sys
 import tempfile
 import zlib
 
+from courtyard_reference import FIXED, SHOTS, verify_courtyard_data
 from viewer_test_support import (
-    PREFIX, artifact_hashes, require, validation_environment, validation_evidence,
+    PREFIX, add_work_options, artifact_hashes, require, validation_environment, validation_evidence,
+    verify_work, work_options, work_request,
 )
 
 
-SHOTS = {"overview": 0, "reverse": 2, "reverse-edited": 2}
 EXTENT = (960, 720)
 BACKGROUND = bytes((71, 86, 99))
 VIEW_FIELDS = ("shot", "extent", "animationPhaseSeconds", "worldToView", "verticalFovRadians",
@@ -27,9 +28,28 @@ def adapter_id(device):
     return adapter.get("uuid") or adapter["luid"]
 
 
+def device_identity(device):
+    # Queue-family selection and swapchain retirement belong to the output path, not
+    # the physical adapter. Same-path reference checks below still compare every field.
+    adapter = device["adapter"]
+    driver = "driverVersionRaw" if device["backend"] == "vulkan" else "driverVersion"
+    return (device["backend"], device["profile"], device["binding"], adapter_id(device),
+            adapter.get("luid"), adapter["name"], adapter.get("driver"), adapter["details"][driver])
+
+
 def verify_view(frame, shot):
     require(frame["shot"] == shot and tuple(frame["extent"]) == EXTENT
             and frame["animationPhaseSeconds"] == SHOTS[shot], "incorrect shot inputs")
+
+
+def verify_geometry(frame, first):
+    fields = ("geometryUploads", "geometryBytes", "geometryDirectoryBytes", "geometrySectionBytes",
+              "geometryPaddingBytes", "geometryClearBytes", "geometryClearDispatches")
+    actual = [frame[name] for name in fields]
+    # Offscreen uses the exact-fit fixture. The window exercises the normal Viewer budget.
+    storage = 74944 if frame["event"] == "courtyard-capture" else 128 * 1024
+    expected = [5, 74664, 160, 96, 24, storage, 1] if first else [0] * len(fields)
+    require(actual == expected, f"unexpected geometry storage traffic {actual}")
 
 
 def verify_graphs(scene, output, scene_point, output_point, revision, target):
@@ -42,6 +62,125 @@ def verify_graphs(scene, output, scene_point, output_point, revision, target):
                if names[access["resource"]] == "Scene Color"]
     require(len(sampled) == 1 and sampled[0]["sources"][0]["importedRevision"] == revision
             and target in names, "composite must read the exact Scene Color revision")
+
+
+def verify_work_graph(graph, status, inspection, capacity):
+    dispatches = set()
+    copies = set()
+    if inspection:
+        dispatches.update(("Clear compact work", "Append work", "Finalize work"))
+        copies.update(("work counts", "work bucket", "work diagnostics"))
+    if inspection == "Detailed":
+        dispatches.update(("Clear fixed work", "Build fixed work"))
+        copies.add("fixed work")
+        if capacity:
+            dispatches.update(("Clear work checks", "Consume work"))
+            copies.update(("compact work", "work checks"))
+    if status != "Submitted":
+        copies.clear()
+    expected = dispatches | {"Copy " + name for name in copies}
+    passes = {p["index"]: p["name"] for p in graph["passes"] if "work" in p["name"].lower()}
+    require(len(passes) == len(expected) and set(passes.values()) == expected,
+            f"{status}: wrong recorded work passes: {passes}")
+    readbacks = {i: resource["name"] for i, resource in enumerate(graph["resources"])
+                 if "work" in resource["name"].lower() and resource["name"].endswith(" readback")}
+    require(len(readbacks) == len(copies)
+            and set(readbacks.values()) == {name.capitalize() + " readback" for name in copies}
+            and {e["resource"] for e in graph["exports"] if e["resource"] in readbacks} == set(readbacks),
+            f"{status}: wrong work readbacks or exports: {readbacks}")
+    # Copy passes have resolved accesses, not RecordedCommands (draws and dispatches only).
+    for entry in graph["passes"]:
+        if entry["name"] in passes.values() and entry["name"].startswith("Copy "):
+            name = entry["name"][5:].capitalize()
+            source = "Fixed geometry work" if name == "Fixed work" else name
+            resources = [graph["resources"][a["resource"]]["name"] for a in entry["accesses"]]
+            require(resources == [source, name + " readback"], f"wrong {name} copy: {resources}")
+    if inspection:
+        # All fixed inputs, including the largest check array, fit in one 64-thread group.
+        commands = [command for command in graph["commands"] if command["pass"] in passes]
+        require(len(commands) == len(dispatches) and {c["name"] for c in commands} == dispatches,
+                f"{status}: work passes and recorded commands differ")
+        for command in commands:
+            require(command["accesses"] and command["groups"] == [1, 1, 1]
+                    and command["name"] == passes[command["pass"]],
+                    f"{status}: wrong dispatch: {command}")
+
+
+# Expected wire sizes are independent of the renderer's budget planner.
+METADATA_BYTES = 3 * 16
+ITEM_BYTES = 16
+CHECK_BYTES = 96
+
+
+def outstanding_limit(args):
+    if args.work_budget is None:
+        return 2
+    inspection, capacity = work_request(args.geometry_work, len(FIXED))
+    size = METADATA_BYTES
+    if inspection == "Detailed":
+        size += ITEM_BYTES * len(FIXED) + (ITEM_BYTES + CHECK_BYTES) * capacity
+    return min(2, args.work_budget // size)
+
+
+def expect_budget_full(args):
+    return (args.work_poll_interval or 1) > 1 and outstanding_limit(args) == 1
+
+
+def verify_courtyard_work(records, args, shot):
+    work = verify_work(records, args.geometry_work)
+    frames = [r for r in records if r["event"] in ("courtyard-capture", "window-publication")]
+    inspection, capacity = work_request(args.geometry_work, len(FIXED)) if args.geometry_work else (None, 0)
+    for frame in frames:
+        verify_view(frame, shot)
+        status = frame["geometryWorkStatus"]
+        require((status != "None") == bool(inspection), "work request silently disabled")
+        if status == "BudgetFull":
+            require(all(frame.get(k) is None for k in ("requestedCount", "effectiveCount",
+                    "passedInstances", "testedInstances", "droppedCount")),
+                    "no work counts are known for BudgetFull")
+        graph = frame["sceneGraph"] if frame["event"] == "courtyard-capture" else frame["graphSnapshot"]
+        verify_work_graph(graph, status, inspection, capacity)
+    if not inspection:
+        return work
+    require(frames[0]["geometryWorkStatus"] == "Submitted", "first observation must be accepted")
+    if frames[0]["event"] == "courtyard-capture":
+        expected = "BudgetFull" if expect_budget_full(args) else "Submitted"
+        require(frames[1]["geometryWorkStatus"] == expected, f"repeat must be {expected}")
+        if (args.work_poll_interval or 1) > 1:
+            initial, = [item for item in work if item["sequence"] == frames[0]["sceneSubmissionSequence"]]
+            require(records.index(frames[0]) < records.index(initial) < records.index(frames[1]),
+                    "first observation must be delivered while collecting the repeat")
+    else:
+        limit = outstanding_limit(args)
+        pending = set()
+        for entry in records:
+            if entry["event"] == "window-publication":
+                expected = "BudgetFull" if len(pending) == limit else "Submitted"
+                require(entry["geometryWorkStatus"] == expected,
+                        f"expected {expected} with {len(pending)} outstanding work observations")
+                if expected == "Submitted":
+                    pending.add(entry["sequence"])
+            elif entry["event"] == "geometry-work":
+                pending.remove(entry["sequence"])
+        require(not pending, "work still pending at window shutdown")
+        if expect_budget_full(args):
+            require(any(f["geometryWorkStatus"] == "BudgetFull" for f in frames),
+                    "window never exhausted the readback budget")
+    for entry in work:
+        require(entry["materialMapCapacity"] == len(FIXED), "incorrect material map capacity")
+        verify_courtyard_data(entry, shot)
+    return work
+
+
+def work_evidence(work):
+    # A missing instance in a truncated list tells us nothing about its Append decision.
+    unknown = {}
+    for entry in work:
+        if entry["inspection"] == "Detailed" and entry["overflow"]:
+            absent = {item["instanceSlot"] for item in entry["fixed"]}
+            absent.difference_update(item["instanceSlot"] for item in entry["list"])
+            unknown[str(entry["sequence"])] = sorted(absent)
+    return {"work": work, "unknownAppendSlotsBySequence": unknown}
 
 
 def verify_image(rgb):
@@ -99,14 +238,19 @@ def offscreen(cmd, env, cwd, out, shot, args):
     device, = [record for record in records if record["event"] == "device"]
     require(device["backend"] == args.backend, "incorrect offscreen backend")
     initial, repeat = [record for record in records if record["event"] == "courtyard-capture"]
+    work = verify_courtyard_work(records, args, shot)
     require(not initial["repeat"] and repeat["repeat"]
             and initial["scene"] == repeat["scene"] and initial["sceneRevision"] == repeat["sceneRevision"]
-            and initial["outputSubmissionPoint"] < repeat["sceneSubmissionPoint"]
+            and initial["outputSubmissionPoint"] + 1 == repeat["sceneSubmissionPoint"]
+            and all(frame["sceneSubmissionPoint"] + 1 == frame["outputSubmissionPoint"]
+                    for frame in (initial, repeat))
+            and all(initial[k] == repeat[k] for k in VIEW_FIELDS)
             and repeat["sceneSubmissionSequence"] == initial["sceneSubmissionSequence"] + 1
-            and initial["tableUploads"] == [9, 5, 8, 25] and initial["geometryUploads"] == 5
-            and initial["geometryBytes"] == 74664
-            and repeat["tableBytes"] == repeat["geometryBytes"] == 0,
+            and initial["tableBytes"] == 2512 and initial["tableUploads"] == [9, 5, 8, 25]
+            and repeat["tableBytes"] == 0,
             "offscreen capture must reuse all scene tables and geometry on its second frame")
+    verify_geometry(initial, True)
+    verify_geometry(repeat, False)
     for frame in (initial, repeat):
         verify_view(frame, shot)
         require(frame["draws"] == 25 and frame["triangles"] == 4250, "missing courtyard geometry")
@@ -115,6 +259,7 @@ def offscreen(cmd, env, cwd, out, shot, args):
     rgb = read_ppm(image)
     verify_image(rgb)
     return rgb, {"device": device, "frames": [initial, repeat], "nativeLog": logpath.name,
+                 **work_evidence(work),
                  "validation": validation_evidence(text, args.backend, args.strict_validation),
                  "image": save_png(out / "offscreen.png", rgb)}
 
@@ -133,13 +278,19 @@ def capture_window(cmd, env, cwd, out, shot, offscreen_view, args):
             require(device["backend"] == args.backend, "incorrect window backend")
             initial = driver.wait("initial scene", lambda: driver.event("window-publication"))
             verify_view(initial, shot)
-            require(initial["uploads"] == [9, 5, 8, 25] and initial["geometryUploads"] == 5
-                    and initial["geometryBytes"] == 74664, "unexpected initial window uploads")
+            verify_geometry(initial, True)
+            require(initial["bytes"] == 2512 and initial["uploads"] == [9, 5, 8, 25],
+                    "unexpected initial window uploads")
 
-            def sample_after(min_sequence):
+            def sample_after(min_sequence, require_full=False):
                 for entry in reversed(driver.records):
                     if (entry["event"] == "window-output" and entry["status"] == "presented"
                             and entry["sceneSubmissionSequence"] >= min_sequence):
+                        if require_full:
+                            scene = driver.event("window-publication", match=lambda frame:
+                                frame["sequence"] == entry["sceneSubmissionSequence"])
+                            if not scene or scene["geometryWorkStatus"] != "BudgetFull":
+                                return None
                         capture = driver.window.capture_rgb()
                         if capture and capture[0] == EXTENT and all(
                             abs(a - b) <= 2 for a, b in zip(capture[1][:3], BACKGROUND)
@@ -148,7 +299,8 @@ def capture_window(cmd, env, cwd, out, shot, offscreen_view, args):
                         return None
                 return None
 
-            rgb, first = driver.wait("first composed image", lambda: sample_after(initial["sequence"] + 1))
+            rgb, first = driver.wait("first composed image", lambda: sample_after(
+                initial["sequence"] + 1, expect_budget_full(args)))
             again, second = driver.wait("unchanged composed image", lambda: sample_after(
                 first["sceneSubmissionSequence"] + 1))
             verify_image(rgb)
@@ -169,8 +321,13 @@ def capture_window(cmd, env, cwd, out, shot, offscreen_view, args):
                         "capture window must present the published color without an overlay")
                 verify_graphs(frame["graphSnapshot"], output["graphSnapshot"], frame["point"],
                               output["outputSubmissionPoint"], frame["colorRevision"], "Swapchain")
+                verify_geometry(frame, False)
                 frames.append({"scene": frame, "output": output})
             driver.finish()
+            work = verify_courtyard_work(driver.records, args, shot)
+            require(not expect_budget_full(args) or any(
+                    pair["scene"]["geometryWorkStatus"] == "BudgetFull" for pair in frames),
+                    "no sampled presentation without work readbacks")
         finally:
             if process.poll() is None:
                 try:
@@ -181,22 +338,44 @@ def capture_window(cmd, env, cwd, out, shot, offscreen_view, args):
                     process.kill()
                     process.wait()
     text = logpath.read_text(encoding="utf-8", errors="replace") if args.strict_validation else ""
-    return rgb, {"device": device, "initialScene": initial, "frames": frames,
+    return rgb, {"device": device, "initialScene": initial, "frames": frames, **work_evidence(work),
                  "nativeLog": logpath.name,
                  "validation": validation_evidence(text, args.backend, args.strict_validation),
                  "image": save_png(out / "window.png", rgb)}
 
 
 def verify_reference(candidate, reference):
-    require(candidate["backend"] == reference["backend"] and candidate["encoding"] == reference["encoding"],
-            "reference manifest uses a different backend or encoding")
+    require(candidate["schemaVersion"] == reference["schemaVersion"]
+            and candidate["backend"] == reference["backend"]
+            and candidate["encoding"] == reference["encoding"],
+            "reference manifest uses a different schema, backend or encoding")
     for shot, case in candidate["shots"].items():
         for path in ("offscreen", "window"):
             if path not in case:
                 continue
             actual, expected = case[path], reference["shots"][shot][path]
-            require(actual["device"]["adapter"] == expected["device"]["adapter"],
-                    f"{shot} {path}: reference uses a different adapter or driver")
+            device = actual["device"]
+            adapter = device["adapter"]
+            driver = "driverVersionRaw" if device["backend"] == "vulkan" else "driverVersion"
+            require(device["backend"] == candidate["backend"] and adapter_id(device)
+                    and adapter["details"][driver]
+                    and all(device[k] == expected["device"][k] for k in
+                            ("backend", "profile", "binding", "adapter")),
+                    f"{shot} {path}: reference uses a different backend, adapter or driver")
+            require(len(actual["frames"]) == len(expected["frames"]) == 2,
+                    f"{shot} {path}: missing repeated capture")
+            for a, b in zip(actual["frames"], expected["frames"]):
+                if path == "window":
+                    require(a["output"]["targetFormat"] == b["output"]["targetFormat"]
+                            and a["output"]["status"] == b["output"]["status"] == "presented",
+                            f"{shot} window: reference presentation differs")
+                    a, b = a["scene"], b["scene"]
+                    revision = "revision"
+                else:
+                    require(a["repeat"] == b["repeat"], f"{shot}: different repeat identity")
+                    revision = "sceneRevision"
+                require(all(a[k] == b[k] for k in (*VIEW_FIELDS, revision)),
+                        f"{shot} {path}: reference shot, edit, time, camera or lighting differs")
             require(actual["image"]["rgbSha256"] == expected["image"]["rgbSha256"],
                     f"{shot} {path}: exact RGB mismatch against the same-device reference")
 
@@ -210,6 +389,7 @@ def run(args, cwd, out):
         path = out / shot
         path.mkdir()
         cmd = [str(viewer), "--backend", args.backend, "--courtyard-shot", shot]
+        cmd.extend(work_options(args))
         if args.adapter:
             cmd.extend(("--adapter", args.adapter))
         captured = offscreen(cmd, env, cwd, path, shot, args)
@@ -220,8 +400,8 @@ def run(args, cwd, out):
         case = {"offscreen": evidence}
         if not args.offscreen_only:
             displayed, window = capture_window(cmd, env, cwd, path, shot, evidence["frames"][0], args)
-            require(adapter_id(window["device"]) == adapter_id(evidence["device"]),
-                    "window and offscreen selected different adapters; choose one with --adapter")
+            require(device_identity(window["device"]) == device_identity(evidence["device"]),
+                    "window and offscreen selected different adapters or drivers; choose one with --adapter")
             stats = difference(displayed, rgb)
             # This is a same-device window/offscreen path check, not a cross-device golden threshold.
             require(stats["pixelsOverTwo"] <= (EXTENT[0] * EXTENT[1]) // 100
@@ -239,7 +419,9 @@ def run(args, cwd, out):
     require(area // 1000 < edit_diff["pixelsOverTwo"] < area // 20,
             f"the translation must change a localized part of the image: {edit_diff}")
     manifest = {"schemaVersion": 1, "backend": args.backend, "encoding": "sRGB RGB8",
-                "artifacts": artifact_hashes(viewer, overlay=False), "shots": cases,
+                "artifacts": artifact_hashes(viewer, overlay=False,
+                                             detailed=(args.geometry_work or "").startswith("detailed:")),
+                "workOptions": work_options(args), "shots": cases,
                 "translatedBlockVsReverse": edit_diff}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     if args.reference:
@@ -255,6 +437,7 @@ def main():
     parser.add_argument("--backend", required=True, choices=("vulkan", "d3d12"))
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
     parser.add_argument("--strict-validation", action="store_true")
+    add_work_options(parser, fixed_shots=True)
     parser.add_argument("--offscreen-only", action="store_true", help="do not require a Win32 desktop")
     parser.add_argument("--output", type=Path, help="new evidence directory")
     parser.add_argument("--reference", type=Path, help="compare RGB hashes to a same-device manifest")

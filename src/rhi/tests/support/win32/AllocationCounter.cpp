@@ -27,10 +27,15 @@ namespace origo::rhi::test
         activeCounter = nullptr;
     }
 
-    void AllocationCounter::Record() noexcept
+    void AllocationCounter::Record(size_t bytes)
     {
-        if (const auto* counter = activeCounter)
+        if (auto* counter = activeCounter)
         {
+            if (bytes && counter->m_FailSize == bytes)
+            {
+                counter->m_FailSize = 0;
+                throw std::bad_alloc{};
+            }
             auto& counts = counter->m_Counts;
             if (counter->m_Device.GetPresentAttempts() > counter->m_PresentAttempts)
             {
@@ -50,7 +55,7 @@ namespace origo::rhi::test
 
 void* operator new(size_t bytes)
 {
-    origo::rhi::test::AllocationCounter::Record();
+    origo::rhi::test::AllocationCounter::Record(bytes);
     if (auto* result = std::malloc(bytes ? bytes : 1))
     {
         return result;
@@ -85,7 +90,7 @@ void operator delete[](void* pointer, size_t) noexcept
 
 void* operator new(size_t bytes, std::align_val_t alignment)
 {
-    origo::rhi::test::AllocationCounter::Record();
+    origo::rhi::test::AllocationCounter::Record(bytes);
     if (auto* result = _aligned_malloc(bytes ? bytes : 1, static_cast<size_t>(alignment)))
     {
         return result;

@@ -3,13 +3,17 @@
 #include <origo/app/WindowSubmission.h>
 #include <origo/render/SceneSession.h>
 
+#include <functional>
 #include <memory>
 
 namespace origo::viewer
 {
+    struct WorkOutput;
+
     struct OutputSubmission
     {
         uint64_t scene;
+        uint64_t revision;
         uint64_t sceneSequence;
         rhi::SyncPoint scenePoint;
         uint64_t colorRevision;
@@ -25,13 +29,16 @@ namespace origo::viewer
     class WindowOutput
     {
     public:
-        WindowOutput(rhi::Device& device, rhi::Swapchain& swapchain)
-            : m_Swapchain(swapchain), m_Submission(device, swapchain, "Viewer")
+        using Report = std::function<void(const OutputSubmission&)>;
+        WindowOutput(rhi::Device& device, rhi::Swapchain& swapchain, Report report = {})
+            : m_Swapchain(swapchain), m_Submission(device, swapchain, "Viewer"),
+              m_Report(std::move(report))
         {
         }
 
         void Render(render::SceneSession& session, render::SceneViewReceipt view, bool inspect,
-                    devtools::ImGuiRenderer* renderer = nullptr, const ImDrawData* draws = nullptr);
+                    devtools::ImGuiRenderer* renderer = nullptr, const ImDrawData* draws = nullptr,
+                    WorkOutput* work = nullptr);
         void Settle();
         [[nodiscard]] bool IsPending() const { return m_Submission.IsPending(); }
         [[nodiscard]] bool NeedsRebuild() const { return m_Submission.NeedsRebuild(); }
@@ -47,6 +54,7 @@ namespace origo::viewer
     private:
         rhi::Swapchain& m_Swapchain;
         app::WindowSubmission m_Submission;
+        Report m_Report;
         std::optional<render::SceneColor> m_Color;
         std::unique_ptr<OutputSubmission> m_Last;
         std::optional<uint64_t> m_SceneSequenceWithoutOutput;

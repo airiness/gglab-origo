@@ -1,15 +1,10 @@
 #pragma once
 
-#include <origo/render/RenderScene.h>
-#include <origo/render/SceneGraphDiagnostics.h>
+#include <origo/render/GeometryWorkResult.h>
 #include <origo/render/SceneShaderArtifacts.h>
-#include <origo/render/SceneView.h>
-#include <origo/rendergraph/Capture.h>
-#include <origo/rhi/Queue.h>
 
-#include <array>
-#include <cstddef>
-#include <vector>
+#include <memory>
+#include <span>
 
 namespace origo::rhi
 {
@@ -18,6 +13,11 @@ namespace origo::rhi
 
 namespace origo::render
 {
+    namespace detail
+    {
+        struct SceneSessionTestAccess;
+    }
+
     struct SceneSessionState
     {
         uint64_t sceneId;
@@ -26,47 +26,20 @@ namespace origo::render
         uint64_t sequence;
     };
 
-    enum class SceneSessionErrorKind
-    {
-        Retry,
-        CancellationPending,
-        InvalidWork,
-        Terminal
-    };
-
-    struct SceneSessionError
-    {
-        SceneSessionErrorKind kind;
-        std::variant<SceneError, rhi::RhiError, rendergraph::GraphDiagnostic,
-                     rendergraph::CaptureDiagnostic>
-            cause;
-        std::optional<size_t> queryIndex{};
-    };
-
     struct SceneProbeRequest
     {
         InstanceId instance;
         uint32_t sectionIndex;
     };
 
-    enum class SceneProbeStatus
+    struct SceneViewRequest
     {
-        None,
-        Submitted,
-        BudgetFull
-    };
-
-    struct ScenePublishReceipt
-    {
-        uint64_t sceneId;
-        uint64_t revision;
-        uint64_t sequence;
-        rhi::SyncPoint point;
-        // Instance, geometry, material and material map entries, respectively.
-        std::array<uint64_t, 4> uploadCounts;
-        uint64_t uploadBytes;
-        SceneProbeStatus probeStatus;
-        SceneGraphDiagnosticsResult graphDiagnostics{};
+        SceneViewDesc view;
+        // Borrowed until SubmitView returns.
+        std::span<const SceneProbeRequest> probes{};
+        bool includeGraphDiagnostics = false;
+        // Independent of direct draws, probes and graph diagnostics.
+        std::optional<GeometryWorkRequest> geometryWork{};
     };
 
     struct SceneViewReceipt
@@ -74,6 +47,7 @@ namespace origo::render
         ScenePublishReceipt publication;
         SceneColor color;
         SceneRasterStats raster;
+        GeometryWorkObservationStatus geometryWorkStatus = GeometryWorkObservationStatus::None;
     };
 
     struct SceneProbeValue
@@ -98,6 +72,7 @@ namespace origo::render
     {
         bool cancellationPending = false;
         bool probesPending = false;
+        bool geometryWorkPending = false;
         // The last submitted graphics point covers all earlier uses by the session.
         std::optional<rhi::SyncPoint> pendingPoint;
         std::optional<SceneSessionError> diagnostic;
@@ -107,6 +82,7 @@ namespace origo::render
     {
         SceneSettlement settlement;
         std::vector<SceneProbeResult> probes;
+        std::vector<GeometryWorkResult> geometryWork;
     };
 
     enum class SceneCloseStatus
@@ -130,8 +106,14 @@ namespace origo::render
     class SceneSession
     {
     public:
+        // Supply a nonzero budget for raster sessions, including 32 bytes per geometry slot.
+        // Metadata-only sessions need no geometry budget.
+        // The budget must be a multiple of 16. Storage is allocated on the first enabled draw;
+        // publishing metadata alone never allocates it or evicts live geometry.
+        // The work observation budget is fixed at creation and does not enable generation.
         [[nodiscard]] static std::variant<std::unique_ptr<SceneSession>, SceneSessionError>
-        Create(rhi::Device& device, RenderScene& scene, const SceneShaderArtifacts& shaders);
+        Create(rhi::Device& device, RenderScene& scene, const SceneShaderArtifacts& shaders,
+               uint64_t geometryStorageBytes = 0, GeometryWorkBudget workBudget = {});
         // Close must permit destruction after publication or while settlement is required.
         ~SceneSession();
 
@@ -151,24 +133,23 @@ namespace origo::render
         Publish(std::span<const SceneProbeRequest> probes = {},
                 bool includeGraphDiagnostics = false);
         [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
-        SubmitView(const SceneViewDesc& view, std::span<const SceneProbeRequest> probes = {},
-                   bool includeGraphDiagnostics = false);
+        SubmitView(const SceneViewRequest& request);
         [[nodiscard]] std::variant<SceneCompositeResult, SceneSessionError>
         AddCompositePass(rendergraph::Graph& graph,
                          std::vector<rendergraph::ImportBinding>& imports,
                          std::vector<rendergraph::PassCallback>& callbacks, SceneColor& color,
                          const SceneOutputTarget& target);
+        // Poll delivers completed observations once. If preparing the result storage fails,
+        // Retry leaves both types of observation pending for a subsequent call.
         [[nodiscard]] ScenePollResult Poll();
         // Stops publication on the first call. Retry after polling and any host-side wait.
         // An expired host wait leaves ownership in place until canDestroy is returned.
         [[nodiscard]] SceneCloseResult Close();
 
     private:
+        friend struct detail::SceneSessionTestAccess;
         struct Impl;
         explicit SceneSession(std::unique_ptr<Impl> impl);
-        [[nodiscard]] std::variant<ScenePublishReceipt, SceneSessionError>
-        PublishInternal(std::span<const SceneProbeRequest> probes, bool includeGraphDiagnostics,
-                        const SceneViewDesc* view, std::optional<SceneViewReceipt>* rendered);
 
         std::unique_ptr<Impl> m_Impl;
     };

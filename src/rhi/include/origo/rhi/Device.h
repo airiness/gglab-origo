@@ -6,6 +6,7 @@
 #include <origo/rhi/Bindless.h>
 #include <origo/rhi/Queue.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -44,6 +45,9 @@ namespace origo::rhi
 
         [[nodiscard]] const AdapterInfo& GetAdapterInfo() const;
         [[nodiscard]] Queue& GetGraphicsQueue();
+        // Single-buffer byte limit, not a guarantee of available memory.
+        [[nodiscard]] uint64_t GetMaxBufferSize() const;
+        [[nodiscard]] std::array<uint32_t, 3> GetMaxDispatchGroups() const;
         [[nodiscard]] std::optional<BindlessInfo> GetBindlessInfo() const;
         [[nodiscard]] std::variant<OwnedGraphicsPipeline, RhiError>
         CreateGraphicsPipeline(const GraphicsPipelineDesc& desc);

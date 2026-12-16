@@ -14,8 +14,10 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sandbox" / "tests"))
 from win32_sandbox_window import SandboxWindow, bind, check
 
+from courtyard_reference import AMBER, FIXED, INSTANCES, verify_pose
 from viewer_test_support import (
-    PREFIX, artifact_hashes, require, validation_environment, validation_evidence,
+    PREFIX, add_work_options, artifact_hashes, require, validation_environment, validation_evidence,
+    verify_work, work_options, work_request,
 )
 
 
@@ -404,12 +406,41 @@ class Driver:
         require(stopped["animationPhaseSeconds"] == phase and stopped["revision"] == held["revision"],
                 "the manual animation switch must keep the sculpture paused after deselection")
 
-    def drive(self, backend, courtyard=False):
+    def drive(self, backend, courtyard=False, work=None):
         self.wait("Viewer window", self.window.find)
         device = self.wait("device", lambda: self.event("device"))
         require(device["backend"] == backend, "wrong Viewer backend")
         initial = self.wait("first scene view", lambda: self.event("window-publication"))
         first = self.check_pair(initial)
+        if work is not None:
+            inspection, _ = work_request(work, initial["rasterDraws"])
+            result = self.wait("initial work", lambda: self.event("geometry-work",
+                match=lambda entry: entry["sequence"] == initial["sequence"]))
+            require((result["testedInstances"], result["passedInstances"], result["requestedCount"])
+                    == ((9, 9, 25) if courtyard else (2, 2, 4)), "incorrect initial work counts")
+            if inspection == "Detailed" and result["effectiveCount"]:
+                self.wait("follow control", lambda: self.event("control", match=lambda e: e["name"] == "Follow item"))
+                self.click("Follow item")
+                first_item = self.wait("follow item", lambda: self.event("follow-item"))
+                later = self.wait("follow next submission", lambda: self.event("follow-item",
+                    match=lambda e: e["sequence"] > first_item["sequence"]))
+                keys = ("scene", "instanceSlot", "instanceGeneration", "sectionIndex")
+                require(all(first_item[k] == later[k] for k in keys), "follow changed instance or section")
+                for item in (first_item, later):
+                    data = self.event("geometry-work", match=lambda e: e["sequence"] == item["sequence"])
+                    matches = [i for i, entry in enumerate(data["list"][:data["effectiveCount"]])
+                               if all(entry[k] == item[k] for k in keys[1:])]
+                    require(matches == ([] if item["index"] is None else [item["index"]]),
+                            "followed item not located by identity in the delivered prefix")
+                self.click("Follow item")
+            for status in ("None", "Submitted"):
+                start = len(self.records)
+                self.click(inspection)
+                scene = self.wait(f"work {status}", lambda: self.event("window-publication", start,
+                    lambda entry: entry["geometryWorkStatus"] == status))
+                require(scene["bytes"] == scene["geometryBytes"] == 0
+                        and scene["rasterDraws"] == initial["rasterDraws"], "work toggle changed geometry")
+                self.check_pair(scene)
         if courtyard:
             self.check_courtyard(initial)
             self.finish()
@@ -500,12 +531,33 @@ class Driver:
                 "missing successful Viewer shutdown")
 
 
+def verify_interactive_work(records, delivered):
+    frames = {frame["sequence"]: frame for frame in records if frame["event"] == "window-publication"}
+    original = min(frame["revision"] for frame in frames.values())
+    amber_revisions = set()
+    for item in delivered:
+        frame = frames[item["sequence"]]
+        revision = frame["revision"]
+        # The driver changes only Amber X, then enables rotation around the new center.
+        phase = frame["animationPhaseSeconds"]
+        verify_pose(item, phase, (5, 1.51, -0.15) if revision != original else None)
+        if item["inspection"] == "Detailed" and item["capacity"] == len(FIXED):
+            sections = {c["sectionIndex"] for c in item["checks"] if c["instanceSlot"] == AMBER}
+            require(sections == set(range(len(INSTANCES[AMBER][1]))), "missing Amber consumption")
+            if phase == 0:
+                amber_revisions.add(revision)
+    if delivered and delivered[0]["inspection"] == "Detailed" and delivered[0]["capacity"] == len(FIXED):
+        require({original, original + 1} <= amber_revisions,
+                "missing full-capacity Amber observations before and after the edit")
+
+
 def run(args):
     viewer = args.viewer.resolve()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     env = validation_environment(args.backend, strict=True)
     command = [str(viewer), "--backend", args.backend, "--window-diagnostics"]
+    command.extend(work_options(args))
     if args.courtyard:
         command.extend(("--animation-time", "0"))
     else:
@@ -518,7 +570,10 @@ def run(args):
             child = subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
             driver = Driver(child, reader, args.window_pixels)
             try:
-                driver.drive(args.backend, args.courtyard)
+                driver.drive(args.backend, args.courtyard, args.geometry_work)
+                delivered = verify_work(driver.records, args.geometry_work)
+                if args.courtyard:
+                    verify_interactive_work(driver.records, delivered)
             finally:
                 if child.poll() is None:
                     try:
@@ -531,7 +586,8 @@ def run(args):
     text = path.read_text(encoding="utf-8", errors="replace")
     validation = validation_evidence(text, args.backend, strict=True)
     manifest = {"backend": args.backend, "validation": validation, "windowPixels": driver.samples,
-                "sha256": artifact_hashes(viewer, overlay=True),
+                "sha256": artifact_hashes(viewer, overlay=True,
+                                          detailed=(args.geometry_work or "").startswith("detailed:")),
                 "records": [record for record in driver.records if record["event"] != "control"]}
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     checks = ("courtyard lighting, animation, selection, and GPU readback" if args.courtyard else
@@ -547,6 +603,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="new evidence directory")
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
     parser.add_argument("--window-pixels", action="store_true", help="verify pixels captured from the window")
+    add_work_options(parser)
     parser.add_argument("--courtyard", action="store_true", help="verify the default First World courtyard")
     args = parser.parse_args()
     try:

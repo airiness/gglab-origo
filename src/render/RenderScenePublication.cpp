@@ -69,15 +69,8 @@ namespace origo::render
                     value.rasterEnabled, value.objectToWorld,      value.materialMap.base};
             });
         CaptureObjects(geometries, SceneObjectKind::Geometry, update.geometries, references,
-                       tombstones,
-                       [](const Geometry& value, uint32_t generation)
-                       {
-                           return SceneGeometryRecord{
-                               generation,          value.vertexCount,
-                               value.triangleCount, static_cast<uint32_t>(value.sections.size()),
-                               value.boundsMin,     value.boundsMax,
-                               value.data};
-                       });
+                       tombstones, [](const Geometry& value, uint32_t generation)
+                       { return value.GetRecord(generation); });
         CaptureObjects(materials, SceneObjectKind::Material, update.materials, references,
                        tombstones, [](const Material& value, uint32_t generation)
                        { return SceneMaterialRecord{generation, value.linearRgba}; });

@@ -1,6 +1,10 @@
 origo_enable_math()
 
 add_library(origo_render STATIC
+    GeometryStorage.cpp
+    GeometryStorage.h
+    GeometryResidency.cpp
+    GeometryResidency.h
     MaterialMapAllocator.cpp
     MaterialMapAllocator.h
     RenderScene.cpp
@@ -23,47 +27,78 @@ origo_set_msvc_options(origo_render)
 target_sources(origo_render PUBLIC
     FILE_SET HEADERS BASE_DIRS include FILES
         include/origo/render/RenderScene.h
+        include/origo/render/GeometryWorkTypes.h
         include/origo/render/SceneObjectId.h
         include/origo/render/SceneShaderArtifacts.h
 )
 
 if(TARGET origo_rhi AND TARGET origo_rendergraph)
-    target_sources(origo_render PRIVATE SceneFrameStorage.cpp SceneFrameStorage.h)
+    target_sources(origo_render PRIVATE SceneDeviceError.h SceneFrameStorage.cpp SceneFrameStorage.h)
     target_link_libraries(origo_render PRIVATE origo::rendergraph)
 else()
-    origo_exclude_sources(SceneFrameStorage.cpp SceneFrameStorage.h)
+    origo_exclude_sources(SceneDeviceError.h SceneFrameStorage.cpp SceneFrameStorage.h)
 endif()
 
 get_target_property(sceneShaderProfiles origo_shader ORIGO_SHADER_PROFILES)
 if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
     target_sources(origo_render PRIVATE shaders/SceneTable.slangh shaders/Geometry.slang
+        shaders/FloatBits.slangh shaders/ObjectFrustum.slangh
+        shaders/AppendWork.slangh shaders/AppendWork.slang shaders/ConsumeWork.slangh
+        shaders/ClearCompactWork.slang shaders/FinalizeWork.slang
+        shaders/ClearWork.slangh shaders/BuildFixedWork.slangh
+        shaders/ClearFixedWork.slang shaders/BuildFixedWork.slang
+        shaders/ClearWorkChecks.slang shaders/ConsumeWork.slang
+        shaders/GeometryAccess.slangh shaders/ClearGeometry.slang
         shaders/Composite.slang)
     origo_add_shaders(origo_render MANIFEST shaders/programs.json)
     target_compile_definitions(origo_render PRIVATE ORIGO_RENDER_SCENE_SHADERS)
     if(TARGET origo_rhi AND TARGET origo_rendergraph)
-        target_sources(origo_render PRIVATE SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp
-            SceneGpuPrograms.cpp SceneProbe.cpp SceneProbe.h SceneRaster.cpp SceneRaster.h
-            SceneShaderTarget.h)
+        add_library(origo_render_session STATIC SceneSession.cpp SceneSessionImpl.h
+            SceneObservations.cpp SceneObservations.h GeometryWorkDecoder.cpp GeometryWorkDecoder.h)
+        get_target_property(sceneShaderDirectory origo_render ORIGO_SHADER_GENERATED_DIRECTORY)
+        target_include_directories(origo_render_session PRIVATE "${sceneShaderDirectory}" shaders)
+        target_sources(origo_render_session PRIVATE SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp
+            SceneGeometry.cpp SceneGeometry.h SceneGpuPrograms.cpp ScenePasses.h
+            FixedGeometryWork.cpp FixedGeometryWork.h GeometryWork.cpp GeometryWork.h
+            GeometryWorkPlan.cpp GeometryWorkPlan.h CompactWorkInspection.h
+            WorkConsumption.cpp WorkConsumption.h WorkPush.h
+            SceneReadback.cpp SceneReadback.h
+            SceneProbe.cpp SceneProbe.h PreparedSceneView.cpp PreparedSceneView.h
+            SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
         # The session test supplies CancelBatch at link time. Keep it in its own archive member.
         set_source_files_properties(SceneGpuCancellation.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
-        add_library(origo_render_session STATIC SceneSession.cpp SceneSessionImpl.h)
         add_library(origo::render_session ALIAS origo_render_session)
         target_link_libraries(origo_render_session PUBLIC origo::render origo::rhi origo::rendergraph
             PRIVATE origo::shader)
         target_sources(origo_render_session PUBLIC FILE_SET HEADERS BASE_DIRS include FILES
-            include/origo/render/SceneGraphDiagnostics.h include/origo/render/SceneSession.h
+            include/origo/render/GeometryWorkResult.h include/origo/render/SceneSubmission.h
+            include/origo/render/SceneGraphDiagnostics.h include/origo/render/SceneResidency.h
+            include/origo/render/SceneSession.h
             include/origo/render/SceneView.h)
         origo_set_msvc_options(origo_render_session)
         origo_source_tree(origo_render_session .)
     endif()
+else()
+    origo_exclude_sources(shaders/AppendWork.slangh shaders/AppendWork.slang shaders/ConsumeWork.slangh
+        shaders/ClearCompactWork.slang shaders/FinalizeWork.slang
+        shaders/ClearWork.slangh shaders/BuildFixedWork.slangh
+        shaders/ClearFixedWork.slang shaders/BuildFixedWork.slang
+        shaders/ClearWorkChecks.slang shaders/ConsumeWork.slang)
 endif()
 if(NOT (sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE)
         AND TARGET origo_rhi AND TARGET origo_rendergraph))
     origo_exclude_sources(SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp SceneGpuPrograms.cpp
-        SceneProbe.cpp SceneProbe.h SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
-    origo_exclude_sources(SceneSession.cpp SceneSessionImpl.h
-        include/origo/render/SceneGraphDiagnostics.h include/origo/render/SceneSession.h
-        include/origo/render/SceneView.h)
+        SceneGeometry.cpp SceneGeometry.h ScenePasses.h FixedGeometryWork.cpp FixedGeometryWork.h
+        GeometryWork.cpp GeometryWork.h GeometryWorkPlan.cpp GeometryWorkPlan.h CompactWorkInspection.h
+        WorkConsumption.cpp WorkConsumption.h WorkPush.h
+        SceneReadback.cpp SceneReadback.h SceneProbe.cpp SceneProbe.h
+        PreparedSceneView.cpp PreparedSceneView.h
+        SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
+    origo_exclude_sources(SceneSession.cpp SceneSessionImpl.h SceneObservations.cpp SceneObservations.h
+        GeometryWorkDecoder.cpp GeometryWorkDecoder.h
+        include/origo/render/GeometryWorkResult.h include/origo/render/SceneSubmission.h
+        include/origo/render/SceneGraphDiagnostics.h include/origo/render/SceneResidency.h
+        include/origo/render/SceneSession.h include/origo/render/SceneView.h)
 endif()
 
 origo_source_tree(origo_render .)
@@ -72,11 +107,35 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     add_subdirectory(tests)
 else()
     origo_exclude_sources(tests/consumer/Main.cpp tests/consumer/SceneEditing.cpp
+        tests/consumer/GeometryFixture.h tests/consumer/GeometryStorageTests.cpp tests/consumer/GeometryResidencyTests.cpp
         tests/consumer/SceneGeometryTests.cpp tests/consumer/ScenePublicationTests.cpp
         tests/consumer/SceneStorageTests.cpp
         tests/consumer/SceneTestSupport.h tests/SceneShaderTests.cpp tests/SceneFrameStorageTests.cpp
         tests/SceneGpuTests.cpp tests/shaders/programs.json tests/shaders/ReadSceneTableWords.slang
-        tests/shaders/TableReadbackLayout.h tests/SceneSessionTests.cpp
+        tests/shaders/TableReadbackLayout.h tests/shaders/GeometryProbeLayout.h
+        tests/FixedWorkFixture.cpp tests/WorkGraphChecks.cpp tests/WorkGraphChecks.h
+        tests/BufferDependency.cpp tests/BufferDependency.h
+        tests/WorkDispatchChecks.cpp tests/WorkDispatchChecks.h
+        tests/WorkEvidence.cpp tests/WorkEvidence.h
+        tests/WorkPrograms.cpp tests/WorkPrograms.h tests/WorkReadbackIds.h tests/SceneShaderFixture.h
+        tests/ConsumptionReference.cpp tests/ConsumptionReference.h
+        tests/ConsumptionInspection.cpp tests/ConsumptionInspection.h
+        tests/shaders/ClearWorkChecks.slang tests/shaders/ConsumeWork.slang
+        tests/CompactWorkTests.cpp tests/CompactWorkTests.h tests/WorkReservations.cpp
+        tests/DetailedWorkTests.cpp tests/DetailedWorkTests.h
+        tests/DetailedBudgetTests.cpp tests/DetailedBudgetTests.h
+        tests/GeometryVisibilityTests.cpp tests/GeometryVisibilityTests.h
+        tests/DetailedObservationTests.cpp tests/DetailedObservationTests.h
+        tests/WorkSettlementTests.cpp tests/WorkSettlementTests.h tests/SceneCancellation.h tests/WorkReadbackScript.h
+        tests/FrustumTests.cpp tests/FrustumTests.h
+        tests/FrustumReference.cpp tests/CompactWorkReference.cpp tests/support/include/origo/render/test/FrustumReference.h
+        tests/support/include/origo/render/test/WorkBudget.h
+        tests/support/include/origo/render/test/FixedWorkFixture.h tests/shaders/FixedWorkLayout.h
+        tests/shaders/BuildFixedWork.slang tests/shaders/ClearFixedWork.slang
+        tests/shaders/ClearCompactWork.slang tests/shaders/AppendWork.slang
+        tests/shaders/ProbeGeometry.slang tests/GeometryProbe.h tests/GeometryProbe.cpp
+        tests/SceneSessionTests.cpp tests/SceneObservationTests.cpp tests/SceneObservationTests.h
+        tests/WorkBarrierTests.cpp tests/WorkBarrierTests.h
         tests/SceneSessionAllocationTests.cpp)
 endif()
 

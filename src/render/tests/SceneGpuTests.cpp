@@ -1,7 +1,15 @@
+#include "SceneShaderFixture.h"
+#include <origo/render/test/FixedWorkFixture.h>
+#include "DetailedWorkTests.h"
+#include "FrustumTests.h"
+#include "GeometryProbe.h"
 #include "SceneGpu.h"
+#include "SceneShaderTarget.h"
+#include "consumer/GeometryFixture.h"
 #include "consumer/SceneTestSupport.h"
 #include "shaders/TableReadbackLayout.h"
 
+#include <SceneTestShaders/ProbeGeometry.h>
 #include <SceneTestShaders/ReadSceneTableWords.h>
 #include <origo/core/BinaryFile.h>
 #include <origo/core/Bytes.h>
@@ -34,6 +42,13 @@ namespace
     using namespace origo::render::detail;
 
     using rhi::tests::Check;
+    using UploadSlots = std::array<std::vector<uint32_t>, kSceneTables.size()>;
+
+    struct CheckedSubmission : SceneSubmission
+    {
+        UploadSlots slots;
+        std::vector<SceneScatterBatch> batches;
+    };
 
     template <typename T, typename... Errors> T Take(std::variant<T, Errors...> result)
     {
@@ -58,6 +73,22 @@ namespace
                     throw std::runtime_error(std::format("graph diagnostic {}, pass {}",
                                                          static_cast<int>(value.code),
                                                          value.pass.value_or(size_t(-1))));
+                }
+                else if constexpr (std::is_same_v<Value, SceneResidencyError>)
+                {
+                    throw std::runtime_error(std::format("residency failure {}, slot {}",
+                                                         static_cast<int>(value.reason),
+                                                         value.geometry.GetSlot()));
+                }
+                else if constexpr (std::is_same_v<Value, GeometryWorkBudgetError>)
+                {
+                    throw std::runtime_error(
+                        std::format("Work needs {} bytes", value.requiredBytes));
+                }
+                else if constexpr (std::is_same_v<Value, SceneDescriptorCapacityError>)
+                {
+                    throw std::runtime_error(std::format("{} descriptors required, {} available",
+                                                         value.required, value.capacity));
                 }
                 else if constexpr (std::is_same_v<Value, SceneError>)
                 {
@@ -142,12 +173,9 @@ namespace
     SceneAbi::ProbeResult ReadProbe(rhi::Device& device, const SceneSubmission& sceneSubmission,
                                     size_t probe)
     {
-        const auto& read = sceneSubmission.data->probes.records.at(probe);
-        // The copied output itself is the authoritative source for this query's result.
-        origo::core::Require(read.buffer ==
-                                 sceneSubmission.data->probes.buffers.at(probe).GetHandle(),
-                             "Unexpected readback order");
-        const auto mapping = Take(device.MapReadback(read.buffer, read.record));
+        const auto& read = sceneSubmission.data->readbacks.probes.at(probe);
+        origo::core::Require(read.record.has_value(), "Missing probe readback");
+        const auto mapping = Take(device.MapReadback(read.buffer.GetHandle(), *read.record));
         const auto bytes = mapping.GetBytes();
         SceneAbi::ProbeResult result;
         origo::core::Require(bytes.size() == sizeof(result), "Incorrect probe readback byte size");
@@ -180,7 +208,8 @@ namespace
                 .serialHigh = static_cast<uint32_t>(sceneSubmission.sequence >> 32)};
     }
 
-    void Report(std::string_view label, const SceneSubmission& sceneSubmission)
+    void Report(std::string_view label, const SceneSubmission& sceneSubmission,
+                const UploadSlots& slots = {})
     {
         std::cout << std::format("{}: sceneSubmission={} point={} revision={} clear={} scatter={} "
                                  "uploads=[{},{},{},{}] bytes={} probes={}\n",
@@ -189,11 +218,11 @@ namespace
                                  sceneSubmission.scatterDispatches, sceneSubmission.uploads[0],
                                  sceneSubmission.uploads[1], sceneSubmission.uploads[2],
                                  sceneSubmission.uploads[3], sceneSubmission.uploadBytes,
-                                 sceneSubmission.data->probes.records.size());
+                                 sceneSubmission.data->readbacks.probes.size());
         for (size_t table = 0; table < kSceneTables.size(); ++table)
         {
             std::cout << "  " << DescribeSceneTable(kSceneTables[table]).name << " targets:";
-            for (const auto slot : sceneSubmission.data->uploadSlots[table])
+            for (const auto slot : slots[table])
             {
                 std::cout << ' ' << slot;
             }
@@ -206,12 +235,116 @@ namespace origo::render::detail
 {
     struct SceneGpuTestAccess
     {
+        static void CheckSequenceCarry(rhi::Device& device, const SceneShaderArtifacts& shaders)
+        {
+            // Separate graphs with synthetic roots, no session publication or counter mutation.
+            constexpr SceneDesc desc{1, 1, 1, 1};
+            auto scene = Take(RenderScene::Create(desc));
+            auto gpu = Take(SceneGpu::Create(scene, device, shaders, 1024));
+            const auto limits = *device.GetBindlessInfo();
+            for (const auto sequence : {0xffffffffull, 0x100000000ull})
+            {
+                SceneGpu::FrameGraph frame(*gpu);
+                gpu->AddClears(frame);
+                const SceneViewDesc view{.extent = {16, 16}};
+                auto& prepared = frame.view.emplace(view, frame.versions);
+                Take(prepared.Prepare(device, frame.graph, frame.imports, frame.views,
+                                      gpu->m_Frames->GetTables(), 0, sequence, 0, true));
+                const auto programs = gpu->GetWorkPrograms(GeometryWorkInspection::Statistics);
+                const GeometryWork work{
+                    programs,
+                    std::get<GeometryWorkPlan>(programs.Plan(
+                        {.capacity = 0}, desc,
+                        {.maxStorageRangeBytes = limits.maxStorageRangeBytes,
+                         .storageOffsetAlignmentBytes = limits.storageOffsetAlignmentBytes,
+                         .maxDispatchGroupsX = device.GetMaxDispatchGroups()[0]},
+                        device.GetMaxBufferSize()))};
+                const auto sources = work.AddComputePasses(frame.graph, frame.imports, frame.passes,
+                                                           prepared, std::nullopt);
+                Check(work.AddReadbackPasses(frame.graph, frame.imports, frame.passes, frame.copies,
+                                             device, sources));
+                const auto plan = Take(frame.graph.Compile());
+                auto batch =
+                    Take(rg::RecordOffscreen(plan, device, frame.imports,
+                                             frame.passes.GetCallbacks(), gpu->m_Transients.get()));
+                if (const auto error = batch.GetRecordingError())
+                {
+                    Check(batch.Cancel());
+                    Check(error);
+                }
+                auto submission = batch.Submit();
+                if (std::holds_alternative<rg::SubmitNotEnqueued>(submission))
+                {
+                    Check(batch.Cancel());
+                }
+                const auto result = Take(std::move(submission));
+                Wait(device, result.point);
+                auto& reads = frame.copies.destinations;
+                core::Require(!reads.Route(result.readbacks) && result.readbacks.size() == 3,
+                              "Missing synthetic statistics copies");
+                const auto& read = reads.work.diagnostics.value();
+                const auto mapping =
+                    Take(device.MapReadback(read.buffer.GetHandle(), read.record.value()));
+                SceneAbi::WorkDiagnostics diagnostics{};
+                core::Require(mapping.GetBytes().size() == sizeof(diagnostics),
+                              "Short diagnostic copy");
+                std::memcpy(&diagnostics, mapping.GetBytes().data(), sizeof(diagnostics));
+                const auto low = diagnostics.observedSequenceLow;
+                const auto high = diagnostics.observedSequenceHigh;
+                const auto observed = low | (uint64_t{high} << 32);
+                std::cout << "Synthetic GPU root sequence=" << sequence << " low/high=" << low
+                          << '/' << high << " observed=" << observed
+                          << " point=" << result.point.GetValue() << '\n';
+                core::Require(low == static_cast<uint32_t>(sequence) && high == sequence >> 32 &&
+                                  observed == sequence,
+                              "GPU sequence carry mismatch");
+            }
+        }
+
         static auto CreateCopyable(RenderScene& scene, rhi::Device& device,
                                    const SceneShaderArtifacts& artifacts)
         {
             using enum rhi::BufferUsage;
             return SceneGpu::Create(scene, device, artifacts,
                                     ShaderRead | ShaderReadWrite | CopySource | CopyDestination);
+        }
+
+        static rg::BufferVersion ReadWords(rg::Graph& graph,
+                                           std::vector<rg::PassCallback>& callbacks,
+                                           rg::BufferVersion input, rhi::BufferRange range,
+                                           rhi::ComputePipelineHandle reader)
+        {
+            constexpr rg::AccessUse srv{rg::Usage::ShaderResource,
+                                        rhi::PipelineStage::ComputeShader};
+            constexpr rg::AccessUse uav{rg::Usage::StructuredUav,
+                                        rhi::PipelineStage::ComputeShader};
+            const auto pass = graph.AddPass("Read scene table words", rg::PassKind::Compute);
+            const auto output =
+                graph.Write(pass,
+                            graph.CreateBuffer(
+                                "Scene table word output",
+                                {range.sizeBytes, rhi::MemoryUsage::GpuOnly,
+                                 rhi::BufferUsage::ShaderReadWrite | rhi::BufferUsage::CopySource}),
+                            uav, range, rg::WriteCoverage::FullOverwrite);
+            const std::array bindings{
+                rg::ViewBinding{graph.Read(pass, input, srv, range),
+                                rhi::DescriptorKind::StructuredBufferSrv,
+                                offsetof(TableWords, source), range, sizeof(uint32_t)},
+                rg::ViewBinding{output.token, rhi::DescriptorKind::StructuredBufferUav,
+                                offsetof(TableWords, destination), range, sizeof(uint32_t)}};
+            callbacks.push_back(
+                {pass, rg::ComputeCallback{
+                           [reader, bindings,
+                            words = static_cast<uint32_t>(range.sizeBytes / sizeof(uint32_t))](
+                               rg::ComputeContext& context)
+                           {
+                               const TableWords push{.wordCount = words};
+                               static_cast<void>(context.Dispatch(
+                                   reader, {PlanSceneDispatch(words).groupsX, 1, 1},
+                                   {.push = core::Bytes(push), .views = bindings},
+                                   "Read scene table words"));
+                           }}});
+            return output.version;
         }
 
         // Verify every byte of the actual resident tables, including shader ABI padding and
@@ -262,10 +395,6 @@ namespace origo::render::detail
                                             }}});
                 return write.version;
             };
-            constexpr rg::AccessUse srv{rg::Usage::ShaderResource,
-                                        rhi::PipelineStage::ComputeShader};
-            constexpr rg::AccessUse uav{rg::Usage::StructuredUav,
-                                        rhi::PipelineStage::ComputeShader};
             for (size_t i = 0; i < tableCount; ++i)
             {
                 const auto range = gpu.m_Tables[i]->srv.GetRange();
@@ -279,36 +408,11 @@ namespace origo::render::detail
                     versions[i] = copy("Seed resident scene table", upload, versions[i], range);
                 }
 
-                const auto pass = graph.AddPass("Read scene table words", rg::PassKind::Compute);
-                const auto output =
-                    graph.Write(pass,
-                                graph.CreateBuffer("Scene table word output",
-                                                   {range.sizeBytes, rhi::MemoryUsage::GpuOnly,
-                                                    rhi::BufferUsage::ShaderReadWrite |
-                                                        rhi::BufferUsage::CopySource}),
-                                uav, range, rg::WriteCoverage::FullOverwrite);
-                const std::array bindings{
-                    rg::ViewBinding{graph.Read(pass, versions[i], srv, range),
-                                    rhi::DescriptorKind::StructuredBufferSrv,
-                                    offsetof(TableWords, source), range, sizeof(uint32_t)},
-                    rg::ViewBinding{output.token, rhi::DescriptorKind::StructuredBufferUav,
-                                    offsetof(TableWords, destination), range, sizeof(uint32_t)}};
-                callbacks.push_back(
-                    {pass, rg::ComputeCallback{
-                               [reader, bindings,
-                                words = static_cast<uint32_t>(range.sizeBytes / sizeof(uint32_t))](
-                                   rg::ComputeContext& context)
-                               {
-                                   const TableWords push{.wordCount = words};
-                                   static_cast<void>(context.Dispatch(
-                                       reader, {PlanSceneDispatch(words).groupsX, 1, 1},
-                                       {.push = core::Bytes(push), .views = bindings},
-                                       "Read scene table words"));
-                               }}});
+                const auto output = ReadWords(graph, callbacks, versions[i], range, reader);
                 const auto host = import({range.sizeBytes, rhi::MemoryUsage::Readback,
                                           rhi::BufferUsage::CopyDestination, "Table readback"},
                                          {});
-                graph.Export(copy("Copy scene table words", output.version, host, range),
+                graph.Export(copy("Copy scene table words", output, host, range),
                              {rg::Usage::HostRead}, range);
             }
             const auto plan = Take(graph.Compile());
@@ -356,10 +460,158 @@ namespace origo::render::detail
             }
         }
 
-        static auto PrepareClearCapture(SceneGpu& gpu, std::span<const SceneProbeQuery> queries,
-                                        rg::CapturePool& pool)
+        static auto RecordClearCapture(SceneGpu& gpu, std::span<const SceneProbeQuery> queries,
+                                       rg::CapturePool& pool)
         {
-            return gpu.PrepareSceneSubmission(queries, &pool);
+            auto work = Take(gpu.PrepareSceneSubmission(queries));
+            CheckWork(work->Build());
+            const auto& frame = *work->m_Graph;
+            std::vector<rg::CaptureRequest> requests;
+            for (size_t i = 0; i < frame.clears.size(); ++i)
+            {
+                requests.push_back(
+                    {frame.clears[i].value(), rg::PassBoundary::After, frame.views[i].GetRange()});
+            }
+            CheckWork(work->Record(&pool, requests));
+            return work;
+        }
+
+        static auto PrepareView(SceneGpu& gpu)
+        {
+            const SceneViewDesc view{.extent = {32, 32}};
+            return Take(gpu.PrepareSceneSubmission({}, SceneGpuView{view}));
+        }
+
+        static SceneGpuStatus RecordInspection(SceneGpu::Work& work, rg::CapturePool& pool,
+                                               const test::GeometryProbe& probe)
+        {
+            std::unique_ptr<SceneGpu::FrameGraph> frame;
+            CheckWork(work.Assemble(frame));
+            const std::array requests{probe.AddPass(frame->graph, frame->passes,
+                                                    frame->view.value(),
+                                                    frame->geometry->GetSource().value())};
+            auto status = work.Compile(std::move(frame));
+            if (!std::holds_alternative<std::monostate>(status))
+            {
+                return status;
+            }
+            return work.Record(&pool, requests);
+        }
+
+        static const rg::ImportSnapshot& GeometryState(const SceneGpu& gpu)
+        {
+            return gpu.m_Geometry->m_Buffer->state.GetSnapshot();
+        }
+
+        static bool HasBuffer(const SceneGpu& gpu) { return gpu.m_Geometry->m_Buffer != nullptr; }
+
+        static void CheckGeometryBarrier(const SceneGpu::Work& work, bool compute)
+        {
+            const auto& resources = work.m_Plan->GetResources();
+            const auto geometry =
+                std::ranges::find(resources, "Scene geometry", &rg::PlannedResource::name);
+            const auto id = static_cast<size_t>(geometry - resources.begin());
+            using Stage = rhi::PipelineStage;
+            const auto expected =
+                compute ? Stage::ComputeShader | Stage::VertexShader : Stage::VertexShader;
+            auto stages = Stage::None;
+            for (const auto& barrier : work.GetSynchronization()->barriers)
+            {
+                if (barrier.resource == id && barrier.destination.access == rhi::Access::CopyWrite)
+                {
+                    stages = stages | barrier.source.stage;
+                }
+            }
+            core::Require((stages & (Stage::VertexShader | Stage::ComputeShader)) == expected,
+                          "Partial upload must wait for actual submitted readers");
+        }
+
+        static void CheckMissingVisibility(SceneGpu& gpu)
+        {
+            using Stage = rhi::PipelineStage;
+            const auto& buffer = *gpu.m_Geometry->m_Buffer;
+            auto snapshot = GeometryState(gpu);
+            for (auto& range : snapshot.ranges)
+            {
+                for (auto& visibility : range.gpu->visible)
+                {
+                    visibility.stage = Stage::VertexShader;
+                }
+            }
+            rg::ImportedResource narrow(buffer.owner.GetHandle(), snapshot,
+                                        buffer.state.GetLastUse());
+            rg::Graph graph;
+            const auto input =
+                graph.ImportBuffer("Vertex only", buffer.owner.GetHandle(), buffer.desc, snapshot);
+            const auto pass = graph.AddPass("New compute reader", rg::PassKind::Compute);
+            static_cast<void>(graph.Read(pass, input,
+                                         {rg::Usage::ShaderResource, Stage::ComputeShader},
+                                         rhi::BufferRange{0, buffer.desc.sizeBytes}));
+            const auto plan = Take(graph.Compile());
+            const auto sync = rg::PlanSynchronization(plan);
+            const auto* issue = std::get_if<rg::GraphDiagnostic>(&sync);
+            const std::array imports{rg::ImportBinding{input.GetResourceIndex(), narrow}};
+            const auto recorded = rg::RecordOffscreen(plan, gpu.m_Device, imports, {});
+            const auto* error = std::get_if<rhi::RhiError>(&recorded);
+            core::Require(issue && issue->code == rg::DiagnosticCode::MissingVisibility &&
+                              issue->missingScope &&
+                              issue->missingScope->stage == Stage::ComputeShader && error &&
+                              error->message.find("Compute") != std::string::npos,
+                          "A compute read requires visibility beyond the prior vertex reader");
+        }
+
+        // Prefill with nonzero data so observing
+        // zero in every untouched byte cannot pass on a freshly zeroed allocation.
+        static std::vector<std::byte> TransferStorage(SceneGpu& gpu, bool seed,
+                                                      rhi::ComputePipelineHandle reader)
+        {
+            auto& store = *gpu.m_Geometry;
+            auto& device = gpu.m_Device;
+            const auto size = store.m_Buffer->desc.sizeBytes;
+            using enum rhi::BufferUsage;
+            const rhi::BufferDesc desc{size,
+                                       seed ? rhi::MemoryUsage::Upload : rhi::MemoryUsage::Readback,
+                                       seed ? CopySource : CopyDestination, "Geometry transfer"};
+            SceneGeometry::Buffer host(desc, Take(device.CreateBuffer(desc)));
+            if (seed)
+            {
+                Check(host.state.WriteBuffer(device, 0,
+                                             std::vector<std::byte>(size, std::byte{0xa5})));
+            }
+            rg::Graph graph;
+            std::vector<rg::ImportBinding> imports;
+            const auto data = store.m_Buffer->Import(graph, imports);
+            const auto cpu = host.Import(graph, imports);
+            std::vector<rg::PassCallback> callbacks;
+            const rhi::BufferRange range{0, size};
+            const auto source = seed ? cpu : ReadWords(graph, callbacks, data, range, reader);
+            const auto pass = graph.AddPass("Copy geometry bytes", rg::PassKind::Copy);
+            const auto input = graph.Read(pass, source, {rg::Usage::CopySource}, range);
+            const auto output = graph.Write(pass, seed ? data : cpu, {rg::Usage::CopyDestination},
+                                            range, rg::WriteCoverage::FullOverwrite);
+            callbacks.push_back({pass, rg::CopyCallback{[=](rg::CopyContext& context)
+                                                        {
+                                                            static_cast<void>(context.CopyBuffer(
+                                                                input, output.token, {0, 0, size}));
+                                                        }}});
+            if (!seed)
+            {
+                graph.Export(output.version, {rg::Usage::HostRead}, range);
+            }
+            const auto plan = Take(graph.Compile());
+            auto batch =
+                Take(rg::RecordOffscreen(plan, device, imports, callbacks, gpu.m_Transients.get()));
+            Check(batch.GetRecordingError());
+            const auto result = Take(batch.Submit());
+            Wait(device, result.point);
+            if (seed)
+            {
+                return {};
+            }
+            const auto& read = result.readbacks.at(0);
+            const auto mapped = Take(device.MapReadback(read.buffer, read.record));
+            const auto bytes = mapped.GetBytes();
+            return {bytes.begin(), bytes.end()};
         }
 
         static void Dump(const SceneGpu::Work& work)
@@ -367,7 +619,10 @@ namespace origo::render::detail
             std::cout << rg::DumpGraph(work.m_Plan.value()) << '\n';
         }
 
-        static void RecordUploadSlots(SceneGpu& gpu) { gpu.m_Frames->m_RecordUploadSlots = true; }
+        static const auto& ScatterBatches(const SceneGpu::Work& work)
+        {
+            return work.m_Frame->scatter.batches;
+        }
 
         static const FrozenSceneUpdate& Frozen(const SceneGpu::Work& work)
         {
@@ -393,20 +648,6 @@ namespace origo::render::detail
             }
             std::cout << '\n';
         }
-
-        static void LimitScatter(SceneGpu& gpu, uint64_t alignment, uint64_t range, uint32_t groups)
-        {
-            auto& limits = gpu.m_Frames->m_Limits;
-            limits.storageOffsetAlignmentBytes =
-                std::max(limits.storageOffsetAlignmentBytes, alignment);
-            limits.maxStorageRangeBytes = std::min(limits.maxStorageRangeBytes, range);
-            limits.maxDispatchGroupsX = std::min(limits.maxDispatchGroupsX, groups);
-        }
-
-        static uint64_t GetAlignment(const SceneGpu& gpu)
-        {
-            return gpu.m_Frames->m_Limits.storageOffsetAlignmentBytes;
-        }
     };
 }
 
@@ -425,15 +666,13 @@ namespace
         rg::CapturePool pool(device, {sizes.size(), sizes[0] + sizes[1] + sizes[2] + sizes[3]});
         origo::core::Require(HasSceneError(gpu->PrepareRead(queries), SceneErrorKind::InvalidScene),
                              "Uninitialized scene must have no readable publication");
-        auto cancelled = Take(SceneGpuTestAccess::PrepareClearCapture(*gpu, queries, pool));
-        CheckWork(cancelled->Record());
+        auto cancelled = SceneGpuTestAccess::RecordClearCapture(*gpu, queries, pool);
         Check(cancelled->Cancel());
         origo::core::Require(HasSceneError(gpu->PrepareRead(queries), SceneErrorKind::InvalidScene),
                              "Cancelling first scene submission must leave the scene unpublished");
         SceneGpuTestAccess::CheckTableBytes(*gpu, reader, "After cancelled first scene submission",
                                             std::byte{0xa5});
-        auto rebuilt = Take(SceneGpuTestAccess::PrepareClearCapture(*gpu, queries, pool));
-        CheckWork(rebuilt->Record());
+        auto rebuilt = SceneGpuTestAccess::RecordClearCapture(*gpu, queries, pool);
         auto first = Take(rebuilt->Submit());
         Wait(device, first.point);
         origo::core::Require(first.sequence == 1 && first.revision == 0 &&
@@ -444,11 +683,11 @@ namespace
         {
             CheckProbe(ReadProbe(device, first, i), EmptyProbe(first));
         }
-        origo::core::Require(first.data->clearedTables.size() == sizes.size(),
+        origo::core::Require(first.data->captures.size() == sizes.size(),
                              "Expected four cleared table captures");
         for (size_t i = 0; i < sizes.size(); ++i)
         {
-            const auto captured = Take(first.data->clearedTables[i].Read());
+            const auto captured = Take(first.data->captures[i].Read());
             const auto name = DescribeSceneTable(kSceneTables[i]).name;
             origo::core::Require(captured.bytes.size() == sizes[i],
                                  "Cleared table readback size differs");
@@ -484,6 +723,238 @@ namespace
             throw std::runtime_error(std::format("{}: {} ({})", error->operation, error->field,
                                                  static_cast<int>(error->kind)));
         }
+    }
+
+    GeometryId CreateCube(RenderScene& scene, MaterialId material, float size)
+    {
+        auto data = test::Cube();
+        for (auto& position : data.positions)
+        {
+            position *= size;
+        }
+        const auto faces = test::Faces(material);
+        return Take(scene.CreateGeometry({24, 12, glm::vec3(-size), glm::vec3(size), faces},
+                                         {data.positions, data.triangleIndices, data.normals}));
+    }
+
+    rhi::OwnedComputePipeline CreateGeometryReader(rhi::Device& device,
+                                                   std::span<const std::byte> bytes)
+    {
+        namespace ids = shader::ids::SceneTestShaders::ProbeGeometry;
+        const auto target = GetSceneShaderTarget(device.GetBindlessInfo()->strategy);
+        const auto container =
+            std::get<shader::ShaderContainer>(shader::ShaderContainer::Open(bytes));
+        const auto entry = std::get<shader::ShaderEntry>(container.FindEntry(
+            {ids::kProgramId, ids::kLayoutSignature},
+            target.MakeKey(ids::kDefaultVariantId, shader::ShaderStage::Compute)));
+        return Take(device.CreateComputePipeline(
+            {target.DescribeStage(entry, sizeof(SceneAbi::SceneViewConstants),
+                                  sizeof(SceneTestAbi::GeometryProbeIndices)),
+             entry.threadGroupSize}));
+    }
+
+    void CheckCorner(SceneSubmission& submission, uint32_t base, float size, uint32_t material)
+    {
+        origo::core::Require(submission.data->captures.size() == 1, "Expected one geometry result");
+        const auto capture = Take(submission.data->captures.front().Read());
+        SceneTestAbi::GeometryProbeResult result{};
+        origo::core::Require(capture.bytes.size() == sizeof(result), "Wrong geometry probe length");
+        std::memcpy(&result, capture.bytes.data(), sizeof(result));
+        origo::core::Require(result.status == SceneTestAbi::kSuccess,
+                             std::format("Geometry probe failed at load {}", result.status));
+        const auto& address = result.address;
+        const auto input = test::Cube();
+        const auto corner = input.triangleIndices[26];
+        const auto position = input.positions[corner] * size;
+        const auto normal = input.normals[corner];
+        origo::core::Require(
+            address.generation == 1 && address.blockBaseBytes == base &&
+                address.blockBytes == 768 && address.flags == 3 &&
+                address.positionOffsetBytes == 0 && address.indexOffsetBytes == 288 &&
+                address.normalOffsetBytes == 432 && address.sectionOffsetBytes == 720 &&
+                result.firstTriangle == 8 && result.triangleCount == 2 &&
+                result.materialSlot == material && result.materialGeneration == 1 &&
+                result.index0 == input.triangleIndices[24] &&
+                result.index1 == input.triangleIndices[25] && result.index2 == corner &&
+                std::ranges::equal(result.position.components,
+                                   std::array{position.x, position.y, position.z, 1.0f}) &&
+                std::ranges::equal(result.normal.components,
+                                   std::array{normal.x, normal.y, normal.z, 0.0f}) &&
+                std::ranges::equal(result.baseColor.components,
+                                   std::array{static_cast<float>(material), 0.0f, 0.0f, 1.0f}),
+            "GPU geometry directory, topology, material or vertex mismatch");
+        std::cout << std::format("Geometry probe base {} section 4 index {} material {} size {}\n",
+                                 base, corner, material, size);
+    }
+
+    void CheckSharedGeometry(rhi::Device& device, const SceneShaderArtifacts& artifacts,
+                             rhi::ComputePipelineHandle pipeline, rhi::ComputePipelineHandle words,
+                             bool cancelReader)
+    {
+        using origo::core::Require;
+        using Access = SceneGpuTestAccess;
+        using Stage = rhi::PipelineStage;
+        // 128 directory entries place the first block at byte 4096. Split initialization
+        // into six full groups and a one-record tail, with untouched bytes on both sides.
+        auto scene = Take(RenderScene::Create({2, 128, 6, 24}));
+        std::array<MaterialId, 6> materials;
+        for (uint32_t i = 0; i < materials.size(); ++i)
+        {
+            materials[i] = Take(scene.CreateMaterial({{float(i), 0, 0, 1}}));
+        }
+        const auto a = CreateCube(scene, materials[3], 0.7f);
+        const auto amber = test::MakeInstance(scene, a);
+        const std::array overrides{MaterialOverride{4, materials[5]}};
+        const auto echo =
+            Take(scene.CreateInstance({.geometry = a, .materialOverrides = overrides}));
+        const auto gpu =
+            Take(SceneGpu::Create(scene, device, artifacts, 6160, {.maxClearGroupsX = 1}));
+        const auto published = Take(gpu->Publish({}));
+        Wait(device, published.point);
+        Require(!Access::HasBuffer(*gpu), "Metadata publication allocated geometry");
+        const auto cancelled = Access::PrepareView(*gpu);
+        CheckWork(cancelled->Record());
+        Check(cancelled->Cancel());
+        // Cancellation leaves the real allocation available, but does not initialize it.
+        Require(Access::HasBuffer(*gpu), "The first view did not allocate geometry");
+        Access::TransferStorage(*gpu, true, words);
+        const auto first = Access::PrepareView(*gpu);
+        CheckWork(first->Record());
+        auto initial = Take(first->Submit());
+        Wait(device, initial.point);
+        initial.color.reset();
+        Require(initial.revision == published.revision && !initial.uploadBytes &&
+                    initial.sequence == published.sequence + 1 &&
+                    initial.raster.geometryUploads == 1 &&
+                    initial.raster.geometryClearDispatches == 7 &&
+                    initial.raster.geometryClearBytes == 6160 &&
+                    initial.raster.geometryUploadBytes == 720 &&
+                    initial.raster.geometrySectionBytes == 48 &&
+                    initial.raster.geometryDirectoryBytes == 32 && initial.raster.draws == 12,
+                "First accepted view did not fully initialize one shared block");
+        const auto before = Access::GeometryState(*gpu);
+        const auto& history = *before.ranges.front().gpu;
+        Require(history.readers.size() == 1 && history.readers[0].stage == Stage::VertexShader &&
+                    history.visible.size() == 1 &&
+                    history.visible[0].stage == (Stage::VertexShader | Stage::ComputeShader),
+                "First upload did not cover both shader stages");
+        Access::CheckMissingVisibility(*gpu);
+        rg::CapturePool pool(device, {2, 2 * sizeof(SceneTestAbi::GeometryProbeResult)});
+        const auto inspect = [&](InstanceId instance)
+        {
+            auto work = Access::PrepareView(*gpu);
+            CheckWork(Access::RecordInspection(*work, pool, {pipeline, {instance.GetSlot(), 4}}));
+            return work;
+        };
+        const auto second = inspect(echo);
+        if (cancelReader)
+        {
+            Check(second->Cancel());
+            Require(Access::GeometryState(*gpu) == before,
+                    "Cancelled compute read changed history");
+        }
+        else
+        {
+            auto read = Take(second->Submit());
+            Wait(device, read.point);
+            CheckCorner(read, 4096, 0.7f, 5);
+            const auto& after = Access::GeometryState(*gpu);
+            Require(!read.uploadBytes && !read.raster.geometryUploads &&
+                        !read.raster.geometryClearBytes &&
+                        after.stateRevision == before.stateRevision + 1 &&
+                        after.ranges.front().contentRevision ==
+                            before.ranges.front().contentRevision,
+                    "Read-only geometry changed the stored content");
+        }
+
+        const auto b = CreateCube(scene, materials[3], 1.4f);
+        CheckEdit(scene.SetInstanceGeometry(amber, b));
+        const auto third = inspect(amber);
+        Access::CheckGeometryBarrier(*third, !cancelReader);
+        auto updated = Take(third->Submit());
+        Wait(device, updated.point);
+        updated.color.reset();
+        CheckCorner(updated, 4864, 1.4f, 3);
+        Require(updated.raster.geometryUploads == 1 && !updated.raster.geometryClearBytes,
+                "Updating a second slot must preserve the first allocation");
+        auto unchanged = Take(inspect(echo)->Submit());
+        Wait(device, unchanged.point);
+        unchanged.color.reset();
+        CheckCorner(unchanged, 4096, 0.7f, 5);
+        const auto bytes = Access::TransferStorage(*gpu, false, words);
+        const auto zero = [&](size_t begin, size_t end)
+        {
+            return std::ranges::all_of(std::span(bytes).subspan(begin, end - begin),
+                                       [](std::byte value) { return value == std::byte{0}; });
+        };
+        Require(bytes.size() == 6160 && zero(64, 4096) && zero(5632, 6160),
+                "Geometry clear or partial copy left dirty gaps or tail bytes");
+        CheckWork(gpu->CollectCompleted());
+        Require(!gpu->Close(), "Shared geometry inspection did not settle");
+    }
+
+    void CheckPublishedReuse(rhi::Device& device, const SceneShaderArtifacts& artifacts,
+                             rhi::ComputePipelineHandle pipeline, rhi::ComputePipelineHandle words,
+                             bool roomForBoth)
+    {
+        using origo::core::Require;
+        using Access = SceneGpuTestAccess;
+        auto scene = Take(RenderScene::Create({1, 2, 1, 12}));
+        const auto material = Take(scene.CreateMaterial({{0, 0, 0, 1}}));
+        const auto a = CreateCube(scene, material, 1);
+        const auto b = CreateCube(scene, material, 2);
+        const auto instance = test::MakeInstance(scene, a);
+        const auto gpu = Take(SceneGpu::Create(scene, device, artifacts, roomForBoth ? 1600 : 832));
+        const SceneViewDesc view{.extent = {16, 16}};
+        rg::CapturePool pool(device, {1, sizeof(SceneTestAbi::GeometryProbeResult)});
+        const auto inspect = [&]
+        {
+            const auto work = Access::PrepareView(*gpu);
+            CheckWork(Access::RecordInspection(*work, pool, {pipeline, {0, 4}}));
+            auto frame = Take(work->Submit());
+            Wait(device, frame.point);
+            return frame;
+        };
+        {
+            auto initial = inspect();
+            CheckCorner(initial, 64, 1, 0);
+        }
+        const auto original = Access::TransferStorage(*gpu, false, words);
+        const auto read = Take(gpu->Publish({}, false, SceneGpuView{view}));
+        Require(!read.raster.geometryUploads && !read.uploadBytes,
+                "Expected a read-only view of A");
+        CheckEdit(scene.SetInstanceGeometry(instance, b));
+        CheckEdit(scene.DestroyGeometry(a));
+        if (roomForBoth)
+        {
+            const auto state = Access::GeometryState(*gpu);
+            const auto cancelled = Access::PrepareView(*gpu);
+            CheckWork(cancelled->Record());
+            Check(cancelled->Cancel());
+            Require(Access::GeometryState(*gpu) == state, "Cancelled rebind published a directory");
+        }
+        else
+        {
+            Wait(device, read.point);
+            const auto rejected = gpu->Publish({}, false, SceneGpuView{view});
+            Require(std::get<SceneResidencyError>(rejected).reason ==
+                        SceneResidencyFailure::PublishRequired,
+                    "A completed reader cannot replace the deletion publication");
+            const auto deletion = Take(gpu->Publish({}));
+            Wait(device, deletion.point);
+        }
+        auto reused = inspect();
+        Require((reused.uploadBytes != 0) == roomForBoth && reused.raster.geometryUploads == 1 &&
+                    reused.raster.geometryDirectoryBytes == 32 &&
+                    !reused.raster.geometryClearBytes &&
+                    reused.sequence == read.sequence + (roomForBoth ? 1 : 2) &&
+                    reused.revision == RenderSceneTestAccess::Read(scene).acceptedRevision,
+                "The replacement must publish the edits and upload the new block exactly once");
+        CheckCorner(reused, roomForBoth ? 832 : 64, 2, 0);
+        const auto after = Access::TransferStorage(*gpu, false, words);
+        const auto unchanged = std::ranges::equal(std::span(original).subspan(64, 768),
+                                                  std::span(after).subspan(64, 768));
+        Require(unchanged == roomForBoth, "Only the single-block store may overwrite A");
     }
 
     glm::mat4 TranslateX(float x)
@@ -577,12 +1048,26 @@ namespace
                                   base, kPoint, true));
     }
 
-    SceneSubmission PublishChecked(rhi::Device& device, SceneGpu& gpu,
-                                   std::span<const SceneProbeQuery> queries, std::string_view label,
-                                   bool dump = false)
+    CheckedSubmission PublishChecked(rhi::Device& device, SceneGpu& gpu,
+                                     std::span<const SceneProbeQuery> queries,
+                                     std::string_view label, bool dump = false)
     {
-        SceneGpuTestAccess::RecordUploadSlots(gpu);
         auto work = Take(gpu.PrepareSceneSubmission(queries));
+        CheckWork(work->Build());
+        auto batches = SceneGpuTestAccess::ScatterBatches(*work);
+        UploadSlots slots;
+        for (const auto& batch : batches)
+        {
+            const auto bytes = EncodeSceneScatterBatch(SceneGpuTestAccess::Frozen(*work), batch);
+            const auto stride = DescribeSceneTable(batch.table).updateStride;
+            auto& targets = slots[static_cast<size_t>(batch.table)];
+            for (size_t i = 0; i < batch.count; ++i)
+            {
+                uint32_t target;
+                std::memcpy(&target, bytes.data() + i * stride, sizeof(target));
+                targets.push_back(target);
+            }
+        }
         CheckWork(work->Record());
         if (dump)
         {
@@ -592,13 +1077,11 @@ namespace
         }
         auto sceneSubmission = Take(work->Submit());
         Wait(device, sceneSubmission.point);
-        Report(label, sceneSubmission);
-        return sceneSubmission;
+        Report(label, sceneSubmission, slots);
+        return {std::move(sceneSubmission), std::move(slots), std::move(batches)};
     }
 
-    using UploadSlots = decltype(SceneSubmissionData::uploadSlots);
-
-    void CheckUploads(const SceneSubmission& sceneSubmission, const UploadSlots& slots,
+    void CheckUploads(const CheckedSubmission& sceneSubmission, const UploadSlots& slots,
                       uint64_t bytes, size_t scatters, size_t clears = 0)
     {
         SceneUpdateCounts counts{};
@@ -606,8 +1089,7 @@ namespace
         {
             counts[table] = slots[table].size();
         }
-        origo::core::Require(sceneSubmission.uploads == counts &&
-                                 sceneSubmission.data->uploadSlots == slots &&
+        origo::core::Require(sceneSubmission.uploads == counts && sceneSubmission.slots == slots &&
                                  sceneSubmission.uploadBytes == bytes &&
                                  sceneSubmission.scatterDispatches == scatters &&
                                  sceneSubmission.clearDispatches == clears,
@@ -636,7 +1118,7 @@ namespace
             PublishChecked(device, *gpu, setup.queries, "Public 1: first publication", true);
         origo::core::Require(first.sequence == 1 && first.revision == 8,
                              "Wrong first publication identity");
-        CheckUploads(first, {{{0, 1}, {0, 1}, {0, 1, 2}, {0, 1, 2, 3}}}, 656, 4, 4);
+        CheckUploads(first, {{{0, 1}, {0, 1}, {0, 1, 2}, {0, 1, 2, 3}}}, 624, 4, 4);
         CheckSharedLeft(device, first, setup);
         const auto oldRight0 =
             ExpectedProbe(first, setup.right, setup.quad, setup.red, kRed, 2, kPoint, true);
@@ -780,6 +1262,128 @@ namespace
                                   {{8, 2, 3, 1}}, false));
     }
 
+    using FixedItems = std::vector<GeometryWorkItem>;
+
+    void CheckFixedGeometryWork(const SceneShaderArtifacts& shaders,
+                                const test::FixedWorkFixture& work)
+    {
+        using origo::core::Require;
+        constexpr SceneViewDesc view{.extent = {32, 24}};
+        constexpr uint64_t kExpectedItemBytes = 16;
+        // A swapped dispatch capacity is invisible if both counts round to the same group.
+        for (const auto desc : {SceneDesc{1, 1, 1, 65}, SceneDesc{65, 1, 1, 1}})
+        {
+            auto empty = Take(RenderScene::Create(desc));
+            work.Run(
+                empty, shaders, 1024,
+                {.maxOutstandingBytes = desc.materialMapCapacity * 2 * kExpectedItemBytes + 48},
+                [&](SceneSession& session)
+                {
+                    work.CheckStatistics(session, view, {.capacity = 0});
+                    work.CheckFrame(session, {view, desc.instanceCapacity, 0,
+                                              FixedItems(desc.materialMapCapacity)});
+                    work.CheckFrame(
+                        session,
+                        {view, desc.instanceCapacity, 0, FixedItems(desc.materialMapCapacity)},
+                        test::FixedWorkMode::CompareAll);
+                });
+        }
+        for (const uint32_t capacity : {1u, 63u, 64u, 65u})
+        {
+            auto scene = Take(RenderScene::Create({capacity, 1, 1, capacity}));
+            work.Run(
+                scene, shaders, 1024,
+                {.maxOutstandingBytes = capacity * 2 * kExpectedItemBytes + 48},
+                [&](SceneSession& session)
+                {
+                    FixedItems expected(capacity);
+                    work.CheckFrame(session, {view, capacity, 0, expected});
+                    const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+                    const auto cube = test::Cube();
+                    const std::array sections{GeometrySection{0, 12, material}};
+                    const auto mesh = Take(
+                        scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), sections},
+                                             {cube.positions, cube.triangleIndices, cube.normals}));
+                    InstanceId last{};
+                    for (uint32_t i = 0; i < capacity; ++i)
+                    {
+                        last = Take(scene.CreateInstance({mesh, glm::mat4(1), i == capacity - 1}));
+                    }
+                    expected.back() = {capacity - 1, 0, last.GetGeneration(), mesh.GetGeneration()};
+                    work.CheckFrame(session, {view, capacity, 1, expected});
+                    CheckEdit(scene.DestroyInstance(last));
+                    expected.back() = {};
+                    work.CheckFrame(session, {view, capacity, 0, expected});
+                    const auto reused = Take(scene.CreateInstance({mesh}));
+                    Require(reused.GetSlot() == last.GetSlot() &&
+                                reused.GetGeneration() != last.GetGeneration(),
+                            "The deleted instance slot did not recycle");
+                    expected.back().instanceSlot = capacity - 1;
+                    expected.back().instanceGeneration = reused.GetGeneration();
+                    expected.back().geometryGeneration = mesh.GetGeneration();
+                    work.CheckFrame(session, {view, capacity, 1, expected});
+                    work.CheckFrame(session, {view, capacity, 1, expected},
+                                    test::FixedWorkMode::CompareAll);
+                });
+        }
+
+        // Growing the first instance must move its mapping past a live neighbor. Recycle
+        // the destination geometry slot first so the two generation fields cannot alias.
+        auto scene = Take(RenderScene::Create({2, 2, 2, 8}));
+        const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto accent = Take(scene.CreateMaterial({{0, 1, 0, 1}}));
+        const auto cube = test::Cube();
+        const auto addMesh = [&](std::span<const GeometrySection> sections)
+        {
+            return Take(scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), sections},
+                                             {cube.positions, cube.triangleIndices, cube.normals}));
+        };
+        const std::array single{GeometrySection{0, 12, material}};
+        const auto original = addMesh(single);
+        const auto retired = addMesh(single);
+        const auto first = Take(scene.CreateInstance({original}));
+        const auto neighbor = Take(scene.CreateInstance({original}));
+        work.Run(scene, shaders, 2048, {.maxOutstandingBytes = 16 * kExpectedItemBytes + 48},
+                 [&](SceneSession& session)
+                 {
+                     FixedItems expected(8);
+                     expected[0] = {0, 0, first.GetGeneration(), original.GetGeneration()};
+                     expected[1] = {1, 0, neighbor.GetGeneration(), original.GetGeneration()};
+                     work.CheckFrame(session, {view, 2, 2, expected});
+                     CheckEdit(scene.DestroyGeometry(retired));
+                     work.CheckFrame(session, {view, 2, 2, expected});
+                     const auto faces = test::Faces(material);
+                     const auto replacement = addMesh(faces);
+                     Require(replacement.GetSlot() == retired.GetSlot() &&
+                                 replacement.GetGeneration() != first.GetGeneration(),
+                             "Expected distinct instance and geometry generations");
+                     CheckEdit(scene.SetInstanceGeometry(first, replacement));
+                     expected[0] = {};
+                     for (uint32_t i = 0; i < 6; ++i)
+                     {
+                         expected[2 + i] = {0, i, first.GetGeneration(),
+                                            replacement.GetGeneration()};
+                     }
+                     work.CheckFrame(session, {view, 2, 7, expected});
+                     const std::array queries{SceneProbeRequest{first, 4},
+                                              SceneProbeRequest{neighbor, 0}};
+                     work.CheckFrame(session, {view, 2, 7, expected, queries},
+                                     test::FixedWorkMode::CompareAll);
+                     CheckEdit(scene.SetMaterialOverride(first, 4, accent));
+                     work.CheckFrame(session, {view, 2, 7, expected, queries});
+                     CheckEdit(scene.SetMaterialColor(accent, {0, 0, 1, 1}));
+                     work.CheckFrame(session, {view, 2, 7, expected, queries});
+                     CheckEdit(scene.SetMaterialOverride(first, 4, {}));
+                     work.CheckFrame(session, {view, 2, 7, expected, queries});
+                     CheckEdit(scene.SetRasterEnabled(first, false));
+                     CheckEdit(scene.SetRasterEnabled(neighbor, false));
+                     work.CheckFrame(session, {view, 2, 0, FixedItems(8)});
+                     work.CheckFrame(session, {view, 2, 0, FixedItems(8)},
+                                     test::FixedWorkMode::CompareFrustum);
+                     work.CheckStatistics(session, view);
+                 });
+    }
+
     void CheckFixedMapBases(rhi::Device& device, const SceneShaderArtifacts& artifacts)
     {
         SharedScene setup(5);
@@ -851,12 +1455,10 @@ namespace
             queries.push_back({slot, 0});
             origo::core::Require(instances.back().GetSlot() == slot, "Unexpected instance slot");
         }
-        const auto gpu = Take(SceneGpu::Create(scene, device, artifacts));
+        const auto limits = rangeLimit ? SceneScatterLimits{.alignment = 256, .maxRangeBytes = 512}
+                                       : SceneScatterLimits{.maxGroupsX = 1};
+        const auto gpu = Take(SceneGpu::Create(scene, device, artifacts, 0, {.scatter = limits}));
         static_cast<void>(PublishChecked(device, *gpu, {}, "Scatter split fixture first"));
-        SceneGpuTestAccess::LimitScatter(*gpu, rangeLimit ? uint64_t{256} : uint64_t{1},
-                                         rangeLimit ? uint64_t{512}
-                                                    : std::numeric_limits<uint64_t>::max(),
-                                         rangeLimit ? kSceneMaxDispatchGroupsX : 1u);
         UploadSlots slots;
         for (uint32_t slot = 0; slot < edits; ++slot)
         {
@@ -874,20 +1476,20 @@ namespace
         CheckUploads(split, slots, edits * sizeof(Update), 2);
         const auto firstCount = rangeLimit ? 4u : 64u;
         const auto firstSize = firstCount * sizeof(Update);
-        const auto step =
-            std::lcm(SceneGpuTestAccess::GetAlignment(*gpu), uint64_t{sizeof(Update)});
+        const auto alignment =
+            std::max(device.GetBindlessInfo()->storageOffsetAlignmentBytes, limits.alignment);
+        const auto step = std::lcm(alignment, uint64_t{sizeof(Update)});
         const auto nextOffset = ((firstSize + step - 1) / step) * step;
-        for (size_t i = 0; i < split.data->scatterBatches.size(); ++i)
+        for (size_t i = 0; i < split.batches.size(); ++i)
         {
-            const auto& batch = split.data->scatterBatches[i];
+            const auto& batch = split.batches[i];
             std::cout << std::format("  scatter {}: offset={} size={} count={} groups={} tail={}\n",
                                      i, batch.offsetBytes, batch.sizeBytes, batch.count,
                                      batch.dispatch.groupsX, batch.dispatch.tailThreads);
         }
-        origo::core::Require(split.data->scatterBatches.size() == 2,
-                             "Expected exactly two scatter input views");
-        const auto& first = split.data->scatterBatches[0];
-        const auto& last = split.data->scatterBatches[1];
+        origo::core::Require(split.batches.size() == 2, "Expected exactly two scatter input views");
+        const auto& first = split.batches[0];
+        const auto& last = split.batches[1];
         origo::core::Require(
             first.table == SceneTable::Instance && first.firstUpdate == 0 &&
                 first.count == firstCount && first.offsetBytes == 0 &&
@@ -897,7 +1499,7 @@ namespace
                 last.offsetBytes == nextOffset && last.sizeBytes == sizeof(Update) &&
                 last.dispatch.groupsX == 1 && last.dispatch.tailThreads == 1,
             "Scatter dispatches must use the largest legal batch and aligned input slices");
-        if (rangeLimit && SceneGpuTestAccess::GetAlignment(*gpu) == 256)
+        if (rangeLimit && alignment == 256)
         {
             origo::core::Require(nextOffset == 1792, "Unexpected offset at 256 B alignment");
         }
@@ -1006,7 +1608,7 @@ namespace
         CheckEdit(scene.DestroyGeometry(leftGeometry));
         CheckEdit(scene.DestroyMaterial(shared));
         const auto deleted = PublishChecked(device, *gpu, queries, "Delete shared material");
-        CheckUploads(deleted, {{{0}, {0}, {0}, {1}}}, 272, 4);
+        CheckUploads(deleted, {{{0}, {0}, {0}, {1}}}, 256, 4);
         VerifyProbe(device, deleted, 0, EmptyProbe(deleted));
         VerifyProbe(device, deleted, 1, expected(deleted, right, rightGeometry, green, kGreen, 1));
         origo::core::Require(HasSceneError(scene.CreateMaterial({}), SceneErrorKind::OutOfCapacity),
@@ -1029,7 +1631,7 @@ namespace
         CheckEdit(scene.DestroyMaterial(blue));
         CheckEdit(scene.DestroyMaterial(green));
         const auto empty = PublishChecked(device, *gpu, queries, "Delete all scene objects");
-        CheckUploads(empty, {{{1}, {1}, {0, 1}, {}}}, 288, 3);
+        CheckUploads(empty, {{{1}, {1}, {0, 1}, {}}}, 272, 3);
         VerifyProbe(device, empty, 0, EmptyProbe(empty));
         VerifyProbe(device, empty, 1, EmptyProbe(empty));
         SceneGpuTestAccess::CheckTableBytes(*gpu, reader, "Object tombstones", std::byte{0}, false,
@@ -1077,7 +1679,7 @@ namespace
             [&](const SceneSubmission& sceneSubmission, float x, Float4 sharedColor = kRed)
         {
             Wait(device, sceneSubmission.point);
-            origo::core::Require(sceneSubmission.data->probes.records.size() == queries.size(),
+            origo::core::Require(sceneSubmission.data->readbacks.probes.size() == queries.size(),
                                  "Expected one output for each probe query");
             const std::array ids{left, left, right, right};
             const std::array materials{red, green, red, blue};
@@ -1109,7 +1711,7 @@ namespace
         origo::core::Require(first.sequence == 1 && first.revision == 8 &&
                                  first.clearDispatches == 4 && first.scatterDispatches == 4 &&
                                  first.uploads == SceneUpdateCounts{2, 2, 3, 4} &&
-                                 first.uploadBytes == 656,
+                                 first.uploadBytes == 624,
                              "Unexpected first scene submission upload totals");
         check(first, 1.0f);
         Report("Initial shared scene", first);
@@ -1136,10 +1738,10 @@ namespace
             "upload zero bytes");
         check(unchanged, 6.0f);
         check(first, 1.0f);
-        origo::core::Require(first.data->probes.records.front().buffer !=
-                                     moved.data->probes.records.front().buffer &&
-                                 moved.data->probes.records.front().buffer !=
-                                     unchanged.data->probes.records.front().buffer,
+        origo::core::Require(first.data->readbacks.probes.front().buffer.GetHandle() !=
+                                     moved.data->readbacks.probes.front().buffer.GetHandle() &&
+                                 moved.data->readbacks.probes.front().buffer.GetHandle() !=
+                                     unchanged.data->readbacks.probes.front().buffer.GetHandle(),
                              "Each scene submission must hold independent readback storage");
         Report("No scene edits (left x=1, right x=6)", unchanged);
 
@@ -1529,12 +2131,104 @@ namespace
                      "submission\n";
     }
 
+    void CheckInspectionDescriptors(const SceneShaderArtifacts& artifacts,
+                                    std::span<const std::byte> shader)
+    {
+        // The initial direct view uses 19 slots. This separate compute pass needs its own
+        // raw SRV, even for the same version and range, plus one result UAV.
+        constexpr uint32_t required = 21;
+        for (const auto capacity : {required - 1, required})
+        {
+            rhi::test::TestDevice fixture(rhi::BindlessDesc{capacity, 8});
+            auto& device = fixture.GetDevice();
+            const auto reader = CreateGeometryReader(device, shader);
+            auto scene = Take(RenderScene::Create({1, 1, 1, 6}));
+            const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+            test::MakeInstance(scene, CreateCube(scene, material, 1));
+            auto gpu = Take(SceneGpu::Create(scene, device, artifacts, 1024));
+            rg::CapturePool pool(device, {1, sizeof(SceneTestAbi::GeometryProbeResult)});
+            const SceneViewDesc view{.extent = {16, 16}};
+            auto work = Take(gpu->PrepareSceneSubmission({}, SceneGpuView{view}));
+            auto status =
+                SceneGpuTestAccess::RecordInspection(*work, pool, {reader.GetHandle(), {0, 4}});
+            if (capacity < required)
+            {
+                const auto& demand = std::get<SceneDescriptorCapacityError>(status);
+                origo::core::Require(demand.required == required && demand.capacity == capacity &&
+                                         !fixture.GetBeginAttempts(),
+                                     "A second raw view must not be hidden by pass-local caching");
+                Check(work->Cancel());
+            }
+            else
+            {
+                CheckWork(std::move(status));
+                const auto frame = Take(work->Submit());
+                fixture.Complete(frame.point);
+                origo::core::Require(frame.raster.draws == 6 && frame.data->captures.size() == 1,
+                                     "The exact-fit heap must record both consumers");
+            }
+            CheckWork(gpu->CollectCompleted());
+            origo::core::Require(!gpu->Close() && !fixture.HasBackendViolations(),
+                                 "Descriptor inspection did not settle");
+        }
+    }
+
+    void CheckGeometryRetry(const SceneShaderArtifacts& artifacts)
+    {
+        using origo::core::Require;
+        rhi::test::TestDevice fixture(rhi::BindlessDesc{64, 8});
+        auto scene = Take(RenderScene::Create({1, 2, 1, 12}));
+        const auto material = Take(scene.CreateMaterial({{0, 1, 0, 1}}));
+        const auto a = CreateCube(scene, material, 1);
+        const auto b = CreateCube(scene, material, 2);
+        const auto instance = test::MakeInstance(scene, a);
+        // A third frame lets the next prepare reach residency while both readers are in flight.
+        auto gpu =
+            Take(SceneGpu::Create(scene, fixture.GetDevice(), artifacts, 832, {.frameSlots = 3}));
+        const auto initial = SceneGpuTestAccess::PrepareView(*gpu);
+        CheckWork(initial->Record());
+        fixture.RejectNextSubmit();
+        const auto rejected = initial->Submit();
+        Require(std::holds_alternative<rg::SubmitNotEnqueued>(rejected),
+                "The first attempt must remain recorded");
+        const auto commands = fixture.GetDispatchAttempts();
+        const auto first = Take(initial->Submit());
+        Require(first.raster.geometryUploads == 1 && first.raster.geometryClearDispatches == 1 &&
+                    fixture.GetDispatchAttempts() == commands,
+                "Retry recorded the same upload twice");
+        fixture.Complete(first.point);
+        const SceneViewDesc view{.extent = {16, 16}};
+        const auto read = Take(gpu->Publish({}, false, SceneGpuView{view})).point;
+        CheckEdit(scene.SetInstanceGeometry(instance, b));
+        CheckEdit(scene.DestroyGeometry(a));
+        const auto deletion = Take(gpu->Publish({}));
+        const auto blocked = gpu->Publish({}, false, SceneGpuView{view});
+        const auto* error = std::get_if<SceneResidencyError>(&blocked);
+        const auto& state = RenderSceneTestAccess::Read(scene);
+        Require(error && error->reason == SceneResidencyFailure::Retry && error->waitFor &&
+                    error->waitFor->GetValue() == read.GetValue() &&
+                    error->before.retiringBytes == 768 && error->geometry == b &&
+                    state.sceneSubmissionSequence == deletion.sequence &&
+                    state.published->revision == deletion.revision &&
+                    state.acceptedRevision == deletion.revision,
+                "Only the last reader may be a geometry retry point");
+        fixture.Complete(read);
+        const auto reused = Take(gpu->Publish({}, false, SceneGpuView{view}));
+        Require(reused.sequence == deletion.sequence + 1 && !reused.uploadBytes &&
+                    !reused.raster.geometryClearBytes && reused.raster.geometryUploads == 1,
+                "Only the new geometry and address should be uploaded");
+        fixture.Complete(reused.point);
+        CheckWork(gpu->CollectCompleted());
+    }
+
     void CheckUnknownExecution(const SceneShaderArtifacts& artifacts)
     {
         rhi::test::TestDevice fixture(rhi::BindlessDesc{64, 8});
-        auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
-        const auto gpu = Take(SceneGpu::Create(scene, fixture.GetDevice(), artifacts));
-        const auto work = Take(gpu->PrepareSceneSubmission({}));
+        auto scene = Take(RenderScene::Create({1, 1, 1, 6}));
+        const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        test::MakeInstance(scene, CreateCube(scene, material, 1));
+        const auto gpu = Take(SceneGpu::Create(scene, fixture.GetDevice(), artifacts, 1024));
+        const auto work = SceneGpuTestAccess::PrepareView(*gpu);
         CheckWork(work->Record());
         fixture.FailNextSubmit(rhi::RhiErrorKind::ExecutionUnknown);
         const auto result = work->Submit();
@@ -1556,15 +2250,17 @@ namespace
 int wmain(int argc, wchar_t** argv)
 try
 {
-    origo::core::Require(
-        argc == 3 || argc == 4,
-        "usage: render-scene-gpu vulkan|d3d12|fake <shader directory> [test shader directory]");
+    origo::core::Require(argc == 4 || argc == 5,
+                         "usage: render-scene-gpu vulkan|d3d12|fake <shader directory> "
+                         "<test shader directory> | --invalid-consumer <file>");
+    const bool invalidConsumer = argc == 5;
+    origo::core::Require(!invalidConsumer || std::wstring_view(argv[3]) == L"--invalid-consumer",
+                         "Expected --invalid-consumer");
     const std::wstring_view backend = argv[1];
     const std::filesystem::path directory(argv[2]);
-    const auto clear = Load(directory / "ClearSceneTable.orsc");
-    const auto scatter = Load(directory / "ScatterSceneTable.orsc");
-    const auto probe = Load(directory / "ProbeScene.orsc");
-    const SceneShaderArtifacts artifacts{clear, scatter, probe};
+    test::SceneShaderFixture fixture(directory);
+    const auto artifacts = fixture.Metadata();
+    const auto raster = fixture.Compact(fixture.Raster(artifacts));
 #ifdef ORIGO_SCENE_FAKE_TESTS
     if (backend == L"fake")
     {
@@ -1573,7 +2269,10 @@ try
         CheckReboundEndFailure(artifacts);
         CheckSettlement(artifacts);
         CheckPublishFailureRecovery(artifacts);
-        CheckUnknownExecution(artifacts);
+        CheckInspectionDescriptors(raster,
+                                   Load(std::filesystem::path(argv[3]) / "ProbeGeometry.orsc"));
+        CheckGeometryRetry(raster);
+        CheckUnknownExecution(raster);
         return 0;
     }
 #endif
@@ -1596,12 +2295,35 @@ try
         std::cout << detail.label << ": " << detail.value << '\n';
     }
 
-    origo::core::Require(argc == 4, "Native tests require the test shader directory");
+    {
+        const auto detailed = invalidConsumer
+                                  ? fixture.Detailed(raster, std::filesystem::absolute(argv[4]))
+                                  : fixture.Detailed(raster);
+        test::CheckDetailedWork(device, detailed, invalidConsumer, argv[3]);
+    }
+    if (invalidConsumer)
+    {
+        Check(std::move(device).Shutdown());
+        return 0;
+    }
+
+    const auto geometryProbe = Load(std::filesystem::path(argv[3]) / "ProbeGeometry.orsc");
     const auto readWords = Load(std::filesystem::path(argv[3]) / "ReadSceneTableWords.orsc");
     {
         const auto tableReader = CreateTableReader(device, readWords, backend == L"vulkan");
         CheckFirstClear(device, artifacts, tableReader.GetHandle());
         CheckSharedMaterialRetirement(device, artifacts, tableReader.GetHandle());
+        const auto reader = CreateGeometryReader(device, geometryProbe);
+        CheckSharedGeometry(device, raster, reader.GetHandle(), tableReader.GetHandle(), false);
+        CheckSharedGeometry(device, raster, reader.GetHandle(), tableReader.GetHandle(), true);
+        CheckPublishedReuse(device, raster, reader.GetHandle(), tableReader.GetHandle(), false);
+        CheckPublishedReuse(device, raster, reader.GetHandle(), tableReader.GetHandle(), true);
+    }
+    {
+        const test::FixedWorkFixture work(device, argv[3]);
+        CheckFixedGeometryWork(raster, work);
+        test::CheckFrustum(raster, work);
+        SceneGpuTestAccess::CheckSequenceCarry(device, raster);
     }
     CheckPublicPublication(device, artifacts);
     CheckEditBoundaries(device, artifacts);

@@ -22,7 +22,7 @@ namespace origo::rhi::d3d12
         static_assert(abi::kMaxPassConstantBytes ==
                       D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * kConstantRegisterSizeBytes);
         static_assert(detail::kRawViewOffsetAlignmentBytes == D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT);
-        static_assert(detail::kMaxStructuredViewStrideBytes ==
+        static_assert(BindlessInfo::kMaxStructuredViewStrideBytes ==
                       D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES);
 
         D3D12_CPU_DESCRIPTOR_HANDLE Slot(ID3D12DescriptorHeap& heap, uint32_t index,

@@ -34,6 +34,13 @@ namespace origo::render
             std::shared_ptr<const detail::GeometryData> data{};
             uint64_t references = 0;
 
+            [[nodiscard]] detail::SceneGeometryRecord GetRecord(uint32_t generation) const
+            {
+                return {
+                    generation, vertexCount, triangleCount, static_cast<uint32_t>(sections.size()),
+                    boundsMin,  boundsMax,   data};
+            }
+
             bool operator==(const Geometry&) const = default;
         };
 
@@ -62,6 +69,11 @@ namespace origo::render
 
         explicit Impl(const SceneDesc& value) : desc(value), materialMaps(value.materialMapCapacity)
         {
+        }
+
+        [[nodiscard]] GeometryId GetGeometryId(uint32_t slot) const
+        {
+            return GeometryId(id, slot, geometries[slot].generation);
         }
 
         [[nodiscard]] InstanceId GetInstanceId(uint32_t slot) const

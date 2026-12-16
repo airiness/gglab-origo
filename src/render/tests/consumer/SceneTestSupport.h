@@ -48,6 +48,9 @@ namespace origo::render::test
 
     void CheckFrozenEdits();
     void CheckGeometryData();
+    void CheckGeometryStorage();
+    void CheckGeometryResidency();
+    void CheckGeometryAddressing();
     void CheckRangeRetirement();
     void CheckSlotRetirement();
     void CheckSceneStoragePlan();

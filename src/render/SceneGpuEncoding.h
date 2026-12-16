@@ -5,6 +5,7 @@
 #include <origo/math/Math.h>
 
 #include <cstddef>
+#include <span>
 
 namespace origo::render::detail
 {
@@ -18,7 +19,8 @@ namespace origo::render::detail
         uint64_t sizeBytes;
     };
 
-    [[nodiscard]] GeometryLayout GetGeometryLayout(const GeometryData& data) noexcept;
+    void EncodeGeometryStreams(const GeometryData& data, const GeometryLayout& layout,
+                               std::span<std::byte> bytes) noexcept;
     [[nodiscard]] shader::ColumnMajorFloat4x4 EncodeMatrix(const glm::mat4& matrix) noexcept;
 
     [[nodiscard]] SceneUpdateCounts CountSceneUpdates(const FrozenSceneUpdate& update);

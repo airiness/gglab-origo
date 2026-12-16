@@ -1,15 +1,25 @@
 #include <origo/render/SceneSession.h>
 
+#include "DetailedBudgetTests.h"
+#include "DetailedObservationTests.h"
+#include "GeometryVisibilityTests.h"
+#include "SceneCancellation.h"
 #include "SceneGpu.h"
+#include "SceneObservationTests.h"
+#include "SceneShaderFixture.h"
+#include "WorkSettlementTests.h"
+#include "consumer/GeometryFixture.h"
 
-#include <origo/core/BinaryFile.h>
 #include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
+#include <origo/rhi/Device.h>
+#include <origo/rhi/Instance.h>
 #include <origo/rhi/test/TestDevice.h>
 
 #include <algorithm>
 #include <csignal>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -38,17 +48,6 @@ namespace
         return std::get<Value>(std::move(result));
     }
 
-    std::vector<std::byte> Load(const std::filesystem::path& path)
-    {
-        auto loaded = core::ReadBinaryFile(path);
-        const auto* error = std::get_if<core::BinaryFileError>(&loaded);
-        core::Require(!error || *error != core::BinaryFileError::Read,
-                      "Could not read scene shader container");
-        auto* bytes = std::get_if<std::vector<std::byte>>(&loaded);
-        core::Require(bytes && !bytes->empty(), "Could not open scene shader container");
-        return std::move(*bytes);
-    }
-
     GeometryId CreateGeometry(RenderScene& scene, MaterialId material)
     {
         const std::array sections{GeometrySection{0, 1, material}};
@@ -62,30 +61,7 @@ namespace
         return transform;
     }
 
-    struct CancelControl
-    {
-        CancelControl()
-        {
-            core::Require(!active, "Only one cancellation script may be active per thread");
-            active = this;
-        }
-
-        ~CancelControl()
-        {
-            if (active == this)
-            {
-                active = nullptr;
-            }
-        }
-
-        CancelControl(const CancelControl&) = delete;
-        CancelControl& operator=(const CancelControl&) = delete;
-
-        inline static thread_local CancelControl* active = nullptr;
-        bool allow = false;
-        size_t attempts = 0;
-        const rendergraph::ExecutionBatch* original = nullptr;
-    };
+    using test::CancelControl;
 
     struct Fixture
     {
@@ -169,6 +145,298 @@ namespace
         CancelControl cancel;
     };
 
+    void CheckStorageLimits(const SceneShaderArtifacts& shaders)
+    {
+        rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8}, false, 4096);
+        auto& device = backend.GetDevice();
+        auto scene = Take(RenderScene::Create({1, 2, 1, 6}));
+        const auto reject = [&](RenderScene& input, uint64_t bytes, std::string_view field)
+        {
+            const auto result = SceneSession::Create(device, input, shaders, bytes);
+            const auto* error = std::get_if<SceneSessionError>(&result);
+            const auto* sceneError = error ? std::get_if<SceneError>(&error->cause) : nullptr;
+            core::Require(sceneError && sceneError->field == field &&
+                              backend.GetBufferCreationAttempts() == 0 &&
+                              backend.GetBeginAttempts() == 0,
+                          "Invalid geometry storage must fail before allocation or recording");
+        };
+        reject(scene, 0, "geometryStorageBytes");
+        reject(scene, 48, "geometryStorageBytes");
+        reject(scene, 4095, "geometryStorageBytes");
+        reject(scene, 4112, "maxStorageRangeBytes");
+        backend.LimitBufferSize(3072);
+        reject(scene, 4096, "maxBufferSize");
+        backend.LimitDispatchGroups({1, 2, 3});
+        auto largeTable = Take(RenderScene::Create({1, 2, 1, 65}));
+        reject(largeTable, 2064, "maxDispatchGroupsX");
+        core::Require(device.GetMaxBufferSize() == 3072 &&
+                          device.GetMaxDispatchGroups() == std::array{1u, 2u, 3u},
+                      "Public limits must reflect the recording device");
+        const auto color = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto cube = test::Cube();
+        const auto faces = test::Faces(color);
+        const auto geometry =
+            Take(scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), faces},
+                                      {cube.positions, cube.triangleIndices, cube.normals}));
+        static_cast<void>(Take(scene.CreateInstance({geometry})));
+        const auto session = Take(SceneSession::Create(device, scene, shaders, 2064));
+        const auto first = Take(session->Publish());
+        backend.Complete(first.point);
+        {
+            CancelControl pending;
+            backend.RejectNextSubmit();
+            const auto rejected = session->SubmitView({.view = {.extent = {16, 16}}});
+            const auto* cause = std::get_if<SceneSessionError>(&rejected);
+            core::Require(
+                cause && cause->kind == SceneSessionErrorKind::CancellationPending &&
+                    pending.attempts == 1 && session->GetState().sequence == first.sequence,
+                "A rejected initialization must retain its reservation until cancellation");
+            pending.allow = true;
+            core::Require(!session->Poll().settlement.cancellationPending && pending.attempts == 2,
+                          "Pending geometry initialization did not cancel");
+        }
+        {
+            const auto frame = Take(session->SubmitView({.view = {.extent = {16, 16}}}));
+            core::Require(frame.raster.geometryClearBytes == 2064 &&
+                              frame.raster.geometryClearDispatches == 3 &&
+                              frame.raster.geometryUploads == 1 &&
+                              frame.raster.geometryDirectoryBytes == 32 &&
+                              frame.publication.sequence == first.sequence + 1 &&
+                              frame.publication.revision == first.revision &&
+                              !frame.publication.uploadBytes,
+                          "Confirmed cancellation must restore the full initialization");
+            backend.Complete(frame.publication.point);
+        }
+        core::Require(session->Close().canDestroy && !backend.HasBackendViolations(),
+                      "Split geometry clear did not settle");
+    }
+
+    void CheckPublicationDescriptors(const SceneShaderArtifacts& shaders)
+    {
+        // Metadata-only sessions still need the null slot and all four permanent SRVs.
+        {
+            rhi::test::TestDevice backend(rhi::BindlessDesc{4, 8});
+            auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
+            const auto created = SceneSession::Create(backend.GetDevice(), scene, shaders);
+            const auto& error = std::get<SceneSessionError>(created);
+            const auto& demand = std::get<SceneDescriptorCapacityError>(error.cause);
+            core::Require(error.kind == SceneSessionErrorKind::InvalidWork &&
+                              demand.required == 5 && demand.capacity == 4 &&
+                              !backend.GetBufferCreationAttempts(),
+                          "Permanent table views cannot fit this heap");
+        }
+
+        // The initial publication fits exactly until a metadata probe adds one output UAV.
+        rhi::test::TestDevice backend(rhi::BindlessDesc{17, 8});
+        auto scene = Take(RenderScene::Create({1, 1, 1, 1}));
+        const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto instance = Take(scene.CreateInstance({CreateGeometry(scene, material)}));
+        const auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders));
+        const std::array probes{SceneProbeRequest{instance, 0}};
+        const auto rejected = session->Publish(probes);
+        const auto& error = std::get<SceneSessionError>(rejected);
+        const auto& demand = std::get<SceneDescriptorCapacityError>(error.cause);
+        core::Require(error.kind == SceneSessionErrorKind::InvalidWork && demand.required == 18 &&
+                          demand.capacity == 17 && !backend.GetBeginAttempts() &&
+                          !session->GetState().publishedRevision &&
+                          !session->Poll().settlement.probesPending,
+                      "Metadata probes must participate in the same preflight");
+        const auto published = Take(session->Publish());
+        core::Require(published.sequence == 1 &&
+                          published.uploadCounts == std::array<uint64_t, 4>{1, 1, 1, 1},
+                      "Discarding a rejected probe must retain all edits");
+        backend.Complete(published.point);
+        core::Require(session->Close().canDestroy && !backend.HasBackendViolations(),
+                      "Metadata descriptor boundary case did not settle");
+    }
+
+    void CheckDescriptorCapacity(const SceneShaderArtifacts& shaders)
+    {
+        // One null, four resident tables, four clears, four scatter pairs, one storage clear
+        // and one raw geometry view shared by all draws in this pass.
+        constexpr uint32_t required = 19;
+        for (const auto capacity : {required - 1, required})
+        {
+            rhi::test::TestDevice backend(rhi::BindlessDesc{capacity, 8});
+            auto& device = backend.GetDevice();
+            auto scene = Take(RenderScene::Create({1, 1, 1, 6}));
+            const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+            const auto cube = test::Cube();
+            const auto faces = test::Faces(material);
+            const auto mesh =
+                Take(scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), faces},
+                                          {cube.positions, cube.triangleIndices, cube.normals}));
+            static_cast<void>(Take(scene.CreateInstance({mesh})));
+            auto session = Take(SceneSession::Create(device, scene, shaders, 1024));
+            constexpr SceneViewDesc view{.extent = {16, 16}};
+            if (capacity < required)
+            {
+                const auto rejected = session->SubmitView({.view = view});
+                const auto& error = std::get<SceneSessionError>(rejected);
+                const auto& demand = std::get<SceneDescriptorCapacityError>(error.cause);
+                core::Require(error.kind == SceneSessionErrorKind::InvalidWork &&
+                                  demand.required == required && demand.capacity == capacity &&
+                                  !session->GetState().publishedRevision &&
+                                  !backend.GetBeginAttempts(),
+                              "One missing slot must reject the view before recording");
+                const auto metadata = Take(session->Publish());
+                backend.Complete(metadata.point);
+                const auto frame = Take(session->SubmitView({.view = view}));
+                core::Require(
+                    frame.publication.sequence == 2 && !frame.publication.uploadBytes &&
+                        frame.raster.geometryUploads == 1 &&
+                        frame.raster.geometryClearDispatches == 1,
+                    "Rejected views must release the reservation without marking it initialized");
+                backend.Complete(frame.publication.point);
+            }
+            else
+            {
+                {
+                    auto buffer = Take(device.CreateBuffer(
+                        {16, rhi::MemoryUsage::GpuOnly, rhi::BufferUsage::ShaderRead}));
+                    const auto occupied =
+                        Take(device.CreateRawBufferSrv(buffer.GetHandle(), {0, 16}));
+                    const auto rejected = session->SubmitView({.view = view});
+                    const auto& error = std::get<SceneSessionError>(rejected);
+                    core::Require(error.kind == SceneSessionErrorKind::Retry &&
+                                      std::get<rhi::RhiError>(error.cause).kind ==
+                                          rhi::RhiErrorKind::OutOfDescriptors &&
+                                      !session->GetState().publishedRevision,
+                                  "A slot held by another owner is retryable");
+                }
+                const auto frame = Take(session->SubmitView({.view = view}));
+                core::Require(frame.publication.sequence == 1 && frame.raster.draws == 6 &&
+                                  frame.raster.geometryClearDispatches == 1 &&
+                                  frame.raster.geometryUploads == 1,
+                              "After release the exact-fit retry must initialize and publish once");
+                backend.Complete(frame.publication.point);
+            }
+            core::Require(session->Close().canDestroy && !backend.HasBackendViolations(),
+                          "Descriptor boundary case did not settle");
+        }
+    }
+
+    void CheckPermanentGeometryFailure(const SceneShaderArtifacts& shaders, bool limitDescriptors)
+    {
+        // With one group per dispatch, clearing 16 KiB alone needs 16 distinct UAVs.
+        rhi::test::TestDevice backend(rhi::BindlessDesc{16, 8});
+        backend.LimitDispatchGroups({1, 1, 1});
+        auto scene = Take(RenderScene::Create({1, 2, 1, 6}));
+        const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto cube = test::Cube();
+        const auto faces = test::Faces(material);
+        const auto geometry =
+            Take(scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), faces},
+                                      {cube.positions, cube.triangleIndices, cube.normals}));
+        static_cast<void>(Take(scene.CreateInstance({geometry})));
+        const auto session = Take(SceneSession::Create(backend.GetDevice(), scene, shaders,
+                                                       limitDescriptors ? 16 * 1024 : 816));
+        const auto before = session->GetState();
+        const auto result = session->SubmitView({.view = {.extent = {16, 16}}});
+        const auto& error = std::get<SceneSessionError>(result);
+        const auto after = session->GetState();
+        core::Require(error.kind == SceneSessionErrorKind::InvalidWork &&
+                          !after.publishedRevision && after.sequence == before.sequence &&
+                          after.acceptedRevision == before.acceptedRevision &&
+                          backend.GetBeginAttempts() == 0,
+                      "An impossible view cannot be retried or recorded");
+        if (limitDescriptors)
+        {
+            const auto& demand = std::get<SceneDescriptorCapacityError>(error.cause);
+            core::Require(demand.required == 34 && demand.capacity == 16,
+                          "A clear that exceeds the entire heap must not wait for descriptors");
+        }
+        else
+        {
+            const auto& failure = std::get<SceneResidencyError>(error.cause);
+            core::Require(
+                failure.reason == SceneResidencyFailure::BlockTooLarge && !failure.waitFor &&
+                    failure.geometry == geometry && failure.requiredBlockBytes == 768 &&
+                    failure.before.blockCapacityBytes == 752 && failure.before.freeBytes == 752,
+                "The reported maximum must exclude the directory");
+        }
+        core::Require(session->Close().canDestroy && !backend.HasBackendViolations(),
+                      "Rejected geometry left work pending");
+    }
+
+    void CheckGeometryRetirement(const SceneShaderArtifacts& shaders, bool roomForBoth)
+    {
+        rhi::test::TestDevice backend(rhi::BindlessDesc{128, 8});
+        auto scene = Take(RenderScene::Create({1, 2, 1, 12}));
+        const auto color = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto faces = test::Faces(color);
+        const auto create = [&](float size)
+        {
+            auto cube = test::Cube();
+            for (auto& position : cube.positions)
+            {
+                position *= size;
+            }
+            return Take(scene.CreateGeometry({24, 12, glm::vec3(-size), glm::vec3(size), faces},
+                                             {cube.positions, cube.triangleIndices, cube.normals}));
+        };
+        const auto a = create(1);
+        const auto b = create(2);
+        const auto instance = Take(scene.CreateInstance({a}));
+        const auto session = Take(
+            SceneSession::Create(backend.GetDevice(), scene, shaders, roomForBoth ? 1600 : 832));
+        const SceneViewDesc view{.extent = {16, 16}};
+        const auto first = Take(session->SubmitView({.view = view})).publication;
+        backend.Complete(first.point);
+        {
+            const auto read = Take(session->SubmitView({.view = view}));
+            core::Require(!read.raster.geometryUploads && !read.raster.geometryClearBytes &&
+                              !scene.SetInstanceGeometry(instance, b) && !scene.DestroyGeometry(a),
+                          "Replacement must follow an upload-free read");
+            const auto before = session->GetState();
+            if (!roomForBoth)
+            {
+                backend.Complete(read.publication.point);
+                const auto reject = [&]()
+                {
+                    const auto failed = session->SubmitView({.view = view});
+                    const auto* error = std::get_if<SceneSessionError>(&failed);
+                    const auto* cause =
+                        error ? std::get_if<SceneResidencyError>(&error->cause) : nullptr;
+                    const auto after = session->GetState();
+                    core::Require(cause &&
+                                      cause->reason == SceneResidencyFailure::PublishRequired &&
+                                      cause->geometry == b && cause->requiredBlockBytes == 768 &&
+                                      !cause->waitFor && cause->before.freeBytes == 0 &&
+                                      before.publishedRevision == after.publishedRevision &&
+                                      before.acceptedRevision == after.acceptedRevision &&
+                                      before.sequence == after.sequence,
+                                  "No implicit publication is allowed");
+                };
+                reject();
+                backend.RejectNextSubmit();
+                const auto cancelled = session->Publish();
+                core::Require(std::get<SceneSessionError>(cancelled).kind ==
+                                  SceneSessionErrorKind::Retry,
+                              "A rejected tombstone must cancel");
+                reject();
+                const auto deletion = Take(session->Publish());
+                core::Require(deletion.revision == before.acceptedRevision &&
+                                  deletion.sequence == before.sequence + 1,
+                              "Explicit deletion publication");
+            }
+            const auto last = [&]()
+            {
+                const auto frame = Take(session->SubmitView({.view = view}));
+                core::Require(frame.raster.geometryUploads == 1 &&
+                                  !frame.raster.geometryClearBytes &&
+                                  frame.raster.geometryDirectoryBytes == 32 &&
+                                  frame.publication.revision == before.acceptedRevision &&
+                                  (roomForBoth || frame.publication.uploadBytes == 0),
+                              "Replace one block without disturbing the previous reader");
+                return frame.publication.point;
+            }();
+            backend.Complete(last);
+        }
+        core::Require(session->Close().canDestroy && !backend.HasBackendViolations(),
+                      "Storage reuse violated the queue lifetime");
+    }
+
     void CheckViewSettlement(const SceneShaderArtifacts& shaders)
     {
         namespace rg = rendergraph;
@@ -182,25 +450,25 @@ namespace
         constexpr std::array<uint32_t, 3> indices{0, 1, 2};
         const auto mesh = Take(scene.CreateGeometry(desc, {vertices, indices}));
         const auto instance = Take(scene.CreateInstance({mesh}));
-        auto session = Take(SceneSession::Create(device, scene, shaders));
+        auto session = Take(SceneSession::Create(device, scene, shaders, 1024));
         const SceneViewDesc view{.extent = {16, 16}};
 
         testDevice.FailNextEnd();
-        const auto unrecorded = session->SubmitView(view);
+        const auto unrecorded = session->SubmitView({.view = view});
         const auto* recordingError = std::get_if<SceneSessionError>(&unrecorded);
         core::Require(
             recordingError && recordingError->kind == SceneSessionErrorKind::InvalidWork &&
                 session->GetState().sequence == 0 && testDevice.GetLastSubmittedValue() == 0,
             "Recording failure published a view");
         testDevice.RejectNextSubmit();
-        const auto rejected = session->SubmitView(view);
+        const auto rejected = session->SubmitView({.view = view});
         const auto* submitError = std::get_if<SceneSessionError>(&rejected);
         core::Require(submitError && submitError->kind == SceneSessionErrorKind::Retry &&
                           session->GetState().sequence == 0 &&
                           testDevice.GetLastSubmittedValue() == 0,
                       "Rejected submission published a view");
 
-        std::optional first{Take(session->SubmitView(view))};
+        std::optional first{Take(session->SubmitView({.view = view}))};
         core::Require(first->raster.geometryUploads == 1,
                       "Retry did not upload the uncommitted mesh");
         const auto colorRevision = first->color.GetContentRevision();
@@ -208,7 +476,7 @@ namespace
         core::Require(!scene.SetInstanceGeometry(instance, replacement) &&
                           !scene.DestroyGeometry(mesh),
                       "Could not retire a mesh while its first view was pending");
-        std::optional second{Take(session->SubmitView(view))};
+        std::optional second{Take(session->SubmitView({.view = view}))};
         core::Require(second->raster.geometryUploads == 1, "Replacement geometry was not uploaded");
 
         const rhi::TextureDesc outputDesc{16, 16, rhi::TextureFormat::Rgba8Unorm,
@@ -247,14 +515,14 @@ namespace
         first.reset();
         testDevice.Complete(second->publication.point);
 
-        const auto blocked = session->SubmitView(view);
+        const auto blocked = session->SubmitView({.view = view});
         const auto* pending = std::get_if<SceneSessionError>(&blocked);
         const auto* reason = pending ? std::get_if<SceneError>(&pending->cause) : nullptr;
         core::Require(pending && pending->kind == SceneSessionErrorKind::Retry && reason &&
                           reason->field == "colorSlots" && session->GetState().sequence == 2,
                       "Dropping the CPU lease must not recycle color still sampled by output");
         testDevice.Complete(point);
-        std::optional third{Take(session->SubmitView(view))};
+        std::optional third{Take(session->SubmitView({.view = view}))};
         core::Require(
             third->raster.geometryUploads == 0 && third->color.GetContentRevision() > colorRevision,
             "Completed color slot must be reused while the replacement mesh remains resident");
@@ -278,13 +546,13 @@ namespace
         constexpr std::array<uint32_t, 3> indices{0, 1, 2};
         const auto unlit = Take(scene.CreateGeometry(desc, {positions, indices}));
         const auto instance = Take(scene.CreateInstance({unlit}));
-        auto session = Take(SceneSession::Create(fixture.GetDevice(), scene, shaders));
+        auto session = Take(SceneSession::Create(fixture.GetDevice(), scene, shaders, 1024));
         SceneViewDesc view{.extent = {16, 16}, .directionalLight = SceneDirectionalLight{}};
         const auto reject = [&](std::string_view field, SceneErrorKind kind,
                                 std::optional<InstanceId> identity = {})
         {
             const auto before = session->GetState();
-            const auto result = session->SubmitView(view);
+            const auto result = session->SubmitView({.view = view});
             const auto* error = std::get_if<SceneSessionError>(&result);
             const auto* cause = error ? std::get_if<SceneError>(&error->cause) : nullptr;
             const auto after = session->GetState();
@@ -324,7 +592,7 @@ namespace
                           !scene.SetRasterEnabled(instance, false),
                       "Could not hide the mesh without normals");
         {
-            const auto blank = Take(session->SubmitView(view));
+            const auto blank = Take(session->SubmitView({.view = view}));
             core::Require(blank.raster.draws == 0, "Hidden unlit geometry cannot block a lit view");
             fixture.Complete(blank.publication.point);
         }
@@ -334,7 +602,7 @@ namespace
                       "Could not fix the rejected instance");
         const auto point = [&]
         {
-            const auto frame = Take(session->SubmitView(view));
+            const auto frame = Take(session->SubmitView({.view = view}));
             core::Require(frame.raster.draws == 1 && frame.raster.geometryUploads == 1,
                           "A corrected lit view must draw the instance");
             return frame.publication.point;
@@ -419,6 +687,36 @@ namespace
 #endif
         std::signal(SIGABRT, [](int) { std::_Exit(1); });
         session.reset();
+    }
+
+    void CheckFixedCoverage()
+    {
+        namespace rg = rendergraph;
+        constexpr rg::AccessUse uav{rg::Usage::StructuredUav, rhi::PipelineStage::ComputeShader};
+        constexpr rhi::BufferRange range{0, 400};
+        for (bool initialize : {false, true})
+        {
+            rg::Graph graph;
+            auto fixed = graph.CreateBuffer(
+                "Fixed work", {range.sizeBytes, rhi::MemoryUsage::GpuOnly,
+                               rhi::BufferUsage::ShaderReadWrite | rhi::BufferUsage::CopySource});
+            if (initialize)
+            {
+                const auto clear = graph.AddPass("Clear", rg::PassKind::Compute);
+                fixed =
+                    graph.Write(clear, fixed, uav, range, rg::WriteCoverage::FullOverwrite).version;
+            }
+            const auto build = graph.AddPass("Build", rg::PassKind::Compute);
+            const auto output = initialize ? graph.Write(build, fixed, uav, range,
+                                                         rg::WriteCoverage::PartialOrUnknown)
+                                           : graph.ReadWrite(build, fixed, uav, range);
+            const auto copy = graph.AddPass("Read back", rg::PassKind::Copy);
+            static_cast<void>(graph.Read(copy, output.version, {rg::Usage::CopySource}, range));
+            const auto failure = std::get<rg::GraphDiagnostic>(graph.Compile());
+            core::Require(failure.code == rg::DiagnosticCode::UndefinedRead &&
+                              failure.pass == (initialize ? 2u : 0u),
+                          "Uninitialized or partially overwritten work was readable");
+        }
     }
 
     void CheckPoll(const SceneShaderArtifacts& shaders)
@@ -656,7 +954,8 @@ namespace origo::render::detail
     std::optional<rhi::RhiError> SceneGpu::Work::CancelBatch()
     {
         // A quarantined publication must settle through the real RHI fault path.
-        if (auto* control = CancelControl::active; control && !m_Gpu.m_Scene.IsPublicationUnknown())
+        if (auto* control = test::CancelControl::active;
+            control && !m_Gpu.m_Scene.IsPublicationUnknown())
         {
             if (!control->attempts++)
             {
@@ -668,7 +967,7 @@ namespace origo::render::detail
             {
                 return rhi::RhiError{"fake cancel", "retain this batch for the next attempt"};
             }
-            CancelControl::active = nullptr;
+            test::CancelControl::active = nullptr;
         }
         return m_Batch->Cancel();
     }
@@ -677,14 +976,16 @@ namespace origo::render::detail
 int main(int argc, char** argv)
 try
 {
-    core::Require(argc == 3, "usage: render-scene-session poll|close|timeout|fault|diagnostics|"
-                             "publish-failure|view-settlement|destroy-pending <shader directory>");
+    core::Require(argc >= 2 && argc == (std::string_view(argv[1]) == "fixed-work" ? 4 : 3),
+                  "usage: render-scene-session poll|close|timeout|fault|diagnostics|"
+                  "publish-failure|view-settlement|lighting-validation|geometry-storage|"
+                  "geometry-vulkan|geometry-d3d12|"
+                  "destroy-pending|fixed-work|detailed-work <shader directory> "
+                  "[test shader directory for fixed-work]");
     const std::string_view test(argv[1]);
     const std::filesystem::path directory(argv[2]);
-    const auto clear = Load(directory / "ClearSceneTable.orsc");
-    const auto scatter = Load(directory / "ScatterSceneTable.orsc");
-    const auto probe = Load(directory / "ProbeScene.orsc");
-    const SceneShaderArtifacts shaders{clear, scatter, probe};
+    test::SceneShaderFixture fixture(directory);
+    const auto shaders = fixture.Metadata();
     if (test == "poll")
     {
         CheckPoll(shaders);
@@ -703,14 +1004,57 @@ try
     }
     else if (test == "publish-failure")
     {
+        CheckPublicationDescriptors(shaders);
         CheckPublishFailureClassification(shaders);
     }
-    else if (test == "view-settlement" || test == "lighting-validation")
+    else if (test == "geometry-vulkan" || test == "geometry-d3d12")
     {
-        const auto geometry = Load(directory / "Geometry.orsc");
-        const auto composite = Load(directory / "Composite.orsc");
-        const SceneShaderArtifacts raster{clear, scatter, probe, geometry, composite};
-        if (test == "view-settlement")
+        const auto backend =
+            test == "geometry-vulkan" ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
+        auto instance = Take(rhi::Instance::Create({backend}));
+        const rhi::BindlessDesc bindless{256, 8};
+        auto selection =
+            rhi::SelectAdapters(Take(instance.EnumerateAdapters({.bindless = bindless})));
+        auto device = Take(rhi::CreateOnSelectedAdapter<rhi::Device>(
+            selection, "geometry visibility", [&](const rhi::AdapterId& adapter)
+            { return instance.CreateDevice(adapter, {.bindless = bindless}); }));
+        std::cout << test << ": " << device.GetAdapterInfo().name << '\n';
+        test::CheckGeometryVisibility(fixture.Detailed(fixture.Compact(fixture.Raster(shaders))),
+                                      device);
+        core::Require(!std::move(device).Shutdown(), "Could not close geometry visibility device");
+    }
+    else if (test == "view-settlement" || test == "lighting-validation" ||
+             test == "geometry-storage" || test == "fixed-work" || test == "detailed-work")
+    {
+        const auto raster = fixture.Raster(shaders);
+        if (test == "fixed-work" || test == "detailed-work")
+        {
+            auto programs = fixture.Compact(raster);
+            if (test == "fixed-work")
+            {
+                CheckFixedCoverage();
+                test::CheckSceneObservations(programs, argv[3]);
+                test::CheckFixedSettlement(raster, programs, argv[3]);
+            }
+            else
+            {
+                programs = fixture.Detailed(programs);
+                test::CheckDetailedBudget(programs);
+                test::CheckDetailedObservations(programs);
+                test::CheckDetailedSettlement(programs);
+            }
+        }
+        else if (test == "geometry-storage")
+        {
+            CheckStorageLimits(raster);
+            CheckDescriptorCapacity(raster);
+            CheckPermanentGeometryFailure(raster, false);
+            CheckPermanentGeometryFailure(raster, true);
+            CheckGeometryRetirement(raster, true);
+            CheckGeometryRetirement(raster, false);
+            test::CheckGeometryVisibility(fixture.Detailed(fixture.Compact(raster)));
+        }
+        else if (test == "view-settlement")
         {
             CheckViewSettlement(raster);
         }

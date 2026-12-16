@@ -18,6 +18,14 @@ namespace origo::hub
         constexpr float kFooterHeight = 53;
         constexpr float kPaneBottomInset = kFooterHeight + 19;
         constexpr float kActionHeight = 38;
+        constexpr float kLabelWidth = 120;
+        constexpr float kFieldGap = 6;
+        constexpr float kRowGap = 7;
+
+        float ItemBottom()
+        {
+            return ImGui::GetItemRectMax().y - ImGui::GetWindowPos().y + ImGui::GetScrollY();
+        }
 
         constexpr ImU32 kInk = IM_COL32(237, 241, 244, 255);
         constexpr ImU32 kMuted = IM_COL32(161, 173, 189, 255);
@@ -197,6 +205,8 @@ namespace origo::hub
         if (IsViewer(request.choice))
         {
             m_Draft.diagnostics = request.diagnostics;
+            m_Draft.work = request.work;
+            m_Draft.workCapacity = request.workCapacity;
         }
         if (request.choice == Choice::Courtyard)
         {
@@ -218,6 +228,11 @@ namespace origo::hub
         if (!IsViewer(request.choice))
         {
             request.diagnostics = false;
+            request.work = WorkMode::None;
+        }
+        if (request.work == WorkMode::None)
+        {
+            request.workCapacity.reset();
         }
         return request;
     }
@@ -288,6 +303,14 @@ namespace origo::hub
                 {
                     mode += std::format(" {}s", *favorite.animationTime);
                 }
+                // Lead with the work setting so a narrow sidebar cannot clip the capacity.
+                if (favorite.work != WorkMode::None)
+                {
+                    mode = std::format(
+                        "{}:{} / {}", favorite.work == WorkMode::Detailed ? "Detailed" : "Stats",
+                        favorite.workCapacity ? std::to_string(*favorite.workCapacity) : "auto",
+                        mode);
+                }
                 const auto label = std::format("{}{} / {}", reason.empty() ? "" : "! ", mode,
                                                BackendName(favorite.backend));
                 if (ImGui::Selectable(label.c_str(), favorite == Current(),
@@ -311,16 +334,16 @@ namespace origo::hub
         return launch;
     }
 
-    void HubUi::DeviceFields(float x, float width)
+    float HubUi::DeviceFields(float x, float width)
     {
         Label(x, 169, "App backend");
-        const float field = x + 120;
-        const float span = width - 120;
-        const float button = std::floor((span - 6) / 2);
+        const float field = x + kLabelWidth;
+        const float span = width - kLabelWidth;
+        const float button = std::floor((span - kFieldGap) / 2);
         for (const auto backend : {rhi::BackendKind::Vulkan, rhi::BackendKind::D3D12})
         {
             ImGui::SetCursorPos(
-                {field + (backend == rhi::BackendKind::Vulkan ? 0 : button + 6), 161});
+                {field + (backend == rhi::BackendKind::Vulkan ? 0 : button + kFieldGap), 161});
             const bool selected = backend == m_Draft.backend;
             ImGui::BeginDisabled(!Available(backend));
             if (OptionButton(BackendName(backend), button, selected))
@@ -336,10 +359,12 @@ namespace origo::hub
         }
 
         const bool console = IsConsole(m_Draft.choice);
-        Label(x, 211, console ? "Filter" : "Adapter");
+        const float adapterTop = ItemBottom() + 2 * kFieldGap;
+        Label(x, adapterTop + 8, console ? "Filter" : "Adapter");
         ImGui::BeginDisabled(!Available(m_Draft.backend));
-        ImGui::SetCursorPos({x + width - 78, 203});
-        if (ImGui::Button("Refresh", {78, 29}) ||
+        constexpr float kRefreshWidth = 78;
+        ImGui::SetCursorPos({x + width - kRefreshWidth, adapterTop});
+        if (ImGui::Button("Refresh", {kRefreshWidth, 29}) ||
             (Available(m_Draft.backend) && m_Draft.adapter && !m_Adapters))
         {
             m_Adapters = QueryAdapters(m_Draft.backend);
@@ -349,8 +374,9 @@ namespace origo::hub
         const auto* match = id && m_Adapters ? m_Adapters->Match(*id) : nullptr;
         const char* fallback = console ? "All adapters" : "Auto";
         const auto preview = match ? match->name : id ? rhi::FormatAdapterRequest(*id) : fallback;
-        ImGui::SetCursorPos({field, 203});
-        ImGui::SetNextItemWidth(span - 86);
+        const auto bottom = ItemBottom();
+        ImGui::SetCursorPos({field, adapterTop});
+        ImGui::SetNextItemWidth(span - kRefreshWidth - kFieldGap);
         if (ImGui::BeginCombo("##adapter", preview.c_str()))
         {
             if (!m_Adapters)
@@ -392,6 +418,64 @@ namespace origo::hub
             Hint(rhi::FormatAdapterRequest(*id));
         }
         ImGui::EndDisabled();
+        return std::max(bottom, adapterTop + ImGui::GetFrameHeight());
+    }
+
+    float HubUi::ViewerFields(float x, float width, float top)
+    {
+        Label(x, top + 8, "Geometry work");
+        const float button = std::floor((width - kLabelWidth - 2 * kFieldGap) / 3);
+        float left = x + kLabelWidth;
+        const auto option = [&](WorkMode mode, const char* title, const char* name)
+        {
+            ImGui::SetCursorPos({left, top});
+            if (OptionButton(title, button, m_Draft.work == mode))
+            {
+                m_Draft.work = mode;
+            }
+            RecordControl(name);
+            left += button + kFieldGap;
+        };
+        option(WorkMode::None, "None", "work-none");
+        option(WorkMode::Statistics, "Statistics", "work-statistics");
+        option(WorkMode::Detailed, "Detailed", "work-detailed");
+
+        ImGui::SetCursorPos({x, ItemBottom() + kRowGap});
+        ImGui::BeginDisabled(m_Background);
+        bool diagnostics = m_Background || m_Draft.diagnostics;
+        if (ImGui::Checkbox("Window diagnostics", &diagnostics))
+        {
+            m_Draft.diagnostics = diagnostics;
+        }
+        ImGui::EndDisabled();
+
+        if (m_Draft.work == WorkMode::None)
+        {
+            return ItemBottom();
+        }
+
+        ImGui::SameLine(0, 2 * kFieldGap);
+        bool automatic = !m_Draft.workCapacity;
+        if (ImGui::Checkbox("Auto capacity", &automatic))
+        {
+            if (automatic)
+            {
+                m_Draft.workCapacity.reset();
+            }
+            else
+            {
+                m_Draft.workCapacity = 0;
+            }
+        }
+        RecordControl("work-auto");
+        if (m_Draft.workCapacity)
+        {
+            ImGui::SameLine(0, 2 * kFieldGap);
+            ImGui::SetNextItemWidth(x + width - ImGui::GetCursorPosX());
+            ImGui::InputScalar("##capacity", ImGuiDataType_U32, &*m_Draft.workCapacity);
+            RecordControl("work-capacity");
+        }
+        return ItemBottom();
     }
 
     std::string HubUi::Validate(const Command& command)
@@ -549,22 +633,25 @@ namespace origo::hub
                                        : Title(m_Draft.choice),
               kInk, 25);
 
-        DeviceFields(x, span);
-        ImGui::SetCursorPos({x, 245});
+        const float optionsTop = DeviceFields(x, span) + 2 * kFieldGap;
+        float nextRow = optionsTop;
+        ImGui::SetCursorPos({x, optionsTop});
         if (m_Draft.choice == Choice::Courtyard)
         {
             ImGui::Checkbox("Pause at", &m_Paused);
             ImGui::BeginDisabled(!m_Paused);
-            ImGui::SetCursorPos({x + 120, 245});
-            ImGui::SetNextItemWidth(span - 120);
+            ImGui::SetCursorPos({x + kLabelWidth, optionsTop});
+            ImGui::SetNextItemWidth(span - kLabelWidth);
             ImGui::InputDouble("##seconds", &m_Seconds, 0.5, 5.0, "%.3f s");
             ImGui::EndDisabled();
+            nextRow = ItemBottom() + kRowGap;
         }
         else if (IsShot(m_Draft.choice))
         {
-            Label(x, 253, "Camera");
-            ImGui::SetCursorPos({x + 120, 245});
-            ImGui::SetNextItemWidth(span - 120);
+            Label(x, optionsTop + 8, "Camera");
+            ImGui::SetCursorPos({x + kLabelWidth, optionsTop});
+            ImGui::SetNextItemWidth(span - kLabelWidth);
+            nextRow = optionsTop + ImGui::GetFrameHeight() + kRowGap;
             if (ImGui::BeginCombo("##shot", Title(m_Shot)))
             {
                 for (const auto shot : {Choice::Overview, Choice::Reverse, Choice::ReverseEdited})
@@ -584,25 +671,19 @@ namespace origo::hub
                 RecordControl("camera");
             }
         }
+        float bottom = optionsTop + ImGui::GetFrameHeight();
         if (viewer)
         {
-            ImGui::SetCursorPos({x, m_Draft.choice == Choice::Fixture ? 245.0f : 285.0f});
-            ImGui::BeginDisabled(m_Background);
-            bool diagnostics = m_Background || m_Draft.diagnostics;
-            if (ImGui::Checkbox("Window diagnostics", &diagnostics))
-            {
-                m_Draft.diagnostics = diagnostics;
-            }
-            ImGui::EndDisabled();
+            bottom = ViewerFields(x, span, nextRow);
         }
         else if (console)
         {
-            const float button = std::floor((span - 12) / 3);
+            const float button = std::floor((span - 2 * kFieldGap) / 3);
             float left = x;
             for (const auto choice : {Choice::List, Choice::Interactive, Choice::Watch})
             {
                 const bool active = m_Console == choice;
-                ImGui::SetCursorPos({left, 245});
+                ImGui::SetCursorPos({left, optionsTop});
                 const char* label = choice == Choice::List    ? "List once"
                                     : choice == Choice::Watch ? "Watch"
                                                               : "Interactive";
@@ -611,12 +692,14 @@ namespace origo::hub
                     m_Console = m_Draft.choice = choice;
                 }
                 RecordControl(ConsoleMode(choice));
-                left += button + 6;
+                left += button + kFieldGap;
             }
             static const auto watchHelp =
                 std::format("Refresh every {} seconds. Press Ctrl+C in the console to cancel.",
                             kWatchInterval.count());
-            Label(x, 287,
+            const auto helpTop = ItemBottom() + 2 * kFieldGap;
+            bottom = helpTop + ImGui::GetTextLineHeight();
+            Label(x, helpTop,
                   m_Console == Choice::List ? "Print adapters to the console and return to Hub."
                   : m_Console == Choice::Watch
                       ? watchHelp.c_str()
@@ -624,7 +707,7 @@ namespace origo::hub
         }
         else
         {
-            Label(x, 255,
+            Label(x, optionsTop + 10,
                   m_Draft.choice == Choice::Clear ? "Red for one second, then cyan."
                   : m_Draft.choice == Choice::Triangle
                       ? "Draw the shader sample in its own window."
@@ -635,16 +718,21 @@ namespace origo::hub
         const auto command = MakeCommand(request, m_Background);
         const auto error = Validate(command);
         const auto preview = command.Preview();
-        draw.AddLine(At(x, 329), At(right, 329), kLine);
-        Label(x, 346, error.empty() ? "COMMAND" : "UNAVAILABLE", error.empty() ? kMuted : kGold);
-        ImGui::SetCursorPos({x, 370});
+        const float divider = bottom + 2 * kRowGap;
+        const float heading = divider + kRowGap;
+        const float previewTop = heading + ImGui::GetTextLineHeightWithSpacing();
+        draw.AddLine(At(x, divider), At(right, divider), kLine);
+        Label(x, heading, error.empty() ? "COMMAND" : "UNAVAILABLE",
+              error.empty() ? kMuted : kGold);
+        ImGui::SetCursorPos({x, previewTop});
         const auto& description = error.empty() ? preview : error;
         const float actionTop = height - kPaneBottomInset - 23 - kActionHeight;
-        draw.PushClipRect(At(x, 370), At(right, actionTop - 13), true);
-        draw.AddText(ImGui::GetFont(), 13, At(x, 370), error.empty() ? kInk : kGold,
+        const float previewBottom = actionTop - kFieldGap;
+        draw.PushClipRect(At(x, previewTop), At(right, previewBottom), true);
+        draw.AddText(ImGui::GetFont(), 13, At(x, previewTop), error.empty() ? kInk : kGold,
                      description.c_str(), nullptr, span);
         draw.PopClipRect();
-        ImGui::Dummy({span, 46});
+        ImGui::Dummy({span, std::max(1.0f, previewBottom - previewTop)});
         Hint(description);
 
         auto& favorites = m_Preferences.saved.favorites;

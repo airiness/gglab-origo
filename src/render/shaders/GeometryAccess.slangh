@@ -1,0 +1,211 @@
+#include "SceneLayout.h"
+#include "origo/shader/Bindless.slangh"
+
+// Directory contents are untrusted until the block and its generation have been checked.
+struct GeometryDirectoryEntry
+{
+    SceneAbi::GeometryRecord description;
+    SceneAbi::GeometryAddress address;
+};
+
+enum GeometryAddressStatus
+{
+    Valid,
+    GenerationMismatch,
+    InvalidAddress,
+    DirectoryOverlap,
+    BlockRange
+};
+
+struct ResolvedGeometry
+{
+    SceneAbi::GeometryRecord description;
+    SceneAbi::GeometryAddress address;
+};
+
+bool ReadGeometryDirectory(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instance,
+                           ByteAddressBuffer storage, uint sizeBytes,
+                           out GeometryDirectoryEntry entry)
+{
+    entry = (GeometryDirectoryEntry)0;
+    if (instance.geometrySlot >= scene.geometryCapacity ||
+        scene.geometryCapacity > sizeBytes / SceneAbi::kGeometryAddressStrideBytes)
+    {
+        return false;
+    }
+    let geometries =
+        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::GeometryRecord>(scene.geometries);
+    let geometry = geometries[instance.geometrySlot];
+    if (geometry.generation == 0 || geometry.generation != instance.geometryGeneration)
+    {
+        return false;
+    }
+
+    uint offset = instance.geometrySlot * SceneAbi::kGeometryAddressStrideBytes;
+    uint4 header = storage.Load4(offset);
+    uint4 streams = storage.Load4(offset + SceneAbi::kGeometryStreamsOffsetBytes);
+    entry.description = geometry;
+    entry.address.generation = header.x;
+    entry.address.blockBaseBytes = header.y;
+    entry.address.blockBytes = header.z;
+    entry.address.flags = header.w;
+    entry.address.positionOffsetBytes = streams.x;
+    entry.address.indexOffsetBytes = streams.y;
+    entry.address.normalOffsetBytes = streams.z;
+    entry.address.sectionOffsetBytes = streams.w;
+    return true;
+}
+
+GeometryAddressStatus ValidateGeometryAddress(SceneAbi::SceneRoot scene,
+                                              GeometryDirectoryEntry entry, uint sizeBytes,
+                                              out ResolvedGeometry resolved)
+{
+    resolved = (ResolvedGeometry)0;
+    let block = entry.address;
+    if (block.generation != entry.description.generation)
+    {
+        return GeometryAddressStatus.GenerationMismatch;
+    }
+    if ((block.flags & SceneAbi::kAddressValid) == 0)
+    {
+        return GeometryAddressStatus.InvalidAddress;
+    }
+    if (block.blockBaseBytes < scene.geometryCapacity * SceneAbi::kGeometryAddressStrideBytes)
+    {
+        return GeometryAddressStatus.DirectoryOverlap;
+    }
+    let alignmentMask = SceneAbi::kGeometryBlockAlignmentBytes - 1;
+    if (block.blockBaseBytes > sizeBytes || block.blockBytes == 0 ||
+        block.blockBytes > sizeBytes - block.blockBaseBytes ||
+        ((block.blockBaseBytes | block.blockBytes) & alignmentMask) != 0)
+    {
+        return GeometryAddressStatus.BlockRange;
+    }
+    resolved.description = entry.description;
+    resolved.address = block;
+    return GeometryAddressStatus.Valid;
+}
+
+bool ResolveGeometry(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instance,
+                     ByteAddressBuffer storage, uint sizeBytes, out ResolvedGeometry resolved)
+{
+    resolved = (ResolvedGeometry)0;
+    GeometryDirectoryEntry entry;
+    if (!ReadGeometryDirectory(scene, instance, storage, sizeBytes, entry))
+    {
+        return false;
+    }
+    return ValidateGeometryAddress(scene, entry, sizeBytes, resolved) ==
+           GeometryAddressStatus.Valid;
+}
+
+bool ElementAddress(SceneAbi::GeometryAddress block, uint offset, uint element, uint stride,
+                    out uint absolute)
+{
+    absolute = 0;
+    if (offset % SceneAbi::kGeometryWordBytes != 0 || offset > block.blockBytes ||
+        element >= (block.blockBytes - offset) / stride)
+    {
+        return false;
+    }
+    absolute = block.blockBaseBytes + offset + element * stride;
+    return true;
+}
+
+bool LoadSection(ByteAddressBuffer storage, ResolvedGeometry geometry, uint section,
+                 out uint2 range)
+{
+    range = uint2(0);
+    uint offset;
+    if (section >= geometry.description.sectionCount ||
+        !ElementAddress(geometry.address, geometry.address.sectionOffsetBytes, section,
+                        SceneAbi::kGeometrySectionStrideBytes, offset))
+    {
+        return false;
+    }
+    range = storage.Load2(offset);
+    return range.y != 0 && range.x <= geometry.description.triangleCount &&
+           range.y <= geometry.description.triangleCount - range.x;
+}
+
+// The final corner must fit before forming even the first index address.
+static const uint kLastAddressableTriangle =
+    (0xffffffffu - (SceneAbi::kTriangleCorners - 1)) / SceneAbi::kTriangleCorners;
+
+bool LoadIndex(ByteAddressBuffer storage, ResolvedGeometry geometry, uint corner, out uint index)
+{
+    index = 0;
+    uint offset;
+    if (corner / SceneAbi::kTriangleCorners >= geometry.description.triangleCount ||
+        !ElementAddress(geometry.address, geometry.address.indexOffsetBytes, corner,
+                        SceneAbi::kGeometryIndexStrideBytes, offset))
+    {
+        return false;
+    }
+    index = storage.Load(offset);
+    return index < geometry.description.vertexCount;
+}
+
+bool LoadPosition(ByteAddressBuffer storage, ResolvedGeometry geometry, uint index,
+                  out float3 value)
+{
+    value = float3(0);
+    uint offset;
+    if (index >= geometry.description.vertexCount ||
+        !ElementAddress(geometry.address, geometry.address.positionOffsetBytes, index,
+                        SceneAbi::kGeometryVectorStrideBytes, offset))
+    {
+        return false;
+    }
+    value = asfloat(storage.Load3(offset));
+    return true;
+}
+
+bool LoadNormal(ByteAddressBuffer storage, ResolvedGeometry geometry, uint index, out float3 value)
+{
+    value = float3(0);
+    uint offset;
+    if ((geometry.address.flags & SceneAbi::kAddressHasNormals) == 0 ||
+        index >= geometry.description.vertexCount ||
+        !ElementAddress(geometry.address, geometry.address.normalOffsetBytes, index,
+                        SceneAbi::kGeometryVectorStrideBytes, offset))
+    {
+        return false;
+    }
+    value = asfloat(storage.Load3(offset));
+    return true;
+}
+
+bool ResolveMaterial(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instance, uint section,
+                     out uint mapSlot, out uint slot, out SceneAbi::MaterialRecord material)
+{
+    mapSlot = 0;
+    slot = 0;
+    material = (SceneAbi::MaterialRecord)0;
+    if (instance.materialMapBase > scene.materialMapCapacity ||
+        section >= scene.materialMapCapacity - instance.materialMapBase)
+    {
+        return false;
+    }
+    let maps = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::MaterialMapRecord>(
+        scene.materialMaps);
+    // Several slots can name the same material. Report the exact index used for the load.
+    mapSlot = instance.materialMapBase + section;
+    let mapping = maps[mapSlot];
+    if (mapping.materialSlot >= scene.materialCapacity)
+    {
+        return false;
+    }
+    let materials =
+        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::MaterialRecord>(scene.materials);
+    slot = mapping.materialSlot;
+    material = materials[slot];
+    return material.generation != 0 && material.generation == mapping.materialGeneration;
+}
+
+bool ResolveMaterial(SceneAbi::SceneRoot scene, SceneAbi::InstanceRecord instance, uint section,
+                     out uint slot, out SceneAbi::MaterialRecord material)
+{
+    uint mapSlot;
+    return ResolveMaterial(scene, instance, section, mapSlot, slot, material);
+}

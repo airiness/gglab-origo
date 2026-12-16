@@ -28,9 +28,35 @@ struct OrigoSharedAttribute
 namespace SceneAbi
 {
     static const ORIGO_SCENE_UINT kTableGroupSize = 64;
+    static const ORIGO_SCENE_UINT kGeometryClearGroupSize = 64;
+    static const ORIGO_SCENE_UINT kWorkGroupSize = 64;
     static const ORIGO_SCENE_UINT kRasterEnabled = 1;
-    static const ORIGO_SCENE_UINT kGeometryHasData = 1;
-    static const ORIGO_SCENE_UINT kGeometryHasNormals = 2;
+    static const ORIGO_SCENE_UINT kAddressValid = 1;
+    static const ORIGO_SCENE_UINT kAddressHasNormals = 2;
+
+    static const ORIGO_SCENE_UINT kWorkUnwritten = 0;
+    static const ORIGO_SCENE_UINT kWorkSuccess = 1;
+    static const ORIGO_SCENE_UINT kWorkDirectoryGeneration = 2;
+    static const ORIGO_SCENE_UINT kWorkInvalidAddress = 3;
+    static const ORIGO_SCENE_UINT kWorkDirectoryOverlap = 4;
+    static const ORIGO_SCENE_UINT kWorkPositionRange = 5;
+    static const ORIGO_SCENE_UINT kWorkSectionRange = 6;
+    static const ORIGO_SCENE_UINT kWorkInvalidInstance = 7;
+    static const ORIGO_SCENE_UINT kWorkInvalidGeometry = 8;
+    static const ORIGO_SCENE_UINT kWorkBlockRange = 9;
+    static const ORIGO_SCENE_UINT kWorkInvalidMaterial = 10;
+    static const ORIGO_SCENE_UINT kWorkIndexRange = 11;
+    static const ORIGO_SCENE_UINT kWorkNonFinitePosition = 12;
+
+    // Byte layout of the raw geometry view. The directory precedes aligned mesh blocks.
+    static const ORIGO_SCENE_UINT kGeometryAddressStrideBytes = 32;
+    static const ORIGO_SCENE_UINT kGeometryStreamsOffsetBytes = 16;
+    static const ORIGO_SCENE_UINT kGeometryBlockAlignmentBytes = 16;
+    static const ORIGO_SCENE_UINT kGeometryWordBytes = 4;
+    static const ORIGO_SCENE_UINT kGeometrySectionStrideBytes = 2 * kGeometryWordBytes;
+    static const ORIGO_SCENE_UINT kGeometryVectorStrideBytes = 3 * kGeometryWordBytes;
+    static const ORIGO_SCENE_UINT kGeometryIndexStrideBytes = kGeometryWordBytes;
+    static const ORIGO_SCENE_UINT kTriangleCorners = 3;
 
     ORIGO_SCENE_SHARED(InstanceRecord)
     {
@@ -53,10 +79,80 @@ namespace SceneAbi
         ORIGO_SCENE_UINT sectionCount;
         ORIGO_SCENE_FLOAT4 boundsMin;
         ORIGO_SCENE_FLOAT4 boundsMax;
+    };
+
+    ORIGO_SCENE_SHARED(WorkItem)
+    {
+        ORIGO_SCENE_UINT instanceSlot;
+        ORIGO_SCENE_UINT sectionIndex;
+        ORIGO_SCENE_UINT instanceGeneration;
+        ORIGO_SCENE_UINT geometryGeneration;
+    };
+
+    ORIGO_SCENE_SHARED(WorkCounts)
+    {
+        ORIGO_SCENE_UINT testedInstances;
+        ORIGO_SCENE_UINT passedInstances;
+        ORIGO_SCENE_UINT requestedCount;
+        ORIGO_SCENE_UINT invalidInputs;
+    };
+
+    ORIGO_SCENE_SHARED(WorkBucket)
+    {
+        ORIGO_SCENE_UINT requestedCount;
+        ORIGO_SCENE_UINT effectiveCount;
+        ORIGO_SCENE_UINT droppedCount;
+        ORIGO_SCENE_UINT overflow;
+    };
+
+    ORIGO_SCENE_SHARED(WorkDiagnostics)
+    {
+        ORIGO_SCENE_UINT numericFallbacks;
+        ORIGO_SCENE_UINT invalidWorkItems;
+        ORIGO_SCENE_UINT observedSequenceLow;
+        ORIGO_SCENE_UINT observedSequenceHigh;
+    };
+
+    ORIGO_SCENE_SHARED(WorkCheck)
+    {
+        ORIGO_SCENE_UINT instanceSlot;
+        ORIGO_SCENE_UINT instanceGeneration;
+        ORIGO_SCENE_UINT sectionIndex;
+        ORIGO_SCENE_UINT mapSlot;
+        ORIGO_SCENE_UINT geometrySlot;
+        ORIGO_SCENE_UINT geometryGeneration;
+        ORIGO_SCENE_UINT materialSlot;
+        ORIGO_SCENE_UINT materialGeneration;
+        ORIGO_SCENE_UINT firstTriangle;
+        ORIGO_SCENE_UINT triangleCount;
+        ORIGO_SCENE_UINT index0;
+        ORIGO_SCENE_UINT index1;
+        ORIGO_SCENE_UINT index2;
+        ORIGO_SCENE_UINT status;
+        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT padding1;
+        ORIGO_SCENE_FLOAT4 localPosition;
+        ORIGO_SCENE_FLOAT4 worldPosition;
+    };
+
+    ORIGO_SCENE_SHARED(GeometryAddress)
+    {
+        ORIGO_SCENE_UINT generation;
+        ORIGO_SCENE_UINT blockBaseBytes;
+        ORIGO_SCENE_UINT blockBytes;
+        ORIGO_SCENE_UINT flags;
         ORIGO_SCENE_UINT positionOffsetBytes;
         ORIGO_SCENE_UINT indexOffsetBytes;
         ORIGO_SCENE_UINT normalOffsetBytes;
-        ORIGO_SCENE_UINT flags;
+        ORIGO_SCENE_UINT sectionOffsetBytes;
+    };
+
+    ORIGO_SCENE_SHARED(GeometryClearRecord)
+    {
+        ORIGO_SCENE_UINT x;
+        ORIGO_SCENE_UINT y;
+        ORIGO_SCENE_UINT z;
+        ORIGO_SCENE_UINT w;
     };
 
     ORIGO_SCENE_SHARED(MaterialRecord)
@@ -116,6 +212,62 @@ namespace SceneAbi
         ORIGO_SCENE_UINT padding1;
     };
 
+    ORIGO_SCENE_SHARED(FixedWorkIndices)
+    {
+        ORIGO_SCENE_UINT output;
+        ORIGO_SCENE_UINT frustumCulling;
+        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT padding1;
+    };
+
+    ORIGO_SCENE_SHARED(ClearCompactIndices)
+    {
+        ORIGO_SCENE_UINT items;
+        ORIGO_SCENE_UINT counts;
+        ORIGO_SCENE_UINT diagnostics;
+        ORIGO_SCENE_UINT capacity;
+    };
+
+    ORIGO_SCENE_SHARED(AppendWorkIndices)
+    {
+        ORIGO_SCENE_UINT items;
+        ORIGO_SCENE_UINT counts;
+        ORIGO_SCENE_UINT diagnostics;
+        ORIGO_SCENE_UINT frustumCulling;
+        ORIGO_SCENE_UINT capacity;
+        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT padding1;
+        ORIGO_SCENE_UINT padding2;
+    };
+
+    ORIGO_SCENE_SHARED(FinalizeWorkIndices)
+    {
+        ORIGO_SCENE_UINT counts;
+        ORIGO_SCENE_UINT bucket;
+        ORIGO_SCENE_UINT capacity;
+        ORIGO_SCENE_UINT padding;
+    };
+
+    ORIGO_SCENE_SHARED(ClearWorkChecksIndices)
+    {
+        ORIGO_SCENE_UINT checks;
+        ORIGO_SCENE_UINT capacity;
+        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT padding1;
+    };
+
+    ORIGO_SCENE_SHARED(ConsumeWorkIndices)
+    {
+        ORIGO_SCENE_UINT geometryData;
+        ORIGO_SCENE_UINT items;
+        ORIGO_SCENE_UINT bucket;
+        ORIGO_SCENE_UINT checks;
+        ORIGO_SCENE_UINT diagnostics;
+        ORIGO_SCENE_UINT capacity;
+        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT padding1;
+    };
+
     ORIGO_SCENE_SHARED(SceneViewConstants)
     {
         SceneRoot scene;
@@ -123,7 +275,7 @@ namespace SceneAbi
         ORIGO_SCENE_FLOAT4 lightDirectionIntensity;
         ORIGO_SCENE_FLOAT ambientLight;
         ORIGO_SCENE_UINT lightEnabled;
-        ORIGO_SCENE_UINT padding0;
+        ORIGO_SCENE_UINT geometryStorageBytes;
         ORIGO_SCENE_UINT padding1;
     };
 

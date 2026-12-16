@@ -48,7 +48,7 @@ namespace origo::viewer
 
     ViewerScene ViewerScene::CreateFixture(bool withGeometry)
     {
-        auto scene = Take(render::RenderScene::Create({2, 1, 2, 4}));
+        auto scene = Take(render::RenderScene::Create({2, 1, 2, kFixtureMapCapacity}));
         const auto red = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
         const auto green = Take(scene.CreateMaterial({{0, 1, 0, 1}}));
         const std::array sections{render::GeometrySection{0, 1, red},

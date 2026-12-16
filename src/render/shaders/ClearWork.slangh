@@ -1,0 +1,13 @@
+#include "SceneLayout.h"
+#include "origo/shader/Bindless.slangh"
+
+bool ClearWorkElement<T>(uint index, uint capacity, uint table, T zero)
+{
+    if (index >= capacity)
+    {
+        return false;
+    }
+    let output = OrigoBindless::ResolveStructuredUavUniform<T>(table);
+    output[index] = zero;
+    return true;
+}

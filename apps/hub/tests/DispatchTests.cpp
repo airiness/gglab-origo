@@ -47,6 +47,32 @@ namespace origo::hub
                 check(Choice::ReverseEdited, viewer + " --courtyard-shot reverse-edited");
                 request.diagnostics = true;
                 check(Choice::Fixture, viewer + " --raster-fixture --window-diagnostics");
+                request.work = WorkMode::Statistics;
+                check(Choice::Fixture, viewer + " --raster-fixture --geometry-work auto"
+                                                " --window-diagnostics");
+                request.workCapacity = 0;
+                check(Choice::Overview, viewer + " --courtyard-shot overview --geometry-work 0"
+                                                 " --window-diagnostics");
+                request.work = WorkMode::Detailed;
+                request.workCapacity = 8;
+                check(Choice::Reverse, viewer +
+                                           " --courtyard-shot reverse --geometry-work detailed:8"
+                                           " --window-diagnostics");
+                request.choice = Choice::Fixture;
+                Require(MakeCommand(request).Error().find("limit of 4") != std::string::npos,
+                        "Switching to the fixture accepted a courtyard-only capacity");
+                request.workCapacity = 4;
+                check(Choice::Fixture, viewer + " --raster-fixture --geometry-work detailed:4"
+                                                " --window-diagnostics");
+                request.animationTime = 0;
+                request.choice = Choice::Courtyard;
+                request.workCapacity = 26;
+                Require(MakeCommand(request).Error().find("limit of 25") != std::string::npos,
+                        "Oversized courtyard request accepted");
+                request.workCapacity.reset();
+                check(Choice::Courtyard, viewer +
+                                             " --courtyard --animation-time 0"
+                                             " --geometry-work detailed:auto --window-diagnostics");
                 check(Choice::Clear, sandbox);
                 request.choice = Choice::Triangle;
                 Require(MakeCommand(request).Preview() == sandbox + " --draw-triangle",
@@ -115,18 +141,35 @@ namespace origo::hub
                     "invalid first launch");
             preferences.saved.last = {Choice::Courtyard, Backend::Vulkan, rhi::AdapterUuid{5}, 2.75,
                                       true};
+            preferences.saved.last.work = WorkMode::Detailed;
+            preferences.saved.last.workCapacity = 0;
             preferences.saved.otherAdapter = rhi::AdapterLuid{7};
             preferences.saved.favorites = {{Choice::Menu, Backend::D3D12},
                                            preferences.saved.last,
                                            {Choice::List},
                                            {Choice::Interactive},
                                            {Choice::Watch}};
+            preferences.saved.favorites.push_back(
+                {.choice = Choice::Overview, .work = WorkMode::Statistics});
             preferences.Save();
             Require(Preferences(dir).saved == preferences.saved, "settings lost fields");
             preferences.saved.last = {Choice::ReverseEdited, Backend::D3D12, rhi::AdapterLuid{3}};
+            preferences.saved.last.work = WorkMode::Detailed;
             preferences.Save();
             Require(preferences.warning.empty() && Preferences(dir).saved == preferences.saved,
                     "could not replace a previous file");
+            for (const auto* option : {R"("geometryWork":"other")", R"("workCapacity":0)",
+                                       R"("geometryWork":"detailed","workCapacity":-1)",
+                                       R"("geometryWork":"statistics","workCapacity":4294967296)"})
+            {
+                std::ofstream(path)
+                    << R"({"version":1,"otherAdapter":"auto","favorites":[],)"
+                    << R"("last":{"mode":"overview","adapter":"auto","backend":"Vulkan",)" << option
+                    << "}}";
+                Preferences ignored(dir);
+                Require(!ignored.warning.empty() && !ignored.writable,
+                        "bad geometry work settings accepted");
+            }
             for (const auto* invalid : {"{", R"({"version":9})", R"({"version":1,"last":{}})"})
             {
                 std::ofstream(path) << invalid;

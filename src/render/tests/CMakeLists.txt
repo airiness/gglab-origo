@@ -6,6 +6,9 @@ origo_source_tree(render-consumer .)
 add_test(NAME use-render-scene COMMAND render-consumer)
 
 add_executable(render-scene-editing
+    consumer/GeometryResidencyTests.cpp
+    consumer/GeometryFixture.h
+    consumer/GeometryStorageTests.cpp
     consumer/SceneEditing.cpp
     consumer/SceneGeometryTests.cpp
     consumer/ScenePublicationTests.cpp
@@ -24,12 +27,23 @@ add_test(NAME freeze-render-scene-edits COMMAND render-scene-editing freeze)
 add_test(NAME retire-render-scene-ranges COMMAND render-scene-editing ranges)
 add_test(NAME recycle-render-scene-slots COMMAND render-scene-editing slots)
 add_test(NAME plan-render-scene-storage COMMAND render-scene-editing storage)
+add_test(NAME pack-render-scene-geometry COMMAND render-scene-editing packing)
+add_test(NAME retire-render-scene-geometry COMMAND render-scene-editing residency)
+add_test(NAME resolve-render-scene-geometry COMMAND render-scene-editing addressing)
 
 get_target_property(sceneShaderHeaders origo_render ORIGO_SHADER_GENERATED_DIRECTORY)
 if(sceneShaderHeaders)
     get_target_property(sceneShaderDeploy origo_render ORIGO_SHADER_DEPLOY_DIRECTORY)
     get_target_property(sceneShaderProfiles origo_shader ORIGO_SHADER_PROFILES)
-    add_executable(render-scene-shaders SceneShaderTests.cpp)
+    add_executable(render-scene-shaders SceneShaderTests.cpp shaders/TableReadbackLayout.h
+        shaders/GeometryProbeLayout.h shaders/FixedWorkLayout.h)
+    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    target_sources(render-scene-shaders PRIVATE support/check_work_access.py)
+    add_test(NAME verify-render-scene-work-access COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/support/check_work_access.py")
+    origo_add_shaders(render-scene-shaders MANIFEST shaders/programs.json)
+    get_target_property(sceneTestShaderDeploy render-scene-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
+    get_target_property(sceneTestShaderHeaders render-scene-shaders ORIGO_SHADER_GENERATED_DIRECTORY)
     target_include_directories(render-scene-shaders PRIVATE .. "${sceneShaderHeaders}"
         "${CMAKE_CURRENT_SOURCE_DIR}/../shaders")
     target_link_libraries(render-scene-shaders PRIVATE origo::render origo::shader)
@@ -39,20 +53,52 @@ if(sceneShaderHeaders)
     origo_source_tree(render-scene-shaders .)
     foreach(profile IN LISTS sceneShaderProfiles)
         add_test(NAME reflect-render-scene-${profile} COMMAND render-scene-shaders
-            "${sceneShaderDeploy}/SceneShaders" "${profile}")
+            "${sceneShaderDeploy}/SceneShaders" "${profile}" "${sceneTestShaderDeploy}/SceneTestShaders")
     endforeach()
 else()
-    origo_exclude_sources(SceneShaderTests.cpp)
+    origo_exclude_sources(support/check_work_access.py SceneShaderTests.cpp shaders/programs.json shaders/ReadSceneTableWords.slang
+        shaders/TableReadbackLayout.h shaders/GeometryProbeLayout.h shaders/ProbeGeometry.slang
+        shaders/FixedWorkLayout.h shaders/BuildFixedWork.slang shaders/ClearFixedWork.slang
+        shaders/ClearCompactWork.slang shaders/AppendWork.slang
+        shaders/ClearWorkChecks.slang shaders/ConsumeWork.slang)
+endif()
+
+if(TARGET origo_render_session)
+    add_library(origo_render_work_test_support STATIC FixedWorkFixture.cpp FrustumReference.cpp
+        CompactWorkReference.cpp WorkReservations.cpp WorkEvidence.cpp WorkEvidence.h
+        WorkPrograms.cpp WorkPrograms.h SceneShaderFixture.h
+        ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
+        BufferDependency.cpp BufferDependency.h WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_work.py)
+    target_sources(origo_render_work_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
+        FILES support/include/origo/render/test/WorkBudget.h
+              support/include/origo/render/test/FixedWorkFixture.h
+              support/include/origo/render/test/FrustumReference.h)
+    target_include_directories(origo_render_work_test_support PRIVATE .. "${sceneTestShaderHeaders}" shaders)
+    target_link_libraries(origo_render_work_test_support PUBLIC origo::render_session PRIVATE origo::shader)
+    add_dependencies(origo_render_work_test_support render-scene-shaders-deploy)
+    origo_set_msvc_options(origo_render_work_test_support)
+    set_property(TARGET origo_render_work_test_support PROPERTY FOLDER "Tests/Render")
+    origo_source_tree(origo_render_work_test_support .)
+else()
+    origo_exclude_sources(FixedWorkFixture.cpp FrustumReference.cpp CompactWorkReference.cpp WorkReservations.cpp
+        WorkEvidence.cpp WorkEvidence.h
+        WorkPrograms.cpp WorkPrograms.h BufferDependency.cpp BufferDependency.h
+        WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_work.py
+        ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
+        support/include/origo/render/test/FrustumReference.h
+        support/include/origo/render/test/WorkBudget.h
+        support/include/origo/render/test/FixedWorkFixture.h)
 endif()
 
 if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergraph)
-    add_executable(render-scene-gpu SceneGpuTests.cpp shaders/TableReadbackLayout.h)
-    target_include_directories(render-scene-gpu PRIVATE ..)
+    add_executable(render-scene-gpu SceneGpuTests.cpp GeometryProbe.cpp GeometryProbe.h
+        FrustumTests.cpp FrustumTests.h CompactWorkTests.cpp CompactWorkTests.h
+        DetailedWorkTests.cpp DetailedWorkTests.h
+        consumer/GeometryFixture.h shaders/GeometryProbeLayout.h shaders/TableReadbackLayout.h)
+    target_include_directories(render-scene-gpu PRIVATE .. "${sceneTestShaderHeaders}" shaders)
     target_link_libraries(render-scene-gpu PRIVATE
-        origo::render origo::rendergraph origo::shader origo_rhi_result_test_support)
-    add_dependencies(render-scene-gpu origo_render-deploy)
-    origo_add_shaders(render-scene-gpu MANIFEST shaders/programs.json)
-    get_target_property(sceneTestShaderDeploy render-scene-gpu ORIGO_SHADER_DEPLOY_DIRECTORY)
+        origo_render_work_test_support origo::rendergraph origo::shader origo_rhi_result_test_support)
+    add_dependencies(render-scene-gpu origo_render-deploy render-scene-shaders-deploy)
     origo_set_msvc_options(render-scene-gpu)
     set_property(TARGET render-scene-gpu PROPERTY FOLDER "Tests/Render")
     if(ORIGO_ENABLE_D3D12)
@@ -64,14 +110,23 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
         target_link_libraries(render-scene-gpu PRIVATE origo_rhi_test_support)
         target_compile_definitions(render-scene-gpu PRIVATE ORIGO_SCENE_FAKE_TESTS=1)
         add_test(NAME settle-render-scene-work COMMAND render-scene-gpu fake
-            "${sceneShaderDeploy}/SceneShaders")
+            "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
     endif()
 
     origo_get_shader_backends(sceneShaderBackends "${sceneShaderProfiles}")
+    get_target_property(shaderc origo_render ORIGO_SHADERC_COMMAND)
+    foreach(backend IN LISTS sceneShaderBackends)
+        add_test(NAME reject-render-scene-consumer-${backend} COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/support/invalid_work.py" "${shaderc}" "$<CONFIG>"
+            "$<SHELL_PATH:$<TARGET_FILE:render-scene-gpu>>" "${backend}"
+            "${sceneShaderDeploy}/SceneShaders")
+        set_tests_properties(reject-render-scene-consumer-${backend} PROPERTIES TIMEOUT 240)
+    endforeach()
     if("vulkan" IN_LIST sceneShaderBackends)
         add_test(NAME publish-render-scene-vulkan COMMAND render-scene-gpu vulkan
             "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
-        set_tests_properties(publish-render-scene-vulkan PROPERTIES TIMEOUT 45
+        set_tests_properties(publish-render-scene-vulkan PROPERTIES TIMEOUT 45)
+        set_tests_properties(publish-render-scene-vulkan reject-render-scene-consumer-vulkan PROPERTIES
             ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
             FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
     endif()
@@ -82,26 +137,68 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
             "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
         set_tests_properties(publish-render-scene-d3d12 PROPERTIES TIMEOUT 45)
         if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
-            set_tests_properties(publish-render-scene-d3d12 PROPERTIES
+            set_tests_properties(publish-render-scene-d3d12 reject-render-scene-consumer-d3d12 PROPERTIES
                 ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
                 FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
         endif()
     endif()
 else()
-    origo_exclude_sources(SceneGpuTests.cpp shaders/programs.json shaders/ReadSceneTableWords.slang
-        shaders/TableReadbackLayout.h)
+    origo_exclude_sources(SceneGpuTests.cpp GeometryProbe.cpp GeometryProbe.h
+        FrustumTests.cpp FrustumTests.h CompactWorkTests.cpp CompactWorkTests.h
+        DetailedWorkTests.cpp DetailedWorkTests.h)
 endif()
 
-if(TARGET origo_render_session AND TARGET origo_rhi_test_support
-        AND "spirv_1_6" IN_LIST sceneShaderProfiles)
-    add_executable(render-scene-session SceneSessionTests.cpp)
+if(TARGET origo_render_session AND TARGET origo_rhi_test_support)
+    add_executable(render-scene-session SceneSessionTests.cpp SceneObservationTests.cpp
+        SceneObservationTests.h DetailedBudgetTests.cpp DetailedBudgetTests.h
+        GeometryVisibilityTests.cpp GeometryVisibilityTests.h
+        DetailedObservationTests.cpp DetailedObservationTests.h
+        WorkSettlementTests.cpp WorkSettlementTests.h SceneCancellation.h WorkReadbackScript.h
+        WorkDispatchChecks.cpp WorkDispatchChecks.h
+        WorkBarrierTests.cpp WorkBarrierTests.h WorkReadbackIds.h consumer/GeometryFixture.h)
     target_include_directories(render-scene-session PRIVATE ..)
-    target_link_libraries(render-scene-session PRIVATE origo::render_session origo::shader
+    target_link_libraries(render-scene-session PRIVATE origo_render_work_test_support origo::shader
         origo_rhi_test_support)
     add_dependencies(render-scene-session origo_render-deploy)
     origo_set_msvc_options(render-scene-session)
     set_property(TARGET render-scene-session PROPERTY FOLDER "Tests/Render")
     origo_source_tree(render-scene-session .)
+    if(WIN32)
+        if(ORIGO_ENABLE_D3D12)
+            origo_deploy_agility_sdk(render-scene-session)
+        endif()
+        foreach(backend IN LISTS sceneShaderBackends)
+            set(visibilityTest "check-render-scene-geometry-visibility-${backend}")
+            add_test(NAME ${visibilityTest} COMMAND "${CMAKE_COMMAND}" -E env
+                "$<SHELL_PATH:$<TARGET_FILE:render-scene-session>>" "geometry-${backend}"
+                "${sceneShaderDeploy}/SceneShaders")
+            set(badVisibilityTest "reject-render-scene-geometry-visibility-${backend}")
+            add_test(NAME ${badVisibilityTest} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/support/invalid_work.py" --visibility "${shaderc}" "$<CONFIG>"
+                "$<SHELL_PATH:$<TARGET_FILE:render-scene-session>>" "${backend}"
+                "${sceneShaderDeploy}/SceneShaders")
+            set_tests_properties(${visibilityTest} PROPERTIES LABELS "gpu" TIMEOUT 45)
+            set_tests_properties(${badVisibilityTest} PROPERTIES LABELS "gpu" TIMEOUT 180)
+            foreach(property IN ITEMS ENVIRONMENT FAIL_REGULAR_EXPRESSION)
+                get_test_property(publish-render-scene-${backend} ${property} validation)
+                if(validation)
+                    set_tests_properties(${visibilityTest} ${badVisibilityTest} PROPERTIES ${property} "${validation}")
+                endif()
+            endforeach()
+        endforeach()
+    endif()
+else()
+    origo_exclude_sources(SceneSessionTests.cpp SceneObservationTests.cpp SceneObservationTests.h
+        DetailedBudgetTests.cpp DetailedBudgetTests.h
+        GeometryVisibilityTests.cpp GeometryVisibilityTests.h
+        DetailedObservationTests.cpp DetailedObservationTests.h
+        WorkSettlementTests.cpp WorkSettlementTests.h SceneCancellation.h WorkReadbackScript.h
+        WorkDispatchChecks.cpp WorkDispatchChecks.h
+        WorkBarrierTests.cpp WorkBarrierTests.h WorkReadbackIds.h)
+endif()
+
+# Only the scripted adapter requires Vulkan shader containers.
+if(TARGET render-scene-session AND "spirv_1_6" IN_LIST sceneShaderProfiles)
     foreach(case IN ITEMS poll close timeout fault)
         add_test(NAME settle-render-scene-session-${case} COMMAND render-scene-session ${case}
             "${sceneShaderDeploy}/SceneShaders")
@@ -110,6 +207,12 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
         "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME classify-render-scene-session-publish-failure
         COMMAND render-scene-session publish-failure "${sceneShaderDeploy}/SceneShaders")
+    add_test(NAME settle-render-scene-geometry-storage
+        COMMAND render-scene-session geometry-storage "${sceneShaderDeploy}/SceneShaders")
+    add_test(NAME settle-fixed-geometry-work COMMAND render-scene-session fixed-work
+        "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
+    add_test(NAME settle-render-scene-detailed-work COMMAND render-scene-session detailed-work
+        "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME settle-render-scene-view
         COMMAND render-scene-session view-settlement "${sceneShaderDeploy}/SceneShaders")
     add_test(NAME validate-render-scene-lighting
@@ -120,21 +223,22 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support
             -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckSceneSessionDestruction.cmake"
         CONFIGURATIONS Debug Develop)
     if(WIN32)
-        add_executable(render-scene-session-allocation SceneSessionAllocationTests.cpp)
+        add_executable(render-scene-session-allocation SceneSessionAllocationTests.cpp WorkReadbackIds.h
+            WorkReadbackScript.h consumer/GeometryFixture.h)
         target_include_directories(render-scene-session-allocation PRIVATE ..)
-        target_link_libraries(render-scene-session-allocation PRIVATE origo::render_session
+        target_link_libraries(render-scene-session-allocation PRIVATE origo_render_work_test_support
             origo::shader origo_rhi_test_support)
         add_dependencies(render-scene-session-allocation origo_render-deploy)
         origo_set_msvc_options(render-scene-session-allocation)
         set_property(TARGET render-scene-session-allocation PROPERTY FOLDER "Tests/Render")
         origo_source_tree(render-scene-session-allocation .)
         add_test(NAME handoff-render-scene-submission-without-allocation
-            COMMAND render-scene-session-allocation "${sceneShaderDeploy}/SceneShaders")
-    else()
-        origo_exclude_sources(SceneSessionAllocationTests.cpp)
+            COMMAND render-scene-session-allocation "${sceneShaderDeploy}/SceneShaders"
+                "${sceneTestShaderDeploy}/SceneTestShaders")
     endif()
-else()
-    origo_exclude_sources(SceneSessionTests.cpp SceneSessionAllocationTests.cpp)
+endif()
+if(NOT TARGET render-scene-session-allocation)
+    origo_exclude_sources(SceneSessionAllocationTests.cpp)
 endif()
 
 if(TARGET origo_rendergraph AND TARGET origo_rhi_test_support)

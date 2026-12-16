@@ -1,0 +1,115 @@
+#pragma once
+
+#include "FloatBits.slangh"
+
+namespace ObjectFrustum
+{
+    enum Decision
+    {
+        Keep,
+        Reject,
+        Fallback
+    };
+
+    // Inspect the stored bits before any arithmetic that could flush an input to zero.
+    bool InRange(float4 value, uint upper)
+    {
+        let bits = FloatBits::Magnitude(value);
+        static const uint kMinimum = (127u - 96u) << 23;
+        return all((bits == 0) | (bits >= kMinimum)) && all(bits <= upper);
+    }
+
+    float PowerOfTwo(int exponent)
+    {
+        return asfloat(uint(127 + exponent) << 23);
+    }
+
+    Decision TestPlanes(float4x4 worldToClip, float4x4 objectToWorld, float3 boundsMin,
+                        float3 boundsMax, uint order[5])
+    {
+        // Nonzero inputs start at 2^-96, so even cancelling row entries differ by at
+        // least 2^-119 or exactly zero. In particular a lost plane coefficient cannot
+        // subsequently be amplified by an arbitrarily large object transform.
+        static const uint kMaxFactor = (127u + 32u) << 23;
+        if (!InRange(float4(boundsMin, 1), kMaxFactor) ||
+            !InRange(float4(boundsMax, 1), kMaxFactor))
+        {
+            return Decision.Fallback;
+        }
+        bool large = false;
+        [unroll]
+        for (uint row = 0; row < 4; ++row)
+        {
+            if (!InRange(worldToClip[row], kMaxFactor) || !InRange(objectToWorld[row], 0x7f7fffffu))
+            {
+                return Decision.Fallback;
+            }
+            large = large || any(abs(objectToWorld[row]) > PowerOfTwo(54));
+        }
+
+        let b = float4(max(abs(boundsMin), abs(boundsMax)), 1);
+        // For |W| <= 2^54 even the absolute triple sum is <= 2^(54+32+33+4).
+        // Outside that range, bound every intermediate BEFORE it can overflow:
+        // Vulkan need not preserve an infinity for a subsequent bit test.
+        // Scale W by 2^-80 so the bound itself stays below 2^117. Using at least
+        // one per axis covers q even on zero-width boxes. Leave 25% headroom.
+        let limit = 0.75 * PowerOfTwo(48);
+        precise float4 upper = 0;
+        if (large)
+        {
+            precise float4x4 scaled = abs(objectToWorld) * PowerOfTwo(-80);
+            upper = mul(scaled, max(b, 1.0));
+            if (any(upper >= limit))
+            {
+                return Decision.Fallback;
+            }
+        }
+        precise float4 worldMagnitude = mul(abs(objectToWorld), b);
+        if (!FloatBits::Finite(worldMagnitude))
+        {
+            return Decision.Fallback;
+        }
+
+        // Mathematical rows, irrespective of column-major storage. Reverse-Z infinite
+        // projection has a near plane w-z >= 0 and no finite far plane.
+        let w = worldToClip[3];
+        let left = worldToClip[0];
+        let top = -worldToClip[1];
+        float4 rows[5] = { left, top, -left, -top, -worldToClip[2] };
+        bool outside = false;
+        [unroll]
+        for (uint i = 0; i < 5; ++i)
+        {
+            precise float4 a = abs(w) + abs(rows[order[i]]);
+            if (large && dot(a, upper) >= limit)
+            {
+                return Decision.Fallback;
+            }
+            precise float4 p = w + rows[order[i]];
+            precise float4 q = mul(p, objectToWorld);
+            precise float scale = dot(a, worldMagnitude);
+            let support = select(q.xyz >= 0, boundsMax, boundsMin);
+            precise float maximum = dot(q.xyz, support) + q.w;
+
+            // At most nine roundings per path (row sum and two four-term dots).
+            // Reserve 32 unit roundoffs for both paths and the rounded scale itself.
+            precise float margin = 32.0 * PowerOfTwo(-24) * scale;
+            // A flushed dot intermediate loses < 2^-126, amplified by at most
+            // 2^33 (row sum or support). Even 128 such losses total < 2^-86,
+            // below one unit roundoff times the minimum trusted scale (2^-48).
+            if (!FloatBits::Finite(q) || !FloatBits::Finite(float4(maximum, scale, margin, 0)) ||
+                scale < PowerOfTwo(-48))
+            {
+                return Decision.Fallback;
+            }
+            outside = outside || maximum < -margin;
+        }
+        return outside ? Decision.Reject : Decision.Keep;
+    }
+
+    Decision Test(float4x4 worldToClip, float4x4 objectToWorld, float3 boundsMin, float3 boundsMax)
+    {
+        static const uint order[5] = { 0, 1, 2, 3, 4 };
+        return TestPlanes(worldToClip, objectToWorld, boundsMin, boundsMax, order);
+    }
+}

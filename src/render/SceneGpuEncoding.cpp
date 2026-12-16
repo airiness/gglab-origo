@@ -1,5 +1,6 @@
 #include "SceneGpuEncoding.h"
 
+#include "GeometryStorage.h"
 #include "ScenePublication.h"
 
 #include <origo/core/DevAssert.h>
@@ -10,6 +11,8 @@
 #include <SceneShaders/ScatterSceneTable.h>
 #endif
 
+#include <glm/geometric.hpp>
+
 #include <algorithm>
 #include <cstring>
 #include <span>
@@ -19,11 +22,11 @@ namespace origo::render::detail
     namespace
     {
         static_assert(sizeof(SceneAbi::InstanceRecord) == 96);
-        static_assert(sizeof(SceneAbi::GeometryRecord) == 64);
+        static_assert(sizeof(SceneAbi::GeometryRecord) == 48);
         static_assert(sizeof(SceneAbi::MaterialRecord) == 32);
         static_assert(sizeof(SceneAbi::MaterialMapRecord) == 16);
         static_assert(sizeof(SceneAbi::InstanceUpdate) == 112);
-        static_assert(sizeof(SceneAbi::GeometryUpdate) == 80);
+        static_assert(sizeof(SceneAbi::GeometryUpdate) == 64);
         static_assert(sizeof(SceneAbi::MaterialUpdate) == 48);
         static_assert(sizeof(SceneAbi::MaterialMapUpdate) == 32);
         static_assert(sizeof(SceneAbi::SceneRoot) == 48);
@@ -45,21 +48,7 @@ namespace origo::render::detail
         SceneAbi::GeometryRecord Encode(const SceneObjectWrite<SceneGeometryRecord>& write)
         {
             const auto& record = write.record;
-            const auto layout = record.data ? GetGeometryLayout(*record.data) : GeometryLayout{};
-            return {.generation = record.generation,
-                    .vertexCount = record.vertexCount,
-                    .triangleCount = record.triangleCount,
-                    .sectionCount = record.sectionCount,
-                    .boundsMin = {{record.boundsMin.x, record.boundsMin.y, record.boundsMin.z, 0}},
-                    .boundsMax = {{record.boundsMax.x, record.boundsMax.y, record.boundsMax.z, 0}},
-                    .positionOffsetBytes = 0,
-                    .indexOffsetBytes = layout.indexOffsetBytes,
-                    .normalOffsetBytes = layout.normalOffsetBytes,
-                    .flags = record.data ? SceneAbi::kGeometryHasData |
-                                               (record.data->normals.empty()
-                                                    ? 0u
-                                                    : SceneAbi::kGeometryHasNormals)
-                                         : 0u};
+            return EncodeGeometryDescription(record);
         }
 
         SceneAbi::MaterialRecord Encode(const SceneObjectWrite<SceneMaterialRecord>& write)
@@ -93,15 +82,29 @@ namespace origo::render::detail
         }
     }
 
-    GeometryLayout GetGeometryLayout(const GeometryData& data) noexcept
+    void EncodeGeometryStreams(const GeometryData& data, const GeometryLayout& layout,
+                               std::span<std::byte> bytes) noexcept
     {
-        constexpr uint64_t kVectorBytes = sizeof(float) * 3;
-        const auto indexOffset = data.positions.size() * kVectorBytes;
-        const auto positionsAndIndices =
-            indexOffset + data.triangleIndices.size() * sizeof(uint32_t);
-        return {static_cast<uint32_t>(indexOffset),
-                data.normals.empty() ? 0u : static_cast<uint32_t>(positionsAndIndices),
-                positionsAndIndices + data.normals.size() * kVectorBytes};
+        ORIGO_DEV_ASSERT(bytes.size() >= layout.sizeBytes);
+        const auto packVectors =
+            [&](std::span<const glm::vec3> vectors, uint32_t offset, bool normalize)
+        {
+            auto* destination = bytes.data() + offset;
+            for (const auto& input : vectors)
+            {
+                // Normalize normals in FP64 so any accepted finite nonzero FP32 input
+                // has unit length before GPU rounding or flush-to-zero.
+                const auto v = normalize ? glm::vec3(glm::normalize(glm::dvec3(input))) : input;
+                const float components[]{v.x, v.y, v.z};
+                static_assert(sizeof(components) == SceneAbi::kGeometryVectorStrideBytes);
+                std::memcpy(destination, components, sizeof(components));
+                destination += sizeof(components);
+            }
+        };
+        packVectors(data.positions, 0, false);
+        const auto indices = std::as_bytes(std::span{data.triangleIndices});
+        std::memcpy(bytes.data() + layout.indexOffsetBytes, indices.data(), indices.size());
+        packVectors(data.normals, layout.normalOffsetBytes, true);
     }
 
     shader::ColumnMajorFloat4x4 EncodeMatrix(const glm::mat4& matrix) noexcept

@@ -15,6 +15,8 @@ add_library(origo-viewer-runtime STATIC
     ViewerError.h
     ViewerScene.cpp
     ViewerScene.h
+    ViewerWork.cpp
+    ViewerWork.h
     SceneShaders.cpp
     SceneShaders.h
     WindowHost.cpp
@@ -39,7 +41,8 @@ origo_source_tree(origo-viewer .)
 
 get_target_property(sceneShaders origo_render ORIGO_SHADER_DEPLOY_DIRECTORY)
 set(deployCommands)
-foreach(program IN ITEMS ClearSceneTable ScatterSceneTable ProbeScene Geometry Composite)
+foreach(program IN ITEMS ClearSceneTable ScatterSceneTable ProbeScene Geometry Composite ClearGeometry
+        ClearCompactWork AppendWork FinalizeWork ClearFixedWork BuildFixedWork ClearWorkChecks ConsumeWork)
     list(APPEND deployCommands COMMAND "${CMAKE_COMMAND}"
         "-DINPUT=${sceneShaders}/SceneShaders/${program}.orsc"
         "-DOUTPUT=$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders/${program}.orsc"
@@ -55,10 +58,35 @@ endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    add_executable(origo-viewer-work-tests tests/CourtyardWorkTests.cpp)
+    target_link_libraries(origo-viewer-work-tests PRIVATE origo::viewer
+        origo_render_work_test_support origo_rhi_result_test_support nlohmann_json::nlohmann_json)
+    origo_set_msvc_options(origo-viewer-work-tests)
+    set_property(TARGET origo-viewer-work-tests PROPERTY FOLDER "Tests/Viewer")
+    add_dependencies(origo-viewer-work-tests origo-viewer-shaders)
+    if(ORIGO_ENABLE_D3D12)
+        origo_deploy_agility_sdk(origo-viewer-work-tests)
+    endif()
+    origo_source_tree(origo-viewer-work-tests .)
+    get_target_property(testShaders render-scene-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
+    get_target_property(shaderc origo_render ORIGO_SHADERC_COMMAND)
     foreach(backend IN ITEMS Vulkan D3D12)
         string(TOUPPER "${backend}" backendUpper)
         if(ORIGO_ENABLE_${backendUpper})
             string(TOLOWER "${backend}" backendName)
+            set(workTest "origo-viewer-courtyard-work-${backendName}")
+            add_test(NAME ${workTest} COMMAND "${CMAKE_COMMAND}" -E env
+                "$<SHELL_PATH:$<TARGET_FILE:origo-viewer-work-tests>>" "${backendName}"
+                "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders" "${testShaders}/SceneTestShaders")
+            set_tests_properties(${workTest} PROPERTIES LABELS "gpu;viewer" TIMEOUT 45)
+            if(backendName STREQUAL "vulkan")
+                set_tests_properties(${workTest} PROPERTIES
+                    ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
+                    FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
+            elseif(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+                set_tests_properties(${workTest} PROPERTIES ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
+                    FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
+            endif()
             set(testName "origo-viewer-offscreen-${backendName}")
             add_test(NAME ${testName} COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_offscreen_check.py"
@@ -76,17 +104,48 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
                 --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}" --offscreen-only)
             set_tests_properties(${captureTestName} PROPERTIES LABELS "gpu;viewer"
                 SKIP_RETURN_CODE 77 TIMEOUT 60)
+            set(statsTest "origo-viewer-statistics-${backendName}")
+            add_test(NAME ${statsTest} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_courtyard_capture.py"
+                --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}"
+                --offscreen-only --geometry-work 0)
+            set_tests_properties(${statsTest} PROPERTIES LABELS "gpu;viewer"
+                SKIP_RETURN_CODE 77 TIMEOUT 60)
+            foreach(mode IN ITEMS auto 8 0 deferred)
+                set(detailedTest "origo-viewer-detailed-${mode}-${backendName}")
+                if(mode STREQUAL "deferred")
+                    set(workArgs --geometry-work detailed:auto --work-budget 3248 --work-poll-interval 2)
+                else()
+                    set(workArgs --geometry-work "detailed:${mode}")
+                endif()
+                add_test(NAME ${detailedTest} COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_courtyard_capture.py"
+                    --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}"
+                    --offscreen-only ${workArgs})
+                set_tests_properties(${detailedTest} PROPERTIES LABELS "gpu;viewer"
+                    SKIP_RETURN_CODE 77 TIMEOUT 60)
+            endforeach()
+            set(invalidWorkTest "origo-viewer-invalid-courtyard-work-${backendName}")
+            add_test(NAME ${invalidWorkTest} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_invalid_courtyard_work.py"
+                --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}"
+                --shaderc "${shaderc}")
+            set_tests_properties(${invalidWorkTest} PROPERTIES LABELS "gpu;viewer"
+                SKIP_RETURN_CODE 77 TIMEOUT 90)
         endif()
     endforeach()
+else()
+    origo_exclude_sources(tests/CourtyardWorkTests.cpp)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
     AND "spirv_1_6" IN_LIST viewerProfiles AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-viewer-window-tests tests/WindowOutputTests.cpp
         Courtyard.cpp SceneShaders.cpp SceneShaders.h ViewerScene.cpp ViewerScene.h
-        ViewerError.h WindowOutput.cpp WindowOutput.h)
+        ViewerDiagnostics.cpp ViewerDiagnostics.h ViewerError.h ViewerWork.cpp ViewerWork.h
+        OrbitCamera.cpp OrbitCamera.h WindowOutput.cpp WindowOutput.h)
     target_link_libraries(origo-viewer-window-tests PRIVATE origo::render_session
-        origo::app_imgui origo_rhi_test_support origo_viewer_geometry)
+        origo::app_imgui origo_rhi_test_support origo_viewer_geometry nlohmann_json::nlohmann_json)
     origo_set_msvc_options(origo-viewer-window-tests)
     set_property(TARGET origo-viewer-window-tests PROPERTY FOLDER "Tests/Viewer")
     origo_source_tree(origo-viewer-window-tests .)

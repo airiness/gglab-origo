@@ -1,6 +1,7 @@
 #include "WindowOutput.h"
 
 #include "ViewerError.h"
+#include "ViewerWork.h"
 
 #include <origo/core/Require.h>
 #include <origo/rhi/RhiError.h>
@@ -16,7 +17,7 @@ namespace origo::viewer
 
     void WindowOutput::Render(render::SceneSession& session, render::SceneViewReceipt view,
                               bool inspect, devtools::ImGuiRenderer* renderer,
-                              const ImDrawData* draws)
+                              const ImDrawData* draws, WorkOutput* work)
     {
         core::Require(!IsPending(), "Output submission still holds a swapchain image");
         const auto& publication = view.publication;
@@ -54,8 +55,14 @@ namespace origo::viewer
         core::Require(ranges.size() == 1 && ranges.front().contentRevision &&
                           *ranges.front().contentRevision == view.color.GetContentRevision(),
                       "Output did not import the submitted Scene Color revision");
+        core::Require(!work ||
+                          (work->scene == publication.sceneId &&
+                           work->sequence == publication.sequence &&
+                           work->colorRevision == view.color.GetContentRevision() && !work->point),
+                      "Work observation names a different Scene Color");
         auto pending = std::make_unique<OutputSubmission>(
             OutputSubmission{publication.sceneId,
+                             publication.revision,
                              publication.sequence,
                              *producer,
                              *ranges.front().contentRevision,
@@ -87,6 +94,10 @@ namespace origo::viewer
             throw;
         }
         m_Last = std::move(pending);
+        if (work)
+        {
+            work->point = m_Last->point;
+        }
         m_SceneSequenceWithoutOutput.reset();
         Settle();
     }
@@ -98,6 +109,11 @@ namespace origo::viewer
             if (const auto status = m_Submission.Settle())
             {
                 m_Last->presentation = status;
+                // A retry may succeed during shutdown, after the final window tick.
+                if (m_Report)
+                {
+                    m_Report(*m_Last);
+                }
             }
         }
         catch (...)

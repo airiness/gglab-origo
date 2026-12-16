@@ -87,6 +87,21 @@ namespace origo::rhi::test
         return m_Impl->gpu.presentAttempts;
     }
 
+    void TestDevice::LimitBufferSize(uint64_t bytes)
+    {
+        m_Impl->gpu.maxBufferSize = bytes;
+    }
+
+    void TestDevice::LimitDispatchGroups(std::array<uint32_t, 3> groups)
+    {
+        m_Impl->gpu.computeLimits.groupCount = groups;
+    }
+
+    size_t TestDevice::GetBufferCreationAttempts() const
+    {
+        return m_Impl->gpu.CountCalls(fake::Operation::CreateBuffer);
+    }
+
     void TestDevice::RejectNextSubmit()
     {
         RejectSubmitAfter(0);
@@ -159,6 +174,21 @@ namespace origo::rhi::test
                  RhiError{"fake query", "graphics completion could not be queried", {}, fault});
     }
 
+    void TestDevice::FailReadback(uint64_t resource, RhiErrorKind fault)
+    {
+        m_Impl->gpu.readbackErrors[resource] = fault;
+    }
+
+    std::span<const uint64_t> TestDevice::GetReadbackIds() const
+    {
+        return m_Impl->gpu.readbackIds;
+    }
+
+    void TestDevice::SetReadbackBytes(uint64_t resource, std::span<const std::byte> bytes)
+    {
+        m_Impl->gpu.readbackData[resource].assign(bytes.begin(), bytes.end());
+    }
+
     void TestDevice::SetNextReadbackBytes(std::span<const std::byte> bytes)
     {
         m_Impl->gpu.nextReadbackBytes.emplace(bytes.begin(), bytes.end());
@@ -175,6 +205,22 @@ namespace origo::rhi::test
     size_t TestDevice::GetDispatchAttempts() const
     {
         return m_Impl->gpu.CountCalls(fake::Operation::Dispatch);
+    }
+    RecordedDispatch TestDevice::GetRecordedDispatch(size_t index) const
+    {
+        const auto& gpu = m_Impl->gpu;
+        const auto& dispatch = gpu.dispatchBindings.at(index);
+        const auto& binding = gpu.bindings.at(dispatch.bindings);
+        core::Require(dispatch.program && dispatch.program->pushSizeBytes <= binding.push.size(),
+                      "Dispatch has no valid compute program");
+        const auto& program = *dispatch.program;
+        return {gpu.dispatches.at(index),
+                program.threads,
+                program.entry,
+                program.bytes,
+                {binding.push.begin(), binding.push.begin() + program.pushSizeBytes},
+                binding.constants ? binding.constants->bytes : std::vector<std::byte>{},
+                binding.targets};
     }
     size_t TestDevice::GetBeginAttempts() const
     {

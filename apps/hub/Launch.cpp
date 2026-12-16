@@ -131,6 +131,12 @@ namespace origo::hub
             args.emplace_back("--graph-overlay");
             break;
         }
+        if (viewer && request.work != WorkMode::None)
+        {
+            args.emplace_back("--geometry-work");
+            auto& value = args.emplace_back(request.work == WorkMode::Detailed ? "detailed:" : "");
+            value += request.workCapacity ? std::to_string(*request.workCapacity) : "auto";
+        }
         if (viewer && (request.diagnostics || background))
         {
             args.emplace_back("--window-diagnostics");

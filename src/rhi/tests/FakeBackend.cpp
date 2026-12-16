@@ -17,7 +17,6 @@ namespace origo::rhi::fake
     namespace
     {
         constexpr Extent2D kMaxColorExtent{4096, 4096};
-        constexpr uint64_t kMaxBufferSize = uint64_t{1} << 28;
 
         RhiError TakeError(Outcome outcome)
         {
@@ -152,8 +151,23 @@ namespace origo::rhi::fake
                     gpu.RecordViolation("mapped past the end of a readback buffer");
                     return RhiError{"map readback", "the range exceeds the fake buffer"};
                 }
+                if (auto failure = gpu.readbackErrors.extract(resource.GetId()))
+                {
+                    gpu.lost |= failure.mapped() == RhiErrorKind::DeviceLost;
+                    return RhiError{"fake map", "readback mapping failed", {}, failure.mapped()};
+                }
                 auto bytes = std::span(memory).subspan(static_cast<size_t>(offset), size);
-                if (gpu.nextReadbackBytes)
+                if (auto data = gpu.readbackData.find(resource.GetId());
+                    data != gpu.readbackData.end())
+                {
+                    if (data->second.size() != size)
+                    {
+                        return RhiError{"map readback", "incorrect scripted resource size"};
+                    }
+                    std::ranges::copy(data->second, bytes.begin());
+                    gpu.readbackData.erase(data);
+                }
+                else if (gpu.nextReadbackBytes)
                 {
                     if (gpu.nextReadbackBytes->size() != size)
                     {
@@ -207,6 +221,7 @@ namespace origo::rhi::fake
                 state = State::Initial;
                 SettleDescriptors();
                 resources.clear();
+                compute = {};
                 bufferCopies.clear();
                 windowClear.reset();
                 return {};
@@ -276,6 +291,7 @@ namespace origo::rhi::fake
             {
                 Expect(State::Recording, "dispatched outside recording");
                 gpu.dispatches.push_back(groupCount);
+                gpu.dispatchBindings.push_back(compute);
                 static_cast<void>(gpu.Record(Operation::Dispatch));
             }
 
@@ -383,6 +399,7 @@ namespace origo::rhi::fake
             // The resources the recorded commands name, by id.
             std::vector<uint64_t> resources;
             std::vector<BufferCopy> bufferCopies;
+            DispatchBinding compute{};
             std::vector<Gpu::DescriptorKey> descriptors;
             std::optional<WindowClear> windowClear;
             uint64_t lastUse = 0;
@@ -417,8 +434,10 @@ namespace origo::rhi::fake
 
         struct Pipeline final : detail::PipelineBackend
         {
-            Pipeline(Gpu& gpu, std::optional<ColorBlendMode> blend)
-                : resource(gpu, &LiveObjects::pipelines, "pipeline"), blend(blend)
+            Pipeline(Gpu& gpu, std::optional<ColorBlendMode> blend,
+                     std::shared_ptr<const ComputeProgram> program)
+                : resource(gpu, &LiveObjects::pipelines, "pipeline"), blend(blend),
+                  program(std::move(program))
             {
             }
             void Bind(detail::CommandStorage& storage) override
@@ -429,9 +448,14 @@ namespace origo::rhi::fake
                 {
                     commands.gpu.boundColorBlends.push_back(*blend);
                 }
+                else
+                {
+                    commands.compute.program = program;
+                }
             }
             Resource resource;
             std::optional<ColorBlendMode> blend;
+            std::shared_ptr<const ComputeProgram> program;
         };
 
         struct Bindless final : detail::BindlessBackend
@@ -467,17 +491,24 @@ namespace origo::rhi::fake
             {
                 return AllocatePipeline(desc.colorBlend);
             }
-            detail::PipelineResult CreatePipeline(const ComputePipelineDesc&) override
+            detail::PipelineResult CreatePipeline(const ComputePipelineDesc& desc) override
             {
-                return AllocatePipeline();
+                const auto& shader = desc.compute;
+                return AllocatePipeline({}, std::make_shared<ComputeProgram>(ComputeProgram{
+                                                desc.threadGroupSize,
+                                                std::string(shader.entryPoint),
+                                                {shader.bytecode.begin(), shader.bytecode.end()},
+                                                shader.pushSizeBytes}));
             }
-            detail::PipelineResult AllocatePipeline(std::optional<ColorBlendMode> blend = {})
+            detail::PipelineResult
+            AllocatePipeline(std::optional<ColorBlendMode> blend,
+                             std::shared_ptr<const ComputeProgram> program = {})
             {
                 if (auto planned = gpu.Record(Operation::CreatePipeline))
                 {
                     return TakeError(std::move(*planned));
                 }
-                return std::make_unique<Pipeline>(gpu, blend);
+                return std::make_unique<Pipeline>(gpu, blend, std::move(program));
             }
 
             WriteResult WriteTexture(uint32_t index, detail::TextureBackend& texture,
@@ -488,9 +519,11 @@ namespace origo::rhi::fake
             }
 
             WriteResult WriteBuffer(uint32_t index, DescriptorKind kind,
-                                    detail::BufferBackend& buffer, BufferRange, uint32_t) override
+                                    detail::BufferBackend& buffer, BufferRange range,
+                                    uint32_t stride) override
             {
-                return Write(index, kind, static_cast<Buffer&>(buffer).resource.GetId());
+                return Write(index, kind, static_cast<Buffer&>(buffer).resource.GetId(), range,
+                             stride);
             }
 
             WriteResult WriteSampler(uint32_t index, const SamplerDesc&) override
@@ -500,7 +533,7 @@ namespace origo::rhi::fake
 
             void RecordBindings(detail::CommandStorage& storage,
                                 const detail::PreparedBindings& bindings,
-                                detail::BindPoint) override
+                                detail::BindPoint point) override
             {
                 auto& commands = static_cast<Commands&>(storage);
                 commands.Expect(Commands::State::Recording, "recorded bindings outside recording");
@@ -522,6 +555,18 @@ namespace origo::rhi::fake
                 {
                     commands.UseDescriptor(bound);
                     recorded.descriptors.push_back(bound);
+                    const auto target = gpu.descriptorUses.find(
+                        {bound.kind == DescriptorKind::Sampler, bound.index});
+                    if (target != gpu.descriptorUses.end())
+                    {
+                        const auto& view = target->second;
+                        recorded.targets.push_back(
+                            {view.kind, bound.index, view.target, view.range, view.strideBytes});
+                    }
+                }
+                if (point == detail::BindPoint::Compute)
+                {
+                    commands.compute.bindings = gpu.bindings.size();
                 }
                 gpu.bindings.push_back(std::move(recorded));
                 static_cast<void>(gpu.Record(Operation::RecordBindings));
@@ -533,13 +578,17 @@ namespace origo::rhi::fake
                 static_cast<void>(gpu.Record(Operation::RetainBindless));
             }
 
-            WriteResult Write(uint32_t index, DescriptorKind kind, uint64_t target)
+            WriteResult Write(uint32_t index, DescriptorKind kind, uint64_t target,
+                              BufferRange range = {}, uint32_t stride = 0)
             {
                 const bool sampler = kind == DescriptorKind::Sampler;
                 const Gpu::DescriptorKey key{sampler, index};
                 if (index == 0 ||
                     index >= (sampler ? info.samplerCapacity : info.resourceCapacity) ||
-                    !gpu.descriptorUses.try_emplace(key, Gpu::DescriptorUse{kind, target}).second)
+                    !gpu.descriptorUses
+                         .try_emplace(key,
+                                      Gpu::DescriptorUse{kind, target, 0, false, range, stride})
+                         .second)
                 {
                     gpu.RecordViolation(
                         "wrote a reserved, occupied or out-of-range descriptor slot");
@@ -943,7 +992,7 @@ namespace origo::rhi::fake
             detail::QueueBackend& Graphics() override { return graphics; }
             detail::ComputeLimits GetComputeLimits() const override { return gpu.computeLimits; }
             Extent2D MaxColorExtent() const override { return kMaxColorExtent; }
-            uint64_t MaxBufferSize() const override { return kMaxBufferSize; }
+            uint64_t MaxBufferSize() const override { return gpu.maxBufferSize; }
             uint32_t CopyRowAlignment() const override { return kRgba8BytesPerTexel; }
             uint32_t CopyOffsetAlignment() const override { return kRgba8BytesPerTexel; }
             uint32_t MaxCopyRowPitch() const override
@@ -969,6 +1018,10 @@ namespace origo::rhi::fake
                 if (auto planned = gpu.Record(Operation::CreateBuffer))
                 {
                     return TakeError(std::move(*planned));
+                }
+                if (desc.memoryUsage == MemoryUsage::Readback)
+                {
+                    gpu.readbackIds.push_back(buffer->resource.GetId());
                 }
                 return buffer;
             }

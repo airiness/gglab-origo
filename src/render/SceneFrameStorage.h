@@ -18,6 +18,7 @@ namespace origo::render::detail
     };
 
     using SceneTableViews = std::array<rendergraph::ImportedStructuredView, kSceneTables.size()>;
+    using SceneTableVersions = std::array<rendergraph::BufferVersion, kSceneTables.size()>;
     using SceneTableReads = std::array<rendergraph::AccessToken, kSceneTables.size()>;
 
     class SceneRootCommand
@@ -64,12 +65,18 @@ namespace origo::render::detail
         [[nodiscard]] rendergraph::BufferVersion
         Import(rendergraph::Graph& graph, std::vector<rendergraph::ImportBinding>& imports,
                std::string_view name = "Scene root") const;
+        // Each pass reads the same frozen ranges with fresh graph-local credentials.
+        [[nodiscard]] SceneRootCommand Read(rendergraph::Graph& graph, rendergraph::PassHandle pass,
+                                            rendergraph::BufferVersion constants,
+                                            const SceneTableVersions& tables,
+                                            rhi::PipelineStage constantStages,
+                                            rhi::PipelineStage tableStages) const;
         [[nodiscard]] SceneRootCommand Bind(rendergraph::AccessToken constant,
                                             const SceneTableReads& reads) const;
 
     private:
         friend class SceneFrameStorage;
-        friend class SceneRaster;
+        friend class PreparedSceneView;
         SceneRootBinding(SceneFrameBuffer buffer, const SceneTableViews& views);
 
         SceneFrameBuffer m_Buffer;
@@ -102,7 +109,14 @@ namespace origo::render::detail
         SceneRootBinding root;
         std::optional<SceneFrameBuffer> updates;
         SceneScatterPlan scatter;
-        std::array<std::vector<uint32_t>, kSceneTables.size()> uploadSlots;
+    };
+
+    // Optional tighter limits for the transient scatter input, independent of resident tables.
+    struct SceneScatterLimits
+    {
+        uint64_t alignment = 1;
+        uint64_t maxRangeBytes = UINT64_MAX;
+        uint32_t maxGroupsX = kSceneMaxDispatchGroupsX;
     };
 
     // The device outlives the storage, and the host settles all frame leases before releasing it.
@@ -115,7 +129,8 @@ namespace origo::render::detail
 
         [[nodiscard]] static std::variant<std::unique_ptr<SceneFrameStorage>, SceneStorageError,
                                           SceneError, rhi::RhiError>
-        Create(rhi::Device& device, const SceneDesc& desc, uint32_t slotCount);
+        Create(rhi::Device& device, const SceneDesc& desc, uint32_t slotCount,
+               SceneScatterLimits scatter = {});
 
         [[nodiscard]] const SceneTableAllocations& GetTables() const { return m_Tables; }
 
@@ -130,8 +145,6 @@ namespace origo::render::detail
         void CommitSubmitted(SceneFrameToken token, rhi::SyncPoint point) noexcept;
 
     private:
-        friend struct SceneGpuTestAccess;
-
         struct Buffer
         {
             Buffer(rhi::OwnedBuffer owner, uint64_t sizeBytes);
@@ -170,8 +183,7 @@ namespace origo::render::detail
                                                                 const char* name);
 
         rhi::Device& m_Device;
-        SceneStorageLimits m_Limits;
-        bool m_RecordUploadSlots = false;
+        const SceneStorageLimits m_Limits;
         SceneTableAllocations m_Tables;
         uint64_t m_RootBytes;
         std::vector<Slot> m_Slots;

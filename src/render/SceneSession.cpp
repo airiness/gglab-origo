@@ -1,5 +1,7 @@
 #include "SceneSessionImpl.h"
 
+#include "SceneDeviceError.h"
+
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
 
@@ -26,8 +28,7 @@ namespace origo::render
         SceneSessionError MakeError(rhi::RhiError error,
                                     SceneSessionErrorKind kind = SceneSessionErrorKind::InvalidWork)
         {
-            if (error.kind == rhi::RhiErrorKind::DeviceLost ||
-                error.kind == rhi::RhiErrorKind::ExecutionUnknown)
+            if (detail::RequiresQuarantine(error))
             {
                 kind = SceneSessionErrorKind::Terminal;
             }
@@ -43,9 +44,30 @@ namespace origo::render
             return MakeError(std::move(rejected.error), SceneSessionErrorKind::Retry);
         }
 
-        SceneSessionError MakeError(const detail::SceneStorageError&)
+        SceneSessionError MakeError(const SceneResidencyError& error)
         {
-            return MakeError({SceneErrorKind::OutOfCapacity, "allocate scene tables", "storage"});
+            return {error.reason == SceneResidencyFailure::Retry
+                        ? SceneSessionErrorKind::Retry
+                        : SceneSessionErrorKind::InvalidWork,
+                    error};
+        }
+
+        SceneSessionError MakeError(const SceneDescriptorCapacityError& error)
+        {
+            return {SceneSessionErrorKind::InvalidWork, error};
+        }
+
+        SceneSessionError MakeError(const GeometryWorkBudgetError& error)
+        {
+            return {SceneSessionErrorKind::InvalidWork, error};
+        }
+
+        SceneSessionError MakeError(const detail::SceneStorageError& error)
+        {
+            const auto field = error.boundary == detail::SceneStorageBoundary::Dispatch
+                                   ? "maxDispatchGroupsX"
+                                   : "storage";
+            return MakeError({SceneErrorKind::OutOfCapacity, "allocate scene tables", field});
         }
 
         SceneSessionError MakeError(const rendergraph::GraphDiagnostic& error)
@@ -71,8 +93,8 @@ namespace origo::render
     }
 
     SceneSession::Impl::Impl(rhi::Device& device, RenderScene::Impl& scene,
-                             std::unique_ptr<detail::SceneGpu> gpu)
-        : device(device), scene(scene), gpu(std::move(gpu))
+                             std::unique_ptr<detail::SceneGpu> gpu, GeometryWorkBudget budget)
+        : device(device), scene(scene), gpu(std::move(gpu)), geometryWork(budget)
     {
     }
 
@@ -89,22 +111,23 @@ namespace origo::render
 
     std::variant<std::unique_ptr<SceneSession>, SceneSessionError>
     SceneSession::Create(rhi::Device& device, RenderScene& scene,
-                         const SceneShaderArtifacts& shaders)
+                         const SceneShaderArtifacts& shaders, uint64_t geometryStorageBytes,
+                         GeometryWorkBudget workBudget)
     {
         return std::visit(
             [&](auto result) -> std::variant<std::unique_ptr<SceneSession>, SceneSessionError>
             {
                 if constexpr (std::is_same_v<decltype(result), std::unique_ptr<detail::SceneGpu>>)
                 {
-                    return std::unique_ptr<SceneSession>(new SceneSession(
-                        std::make_unique<Impl>(device, *scene.m_Impl, std::move(result))));
+                    return std::unique_ptr<SceneSession>(new SceneSession(std::make_unique<Impl>(
+                        device, *scene.m_Impl, std::move(result), workBudget)));
                 }
                 else
                 {
                     return MakeError(std::move(result));
                 }
             },
-            detail::SceneGpu::Create(scene, device, shaders));
+            detail::SceneGpu::Create(scene, device, shaders, geometryStorageBytes));
     }
 
     SceneSessionState SceneSession::GetState() const
@@ -118,21 +141,44 @@ namespace origo::render
     std::variant<ScenePublishReceipt, SceneSessionError>
     SceneSession::Publish(std::span<const SceneProbeRequest> probes, bool includeGraphDiagnostics)
     {
-        return PublishInternal(probes, includeGraphDiagnostics, nullptr, nullptr);
-    }
-
-    std::variant<SceneViewReceipt, SceneSessionError>
-    SceneSession::SubmitView(const SceneViewDesc& view, std::span<const SceneProbeRequest> probes,
-                             bool includeGraphDiagnostics)
-    {
-        std::optional<SceneViewReceipt> rendered;
-        auto published = PublishInternal(probes, includeGraphDiagnostics, &view, &rendered);
-        if (auto* error = std::get_if<SceneSessionError>(&published))
+        auto result = m_Impl->Publish(probes, includeGraphDiagnostics);
+        if (auto* error = std::get_if<SceneSessionError>(&result))
         {
             return std::move(*error);
         }
-        ORIGO_DEV_ASSERT(rendered);
-        return std::move(*rendered);
+        return std::get<ScenePublishReceipt>(std::move(result));
+    }
+
+    std::variant<SceneViewReceipt, SceneSessionError>
+    SceneSession::SubmitView(const SceneViewRequest& request)
+    {
+        if (!request.geometryWork)
+        {
+            return m_Impl->SubmitView(request);
+        }
+        const auto inspection = request.geometryWork->inspection;
+        if (inspection != GeometryWorkInspection::Statistics &&
+            inspection != GeometryWorkInspection::Detailed)
+        {
+            return SceneSessionError{
+                SceneSessionErrorKind::InvalidWork,
+                GeometryWorkError{"geometryWork", "inspection", static_cast<uint32_t>(inspection),
+                                  static_cast<uint32_t>(GeometryWorkInspection::Detailed)}};
+        }
+        return m_Impl->SubmitView(request, m_Impl->gpu->GetWorkPrograms(inspection));
+    }
+
+    std::variant<SceneViewReceipt, SceneSessionError>
+    SceneSession::Impl::SubmitView(const SceneViewRequest& request,
+                                   detail::GeometryWorkPrograms programs)
+    {
+        auto result = Publish(request.probes, request.includeGraphDiagnostics,
+                              RequestedView{request, std::move(programs)});
+        if (auto* error = std::get_if<SceneSessionError>(&result))
+        {
+            return std::move(*error);
+        }
+        return std::get<SceneViewReceipt>(std::move(result));
     }
 
     std::variant<SceneCompositeResult, SceneSessionError>
@@ -154,39 +200,74 @@ namespace origo::render
         return std::get<SceneCompositeResult>(result);
     }
 
-    std::variant<ScenePublishReceipt, SceneSessionError>
-    SceneSession::PublishInternal(std::span<const SceneProbeRequest> probes,
-                                  bool includeGraphDiagnostics, const SceneViewDesc* view,
-                                  std::optional<SceneViewReceipt>* rendered)
+    std::variant<detail::SceneGpuView, SceneSessionError>
+    SceneSession::Impl::PlanView(RequestedView input) const
     {
-        auto& impl = *m_Impl;
-        if (impl.fault)
+        detail::SceneGpuView view{input.request.view};
+        if (!input.request.geometryWork)
         {
-            return *impl.fault;
+            return view;
         }
         constexpr auto operation = "publish scene";
-        if (impl.closing)
+        auto& programs = input.programs;
+        if (!programs.fixed && !programs.compact)
+        {
+            return MakeError({SceneErrorKind::InvalidScene, operation, "geometryWorkShaders"});
+        }
+        // The omitted z >= 0 half-space is constant only for an affine view.
+        const auto& request = *input.request.geometryWork;
+        const auto& matrix = view.desc.worldToView;
+        if (request.frustumCulling &&
+            (matrix[0].w != 0 || matrix[1].w != 0 || matrix[2].w != 0 || matrix[3].w != 1))
+        {
+            return MakeError({SceneErrorKind::InvalidScene, operation, "worldToView"});
+        }
+        const auto info = *device.GetBindlessInfo();
+        const detail::SceneStorageLimits limits{
+            .maxStorageRangeBytes = info.maxStorageRangeBytes,
+            .storageOffsetAlignmentBytes = info.storageOffsetAlignmentBytes,
+            .maxDispatchGroupsX = device.GetMaxDispatchGroups()[0]};
+        const auto plan = programs.Plan(request, scene.desc, limits, device.GetMaxBufferSize());
+        if (const auto* error = std::get_if<GeometryWorkError>(&plan))
+        {
+            return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
+        }
+        view.work.emplace(std::move(programs), std::get<detail::GeometryWorkPlan>(plan));
+        return view;
+    }
+
+    SceneSession::Impl::Publication
+    SceneSession::Impl::Publish(std::span<const SceneProbeRequest> requests,
+                                bool includeGraphDiagnostics,
+                                std::optional<RequestedView> requested)
+    {
+        if (fault)
+        {
+            return *fault;
+        }
+        constexpr auto operation = "publish scene";
+        if (closing)
         {
             return MakeError({SceneErrorKind::InvalidScene, operation, "closing"});
         }
-        if (probes.size() > Impl::kProbeLimit)
+        if (requests.size() > kProbeLimit)
         {
             return MakeError({SceneErrorKind::OutOfCapacity, operation, "probes"});
         }
 
-        std::array<detail::SceneProbeQuery, Impl::kProbeLimit> queries{};
-        std::array<Impl::ProbeIdentity, Impl::kProbeLimit> identities{};
-        for (size_t index = 0; index < probes.size(); ++index)
+        std::array<detail::SceneProbeQuery, kProbeLimit> queries{};
+        std::array<ProbeIdentity, kProbeLimit> identities{};
+        for (size_t index = 0; index < requests.size(); ++index)
         {
-            const auto request = probes[index];
-            if (auto error = RenderScene::Impl::ValidateId(&impl.scene, request.instance,
+            const auto request = requests[index];
+            if (auto error = RenderScene::Impl::ValidateId(&scene, request.instance,
                                                            &RenderScene::Impl::instances, operation,
                                                            "probeInstance"))
             {
                 return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error, index};
             }
             const auto slot = request.instance.GetSlot();
-            const auto& instance = *impl.scene.instances[slot].value;
+            const auto& instance = *scene.instances[slot].value;
             if (request.sectionIndex >= instance.sections.size())
             {
                 return SceneSessionError{SceneSessionErrorKind::InvalidWork,
@@ -200,42 +281,76 @@ namespace origo::render
                                  instance.sections[request.sectionIndex].material};
         }
 
-        const bool budgetFull = impl.probes.size() == Impl::kProbeGroups;
-        const auto probeCount = budgetFull ? 0 : probes.size();
-        const auto probeStatus = probes.empty() ? SceneProbeStatus::None
-                                 : budgetFull   ? SceneProbeStatus::BudgetFull
-                                                : SceneProbeStatus::Submitted;
-        // Allocate the record before submit so successful GPU work always has an owner.
-        std::list<Impl::ProbeGroup> prepared;
-        if (probeCount)
+        const bool budgetFull = probes.size() >= kProbeGroups;
+        const auto probeCount = budgetFull ? 0 : requests.size();
+        const auto probeStatus = requests.empty() ? SceneProbeStatus::None
+                                 : budgetFull     ? SceneProbeStatus::BudgetFull
+                                                  : SceneProbeStatus::Submitted;
+        // Prepare both owners before recording. No list nodes are needed for plain views.
+        using Status = GeometryWorkObservationStatus;
+        std::optional<detail::SceneGpuView> view;
+        std::optional<detail::WorkObservation> observation;
+        std::optional<std::list<ProbeGroup>> prepared;
+        try
         {
-            prepared.emplace_back(Impl::ProbeGroup{{}, identities, probeCount, {}});
+            if (requested)
+            {
+                auto planned = PlanView(std::move(*requested));
+                if (auto* error = std::get_if<SceneSessionError>(&planned))
+                {
+                    return std::move(*error);
+                }
+                view.emplace(std::get<detail::SceneGpuView>(std::move(planned)));
+                if (view->work)
+                {
+                    observation.emplace(geometryWork);
+                }
+            }
+            if (probeCount)
+            {
+                prepared.emplace().emplace_back(ProbeGroup{{}, identities, probeCount, {}});
+            }
+        }
+        catch (const std::bad_alloc&)
+        {
+            return MakeError({SceneErrorKind::OutOfMemory, operation, "observationGroups"});
         }
 
         return std::visit(
-            [&](auto result) -> std::variant<ScenePublishReceipt, SceneSessionError>
+            [&](auto result) -> Publication
             {
                 if constexpr (std::is_same_v<decltype(result), detail::SceneSubmission>)
                 {
-                    const ScenePublishReceipt receipt{
-                        impl.scene.id,   result.revision,
-                        result.sequence, result.point,
-                        result.uploads,  result.uploadBytes,
-                        probeStatus,     std::move(result.graphDiagnostics)};
-                    impl.published = receipt;
-                    if (!prepared.empty())
+                    const ScenePublishReceipt receipt{scene.id,
+                                                      result.revision,
+                                                      result.sequence,
+                                                      result.point,
+                                                      result.uploads,
+                                                      result.uploadBytes,
+                                                      probeStatus,
+                                                      std::move(result.graphDiagnostics),
+                                                      result.data->observationDiagnostic};
+                    published = receipt;
+                    if (prepared)
                     {
-                        prepared.front().publication = receipt;
-                        auto& readbacks = prepared.front().readbacks;
-                        readbacks.buffers.swap(result.data->probes.buffers);
-                        readbacks.records.swap(result.data->probes.records);
-                        impl.probes.splice(impl.probes.end(), prepared);
+                        prepared->front().publication = receipt;
+                        prepared->front().readbacks.swap(result.data->readbacks.probes);
+                        probes.splice(probes.end(), *prepared);
                     }
-                    if (rendered)
+                    const auto workStatus = !observation ? Status::None
+                                            : observation->reservation.IsGranted()
+                                                ? Status::Submitted
+                                                : Status::BudgetFull;
+                    if (workStatus == Status::Submitted)
                     {
-                        ORIGO_DEV_ASSERT(result.color);
-                        rendered->emplace(SceneViewReceipt{
-                            receipt, SceneColor(std::move(result.color)), result.raster});
+                        geometryWork.Commit(observation->reservation, receipt,
+                                            result.data->worldToClip,
+                                            std::move(result.data->readbacks.work));
+                    }
+                    if (result.color)
+                    {
+                        return SceneViewReceipt{receipt, SceneColor(std::move(result.color)),
+                                                result.raster, workStatus};
                     }
                     return receipt;
                 }
@@ -244,23 +359,24 @@ namespace origo::render
                     auto error = MakeError(std::move(result));
                     if (error.kind == SceneSessionErrorKind::Terminal)
                     {
-                        impl.fault = std::move(error);
-                        impl.SettleFault();
-                        return *impl.fault;
+                        fault = std::move(error);
+                        SettleFault();
+                        return *fault;
                     }
-                    if (impl.gpu->HasPendingPublishCancellation())
+                    if (gpu->HasPendingPublishCancellation())
                     {
                         error.kind = SceneSessionErrorKind::CancellationPending;
                     }
                     return error;
                 }
             },
-            impl.gpu->Publish(std::span(queries).first(probeCount), includeGraphDiagnostics, view));
+            gpu->Publish(std::span(queries).first(probeCount), includeGraphDiagnostics,
+                         std::move(view), observation ? &*observation : nullptr));
     }
 
     SceneSettlement SceneSession::Impl::Report(std::optional<SceneSessionError> diagnostic) const
     {
-        return {gpu->HasPendingPublishCancellation(), !probes.empty(),
+        return {gpu->HasPendingPublishCancellation(), !probes.empty(), geometryWork.HasPending(),
                 fault ? std::nullopt : gpu->GetPendingCompletion(),
                 fault ? fault : std::move(diagnostic)};
     }
@@ -278,6 +394,7 @@ namespace origo::render
         if (!gpu->Close())
         {
             probes.clear();
+            geometryWork.Abandon();
             closed = true;
         }
     }
@@ -339,26 +456,18 @@ namespace origo::render
                 SceneError{SceneErrorKind::InvalidScene, "read scene probe", field}, index};
         };
         const auto& reads = group.readbacks;
-        if (reads.records.size() != group.count || reads.buffers.size() != group.count ||
-            reads.records[index].buffer != reads.buffers[index].GetHandle())
+        if (reads.size() != group.count)
         {
             return invalid("readbackRecord");
         }
-        const auto& record = reads.records[index];
-        auto mapped = device.MapReadback(record.buffer, record.record);
-        if (auto* failure = std::get_if<rhi::RhiError>(&mapped))
-        {
-            auto error = MakeError(std::move(*failure));
-            error.queryIndex = index;
-            return error;
-        }
-
-        const auto bytes = std::get<rhi::ReadbackBufferMapping>(mapped).GetBytes();
         SceneAbi::ProbeResult data;
-        if (bytes.size() != sizeof(data))
+        auto mapped = detail::MapSceneObservation(device, reads[index], sizeof(data));
+        if (auto* error = std::get_if<SceneSessionError>(&mapped))
         {
-            return invalid("readbackSize");
+            error->queryIndex = index;
+            return std::move(*error);
         }
+        const auto bytes = std::get<rhi::ReadbackBufferMapping>(mapped).GetBytes();
         std::memcpy(&data, bytes.data(), sizeof(data));
         const auto& identity = group.identities[index];
         const auto instance = identity.request.instance;
@@ -385,37 +494,77 @@ namespace origo::render
     ScenePollResult SceneSession::Poll()
     {
         auto& impl = *m_Impl;
-        ScenePollResult result{impl.Advance(), {}};
-        const auto ready = [&impl]
-        {
-            return !impl.probes.empty() && impl.probes.front().publication->point.GetValue() <=
-                                               impl.gpu->GetCompletedValue();
-        };
-        if (impl.fault || !ready())
+        ScenePollResult result{impl.Advance(), {}, {}};
+        if (impl.fault)
         {
             return result;
         }
-        result.probes.reserve(Impl::kProbeGroups * Impl::kProbeLimit);
-        while (ready())
+        const auto ready = [&impl](const auto& group)
+        { return group.publication->point.GetValue() <= impl.gpu->GetCompletedValue(); };
+        size_t probeCount = 0;
+        for (const auto& group : impl.probes)
         {
-            const auto& group = impl.probes.front();
+            if (!ready(group))
+            {
+                break;
+            }
+            probeCount += group.count;
+        }
+
+        // Prepare both output collections, including all nested arrays, before mapping or
+        // releasing any group. A failed allocation leaves every publication available to retry.
+        try
+        {
+            result.probes.reserve(probeCount);
+            impl.geometryWork.PrepareResults(impl.gpu->GetCompletedValue(), result.geometryWork);
+        }
+        catch (const std::bad_alloc&)
+        {
+            result.geometryWork.clear();
+            result.settlement.diagnostic = SceneSessionError{
+                SceneSessionErrorKind::Retry,
+                SceneError{SceneErrorKind::OutOfMemory, "poll scene", "observationResults"}};
+            return result;
+        }
+        const auto terminal = [&](SceneSessionError error)
+        {
+            impl.fault = std::move(error);
+            impl.SettleFault();
+            result.settlement = impl.Report();
+        };
+        size_t probeGroups = 0;
+        for (const auto& group : impl.probes)
+        {
+            if (!ready(group))
+            {
+                break;
+            }
             for (size_t index = 0; index < group.count; ++index)
             {
                 auto value = impl.ReadProbe(group, index);
                 auto* error = std::get_if<SceneSessionError>(&value);
                 if (error && error->kind == SceneSessionErrorKind::Terminal)
                 {
-                    impl.fault = std::move(*error);
-                    impl.SettleFault();
-                    result.settlement = impl.Report();
+                    result.geometryWork.clear();
+                    terminal(std::move(*error));
                     return result;
                 }
                 result.probes.push_back(
                     {*group.publication, group.identities[index].request, std::move(value)});
             }
+            ++probeGroups;
+        }
+        if (auto error = impl.geometryWork.Deliver(impl.device, result.geometryWork))
+        {
+            terminal(std::move(*error));
+            return result;
+        }
+        for (size_t i = 0; i < probeGroups; ++i)
+        {
             impl.probes.pop_front();
         }
         result.settlement.probesPending = !impl.probes.empty();
+        result.settlement.geometryWorkPending = impl.geometryWork.HasPending();
         return result;
     }
 
@@ -429,7 +578,7 @@ namespace origo::render
             return {SceneCloseStatus::Faulted, std::move(progress), impl.closed};
         }
         if (!impl.closed && !progress.cancellationPending && !progress.pendingPoint &&
-            !progress.probesPending)
+            !progress.probesPending && !progress.geometryWorkPending)
         {
             if (auto error = impl.gpu->Close())
             {
