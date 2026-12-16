@@ -449,7 +449,11 @@ namespace origo::hub
         }
         ImGui::EndDisabled();
 
-        ImGui::BeginDisabled(m_Draft.work == WorkMode::None);
+        if (m_Draft.work == WorkMode::None)
+        {
+            return ItemBottom();
+        }
+
         ImGui::SameLine(0, 2 * kFieldGap);
         bool automatic = !m_Draft.workCapacity;
         if (ImGui::Checkbox("Auto capacity", &automatic))
@@ -471,7 +475,6 @@ namespace origo::hub
             ImGui::InputScalar("##capacity", ImGuiDataType_U32, &*m_Draft.workCapacity);
             RecordControl("work-capacity");
         }
-        ImGui::EndDisabled();
         return ItemBottom();
     }
 

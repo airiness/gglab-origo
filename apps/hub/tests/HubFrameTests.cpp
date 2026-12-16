@@ -147,7 +147,15 @@ namespace origo::hub
                         "Copy must not launch a window");
                 ImGui::Render();
             };
+            const auto checkHiddenCapacity = [&]
+            {
+                const auto isCapacityControl = [](const HubControl& item)
+                { return item.name == "work-auto" || item.name == "work-capacity"; };
+                Require(std::ranges::none_of(panel.GetControls(), isCapacityControl),
+                        "capacity controls must be hidden when geometry work is disabled");
+            };
             draw();
+            checkHiddenCapacity();
             auto& io = ImGui::GetIO();
             const auto click = [&](const char* name)
             {
@@ -184,10 +192,16 @@ namespace origo::hub
                     "Viewer options leaked into Sandbox");
             click("fixed-shot");
             click("work-none");
+            checkHiddenCapacity();
             click("copy");
             Require(clipboard ==
                         MakeCommand(preferences.saved.last).CopyText(preferences.directory),
                     "disabling inspection changed the original launch command");
+            click("work-detailed");
+            control("work-capacity");
+            click("copy");
+            Require(clipboard.find("'--geometry-work' 'detailed:0'") != std::string::npos,
+                    "re-enabling inspection lost the explicit capacity");
         }
 
         void CheckRecordingFailure(const std::vector<std::byte>& shader)
