@@ -76,7 +76,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
         add_test(NAME ${testName} COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_courtyard_capture.py"
             --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backend}" --offscreen-only ${ARGN})
-        set_tests_properties(${testName} PROPERTIES LABELS "gpu;viewer"
+        set_tests_properties(${testName} PROPERTIES LABELS "core;gpu;viewer"
             SKIP_RETURN_CODE 77 TIMEOUT 60)
     endfunction()
 
@@ -88,7 +88,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
             add_test(NAME ${workTest} COMMAND "${CMAKE_COMMAND}" -E env
                 "$<SHELL_PATH:$<TARGET_FILE:origo-viewer-work-tests>>" "${backendName}"
                 "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders" "${testShaders}/SceneTestShaders")
-            set_tests_properties(${workTest} PROPERTIES LABELS "gpu;viewer" TIMEOUT 45)
+            set_tests_properties(${workTest} PROPERTIES LABELS "extended;gpu;viewer" TIMEOUT 45)
             if(backendName STREQUAL "vulkan")
                 set_tests_properties(${workTest} PROPERTIES
                     ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
@@ -101,12 +101,12 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
             add_test(NAME ${testName} COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_offscreen_check.py"
                 --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}")
-            set_tests_properties(${testName} PROPERTIES LABELS "gpu;viewer" SKIP_RETURN_CODE 77 TIMEOUT 50)
+            set_tests_properties(${testName} PROPERTIES LABELS "core;gpu;viewer" SKIP_RETURN_CODE 77 TIMEOUT 50)
             set(worldTestName "origo-viewer-world-${backendName}")
             add_test(NAME ${worldTestName} COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_offscreen_check.py"
                 --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}" --world)
-            set_tests_properties(${worldTestName} PROPERTIES LABELS "gpu;viewer"
+            set_tests_properties(${worldTestName} PROPERTIES LABELS "core;gpu;viewer"
                 SKIP_RETURN_CODE 77 TIMEOUT 50)
             # Compare cameras and the edit for direct rendering and full consumption.
             # Capacity and delivery checks only need one pose and its unchanged repeat.
@@ -122,7 +122,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_invalid_courtyard_work.py"
                 --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}"
                 --shaderc "${shaderc}")
-            set_tests_properties(${invalidWorkTest} PROPERTIES LABELS "gpu;viewer"
+            set_tests_properties(${invalidWorkTest} PROPERTIES LABELS "extended;gpu;viewer"
                 SKIP_RETURN_CODE 77 TIMEOUT 90)
         endif()
     endforeach()
@@ -149,7 +149,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
     add_test(NAME origo-viewer-courtyard-animation COMMAND origo-viewer-window-tests --courtyard-animation)
     set_tests_properties(origo-viewer-window-settlement origo-viewer-instance-identity
         origo-viewer-courtyard-assembly origo-viewer-courtyard-animation
-        PROPERTIES LABELS "viewer" TIMEOUT 15)
+        PROPERTIES LABELS "core;viewer" TIMEOUT 15)
 else()
     origo_exclude_sources(tests/WindowOutputTests.cpp)
 endif()
@@ -163,7 +163,7 @@ if(WIN32 AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING
     set_property(TARGET origo-viewer-window-input-tests PROPERTY FOLDER "Tests/Viewer")
     origo_source_tree(origo-viewer-window-input-tests .)
     add_test(NAME origo-viewer-window-wheel-input COMMAND origo-viewer-window-input-tests)
-    set_tests_properties(origo-viewer-window-wheel-input PROPERTIES LABELS "viewer" TIMEOUT 15)
+    set_tests_properties(origo-viewer-window-wheel-input PROPERTIES LABELS "core;viewer" TIMEOUT 15)
 else()
     origo_exclude_sources(tests/win32/WindowInputTests.cpp)
 endif()

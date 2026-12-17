@@ -71,6 +71,9 @@ relative to the executable. Keep both directories next to the executable along w
 
 ## Verification
 
+See [Running Origo checks](../../TESTING.md) for Core and Extended selections and a
+device-specific acceptance run. Use the recipes below for the individual checks.
+
 The window checker uses the two-instance fixture to drive the camera and property controls, compare
 GPU probes with their scene and output submissions, and exercise resize, minimize, restore, and
 close. It saves a native validation log and a JSON manifest with shader and executable hashes.

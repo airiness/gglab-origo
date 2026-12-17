@@ -123,7 +123,7 @@ if(WIN32 AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING
     set_property(TARGET origo-sandbox-window-tests PROPERTY FOLDER "Tests/Sandbox")
     origo_source_tree(origo-sandbox-window-tests .)
     add_test(NAME origo-sandbox-window-settlement COMMAND origo-sandbox-window-tests)
-    set_tests_properties(origo-sandbox-window-settlement PROPERTIES LABELS "sandbox" TIMEOUT 15)
+    set_tests_properties(origo-sandbox-window-settlement PROPERTIES LABELS "core;sandbox" TIMEOUT 15)
 else()
     origo_exclude_sources(tests/WindowSettlementTests.cpp)
 endif()
@@ -136,6 +136,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO
     target_link_libraries(origo-sandbox-overlay-tests PRIVATE origo-sandbox-overlay origo_rhi_test_support)
     if("spirv_1_6" IN_LIST triangleProfiles)
         add_test(NAME origo-sandbox-menu-submissions COMMAND origo-sandbox-overlay-tests --menu-contracts)
+        set_tests_properties(origo-sandbox-menu-submissions PROPERTIES LABELS core)
     endif()
     add_test(NAME origo-sandbox-offscreen-cancel-retry
         COMMAND origo-sandbox-overlay-tests --offscreen-cancel-retry)
@@ -143,7 +144,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO
         "-DsandboxTest=$<TARGET_FILE:origo-sandbox-overlay-tests>"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/CheckOffscreenCancelTimeout.cmake")
     set_tests_properties(origo-sandbox-offscreen-cancel-retry origo-sandbox-offscreen-cancel-timeout
-        PROPERTIES LABELS "sandbox" TIMEOUT 15)
+        PROPERTIES LABELS "core;sandbox" TIMEOUT 15)
     origo_set_msvc_options(origo-sandbox-overlay-tests)
     if(ORIGO_ENABLE_D3D12)
         origo_deploy_agility_sdk(origo-sandbox-overlay-tests)
@@ -172,13 +173,13 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND
         add_test(NAME ${testName}
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_triangle_smoke.py"
                 --sandbox "$<TARGET_FILE:origo-sandbox>" --backend "${backend}" ${triangleArgs})
-        set_tests_properties(${testName} PROPERTIES LABELS "gpu;sandbox" SKIP_RETURN_CODE 77 TIMEOUT 75)
+        set_tests_properties(${testName} PROPERTIES LABELS "core;gpu;sandbox" SKIP_RETURN_CODE 77 TIMEOUT 75)
         if(TARGET origo-sandbox-overlay-tests)
             set(testName "origo-sandbox-graph-overlay-${backend}")
             add_test(NAME ${testName}
                 COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_graph_overlay.py"
                     --overlay-test "$<TARGET_FILE:origo-sandbox-overlay-tests>" --backend "${backend}")
-            set_tests_properties(${testName} PROPERTIES LABELS "gpu;sandbox" SKIP_RETURN_CODE 77 TIMEOUT 30)
+            set_tests_properties(${testName} PROPERTIES LABELS "extended;gpu;sandbox" SKIP_RETURN_CODE 77 TIMEOUT 30)
         endif()
     endforeach()
 endif()
