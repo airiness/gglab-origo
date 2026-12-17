@@ -900,6 +900,132 @@ namespace origo::viewer
             core::Require(probes.empty() && !history.PendingCount(),
                           "Missing courtyard work delivery");
         }
+
+        struct OutputSlot
+        {
+            rhi::OwnedTexture texture;
+            rg::ImportedResource state{texture.GetHandle()};
+        };
+
+        rhi::SyncPoint Composite(rhi::Device& device, render::SceneSession& session,
+                                 render::SceneViewReceipt& frame, OutputSlot& slot,
+                                 const rhi::TextureDesc& desc)
+        {
+            rg::Graph graph;
+            const auto texture = graph.ImportTexture(desc.debugName, slot.texture.GetHandle(), desc,
+                                                     slot.state.GetSnapshot());
+            std::vector imports{rg::ImportBinding{texture.GetResourceIndex(), slot.state}};
+            std::vector<rg::PassCallback> callbacks;
+            const auto composite =
+                Take(session.AddCompositePass(graph, imports, callbacks, frame.color,
+                                              {texture,
+                                               {desc.width, desc.height},
+                                               desc.format,
+                                               render::SceneOutputEncoding::Srgb}));
+            const auto producer = composite.sceneColor.state.get().GetLastUse();
+            core::Require(producer && device.GetGraphicsQueue().Owns(*producer) &&
+                              producer->GetValue() == frame.publication.point.GetValue(),
+                          "Composite must read the submitted scene color");
+            const auto plan = Take(graph.Compile({.attachmentLoadStore = true}));
+            std::vector<rg::RecordedReadback> readbacks;
+            std::vector<rg::CaptureReadback> captures;
+            auto batch = Take(rg::RecordOffscreen(plan, device, imports, callbacks));
+            const auto point = SubmitOutput(batch, readbacks, captures);
+            const auto& run = batch.GetRunRecord();
+            core::Require(
+                run.commands.size() == 1 &&
+                    std::holds_alternative<rhi::DrawArguments>(run.commands[0].arguments) &&
+                    readbacks.empty() && captures.empty() && slot.state.GetLastUse() &&
+                    slot.state.GetLastUse()->GetValue() == point.GetValue(),
+                "Expected one composite draw without readback");
+            return point;
+        }
+
+        struct BatchResult
+        {
+            uint64_t firstSequence = 0;
+            uint64_t lastSequence = 0;
+            uint64_t firstScenePoint = 0;
+            uint64_t lastOutputPoint = 0;
+            uint64_t draws = 0;
+            uint64_t triangles = 0;
+            uint64_t tableBytes = 0;
+            uint32_t composites = 0;
+            uint32_t observations = 0;
+            uint32_t budgetFull = 0;
+            uint32_t reuseWaits = 0;
+            int64_t submittedNs = 0;
+            int64_t completedNs = 0;
+            int64_t collectedNs = 0;
+        };
+
+        BatchResult RunBatch(rhi::Device& device, render::SceneSession& session,
+                             const render::SceneViewRequest& request, WorkHistory& history,
+                             std::span<OutputSlot> slots, const rhi::TextureDesc& desc,
+                             uint32_t count)
+        {
+            auto& queue = device.GetGraphicsQueue();
+            std::vector<render::SceneProbeResult> probes;
+            BatchResult result;
+            const auto start = Clock::now();
+            const auto elapsed = [start]
+            {
+                return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start)
+                    .count();
+            };
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                auto& slot = slots[i % slots.size()];
+                // Both batches start drained. Only wait for reuse, never for this unit's samples.
+                if (const auto previous = slot.state.GetLastUse();
+                    i >= slots.size() && previous &&
+                    Take(queue.Query(*previous)) != rhi::CompletionStatus::Completed)
+                {
+                    Wait(queue, *previous);
+                    ++result.reuseWaits;
+                }
+                const auto settlement = Collect(session, probes, &history);
+                if (settlement.diagnostic)
+                {
+                    throw std::runtime_error(FormatError(*settlement.diagnostic));
+                }
+                // A rejected submission invalidates the whole timing run, not just one sample.
+                auto frame = Take(session.SubmitView(request));
+                auto* work = history.Track(frame, request.view, request.geometryWork);
+                const auto& receipt = frame.publication;
+                if (!i)
+                {
+                    result.firstSequence = receipt.sequence;
+                    result.firstScenePoint = receipt.point.GetValue();
+                }
+                const auto point = Composite(device, session, frame, slot, desc);
+                if (i == count - 1)
+                {
+                    result.submittedNs = elapsed();
+                    Wait(queue, point);
+                    result.completedNs = elapsed();
+                }
+                if (work)
+                {
+                    work->point = point;
+                    ++result.observations;
+                }
+                if (frame.geometryWorkStatus == render::GeometryWorkObservationStatus::BudgetFull)
+                {
+                    ++result.budgetFull;
+                }
+                result.lastSequence = receipt.sequence;
+                result.lastOutputPoint = point.GetValue();
+                result.draws += frame.raster.draws;
+                result.triangles += frame.raster.triangles;
+                result.tableBytes += receipt.uploadBytes;
+                ++result.composites;
+            }
+            CollectCourtyardWork(session, history);
+            result.collectedNs = elapsed();
+            core::Require(probes.empty(), "Unexpected courtyard probes");
+            return result;
+        }
     }
 
     void RunOffscreenCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders)
@@ -1010,6 +1136,58 @@ namespace origo::viewer
         {
             throw std::runtime_error("Could not write courtyard capture: " + image.string());
         }
+    }
+
+    void BenchmarkCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
+                            CourtyardShot shot, const BenchmarkOptions& benchmark,
+                            const WorkOptions& options)
+    {
+        auto scene = ViewerScene::CreateCourtyardForShot(shot);
+        const auto extent = benchmark.extent;
+        auto view = OrbitCamera::ForCourtyardShot(shot).GetView(extent);
+        view.directionalLight = kCourtyardLight;
+        const render::SceneViewRequest request{.view = view, .geometryWork = options.request};
+        const rhi::TextureDesc desc{extent.width, extent.height, rhi::TextureFormat::Rgba8Unorm,
+                                    rhi::TextureUsage::ColorAttachment, "Offscreen output"};
+        OutputSlot slots[]{{Take(device.CreateTexture(desc))}, {Take(device.CreateTexture(desc))}};
+        WorkHistory history(device.GetGraphicsQueue(), false, CheckCourtyardWork);
+        BatchResult batch;
+        RunCheckedScene(
+            device, scene.GetScene(), shaders,
+            [&](render::SceneSession& session)
+            {
+                RunBatch(device, session, request, history, slots, desc, benchmark.warmup);
+                batch = RunBatch(device, session, request, history, slots, desc, benchmark.frames);
+            },
+            options.Budget(), &history);
+        auto record = DescribeView(view);
+        record.update(
+            {{"event", "courtyard-benchmark"},
+             {"schemaVersion", 1},
+             {"shot", GetShotName(shot)},
+             {"animationPhaseSeconds", GetShotTime(shot)},
+             {"warmup", benchmark.warmup},
+             {"frames", benchmark.frames},
+             {"outputSlots", std::size(slots)},
+             {"inspection", options.request ? InspectionName(options.request->inspection) : "None"},
+             {"capacity", options.request ? nlohmann::json(options.request->capacity.value_or(
+                                                kCourtyardMapCapacity))
+                                          : nlohmann::json(nullptr)},
+             {"firstSequence", batch.firstSequence},
+             {"lastSequence", batch.lastSequence},
+             {"firstScenePoint", batch.firstScenePoint},
+             {"lastOutputPoint", batch.lastOutputPoint},
+             {"draws", batch.draws},
+             {"triangles", batch.triangles},
+             {"tableBytes", batch.tableBytes},
+             {"composites", batch.composites},
+             {"observations", batch.observations},
+             {"budgetFull", batch.budgetFull},
+             {"reuseWaits", batch.reuseWaits},
+             {"submittedNs", batch.submittedNs},
+             {"completedNs", batch.completedNs},
+             {"collectedNs", batch.collectedNs}});
+        Emit(record);
     }
 
     void RunWorldCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders)

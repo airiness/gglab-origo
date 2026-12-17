@@ -33,6 +33,7 @@ namespace origo::viewer
             Offscreen,
             World,
             Capture,
+            Benchmark,
             ListAdapters,
             Help
         };
@@ -45,6 +46,7 @@ namespace origo::viewer
             std::optional<rhi::AdapterRequest> adapter;
             WindowOptions window;
             std::filesystem::path captureImage;
+            BenchmarkOptions benchmark{};
         };
 
         template <typename T> T ParseUnsigned(std::string_view text, const char* error)
@@ -156,6 +158,20 @@ namespace origo::viewer
                     core::Require(options.captureImage.extension() == ".ppm",
                                   "capture image must end in .ppm");
                 }
+                else if (arg == "--benchmark-offscreen")
+                {
+                    core::Require(!options.action && argc - i > 3,
+                                  "expected --benchmark-offscreen <warmup> <frames> 1080|1440");
+                    options.action = Action::Benchmark;
+                    auto& benchmark = options.benchmark;
+                    benchmark.warmup = ParseUnsigned<uint32_t>(argv[++i], "invalid warmup count");
+                    benchmark.frames = ParseUnsigned<uint32_t>(argv[++i], "invalid frame count");
+                    const auto height = ParseUnsigned<uint32_t>(argv[++i], "invalid height");
+                    core::Require(benchmark.warmup >= 2 && benchmark.frames > 0,
+                                  "expected at least two warmup frames and one measured frame");
+                    core::Require(height == 1080 || height == 1440, "expected height 1080 or 1440");
+                    benchmark.extent = {height * 16 / 9, height};
+                }
                 else if (arg == "--animation-time")
                 {
                     core::Require(!options.window.animationTime && ++i < argc,
@@ -174,9 +190,11 @@ namespace origo::viewer
                     throw std::runtime_error(std::format("unknown option {}", arg));
                 }
             }
+            const bool offscreenShot =
+                options.action == Action::Capture || options.action == Action::Benchmark;
             core::Require(!options.adapter || !options.action ||
                               options.action == Action::Offscreen ||
-                              options.action == Action::World || options.action == Action::Capture,
+                              options.action == Action::World || offscreenShot,
                           "--adapter requires a window or an offscreen run");
             core::Require(!options.window.diagnostics || !options.action,
                           "--window-diagnostics requires a window");
@@ -184,17 +202,20 @@ namespace origo::viewer
                           "--work-budget requires --geometry-work");
             core::Require(!work.pollInterval || (work.request && options.window.shot),
                           "--work-poll-interval requires --geometry-work and --courtyard-shot");
-            core::Require(!work.request || !options.action || options.action == Action::Capture,
-                          "--geometry-work requires a window or --capture-offscreen");
-            core::Require(options.action != Action::Capture || options.window.shot,
-                          "--capture-offscreen requires --courtyard-shot");
+            core::Require(!work.request || !options.action || offscreenShot,
+                          "--geometry-work requires a window or an offscreen courtyard shot");
+            core::Require(!offscreenShot || options.window.shot,
+                          "offscreen courtyard runs require --courtyard-shot");
+            core::Require(options.action != Action::Benchmark ||
+                              (!work.pollInterval && !work.budgetBytes),
+                          "benchmark uses a fixed work budget and poll interval");
             core::Require(options.window.courtyard ||
                               (!options.action && !courtyardRequested && !options.window.shot),
                           "--raster-fixture requires a window and cannot be combined with "
                           "--courtyard or --courtyard-shot");
             core::Require((!courtyardRequested && !options.window.shot) || !options.action ||
-                              options.action == Action::Capture,
-                          "the courtyard requires a window or --capture-offscreen");
+                              offscreenShot,
+                          "the courtyard requires a window or an offscreen courtyard shot");
             core::Require(!options.window.animationTime ||
                               (!options.action && options.window.courtyard && !options.window.shot),
                           "--animation-time requires an interactive courtyard");
@@ -250,6 +271,8 @@ namespace origo::viewer
                        "overlay-free view\n"
                        "       --capture-offscreen <image.ppm> captures that shot without a "
                        "window\n"
+                       "       --benchmark-offscreen <warmup> <frames> 1080|1440 runs that shot "
+                       "continuously without screenshots\n"
                        "       --geometry-work auto|<capacity> requests scene statistics\n"
                        "       --geometry-work detailed:auto|detailed:<capacity> checks generated "
                        "work\n"
@@ -343,6 +366,11 @@ namespace origo::viewer
                 {
                     CaptureCourtyard(device, shaders.GetArtifacts(), *options.window.shot,
                                      options.captureImage, options.window.work);
+                }
+                else if (options.action == Action::Benchmark)
+                {
+                    BenchmarkCourtyard(device, shaders.GetArtifacts(), *options.window.shot,
+                                       options.benchmark, options.window.work);
                 }
                 else
                 {

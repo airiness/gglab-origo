@@ -172,6 +172,34 @@ The window/offscreen comparison allows differences from window composition.
 Use `--courtyard-shot overview|reverse|reverse-edited` to open one shot. Add
 `--capture-offscreen <image.ppm>` to write a full sRGB PPM without opening a window.
 
+### Continuous offscreen courtyard
+
+Use `--courtyard-shot overview --benchmark-offscreen 240 1000 1080` for 240 warm-up
+units and 1,000 measured units at 1920 × 1080. The last argument can also be `1440`
+for 2560 × 1440. A unit submits the fixed scene and then composites its color to one
+of two rotating targets. The host checks completion before reusing a target and polls
+the scene once per unit. It drains the queue and collects outstanding work between
+batches. No screenshots, graph snapshots, per-frame logs or presentation are involved.
+Optional `--geometry-work` uses the normal two-group budget and must deliver every
+observation for the paired comparison.
+
+```powershell
+$device = @("--viewer", "build/windows-vs2026-x64/Release/origo-viewer.exe",
+            "--backend", "vulkan", "--adapter", $adapter) # UUID or luid:<hex> from --list-adapters
+python -B apps/viewer/tests/run_courtyard_benchmark.py @device --validate `
+    --warmup 5 --frames 11 --output build/courtyard-check
+python -B apps/viewer/tests/run_courtyard_benchmark.py @device --output build/courtyard-noise
+```
+
+Use a fresh directory per run. Run validation separately from timing. The second command
+runs six pairs of independent processes using the same optimized binary, alternating
+AB and BA order. Keep other GPU work idle. The manifest records raw logs, device and
+artifact identities, the input digest and batch totals. `submittedNs`, `completedNs`
+and `collectedNs` are cumulative host times from the start of the measured batch to
+the last output submission, confirmed completion, and final collection. Divide
+`completedNs` by `frames` for amortized host time per unit, not GPU time or a frame
+percentile. Estimate repeatability from the paired differences before comparing changes.
+
 ### Offscreen courtyard regression
 
 CTest runs all three shots for direct rendering (`origo-viewer-courtyard-capture-*`) and full
