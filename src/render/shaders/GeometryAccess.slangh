@@ -136,8 +136,13 @@ bool LoadIndex(ByteAddressBuffer storage, ResolvedGeometry geometry, uint corner
 {
     index = 0;
     uint offset;
-    if (corner / SceneAbi::kTriangleCorners >= geometry.description.triangleCount ||
-        !ElementAddress(geometry.address, geometry.address.indexOffsetBytes, corner,
+    // Keep these guards separate. With a combined condition, optimized DXIL on AMD
+    // can reject the second valid corner when reading all three indices in sequence.
+    if (corner / SceneAbi::kTriangleCorners >= geometry.description.triangleCount)
+    {
+        return false;
+    }
+    if (!ElementAddress(geometry.address, geometry.address.indexOffsetBytes, corner,
                         SceneAbi::kGeometryIndexStrideBytes, offset))
     {
         return false;
