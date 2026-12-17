@@ -43,6 +43,12 @@ if(BUILD_TESTING)
     set(layoutProfiles)
     if("spirv_1_6" IN_LIST shaderProfiles)
         list(APPEND layoutProfiles --spirv)
+        add_test(NAME origo-shader-spirv-debug-info
+            COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/verify_spirv_debug_info.py"
+                "${shaderc}" "${deployDirectory}/ToolchainSample/WriteBuffer.orsc" "$<CONFIG>"
+        )
+        set_tests_properties(origo-shader-spirv-debug-info PROPERTIES LABELS core)
     endif()
     if("sm_6_6" IN_LIST shaderProfiles)
         list(APPEND layoutProfiles --dxil)
