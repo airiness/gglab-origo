@@ -3,19 +3,22 @@
 The test programs in this folder check the public RHI against a fake backend,
 Vulkan and D3D12. Top-level builds register the shared tests and the tests for
 the enabled backends with CTest. `origo-rhi-backends` runs in dual-backend
-builds to check both backends in one process. See the
-[repository README](../../../README.md#tests) for the build and the CTest
-command.
+builds to check both backends in one process. See [Running Origo checks](../../../TESTING.md)
+for the build, Core and Extended selections and acceptance recipes.
 
 ## Registered tests
 
 - **Shared contracts, no GPU.** `origo-rhi-contract-*` drive the shared queue,
   retirement and swapchain fault contracts through a fake backend.
-  `ctest -R 'origo-rhi-contract-.*bindless'` selects the descriptor and
-  bindless batch contracts.
+  `ctest -R 'origo-rhi-contract-(.*bindless|dispatch-|pipeline-)'` selects
+  the descriptor, dispatch and pipeline contracts. Bindless batches use public
+  `Dispatch` calls. `bindless-close-failure` checks failed command close and
+  failed reset on cancellation in separate recordings.
   `origo-rhi-vulkan-classification` and `origo-rhi-d3d12-classification` check
-  how each backend classifies native results, and `origo-rhi-adapter-selection`
-  checks the shared adapter selection.
+  how each backend classifies native results. The Vulkan test also checks the
+  exact bindless layout budget and diagnostics for exceeding the combined
+  stage or pool limit, even when GPU probes are disabled.
+  `origo-rhi-adapter-selection` checks the shared adapter selection.
 - **Readback and queues.** `origo-rhi-readback` and `origo-rhi-readback-d3d12`
   run the same resource and retirement checks on each backend. The texture
   transfer tests also check an execution-only discard after a clear, followed
@@ -55,15 +58,13 @@ Khronos Vulkan validation layer for the Vulkan run. From the repository root,
 build the enabled probe targets and run their CTest entries from that build:
 
 ```powershell
-cmake --build $build --config Develop --target origo-rhi-bindless-vulkan-probe origo-rhi-bindless-d3d12-probe
-cmake --build $build --config Develop --target origo-rhi-bindless-vulkan-device origo-rhi-bindless-d3d12-device
-ctest --test-dir $build -C Develop -V -R '^origo-rhi-bindless-'
+cmake --build $build --config Develop --target origo-rhi-vulkan-result-tests origo-rhi-bindless-vulkan-device origo-rhi-bindless-d3d12-device
+ctest --test-dir $build -C Develop -V -R '^origo-rhi-(bindless-|vulkan-classification$)'
 ```
 
-The standalone `-probe` targets share one Slang source and use the locked tools
-to generate native bytecode. Both `-device` targets consume the containers from
+Both `-device` targets consume the containers from
 `origo-rhi-bindless-shaders`, which compiles one manifest for the enabled
-profiles. Find both sets of artifacts under `src/rhi/tests/bindless` in the build
+profiles. Find the containers under `src/rhi/tests/bindless/DeviceShaders` in the build
 directory. CTest runs each enabled backend with small and default descriptor
 capacities. To select an adapter, run the executable directly with its artifact
 path, `--adapter` and a case-sensitive adapter-name substring. Add
@@ -71,17 +72,22 @@ path, `--adapter` and a case-sensitive adapter-name substring. Add
 For a direct D3D12 run, set `ORIGO_D3D12_DEBUG_LAYER=1` after deploying the layer.
 Exit 77 indicates that no matching hardware adapter meets the probe requirements.
 
-The `-device` targets create views and record through the RHI. Readbacks cover
-cross-type slot reuse, red/cyan material replacement after submitting or
-cancelling the old list, and gated execution after the device enters quarantine.
-The tests supply the native compute pipeline and queue gate. For a direct Vulkan
-`-device` run, enable the Khronos synchronization validation layer.
+The `-device` targets use `CommandList::Dispatch` for both capacities. They check
+mixed reads, boundary sentinels, cross-type slot reuse and gated execution after
+the device enters quarantine. The small-capacity run also checks independent
+bindings on one list and red/cyan material replacement after submitting or
+cancelling the old list. The fixture rejects mismatched or incomplete descriptor
+sets before dispatch. For a direct Vulkan `-device` run, enable the Khronos
+synchronization validation layer.
 
-The base `-device` cases also check native graphics and compute pipeline
-retirement. They hold a submitted batch behind a queue gate, reject new work
-using retired handles, and verify that each pipeline is destroyed once after
-completion. The shader sample's `WriteBuffer` cases separately check compute
-readback for both variants without a queue gate.
+Both capacities check the `PipelineStages` draw pixel and compute result.
+Vulkan checks the fragment resource limits against each device's actual
+descriptor capacity. The small-capacity run checks creation rollback once
+and tests retirement with both aligned and one-byte-offset shader views.
+It holds submitted work behind a queue gate, rejects new work using retired
+handles and verifies one native destruction per pipeline after completion.
+The shader sample's `WriteBuffer` cases separately check compute readback for
+both variants without a queue gate.
 
 `origo-rhi-bindless-artifact` checks the container keys and compiler rejections.
 It uses the locked DXC validator and disassembler for DXIL. Make `spirv-val`

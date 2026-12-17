@@ -1,5 +1,4 @@
-#include "ContractTestSupport.h"
-#include "BindingArguments.h"
+#include "BindlessContractSupport.h"
 #include "RhiTestAccess.h"
 
 #include <origo/core/Require.h>
@@ -617,11 +616,12 @@ namespace origo::rhi::tests
                 const auto prepared = Take(window.queue.Submit(std::move(prepare)));
                 Confirm(window.queue, prepared);
 
+                auto pipeline = MakeComputePipeline(window.device);
                 auto frame = RecordFrame(window, kCyan);
                 const std::array<DescriptorReference, 2> references{view.GetHandle(),
                                                                     textureView.GetHandle()};
-                Check(
-                    detail::BindingAccess::RecordCompute(frame.list, {.descriptors = references}));
+                Check(frame.list.Dispatch(pipeline.GetHandle(), {.descriptors = references},
+                                          {1, 1, 1}));
                 const auto& slot = detail::RhiTestAccess::GetTextureSlot(window.device, target);
                 core::Require(slot.pendingLayout == sampled && slot.pending,
                               "sampling did not register the texture in the window batch");
@@ -632,22 +632,23 @@ namespace origo::rhi::tests
                     window.swapchain.CancelAcquired(std::move(frame.image), std::move(frame.list)));
                 core::Require(returned.point.GetValue() == prepared.GetValue() + 1 &&
                                   gpu.live.descriptors == 3 && gpu.live.buffers == 0 &&
-                                  gpu.bindings.size() == 1,
+                                  gpu.bindings.size() == 1 && gpu.dispatches.size() == 1,
                               "return commands retained the discarded bindless work");
                 core::Require(!slot.pendingLayout && !slot.pending &&
                                   slot.lastSubmittedUse == prepared.GetValue(),
                               "image return kept the discarded texture recording");
 
-                const auto returnCalls = std::span(gpu.calls).subspan(firstReturnCall);
-                const auto firstCall = [&](Operation operation)
-                { return std::ranges::find(returnCalls, operation, &fake::Call::operation); };
-                core::Require(
-                    firstCall(Operation::Reset) < firstCall(Operation::DestroyDescriptor) &&
-                        firstCall(Operation::DestroyDescriptor) <
-                            firstCall(Operation::DestroyResource) &&
-                        firstCall(Operation::DestroyResource) < firstCall(Operation::Submit),
-                    "image return did not discard bindless references before reusing the "
-                    "reservation");
+                const auto reset = CallIndex(gpu, Operation::Reset, firstReturnCall);
+                const auto descriptor =
+                    CallIndex(gpu, Operation::DestroyDescriptor, firstReturnCall);
+                const auto resource = CallIndex(gpu, Operation::DestroyResource, firstReturnCall);
+                const auto submit = CallIndex(gpu, Operation::Submit, firstReturnCall);
+                core::Require(reset < descriptor && descriptor < resource && resource < submit,
+                              "image return did not discard bindless references before reusing the "
+                              "reservation");
+                pipeline.Reset();
+                core::Require(gpu.live.pipelines == 0,
+                              "image return kept the discarded dispatch pipeline in flight");
                 Present(window, std::move(returned.image));
                 Confirm(window.queue, returned.point);
                 RequireFrames(gpu, {{1, 0, returned.point.GetValue(), kReturnColor}});
@@ -663,12 +664,6 @@ namespace origo::rhi::tests
             }
             RequireClean(gpu);
         }
-
-        struct ContractCase
-        {
-            std::string_view name;
-            void (*check)();
-        };
 
         constexpr ContractCase kCases[] = {
             {"window-submit-not-enqueued", CheckWindowSubmitRetry},
@@ -699,14 +694,6 @@ namespace origo::rhi::tests
 
     bool RunWindowContract(std::string_view name)
     {
-        for (const auto& test : kCases)
-        {
-            if (test.name == name)
-            {
-                test.check();
-                return true;
-            }
-        }
-        return false;
+        return RunContractCase(name, kCases);
     }
 }

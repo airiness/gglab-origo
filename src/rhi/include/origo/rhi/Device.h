@@ -108,7 +108,6 @@ namespace origo::rhi
         friend struct detail::RhiTestAccess;
         friend struct detail::DeviceResources;
         friend class detail::DeviceDescriptors;
-        friend struct detail::BindingAccess;
 
         [[nodiscard]] std::optional<RhiError> CheckBindless(const char* operation) const;
         [[nodiscard]] std::variant<uint32_t, RhiError>

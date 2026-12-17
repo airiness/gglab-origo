@@ -1,9 +1,10 @@
 #include "BindlessRhiProbe.h"
 
-#include "ContractTestSupport.h"
+#include "BindlessProbeShared.h"
 
 #include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
+#include <origo/rhi/test/ResultTestSupport.h>
 
 #include <algorithm>
 #include <cstring>
@@ -147,9 +148,9 @@ namespace origo::rhi::test
                         inputs.sampler};
             }
 
-            std::optional<RhiError> Bind(CommandList& list, const SharedInputs& inputs,
-                                         const MaterialVersion& version,
-                                         std::span<const DescriptorReference> references) const
+            std::optional<RhiError>
+            ValidateReferences(const SharedInputs& inputs, const MaterialVersion& version,
+                               std::span<const DescriptorReference> references) const
             {
                 // The test producer knows which handles it encoded in the table.
                 const auto expected = Reachable(inputs, version);
@@ -160,23 +161,23 @@ namespace origo::rhi::test
                                     {},
                                     RhiErrorKind::InvalidUsage};
                 }
+                return std::nullopt;
+            }
+
+            ReadbackRecord Record(CommandList& list, ComputePipelineHandle compute,
+                                  const SharedInputs& inputs, const MaterialVersion& version)
+            {
+                const auto references = Reachable(inputs, version);
+                Check(ValidateReferences(inputs, version, references));
                 const BindingArguments arguments{
                     PassConstants{version.buffer.GetHandle(), 0, kPassSize}, core::Bytes(push),
                     references};
-                return detail::BindingAccess::RecordCompute(list, arguments, kProbeLayout);
-            }
-
-            ReadbackRecord Record(Queue& queue, CommandList& list, ComputeDispatch& compute,
-                                  const SharedInputs& inputs, const MaterialVersion& version)
-            {
                 const auto source = inputs.buffer.GetHandle();
                 Check(list.CopyBuffer(source, output.GetHandle(),
                                       {kOutputInitializer, 0, kOutputSize}));
                 Check(list.Barrier(source, kCopyRead, kShaderRead));
                 Check(list.Barrier(output.GetHandle(), kCopyWrite, kShaderWrite));
-                const auto references = Reachable(inputs, version);
-                Check(Bind(list, inputs, version, references));
-                compute.Dispatch(queue);
+                Check(list.Dispatch(compute, arguments, {1, 1, 1}));
                 Check(list.Barrier(output.GetHandle(), kShaderWrite, kCopyRead));
                 auto record = Take(list.CopyBufferToReadback(
                     output.GetHandle(), readback.GetHandle(), {0, 0, kOutputSize}));
@@ -215,7 +216,8 @@ namespace origo::rhi::test
         };
     }
 
-    void CheckIndependentBindings(Device& device, ComputeDispatch& compute, const Fixture& fixture)
+    void CheckIndependentBindings(Device& device, ComputePipelineHandle compute,
+                                  const Fixture& fixture)
     {
         const SharedInputs inputs(device, fixture);
         const MaterialVersion red(device, inputs, kRedPassMarker, kTextureOffset);
@@ -226,9 +228,9 @@ namespace origo::rhi::test
         auto& queue = device.GetGraphicsQueue();
         auto list = Take(queue.Begin());
         red.Upload(list, inputs.buffer.GetHandle());
-        const auto readA = a.Record(queue, list, compute, inputs, red);
+        const auto readA = a.Record(list, compute, inputs, red);
         cyan.Upload(list, inputs.buffer.GetHandle());
-        const auto readB = b.Record(queue, list, compute, inputs, cyan);
+        const auto readB = b.Record(list, compute, inputs, cyan);
         const auto point = Take(queue.Submit(std::move(list)));
         core::Require(Take(queue.Wait(point, kWaitNs)) == CompletionStatus::Completed,
                       "independent bindings did not complete");
@@ -236,8 +238,8 @@ namespace origo::rhi::test
         b.CheckReadback(device, readB, kCyan, kCyanPassMarker, "Same list B cyan");
     }
 
-    void CheckVersionReplacement(Device& device, ComputeDispatch& compute, const Fixture& fixture,
-                                 bool submitOld)
+    void CheckVersionReplacement(Device& device, ComputePipelineHandle compute,
+                                 const Fixture& fixture, bool submitOld)
     {
         const SharedInputs inputs(device, fixture);
         auto red =
@@ -249,13 +251,13 @@ namespace origo::rhi::test
         auto& queue = device.GetGraphicsQueue();
         auto listG = Take(queue.Begin());
         red->Upload(listG, inputs.buffer.GetHandle());
-        const auto readG = g.Record(queue, listG, compute, inputs, *red);
+        const auto readG = g.Record(listG, compute, inputs, *red);
         const auto pointG = Take(queue.Submit(std::move(listG)));
         core::Require(Take(queue.Query(pointG)) == CompletionStatus::Pending,
                       "red reference dispatch must stay in flight");
 
         auto listA = Take(queue.Begin());
-        const auto readA = a.Record(queue, listA, compute, inputs, *red);
+        const auto readA = a.Record(listA, compute, inputs, *red);
         const auto write = device.WriteBuffer(red->buffer.GetHandle(), kMaterialOffset,
                                               std::as_bytes(std::span(kCyan)));
         core::Require(write && write->kind == RhiErrorKind::InvalidUsage,
@@ -279,18 +281,17 @@ namespace origo::rhi::test
                 "cancelled material dispatch produced a readback");
         }
 
-        auto listB = Take(queue.Begin());
-        const auto wrongVersion = b.Bind(listB, inputs, cyan, b.Reachable(inputs, *red));
+        const auto wrongVersion = b.ValidateReferences(inputs, cyan, b.Reachable(inputs, *red));
         core::Require(wrongVersion && wrongVersion->kind == RhiErrorKind::InvalidUsage,
                       "cyan table accepted the red descriptor set");
-        const auto reachable = b.Reachable(inputs, cyan);
-        auto incomplete = reachable;
+        auto incomplete = b.Reachable(inputs, cyan);
         incomplete[2] = incomplete[0];
-        const auto missingDescriptor = b.Bind(listB, inputs, cyan, std::span(incomplete));
+        const auto missingDescriptor = b.ValidateReferences(inputs, cyan, incomplete);
         core::Require(missingDescriptor && missingDescriptor->kind == RhiErrorKind::InvalidUsage,
                       "cyan table accepted a set missing its indirect texture");
+        auto listB = Take(queue.Begin());
         cyan.Upload(listB, inputs.buffer.GetHandle());
-        const auto readB = b.Record(queue, listB, compute, inputs, cyan);
+        const auto readB = b.Record(listB, compute, inputs, cyan);
         const auto pointB = Take(queue.Submit(std::move(listB)));
         const auto redSlot = red->sampledIndex;
         red.reset();

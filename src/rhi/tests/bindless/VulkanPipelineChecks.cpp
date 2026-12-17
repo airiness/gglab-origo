@@ -180,8 +180,8 @@ namespace origo::rhi::test
         return destructions;
     }
 
-    void CheckPipelineRollback(Device& device, const GraphicsPipelineDesc& graphics,
-                               const ComputePipelineDesc& compute)
+    void CheckPipelineLimits(Device& device, const GraphicsPipelineDesc& graphics,
+                             const ComputePipelineDesc& compute)
     {
         using tests::Take;
         auto& native =
@@ -193,6 +193,31 @@ namespace origo::rhi::test
         native.maxPerStageResources = 2;
         native.maxPerStageUpdateAfterBindResources = capacity + 2;
         Take(device.CreateGraphicsPipeline(graphics));
+        modules = {};
+        for (bool ordinary : {true, false})
+        {
+            native.maxPerStageResources = ordinary ? 1 : 2;
+            native.maxPerStageUpdateAfterBindResources = capacity + (ordinary ? 2 : 1);
+            const auto result = device.CreateGraphicsPipeline(graphics);
+            const auto* error = std::get_if<RhiError>(&result);
+            core::Require(error && error->kind == RhiErrorKind::InvalidUsage &&
+                              error->message.find("fragment resources") != std::string::npos,
+                          ordinary ? "expected rejection at the ordinary fragment limit"
+                                   : "expected rejection at the update-after-bind fragment limit");
+            Take(device.CreateComputePipeline(compute));
+        }
+        core::Require(modules.created == 2 && modules.destroyed == 2,
+                      "a rejected fragment budget reached shader module creation");
+        native.maxPerStageResources = originalPerStage;
+        native.maxPerStageUpdateAfterBindResources = originalUpdate;
+    }
+
+    void CheckPipelineRollback(Device& device, const GraphicsPipelineDesc& graphics,
+                               const ComputePipelineDesc& compute)
+    {
+        using tests::Take;
+        auto& native =
+            static_cast<vulkan::Device&>(detail::RhiTestAccess::GetDeviceBackend(device));
         modules = {};
         native.shaderDrawParameters = false;
         auto rejected = Take<RhiError>(device.CreateGraphicsPipeline(graphics));
@@ -214,19 +239,8 @@ namespace origo::rhi::test
         core::Require(Take(queue.Wait(cleared, 5'000'000'000)) == CompletionStatus::Completed,
                       "clear requires shader draw parameters");
         native.shaderDrawParameters = true;
-        for (bool ordinary : {true, false})
-        {
-            native.maxPerStageResources = ordinary ? 1 : 2;
-            native.maxPerStageUpdateAfterBindResources = capacity + (ordinary ? 2 : 1);
-            core::Require(Take<RhiError>(device.CreateGraphicsPipeline(graphics)).kind ==
-                              RhiErrorKind::InvalidUsage,
-                          "fragment resource limit was exceeded");
-            Take(device.CreateComputePipeline(compute));
-        }
-        core::Require(modules.created == 3 && modules.destroyed == 3,
-                      "a rejected graphics configuration reached shader module creation");
-        native.maxPerStageResources = originalPerStage;
-        native.maxPerStageUpdateAfterBindResources = originalUpdate;
+        core::Require(modules.created == 1 && modules.destroyed == 1,
+                      "missing shaderDrawParameters reached shader module creation");
         for (const auto fault : {Failure::FragmentModule, Failure::Graphics, Failure::Compute})
         {
             modules = {};

@@ -1,9 +1,9 @@
 #include "BindlessRhiProbe.h"
 
-#include "BindingArguments.h"
 #include "ContractTestSupport.h"
 #include "RhiTestAccess.h"
 
+#include <BindlessProbe/ReadBindings.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/Surface.h>
 #include <origo/rhi/Swapchain.h>
@@ -23,6 +23,7 @@ namespace origo::rhi::test
     {
         using tests::Check;
         using tests::Take;
+        namespace probeShader = shader::ids::BindlessProbe::ReadBindings;
 
         constexpr uint64_t kWaitNs = 5'000'000'000;
         constexpr AccessScope kCopyRead{PipelineStage::Copy, Access::CopyRead};
@@ -32,8 +33,7 @@ namespace origo::rhi::test
         constexpr AccessScope kConstantRead{PipelineStage::ComputeShader, Access::ConstantRead};
         constexpr AccessScope kHostRead{PipelineStage::Host, Access::HostRead};
 
-        std::unique_ptr<ComputeDispatch> OpenCompute(Device& device,
-                                                     const shader::ShaderContainer& container)
+        OwnedComputePipeline OpenCompute(Device& device, const shader::ShaderContainer& container)
         {
             const auto strategy = device.GetBindlessInfo()->strategy;
             const bool vulkan = strategy == BindlessStrategy::VulkanMutableV1;
@@ -72,8 +72,7 @@ namespace origo::rhi::test
                                         entry.bytecode,
                                         probeShader::kDefaultComputePassSizeBytes,
                                         probeShader::kDefaultComputePushSizeBytes};
-            return CreateComputeDispatch(
-                Take(device.CreateComputePipeline({shader, entry.threadGroupSize})));
+            return Take(device.CreateComputePipeline({shader, entry.threadGroupSize}));
         }
 
         Device CreateDevice(Instance& instance, BindlessDesc request, std::string_view filter,
@@ -250,7 +249,7 @@ namespace origo::rhi::test
                           << " as a raw buffer view\n";
             }
 
-            ReadbackRecord RecordDispatch(Queue& queue, CommandList& list, ComputeDispatch& compute,
+            ReadbackRecord RecordDispatch(CommandList& list, ComputePipelineHandle compute,
                                           const Fixture& fixture)
             {
                 for (uint32_t index = 0; index < textures.size(); ++index)
@@ -291,11 +290,9 @@ namespace origo::rhi::test
                                       .first(probeShader::kDefaultComputePushSizeBytes);
                 const BindingArguments arguments{
                     PassConstants{input.GetHandle(), kPassOffset, kPassSize}, push, descriptors};
-                Check(detail::BindingAccess::RecordCompute(list, arguments, kProbeLayout));
-                compute.Dispatch(queue);
+                Check(list.Dispatch(compute, arguments, {1, 1, 1}));
                 Check(list.Barrier(output.GetHandle(), kShaderWrite, kShaderWrite));
-                Check(detail::BindingAccess::RecordCompute(list, arguments, kProbeLayout));
-                compute.Dispatch(queue);
+                Check(list.Dispatch(compute, arguments, {1, 1, 1}));
                 Check(list.Barrier(output.GetHandle(), kShaderWrite, kCopyRead));
                 auto copied = Take(list.CopyBufferToReadback(
                     output.GetHandle(), readback.GetHandle(), {0, 0, kOutputSize}));
@@ -317,25 +314,18 @@ namespace origo::rhi::test
             SamplerHandle samplerB;
         };
 
-        std::vector<std::byte> Readback(Device& device, Scene& scene, ComputeDispatch& compute,
+        std::vector<std::byte> Readback(Device& device, Scene& scene, ComputePipelineHandle compute,
                                         const Fixture& fixture)
         {
             auto& queue = device.GetGraphicsQueue();
             auto list = Take(queue.Begin());
-            const auto record = scene.RecordDispatch(queue, list, compute, fixture);
+            const auto record = scene.RecordDispatch(list, compute, fixture);
             const auto point = Take(queue.Submit(std::move(list)));
             core::Require(Take(queue.Wait(point, kWaitNs)) == CompletionStatus::Completed,
                           "readback did not complete");
             const auto mapped = Take(device.MapReadback(scene.readback.GetHandle(), record));
             return {mapped.GetBytes().begin(), mapped.GetBytes().end()};
         }
-    }
-
-    void ComputeDispatch::Dispatch(Queue& queue)
-    {
-        core::Require(detail::RhiTestAccess::BindPipeline(queue, m_Pipeline.GetHandle()),
-                      "compute pipeline failed to resolve");
-        RecordTestDispatch(queue);
     }
 
     void RunPipelineBindingsProbe(std::span<const std::byte> bytes, std::string_view adapterFilter)
@@ -426,9 +416,9 @@ namespace origo::rhi::test
     }
 
     std::vector<std::byte> RunBindlessContainerProbe(std::span<const std::byte> bytes,
+                                                     std::span<const std::byte> stages,
                                                      const Fixture& fixture, Capacity capacity,
-                                                     std::string_view adapterFilter,
-                                                     const std::filesystem::path& pipelineArtifact)
+                                                     std::string_view adapterFilter)
     {
         const auto opened = shader::ShaderContainer::Open(bytes);
         if (const auto* error = std::get_if<shader::ContainerError>(&opened))
@@ -446,28 +436,32 @@ namespace origo::rhi::test
         {
             auto device = CreateDevice(instance, request, adapterFilter, true);
             auto compute = OpenCompute(device, container);
-            CheckPipelineCreation(device, pipelineArtifact);
+            CheckDevicePipelines(device, stages);
             {
                 Scene scene(device, fixture);
-                expected = Readback(device, scene, *compute, fixture);
+                expected = Readback(device, scene, compute.GetHandle(), fixture);
                 scene.RewriteSlots(device, capacity);
-                core::Require(Readback(device, scene, *compute, fixture) == expected,
+                core::Require(Readback(device, scene, compute.GetHandle(), fixture) == expected,
                               "readback changed after cross-type reuse and command storage reset");
             }
-            compute.reset();
+            compute.Reset();
             Check(std::move(device).Shutdown());
         }
-        for (const bool submitOld : {true, false})
+        // Replacement uses its own fixed heap, independent of the requested capacity.
+        if (capacity.resources == kSmallCapacity.resources)
         {
-            auto device = CreateDevice(instance, {11, 3}, adapterFilter, false);
-            auto compute = OpenCompute(device, container);
-            if (submitOld)
+            for (const bool submitOld : {true, false})
             {
-                CheckIndependentBindings(device, *compute, fixture);
+                auto device = CreateDevice(instance, {11, 3}, adapterFilter, false);
+                auto compute = OpenCompute(device, container);
+                if (submitOld)
+                {
+                    CheckIndependentBindings(device, compute.GetHandle(), fixture);
+                }
+                CheckVersionReplacement(device, compute.GetHandle(), fixture, submitOld);
+                compute.Reset();
+                Check(std::move(device).Shutdown());
             }
-            CheckVersionReplacement(device, *compute, fixture, submitOld);
-            compute.reset();
-            Check(std::move(device).Shutdown());
         }
 
         auto device = CreateDevice(instance, request, adapterFilter, false);
@@ -476,13 +470,13 @@ namespace origo::rhi::test
         auto gate = BlockQueue(device, scene->readback.GetHandle());
         auto& queue = device.GetGraphicsQueue();
         auto list = Take(queue.Begin());
-        static_cast<void>(scene->RecordDispatch(queue, list, *compute, fixture));
+        static_cast<void>(scene->RecordDispatch(list, compute.GetHandle(), fixture));
         const auto point = Take(queue.Submit(std::move(list)));
         core::Require(Take(queue.Query(point)) == CompletionStatus::Pending,
                       "queue gate did not keep the dispatch in flight");
         const auto fault = detail::RhiTestAccess::MarkCompletionUnknown(device);
         scene.reset();
-        compute.reset();
+        compute.Reset();
         tests::RequireShutdownError(device, fault, point.GetValue(), 0);
         core::Require(gate->Finish(point.GetValue()) == expected,
                       "retained native work returned different bytes after shutdown");

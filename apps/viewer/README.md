@@ -71,6 +71,9 @@ relative to the executable. Keep both directories next to the executable along w
 
 ## Verification
 
+See [Running Origo checks](../../TESTING.md) for Core and Extended selections and a
+device-specific acceptance run. Use the recipes below for the individual checks.
+
 The window checker uses the two-instance fixture to drive the camera and property controls, compare
 GPU probes with their scene and output submissions, and exercise resize, minimize, restore, and
 close. It saves a native validation log and a JSON manifest with shader and executable hashes.
@@ -133,8 +136,9 @@ Use the same runner commands above with `--world` and fresh evidence directories
 also loads `ClearGeometry.orsc`, `Geometry.orsc` and `Composite.orsc` from the deployed
 `shaders/SceneShaders/` directory. The Viewer budgets 128 KiB for shared geometry, including
 its address directory and space for mesh replacement. The first draw clears the buffer and
-uploads each mesh once. Offscreen courtyard captures separately check an exact fit at 74,944
-bytes and reject a 74,928-byte buffer.
+uploads each mesh once. Window and offscreen captures use the same budget.
+The `origo-viewer-courtyard-work-*` tests separately check an exact fit at
+74,944 bytes and rejection of a 74,928-byte buffer.
 The GPU-enabled CTest entries are `origo-viewer-world-vulkan` and `origo-viewer-world-d3d12`.
 
 ### Courtyard image baseline
@@ -164,7 +168,41 @@ and executable, shader, and image hashes. It requires identical no-edit repeats 
 `--reference` compares exact RGB hashes on the same adapter and driver; it is not a cross-device
 image criterion. Keep the Win32 desktop configuration unchanged when comparing window images.
 The window/offscreen comparison allows differences from window composition.
-The `origo-viewer-courtyard-capture-*` CTest entries run the offscreen subset without a desktop.
 
 Use `--courtyard-shot overview|reverse|reverse-edited` to open one shot. Add
 `--capture-offscreen <image.ppm>` to write a full sRGB PPM without opening a window.
+
+### Offscreen courtyard regression
+
+CTest runs all three shots for direct rendering (`origo-viewer-courtyard-capture-*`) and full
+consumption (`origo-viewer-detailed-auto-*`). These compare the two cameras and the localized
+edit. The other modes use `--offscreen-only --check-shot`: `overview` for both zero capacities,
+`reverse` for Detailed 8, and `reverse-edited` for deferred collection. Each still checks the
+first frame and its unchanged repeat, scene and output graphs, image and work delivery.
+Single-shot checks cannot write or compare baseline manifests.
+
+Before merging changes to the courtyard, cameras, work generation or delivery, rendering,
+or capture tools, rerun the affected modes across all three shots. The full offscreen matrix
+below uses a fresh output directory per mode. For image baselines or a new backend or driver,
+also run the window and same-device reference checks above.
+
+```powershell
+$viewer = "build/viewer-standalone/Develop/origo-viewer.exe"
+$modes = [ordered]@{
+    direct = @()
+    statistics = @("--geometry-work", "0")
+    full = @("--geometry-work", "detailed:auto")
+    truncated = @("--geometry-work", "detailed:8")
+    zero = @("--geometry-work", "detailed:0")
+    deferred = @("--geometry-work", "detailed:auto", "--work-budget", "3248", "--work-poll-interval", "2")
+}
+foreach ($backend in "vulkan", "d3d12") {
+    foreach ($mode in $modes.Keys) {
+        $options = $modes[$mode]
+        python -B apps/viewer/tests/run_courtyard_capture.py --viewer $viewer `
+            --backend $backend --offscreen-only --strict-validation @options `
+            --output "build/viewer-standalone/matrix/$backend-$mode"
+        if ($LASTEXITCODE) { throw "Capture failed: $backend $mode" }
+    }
+}
+```

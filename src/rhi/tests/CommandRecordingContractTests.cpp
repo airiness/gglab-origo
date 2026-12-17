@@ -1,5 +1,4 @@
 #include "BindlessContractSupport.h"
-#include "BindingArguments.h"
 #include "RhiTestAccess.h"
 
 #include <origo/core/Require.h>
@@ -11,7 +10,11 @@ namespace origo::rhi::tests
 {
     namespace
     {
-        using detail::BindingAccess;
+        auto CaptureRecording(const Queue& queue, const fake::Gpu& gpu)
+        {
+            return std::tuple{detail::RhiTestAccess::GetRecordingState(queue), gpu.calls.size(),
+                              gpu.draws.size(), gpu.dispatches.size(), gpu.bindings.size()};
+        }
 
         void CheckDispatchArguments()
         {
@@ -20,14 +23,10 @@ namespace origo::rhi::tests
             {
                 auto instance = fake::CreateInstance(gpu);
                 auto device = CreateBindlessDevice(instance, {5, 3});
-                auto shader = FakeShader(ShaderStage::Compute);
-                shader.passSizeBytes = 16;
-                shader.pushSizeBytes = 4;
-                auto pipeline = Take(device.CreateComputePipeline({shader, {1, 1, 1}}));
+                auto pipeline = MakeComputePipeline(device, 16, 4);
                 auto constants = MakeDynamic(device);
-                auto data = Take(
-                    device.CreateBuffer({256, MemoryUsage::GpuOnly,
-                                         BufferUsage::ShaderRead | BufferUsage::ShaderReadWrite}));
+                auto data = Take(device.CreateBuffer(
+                    {256, MemoryUsage::GpuOnly, kShaderData | BufferUsage::ShaderReadWrite}));
                 auto srv = Take(device.CreateStructuredBufferSrv(data.GetHandle(), {0, 256}, 4));
                 auto uav = Take(device.CreateStructuredBufferUav(data.GetHandle(), {0, 256}, 4));
                 const std::array<DescriptorReference, 1> output{uav.GetHandle()};
@@ -41,10 +40,10 @@ namespace origo::rhi::tests
                 const auto reject =
                     [&](const BindingArguments& bindings, std::array<uint32_t, 3> size)
                 {
-                    const auto before = gpu.calls.size();
+                    const auto before = CaptureRecording(queue, gpu);
                     RequireKind(list.Dispatch(handle, bindings, size), RhiErrorKind::InvalidUsage);
-                    core::Require(gpu.calls.size() == before && gpu.dispatches.empty(),
-                                  "rejected dispatch reached native recording");
+                    core::Require(CaptureRecording(queue, gpu) == before,
+                                  "rejected dispatch changed the recording");
                 };
                 constexpr std::array<uint32_t, 3> boundary{17, 11, 3};
                 for (size_t axis = 0; axis < boundary.size(); ++axis)
@@ -62,7 +61,7 @@ namespace origo::rhi::tests
                 bad.constants->sizeBytes = 128;
                 reject(bad, boundary);
                 bad = good;
-                bad.push = {};
+                bad.constants->buffer = data.GetHandle();
                 reject(bad, boundary);
                 bad = good;
                 bad.descriptors = alias;
@@ -111,8 +110,7 @@ namespace origo::rhi::tests
                 auto mismatched = Take(device.CreateGraphicsPipeline(
                     {FakeShader(ShaderStage::Vertex), FakeShader(ShaderStage::Fragment),
                      TextureFormat::Bgra8Unorm}));
-                auto compute = Take(
-                    device.CreateComputePipeline({FakeShader(ShaderStage::Compute), {1, 1, 1}}));
+                auto compute = MakeComputePipeline(device);
                 auto target = Take(
                     device.CreateTexture({kSize, kSize, TextureFormat::Rgba8Unorm,
                                           TextureUsage::ColorAttachment | TextureUsage::Sampled}));
@@ -219,8 +217,7 @@ namespace origo::rhi::tests
                                            TextureUsage::CopyDestination};
                 auto instance = fake::CreateInstance(gpu);
                 auto device = CreateBindlessDevice(instance, {4, 4});
-                auto compute = Take(
-                    device.CreateComputePipeline({FakeShader(ShaderStage::Compute), {1, 1, 1}}));
+                auto compute = MakeComputePipeline(device);
                 auto raster = Take(device.CreateGraphicsPipeline(
                     {FakeShader(ShaderStage::Vertex), FakeShader(ShaderStage::Fragment)}));
                 auto texture = Take(device.CreateTexture(desc));
@@ -258,17 +255,11 @@ namespace origo::rhi::tests
                     Check(setup.Barrier(target, transition));
                     finish(std::move(setup));
                 };
-                const auto state = [&]
-                {
-                    return std::tuple{detail::RhiTestAccess::GetRecordingState(queue),
-                                      gpu.calls.size(), gpu.draws.size(), gpu.dispatches.size(),
-                                      gpu.bindings.size()};
-                };
                 const auto reject = [&](std::string_view label, const auto& record)
                 {
-                    const auto before = state();
+                    const auto before = CaptureRecording(queue, gpu);
                     RequireKind(record(), RhiErrorKind::InvalidUsage);
-                    core::Require(state() == before,
+                    core::Require(CaptureRecording(queue, gpu) == before,
                                   std::format("{} changed the recording", label));
                 };
 
@@ -804,59 +795,48 @@ namespace origo::rhi::tests
             fake::Gpu gpu;
             {
                 auto instance = fake::CreateInstance(gpu);
-                auto device = CreateBindlessDevice(instance, {7, 5});
+                auto device = CreateBindlessDevice(instance, {5, 3});
+                auto pipeline = MakeComputePipeline(device, 16, 4);
                 auto dataA = MakeDynamic(device);
                 auto dataB = MakeDynamic(device);
                 auto passA = MakeDynamic(device);
                 auto passB = MakeDynamic(device);
                 auto viewA = Take(device.CreateRawBufferSrv(dataA.GetHandle(), kView));
                 auto viewB = Take(device.CreateRawBufferSrv(dataB.GetHandle(), kView));
-                auto sink =
-                    Take(device.CreateBuffer({1024, rhi::MemoryUsage::GpuOnly,
-                                              kShaderData | rhi::BufferUsage::ShaderReadWrite}));
+                auto sink = Take(device.CreateBuffer(
+                    {1024, MemoryUsage::GpuOnly, BufferUsage::ShaderReadWrite}));
                 auto uav = Take(device.CreateStructuredBufferUav(sink.GetHandle(), kView, 16));
-                auto srv = Take(device.CreateStructuredBufferSrv(sink.GetHandle(), kView, 16));
                 auto texture = Take(device.CreateTexture(
                     {4, 4, rhi::TextureFormat::Rgba8Unorm,
                      rhi::TextureUsage::Sampled | rhi::TextureUsage::CopyDestination}));
                 auto sampled = Take(device.CreateSampledTextureView(texture.GetHandle()));
                 auto& queue = device.GetGraphicsQueue();
                 auto list = Take(queue.Begin());
+                const auto dispatch = [&](const BindingArguments& bindings)
+                { return list.Dispatch(pipeline.GetHandle(), bindings, {1, 1, 1}); };
+                const auto reject = [&](const BindingArguments& bindings)
+                {
+                    const auto before = CaptureRecording(queue, gpu);
+                    RequireKind(dispatch(bindings), RhiErrorKind::InvalidUsage);
+                    core::Require(CaptureRecording(queue, gpu) == before,
+                                  "invalid bindings changed the recording after dispatch A");
+                };
 
                 std::array<std::byte, shader::bindless::kPushDataSizeBytes> pushA;
                 pushA.fill(std::byte{0xAA});
                 std::array<DescriptorReference, 2> first{viewA.GetHandle(), viewA.GetHandle()};
-                constexpr detail::BindingRequirements requirements{8, 4};
-                Check(BindingAccess::RecordCompute(
-                    list, {PassConstants{passA.GetHandle(), 0, 256}, pushA, first}, requirements));
+                Check(dispatch({PassConstants{passA.GetHandle(), 0, 256}, pushA, first}));
                 pushA.fill(std::byte{0xFF});
                 first[0] = viewB.GetHandle();
 
+                const PassConstants constantsB{passB.GetHandle(), 512, 512};
                 const std::array<DescriptorReference, 2> invalid{viewB.GetHandle(), RawHandle{}};
-                RequireKind(BindingAccess::RecordCompute(
-                                list, {PassConstants{passB.GetHandle(), 512, 512}, kBytes, invalid},
-                                requirements),
-                            RhiErrorKind::InvalidUsage);
                 const std::array<DescriptorReference, 1> second{viewB.GetHandle()};
-                RequireKind(BindingAccess::RecordCompute(
-                                list, {PassConstants{passB.GetHandle(), 256, 256}, kBytes, second},
-                                requirements),
-                            RhiErrorKind::InvalidUsage);
-                RequireKind(BindingAccess::RecordCompute(
-                                list, {PassConstants{passB.GetHandle(), 512, 512}, {}, second},
-                                requirements),
-                            RhiErrorKind::InvalidUsage);
-                const std::array<DescriptorReference, 2> alias{uav.GetHandle(), srv.GetHandle()};
-                const std::array<DescriptorReference, 1> output{uav.GetHandle()};
-                RequireKind(BindingAccess::RecordCompute(list, {.descriptors = alias}),
-                            RhiErrorKind::InvalidUsage);
-                RequireKind(BindingAccess::RecordCompute(
-                                list, {PassConstants{sink.GetHandle(), 0, 256}, kBytes, output},
-                                requirements),
-                            RhiErrorKind::InvalidUsage);
+                reject({constantsB, kBytes, invalid});
+                reject({PassConstants{passB.GetHandle(), 256, 256}, kBytes, second});
+                reject({constantsB, {}, second});
                 Check(device.WriteBuffer(dataB.GetHandle(), 0, kBytes));
                 Check(device.WriteBuffer(passB.GetHandle(), 0, kBytes));
-                core::Require(gpu.bindings.size() == 1, "invalid arguments added native commands");
 
                 const rhi::AccessScope copy{rhi::PipelineStage::Copy, rhi::Access::CopyWrite};
                 const rhi::AccessScope shader{rhi::PipelineStage::ComputeShader,
@@ -868,18 +848,17 @@ namespace origo::rhi::tests
                                     copy}));
                 const std::array<DescriptorReference, 3> bindings{
                     viewB.GetHandle(), sampled.GetHandle(), uav.GetHandle()};
-                RequireKind(BindingAccess::RecordCompute(
-                                list,
-                                {PassConstants{passB.GetHandle(), 512, 512}, kBytes, bindings},
-                                requirements),
-                            RhiErrorKind::InvalidUsage);
+                const BindingArguments argumentsB{constantsB, kBytes, bindings};
+                reject(argumentsB);
                 Check(list.Barrier(texture.GetHandle(),
                                    {rhi::ImageLayout::CopyDestination,
                                     rhi::ImageLayout::ShaderReadOnly, copy, shader}));
-                Check(BindingAccess::RecordCompute(
-                    list, {PassConstants{passB.GetHandle(), 512, 512}, kBytes, bindings},
-                    requirements));
+                Check(dispatch(argumentsB));
 
+                core::Require(gpu.bindings.size() == 2 && gpu.dispatchBindings.size() == 2 &&
+                                  gpu.dispatchBindings[0].bindings == 0 &&
+                                  gpu.dispatchBindings[1].bindings == 1,
+                              "each dispatch must consume its own bindings");
                 const auto& recordedA = gpu.bindings[0];
                 const auto& recordedB = gpu.bindings[1];
                 core::Require(

@@ -78,7 +78,6 @@ namespace origo::rhi
         friend class Device;
         friend class CommandList;
         friend class Swapchain;
-        friend struct detail::BindingAccess;
         friend struct detail::RhiTestAccess;
 
         struct Impl;

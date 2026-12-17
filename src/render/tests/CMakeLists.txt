@@ -4,6 +4,7 @@ origo_set_msvc_options(render-consumer)
 set_property(TARGET render-consumer PROPERTY FOLDER "Tests/Render")
 origo_source_tree(render-consumer .)
 add_test(NAME use-render-scene COMMAND render-consumer)
+set_tests_properties(use-render-scene PROPERTIES LABELS core)
 
 add_executable(render-scene-editing
     consumer/GeometryResidencyTests.cpp
@@ -30,6 +31,10 @@ add_test(NAME plan-render-scene-storage COMMAND render-scene-editing storage)
 add_test(NAME pack-render-scene-geometry COMMAND render-scene-editing packing)
 add_test(NAME retire-render-scene-geometry COMMAND render-scene-editing residency)
 add_test(NAME resolve-render-scene-geometry COMMAND render-scene-editing addressing)
+set_tests_properties(edit-shared-render-scene own-render-scene-geometry roll-back-render-scene-edit
+    freeze-render-scene-edits retire-render-scene-ranges recycle-render-scene-slots
+    plan-render-scene-storage pack-render-scene-geometry retire-render-scene-geometry
+    resolve-render-scene-geometry PROPERTIES LABELS core)
 
 get_target_property(sceneShaderHeaders origo_render ORIGO_SHADER_GENERATED_DIRECTORY)
 if(sceneShaderHeaders)
@@ -41,6 +46,7 @@ if(sceneShaderHeaders)
     target_sources(render-scene-shaders PRIVATE support/check_work_access.py)
     add_test(NAME verify-render-scene-work-access COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/support/check_work_access.py")
+    set_tests_properties(verify-render-scene-work-access PROPERTIES LABELS core)
     origo_add_shaders(render-scene-shaders MANIFEST shaders/programs.json)
     get_target_property(sceneTestShaderDeploy render-scene-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
     get_target_property(sceneTestShaderHeaders render-scene-shaders ORIGO_SHADER_GENERATED_DIRECTORY)
@@ -54,6 +60,7 @@ if(sceneShaderHeaders)
     foreach(profile IN LISTS sceneShaderProfiles)
         add_test(NAME reflect-render-scene-${profile} COMMAND render-scene-shaders
             "${sceneShaderDeploy}/SceneShaders" "${profile}" "${sceneTestShaderDeploy}/SceneTestShaders")
+        set_tests_properties(reflect-render-scene-${profile} PROPERTIES LABELS core)
     endforeach()
 else()
     origo_exclude_sources(support/check_work_access.py SceneShaderTests.cpp shaders/programs.json shaders/ReadSceneTableWords.slang
@@ -82,7 +89,7 @@ if(TARGET origo_render_session)
 else()
     origo_exclude_sources(FixedWorkFixture.cpp FrustumReference.cpp CompactWorkReference.cpp WorkReservations.cpp
         WorkEvidence.cpp WorkEvidence.h
-        WorkPrograms.cpp WorkPrograms.h BufferDependency.cpp BufferDependency.h
+        WorkPrograms.cpp WorkPrograms.h SceneShaderFixture.h BufferDependency.cpp BufferDependency.h
         WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_work.py
         ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
         support/include/origo/render/test/FrustumReference.h
@@ -111,6 +118,7 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
         target_compile_definitions(render-scene-gpu PRIVATE ORIGO_SCENE_FAKE_TESTS=1)
         add_test(NAME settle-render-scene-work COMMAND render-scene-gpu fake
             "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
+        set_tests_properties(settle-render-scene-work PROPERTIES LABELS core)
     endif()
 
     origo_get_shader_backends(sceneShaderBackends "${sceneShaderProfiles}")
@@ -120,12 +128,12 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
             "${CMAKE_CURRENT_SOURCE_DIR}/support/invalid_work.py" "${shaderc}" "$<CONFIG>"
             "$<SHELL_PATH:$<TARGET_FILE:render-scene-gpu>>" "${backend}"
             "${sceneShaderDeploy}/SceneShaders")
-        set_tests_properties(reject-render-scene-consumer-${backend} PROPERTIES TIMEOUT 240)
+        set_tests_properties(reject-render-scene-consumer-${backend} PROPERTIES LABELS extended TIMEOUT 240)
     endforeach()
     if("vulkan" IN_LIST sceneShaderBackends)
         add_test(NAME publish-render-scene-vulkan COMMAND render-scene-gpu vulkan
             "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
-        set_tests_properties(publish-render-scene-vulkan PROPERTIES TIMEOUT 45)
+        set_tests_properties(publish-render-scene-vulkan PROPERTIES LABELS extended TIMEOUT 45)
         set_tests_properties(publish-render-scene-vulkan reject-render-scene-consumer-vulkan PROPERTIES
             ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
             FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
@@ -135,7 +143,7 @@ if(WIN32 AND sceneShaderHeaders AND TARGET origo_rhi AND TARGET origo_rendergrap
         add_test(NAME publish-render-scene-d3d12 COMMAND "${CMAKE_COMMAND}" -E env
             "$<SHELL_PATH:$<TARGET_FILE:render-scene-gpu>>" d3d12
             "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
-        set_tests_properties(publish-render-scene-d3d12 PROPERTIES TIMEOUT 45)
+        set_tests_properties(publish-render-scene-d3d12 PROPERTIES LABELS extended TIMEOUT 45)
         if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
             set_tests_properties(publish-render-scene-d3d12 reject-render-scene-consumer-d3d12 PROPERTIES
                 ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
@@ -177,8 +185,8 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support)
                 "${CMAKE_CURRENT_SOURCE_DIR}/support/invalid_work.py" --visibility "${shaderc}" "$<CONFIG>"
                 "$<SHELL_PATH:$<TARGET_FILE:render-scene-session>>" "${backend}"
                 "${sceneShaderDeploy}/SceneShaders")
-            set_tests_properties(${visibilityTest} PROPERTIES LABELS "gpu" TIMEOUT 45)
-            set_tests_properties(${badVisibilityTest} PROPERTIES LABELS "gpu" TIMEOUT 180)
+            set_tests_properties(${visibilityTest} PROPERTIES LABELS "extended;gpu" TIMEOUT 45)
+            set_tests_properties(${badVisibilityTest} PROPERTIES LABELS "extended;gpu" TIMEOUT 180)
             foreach(property IN ITEMS ENVIRONMENT FAIL_REGULAR_EXPRESSION)
                 get_test_property(publish-render-scene-${backend} ${property} validation)
                 if(validation)
@@ -202,6 +210,7 @@ if(TARGET render-scene-session AND "spirv_1_6" IN_LIST sceneShaderProfiles)
     foreach(case IN ITEMS poll close timeout fault)
         add_test(NAME settle-render-scene-session-${case} COMMAND render-scene-session ${case}
             "${sceneShaderDeploy}/SceneShaders")
+        set_tests_properties(settle-render-scene-session-${case} PROPERTIES LABELS core)
     endforeach()
     add_test(NAME diagnose-render-scene-submission COMMAND render-scene-session diagnostics
         "${sceneShaderDeploy}/SceneShaders")
@@ -222,6 +231,10 @@ if(TARGET render-scene-session AND "spirv_1_6" IN_LIST sceneShaderProfiles)
             "-DshaderDirectory=${sceneShaderDeploy}/SceneShaders"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckSceneSessionDestruction.cmake"
         CONFIGURATIONS Debug Develop)
+    set_tests_properties(diagnose-render-scene-submission classify-render-scene-session-publish-failure
+        settle-render-scene-geometry-storage settle-fixed-geometry-work settle-render-scene-detailed-work
+        settle-render-scene-view validate-render-scene-lighting reject-unsettled-scene-session-destruction
+        PROPERTIES LABELS core)
     if(WIN32)
         add_executable(render-scene-session-allocation SceneSessionAllocationTests.cpp WorkReadbackIds.h
             WorkReadbackScript.h consumer/GeometryFixture.h)
@@ -235,6 +248,7 @@ if(TARGET render-scene-session AND "spirv_1_6" IN_LIST sceneShaderProfiles)
         add_test(NAME handoff-render-scene-submission-without-allocation
             COMMAND render-scene-session-allocation "${sceneShaderDeploy}/SceneShaders"
                 "${sceneTestShaderDeploy}/SceneTestShaders")
+        set_tests_properties(handoff-render-scene-submission-without-allocation PROPERTIES LABELS core)
     endif()
 endif()
 if(NOT TARGET render-scene-session-allocation)
@@ -253,6 +267,8 @@ if(TARGET origo_rendergraph AND TARGET origo_rhi_test_support)
     add_test(NAME bind-render-scene-per-dispatch COMMAND render-scene-frame-storage dispatches)
     add_test(NAME validate-render-scene-root-slice COMMAND render-scene-frame-storage slice)
     add_test(NAME validate-render-scene-imported-views COMMAND render-scene-frame-storage views)
+    set_tests_properties(lease-render-scene-frame-storage bind-render-scene-per-dispatch
+        validate-render-scene-root-slice validate-render-scene-imported-views PROPERTIES LABELS core)
 else()
     origo_exclude_sources(SceneFrameStorageTests.cpp)
 endif()

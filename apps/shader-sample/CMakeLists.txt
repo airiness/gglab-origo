@@ -35,6 +35,7 @@ origo_exclude_sources(tests/consumer/Reader.cpp tests/consumer/Rhi.cpp
 origo_source_tree(origo-shader-sample .)
 if(BUILD_TESTING)
     add_test(NAME origo-shader-sample COMMAND origo-shader-sample)
+    set_tests_properties(origo-shader-sample PROPERTIES LABELS core)
     find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
     get_property(shaderc TARGET origo-toolchain-sample-shaders PROPERTY ORIGO_SHADERC_COMMAND)
     get_property(shaderDirectory TARGET origo-toolchain-sample-shaders PROPERTY ORIGO_SHADER_GENERATED_DIRECTORY)
@@ -59,6 +60,7 @@ if(BUILD_TESTING)
             --configuration "$<CONFIG>" --scratch "${CMAKE_CURRENT_BINARY_DIR}"
             ${layoutProfiles}
     )
+    set_tests_properties(origo-shader-shared-layout PROPERTIES LABELS extended)
 endif()
 
 origo_get_shader_backends(shaderBackends "${shaderProfiles}")
@@ -83,6 +85,7 @@ if(WIN32 AND BUILD_TESTING AND shaderBackends)
         set(testName "origo-shader-write-buffer-${backend}")
         add_test(NAME ${testName} COMMAND origo-write-buffer-readback ${backend}
             "${deployDirectory}/ToolchainSample/WriteBuffer.orsc")
+        set_tests_properties(${testName} PROPERTIES LABELS core)
         set(testNames ${testName})
         if(TARGET origo_rendergraph)
             if(backend STREQUAL "d3d12")
@@ -94,6 +97,7 @@ if(WIN32 AND BUILD_TESTING AND shaderBackends)
                 add_test(NAME ${testName}-graph COMMAND origo-write-buffer-readback ${backend}
                     "${deployDirectory}/ToolchainSample/WriteBuffer.orsc" --graph)
             endif()
+            set_tests_properties(${testName}-graph PROPERTIES LABELS extended)
             list(APPEND testNames ${testName}-graph)
         endif()
         set_tests_properties(${testNames} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)

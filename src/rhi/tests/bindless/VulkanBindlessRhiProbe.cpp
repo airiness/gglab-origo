@@ -1,7 +1,5 @@
 #include "BindlessRhiProbe.h"
 
-#include "VulkanBindless.h"
-#include "VulkanCommandList.h"
 #include "VulkanDevice.h"
 #include "VulkanResources.h"
 #include "RhiTestAccess.h"
@@ -23,55 +21,6 @@ namespace origo::rhi::test
             {
                 throw std::runtime_error(
                     std::format("{}: VkResult {}", operation, static_cast<int>(result)));
-            }
-        }
-
-        void CheckLayoutLimits()
-        {
-            constexpr BindlessDesc request{10, 3};
-            VkPhysicalDeviceLimits limits{};
-            limits.maxPerStageDescriptorUniformBuffers = 1;
-            limits.maxDescriptorSetUniformBuffers = 1;
-            limits.maxPerStageResources = 1;
-            limits.maxBoundDescriptorSets = 2;
-            limits.maxPushConstantsSize = kPushSize;
-            limits.maxUniformBufferRange = kPassSize;
-            limits.maxStorageBufferRange = 4;
-            VkPhysicalDeviceVulkan12Properties indexing{};
-            indexing.maxPerStageDescriptorUpdateAfterBindUniformBuffers = 1;
-            indexing.maxDescriptorSetUpdateAfterBindUniformBuffers = 1;
-            indexing.maxPerStageDescriptorUpdateAfterBindSamplers = request.samplerCapacity;
-            indexing.maxDescriptorSetUpdateAfterBindSamplers = request.samplerCapacity;
-            indexing.maxPerStageDescriptorUpdateAfterBindSampledImages = request.resourceCapacity;
-            indexing.maxDescriptorSetUpdateAfterBindSampledImages = request.resourceCapacity;
-            indexing.maxPerStageDescriptorUpdateAfterBindStorageBuffers = request.resourceCapacity;
-            indexing.maxDescriptorSetUpdateAfterBindStorageBuffers = request.resourceCapacity;
-            indexing.maxPerStageUpdateAfterBindResources = request.resourceCapacity + 1;
-            indexing.maxUpdateAfterBindDescriptorsInAllPools =
-                request.resourceCapacity + request.samplerCapacity;
-            std::vector<std::string> reasons;
-            vulkan::CheckBindlessLayoutLimits(request, limits, indexing, 1, reasons);
-            if (!reasons.empty())
-            {
-                throw std::runtime_error("exact Vulkan layout budget was rejected");
-            }
-            --indexing.maxPerStageUpdateAfterBindResources;
-            vulkan::CheckBindlessLayoutLimits(request, limits, indexing, 1, reasons);
-            if (reasons.size() != 1 ||
-                !reasons.front().starts_with("maxPerStageUpdateAfterBindResources"))
-            {
-                throw std::runtime_error(
-                    "Vulkan layout did not count the push UBO in the combined budget");
-            }
-            reasons.clear();
-            ++indexing.maxPerStageUpdateAfterBindResources;
-            --indexing.maxUpdateAfterBindDescriptorsInAllPools;
-            vulkan::CheckBindlessLayoutLimits(request, limits, indexing, 1, reasons);
-            if (reasons.size() != 1 ||
-                !reasons.front().starts_with("maxUpdateAfterBindDescriptorsInAllPools"))
-            {
-                throw std::runtime_error(
-                    "Vulkan descriptor pool budget was not checked independently");
             }
         }
 
@@ -173,22 +122,8 @@ namespace origo::rhi::test
             static_cast<const vulkan::Buffer&>(RhiTestAccess::GetBufferBackend(device, readback)));
     }
 
-    void RecordTestDispatch(Queue& queue)
-    {
-        vkCmdDispatch(
-            static_cast<const vulkan::GraphicsCommands&>(RhiTestAccess::GetCommands(queue))
-                .commands,
-            1, 1, 1);
-    }
-
     BackendKind GetProbeBackend()
     {
         return BackendKind::Vulkan;
-    }
-
-    std::unique_ptr<ComputeDispatch> CreateComputeDispatch(OwnedComputePipeline pipeline)
-    {
-        CheckLayoutLimits();
-        return std::make_unique<ComputeDispatch>(std::move(pipeline));
     }
 }

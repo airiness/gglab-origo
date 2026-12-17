@@ -2,7 +2,6 @@
 #include "ContractTestSupport.h"
 
 #include "D3D12Bindless.h"
-#include "D3D12CommandList.h"
 #include "D3D12Device.h"
 #include "D3D12Resources.h"
 #include "D3D12Results.h"
@@ -108,6 +107,11 @@ namespace origo::rhi::test
         return std::make_unique<D3D12Gate>(
             static_cast<const d3d12::Device&>(RhiTestAccess::GetDeviceBackend(device)),
             static_cast<const d3d12::Buffer&>(RhiTestAccess::GetBufferBackend(device, readback)));
+    }
+
+    void CheckPipelineLimits(Device&, const GraphicsPipelineDesc&, const ComputePipelineDesc&)
+    {
+        // Direct heap capacity is checked at device creation, not PSO creation.
     }
 
     void CheckPipelineRollback(Device& device, const GraphicsPipelineDesc& graphics,
@@ -220,19 +224,8 @@ namespace origo::rhi::test
         return {total.AllocationCount, total.AllocationBytes};
     }
 
-    void RecordTestDispatch(Queue& queue)
-    {
-        static_cast<const d3d12::GraphicsCommands&>(RhiTestAccess::GetCommands(queue))
-            .list->Dispatch(1, 1, 1);
-    }
-
     BackendKind GetProbeBackend()
     {
         return BackendKind::D3D12;
-    }
-
-    std::unique_ptr<ComputeDispatch> CreateComputeDispatch(OwnedComputePipeline pipeline)
-    {
-        return std::make_unique<ComputeDispatch>(std::move(pipeline));
     }
 }

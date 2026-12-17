@@ -164,8 +164,10 @@ against `(0,128,255,255)` with one quantization level of tolerance in green.
 
 ## Tests
 
-With `BUILD_TESTING=ON`, CTest registers `origo-sandbox-triangle-vulkan` and/or
-`origo-sandbox-triangle-d3d12` for the enabled backends with matching shader profiles.
+With `BUILD_TESTING=ON`, CTest registers one triangle test per enabled backend with
+a matching shader profile. `origo-sandbox-triangle-graph-<backend>` runs the manual
+path and compares it with RenderGraph. Without RenderGraph,
+`origo-sandbox-triangle-<backend>` runs the manual path alone.
 From the repository root after building the VS 2026 preset:
 
 ```powershell

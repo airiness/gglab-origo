@@ -84,18 +84,6 @@ namespace origo::rhi::detail
             }
         }
 
-        template <typename Handle> static bool BindPipeline(Queue& queue, Handle handle)
-        {
-            auto* slot = PipelineRegistry<Handle>(queue).Find(handle);
-            if (!slot)
-            {
-                return false;
-            }
-            queue.m_Impl->UseResource(*slot);
-            slot->backend->Bind(queue.m_Impl->Commands());
-            return true;
-        }
-
         template <typename Handle> static size_t PipelineCount(Queue& queue)
         {
             size_t count = 0;
@@ -121,11 +109,17 @@ namespace origo::rhi::detail
             return *device.m_Impl->resources.buffers.Find(buffer);
         }
 
+        [[nodiscard]] static const DeviceDescriptors& GetDescriptors(const Device& device)
+        {
+            device.m_Impl->CheckThread();
+            return device.m_Impl->descriptors.value();
+        }
+
         [[nodiscard]] static const DescriptorSlot* FindResourceDescriptor(const Device& device,
                                                                           uint32_t index)
         {
             const DescriptorSlot* result = nullptr;
-            device.m_Impl->descriptors->m_Registry.VisitSlots(
+            GetDescriptors(device).m_Registry.VisitSlots(
                 [&](const DescriptorSlot& slot)
                 {
                     if (slot.state == ResourceState::Live && slot.kind != DescriptorKind::Sampler &&
@@ -135,11 +129,6 @@ namespace origo::rhi::detail
                     }
                 });
             return result;
-        }
-
-        [[nodiscard]] static const BindlessBackend& GetBindlessBackend(const Device& device)
-        {
-            return *device.m_Impl->descriptors->m_Backend;
         }
 
         [[nodiscard]] static const CommandStorage& GetCommands(const Queue& queue)

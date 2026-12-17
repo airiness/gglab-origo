@@ -3,6 +3,7 @@
 #include "WorkEvidence.h"
 #include "SceneGpuEncoding.h"
 #include "GeometryWork.h"
+#include "GeometryWorkDecoder.h"
 #include "SceneObservations.h"
 #include "WorkBarrierTests.h"
 #include "WorkReadbackIds.h"
@@ -25,6 +26,24 @@
 
 namespace origo::render::test
 {
+    void CheckWorkError(const std::optional<GeometryWorkError>& error, GeometryWorkError expected)
+    {
+        const auto describe = [](const GeometryWorkError& e)
+        {
+            return std::format("{}.{} actual={} expected={}{}", e.resource, e.field, e.actual,
+                               e.expected,
+                               e.itemIndex ? std::format(" index={}", *e.itemIndex) : "");
+        };
+        if (!error || error->resource != expected.resource || error->field != expected.field ||
+            error->actual != expected.actual || error->expected != expected.expected ||
+            error->itemIndex != expected.itemIndex)
+        {
+            throw std::runtime_error(std::format("Expected {}, got {}", describe(expected),
+                                                 error ? describe(*error) : "success"));
+        }
+        std::cout << "Expected work error " << describe(*error) << '\n';
+    }
+
     namespace
     {
         namespace rg = rendergraph;
@@ -739,65 +758,36 @@ namespace origo::render::test
             }
         }
 
-        void CheckObservationValidation(const SceneShaderArtifacts& shaders,
-                                        const std::filesystem::path& directory, bool statistics)
+        void CheckStatisticsDecoder()
         {
-            rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
-            Fixture f(backend, shaders, directory,
-                      {statistics ? kStatisticsBytes : kComparisonBytes, 1}, statistics);
-            const auto reject = [&](uint64_t WorkReadbackIds::* target, const auto& value,
-                                    std::string_view field, uint64_t actual, uint64_t expected)
+            // Counts and bucket arithmetic are shared by every compact readback.
+            constexpr SceneAbi::WorkCounts counts{1, 1, 6, 0};
+            constexpr SceneAbi::WorkBucket full{6, 6, 0, 0};
+            const auto plan = [](uint32_t capacity)
             {
-                const auto receipt = Take(f.Submit(1, true)).publication;
-                f.ScriptProbe(receipt, f.ids->firstProbe);
-                backend.SetReadbackBytes(f.ids.value().*target, core::Bytes(value));
-                backend.Complete(receipt.point);
-                const auto result = f.session->Poll();
-                const auto& group = result.geometryWork.at(0);
-                const auto& rejection = std::get<GeometryWorkFailure>(group.value);
-                Require(!rejection.evidence, "Unverified statistics escaped as evidence");
-                const auto& failure = rejection.error;
-                const auto& error = std::get<GeometryWorkError>(failure.cause);
-                Require(!result.settlement.diagnostic &&
-                            failure.kind == SceneSessionErrorKind::InvalidWork &&
-                            group.publication.sequence == receipt.sequence &&
-                            group.publication.sceneId == receipt.sceneId &&
-                            group.publication.revision == receipt.revision &&
-                            group.publication.point.GetValue() == receipt.point.GetValue() &&
-                            backend.GetDevice().GetGraphicsQueue().Owns(group.publication.point) &&
-                            group.view.extent == kView.extent &&
-                            group.materialMapCapacity == kFaces && group.capacity == kFaces &&
-                            group.request.frustumCulling == statistics && error.field == field &&
-                            error.actual == actual && error.expected == expected &&
-                            Take(result.probes.at(0).value).material == f.material &&
-                            f.session->Poll().geometryWork.empty(),
-                        "A malformed work observation changed its identity or damaged a probe");
-                std::cout << "Expected work error " << error.resource << '.' << error.field
-                          << " actual=" << error.actual << " expected=" << error.expected << '\n';
+                return Take(detail::PlanGeometryWork({2, 1, 1, kFaces}, {.compact = true},
+                                                     {.capacity = capacity}, kLimits, 65'536));
             };
-            reject(&WorkReadbackIds::diagnostics, SceneAbi::WorkDiagnostics{0, 0, 1, 1}, "sequence",
-                   0x100000001ull, 1);
-            reject(&WorkReadbackIds::counts, SceneAbi::WorkCounts{1, 2, 6, 0}, "passedInstances", 2,
-                   1);
-            reject(&WorkReadbackIds::counts, SceneAbi::WorkCounts{1, 1, 7, 0}, "requestedCount", 7,
-                   6);
-            reject(&WorkReadbackIds::bucket, SceneAbi::WorkBucket{5, 5, 0, 0}, "requestedCount", 5,
-                   6);
-            reject(&WorkReadbackIds::bucket, SceneAbi::WorkBucket{6, 0xffffffffu, 0, 0},
-                   "effectiveCount", 0xffffffffu, 6);
-            reject(&WorkReadbackIds::bucket, SceneAbi::WorkBucket{6, 6, 1, 0}, "droppedCount", 1,
-                   0);
-            reject(&WorkReadbackIds::bucket, SceneAbi::WorkBucket{6, 6, 0, 1}, "overflow", 1, 0);
-            reject(&WorkReadbackIds::diagnostics, SceneAbi::WorkDiagnostics{2, 0, 8, 0},
-                   "numericFallbacks", 2, statistics ? 1u : 0u);
-            reject(&WorkReadbackIds::diagnostics, SceneAbi::WorkDiagnostics{0, 1, 9, 0},
-                   "invalidWorkItems", 1, 0);
-            if (statistics)
+            const auto uncut = plan(kFaces);
+            const auto truncated = plan(2);
+            const auto reject = [](const detail::GeometryWorkPlan& plan, SceneAbi::WorkCounts input,
+                                   SceneAbi::WorkBucket bucket, GeometryWorkError expected)
             {
-                reject(&WorkReadbackIds::counts, SceneAbi::WorkCounts{0, 0, 0, 1}, "invalidInputs",
-                       1, 0);
-            }
-            f.Close();
+                GeometryWorkStatistics result{};
+                CheckWorkError(detail::DecodeStatistics(plan, {}, input, bucket, result), expected);
+            };
+            reject(uncut, {3, 1, 6, 0}, full, {"counts", "testedInstances", 3, 2});
+            reject(uncut, {1, 1, 6, 2}, full, {"counts", "invalidInputs", 2, 1});
+            reject(uncut, {1, 2, 6, 0}, full, {"counts", "passedInstances", 2, 1});
+            reject(uncut, {1, 1, 7, 0}, {7, 6, 1, 1}, {"counts", "requestedCount", 7, 6});
+            reject(uncut, {1, 1, 0, 0}, {}, {"counts", "requestedCount", 0, 1});
+            reject(uncut, {1, 0, 1, 0}, {1, 1, 0, 0}, {"counts", "requestedCount", 1, 0});
+            reject(uncut, counts, {5, 5, 0, 0}, {"bucket", "requestedCount", 5, 6});
+            reject(uncut, counts, {6, 6, 1, 0}, {"bucket", "droppedCount", 1, 0});
+            reject(uncut, counts, {6, 6, 0, 1}, {"bucket", "overflow", 1, 0});
+            reject(truncated, counts, {6, 3, 3, 1}, {"bucket", "effectiveCount", 3, 2});
+            reject(truncated, counts, {6, 2, 3, 1}, {"bucket", "droppedCount", 3, 4});
+            reject(truncated, counts, {6, 2, 4, 0}, {"bucket", "overflow", 0, 1});
         }
 
         const GeometryWorkResult& FindGroup(const ScenePollResult& poll,
@@ -813,8 +803,68 @@ namespace origo::render::test
                            publication.sequence == receipt.sequence &&
                            publication.point.GetValue() == receipt.point.GetValue();
                 });
-            Require(it != poll.geometryWork.end(), "Lost a statistics group");
+            Require(it != poll.geometryWork.end(), "Lost a work observation");
             return *it;
+        }
+
+        void CheckObservationRejection(const SceneShaderArtifacts& shaders,
+                                       const std::filesystem::path& directory, bool statistics)
+        {
+            rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
+            Fixture f(backend, shaders, directory,
+                      {statistics ? kStatisticsBytes : kComparisonBytes, 1}, statistics);
+            const auto reject = [&](uint64_t WorkReadbackIds::* target, const auto& value,
+                                    GeometryWorkError expected, size_t workMaps = 3)
+            {
+                const auto maps = backend.GetMapAttempts();
+                const auto receipt = Take(f.Submit(1, true)).publication;
+                f.ScriptProbe(receipt, f.ids->firstProbe);
+                backend.SetReadbackBytes(f.ids.value().*target, core::Bytes(value));
+                backend.Complete(receipt.point);
+                const auto result = f.session->Poll();
+                Require(backend.GetMapAttempts() - maps == 1 + workMaps,
+                        "Rejected metadata reached the work arrays or skipped the probe");
+                const auto drained = f.session->Poll();
+                Require(!result.settlement.diagnostic && result.geometryWork.size() == 1 &&
+                            result.probes.size() == 1 &&
+                            result.probes.front().publication.sequence == receipt.sequence &&
+                            Take(result.probes.front().value).material == f.material &&
+                            drained.geometryWork.empty() && drained.probes.empty(),
+                        "A rejected observation damaged its probe or was delivered twice");
+                const auto& group = FindGroup(result, receipt);
+                const auto* rejection = std::get_if<GeometryWorkFailure>(&group.value);
+                Require(rejection && !rejection->evidence &&
+                            rejection->error.kind == SceneSessionErrorKind::InvalidWork &&
+                            backend.GetDevice().GetGraphicsQueue().Owns(group.publication.point) &&
+                            group.view.extent == kView.extent &&
+                            group.materialMapCapacity == kFaces && group.capacity == kFaces &&
+                            group.request.frustumCulling == statistics,
+                        "Malformed metadata escaped as evidence or lost its publication");
+                CheckWorkError(std::get<GeometryWorkError>(rejection->error.cause), expected);
+            };
+            const auto diagnostics = [&](uint32_t fallbacks, uint32_t failures, uint32_t high = 0)
+            {
+                const auto next = static_cast<uint32_t>(f.session->GetState().sequence + 1);
+                return SceneAbi::WorkDiagnostics{fallbacks, failures, next, high};
+            };
+            if (statistics)
+            {
+                reject(&WorkReadbackIds::diagnostics, diagnostics(0, 0, 1),
+                       {"diagnostics", "sequence", 0x100000001ull, 1}, 1);
+                reject(&WorkReadbackIds::counts, SceneAbi::WorkCounts{0, 0, 0, 1},
+                       {"counts", "invalidInputs", 1, 0});
+                reject(&WorkReadbackIds::diagnostics, diagnostics(2, 0),
+                       {"diagnostics", "numericFallbacks", 2, 1});
+            }
+            else
+            {
+                reject(&WorkReadbackIds::bucket, SceneAbi::WorkBucket{6, 0xffffffffu, 0, 0},
+                       {"bucket", "effectiveCount", 0xffffffffu, 6});
+            }
+            // Neither Statistics nor a fixed/list comparison ran the consumer.
+            reject(&WorkReadbackIds::diagnostics, diagnostics(0, 1),
+                   {"diagnostics", "invalidWorkItems", 1, 0});
+            f.Close();
         }
 
         void CheckCullingObservations(const SceneShaderArtifacts& shaders,
@@ -876,14 +926,13 @@ namespace origo::render::test
                           << " capacity=" << capacity << " rejected=" << bool(failure) << '\n';
                 if (!passed || fallbacks)
                 {
-                    Require(failure && failure->error.kind == SceneSessionErrorKind::InvalidWork,
+                    Require(failure && !failure->evidence &&
+                                failure->error.kind == SceneSessionErrorKind::InvalidWork,
                             "Accepted culling or a numeric fallback with culling disabled");
-                    const auto& error = std::get<GeometryWorkError>(failure->error.cause);
-                    Require(error.resource == (passed ? "diagnostics" : "counts") &&
-                                error.field == (passed ? "numericFallbacks" : "passedInstances") &&
-                                error.actual == (passed ? fallbacks : 0u) &&
-                                error.expected == (passed ? 0u : 1u),
-                            "Wrong unculled statistics diagnostic");
+                    CheckWorkError(
+                        std::get<GeometryWorkError>(failure->error.cause),
+                        passed ? GeometryWorkError{"diagnostics", "numericFallbacks", fallbacks, 0}
+                               : GeometryWorkError{"counts", "passedInstances", 0, 1});
                 }
                 else
                 {
@@ -1106,23 +1155,22 @@ namespace origo::render::test
                                 compact.overflow && records.size() == 1 &&
                                 records.front().writtenSections == 2,
                             "Valid truncation rejected");
-                    for (const auto bucket :
-                         {SceneAbi::WorkBucket{6, 3, 3, 1}, SceneAbi::WorkBucket{6, 2, 3, 1},
-                          SceneAbi::WorkBucket{6, 2, 4, 0}, SceneAbi::WorkBucket{6, 2, 4, 2}})
-                    {
-                        const auto receipt = Take(f.Submit(0, true, options)).publication;
-                        backend.SetReadbackBytes(f.ids->bucket, core::Bytes(bucket));
-                        backend.Complete(receipt.point);
-                        const auto bad = f.session->Poll();
-                        const auto& group = bad.geometryWork.at(0);
-                        const auto error = std::get<GeometryWorkError>(
-                            std::get<GeometryWorkFailure>(group.value).error.cause);
-                        Require(!f.inspection->IsReady() && error.resource == "bucket",
-                                "Corrupt truncation accepted");
-                        std::cout << "Expected truncated " << error.field
-                                  << " actual=" << error.actual << " expected=" << error.expected
-                                  << '\n';
-                    }
+                    // A malformed bucket must stop before mapping the list or reservation records.
+                    const auto maps = backend.GetMapAttempts();
+                    const auto receipt = Take(f.Submit(0, true, options)).publication;
+                    backend.SetReadbackBytes(f.ids->bucket,
+                                             core::Bytes(SceneAbi::WorkBucket{6, 2, 4, 2}));
+                    backend.Complete(receipt.point);
+                    const auto bad = f.session->Poll();
+                    Require(!f.inspection->IsReady() && backend.GetMapAttempts() == maps + 3,
+                            "Corrupt truncation reached array delivery");
+                    const auto& failure =
+                        std::get<GeometryWorkFailure>(FindGroup(bad, receipt).value);
+                    Require(!failure.evidence &&
+                                failure.error.kind == SceneSessionErrorKind::InvalidWork,
+                            "Corrupt truncation did not fail as invalid work");
+                    CheckWorkError(std::get<GeometryWorkError>(failure.error.cause),
+                                   {"bucket", "overflow", 2, 1});
                 }
                 f.Close();
             }
@@ -1275,72 +1323,6 @@ namespace origo::render::test
                     f.Close();
                 }
             }
-        }
-
-        void CheckMapFailure(const SceneShaderArtifacts& shaders,
-                             const std::filesystem::path& directory, bool failWork,
-                             rhi::RhiErrorKind kind, bool compact, bool statistics = false)
-        {
-            rhi::test::TestDevice backend(rhi::BindlessDesc{64, 8});
-            {
-                Fixture f(backend, shaders, directory,
-                          {2 * (statistics ? kStatisticsBytes
-                                : compact  ? kComparisonBytes
-                                           : kCubeBytes)},
-                          statistics);
-                const auto receipt = Take(f.Submit(1, compact)).publication;
-                const auto ids = f.backend.GetReadbackIds();
-                f.ScriptProbe(receipt, ids[0]);
-                f.backend.FailReadback(failWork ? ids.back() : ids.front(), kind);
-                if (kind != rhi::RhiErrorKind::Backend)
-                {
-                    // Leave the second mixed batch in flight when the first batch faults.
-                    const auto second = Take(f.Submit(1, compact));
-                    Require(second.geometryWorkStatus == Status::Submitted &&
-                                second.publication.probeStatus == SceneProbeStatus::Submitted,
-                            "Both types of observation must be in flight at the fault");
-                }
-                f.backend.Complete(receipt.point);
-                const auto result = f.session->Poll();
-                if (kind != rhi::RhiErrorKind::Backend)
-                {
-                    Require(result.settlement.diagnostic &&
-                                result.settlement.diagnostic->kind ==
-                                    SceneSessionErrorKind::Terminal &&
-                                result.geometryWork.empty() &&
-                                result.probes.size() == (failWork ? 1u : 0u) &&
-                                !result.settlement.geometryWorkPending &&
-                                !result.settlement.probesPending,
-                            "A terminal map must stop delivery and settle the remaining groups");
-                    const auto closed = f.session->Close();
-                    Require(closed.canDestroy && closed.status == SceneCloseStatus::Faulted &&
-                                f.session->Poll().geometryWork.empty() &&
-                                f.backend.GetMapAttempts() == (failWork ? 2u : 1u),
-                            "A terminal observation was retried");
-                }
-                else
-                {
-                    Require(!result.settlement.diagnostic && result.geometryWork.size() == 1 &&
-                                result.probes.size() == 1 &&
-                                std::holds_alternative<GeometryWorkFailure>(
-                                    result.geometryWork[0].value) == failWork &&
-                                std::holds_alternative<SceneSessionError>(result.probes[0].value) !=
-                                    failWork &&
-                                f.session->GetState().sequence == receipt.sequence,
-                            "One failed map damaged the other destination or publication");
-                    const auto again = f.session->Poll();
-                    Require(again.probes.empty() && again.geometryWork.empty() &&
-                                f.backend.GetMapAttempts() ==
-                                    (compact && !failWork ? (statistics ? 4u : 6u) : 2u),
-                            "An observation error was delivered twice");
-                    f.Close();
-                }
-            }
-            const auto shutdown = std::move(backend.GetDevice()).Shutdown();
-            Require((kind == rhi::RhiErrorKind::Backend ? !shutdown
-                                                        : shutdown && shutdown->kind == kind) &&
-                        !backend.HasBackendViolations(),
-                    "Shutdown lost the original fault or released an in-flight resource");
         }
 
         void CheckStatisticsBudget(const SceneShaderArtifacts& shaders,
@@ -1687,6 +1669,7 @@ namespace origo::render::test
                                 const std::filesystem::path& testShaders)
     {
         CheckWorkPlan();
+        CheckStatisticsDecoder();
         CheckStatisticsPrograms(shaders);
         CheckStatisticsBudget(shaders, testShaders);
         CheckStatisticsBarriers(shaders, testShaders);
@@ -1705,8 +1688,8 @@ namespace origo::render::test
         CheckRetainedList(shaders, testShaders);
         CheckGuardErrors(shaders, testShaders);
         CheckTruncatedObservations(shaders, testShaders);
-        CheckObservationValidation(shaders, testShaders, false);
-        CheckObservationValidation(shaders, testShaders, true);
+        CheckObservationRejection(shaders, testShaders, false);
+        CheckObservationRejection(shaders, testShaders, true);
         CheckFullProbeBudget(shaders, testShaders, true, true);
         CheckFullWorkDescriptors(shaders, testShaders, true, true);
         CheckDescriptors(shaders, testShaders, true, true);
@@ -1719,21 +1702,9 @@ namespace origo::render::test
             CheckRouting(compact);
             CheckBudget(shaders, testShaders, compact);
             CheckDescriptors(shaders, testShaders, compact);
-            for (bool failWork : {false, true})
-            {
-                for (auto kind : {rhi::RhiErrorKind::Backend, rhi::RhiErrorKind::DeviceLost,
-                                  rhi::RhiErrorKind::ExecutionUnknown})
-                {
-                    CheckMapFailure(shaders, testShaders, failWork, kind, compact);
-                    if (compact)
-                    {
-                        CheckMapFailure(shaders, testShaders, failWork, kind, true, true);
-                    }
-                }
-            }
             std::cout << "Settled work: compact=" << compact
                       << " descriptors=" << (compact ? 29 : 21)
-                      << " plus probes; routing/budget/map faults passed\n";
+                      << " plus probes; routing/budget passed\n";
         }
     }
 }

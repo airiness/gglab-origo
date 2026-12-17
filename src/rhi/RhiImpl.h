@@ -152,7 +152,6 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> CheckRecording(const char* operation,
                                                              bool insideRendering) const;
         void UseResource(detail::ResourceUse& resource);
-        void RecordBindings(const detail::BindingBatch& batch, detail::BindPoint point);
         [[nodiscard]] const detail::TextureSlot& GetColorAttachment() const;
         [[nodiscard]] AttachmentLoadOp GetColorLoad() const;
         [[nodiscard]] const detail::TextureSlot* GetDepthAttachment() const;
@@ -248,6 +247,7 @@ namespace origo::rhi
 
         [[nodiscard]] std::variant<size_t, RhiError> AcquireStorage();
         [[nodiscard]] detail::CommandStorage& Commands() const;
+        void RecordBindings(const detail::BindingBatch& batch, detail::BindPoint point);
         [[nodiscard]] std::optional<RhiError> RestartPendingRecording();
         void CompleteThrough(uint64_t value);
         void CommitSubmittedBatch();

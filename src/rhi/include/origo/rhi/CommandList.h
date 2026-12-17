@@ -19,7 +19,6 @@ namespace origo::rhi
 
     namespace detail
     {
-        struct BindingAccess;
         struct TextureSlot;
     }
 
@@ -218,7 +217,6 @@ namespace origo::rhi
 
     private:
         friend class Queue;
-        friend struct detail::BindingAccess;
         explicit CommandList(Queue& queue) : m_Queue(&queue) {}
         [[nodiscard]] std::optional<RhiError> CheckRecording(const char* operation,
                                                              bool insideRendering) const;

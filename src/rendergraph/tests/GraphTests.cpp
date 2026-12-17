@@ -263,6 +263,29 @@ namespace
 
     void TestBufferContents()
     {
+        {
+            Graph graph;
+            const auto buffer = graph.CreateBuffer("Scratch", Buffer());
+            const auto update = graph.AddPass("Update", PassKind::Compute);
+            static_cast<void>(graph.ReadWrite(update, buffer, kUav, kWholeBuffer));
+            ExpectError(
+                graph.Compile(),
+                {Layer::Semantic, Code::UndefinedRead, 0, VersionId{0, 0}, kWholeBuffer, {}});
+        }
+        {
+            Graph graph;
+            const auto buffer = graph.CreateBuffer("Scratch", Buffer());
+            const auto clear = graph.AddPass("Clear", PassKind::Compute);
+            const auto initialized = graph.Write(clear, buffer, kUav, kWholeBuffer, kFull);
+            const auto update = graph.AddPass("Update", PassKind::Compute);
+            const auto partial = graph.Write(update, initialized.version, kUav, kWholeBuffer,
+                                             Coverage::PartialOrUnknown);
+            const auto copy = graph.AddPass("Copy", PassKind::Copy);
+            static_cast<void>(graph.Read(copy, partial.version, kCopySource, kWholeBuffer));
+            ExpectError(graph.Compile(), {Layer::Semantic, Code::UndefinedRead, 2, VersionId{0, 2},
+                                          kWholeBuffer, 1});
+        }
+
         for (bool fillRest : {false, true})
         {
             Graph graph;

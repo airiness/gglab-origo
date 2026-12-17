@@ -141,31 +141,6 @@ namespace origo::rhi
         return SamplerHandle(std::get<detail::DescriptorIdentity>(result));
     }
 
-    std::optional<RhiError> detail::BindingAccess::RecordCompute(CommandList& list,
-                                                                 const BindingArguments& arguments,
-                                                                 BindingRequirements requirements)
-    {
-        constexpr const char* operation = "record compute bindings";
-        if (auto error = list.CheckRecording(operation, false))
-        {
-            return error;
-        }
-        auto& queue = *list.m_Queue->m_Impl;
-        auto& owner = queue.owner;
-        if (!owner.descriptors)
-        {
-            return UsageError(operation, "bindless is not enabled");
-        }
-        BindingBatch batch;
-        if (auto error = Prepare(owner.resources, *owner.descriptors, arguments, requirements,
-                                 operation, batch))
-        {
-            return error;
-        }
-        queue.RecordBindings(batch, BindPoint::Compute);
-        return {};
-    }
-
     std::optional<RhiError> detail::BindingAccess::Prepare(
         DeviceResources& resources, DeviceDescriptors& registry, const BindingArguments& arguments,
         BindingRequirements requirements, const char* operation, BindingBatch& batch,
@@ -261,13 +236,4 @@ namespace origo::rhi
         std::ranges::copy(arguments.push, batch.prepared.push.begin());
         return {};
     }
-
-#if ORIGO_DEVELOPMENT_BUILD
-    const detail::DeviceDescriptors* detail::BindingAccess::GetRegistry(const Device& device)
-    {
-        device.m_Impl->CheckThread();
-        const auto& descriptors = device.m_Impl->descriptors;
-        return descriptors ? &*descriptors : nullptr;
-    }
-#endif
 }

@@ -27,7 +27,8 @@ namespace
     using render::test::ObservedWork;
     constexpr uint32_t kAmber = 4;
     constexpr uint32_t kEcho = 7;
-    constexpr uint64_t kCourtyardStorageBytes = 74'944;
+    constexpr uint64_t kDirectoryBytes = 160;
+    constexpr uint64_t kCourtyardStorageBytes = 74'664 + 96 + 24 + kDirectoryBytes;
     constexpr uint32_t kInstances = 9;
     constexpr uint32_t kMaps = 25;
     constexpr uint64_t kInstanceUploadBytes = 112;
@@ -133,7 +134,7 @@ namespace
                                     raster.geometryUploadBytes == 74'664 &&
                                     raster.geometrySectionBytes == 96 &&
                                     raster.geometryPaddingBytes == 24 &&
-                                    raster.geometryDirectoryBytes == 160 &&
+                                    raster.geometryDirectoryBytes == kDirectoryBytes &&
                                     raster.geometryClearBytes == kCourtyardStorageBytes &&
                                     raster.geometryClearDispatches == 1,
                                 "Unexpected courtyard residency");
@@ -611,6 +612,30 @@ namespace
         return view;
     }
 
+    void CheckUndersizedCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders)
+    {
+        constexpr auto shot = viewer::CourtyardShot::Overview;
+        constexpr uint64_t kUndersizedBytes = kCourtyardStorageBytes - 16;
+        auto scene = viewer::ViewerScene::CreateCourtyardForShot(shot);
+        render::test::RunWorkSession(
+            device, scene.GetScene(), shaders, kUndersizedBytes, {},
+            [&](render::SceneSession& session)
+            {
+                const auto before = session.GetState();
+                const auto rejected = session.SubmitView({.view = ShotView(shot)});
+                const auto* error = std::get_if<render::SceneSessionError>(&rejected);
+                const auto* cause =
+                    error ? std::get_if<render::SceneResidencyError>(&error->cause) : nullptr;
+                const auto after = session.GetState();
+                Require(cause && error->kind == render::SceneSessionErrorKind::InvalidWork &&
+                            cause->reason == render::SceneResidencyFailure::InsufficientCapacity &&
+                            cause->before.freeBytes == kUndersizedBytes - kDirectoryBytes &&
+                            !cause->waitFor && !after.publishedRevision && after.sequence == 0 &&
+                            before.acceptedRevision == after.acceptedRevision,
+                        "An undersized courtyard must reject the entire candidate");
+            });
+    }
+
     struct DetailedFrame
     {
         render::ScenePublishReceipt receipt;
@@ -700,6 +725,7 @@ namespace
         using Shot = viewer::CourtyardShot;
         const auto programs =
             viewer::SceneShaders::Load(shaders, true, render::GeometryWorkInspection::Detailed);
+        CheckUndersizedCourtyard(device, programs.GetArtifacts());
         auto& queue = device.GetGraphicsQueue();
         for (auto shot : {Shot::Overview, Shot::Reverse, Shot::ReverseEdited})
         {

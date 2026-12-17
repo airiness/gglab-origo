@@ -1,3 +1,4 @@
+#include "VulkanBindless.h"
 #include "VulkanResults.h"
 
 #include "ContractTestSupport.h"
@@ -5,6 +6,8 @@
 #include <origo/core/Require.h>
 
 #include <iostream>
+#include <string>
+#include <vector>
 
 namespace
 {
@@ -131,6 +134,52 @@ namespace
                         VK_TIMEOUT, RhiErrorKind::Backend);
     }
 
+    void CheckBindlessLayoutDiagnostics()
+    {
+        constexpr rhi::BindlessDesc request{10, 3};
+        VkPhysicalDeviceLimits limits{};
+        limits.maxPerStageDescriptorUniformBuffers = 1;
+        limits.maxDescriptorSetUniformBuffers = 1;
+        limits.maxPerStageResources = 1;
+        limits.maxBoundDescriptorSets = 2;
+        limits.maxPushConstantsSize = 64;
+        limits.maxUniformBufferRange = 256;
+        limits.maxStorageBufferRange = 4;
+        VkPhysicalDeviceVulkan12Properties indexing{};
+        indexing.maxPerStageDescriptorUpdateAfterBindUniformBuffers = 1;
+        indexing.maxDescriptorSetUpdateAfterBindUniformBuffers = 1;
+        indexing.maxPerStageDescriptorUpdateAfterBindSamplers = request.samplerCapacity;
+        indexing.maxDescriptorSetUpdateAfterBindSamplers = request.samplerCapacity;
+        indexing.maxPerStageDescriptorUpdateAfterBindSampledImages = request.resourceCapacity;
+        indexing.maxDescriptorSetUpdateAfterBindSampledImages = request.resourceCapacity;
+        indexing.maxPerStageDescriptorUpdateAfterBindStorageBuffers = request.resourceCapacity;
+        indexing.maxDescriptorSetUpdateAfterBindStorageBuffers = request.resourceCapacity;
+        indexing.maxPerStageUpdateAfterBindResources = request.resourceCapacity + 1;
+        indexing.maxUpdateAfterBindDescriptorsInAllPools =
+            request.resourceCapacity + request.samplerCapacity;
+
+        const auto check = [&](const VkPhysicalDeviceVulkan12Properties& budget)
+        {
+            std::vector<std::string> reasons;
+            vulkan::CheckBindlessLayoutLimits(request, limits, budget, 1, reasons);
+            return reasons;
+        };
+        origo::core::Require(check(indexing).empty(), "exact Vulkan layout budget was rejected");
+        auto stage = indexing;
+        --stage.maxPerStageUpdateAfterBindResources;
+        const auto stageErrors = check(stage);
+        origo::core::Require(stageErrors.size() == 1 && stageErrors.front().starts_with(
+                                                            "maxPerStageUpdateAfterBindResources"),
+                             "Vulkan layout did not count the push UBO in the combined budget");
+        auto pool = indexing;
+        --pool.maxUpdateAfterBindDescriptorsInAllPools;
+        const auto poolErrors = check(pool);
+        origo::core::Require(
+            poolErrors.size() == 1 &&
+                poolErrors.front().starts_with("maxUpdateAfterBindDescriptorsInAllPools"),
+            "Vulkan descriptor pool budget was not checked independently");
+    }
+
     void CheckPresentationDiagnostics()
     {
         constexpr const char* waitForFences = "vkWaitForFences";
@@ -157,6 +206,7 @@ int main()
         CheckPresent();
         CheckTimelineWait();
         CheckPresentationDiagnostics();
+        CheckBindlessLayoutDiagnostics();
         return 0;
     }
     catch (const std::exception& error)
