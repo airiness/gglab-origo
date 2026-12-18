@@ -28,6 +28,17 @@ namespace origo::rendergraph
         }
     }
 
+    void ExecutionObservation::Reset() noexcept
+    {
+        result = {};
+#if !defined(ORIGO_DISABLE_PROFILING)
+        if (commands)
+        {
+            *commands = {};
+        }
+#endif
+    }
+
     void ExecutionBatch::TransferRecording(GraphRunRecord& run,
                                            SynchronizationPlan* synchronization) && noexcept
     {
@@ -213,7 +224,7 @@ namespace origo::rendergraph
     {
         if (observation)
         {
-            observation->Deliver({});
+            observation->result = {};
         }
         if (!m_List || m_Swapchain || m_CancelOnly)
         {
@@ -254,7 +265,7 @@ namespace origo::rendergraph
     {
         if (observation)
         {
-            observation->Deliver({});
+            observation->result = {};
         }
         if (!m_List || !m_Image || m_CancelOnly)
         {
@@ -314,7 +325,7 @@ namespace origo::rendergraph
         if (observation && key.run == observation->ids.Run() &&
             key.operation == observation->operation)
         {
-            observation->Deliver(m_Execution);
+            observation->result = m_Execution;
         }
     }
 

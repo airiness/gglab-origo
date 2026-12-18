@@ -44,9 +44,5 @@ namespace origo::viewer
         rendergraph::ExecutionIds m_Ids;
         std::optional<render::SceneExecution> m_Scene;
         std::optional<rendergraph::ExecutionObservation> m_Output;
-        rendergraph::ExecutionResult m_ReaderGraph;
-        rendergraph::ExecutionResult m_ReaderOutput;
-        rendergraph::CommandCounts m_Commands;
-        rendergraph::CommandCounts m_OutputCommands;
     };
 }

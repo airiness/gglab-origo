@@ -61,35 +61,18 @@ namespace origo::rendergraph
     };
 
     // Borrowed for one synchronous call. Supply the same host source on each retry.
-    // The batch retains only numeric identity, never this context or either writer.
+    // The batch retains only numeric identity. The host distributes result by value.
     struct ExecutionObservation
     {
         ExecutionIds& ids;
         uint64_t operation;
         ExecutionResult result{};
+        // Ignored (including reset) when command instrumentation was compiled out.
         CommandCounts* commands = nullptr;
         profiling::Context cpu{};
         profiling::ScopeId recordScope{};
         profiling::ScopeId submitScope{};
-        // An independent read-only consumer can take a value copy at the same boundary.
-        ExecutionResult* reader = nullptr;
 
-        void Deliver(ExecutionResult value) noexcept
-        {
-            result = value;
-            if (reader)
-            {
-                *reader = value;
-            }
-        }
-
-        void Reset() noexcept
-        {
-            Deliver({});
-            if (commands)
-            {
-                *commands = {};
-            }
-        }
+        void Reset() noexcept;
     };
 }

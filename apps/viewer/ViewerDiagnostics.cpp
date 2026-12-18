@@ -65,6 +65,28 @@ namespace origo::viewer
         }
     }
 
+    nlohmann::json DescribeAdapter(const rhi::AdapterInfo& adapter)
+    {
+        Json result{{"name", adapter.name}};
+        if (adapter.deviceUuid)
+        {
+            result["uuid"] = rhi::FormatAdapterUuid(*adapter.deviceUuid);
+        }
+        if (adapter.deviceLuid)
+        {
+            result["luid"] = "luid:" + rhi::FormatAdapterLuid(*adapter.deviceLuid);
+        }
+        if (adapter.driver)
+        {
+            result["driver"] = {{"name", adapter.driver->name}, {"info", adapter.driver->info}};
+        }
+        for (const auto& detail : adapter.backendDetails)
+        {
+            result["details"][detail.key] = detail.value;
+        }
+        return result;
+    }
+
     const char* InspectionName(render::GeometryWorkInspection inspection)
     {
         return inspection == render::GeometryWorkInspection::Detailed ? "Detailed" : "Statistics";

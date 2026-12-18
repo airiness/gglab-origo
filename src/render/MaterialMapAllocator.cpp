@@ -11,6 +11,7 @@ namespace origo::render::detail
     {
     }
 
+#if !defined(ORIGO_DISABLE_PROFILING)
     bool MaterialMapAllocator::BeginCounts() noexcept
     {
         if (m_Counts)
@@ -21,10 +22,11 @@ namespace origo::render::detail
         return true;
     }
 
-    std::optional<SceneWorkCounts> MaterialMapAllocator::EndCounts() noexcept
+    std::optional<MaterialMapCounts> MaterialMapAllocator::EndCounts() noexcept
     {
         return std::exchange(m_Counts, std::nullopt);
     }
+#endif
 
     std::optional<MaterialMapRange> MaterialMapAllocator::Find(uint32_t length) const
     {

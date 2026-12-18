@@ -146,11 +146,11 @@ namespace origo::render
                                                   decltype(SceneError::object) object) const
         {
             const auto stats = materialMaps.GetStats();
-            if (auto* counts = materialMaps.Counts())
+            if (workCounts)
             {
-                counts->requestedEntries = length;
-                counts->freeEntries = stats.free;
-                counts->largestFreeRange = stats.largestFreeRange;
+                workCounts->requestedEntries = length;
+                workCounts->freeEntries = stats.free;
+                workCounts->largestFreeRange = stats.largestFreeRange;
             }
             return {
                 SceneErrorKind::OutOfCapacity,
@@ -205,6 +205,11 @@ namespace origo::render
         detail::SceneObjectSlots<Geometry> geometries;
         detail::SceneObjectSlots<Instance> instances;
         detail::MaterialMapAllocator materialMaps;
+#if !defined(ORIGO_DISABLE_PROFILING)
+        mutable std::optional<SceneWorkCounts> workCounts;
+#else
+        static constexpr SceneWorkCounts* workCounts = nullptr;
+#endif
         uint64_t sceneSubmissionSequence = 0;
         std::optional<detail::PublishedScene> published;
         bool gpuAttached = false;

@@ -202,6 +202,11 @@ namespace origo::rhi::test
     {
         return m_Impl->gpu.CountCalls(fake::Operation::Submit);
     }
+    size_t TestDevice::GetRecordedBarrierCount() const
+    {
+        return m_Impl->gpu.textureBarriers.size() + m_Impl->gpu.bufferBarriers;
+    }
+
     size_t TestDevice::GetDispatchAttempts() const
     {
         return m_Impl->gpu.CountCalls(fake::Operation::Dispatch);

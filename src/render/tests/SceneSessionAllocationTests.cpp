@@ -79,8 +79,9 @@ namespace
                 counter.FailNextAllocationOfSize(bytes);
                 return session.SubmitView(request, &execution);
             }();
-            Require(!execution.graph.result.point && !counts.passes,
-                    "Stale result after preflight failure");
+            Require(!execution.graph.result.point &&
+                        counts.passes == (ORIGO_EXPECT_SCENE_COUNTS ? 0u : 1u),
+                    "Preflight must clear execution identity and only reset enabled counts");
             const auto& error = std::get<SceneSessionError>(result);
             const auto& cause = std::get<SceneError>(error.cause);
             Require(error.kind == SceneSessionErrorKind::InvalidWork &&
@@ -142,10 +143,8 @@ namespace
                 "The completed probe must keep its publication identity and data");
         const SceneViewRequest plain{.view = request.view, .includeGraphDiagnostics = true};
         rendergraph::ExecutionIds ids(7);
-        rendergraph::ExecutionResult reader;
         rendergraph::CommandCounts counts;
         SceneExecution execution{{ids, ids.Next()}};
-        execution.graph.reader = &reader;
         execution.graph.commands = &counts;
 #if defined(ORIGO_TEST_PROFILING)
         profiling::Session recorder(ids.Run(), 1, 1, 8, 1);
@@ -161,10 +160,13 @@ namespace
             const auto frame =
                 MeasureHandoff(backend, uploads ? "First upload" : "Resident draw",
                                [&] { return session.SubmitView(plain, &execution); });
-            Require(reader.key == execution.graph.result.key && reader.key.submission &&
-                        reader.point == frame.publication.point.GetValue() && counts.passes &&
-                        counts.draws,
+            const auto reader = execution.graph.result;
+            Require(reader.key.submission && reader.key.operation == execution.graph.operation &&
+                        reader.point == frame.publication.point.GetValue(),
                     "The reader must retain the actual scene submission");
+            Require(ORIGO_EXPECT_SCENE_COUNTS ? counts.passes && counts.draws
+                                              : !counts.passes && !counts.draws,
+                    "Command counters must respect the instrumentation build option");
 #if defined(ORIGO_TEST_PROFILING)
             if (uploads)
             {

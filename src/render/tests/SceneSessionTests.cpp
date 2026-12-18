@@ -552,7 +552,19 @@ namespace
                                 std::optional<InstanceId> identity = {})
         {
             const auto before = session->GetState();
+            core::Require(scene.BeginWorkCounts() == bool(ORIGO_EXPECT_SCENE_COUNTS),
+                          "Unexpected scene instrumentation availability");
             const auto result = session->SubmitView({.view = view});
+            const auto work = scene.EndWorkCounts();
+            if constexpr (ORIGO_EXPECT_SCENE_COUNTS)
+            {
+                core::Require(work && work->enabledInstances == 1 && !work->rasterSections,
+                              "Rejected lighting cannot visit draw sections");
+            }
+            else
+            {
+                core::Require(!work, "Compiled-out scene returned work counts");
+            }
             const auto* error = std::get_if<SceneSessionError>(&result);
             const auto* cause = error ? std::get_if<SceneError>(&error->cause) : nullptr;
             const auto after = session->GetState();
@@ -602,7 +614,12 @@ namespace
                       "Could not fix the rejected instance");
         const auto point = [&]
         {
+            core::Require(scene.BeginWorkCounts() == bool(ORIGO_EXPECT_SCENE_COUNTS),
+                          "Unexpected scene instrumentation availability");
             const auto frame = Take(session->SubmitView({.view = view}));
+            const auto work = scene.EndWorkCounts();
+            core::Require(ORIGO_EXPECT_SCENE_COUNTS ? work && work->rasterSections == 1 : !work,
+                          "Only the corrected lit view visits a draw section");
             core::Require(frame.raster.draws == 1 && frame.raster.geometryUploads == 1,
                           "A corrected lit view must draw the instance");
             return frame.publication.point;

@@ -66,6 +66,7 @@ namespace origo::rhi::test
         void Complete(SyncPoint point);
         [[nodiscard]] uint64_t GetLastSubmittedValue() const;
         [[nodiscard]] size_t GetSubmitAttempts() const;
+        [[nodiscard]] size_t GetRecordedBarrierCount() const;
         [[nodiscard]] size_t GetDispatchAttempts() const;
         [[nodiscard]] RecordedDispatch GetRecordedDispatch(size_t index) const;
         [[nodiscard]] size_t GetBeginAttempts() const;

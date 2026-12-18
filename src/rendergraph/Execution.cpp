@@ -193,7 +193,9 @@ namespace origo::rendergraph::detail
             if (observation)
             {
                 observation->Reset();
+#if !defined(ORIGO_DISABLE_PROFILING)
                 m_Counts = observation->commands;
+#endif
             }
             std::vector<CopyObservation> observations;
             if (m_CapturePool)
@@ -325,6 +327,10 @@ namespace origo::rendergraph::detail
             catch (...)
             {
                 static_cast<void>(Fail(Invalid("graph recording threw")));
+            }
+            if (m_Counts)
+            {
+                m_Counts->passes = batch.m_Run.passes.size();
             }
             if (batch.m_Error)
             {
@@ -1201,10 +1207,6 @@ namespace origo::rendergraph::detail
                     return;
                 }
                 m_Batch->m_Run.passes.push_back(m_Pass);
-                if (m_Counts)
-                {
-                    ++m_Counts->passes;
-                }
                 if (auto error = RecordCaptures(PassBoundary::After, nextCapture))
                 {
                     static_cast<void>(Fail(std::move(error)));
@@ -1285,7 +1287,7 @@ namespace origo::rendergraph::detail
                     return std::move(*error);
                 }
                 ticket.m_Record = std::get<rhi::ReadbackRecord>(copied);
-                if (auto error = List().Barrier(target, copyWrite, hostRead))
+                if (auto error = EmitBarrier(target, copyWrite, hostRead))
                 {
                     return error;
                 }
@@ -1301,6 +1303,17 @@ namespace origo::rendergraph::detail
             return {};
         }
 
+        // Count successful RHI calls, including host visibility barriers outside the sync plan.
+        std::optional<rhi::RhiError> EmitBarrier(const auto&... args)
+        {
+            auto error = List().Barrier(args...);
+            if (m_Counts && !error)
+            {
+                ++m_Counts->barriers;
+            }
+            return error;
+        }
+
         std::optional<rhi::RhiError> RecordBarrier(const PlannedBarrier& barrier,
                                                    std::optional<size_t> capture = {},
                                                    bool afterCopy = false)
@@ -1313,29 +1326,23 @@ namespace origo::rendergraph::detail
                                                         barrier.destination};
                 if (m_AcquiredResource == barrier.resource)
                 {
-                    error = List().Barrier(*m_Batch->m_Image, transition);
+                    error = EmitBarrier(*m_Batch->m_Image, transition);
                 }
                 else
                 {
                     const auto& range = std::get<TextureRange>(barrier.physicalRange);
-                    error = List().Barrier(
-                        Texture(barrier.resource),
-                        {range.firstMip, range.mipCount, range.firstLayer, range.layerCount},
-                        transition);
+                    const rhi::TextureSubresourceRange subresources{
+                        range.firstMip, range.mipCount, range.firstLayer, range.layerCount};
+                    error = EmitBarrier(Texture(barrier.resource), subresources, transition);
                 }
             }
             else
             {
-                error =
-                    List().Barrier(Buffer(barrier.resource), barrier.source, barrier.destination);
+                error = EmitBarrier(Buffer(barrier.resource), barrier.source, barrier.destination);
             }
             if (!error)
             {
                 m_Batch->m_Run.barriers.push_back({barrier, capture, afterCopy});
-                if (m_Counts)
-                {
-                    ++m_Counts->barriers;
-                }
             }
             return error;
         }
@@ -1505,7 +1512,11 @@ namespace origo::rendergraph::detail
         rhi::AcquiredImage* m_Image;
         std::optional<ResourceIndex> m_AcquiredResource;
         ExecutionBatch* m_Batch = nullptr;
+#if !defined(ORIGO_DISABLE_PROFILING)
         CommandCounts* m_Counts = nullptr;
+#else
+        static constexpr CommandCounts* m_Counts = nullptr;
+#endif
         PassIndex m_Pass = 0;
         std::vector<ReadView> m_ReadViews;
         std::vector<std::vector<rhi::BufferRange>> m_Written;

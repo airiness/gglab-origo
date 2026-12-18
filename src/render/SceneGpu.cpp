@@ -629,12 +629,11 @@ namespace origo::render::detail
         {
             // SubmitView freezes and builds in one host call. Section enumeration therefore
             // observes the same accepted revision as the pending table writes.
-            auto* counts = scene.materialMaps.Counts();
             for (uint32_t slot = 0; slot < scene.instances.size(); ++slot)
             {
-                if (counts)
+                if (scene.workCounts)
                 {
-                    ++counts->rasterSlots;
+                    ++scene.workCounts->rasterSlots;
                 }
                 const auto& instance = scene.instances[slot].value;
                 if (!instance || !instance->rasterEnabled)
@@ -642,10 +641,9 @@ namespace origo::render::detail
                     continue;
                 }
                 const auto& geometry = *scene.geometries[instance->geometry.GetSlot()].value;
-                if (counts)
+                if (scene.workCounts)
                 {
-                    ++counts->enabledInstances;
-                    counts->rasterSections += geometry.sections.size();
+                    ++scene.workCounts->enabledInstances;
                 }
                 instances.push_back({scene.GetInstanceId(slot), instance->objectToWorld,
                                      geometry.sections,
@@ -725,8 +723,9 @@ namespace origo::render::detail
                                        !instances.empty() || m_View->work.has_value());
             if (std::holds_alternative<std::monostate>(status))
             {
-                status = m_Gpu.m_Raster->AddPass(raster, graph, working->imports, working->passes,
-                                                 view, instances, source);
+                status = m_Gpu.m_Raster->AddPass(
+                    raster, graph, working->imports, working->passes, view, instances, source,
+                    scene.workCounts ? &scene.workCounts->rasterSections : nullptr);
             }
             if (m_View->work && std::holds_alternative<std::monostate>(status))
             {

@@ -110,10 +110,21 @@ namespace origo::viewer
             return source ? Number(source->*Member) : std::nullopt;
         }
 
-        template <size_t I> Sample Uploads(const Facts& facts) noexcept
+        using Table = render::SceneTable;
+        template <Table T> Sample Uploads(const Facts& facts) noexcept
         {
-            return facts.publication ? Number(facts.publication->uploadCounts[I]) : std::nullopt;
+            constexpr auto index = static_cast<size_t>(T);
+            static_assert(render::kSceneTables[index] == T);
+            return facts.publication ? Number(facts.publication->uploadCounts[index])
+                                     : std::nullopt;
         }
+
+        enum class Measure
+        {
+            Items,
+            Bytes,
+            Gauge
+        };
 
         struct Metric
         {
@@ -121,8 +132,13 @@ namespace origo::viewer
             std::string_view source;
             std::string_view meaning;
             Sample (*read)(const Facts&) noexcept;
-            bool gauge = false;
+            Measure measure = Measure::Items;
+            std::string_view producer = "render";
+            uint32_t version = 1;
         };
+
+        // Version 2 counts visits at the actual loop or RHI call, including partial work.
+        constexpr uint32_t kObservedWorkVersion = 2;
 
         // One fixed projection per fact. Never walk geometry or graph snapshots to fill a counter.
         constexpr Metric kMetrics[]{
@@ -130,11 +146,13 @@ namespace origo::viewer
             {"work.dirtyInstances", "work", "dirty instances", Work<&WorkCounts::dirtyInstances>},
             {"work.mapInstanceSlots", "work", "map instance slots",
              Work<&WorkCounts::mapInstanceSlots>},
-            {"work.mapSections", "work", "map sections", Work<&WorkCounts::mapSections>},
+            {"work.mapSections", "work", "map section visits", Work<&WorkCounts::mapSections>,
+             Measure::Items, "render", kObservedWorkVersion},
             {"work.rasterSlots", "work", "raster slots", Work<&WorkCounts::rasterSlots>},
             {"work.enabledInstances", "work", "enabled instances",
              Work<&WorkCounts::enabledInstances>},
-            {"work.rasterSections", "work", "raster sections", Work<&WorkCounts::rasterSections>},
+            {"work.rasterSections", "work", "raster section visits",
+             Work<&WorkCounts::rasterSections>, Measure::Items, "render", kObservedWorkVersion},
             {"work.findVisits", "work", "find visits", Work<&WorkCounts::findVisits>},
             {"work.mergeVisits", "work", "merge visits", Work<&WorkCounts::mergeVisits>},
             {"work.statsVisits", "work", "stats visits", Work<&WorkCounts::statsVisits>},
@@ -153,66 +171,78 @@ namespace origo::viewer
             {"work.editAttempts", "work", "edit attempts", Work<&WorkCounts::editAttempts>},
             {"work.failedEdits", "work", "failed edits", Work<&WorkCounts::failedEdits>},
             {"work.requestedEntries", "work", "requested entries",
-             Work<&WorkCounts::requestedEntries>, true},
-            {"work.freeEntries", "work", "free entries", Work<&WorkCounts::freeEntries>, true},
+             Work<&WorkCounts::requestedEntries>, Measure::Gauge},
+            {"work.freeEntries", "work", "free entries", Work<&WorkCounts::freeEntries>,
+             Measure::Gauge},
             {"work.largestFreeRange", "work", "largest free range",
-             Work<&WorkCounts::largestFreeRange>, true},
+             Work<&WorkCounts::largestFreeRange>, Measure::Gauge},
             {"work.failedSection", "work", "failed section", Work<&WorkCounts::failedSection>,
-             true},
+             Measure::Gauge},
+            {"work.failureKind", "work", "scene error kind", FailureKind, Measure::Gauge},
             {"publication.uploadBytes", "publication", "upload bytes",
-             Read<&Facts::publication, &Publication::uploadBytes>},
-            {"publication.instanceUploads", "publication", "instance uploads", Uploads<0>},
+             Read<&Facts::publication, &Publication::uploadBytes>, Measure::Bytes},
+            {"publication.instanceUploads", "publication", "instance uploads",
+             Uploads<Table::Instance>},
             {"publication.geometryTableUploads", "publication", "geometry table uploads",
-             Uploads<1>},
-            {"publication.materialUploads", "publication", "material uploads", Uploads<2>},
-            {"publication.mapUploads", "publication", "map uploads", Uploads<3>},
+             Uploads<Table::Geometry>},
+            {"publication.materialUploads", "publication", "material uploads",
+             Uploads<Table::Material>},
+            {"publication.mapUploads", "publication", "map uploads", Uploads<Table::MaterialMap>},
             {"raster.draws", "raster", "draws", Read<&Facts::raster, &Raster::draws>},
             {"raster.triangles", "raster", "triangles", Read<&Facts::raster, &Raster::triangles>},
             {"raster.geometryUploads", "raster", "geometry uploads",
              Read<&Facts::raster, &Raster::geometryUploads>},
             {"raster.geometryUploadBytes", "raster", "geometry upload bytes",
-             Read<&Facts::raster, &Raster::geometryUploadBytes>},
+             Read<&Facts::raster, &Raster::geometryUploadBytes>, Measure::Bytes},
             {"raster.geometrySectionBytes", "raster", "geometry section bytes",
-             Read<&Facts::raster, &Raster::geometrySectionBytes>},
+             Read<&Facts::raster, &Raster::geometrySectionBytes>, Measure::Bytes},
             {"raster.geometryPaddingBytes", "raster", "geometry padding bytes",
-             Read<&Facts::raster, &Raster::geometryPaddingBytes>},
+             Read<&Facts::raster, &Raster::geometryPaddingBytes>, Measure::Bytes},
             {"raster.geometryDirectoryBytes", "raster", "geometry directory bytes",
-             Read<&Facts::raster, &Raster::geometryDirectoryBytes>},
+             Read<&Facts::raster, &Raster::geometryDirectoryBytes>, Measure::Bytes},
             {"raster.geometryClearBytes", "raster", "geometry clear bytes",
-             Read<&Facts::raster, &Raster::geometryClearBytes>},
+             Read<&Facts::raster, &Raster::geometryClearBytes>, Measure::Bytes},
             {"raster.geometryClearDispatches", "raster", "geometry clear dispatches",
              Read<&Facts::raster, &Raster::geometryClearDispatches>},
-            {"graph.passes", "graph", "passes", Read<&Facts::graph, &Commands::passes>},
-            {"graph.draws", "graph", "draws", Read<&Facts::graph, &Commands::draws>},
-            {"graph.dispatches", "graph", "dispatches", Read<&Facts::graph, &Commands::dispatches>},
-            {"graph.barriers", "graph", "barriers", Read<&Facts::graph, &Commands::barriers>},
-            {"output.passes", "output", "passes", Read<&Facts::output, &Commands::passes>},
-            {"output.draws", "output", "draws", Read<&Facts::output, &Commands::draws>},
-            {"output.dispatches", "output", "dispatches",
-             Read<&Facts::output, &Commands::dispatches>},
-            {"output.barriers", "output", "barriers", Read<&Facts::output, &Commands::barriers>},
-            {"work.failureKind", "work", "scene error kind", FailureKind, true},
+            {"graph.passes", "graph", "passes", Read<&Facts::graph, &Commands::passes>,
+             Measure::Items, "rendergraph"},
+            {"graph.draws", "graph", "draws", Read<&Facts::graph, &Commands::draws>, Measure::Items,
+             "rendergraph"},
+            {"graph.dispatches", "graph", "dispatches", Read<&Facts::graph, &Commands::dispatches>,
+             Measure::Items, "rendergraph"},
+            {"graph.barriers", "graph", "recorded barriers",
+             Read<&Facts::graph, &Commands::barriers>, Measure::Items, "rendergraph",
+             kObservedWorkVersion},
             {"graph.dispatchGroups", "graph", "dispatched groups",
-             Read<&Facts::graph, &Commands::dispatchGroups>},
+             Read<&Facts::graph, &Commands::dispatchGroups>, Measure::Items, "rendergraph"},
             {"graph.bufferCopyBytes", "graph", "buffer copy bytes",
-             Read<&Facts::graph, &Commands::bufferCopyBytes>},
+             Read<&Facts::graph, &Commands::bufferCopyBytes>, Measure::Bytes, "rendergraph"},
+            {"output.passes", "output", "passes", Read<&Facts::output, &Commands::passes>,
+             Measure::Items, "rendergraph"},
+            {"output.draws", "output", "draws", Read<&Facts::output, &Commands::draws>,
+             Measure::Items, "rendergraph"},
+            {"output.dispatches", "output", "dispatches",
+             Read<&Facts::output, &Commands::dispatches>, Measure::Items, "rendergraph"},
+            {"output.barriers", "output", "recorded barriers",
+             Read<&Facts::output, &Commands::barriers>, Measure::Items, "rendergraph",
+             kObservedWorkVersion},
             {"output.dispatchGroups", "output", "dispatched groups",
-             Read<&Facts::output, &Commands::dispatchGroups>},
+             Read<&Facts::output, &Commands::dispatchGroups>, Measure::Items, "rendergraph"},
             {"output.bufferCopyBytes", "output", "buffer copy bytes",
-             Read<&Facts::output, &Commands::bufferCopyBytes>},
+             Read<&Facts::output, &Commands::bufferCopyBytes>, Measure::Bytes, "rendergraph"},
         };
 
         template <size_t I>
         constexpr auto kMetric = []
         {
             constexpr auto& spec = kMetrics[I];
-            constexpr bool graph = spec.source == "graph" || spec.source == "output";
+            constexpr bool gauge = spec.measure == Measure::Gauge;
             return prof::Definition<uint64_t>{
-                {graph ? "rendergraph" : "render", spec.key, 1,
-                 spec.gauge ? prof::Kind::Gauge : prof::Kind::Count,
-                 spec.key.ends_with("Bytes") ? "B" : "items", spec.meaning, "operation",
-                 spec.source, spec.gauge ? prof::Aggregation::Last : prof::Aggregation::Sum,
-                 spec.gauge ? "failed edit with known detail" : "source available"}};
+                {spec.producer, spec.key, spec.version,
+                 gauge ? prof::Kind::Gauge : prof::Kind::Count,
+                 spec.measure == Measure::Bytes ? "B" : "items", spec.meaning, "operation",
+                 spec.source, gauge ? prof::Aggregation::Last : prof::Aggregation::Sum,
+                 gauge ? "failed edit with known detail" : "source available"}};
         }();
 
         template <size_t... I>
@@ -226,9 +256,21 @@ namespace origo::viewer
     struct OffscreenProfile::Measurements
     {
 #if ORIGO_VIEWER_PROFILING
-        explicit Measurements(uint64_t run) : session(run, 1, 96, 64, 96) {}
+        static constexpr uint64_t kDictionaryGeneration = 1;
+        static constexpr uint32_t kCounterCapacity = std::size(kMetrics);
+        static constexpr uint32_t kScopeDefinitions = 11;
+        // A composite operation can record and submit both a scene and an output graph.
+        static constexpr uint32_t kScopeCapacity = kScopeDefinitions + 2;
+
+        explicit Measurements(uint64_t run)
+            : session(run, kDictionaryGeneration, kScopeDefinitions + kCounterCapacity,
+                      kScopeCapacity, kCounterCapacity)
+        {
+        }
 
         prof::Session session;
+        rg::CommandCounts graphCommands;
+        rg::CommandCounts outputCommands;
         prof::Dictionary& definitions = session.Definitions();
         prof::ScopeId freeze = definitions.Register<kFreeze>();
         prof::ScopeId build = definitions.Register<kBuild>();
@@ -321,13 +363,6 @@ namespace origo::viewer
         const auto attempt = m_Ids.Next();
         m_Scene.emplace(render::SceneExecution{{m_Ids, attempt}});
         m_Output.emplace(rg::ExecutionObservation{m_Ids, attempt});
-        if (m_Reader)
-        {
-            m_ReaderGraph = {};
-            m_ReaderOutput = {};
-            m_Scene->graph.reader = &m_ReaderGraph;
-            m_Output->reader = &m_ReaderOutput;
-        }
 #if ORIGO_VIEWER_PROFILING
         if (m_Measurements)
         {
@@ -345,8 +380,8 @@ namespace origo::viewer
             if (cpu.CountersEnabled())
             {
                 core::Require(scene.BeginWorkCounts(), "scene counts already active");
-                m_Scene->graph.commands = &m_Commands;
-                m_Output->commands = &m_OutputCommands;
+                m_Scene->graph.commands = &m_Measurements->graphCommands;
+                m_Output->commands = &m_Measurements->outputCommands;
             }
         }
 #endif
@@ -398,7 +433,8 @@ namespace origo::viewer
             };
             if (m_Reader)
             {
-                item["reader"] = links(m_ReaderGraph, m_ReaderOutput);
+                // Publish a value snapshot before the writer consumes its operation block.
+                item["reader"] = links(graph.result, m_Output->result);
             }
 #if ORIGO_VIEWER_PROFILING
             if (m_Measurements)

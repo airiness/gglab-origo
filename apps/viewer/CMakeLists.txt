@@ -66,6 +66,19 @@ endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    add_executable(origo-viewer-profile-tests tests/ProfileScenarios.cpp tests/run_cpu_profile.py)
+    target_link_libraries(origo-viewer-profile-tests PRIVATE origo::viewer origo::render_session
+        nlohmann_json::nlohmann_json)
+    if(NOT (TARGET origo_profiling AND ORIGO_ENABLE_PROFILING))
+        target_compile_definitions(origo-viewer-profile-tests PRIVATE ORIGO_DISABLE_PROFILING)
+    endif()
+    if(ORIGO_ENABLE_D3D12)
+        origo_deploy_agility_sdk(origo-viewer-profile-tests)
+    endif()
+    origo_set_msvc_options(origo-viewer-profile-tests)
+    set_property(TARGET origo-viewer-profile-tests PROPERTY FOLDER "Tests/Viewer")
+    origo_source_tree(origo-viewer-profile-tests .)
+
     add_executable(origo-viewer-work-tests tests/CourtyardWorkTests.cpp)
     target_link_libraries(origo-viewer-work-tests PRIVATE origo::viewer
         origo_render_work_test_support origo_rhi_result_test_support nlohmann_json::nlohmann_json)
@@ -112,7 +125,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
             endif()
             add_test(NAME ${profileTest} COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_cpu_profile.py"
-                --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}" ${profileArgs})
+                --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}"
+                --scenarios "$<TARGET_FILE:origo-viewer-profile-tests>" ${profileArgs})
             set_tests_properties(${profileTest} PROPERTIES LABELS "core;gpu;viewer"
                 SKIP_RETURN_CODE 77 TIMEOUT 100)
 
@@ -146,7 +160,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
         endif()
     endforeach()
 else()
-    origo_exclude_sources(tests/CourtyardWorkTests.cpp)
+    origo_exclude_sources(tests/CourtyardWorkTests.cpp tests/ProfileScenarios.cpp)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support

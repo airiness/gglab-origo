@@ -1,6 +1,7 @@
 #pragma once
 
 #include <origo/render/SceneSession.h>
+#include <origo/rhi/AdapterInfo.h>
 
 #include <iostream>
 
@@ -8,6 +9,7 @@
 
 namespace origo::viewer
 {
+    [[nodiscard]] nlohmann::json DescribeAdapter(const rhi::AdapterInfo& adapter);
     [[nodiscard]] const char* InspectionName(render::GeometryWorkInspection inspection);
     [[nodiscard]] const char* WorkStatusName(render::GeometryWorkObservationStatus status);
     [[nodiscard]] nlohmann::json DescribeWork(const render::GeometryWorkResult& result);

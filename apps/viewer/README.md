@@ -176,24 +176,27 @@ Use `--courtyard-shot overview|reverse|reverse-edited` to open one shot. Add
 
 Build the Viewer with `ORIGO_BUILD_PROFILING=ON` and `ORIGO_ENABLE_PROFILING=ON`.
 Use `--profile-offscreen both` to print one JSON event per attempt. The run publishes
-a scene, draws two quads, moves one, repeats without edits, changes the view without
-compositing, rejects an edit, cancels a graph and submits an independent graph.
+a scene, draws two quads, moves one, repeats without edits and changes the view
+without compositing. These are the five attempts in every Viewer mode.
 Compare the move and repeat events for the same traversal counts and 112 versus
 zero bytes of instance uploads. The scopes report host ticks, including any explicit
 wait. The two recording and submission pairs belong to the scene and output scopes.
 
 Use `off` for the fixture alone, `reader` for execution keys alone, `cpu` for scopes,
 `counters` for counts without clock reads, or `profile` for both kinds of measurements.
-The `both` mode also requests a separate copy of the execution results. Each process
+In `both` mode the host also gives a snapshot of the same result to the reader. Each process
 owns one run with one graphics queue. Keep IDs local to that run. An absent point
 means that the graph has no confirmed business submission.
 
 ```powershell
 python -B apps/viewer/tests/run_cpu_profile.py --viewer $viewer --backend vulkan `
-    --adapter $adapter --strict-validation --output $evidence
+    --adapter $adapter --strict-validation --output $evidence `
+    --scenarios "$build/Develop/origo-viewer-profile-tests.exe"
 ```
 
-Use a fresh output directory. For D3D12 strict checks, build with
+Use a fresh output directory. `--scenarios` runs the rejected edit, graph cancellation
+and independent submission in a separate test executable built with `BUILD_TESTING=ON`.
+Omit it to check only the shipping Viewer. For D3D12 strict checks, build with
 `ORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON`. With profiling compiled out, pass `--removed`
 to check the two non-measuring modes and rejection of CPU profiling.
 

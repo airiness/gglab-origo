@@ -8,47 +8,49 @@
 
 namespace origo::render
 {
+#if !defined(ORIGO_DISABLE_PROFILING)
     namespace
     {
-        void RecordEdit(SceneWorkCounts* counts, const SceneError* error) noexcept
+        void RecordEdit(SceneWorkCounts& counts, const SceneError* error) noexcept
         {
-            if (!counts)
-            {
-                return;
-            }
-            ++counts->editAttempts;
+            ++counts.editAttempts;
             if (error)
             {
-                ++counts->failedEdits;
-                counts->lastFailure = error->kind;
-                counts->failedSection = error->sectionIndex;
+                ++counts.failedEdits;
+                counts.lastFailure = error->kind;
+                counts.failedSection = error->sectionIndex;
                 if (!error->materialMap)
                 {
-                    counts->freeEntries.reset();
-                    counts->largestFreeRange.reset();
-                    counts->requestedEntries.reset();
+                    counts.freeEntries.reset();
+                    counts.largestFreeRange.reset();
+                    counts.requestedEntries.reset();
                 }
             }
         }
     }
+#endif
 
     std::variant<InstanceId, SceneError> RenderScene::CreateInstance(const InstanceDesc& desc)
     {
         auto result = InsertInstance(desc);
-        if (m_Impl)
+#if !defined(ORIGO_DISABLE_PROFILING)
+        if (m_Impl && m_Impl->workCounts)
         {
-            RecordEdit(m_Impl->materialMaps.Counts(), std::get_if<SceneError>(&result));
+            RecordEdit(*m_Impl->workCounts, std::get_if<SceneError>(&result));
         }
+#endif
         return result;
     }
 
     std::optional<SceneError> RenderScene::DestroyInstance(InstanceId id)
     {
         auto error = RemoveInstance(id);
-        if (m_Impl)
+#if !defined(ORIGO_DISABLE_PROFILING)
+        if (m_Impl && m_Impl->workCounts)
         {
-            RecordEdit(m_Impl->materialMaps.Counts(), error ? &*error : nullptr);
+            RecordEdit(*m_Impl->workCounts, error ? &*error : nullptr);
         }
+#endif
         return error;
     }
 
@@ -57,10 +59,12 @@ namespace origo::render
                                      std::span<const MaterialOverride> overrides)
     {
         auto error = ReplaceGeometry(id, geometry, overrides);
-        if (m_Impl)
+#if !defined(ORIGO_DISABLE_PROFILING)
+        if (m_Impl && m_Impl->workCounts)
         {
-            RecordEdit(m_Impl->materialMaps.Counts(), error ? &*error : nullptr);
+            RecordEdit(*m_Impl->workCounts, error ? &*error : nullptr);
         }
+#endif
         return error;
     }
 
@@ -79,16 +83,15 @@ namespace origo::render
         {
             result.push_back({section.defaultMaterial});
         }
-        auto* counts = materialMaps.Counts();
-        if (counts)
+        if (workCounts)
         {
-            counts->sectionVisits += geometry.sections.size();
+            workCounts->sectionVisits += geometry.sections.size();
         }
         for (const auto& override : overrides)
         {
-            if (counts)
+            if (workCounts)
             {
-                ++counts->overrideChecks;
+                ++workCounts->overrideChecks;
             }
             const auto index = override.sectionIndex;
             if (index >= result.size())

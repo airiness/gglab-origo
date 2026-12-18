@@ -75,17 +75,16 @@ namespace origo::render
                        tombstones, [](const Material& value, uint32_t generation)
                        { return SceneMaterialRecord{generation, value.linearRgba}; });
 
-        auto* counts = materialMaps.Counts();
-        if (counts)
+        if (workCounts)
         {
-            counts->instanceSlots += instances.size();
-            counts->dirtyInstances += update.instances.size();
+            workCounts->instanceSlots += instances.size();
+            workCounts->dirtyInstances += update.instances.size();
         }
         for (uint32_t index = 0; index < instances.size(); ++index)
         {
-            if (counts)
+            if (workCounts)
             {
-                ++counts->mapInstanceSlots;
+                ++workCounts->mapInstanceSlots;
             }
             const auto& slot = instances[index];
             if (!slot.value)
@@ -101,13 +100,13 @@ namespace origo::render
             }
             // Even an unchanged map can be read by the new publication.
             references.materialMaps.push_back(range);
-            if (counts)
-            {
-                counts->mapSections += range.length;
-            }
             for (uint32_t sectionIndex = 0; sectionIndex < range.length; ++sectionIndex)
             {
                 const auto& section = instance.sections[sectionIndex];
+                if (workCounts)
+                {
+                    ++workCounts->mapSections;
+                }
                 if (section.dirtyRevision != 0)
                 {
                     update.materialMaps.push_back(

@@ -2,6 +2,8 @@
 
 #include "shaders/SceneLayout.h"
 
+#include <origo/render/SceneTable.h>
+
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -16,17 +18,7 @@ namespace origo::render
 
 namespace origo::render::detail
 {
-    enum class SceneTable
-    {
-        Instance,
-        Geometry,
-        Material,
-        MaterialMap
-    };
-
     inline constexpr uint32_t kSceneMaxDispatchGroupsX = 65535;
-    inline constexpr std::array kSceneTables{SceneTable::Instance, SceneTable::Geometry,
-                                             SceneTable::Material, SceneTable::MaterialMap};
 
     struct SceneStorageLimits
     {
@@ -93,7 +85,6 @@ namespace origo::render::detail
     };
 
     using SceneTableAllocations = std::array<SceneTableAllocation, kSceneTables.size()>;
-    using SceneUpdateCounts = std::array<uint64_t, kSceneTables.size()>;
 
     [[nodiscard]] std::variant<SceneTableAllocations, SceneStorageError>
     PlanSceneTables(const SceneDesc& desc, const SceneStorageLimits& limits);

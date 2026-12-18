@@ -2,6 +2,7 @@
 
 #include "OffscreenCheck.h"
 #include "SceneShaders.h"
+#include "ViewerDiagnostics.h"
 #include "ViewerError.h"
 #include "ViewerScene.h"
 #include "WindowHost.h"
@@ -241,28 +242,6 @@ namespace origo::viewer
             return options;
         }
 
-        Json DescribeAdapter(const rhi::AdapterInfo& adapter)
-        {
-            Json result{{"name", adapter.name}};
-            if (adapter.deviceUuid)
-            {
-                result["uuid"] = rhi::FormatAdapterUuid(*adapter.deviceUuid);
-            }
-            if (adapter.deviceLuid)
-            {
-                result["luid"] = "luid:" + rhi::FormatAdapterLuid(*adapter.deviceLuid);
-            }
-            if (adapter.driver)
-            {
-                result["driver"] = {{"name", adapter.driver->name}, {"info", adapter.driver->info}};
-            }
-            for (const auto& detail : adapter.backendDetails)
-            {
-                result["details"][detail.key] = detail.value;
-            }
-            return result;
-        }
-
         int Execute(const Options& options, std::optional<app::Window>& window,
                     app::RunResult& result)
         {
@@ -284,7 +263,7 @@ namespace origo::viewer
                        "       --benchmark-offscreen <warmup> <frames> 1080|1440 runs that shot "
                        "continuously without screenshots\n"
                        "       --profile-offscreen off|reader|cpu|counters|profile|both runs the "
-                       "CPU fixture\n"
+                       "offscreen scene and composite workload\n"
                        "       --geometry-work auto|<capacity> requests scene statistics\n"
                        "       --geometry-work detailed:auto|detailed:<capacity> checks generated "
                        "work\n"

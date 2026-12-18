@@ -51,6 +51,8 @@ endif()
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support)
     add_executable(origo-rendergraph-execution-tests tests/ExecutionTests.cpp)
     target_link_libraries(origo-rendergraph-execution-tests PRIVATE origo::rendergraph origo_rhi_test_support)
+    target_compile_definitions(origo-rendergraph-execution-tests PRIVATE
+        ORIGO_EXPECT_COMMAND_COUNTS=$<BOOL:${ORIGO_ENABLE_PROFILING}>)
     origo_set_msvc_options(origo-rendergraph-execution-tests)
     set_property(TARGET origo-rendergraph-execution-tests PROPERTY FOLDER "Tests/RenderGraph")
     origo_source_tree(origo-rendergraph-execution-tests .)

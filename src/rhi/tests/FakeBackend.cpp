@@ -259,6 +259,7 @@ namespace origo::rhi::fake
             void Barrier(detail::BufferBackend& buffer, AccessScope, AccessScope) override
             {
                 Use(static_cast<Buffer&>(buffer).resource.GetId());
+                ++gpu.bufferBarriers;
             }
 
             void BeginRendering(detail::TextureBackend& texture, const TextureDesc&,

@@ -1,7 +1,5 @@
 #pragma once
 
-#include <origo/render/RenderScene.h>
-
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -27,6 +25,22 @@ namespace origo::render::detail
         uint32_t highWater = 0;
     };
 
+    struct MaterialMapCounts
+    {
+        uint64_t findVisits = 0;
+        uint64_t mergeVisits = 0;
+        uint64_t statsVisits = 0;
+        uint64_t allocations = 0;
+        uint64_t resizes = 0;
+        uint64_t releases = 0;
+        uint64_t allocatedEntries = 0;
+        uint64_t retiredEntries = 0;
+        uint64_t reclaimedEntries = 0;
+        uint64_t releaseReferenceVisits = 0;
+
+        bool operator==(const MaterialMapCounts&) const = default;
+    };
+
     class MaterialMapAllocator
     {
     public:
@@ -45,12 +59,10 @@ namespace origo::render::detail
         void Retain(MaterialMapRange range) noexcept;
         void ReleaseReference(MaterialMapRange range) noexcept;
 
-        [[nodiscard]] SceneWorkCounts* Counts() const noexcept
-        {
-            return m_Counts ? &*m_Counts : nullptr;
-        }
+#if !defined(ORIGO_DISABLE_PROFILING)
         bool BeginCounts() noexcept;
-        std::optional<SceneWorkCounts> EndCounts() noexcept;
+        [[nodiscard]] std::optional<MaterialMapCounts> EndCounts() noexcept;
+#endif
 
         bool operator==(const MaterialMapAllocator&) const = default;
 
@@ -71,7 +83,11 @@ namespace origo::render::detail
         void MergeFree() noexcept;
         void FinishEdit() noexcept;
 
-        mutable std::optional<SceneWorkCounts> m_Counts;
+#if !defined(ORIGO_DISABLE_PROFILING)
+        mutable std::optional<MaterialMapCounts> m_Counts;
+#else
+        static constexpr MaterialMapCounts* m_Counts = nullptr;
+#endif
         std::vector<Segment> m_Segments;
         uint32_t m_HighWater = 0;
     };

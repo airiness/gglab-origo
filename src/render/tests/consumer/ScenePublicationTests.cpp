@@ -98,8 +98,14 @@ namespace origo::render::test
             core::Require(!scene.SetTransform(first, transform), "Change one transform");
             for (const auto sequence : {2u, 3u})
             {
-                core::Require(scene.BeginWorkCounts(), "Start freeze counts");
+                core::Require(scene.BeginWorkCounts() == bool(ORIGO_EXPECT_SCENE_COUNTS),
+                              "Unexpected freeze instrumentation availability");
                 Submit(scene, sequence);
+                if constexpr (!ORIGO_EXPECT_SCENE_COUNTS)
+                {
+                    core::Require(!scene.EndWorkCounts(), "Uninstrumented freeze returned counts");
+                    continue;
+                }
                 const auto work = scene.EndWorkCounts().value();
                 core::Require(work.instanceSlots == slots && work.mapInstanceSlots == slots &&
                                   work.mapSections == slots &&
@@ -216,6 +222,7 @@ namespace origo::render::test
 
     void CheckRangeRetirement()
     {
+#if ORIGO_EXPECT_SCENE_COUNTS
         {
             MaterialMapAllocator maps(8);
             core::Require(maps.BeginCounts(), "begin allocator batch");
@@ -275,6 +282,16 @@ namespace origo::render::test
                               partial.failedSection == 1,
                           "stop at the failed section and keep unavailable stats missing");
         }
+#else
+        {
+            auto scene = MakeScene(3);
+            core::Require(!scene.BeginWorkCounts(), "Compiled-out scene accepted a count request");
+            const auto red = Take(scene.CreateMaterial({{1, 0, 0, 1}}), "red");
+            const auto id = MakeInstance(scene, MakeGeometry(scene, {red}));
+            core::Require(!scene.DestroyInstance(id) && !scene.EndWorkCounts(),
+                          "Uninstrumented edits must not return a partial summary");
+        }
+#endif
         for (const auto outcome : {Status::Submitted, Status::NotEnqueued, Status::Cancelled})
         {
             RangeScene setup;
@@ -355,14 +372,23 @@ namespace origo::render::test
                 {
                     CheckStats(state.materialMaps, 5, 2, 1);
                     completed.graphics = 2;
-                    core::Require(scene.BeginWorkCounts(), "Begin collection counts");
+                    core::Require(scene.BeginWorkCounts() == bool(ORIGO_EXPECT_SCENE_COUNTS),
+                                  "Unexpected collection instrumentation availability");
                     core::Require(!state.CollectCompleted(completed),
                                   "B's graphics completion failed");
-                    const auto collected = scene.EndWorkCounts().value();
-                    core::Require(collected.reclaimedEntries == b.length &&
-                                      collected.releaseReferenceVisits && collected.mergeVisits &&
-                                      !collected.editAttempts && !collected.statsVisits,
-                                  "Only the last reader's collection may reclaim B");
+                    const auto collected = scene.EndWorkCounts();
+                    if constexpr (ORIGO_EXPECT_SCENE_COUNTS)
+                    {
+                        core::Require(collected && collected->reclaimedEntries == b.length &&
+                                          collected->releaseReferenceVisits &&
+                                          collected->mergeVisits && !collected->editAttempts &&
+                                          !collected->statsVisits,
+                                      "Only the last reader's collection may reclaim B");
+                    }
+                    else
+                    {
+                        core::Require(!collected, "Uninstrumented collection returned counts");
+                    }
                 }
                 CheckStats(state.materialMaps, 5, 0, 3);
                 core::Require(state.materialMaps.Find(2) == b,

@@ -1045,8 +1045,13 @@ namespace origo::viewer
         auto& scene = fixture.GetScene();
         const auto left = fixture.GetFixture().left;
         const auto right = fixture.GetFixture().right;
-        core::Require(!scene.SetTransform(left, PlaceQuad(-2, -5)) &&
-                          !scene.SetTransform(right, PlaceQuad(2, -5)),
+        constexpr float kQuadDepth = -5.0f;
+        constexpr float kInitialOffset = 2.0f;
+        constexpr float kMovedOffset = 1.0f;
+        constexpr float kAlternateViewOffset = 0.5f;
+        constexpr rhi::Extent2D kProfileExtent{128, 96};
+        core::Require(!scene.SetTransform(left, PlaceQuad(-kInitialOffset, kQuadDepth)) &&
+                          !scene.SetTransform(right, PlaceQuad(kInitialOffset, kQuadDepth)),
                       "place profiling fixture");
 
         RunCheckedScene(
@@ -1081,7 +1086,7 @@ namespace origo::viewer
                 }();
                 profile.Finish(scene, "publish", &pure);
 
-                render::SceneViewDesc view{.extent = {128, 96}, .clearColor = kClearColor};
+                render::SceneViewDesc view{.extent = kProfileExtent, .clearColor = kClearColor};
                 for (const std::string_view step : {"initial", "move", "repeat", "alternate"})
                 {
                     profile.Begin(scene);
@@ -1092,12 +1097,13 @@ namespace origo::viewer
                         if (step == "move")
                         {
                             ORIGO_PROFILE_SCOPE(profile.cpu, profile.editScope);
-                            core::Require(!scene.SetTransform(right, PlaceQuad(1, -5)),
-                                          "move fixture");
+                            core::Require(
+                                !scene.SetTransform(right, PlaceQuad(kMovedOffset, kQuadDepth)),
+                                "move fixture");
                         }
                         if (step == "alternate")
                         {
-                            view.worldToView[3].x = 0.5f;
+                            view.worldToView[3].x = kAlternateViewOffset;
                         }
                         auto submitted = [&]
                         {
@@ -1122,58 +1128,6 @@ namespace origo::viewer
                     }();
                     profile.Finish(scene, step, &frame.publication, &frame.raster, &view,
                                    frame.color.GetContentRevision(), hash);
-                }
-
-                profile.Begin(scene);
-                {
-                    ORIGO_PROFILE_SCOPE(profile.cpu, profile.operationScope);
-                    ORIGO_PROFILE_SCOPE(profile.cpu, profile.editScope);
-                    const std::array overrides{
-                        render::MaterialOverride{2, fixture.GetMaterials()[0].id}};
-                    const auto error = scene.SetInstanceGeometry(
-                        right, fixture.GetInstances()[1].geometry, overrides);
-                    core::Require(error && error->kind == render::SceneErrorKind::InvalidSection,
-                                  "expected rejected edit before publication");
-                }
-                profile.Finish(scene, "failed-edit");
-
-                const rhi::TextureDesc desc{
-                    kExtent.width, kExtent.height, rhi::TextureFormat::Rgba8Unorm,
-                    rhi::TextureUsage::ColorAttachment, "Independent output"};
-                const auto target = Take(device.CreateTexture(desc));
-                rg::ImportedResource state(target.GetHandle());
-                rg::Graph graph;
-                const auto texture = graph.ImportTexture(desc.debugName, target.GetHandle(), desc,
-                                                         state.GetSnapshot());
-                static_cast<void>(AddBackground(graph, texture));
-                const auto plan = Take(graph.Compile());
-                const std::array imports{rg::ImportBinding{texture.GetResourceIndex(), state}};
-                for (const std::string_view step : {"cancel", "standalone"})
-                {
-                    profile.Begin(scene);
-                    {
-                        ORIGO_PROFILE_SCOPE(profile.cpu, profile.operationScope);
-                        auto* observation = profile.Scene() ? &profile.Scene()->graph : nullptr;
-                        auto batch = Take(rg::RecordOffscreen(plan, device, imports, {}, nullptr,
-                                                              {}, observation));
-                        if (step == "cancel")
-                        {
-                            CancelOutput(batch);
-                            if (observation)
-                            {
-                                observation->Deliver(batch.GetExecution());
-                            }
-                            core::Require(!batch.GetRunRecord().point && !state.GetLastUse(),
-                                          "cancelled graph must not publish");
-                        }
-                        else
-                        {
-                            std::vector<rg::RecordedReadback> readbacks;
-                            std::vector<rg::CaptureReadback> captures;
-                            wait(SubmitOutput(batch, readbacks, captures, observation));
-                        }
-                    }
-                    profile.Finish(scene, step);
                 }
             });
     }

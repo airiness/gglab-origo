@@ -180,9 +180,7 @@ namespace
         ImportedResource cancelled(abandoned.GetHandle());
 
         ExecutionIds ids(37);
-        ExecutionResult reader;
         ExecutionObservation observation{ids, ids.Next()};
-        observation.reader = &reader;
         auto a = RecordClear(device, texture.GetHandle(), color, &observation);
         const auto original = observation.result.key;
         origo::core::Require(original.run == 37 && original.operation && original.graph &&
@@ -199,18 +197,15 @@ namespace
                                  color.GetSnapshot().stateRevision == 0 && !color.GetLastUse() &&
                                  fixture.GetLastSubmittedValue() == 0,
                              "not-enqueued must retain the list and keep state private");
-        origo::core::Require(reader.key == refusal.key && !reader.point,
-                             "both consumers must see the same rejected attempt");
+        origo::core::Require(a.GetExecution().key == refusal.key && !a.GetExecution().point,
+                             "the batch must retain the rejected attempt");
         const auto sent = Take(a.Submit(&observation));
         origo::core::Require(observation.result.key.graph == original.graph &&
                                  observation.result.key.submission > refusal.key.submission &&
                                  observation.result.status == ExecutionStatus::Submitted &&
                                  observation.result.point == sent.point.GetValue(),
                              "retry retains graph identity but starts a fresh attempt");
-        origo::core::Require(reader.key == observation.result.key &&
-                                 reader.point == sent.point.GetValue(),
-                             "the reader must receive an independent copy");
-        observation.reader = nullptr;
+        const auto reader = observation.result;
         origo::core::Require(sent.point.GetValue() == 1 && color.GetSnapshot().stateRevision == 1 &&
                                  color.GetLastUse()->GetValue() == 1 &&
                                  fixture.GetSubmitAttempts() == 2 &&
@@ -502,8 +497,28 @@ namespace
         auto plain = Take(RecordOffscreen(plan, device, {}, {}, &transients));
         fixture.Complete(Take(plain.Submit()).point);
         const std::array requests{CaptureRequest{clear.token, PassBoundary::After, TextureRange{}}};
-        auto observed =
-            Take(RecordOffscreen(plan, device, {}, {}, &transients, captures, requests));
+        ExecutionIds ids(1);
+        constexpr uint64_t kUntouched = UINT64_MAX;
+        CommandCounts counts{.passes = kUntouched, .barriers = kUntouched};
+        ExecutionObservation observation{ids, ids.Next()};
+        observation.commands = &counts;
+        const auto before = fixture.GetRecordedBarrierCount();
+        auto observed = Take(
+            RecordOffscreen(plan, device, {}, {}, &transients, captures, requests, &observation));
+        const auto barriers = fixture.GetRecordedBarrierCount() - before;
+        origo::core::Require(barriers > 1 && observation.result.key.graph &&
+                                 observation.result.status == ExecutionStatus::Recorded,
+                             "the capture must record barriers and an independent execution key");
+        if constexpr (ORIGO_EXPECT_COMMAND_COUNTS)
+        {
+            origo::core::Require(counts.passes == 1 && counts.barriers == barriers,
+                                 "count every backend barrier, including capture host visibility");
+        }
+        else
+        {
+            origo::core::Require(counts.passes == kUntouched && counts.barriers == kUntouched,
+                                 "compiled-out instrumentation must not touch caller storage");
+        }
         const auto& allocation = observed.GetTransientAllocations().front();
         const bool distinct =
             allocation.allocation != plain.GetTransientAllocations().front().allocation;
@@ -764,10 +779,13 @@ namespace
         const auto bytes = std::get<uint64_t>(counts.bufferCopyBytes.Value());
         if (recording != CopyRecording::Full && recording != CopyRecording::Adjacent)
         {
-            origo::core::Require(observation.result.status == ExecutionStatus::Failed &&
-                                     !observation.result.point && !counts.passes &&
-                                     bytes == (recording == CopyRecording::Partial ? half : 0),
-                                 "failed passes count only their successful copies");
+            origo::core::Require(
+                observation.result.status == ExecutionStatus::Failed && !observation.result.point &&
+                    !counts.passes &&
+                    bytes == (ORIGO_EXPECT_COMMAND_COUNTS && recording == CopyRecording::Partial
+                                  ? half
+                                  : 0),
+                "failed passes count only their successful copies");
             const bool failed = batch.GetRecordingError().has_value();
             const bool cannotSubmit = std::holds_alternative<rhi::RhiError>(batch.Submit());
             const bool cancelled = !batch.Cancel();
@@ -777,7 +795,9 @@ namespace
                 "failed coverage or an ignored context error poisons the entire batch");
             return;
         }
-        origo::core::Require(counts.passes == 2 && bytes == 2 * kBytes.sizeBytes,
+        const auto countedPasses = ORIGO_EXPECT_COMMAND_COUNTS ? 2u : 0u;
+        origo::core::Require(counts.passes == countedPasses &&
+                                 bytes == countedPasses * kBytes.sizeBytes,
                              "split and adjacent copies must report the same logical bytes");
         const auto result = Take(batch.Submit(&observation));
         fixture.Complete(result.point);
@@ -1073,10 +1093,12 @@ namespace
                                  }}}};
             auto batch = Take(RecordOffscreen(Take(graph.Compile()), device, imports, callbacks,
                                               &pool, {}, &observation));
+            const auto dispatches = ORIGO_EXPECT_COMMAND_COUNTS ? kDispatchCount : 0;
             origo::core::Require(
-                counts.draws == kDrawCount && counts.dispatches == kDispatchCount &&
-                    std::get<uint64_t>(counts.dispatchGroups.Value()) == 24 * kDispatchCount,
-                "count each draw, dispatch and group once per recording");
+                counts.draws == (ORIGO_EXPECT_COMMAND_COUNTS ? kDrawCount : 0) &&
+                    counts.dispatches == dispatches &&
+                    std::get<uint64_t>(counts.dispatchGroups.Value()) == 2 * 3 * 4 * dispatches,
+                "count each draw, dispatch and group once per instrumented recording");
             return batch;
         };
 

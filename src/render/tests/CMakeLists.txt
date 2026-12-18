@@ -1,3 +1,5 @@
+add_compile_definitions(ORIGO_EXPECT_SCENE_COUNTS=$<BOOL:${ORIGO_ENABLE_PROFILING}>)
+
 add_executable(render-consumer consumer/Main.cpp)
 target_link_libraries(render-consumer PRIVATE origo::render)
 origo_set_msvc_options(render-consumer)

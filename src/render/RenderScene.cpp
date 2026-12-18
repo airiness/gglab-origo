@@ -32,12 +32,37 @@ namespace origo::render
 
     bool RenderScene::BeginWorkCounts() noexcept
     {
-        return m_Impl && m_Impl->materialMaps.BeginCounts();
+#if !defined(ORIGO_DISABLE_PROFILING)
+        if (m_Impl && !m_Impl->workCounts && m_Impl->materialMaps.BeginCounts())
+        {
+            m_Impl->workCounts.emplace();
+            return true;
+        }
+#endif
+        return false;
     }
 
     std::optional<SceneWorkCounts> RenderScene::EndWorkCounts() noexcept
     {
-        return m_Impl ? m_Impl->materialMaps.EndCounts() : std::nullopt;
+#if !defined(ORIGO_DISABLE_PROFILING)
+        if (m_Impl && m_Impl->workCounts)
+        {
+            auto& work = *m_Impl->workCounts;
+            const auto maps = m_Impl->materialMaps.EndCounts();
+            work.findVisits = maps->findVisits;
+            work.mergeVisits = maps->mergeVisits;
+            work.statsVisits = maps->statsVisits;
+            work.allocations = maps->allocations;
+            work.resizes = maps->resizes;
+            work.releases = maps->releases;
+            work.allocatedEntries = maps->allocatedEntries;
+            work.retiredEntries = maps->retiredEntries;
+            work.reclaimedEntries = maps->reclaimedEntries;
+            work.releaseReferenceVisits = maps->releaseReferenceVisits;
+            return std::exchange(m_Impl->workCounts, std::nullopt);
+        }
+#endif
+        return std::nullopt;
     }
 
     RenderScene::RenderScene(RenderScene&&) noexcept = default;

@@ -156,6 +156,7 @@ namespace origo::render
         RenderScene& operator=(const RenderScene&) = delete;
 
         // A nested begin fails without resetting the active batch. End consumes the summary.
+        // Without instrumentation Begin returns false and End returns no summary.
         [[nodiscard]] bool BeginWorkCounts() noexcept;
         [[nodiscard]] std::optional<SceneWorkCounts> EndWorkCounts() noexcept;
 

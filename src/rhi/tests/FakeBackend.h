@@ -168,6 +168,7 @@ namespace origo::rhi::fake
         std::vector<PresentedFrame> presented;
         std::vector<RecordedBindings> bindings;
         std::vector<RecordedTextureBarrier> textureBarriers;
+        size_t bufferBarriers = 0;
         std::vector<RecordedRendering> renderings;
         std::vector<ColorBlendMode> boundColorBlends;
         std::vector<std::array<uint32_t, 3>> dispatches;

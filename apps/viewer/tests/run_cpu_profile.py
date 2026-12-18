@@ -1,6 +1,7 @@
 """Exercise Viewer CPU profiling and the independent execution reader on one pinned adapter."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -9,7 +10,11 @@ import sys
 from viewer_test_support import PREFIX, artifact_hashes, require, validation_environment, validation_evidence
 
 
-STEPS = ("publish", "initial", "move", "repeat", "alternate", "failed-edit", "cancel", "standalone")
+STEPS = ("publish", "initial", "move", "repeat", "alternate")
+SCENARIOS = ("failed-edit", "cancel", "standalone")
+MEASUREMENT_MODES = ("cpu", "counters", "profile", "both")
+# Two transitions for the composite, a capture source transition and host visibility.
+OUTPUT_BARRIERS = 4
 
 
 def verify_tree(profile, step, enabled):
@@ -34,7 +39,7 @@ def verify_tree(profile, step, enabled):
     require(names.count("record") == (step != "failed-edit") + outputs
             and names.count("submit") == (step not in ("failed-edit", "cancel")) + outputs,
             "wrong recording or submission coverage")
-    if step in STEPS[:5]:
+    if step in STEPS:
         for name in ("scene", "freeze", "build", "compile", "poll", "wait"):
             require(names.count(name) == 1, f"missing or duplicate {name} in {step}")
     require(names.count("edit") == (step in ("failed-edit", "move")), "wrong edit coverage")
@@ -67,14 +72,15 @@ def verify_counters(item, counters):
                 counters["graph.draws"] == item["draws"] == 4, "wrong raster work")
     if "imageHash" in item:
         require(counters["output.passes"] == counters["output.draws"] == 1
-                and counters["output.dispatchGroups"] == counters["output.bufferCopyBytes"] == 0,
+                and counters["output.barriers"] == OUTPUT_BARRIERS
+                and counters["output.dispatches"] == counters["output.dispatchGroups"] ==
+                counters["output.bufferCopyBytes"] == 0,
                 "wrong output work")
     else:
         require("output.draws" not in counters, "invented output")
 
 
-def verify(mode, items):
-    require([i["step"] for i in items] == list(STEPS), "unexpected attempt order")
+def verify_scene(items):
     published = [i["publication"] for i in items if "publication" in i]
     require([p["sequence"] for p in published] == [1, 2, 3, 4, 5] and
             [p["bytes"] for p in published[1:]] == [0, 112, 0, 0] and
@@ -84,6 +90,15 @@ def verify(mode, items):
     require(items[1]["imageHash"] != items[2]["imageHash"] == items[3]["imageHash"]
             and items[3]["view"] != items[4]["view"] and "imageHash" not in items[4],
             "move, repeat or view change missing")
+
+
+def verify(mode, items, steps=STEPS):
+    require([i["step"] for i in items] == list(steps), "unexpected attempt order")
+    if steps == STEPS:
+        verify_scene(items)
+    else:
+        require(all("publication" not in i and "view" not in i for i in items),
+                "test-only attempt fabricated a scene submission")
     used = set()
     previous = 0
     for item in items:
@@ -135,23 +150,33 @@ def verify(mode, items):
     return [{k: v for k, v in item.items() if k not in ("reader", "profile")} for item in items]
 
 
-def run(args):
-    viewer = args.viewer.resolve()
+def run(args, scenarios=False):
+    program = (args.scenarios if scenarios else args.viewer).resolve()
     env = validation_environment(args.backend, args.strict_validation)
-    if args.output:
-        args.output.mkdir(parents=True, exist_ok=False)
-    manifest = {"artifacts": artifact_hashes(viewer, overlay=False), "runs": {}}
+    output = args.output / "scenarios" if args.output and scenarios else args.output
+    if output:
+        output.mkdir(parents=True, exist_ok=False)
+
+    def command(mode):
+        if scenarios:
+            return [str(program), args.backend, mode] + ([args.adapter] if args.adapter else [])
+        return [str(program), "--backend", args.backend, "--profile-offscreen", mode] + (
+            ["--adapter", args.adapter] if args.adapter else [])
+
+    def artifacts():
+        if scenarios:
+            return {program.name: hashlib.sha256(program.read_bytes()).hexdigest()}
+        return artifact_hashes(program, overlay=False)
+
+    manifest = {"artifacts": artifacts(), "runs": {}}
     modes = ["off", "reader"]
     if not args.removed:
-        modes.extend(("cpu", "counters", "profile", "both"))
+        modes.extend(MEASUREMENT_MODES)
     for mode in modes:
-        command = [str(viewer), "--backend", args.backend, "--profile-offscreen", mode]
-        if args.adapter:
-            command.extend(("--adapter", args.adapter))
-        proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        proc = subprocess.run(command(mode), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               env=env, timeout=45)
-        if args.output:
-            (args.output / (mode + ".log")).write_bytes(proc.stdout)
+        if output:
+            (output / (mode + ".log")).write_bytes(proc.stdout)
         if proc.returncode == 77 and not args.strict_validation:
             return 77
         text = "\n".join(proc.stdout.decode("utf-8", errors="replace").splitlines()) + "\n"
@@ -164,36 +189,40 @@ def run(args):
                 and (not args.adapter or args.adapter.lower() in (adapter.get("luid"), adapter.get("uuid"))),
                 "wrong adapter or configuration")
         items = records[1:-1]
-        business = verify(mode, items)
+        business = verify(mode, items, SCENARIOS if scenarios else STEPS)
         require(business == manifest.setdefault("business", business), "profiling changed the workload")
         manifest["runs"][mode] = {"records": items,
                                   "validation": validation_evidence(text, args.backend, args.strict_validation)}
         print(f"{mode}: {args.backend} {adapter['name']} {len(items)} attempts verified")
     if args.removed:
-        command = [str(viewer), "--backend", args.backend, "--profile-offscreen", "cpu"]
-        if args.adapter:
-            command.extend(("--adapter", args.adapter))
-        proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              env=env, timeout=45)
-        require(proc.returncode != 0 and b"Viewer built without CPU profiling" in proc.stdout,
-                "removed build accepted the CPU writer")
-        if args.output:
-            (args.output / "removed.log").write_bytes(proc.stdout)
-    require(artifact_hashes(viewer, overlay=False) == manifest["artifacts"], "deployed artifacts changed")
-    if args.output:
-        (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        for mode in MEASUREMENT_MODES:
+            proc = subprocess.run(command(mode), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  env=env, timeout=45)
+            if output:
+                (output / f"removed-{mode}.log").write_bytes(proc.stdout)
+            require(proc.returncode != 0 and b"Viewer built without CPU profiling" in proc.stdout
+                    and b"offscreen-attempt" not in proc.stdout,
+                    f"removed build did not reject {mode} before the workload")
+    require(artifacts() == manifest["artifacts"], "deployed artifacts changed")
+    if output:
+        (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return 0
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--viewer", type=Path, required=True)
+    parser.add_argument("--scenarios", type=Path, help="also run the separate failure and cancellation tests")
     parser.add_argument("--backend", choices=("vulkan", "d3d12"), required=True)
     parser.add_argument("--adapter")
     parser.add_argument("--removed", action="store_true", help="check a build without CPU instrumentation")
     parser.add_argument("--strict-validation", action="store_true")
     parser.add_argument("--output", type=Path)
     try:
-        sys.exit(run(parser.parse_args()))
+        args = parser.parse_args()
+        status = run(args)
+        if not status and args.scenarios:
+            status = run(args, scenarios=True)
+        sys.exit(status)
     except (KeyError, ValueError, OSError, subprocess.TimeoutExpired) as error:
         sys.exit(f"CPU profile check failed: {error}")
