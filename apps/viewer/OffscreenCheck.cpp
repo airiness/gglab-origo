@@ -1,6 +1,8 @@
 #include "OffscreenCheck.h"
 
+#include "OffscreenProfile.h"
 #include "OrbitCamera.h"
+#include <origo/core/Fnv1a.h>
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
 #include "ViewerScene.h"
@@ -175,14 +177,15 @@ namespace origo::viewer
 
         rhi::SyncPoint SubmitOutput(rg::ExecutionBatch& batch,
                                     std::vector<rg::RecordedReadback>& readbacks,
-                                    std::vector<rg::CaptureReadback>& captures)
+                                    std::vector<rg::CaptureReadback>& captures,
+                                    rg::ExecutionObservation* observation = nullptr)
         {
             if (const auto& error = batch.GetRecordingError())
             {
                 CancelOutput(batch);
                 throw std::runtime_error("record output submission: " + rhi::FormatError(*error));
             }
-            auto result = batch.Submit(readbacks, captures);
+            auto result = batch.Submit(readbacks, captures, observation);
             if (const auto* submitted = std::get_if<rhi::SyncPoint>(&result))
             {
                 return *submitted;
@@ -451,7 +454,8 @@ namespace origo::viewer
 
         CompositeCapture CaptureComposite(rhi::Device& device, render::SceneSession& session,
                                           render::SceneViewReceipt& frame, rhi::Extent2D extent,
-                                          render::SceneOutputEncoding encoding, bool describeGraph)
+                                          render::SceneOutputEncoding encoding, bool describeGraph,
+                                          OffscreenProfile* profile = nullptr)
         {
             const auto revision = frame.color.GetContentRevision();
             const rhi::TextureDesc desc{extent.width, extent.height, rhi::TextureFormat::Rgba8Unorm,
@@ -481,9 +485,10 @@ namespace origo::viewer
                 "Output graph must import the exact scene color version from the receipt");
             std::vector<rg::RecordedReadback> readbacks;
             std::vector<rg::CaptureReadback> captured;
-            auto batch =
-                Take(rg::RecordOffscreen(plan, device, imports, callbacks, nullptr, pool, capture));
-            const auto point = SubmitOutput(batch, readbacks, captured);
+            auto* observation = profile ? profile->Output() : nullptr;
+            auto batch = Take(rg::RecordOffscreen(plan, device, imports, callbacks, nullptr, pool,
+                                                  capture, observation));
+            const auto point = SubmitOutput(batch, readbacks, captured, observation);
             const auto& run = batch.GetRunRecord();
             core::Require(
                 point.GetValue() > frame.publication.point.GetValue() && run.passes.size() == 1 &&
@@ -491,7 +496,11 @@ namespace origo::viewer
                     captured.size() == 1 && run.captures.size() == 1 &&
                     run.captures.front().readbackDestination.access == rhi::Access::HostRead,
                 "Output submission did not composite and capture the published scene color");
-            Wait(device.GetGraphicsQueue(), point);
+            {
+                ORIGO_PROFILE_SCOPE(profile ? profile->cpu : profiling::Context{},
+                                    profile->waitScope);
+                Wait(device.GetGraphicsQueue(), point);
+            }
             auto pixels = Take(captured.front().Read());
             core::Require(pixels.point.GetValue() == point.GetValue() && pixels.extent == extent &&
                               pixels.bytes.size() == size_t{extent.width} * extent.height * 4,
@@ -1026,6 +1035,147 @@ namespace origo::viewer
             core::Require(probes.empty(), "Unexpected courtyard probes");
             return result;
         }
+    }
+
+    void ProfileOffscreen(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
+                          std::string_view mode)
+    {
+        OffscreenProfile profile(mode);
+        auto fixture = ViewerScene::CreateRasterFixture();
+        auto& scene = fixture.GetScene();
+        const auto left = fixture.GetFixture().left;
+        const auto right = fixture.GetFixture().right;
+        core::Require(!scene.SetTransform(left, PlaceQuad(-2, -5)) &&
+                          !scene.SetTransform(right, PlaceQuad(2, -5)),
+                      "place profiling fixture");
+
+        RunCheckedScene(
+            device, scene, shaders,
+            [&](render::SceneSession& session)
+            {
+                auto& queue = device.GetGraphicsQueue();
+                std::vector<render::SceneProbeResult> probes;
+                auto collect = [&]
+                {
+                    ORIGO_PROFILE_SCOPE(profile.cpu, profile.pollScope);
+                    Collect(session, probes);
+                };
+                auto wait = [&](rhi::SyncPoint point)
+                {
+                    ORIGO_PROFILE_SCOPE(profile.cpu, profile.waitScope);
+                    Wait(queue, point);
+                };
+
+                profile.Begin(scene);
+                const auto pure = [&]
+                {
+                    ORIGO_PROFILE_SCOPE(profile.cpu, profile.operationScope);
+                    auto receipt = [&]
+                    {
+                        ORIGO_PROFILE_SCOPE(profile.cpu, profile.sceneScope);
+                        return Take(session.Publish({}, false, profile.Scene()));
+                    }();
+                    wait(receipt.point);
+                    collect();
+                    return receipt;
+                }();
+                profile.Finish(scene, "publish", &pure);
+
+                render::SceneViewDesc view{.extent = {128, 96}, .clearColor = kClearColor};
+                for (const std::string_view step : {"initial", "move", "repeat", "alternate"})
+                {
+                    profile.Begin(scene);
+                    uint64_t hash = 0;
+                    auto frame = [&]
+                    {
+                        ORIGO_PROFILE_SCOPE(profile.cpu, profile.operationScope);
+                        if (step == "move")
+                        {
+                            ORIGO_PROFILE_SCOPE(profile.cpu, profile.editScope);
+                            core::Require(!scene.SetTransform(right, PlaceQuad(1, -5)),
+                                          "move fixture");
+                        }
+                        if (step == "alternate")
+                        {
+                            view.worldToView[3].x = 0.5f;
+                        }
+                        auto submitted = [&]
+                        {
+                            ORIGO_PROFILE_SCOPE(profile.cpu, profile.sceneScope);
+                            return Take(session.SubmitView({.view = view}, profile.Scene()));
+                        }();
+                        if (step == "alternate")
+                        {
+                            wait(submitted.publication.point);
+                        }
+                        else
+                        {
+                            ORIGO_PROFILE_SCOPE(profile.cpu, profile.outputScope);
+                            const auto captured = CaptureComposite(
+                                device, session, submitted, view.extent,
+                                render::SceneOutputEncoding::Linear, false, &profile);
+                            hash = core::kFnv1aOffsetBasis;
+                            core::AppendFnv1aBytes(hash, captured.pixels.bytes);
+                        }
+                        collect();
+                        return submitted;
+                    }();
+                    profile.Finish(scene, step, &frame.publication, &frame.raster, &view,
+                                   frame.color.GetContentRevision(), hash);
+                }
+
+                profile.Begin(scene);
+                {
+                    ORIGO_PROFILE_SCOPE(profile.cpu, profile.operationScope);
+                    ORIGO_PROFILE_SCOPE(profile.cpu, profile.editScope);
+                    const std::array overrides{
+                        render::MaterialOverride{2, fixture.GetMaterials()[0].id}};
+                    const auto error = scene.SetInstanceGeometry(
+                        right, fixture.GetInstances()[1].geometry, overrides);
+                    core::Require(error && error->kind == render::SceneErrorKind::InvalidSection,
+                                  "expected rejected edit before publication");
+                }
+                profile.Finish(scene, "failed-edit");
+
+                const rhi::TextureDesc desc{
+                    kExtent.width, kExtent.height, rhi::TextureFormat::Rgba8Unorm,
+                    rhi::TextureUsage::ColorAttachment, "Independent output"};
+                const auto target = Take(device.CreateTexture(desc));
+                rg::ImportedResource state(target.GetHandle());
+                rg::Graph graph;
+                const auto texture = graph.ImportTexture(desc.debugName, target.GetHandle(), desc,
+                                                         state.GetSnapshot());
+                static_cast<void>(AddBackground(graph, texture));
+                const auto plan = Take(graph.Compile());
+                const std::array imports{rg::ImportBinding{texture.GetResourceIndex(), state}};
+                for (const std::string_view step : {"cancel", "standalone"})
+                {
+                    profile.Begin(scene);
+                    {
+                        ORIGO_PROFILE_SCOPE(profile.cpu, profile.operationScope);
+                        auto* observation = profile.Scene() ? &profile.Scene()->graph : nullptr;
+                        auto batch = Take(rg::RecordOffscreen(plan, device, imports, {}, nullptr,
+                                                              {}, observation));
+                        if (step == "cancel")
+                        {
+                            CancelOutput(batch);
+                            if (observation)
+                            {
+                                observation->Deliver(batch.GetExecution());
+                            }
+                            core::Require(!batch.GetRunRecord().point && !state.GetLastUse(),
+                                          "cancelled graph must not publish");
+                        }
+                        else
+                        {
+                            std::vector<rg::RecordedReadback> readbacks;
+                            std::vector<rg::CaptureReadback> captures;
+                            wait(SubmitOutput(batch, readbacks, captures, observation));
+                        }
+                    }
+                    profile.Finish(scene, step);
+                }
+            });
     }
 
     void RunOffscreenCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders)

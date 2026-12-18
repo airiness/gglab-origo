@@ -1,6 +1,7 @@
 #pragma once
 
 #include <origo/rendergraph/Capture.h>
+#include <origo/rendergraph/ExecutionObservation.h>
 #include <origo/rendergraph/Synchronization.h>
 #include <origo/rendergraph/TransientPool.h>
 #include <origo/rhi/Swapchain.h>
@@ -362,17 +363,21 @@ namespace origo::rendergraph
         // Transfers the settled recording into existing storage without allocating.
         void TransferRecording(GraphRunRecord& run,
                                SynchronizationPlan* synchronization = nullptr) && noexcept;
+        [[nodiscard]] const ExecutionResult& GetExecution() const noexcept { return m_Execution; }
         [[nodiscard]] bool HasPendingList() const { return m_List.has_value(); }
-        [[nodiscard]] std::variant<SubmittedGraph, SubmitNotEnqueued, rhi::RhiError> Submit();
+        [[nodiscard]] std::variant<SubmittedGraph, SubmitNotEnqueued, rhi::RhiError>
+        Submit(ExecutionObservation* observation = nullptr);
         // On success replace the caller's readbacks by swapping into its existing storage.
         // Rejection and failure leave both output vectors unchanged.
         [[nodiscard]] std::variant<rhi::SyncPoint, SubmitNotEnqueued, rhi::RhiError>
-        Submit(std::vector<RecordedReadback>& readbacks, std::vector<CaptureReadback>& captures);
+        Submit(std::vector<RecordedReadback>& readbacks, std::vector<CaptureReadback>& captures,
+               ExecutionObservation* observation = nullptr);
         [[nodiscard]] std::optional<rhi::RhiError> Cancel();
         // Like Submit, replaces the caller's readback vectors only on success.
         [[nodiscard]] std::variant<rhi::SubmittedImage, SubmitNotEnqueued, rhi::RhiError>
         SubmitWindow(std::vector<RecordedReadback>& readbacks,
-                     std::vector<CaptureReadback>& captures);
+                     std::vector<CaptureReadback>& captures,
+                     ExecutionObservation* observation = nullptr);
         [[nodiscard]] std::variant<rhi::ReturnedImage, rhi::ReleasedImage, ReturnNotEnqueued,
                                    rhi::RhiError>
         CancelWindow();
@@ -394,7 +399,9 @@ namespace origo::rendergraph
 
         void SettlePool(std::optional<rhi::SyncPoint> point, bool faulted) noexcept;
         [[nodiscard]] std::variant<rhi::SyncPoint, SubmitNotEnqueued, rhi::RhiError>
-        SubmitOffscreen();
+        SubmitOffscreen(ExecutionObservation* observation);
+        void BeginSubmission(ExecutionObservation* observation) noexcept;
+        void Report(ExecutionObservation* observation, ExecutionStatus status) noexcept;
         void TransferReadbacks(std::vector<RecordedReadback>& readbacks,
                                std::vector<CaptureReadback>& captures) noexcept;
         void SettleSubmission(rhi::SyncPoint point) noexcept;
@@ -415,6 +422,7 @@ namespace origo::rendergraph
         std::vector<CaptureReadback> m_Captures;
         std::optional<rhi::RhiError> m_Error;
         bool m_CancelOnly = false;
+        ExecutionResult m_Execution{};
     };
 
     // The plan holds the declared import identities and can be recorded after its Graph is destroyed.
@@ -424,25 +432,27 @@ namespace origo::rendergraph
     [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError>
     RecordOffscreen(const ExecutionPlan& plan, rhi::Device& device,
                     std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
-                    TransientPool* pool = nullptr, const RecordPreamble& preamble = {});
+                    TransientPool* pool = nullptr, const RecordPreamble& preamble = {},
+                    ExecutionObservation* observation = nullptr);
 
-    [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic>
-    RecordOffscreen(const ExecutionPlan& plan, rhi::Device& device,
-                    std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
-                    TransientPool* pool, CapturePool& capturePool,
-                    std::span<const CaptureRequest> captures);
+    [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic> RecordOffscreen(
+        const ExecutionPlan& plan, rhi::Device& device, std::span<const ImportBinding> imports,
+        std::span<const PassCallback> callbacks, TransientPool* pool, CapturePool& capturePool,
+        std::span<const CaptureRequest> captures, ExecutionObservation* observation = nullptr);
 
     // A preflight error leaves the acquisition with the caller. A batch owns it until
     // SubmitWindow or CancelWindow returns the token for host presentation.
     [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError>
     RecordWindowed(const ExecutionPlan& plan, rhi::Device& device, rhi::Swapchain& swapchain,
                    rhi::AcquiredImage&& image, std::span<const ImportBinding> imports,
-                   std::span<const PassCallback> callbacks, TransientPool* pool = nullptr);
+                   std::span<const PassCallback> callbacks, TransientPool* pool = nullptr,
+                   ExecutionObservation* observation = nullptr);
 
     // Captures share the window batch's submission point. Acquired images are unsupported targets.
     [[nodiscard]] std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic>
     RecordWindowed(const ExecutionPlan& plan, rhi::Device& device, rhi::Swapchain& swapchain,
                    rhi::AcquiredImage&& image, std::span<const ImportBinding> imports,
                    std::span<const PassCallback> callbacks, TransientPool* pool,
-                   CapturePool& capturePool, std::span<const CaptureRequest> captures);
+                   CapturePool& capturePool, std::span<const CaptureRequest> captures,
+                   ExecutionObservation* observation = nullptr);
 }

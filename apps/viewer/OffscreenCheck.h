@@ -21,6 +21,8 @@ namespace origo::viewer
         rhi::Extent2D extent;
     };
 
+    void ProfileOffscreen(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
+                          std::string_view mode);
     void RunOffscreenCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders);
     void RunWorldCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders);
     void CaptureCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,

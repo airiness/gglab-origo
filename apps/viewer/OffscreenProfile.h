@@ -1,0 +1,52 @@
+#pragma once
+
+#include <origo/render/SceneSession.h>
+
+#include <string_view>
+
+namespace origo::viewer
+{
+    // The host owns the run, the optional CPU writer and both synchronous graph borrows.
+    class OffscreenProfile
+    {
+    public:
+        explicit OffscreenProfile(std::string_view mode);
+        ~OffscreenProfile();
+
+        void Begin(render::RenderScene& scene);
+        void Finish(render::RenderScene& scene, std::string_view step,
+                    const render::ScenePublishReceipt* publication = nullptr,
+                    const render::SceneRasterStats* raster = nullptr,
+                    const render::SceneViewDesc* view = nullptr, uint64_t colorRevision = 0,
+                    uint64_t imageHash = 0);
+
+        [[nodiscard]] render::SceneExecution* Scene() noexcept
+        {
+            return m_Scene ? &*m_Scene : nullptr;
+        }
+        [[nodiscard]] rendergraph::ExecutionObservation* Output() noexcept
+        {
+            return m_Output ? &*m_Output : nullptr;
+        }
+
+        profiling::Context cpu;
+        profiling::ScopeId operationScope;
+        profiling::ScopeId sceneScope;
+        profiling::ScopeId outputScope;
+        profiling::ScopeId editScope;
+        profiling::ScopeId waitScope;
+        profiling::ScopeId pollScope;
+
+    private:
+        struct Measurements;
+        std::unique_ptr<Measurements> m_Measurements;
+        bool m_Reader;
+        rendergraph::ExecutionIds m_Ids;
+        std::optional<render::SceneExecution> m_Scene;
+        std::optional<rendergraph::ExecutionObservation> m_Output;
+        rendergraph::ExecutionResult m_ReaderGraph;
+        rendergraph::ExecutionResult m_ReaderOutput;
+        rendergraph::CommandCounts m_Commands;
+        rendergraph::CommandCounts m_OutputCommands;
+    };
+}

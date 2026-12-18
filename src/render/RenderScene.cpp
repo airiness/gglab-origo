@@ -29,6 +29,17 @@ namespace origo::render
     {
     }
     RenderScene::~RenderScene() = default;
+
+    bool RenderScene::BeginWorkCounts() noexcept
+    {
+        return m_Impl && m_Impl->materialMaps.BeginCounts();
+    }
+
+    std::optional<SceneWorkCounts> RenderScene::EndWorkCounts() noexcept
+    {
+        return m_Impl ? m_Impl->materialMaps.EndCounts() : std::nullopt;
+    }
+
     RenderScene::RenderScene(RenderScene&&) noexcept = default;
     RenderScene& RenderScene::operator=(RenderScene&&) noexcept = default;
 

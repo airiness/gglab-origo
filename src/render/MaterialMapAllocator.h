@@ -1,5 +1,7 @@
 #pragma once
 
+#include <origo/render/RenderScene.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -43,6 +45,13 @@ namespace origo::render::detail
         void Retain(MaterialMapRange range) noexcept;
         void ReleaseReference(MaterialMapRange range) noexcept;
 
+        [[nodiscard]] SceneWorkCounts* Counts() const noexcept
+        {
+            return m_Counts ? &*m_Counts : nullptr;
+        }
+        bool BeginCounts() noexcept;
+        std::optional<SceneWorkCounts> EndCounts() noexcept;
+
         bool operator==(const MaterialMapAllocator&) const = default;
 
     private:
@@ -62,6 +71,7 @@ namespace origo::render::detail
         void MergeFree() noexcept;
         void FinishEdit() noexcept;
 
+        mutable std::optional<SceneWorkCounts> m_Counts;
         std::vector<Segment> m_Segments;
         uint32_t m_HighWater = 0;
     };

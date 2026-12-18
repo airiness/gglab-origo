@@ -131,9 +131,9 @@ namespace origo::render
         // submission. Failure to capture diagnostics leaves the publication in place.
         [[nodiscard]] std::variant<ScenePublishReceipt, SceneSessionError>
         Publish(std::span<const SceneProbeRequest> probes = {},
-                bool includeGraphDiagnostics = false);
+                bool includeGraphDiagnostics = false, SceneExecution* execution = nullptr);
         [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
-        SubmitView(const SceneViewRequest& request);
+        SubmitView(const SceneViewRequest& request, SceneExecution* execution = nullptr);
         [[nodiscard]] std::variant<SceneCompositeResult, SceneSessionError>
         AddCompositePass(rendergraph::Graph& graph,
                          std::vector<rendergraph::ImportBinding>& imports,

@@ -137,7 +137,7 @@ namespace origo::rendergraph
           m_Readbacks(std::move(other.m_Readbacks)), m_Pool(std::exchange(other.m_Pool, nullptr)),
           m_Leases(std::move(other.m_Leases)), m_Run(std::move(other.m_Run)),
           m_Captures(std::move(other.m_Captures)), m_Error(std::move(other.m_Error)),
-          m_CancelOnly(other.m_CancelOnly)
+          m_CancelOnly(other.m_CancelOnly), m_Execution(std::exchange(other.m_Execution, {}))
     {
         other.m_List.reset();
         other.m_Image.reset();
@@ -171,9 +171,10 @@ namespace origo::rendergraph
         m_Pool = nullptr;
     }
 
-    std::variant<SubmittedGraph, SubmitNotEnqueued, rhi::RhiError> ExecutionBatch::Submit()
+    std::variant<SubmittedGraph, SubmitNotEnqueued, rhi::RhiError>
+    ExecutionBatch::Submit(ExecutionObservation* observation)
     {
-        auto submitted = SubmitOffscreen();
+        auto submitted = SubmitOffscreen(observation);
         if (const auto* point = std::get_if<rhi::SyncPoint>(&submitted))
         {
             return SubmittedGraph{*point, std::move(m_Readbacks), std::move(m_Captures)};
@@ -187,9 +188,10 @@ namespace origo::rendergraph
 
     std::variant<rhi::SyncPoint, SubmitNotEnqueued, rhi::RhiError>
     ExecutionBatch::Submit(std::vector<RecordedReadback>& readbacks,
-                           std::vector<CaptureReadback>& captures)
+                           std::vector<CaptureReadback>& captures,
+                           ExecutionObservation* observation)
     {
-        auto submitted = SubmitOffscreen();
+        auto submitted = SubmitOffscreen(observation);
         if (std::holds_alternative<rhi::SyncPoint>(submitted))
         {
             TransferReadbacks(readbacks, captures);
@@ -206,54 +208,114 @@ namespace origo::rendergraph
         captures.swap(m_Captures);
     }
 
-    std::variant<rhi::SyncPoint, SubmitNotEnqueued, rhi::RhiError> ExecutionBatch::SubmitOffscreen()
+    std::variant<rhi::SyncPoint, SubmitNotEnqueued, rhi::RhiError>
+    ExecutionBatch::SubmitOffscreen(ExecutionObservation* observation)
     {
+        if (observation)
+        {
+            observation->Deliver({});
+        }
         if (!m_List || m_Swapchain || m_CancelOnly)
         {
             return Unavailable("submit graph");
         }
 
-        auto submitted = m_Queue->Submit(std::move(*m_List));
+        BeginSubmission(observation);
+        auto submitted = [&]
+        {
+            ORIGO_PROFILE_SCOPE(observation && m_Execution.key.submission ? observation->cpu
+                                                                          : profiling::Context{},
+                                observation->submitScope);
+            return m_Queue->Submit(std::move(*m_List));
+        }();
         if (auto* rejected = std::get_if<rhi::NotEnqueued>(&submitted))
         {
             m_List.emplace(std::move(rejected->list));
+            Report(observation, ExecutionStatus::NotEnqueued);
             return SubmitNotEnqueued{std::move(rejected->error)};
         }
         if (auto* error = std::get_if<rhi::RhiError>(&submitted))
         {
+            Report(observation, ExecutionStatus::Failed);
             KeepCancellationOrQuarantine(*error);
             return std::move(*error);
         }
 
         const auto point = std::get<rhi::SyncPoint>(submitted);
         SettleSubmission(point);
+        Report(observation, ExecutionStatus::Submitted);
         return point;
     }
 
     std::variant<rhi::SubmittedImage, SubmitNotEnqueued, rhi::RhiError>
     ExecutionBatch::SubmitWindow(std::vector<RecordedReadback>& readbacks,
-                                 std::vector<CaptureReadback>& captures)
+                                 std::vector<CaptureReadback>& captures,
+                                 ExecutionObservation* observation)
     {
+        if (observation)
+        {
+            observation->Deliver({});
+        }
         if (!m_List || !m_Image || m_CancelOnly)
         {
             return Unavailable("submit window graph");
         }
-        auto submitted = m_Queue->Submit(std::move(*m_List), std::move(*m_Image));
+        BeginSubmission(observation);
+        auto submitted = [&]
+        {
+            ORIGO_PROFILE_SCOPE(observation && m_Execution.key.submission ? observation->cpu
+                                                                          : profiling::Context{},
+                                observation->submitScope);
+            return m_Queue->Submit(std::move(*m_List), std::move(*m_Image));
+        }();
         if (auto* rejected = std::get_if<rhi::ImageNotEnqueued>(&submitted))
         {
             m_List.emplace(std::move(rejected->list));
             m_Image.emplace(std::move(rejected->image));
+            Report(observation, ExecutionStatus::NotEnqueued);
             return SubmitNotEnqueued{std::move(rejected->error)};
         }
         if (auto* error = std::get_if<rhi::RhiError>(&submitted))
         {
+            Report(observation, ExecutionStatus::Failed);
             KeepCancellationOrQuarantine(*error);
             return std::move(*error);
         }
         auto& image = std::get<rhi::SubmittedImage>(submitted);
         SettleSubmission(image.point);
+        Report(observation, ExecutionStatus::Submitted);
         TransferReadbacks(readbacks, captures);
         return std::move(image);
+    }
+
+    void ExecutionBatch::BeginSubmission(ExecutionObservation* observation) noexcept
+    {
+        auto& key = m_Execution.key;
+        key.submission = 0;
+        if (observation && key.graph && key.run == observation->ids.Run() &&
+            key.operation == observation->operation)
+        {
+            key.submission = observation->ids.Next();
+        }
+    }
+
+    void ExecutionBatch::Report(ExecutionObservation* observation, ExecutionStatus status) noexcept
+    {
+        const auto& key = m_Execution.key;
+        if (!key.graph)
+        {
+            return;
+        }
+        m_Execution.status = status;
+        if (status == ExecutionStatus::Submitted && m_Run.point && m_Queue->Owns(*m_Run.point))
+        {
+            m_Execution.point = m_Run.point->GetValue();
+        }
+        if (observation && key.run == observation->ids.Run() &&
+            key.operation == observation->operation)
+        {
+            observation->Deliver(m_Execution);
+        }
     }
 
     void ExecutionBatch::SettleSubmission(rhi::SyncPoint point) noexcept
@@ -333,6 +395,7 @@ namespace origo::rendergraph
 
     void ExecutionBatch::SettleCancellation() noexcept
     {
+        Report(nullptr, ExecutionStatus::Cancelled);
         m_List.reset();
         m_Image.reset();
         SettlePool({}, false);

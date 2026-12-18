@@ -139,9 +139,14 @@ namespace origo::render
     }
 
     std::variant<ScenePublishReceipt, SceneSessionError>
-    SceneSession::Publish(std::span<const SceneProbeRequest> probes, bool includeGraphDiagnostics)
+    SceneSession::Publish(std::span<const SceneProbeRequest> probes, bool includeGraphDiagnostics,
+                          SceneExecution* execution)
     {
-        auto result = m_Impl->Publish(probes, includeGraphDiagnostics);
+        if (execution)
+        {
+            execution->graph.Reset();
+        }
+        auto result = m_Impl->Publish(probes, includeGraphDiagnostics, {}, execution);
         if (auto* error = std::get_if<SceneSessionError>(&result))
         {
             return std::move(*error);
@@ -150,11 +155,15 @@ namespace origo::render
     }
 
     std::variant<SceneViewReceipt, SceneSessionError>
-    SceneSession::SubmitView(const SceneViewRequest& request)
+    SceneSession::SubmitView(const SceneViewRequest& request, SceneExecution* execution)
     {
+        if (execution)
+        {
+            execution->graph.Reset();
+        }
         if (!request.geometryWork)
         {
-            return m_Impl->SubmitView(request);
+            return m_Impl->SubmitView(request, {}, execution);
         }
         const auto inspection = request.geometryWork->inspection;
         if (inspection != GeometryWorkInspection::Statistics &&
@@ -165,15 +174,15 @@ namespace origo::render
                 GeometryWorkError{"geometryWork", "inspection", static_cast<uint32_t>(inspection),
                                   static_cast<uint32_t>(GeometryWorkInspection::Detailed)}};
         }
-        return m_Impl->SubmitView(request, m_Impl->gpu->GetWorkPrograms(inspection));
+        return m_Impl->SubmitView(request, m_Impl->gpu->GetWorkPrograms(inspection), execution);
     }
 
     std::variant<SceneViewReceipt, SceneSessionError>
     SceneSession::Impl::SubmitView(const SceneViewRequest& request,
-                                   detail::GeometryWorkPrograms programs)
+                                   detail::GeometryWorkPrograms programs, SceneExecution* execution)
     {
         auto result = Publish(request.probes, request.includeGraphDiagnostics,
-                              RequestedView{request, std::move(programs)});
+                              RequestedView{request, std::move(programs)}, execution);
         if (auto* error = std::get_if<SceneSessionError>(&result))
         {
             return std::move(*error);
@@ -239,7 +248,7 @@ namespace origo::render
     SceneSession::Impl::Publication
     SceneSession::Impl::Publish(std::span<const SceneProbeRequest> requests,
                                 bool includeGraphDiagnostics,
-                                std::optional<RequestedView> requested)
+                                std::optional<RequestedView> requested, SceneExecution* execution)
     {
         if (fault)
         {
@@ -371,7 +380,7 @@ namespace origo::render
                 }
             },
             gpu->Publish(std::span(queries).first(probeCount), includeGraphDiagnostics,
-                         std::move(view), observation ? &*observation : nullptr));
+                         std::move(view), observation ? &*observation : nullptr, execution));
     }
 
     SceneSettlement SceneSession::Impl::Report(std::optional<SceneSessionError> diagnostic) const

@@ -9,6 +9,9 @@
 #include "shaders/FixedWorkLayout.h"
 
 #include <origo/core/Bytes.h>
+#if defined(ORIGO_TEST_PROFILING)
+#include <origo/profiling/Session.h>
+#endif
 #include <origo/render/SceneSession.h>
 #include <origo/rhi/test/AllocationCounter.h>
 #include <origo/rhi/test/TestDevice.h>
@@ -64,13 +67,20 @@ namespace
         const auto state = session.GetState();
         for (auto bytes : {sizeof(detail::SceneGpu::Work), sizeof(detail::SceneProbeQuery)})
         {
+            rendergraph::ExecutionIds ids(1);
+            SceneExecution execution{{ids, ids.Next()}};
+            rendergraph::CommandCounts counts{.passes = 1};
+            execution.graph.commands = &counts;
+            execution.graph.result.point = 7;
             const auto result = [&]
             {
                 rhi::test::AllocationCounts trial;
                 rhi::test::AllocationCounter counter(backend, submitted + 1, trial);
                 counter.FailNextAllocationOfSize(bytes);
-                return session.SubmitView(request);
+                return session.SubmitView(request, &execution);
             }();
+            Require(!execution.graph.result.point && !counts.passes,
+                    "Stale result after preflight failure");
             const auto& error = std::get<SceneSessionError>(result);
             const auto& cause = std::get<SceneError>(error.cause);
             Require(error.kind == SceneSessionErrorKind::InvalidWork &&
@@ -92,6 +102,12 @@ namespace
                       << " outstanding groups=0\n";
         }
     }
+
+#if defined(ORIGO_TEST_PROFILING)
+    constexpr profiling::Definition<> kHandoff{{"test", "handoff", 1, profiling::Kind::Scope,
+                                                "tick", "Synchronous handoff", "operation", "CPU",
+                                                profiling::Aggregation::Distribution, "test"}};
+#endif
 
     void CheckPublication(rhi::test::TestDevice& backend, SceneSession& session,
                           const SceneViewRequest& request, GeometryId geometry, MaterialId material)
@@ -125,14 +141,54 @@ namespace
                     decoded.transformedPoint == glm::vec4(1, 2, 3, 1),
                 "The completed probe must keep its publication identity and data");
         const SceneViewRequest plain{.view = request.view, .includeGraphDiagnostics = true};
+        rendergraph::ExecutionIds ids(7);
+        rendergraph::ExecutionResult reader;
+        rendergraph::CommandCounts counts;
+        SceneExecution execution{{ids, ids.Next()}};
+        execution.graph.reader = &reader;
+        execution.graph.commands = &counts;
+#if defined(ORIGO_TEST_PROFILING)
+        profiling::Session recorder(ids.Run(), 1, 1, 8, 1);
+        const auto scope = recorder.Definitions().Register<kHandoff>();
+        execution.freeze = execution.build = execution.compile = scope;
+        execution.graph.recordScope = execution.graph.submitScope = scope;
+        recorder.Select({true, true});
+        execution.graph.cpu = recorder.Begin(execution.graph.operation);
+        recorder.Select({}); // Stop before enqueue. The active attempt keeps its selection.
+#endif
         for (const auto uploads : {1u, 0u})
         {
-            const auto frame = MeasureHandoff(backend, uploads ? "First upload" : "Resident draw",
-                                              [&] { return session.SubmitView(plain); });
+            const auto frame =
+                MeasureHandoff(backend, uploads ? "First upload" : "Resident draw",
+                               [&] { return session.SubmitView(plain, &execution); });
+            Require(reader.key == execution.graph.result.key && reader.key.submission &&
+                        reader.point == frame.publication.point.GetValue() && counts.passes &&
+                        counts.draws,
+                    "The reader must retain the actual scene submission");
+#if defined(ORIGO_TEST_PROFILING)
+            if (uploads)
+            {
+                const auto block = recorder.Finish().value();
+                Require(block.key.operation == reader.key.operation &&
+                            block.records.scopes.size() == 5,
+                        "Stopping profiling must preserve the active attempt");
+            }
+            else
+            {
+                Require(!recorder.Finish(), "A reader-only attempt must not write a block");
+            }
+#endif
             Require(frame.raster.geometryUploads == uploads && !frame.publication.uploadBytes &&
                         frame.publication.revision == first.revision,
                     "Expected first geometry upload followed by a resident draw");
             backend.Complete(frame.publication.point);
+            if (uploads)
+            {
+                execution.graph.operation = ids.Next();
+#if defined(ORIGO_TEST_PROFILING)
+                execution.graph.cpu = recorder.Begin(execution.graph.operation);
+#endif
+            }
         }
     }
 

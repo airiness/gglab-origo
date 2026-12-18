@@ -81,6 +81,33 @@ namespace origo::render::test
 
     void CheckFrozenEdits()
     {
+        // Change exactly one transform while varying the allocated slot range, then repeat.
+        for (const auto slots : {1u, 7u})
+        {
+            auto scene = MakeScene(8);
+            const auto red = Take(scene.CreateMaterial({{1, 0, 0, 1}}), "Create material");
+            const auto geometry = MakeGeometry(scene, {red});
+            const auto first = MakeInstance(scene, geometry);
+            for (uint32_t i = 1; i < slots; ++i)
+            {
+                MakeInstance(scene, geometry);
+            }
+            Submit(scene, 1);
+            glm::mat4 transform{1.0f};
+            transform[3][0] = 2.0f;
+            core::Require(!scene.SetTransform(first, transform), "Change one transform");
+            for (const auto sequence : {2u, 3u})
+            {
+                core::Require(scene.BeginWorkCounts(), "Start freeze counts");
+                Submit(scene, sequence);
+                const auto work = scene.EndWorkCounts().value();
+                core::Require(work.instanceSlots == slots && work.mapInstanceSlots == slots &&
+                                  work.mapSections == slots &&
+                                  work.dirtyInstances == (sequence == 2 ? 1u : 0u),
+                              "Freeze visits scale with slots even when dirty work stays fixed");
+            }
+        }
+
         for (const auto outcome : {Status::Submitted, Status::NotEnqueued, Status::Cancelled})
         {
             auto scene = MakeScene(2);
@@ -189,6 +216,65 @@ namespace origo::render::test
 
     void CheckRangeRetirement()
     {
+        {
+            MaterialMapAllocator maps(8);
+            core::Require(maps.BeginCounts(), "begin allocator batch");
+            for (uint32_t i = 0; i < 4; ++i)
+            {
+                const auto range = maps.Find(2);
+                core::Require(range && range->base == 2 * i && maps.ReserveEdit(), "first fit");
+                maps.Allocate(*range);
+            }
+            auto counts = maps.EndCounts().value();
+            core::Require(counts.findVisits == 10 && counts.mergeVisits == 13 &&
+                              counts.statsVisits == 13 && counts.allocatedEntries == 8,
+                          "contiguous allocation visits changed");
+            maps.Retain({2, 2});
+            maps.Release({0, 2});
+            maps.Release({4, 2});
+            maps.BeginCounts();
+            core::Require(maps.Find(2)->base == 0 && !maps.Find(3), "two nonadjacent holes");
+            maps.Release({2, 2});
+            counts = maps.EndCounts().value();
+            core::Require(counts.findVisits == 5 && counts.mergeVisits == 4 &&
+                              counts.statsVisits == 4 && counts.retiredEntries == 2 &&
+                              !counts.reclaimedEntries,
+                          "early hit, failed scan and retirement");
+            maps.BeginCounts();
+            maps.ReleaseReference({2, 2});
+            counts = maps.EndCounts().value();
+            core::Require(counts.mergeVisits == 4 && !counts.statsVisits &&
+                              counts.releaseReferenceVisits == 1 && counts.reclaimedEntries == 2 &&
+                              maps.Find(6)->base == 0,
+                          "only last reference pays the merge");
+        }
+        {
+            auto scene = MakeScene(3);
+            const auto red = Take(scene.CreateMaterial({{1, 0, 0, 1}}), "red");
+            auto single = MakeGeometry(scene, {red});
+            auto triple = MakeGeometry(scene, {red, red, red});
+            core::Require(scene.BeginWorkCounts() && !scene.BeginWorkCounts(), "nested batch");
+            const auto instance = MakeInstance(scene, single);
+            core::Require(
+                HasError(scene.CreateInstance({.geometry = triple}), SceneErrorKind::OutOfCapacity),
+                "reject oversized mapping");
+            const auto failed = scene.EndWorkCounts().value();
+            core::Require(failed.allocations == 1 && failed.editAttempts == 2 &&
+                              failed.failedEdits == 1 && failed.requestedEntries == 3 &&
+                              failed.freeEntries == 2 && failed.largestFreeRange == 2 &&
+                              failed.statsVisits == 4 && failed.findVisits == 3 &&
+                              !scene.EndWorkCounts(),
+                          "report failure without an extra stats scan");
+            const std::array overrides{MaterialOverride{1, red}, MaterialOverride{0, red}};
+            core::Require(scene.BeginWorkCounts() &&
+                              scene.SetInstanceGeometry(instance, single, overrides).has_value(),
+                          "invalid override");
+            const auto partial = scene.EndWorkCounts().value();
+            core::Require(partial.overrideChecks == 1 && partial.sectionVisits == 1 &&
+                              !partial.statsVisits && !partial.freeEntries &&
+                              partial.failedSection == 1,
+                          "stop at the failed section and keep unavailable stats missing");
+        }
         for (const auto outcome : {Status::Submitted, Status::NotEnqueued, Status::Cancelled})
         {
             RangeScene setup;
@@ -269,8 +355,14 @@ namespace origo::render::test
                 {
                     CheckStats(state.materialMaps, 5, 2, 1);
                     completed.graphics = 2;
+                    core::Require(scene.BeginWorkCounts(), "Begin collection counts");
                     core::Require(!state.CollectCompleted(completed),
                                   "B's graphics completion failed");
+                    const auto collected = scene.EndWorkCounts().value();
+                    core::Require(collected.reclaimedEntries == b.length &&
+                                      collected.releaseReferenceVisits && collected.mergeVisits &&
+                                      !collected.editAttempts && !collected.statsVisits,
+                                  "Only the last reader's collection may reclaim B");
                 }
                 CheckStats(state.materialMaps, 5, 0, 3);
                 core::Require(state.materialMaps.Find(2) == b,

@@ -111,6 +111,7 @@ namespace origo::profiling
             m_Total += amount;
         }
 
+        void MarkOverflow() noexcept { m_Overflow = true; }
         [[nodiscard]] bool Overflowed() const noexcept { return m_Overflow; }
         [[nodiscard]] CounterValue Value() const noexcept
         {

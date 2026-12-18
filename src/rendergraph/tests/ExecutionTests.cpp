@@ -39,7 +39,7 @@ namespace
     }
 
     ExecutionBatch RecordClear(rhi::Device& device, rhi::TextureHandle texture,
-                               ImportedResource& owner)
+                               ImportedResource& owner, ExecutionObservation* observation = nullptr)
     {
         Graph graph;
         const auto color = graph.ImportTexture("Color", texture, kColor, owner.GetSnapshot());
@@ -47,7 +47,7 @@ namespace
         static_cast<void>(graph.UseAttachment(pass, color, {}, {}));
         const auto plan = Take(graph.Compile());
         const std::array imports{ImportBinding{color.GetResourceIndex(), owner}};
-        return Take(RecordOffscreen(plan, device, imports, {}));
+        return Take(RecordOffscreen(plan, device, imports, {}, nullptr, {}, observation));
     }
 
     void TestImportBindingCollection()
@@ -179,35 +179,67 @@ namespace
         ImportedResource color(texture.GetHandle());
         ImportedResource cancelled(abandoned.GetHandle());
 
-        auto a = RecordClear(device, texture.GetHandle(), color);
+        ExecutionIds ids(37);
+        ExecutionResult reader;
+        ExecutionObservation observation{ids, ids.Next()};
+        observation.reader = &reader;
+        auto a = RecordClear(device, texture.GetHandle(), color, &observation);
+        const auto original = observation.result.key;
+        origo::core::Require(original.run == 37 && original.operation && original.graph &&
+                                 !original.submission,
+                             "recording only establishes graph identity");
         origo::core::Require(!a.GetRecordingError(), "clear must be recorded without a callback");
         fixture.RejectNextSubmit();
-        const auto rejected = a.Submit();
+        const auto rejected = a.Submit(&observation);
+        const auto refusal = observation.result;
+        origo::core::Require(refusal.key.graph == original.graph && refusal.key.submission &&
+                                 refusal.status == ExecutionStatus::NotEnqueued && !refusal.point,
+                             "rejected attempt cannot have a point");
         origo::core::Require(std::holds_alternative<SubmitNotEnqueued>(rejected) &&
                                  color.GetSnapshot().stateRevision == 0 && !color.GetLastUse() &&
                                  fixture.GetLastSubmittedValue() == 0,
                              "not-enqueued must retain the list and keep state private");
-        const auto sent = Take(a.Submit());
+        origo::core::Require(reader.key == refusal.key && !reader.point,
+                             "both consumers must see the same rejected attempt");
+        const auto sent = Take(a.Submit(&observation));
+        origo::core::Require(observation.result.key.graph == original.graph &&
+                                 observation.result.key.submission > refusal.key.submission &&
+                                 observation.result.status == ExecutionStatus::Submitted &&
+                                 observation.result.point == sent.point.GetValue(),
+                             "retry retains graph identity but starts a fresh attempt");
+        origo::core::Require(reader.key == observation.result.key &&
+                                 reader.point == sent.point.GetValue(),
+                             "the reader must receive an independent copy");
+        observation.reader = nullptr;
         origo::core::Require(sent.point.GetValue() == 1 && color.GetSnapshot().stateRevision == 1 &&
                                  color.GetLastUse()->GetValue() == 1 &&
                                  fixture.GetSubmitAttempts() == 2 &&
-                                 std::holds_alternative<rhi::RhiError>(a.Submit()),
+                                 std::holds_alternative<rhi::RhiError>(a.Submit(&observation)) &&
+                                 !observation.result.point && !observation.result.key.graph,
                              "retry must settle the original batch once");
         auto& queue = device.GetGraphicsQueue();
         origo::core::Require(queue.Owns(sent.point) &&
                                  Take(queue.Query(sent.point)) == rhi::CompletionStatus::Pending,
                              "publication does not require GPU completion");
 
-        auto b = RecordClear(device, abandoned.GetHandle(), cancelled);
+        auto b = RecordClear(device, abandoned.GetHandle(), cancelled, &observation);
         fixture.RejectNextSubmit();
-        origo::core::Require(std::holds_alternative<SubmitNotEnqueued>(b.Submit()) && !b.Cancel(),
-                             "a definitely unused recording can be cancelled");
+        origo::core::Require(
+            std::holds_alternative<SubmitNotEnqueued>(b.Submit(&observation)) && !b.Cancel() &&
+                b.GetExecution().status == ExecutionStatus::Cancelled &&
+                b.GetExecution().key.graph != original.graph && !b.GetExecution().point,
+            "a definitely unused recording can be cancelled");
+        origo::core::Require(reader.point == sent.point.GetValue() &&
+                                 reader.key.graph == original.graph,
+                             "a detached reader keeps its in-flight association");
         auto c = RecordClear(device, texture.GetHandle(), color);
         const auto& barrier = c.GetSynchronization().barriers.front();
         origo::core::Require(barrier.texture &&
                                  barrier.texture->before == rhi::ImageLayout::ColorAttachment,
                              "the next recording uses the actual submitted layout");
-        const auto replacement = Take(c.Submit());
+        const auto replacement = Take(c.Submit(&observation));
+        origo::core::Require(!observation.result.key.graph && !observation.result.point,
+                             "late observation cannot invent a graph identity");
         origo::core::Require(
             replacement.point.GetValue() == 2 && color.GetSnapshot().stateRevision == 2 &&
                 cancelled.GetSnapshot().stateRevision == 0 && !cancelled.GetLastUse() &&
@@ -723,9 +755,19 @@ namespace
                                                             workSrc, rbDst.token,
                                                             {0, 0, kBytes.sizeBytes}));
                                                     }}}};
-        auto batch = Take(RecordOffscreen(plan, device, imports, callbacks));
+        ExecutionIds ids(11);
+        CommandCounts counts;
+        ExecutionObservation observation{ids, ids.Next()};
+        observation.commands = &counts;
+        auto batch =
+            Take(RecordOffscreen(plan, device, imports, callbacks, nullptr, {}, &observation));
+        const auto bytes = std::get<uint64_t>(counts.bufferCopyBytes.Value());
         if (recording != CopyRecording::Full && recording != CopyRecording::Adjacent)
         {
+            origo::core::Require(observation.result.status == ExecutionStatus::Failed &&
+                                     !observation.result.point && !counts.passes &&
+                                     bytes == (recording == CopyRecording::Partial ? half : 0),
+                                 "failed passes count only their successful copies");
             const bool failed = batch.GetRecordingError().has_value();
             const bool cannotSubmit = std::holds_alternative<rhi::RhiError>(batch.Submit());
             const bool cancelled = !batch.Cancel();
@@ -735,7 +777,9 @@ namespace
                 "failed coverage or an ignored context error poisons the entire batch");
             return;
         }
-        const auto result = Take(batch.Submit());
+        origo::core::Require(counts.passes == 2 && bytes == 2 * kBytes.sizeBytes,
+                             "split and adjacent copies must report the same logical bytes");
+        const auto result = Take(batch.Submit(&observation));
         fixture.Complete(result.point);
         auto mapping =
             Take(device.MapReadback(readback.GetHandle(), result.readbacks.at(0).record));
@@ -751,8 +795,11 @@ namespace
         origo::core::Require(!fixture.HasBackendViolations(),
                              "the fake backend observed no lifetime violation");
 
-        const auto stale = RecordOffscreen(plan, device, imports, callbacks);
-        origo::core::Require(std::holds_alternative<rhi::RhiError>(stale),
+        const auto stale =
+            RecordOffscreen(plan, device, imports, callbacks, nullptr, {}, &observation);
+        origo::core::Require(std::holds_alternative<rhi::RhiError>(stale) &&
+                                 !observation.result.key.graph && !observation.result.point &&
+                                 !counts.passes,
                              "an expired import snapshot must fail preflight");
     }
 
@@ -931,6 +978,10 @@ namespace
         constexpr uint32_t kSamplerCapacity = 3;
         constexpr size_t kDrawCount = 5;
         constexpr size_t kDispatchCount = 7;
+        ExecutionIds ids(13);
+        CommandCounts counts;
+        ExecutionObservation observation{ids, ids.Next()};
+        observation.commands = &counts;
         const rhi::TextureDesc sampledDesc{kColor.width, kColor.height, kColor.format,
                                            rhi::TextureUsage::ColorAttachment |
                                                rhi::TextureUsage::Sampled};
@@ -1016,11 +1067,17 @@ namespace
                                      for (size_t i = 0; i < kDispatchCount; ++i)
                                      {
                                          static_cast<void>(
-                                             context.Dispatch(computePipeline, {1, 1, 1},
+                                             context.Dispatch(computePipeline, {2, 3, 4},
                                                               {.push = pushBytes, .views = views}));
                                      }
                                  }}}};
-            return Take(RecordOffscreen(Take(graph.Compile()), device, imports, callbacks, &pool));
+            auto batch = Take(RecordOffscreen(Take(graph.Compile()), device, imports, callbacks,
+                                              &pool, {}, &observation));
+            origo::core::Require(
+                counts.draws == kDrawCount && counts.dispatches == kDispatchCount &&
+                    std::get<uint64_t>(counts.dispatchGroups.Value()) == 24 * kDispatchCount,
+                "count each draw, dispatch and group once per recording");
+            return batch;
         };
 
         const auto extra = [&]
@@ -1078,7 +1135,7 @@ namespace
         auto submitted = record();
         origo::core::Require(!submitted.GetRecordingError(),
                              "record the same pass views after cancellation");
-        const auto point = Take(submitted.Submit()).point;
+        const auto point = Take(submitted.Submit(&observation)).point;
         origo::core::Require(full(),
                              "submitted descriptors must stay reserved before GPU completion");
         checkCommands(kDrawCount + kDispatchCount);

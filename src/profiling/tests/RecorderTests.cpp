@@ -1,4 +1,5 @@
 #include <origo/profiling/Recorder.h>
+#include <origo/profiling/Session.h>
 
 #include "AllocationProbe.h"
 #include "Definitions.h"
@@ -325,6 +326,35 @@ namespace
         }
     }
 
+    void CheckSession()
+    {
+        FakeClock clock{{}};
+        Session first(91, 1, 1, 0, 1, clock.Get());
+        const auto bytes = first.Definitions().Register<kBytes>();
+        const auto off = first.Begin(1);
+        first.Select(kCounters);
+        ORIGO_PROFILE_COUNTER(off, bytes, uint64_t{112});
+        Require(!first.Finish(), "enabling cannot synthesize a record for an earlier operation");
+        const auto active = first.Begin(2);
+        first.Select({});
+        ORIGO_PROFILE_COUNTER(active, bytes, uint64_t{112});
+        const auto observed = first.Finish().value();
+        const auto saved = observed.key;
+        const auto index = observed.records.counters.front().definition;
+        Require(!first.Begin(3).CountersEnabled() && !first.Finish() &&
+                    saved == OperationKey{91, 1, 2} && !clock.reads,
+                "switch at operation boundaries");
+
+        Session rebuilt(91, 2, 1, 0, 1);
+        Session restarted(92, 1, 1, 0, 1);
+        Require(rebuilt.Definitions().Register<kFull>().Index() == index &&
+                    restarted.Definitions().Register<kFull>().Index() == index &&
+                    !rebuilt.Resolve(saved, index) && !restarted.Resolve(saved, index) &&
+                    first.Resolve(saved, index)->metadata == kBytes.metadata &&
+                    !first.Resolve(saved, index + 1),
+                "late results require their original dictionary");
+    }
+
     void CheckAllocations()
     {
         StartProbe();
@@ -367,6 +397,7 @@ int main()
         CheckCapacity();
         CheckOwnership();
         CheckClock();
+        CheckSession();
         CheckAllocations();
         return 0;
     }

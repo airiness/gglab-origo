@@ -145,13 +145,20 @@ namespace origo::render
         [[nodiscard]] SceneError MapCapacityError(std::string_view operation, uint32_t length,
                                                   decltype(SceneError::object) object) const
         {
-            return {SceneErrorKind::OutOfCapacity,
-                    operation,
-                    "materialMapCapacity",
-                    object,
-                    {},
-                    MaterialMapCapacityError{length, desc.materialMapCapacity,
-                                             materialMaps.GetStats().largestFreeRange}};
+            const auto stats = materialMaps.GetStats();
+            if (auto* counts = materialMaps.Counts())
+            {
+                counts->requestedEntries = length;
+                counts->freeEntries = stats.free;
+                counts->largestFreeRange = stats.largestFreeRange;
+            }
+            return {
+                SceneErrorKind::OutOfCapacity,
+                operation,
+                "materialMapCapacity",
+                object,
+                {},
+                MaterialMapCapacityError{length, desc.materialMapCapacity, stats.largestFreeRange}};
         }
 
         [[nodiscard]] std::optional<SceneError>

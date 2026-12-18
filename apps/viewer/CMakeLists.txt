@@ -8,6 +8,8 @@ add_library(origo-viewer-runtime STATIC
     Run.cpp
     OffscreenCheck.cpp
     OffscreenCheck.h
+    OffscreenProfile.cpp
+    OffscreenProfile.h
     OrbitCamera.cpp
     OrbitCamera.h
     ViewerDiagnostics.cpp
@@ -27,6 +29,12 @@ add_library(origo-viewer-runtime STATIC
 target_link_libraries(origo-viewer-runtime PRIVATE origo::render_session origo::platform_process
     origo::app_imgui origo::graph_inspector origo_viewer_geometry nlohmann_json::nlohmann_json)
 target_compile_definitions(origo-viewer-runtime PRIVATE ORIGO_VIEWER_BUILD_CONFIGURATION="$<CONFIG>")
+if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
+    target_link_libraries(origo-viewer-runtime PRIVATE origo::profiling)
+    target_compile_definitions(origo-viewer-runtime PRIVATE ORIGO_VIEWER_PROFILING=1)
+else()
+    target_compile_definitions(origo-viewer-runtime PRIVATE ORIGO_VIEWER_PROFILING=0 ORIGO_DISABLE_PROFILING)
+endif()
 add_library(origo::viewer ALIAS origo-viewer-runtime)
 target_sources(origo-viewer-runtime PUBLIC
     FILE_SET HEADERS BASE_DIRS include FILES include/origo/viewer/Run.h)
@@ -97,6 +105,17 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
                 set_tests_properties(${workTest} PROPERTIES ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
                     FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
             endif()
+            set(profileTest "origo-viewer-cpu-profile-${backendName}")
+            set(profileArgs)
+            if(NOT (TARGET origo_profiling AND ORIGO_ENABLE_PROFILING))
+                list(APPEND profileArgs --removed)
+            endif()
+            add_test(NAME ${profileTest} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_cpu_profile.py"
+                --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}" ${profileArgs})
+            set_tests_properties(${profileTest} PROPERTIES LABELS "core;gpu;viewer"
+                SKIP_RETURN_CODE 77 TIMEOUT 100)
+
             set(testName "origo-viewer-offscreen-${backendName}")
             add_test(NAME ${testName} COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_offscreen_check.py"

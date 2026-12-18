@@ -5,6 +5,7 @@
 #include <origo/render/SceneGraphDiagnostics.h>
 #include <origo/render/SceneView.h>
 #include <origo/rendergraph/Capture.h>
+#include <origo/rendergraph/ExecutionObservation.h>
 #include <origo/rhi/Queue.h>
 
 #include <array>
@@ -35,6 +36,15 @@ namespace origo::render
         None,
         Submitted,
         BudgetFull
+    };
+
+    // Synchronous observation only. Neither a candidate nor an in-flight result borrows this.
+    struct SceneExecution
+    {
+        rendergraph::ExecutionObservation graph;
+        profiling::ScopeId freeze{};
+        profiling::ScopeId build{};
+        profiling::ScopeId compile{};
     };
 
     struct ScenePublishReceipt

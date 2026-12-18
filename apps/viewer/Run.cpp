@@ -34,6 +34,7 @@ namespace origo::viewer
             World,
             Capture,
             Benchmark,
+            Profile,
             ListAdapters,
             Help
         };
@@ -47,6 +48,7 @@ namespace origo::viewer
             WindowOptions window;
             std::filesystem::path captureImage;
             BenchmarkOptions benchmark{};
+            std::string_view profile;
         };
 
         template <typename T> T ParseUnsigned(std::string_view text, const char* error)
@@ -88,6 +90,13 @@ namespace origo::viewer
                                      : arg == "--world-check"   ? Action::World
                                      : arg == "--list-adapters" ? Action::ListAdapters
                                                                 : Action::Help;
+                }
+                else if (arg == "--profile-offscreen")
+                {
+                    core::Require(!options.action && ++i < argc,
+                                  "expected --profile-offscreen <mode>");
+                    options.action = Action::Profile;
+                    options.profile = argv[i];
                 }
                 else if (arg == "--window-diagnostics")
                 {
@@ -194,7 +203,8 @@ namespace origo::viewer
                 options.action == Action::Capture || options.action == Action::Benchmark;
             core::Require(!options.adapter || !options.action ||
                               options.action == Action::Offscreen ||
-                              options.action == Action::World || offscreenShot,
+                              options.action == Action::World ||
+                              options.action == Action::Profile || offscreenShot,
                           "--adapter requires a window or an offscreen run");
             core::Require(!options.window.diagnostics || !options.action,
                           "--window-diagnostics requires a window");
@@ -273,6 +283,8 @@ namespace origo::viewer
                        "window\n"
                        "       --benchmark-offscreen <warmup> <frames> 1080|1440 runs that shot "
                        "continuously without screenshots\n"
+                       "       --profile-offscreen off|reader|cpu|counters|profile|both runs the "
+                       "CPU fixture\n"
                        "       --geometry-work auto|<capacity> requests scene statistics\n"
                        "       --geometry-work detailed:auto|detailed:<capacity> checks generated "
                        "work\n"
@@ -366,6 +378,10 @@ namespace origo::viewer
                 {
                     CaptureCourtyard(device, shaders.GetArtifacts(), *options.window.shot,
                                      options.captureImage, options.window.work);
+                }
+                else if (options.action == Action::Profile)
+                {
+                    ProfileOffscreen(device, shaders.GetArtifacts(), options.profile);
                 }
                 else if (options.action == Action::Benchmark)
                 {

@@ -172,6 +172,31 @@ The window/offscreen comparison allows differences from window composition.
 Use `--courtyard-shot overview|reverse|reverse-edited` to open one shot. Add
 `--capture-offscreen <image.ppm>` to write a full sRGB PPM without opening a window.
 
+### Offscreen CPU profiling
+
+Build the Viewer with `ORIGO_BUILD_PROFILING=ON` and `ORIGO_ENABLE_PROFILING=ON`.
+Use `--profile-offscreen both` to print one JSON event per attempt. The run publishes
+a scene, draws two quads, moves one, repeats without edits, changes the view without
+compositing, rejects an edit, cancels a graph and submits an independent graph.
+Compare the move and repeat events for the same traversal counts and 112 versus
+zero bytes of instance uploads. The scopes report host ticks, including any explicit
+wait. The two recording and submission pairs belong to the scene and output scopes.
+
+Use `off` for the fixture alone, `reader` for execution keys alone, `cpu` for scopes,
+`counters` for counts without clock reads, or `profile` for both kinds of measurements.
+The `both` mode also requests a separate copy of the execution results. Each process
+owns one run with one graphics queue. Keep IDs local to that run. An absent point
+means that the graph has no confirmed business submission.
+
+```powershell
+python -B apps/viewer/tests/run_cpu_profile.py --viewer $viewer --backend vulkan `
+    --adapter $adapter --strict-validation --output $evidence
+```
+
+Use a fresh output directory. For D3D12 strict checks, build with
+`ORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON`. With profiling compiled out, pass `--removed`
+to check the two non-measuring modes and rejection of CPU profiling.
+
 ### Continuous offscreen courtyard
 
 Use `--courtyard-shot overview --benchmark-offscreen 240 1000 1080` for 240 warm-up

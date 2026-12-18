@@ -8,8 +8,9 @@ target_sources(origo_profiling_api PUBLIC
 )
 origo_source_tree(origo_profiling_api .)
 
-set(recorderSources Dictionary.cpp Recorder.cpp)
-set(recorderHeaders include/origo/profiling/Dictionary.h include/origo/profiling/Recorder.h)
+set(recorderSources Dictionary.cpp Recorder.cpp Session.cpp)
+set(recorderHeaders include/origo/profiling/Dictionary.h include/origo/profiling/Recorder.h
+    include/origo/profiling/Session.h)
 if(ORIGO_BUILD_PROFILING)
     add_library(origo_profiling STATIC ${recorderSources})
     add_library(origo::profiling ALIAS origo_profiling)
