@@ -12,6 +12,26 @@ namespace origo::rhi::detail
 {
     struct BindingBatch;
 
+    enum class TimestampState
+    {
+        Idle,
+        Recording,
+        Sealed,
+        Submitted,
+        Failed
+    };
+
+    struct TimestampSlot
+    {
+        std::unique_ptr<TimestampBackend> backend;
+        std::vector<uint64_t> scratch;
+        TimestampRecording recording{};
+        TimestampState state = TimestampState::Idle;
+        uint32_t written = 0;
+        uint64_t submitted = 0;
+        bool released = false;
+    };
+
     // Development builds count the objects that borrow an owner's implementation, so that
     // destroying the owner first is reported.
     struct BorrowCount
@@ -89,6 +109,7 @@ namespace origo::rhi
         ~Impl();
 
         void CheckThread() const { instance->CheckThread(); }
+        void LatchFault(const RhiError& error);
         [[nodiscard]] RhiError RememberFault(RhiError error);
         [[nodiscard]] std::optional<RhiError> CheckCpuAccess(const detail::BufferSlot& buffer,
                                                              const char* operation);
@@ -99,7 +120,9 @@ namespace origo::rhi
         std::unique_ptr<detail::DeviceBackend> backend;
         AdapterInfo adapter;
         size_t liveChildren = 0;
-        std::optional<RhiError> fault;
+        // Construct even the empty strings before submission. Debug iterators can allocate.
+        RhiError firstFault;
+        const RhiError* fault = nullptr;
         bool drained = false;
         bool presentation;
         detail::DeviceResources resources;
@@ -141,6 +164,8 @@ namespace origo::rhi
         [[nodiscard]] RhiError DescribeCompletion(RhiError error) const;
 
         [[nodiscard]] std::optional<RhiError> BeginBatch();
+        void CollectTimestampPages() noexcept;
+        void DiscardTimestamps() noexcept;
         [[nodiscard]] bool HasPendingBatch() const { return m_Batch.has_value(); }
         [[nodiscard]] bool HasPendingImage() const;
         [[nodiscard]] bool TargetsPendingImage(const detail::ResourceUse& image) const;
@@ -190,6 +215,10 @@ namespace origo::rhi
 
     private:
         friend struct detail::RhiTestAccess;
+        friend class Queue;
+        friend class TimestampPage;
+        friend class CommandList;
+        friend class Device;
 
         enum class Recording
         {
@@ -235,6 +264,7 @@ namespace origo::rhi
             TextureSubresource depthSubresource;
             detail::TextureSlot* depthAttachment = nullptr;
             BatchResourceUses resourceUses;
+            detail::TimestampSlot* timestamps = nullptr;
             // The acquired swapchain image the batch references, if any.
             detail::ResourceUse* swapchainTarget = nullptr;
         };
@@ -259,6 +289,9 @@ namespace origo::rhi
         uint64_t m_Completed = 0;
         std::vector<Storage> m_Storages;
         std::optional<Batch> m_Batch;
+        std::optional<TimestampCapabilities> m_TimestampClock;
+        std::vector<std::unique_ptr<detail::TimestampSlot>> m_TimestampPages;
+        size_t m_ReleasedPages = 0;
     };
 
     struct Swapchain::Impl final : detail::SwapchainImageLifetime

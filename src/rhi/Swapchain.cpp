@@ -243,7 +243,7 @@ namespace origo::rhi
         if (owner.fault && owner.fault->kind == RhiErrorKind::ExecutionUnknown)
         {
             retain = true;
-            return owner.fault;
+            return *owner.fault;
         }
         // After a confirmed device loss the GPU no longer uses the objects.
         const auto stop = [this](RhiError error)

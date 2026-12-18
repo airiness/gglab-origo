@@ -56,8 +56,8 @@ namespace origo::rhi::tests
     {
         RequireNoViolations(gpu);
         const auto& live = gpu.live;
-        core::Require(!live.instances && !live.devices && !live.storages && !live.textures &&
-                          !live.buffers && !live.surfaces && !live.swapchains &&
+        core::Require(!live.instances && !live.devices && !live.storages && !live.timestampPages &&
+                          !live.textures && !live.buffers && !live.surfaces && !live.swapchains &&
                           !live.swapchainImages && !live.bindless && !live.descriptors &&
                           !live.pipelines,
                       "native objects remained after teardown");

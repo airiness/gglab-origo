@@ -24,19 +24,18 @@ namespace origo::rhi::vulkan
                 executionUnknown ? RhiErrorKind::ExecutionUnknown : RhiErrorKind::Backend};
     }
 
-    std::variant<std::monostate, detail::NativeNotEnqueued, RhiError>
-    ClassifySubmit(VkResult result, const char* context)
+    void ClassifySubmit(VkResult result, const char* context, detail::NativeSubmission& submission)
     {
-        constexpr const char* operation = "vkQueueSubmit2";
-        if (IsDefinitelyNotEnqueued(result))
+        if (result == VK_SUCCESS)
         {
-            return detail::NativeNotEnqueued{Error(operation, context, result)};
+            submission.state = detail::SubmitState::Enqueued;
+            return;
         }
-        if (result != VK_SUCCESS)
-        {
-            return Error(operation, context, result, true);
-        }
-        return std::monostate{};
+        const bool rejected = IsDefinitelyNotEnqueued(result);
+        submission.state = rejected                         ? detail::SubmitState::NotEnqueued
+                           : result == VK_ERROR_DEVICE_LOST ? detail::SubmitState::DeviceLost
+                                                            : detail::SubmitState::ExecutionUnknown;
+        submission.error = Error("vkQueueSubmit2", context, result, !rejected);
     }
 
     std::variant<CompletionStatus, RhiError> ClassifyTimelineWait(VkResult result,

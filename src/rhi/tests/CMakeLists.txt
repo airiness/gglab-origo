@@ -59,6 +59,42 @@ origo_include_rhi_internals(origo-rhi-contract-tests)
 target_link_libraries(origo-rhi-contract-tests PRIVATE origo_rhi_test_support origo_rhi_result_test_support)
 set_property(TARGET origo-rhi-contract-tests PROPERTY FOLDER "Tests/RHI")
 origo_source_tree(origo-rhi-contract-tests .)
+add_executable(origo-rhi-timestamp-tests EXCLUDE_FROM_ALL TimestampTests.cpp TestExitCode.h run_timestamps.py)
+origo_set_msvc_options(origo-rhi-timestamp-tests)
+target_link_libraries(origo-rhi-timestamp-tests PRIVATE origo::rhi origo_rhi_result_test_support)
+if(ORIGO_ENABLE_D3D12)
+    origo_deploy_agility_sdk(origo-rhi-timestamp-tests)
+endif()
+set_property(TARGET origo-rhi-timestamp-tests PROPERTY FOLDER "Tests/RHI")
+origo_source_tree(origo-rhi-timestamp-tests .)
+
+add_executable(origo-rhi-timestamp-contract-tests EXCLUDE_FROM_ALL TimestampContractTests.cpp)
+origo_set_msvc_options(origo-rhi-timestamp-contract-tests)
+origo_include_rhi_internals(origo-rhi-timestamp-contract-tests)
+target_link_libraries(origo-rhi-timestamp-contract-tests PRIVATE origo_rhi_test_support origo_rhi_result_test_support)
+set_property(TARGET origo-rhi-timestamp-contract-tests PROPERTY FOLDER "Tests/RHI")
+origo_source_tree(origo-rhi-timestamp-contract-tests .)
+if(BUILD_TESTING)
+    set_property(TARGET origo-rhi-timestamp-contract-tests origo-rhi-timestamp-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+    foreach(api IN ITEMS vulkan d3d12)
+        string(TOUPPER "${api}" apiUpper)
+        if(ORIGO_ENABLE_${apiUpper})
+            add_test(NAME origo-rhi-timestamp-${api} COMMAND origo-rhi-timestamp-tests ${api})
+            set_tests_properties(origo-rhi-timestamp-${api} PROPERTIES LABELS "core;gpu"
+                SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 60
+                FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)|ORIGO_D3D12_VALIDATION .* (failed:|warning|error)")
+        endif()
+    endforeach()
+    if(ORIGO_ENABLE_D3D12 AND ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+        set_tests_properties(origo-rhi-timestamp-d3d12 PROPERTIES ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1")
+    endif()
+    foreach(scenario IN ITEMS arithmetic unsupported lifecycle retirement failures terminal)
+        add_test(NAME origo-rhi-timestamp-${scenario} COMMAND origo-rhi-timestamp-contract-tests ${scenario})
+        set_tests_properties(origo-rhi-timestamp-${scenario} PROPERTIES LABELS core)
+    endforeach()
+    set_tests_properties(origo-rhi-timestamp-failures origo-rhi-timestamp-terminal PROPERTIES LABELS extended)
+endif()
+
 set(origo_vulkan_result_test VulkanResultTests.cpp)
 if(ORIGO_ENABLE_VULKAN)
     add_executable(origo-rhi-vulkan-result-tests EXCLUDE_FROM_ALL ${origo_vulkan_result_test})
@@ -115,7 +151,7 @@ if(BUILD_TESTING)
     set_tests_properties(origo-rhi-adapter-selection PROPERTIES LABELS core)
     set_property(TARGET origo-rhi-contract-tests PROPERTY EXCLUDE_FROM_ALL OFF)
     foreach(scenario IN ITEMS smoke error-format queue-identity submit-not-enqueued
-                              cancel-rejected-submit wait-timeout device-lost execution-unknown
+                              cancel-rejected-submit wait-timeout device-lost execution-unknown submit-diagnostics
                               shutdown-timeout resource-identity
                               resource-retirement resource-registry-growth resource-readback
                               resource-descriptions linear-readback linear-readback-fault

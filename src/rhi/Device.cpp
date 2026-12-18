@@ -67,10 +67,19 @@ namespace origo::rhi
 
     RhiError Device::Impl::RememberFault(RhiError error)
     {
+        LatchFault(error);
+        return error;
+    }
+
+    void Device::Impl::LatchFault(const RhiError& error)
+    {
         if (!fault && (error.kind == RhiErrorKind::DeviceLost ||
                        error.kind == RhiErrorKind::ExecutionUnknown))
         {
-            fault = error;
+            // Latch the terminal state without copying strings. Never let a failed diagnostic
+            // send the caller back through the abandoned-list reset path.
+            firstFault.kind = error.kind;
+            fault = &firstFault;
             if (error.kind == RhiErrorKind::ExecutionUnknown)
             {
                 RetainNativeUntilExit();
@@ -83,8 +92,16 @@ namespace origo::rhi
                     resources.Collect();
                 }
             }
+            try
+            {
+                auto description = error;
+                firstFault = std::move(description);
+            }
+            catch (const std::bad_alloc&)
+            {
+                // Keep the first kind even if only the original caller gets the details.
+            }
         }
-        return error;
     }
 
     std::optional<RhiError> Device::Impl::Drain()

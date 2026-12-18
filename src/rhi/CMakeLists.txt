@@ -24,6 +24,7 @@ add_library(origo_rhi STATIC
     RhiError.cpp
     RhiImpl.h
     Swapchain.cpp
+    Timestamp.cpp
 )
 add_library(origo::rhi ALIAS origo_rhi)
 origo_set_msvc_options(origo_rhi)
@@ -52,6 +53,7 @@ target_sources(origo_rhi PUBLIC
         include/origo/rhi/RhiError.h
         include/origo/rhi/Swapchain.h
         include/origo/rhi/Texture.h
+        include/origo/rhi/Timestamp.h
 )
 if(WIN32)
     target_sources(origo_rhi PRIVATE Surface.cpp)
@@ -78,6 +80,7 @@ set(origo_vulkan_sources
     vulkan/VulkanMemoryAllocator.cpp
     vulkan/VulkanPipeline.cpp
     vulkan/VulkanQueue.cpp
+    vulkan/VulkanTimestamp.cpp
     vulkan/VulkanQueue.h
     vulkan/VulkanResources.cpp
     vulkan/VulkanResources.h
@@ -126,6 +129,7 @@ set(origo_d3d12_sources
     d3d12/D3D12Native.h
     d3d12/D3D12Pipeline.cpp
     d3d12/D3D12Queue.cpp
+    d3d12/D3D12Timestamp.cpp
     d3d12/D3D12Queue.h
     d3d12/D3D12Resources.cpp
     d3d12/D3D12Resources.h

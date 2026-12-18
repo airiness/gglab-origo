@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <variant>
 
 namespace origo::rhi
@@ -53,6 +54,13 @@ namespace origo::rhi
     public:
         ~Queue();
 
+        [[nodiscard]] std::variant<TimestampCapabilities, RhiError> GetTimestampCapabilities();
+        // Pending leaves the output and page untouched. A completed native read (including a
+        // read error) consumes this generation. Supply exactly recording.count slots.
+        [[nodiscard]] std::variant<CompletionStatus, RhiError>
+        TryReadTimestamps(const TimestampPage& page, TimestampRecording recording, SyncPoint point,
+                          std::span<uint64_t> ticks);
+
         [[nodiscard]] std::variant<CommandList, RhiError> Begin();
         // A usage or command-finalization error leaves the input list with the caller.
         [[nodiscard]] std::variant<SyncPoint, NotEnqueued, RhiError> Submit(CommandList&& list);
@@ -76,6 +84,7 @@ namespace origo::rhi
     private:
         friend class Instance;
         friend class Device;
+        friend class TimestampPage;
         friend class CommandList;
         friend class Swapchain;
         friend struct detail::RhiTestAccess;

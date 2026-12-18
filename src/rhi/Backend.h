@@ -180,18 +180,46 @@ namespace origo::rhi::detail
         RhiError error;
     };
 
+    // Set the disposition before formatting any native diagnostics. If an exception
+    // escapes before the backend establishes an outcome, ordinary recycling is unsafe.
+    enum class SubmitState
+    {
+        ExecutionUnknown,
+        DeviceLost,
+        NotEnqueued,
+        Enqueued
+    };
+
+    struct NativeSubmission
+    {
+        SubmitState state = SubmitState::ExecutionUnknown;
+        RhiError error;
+    };
+
+    struct TimestampBackend
+    {
+        virtual ~TimestampBackend() = default;
+        virtual std::optional<RhiError> Reset(CommandStorage& commands, uint32_t count) = 0;
+        virtual std::optional<RhiError> Write(CommandStorage& commands, uint32_t index) = 0;
+        virtual std::optional<RhiError> Resolve(CommandStorage& commands, uint32_t count) = 0;
+        virtual std::optional<RhiError> Read(std::span<uint64_t> ticks) = 0;
+    };
+
+    using TimestampPageResult = std::variant<std::unique_ptr<TimestampBackend>, RhiError>;
+
     struct QueueBackend
     {
         virtual ~QueueBackend() = default;
+        virtual std::variant<TimestampCapabilities, RhiError> TimestampClock() = 0;
+        virtual TimestampPageResult CreateTimestampPage(uint32_t capacity) = 0;
         virtual uint64_t MaxSignalValue() const { return UINT64_MAX; }
         virtual std::variant<std::unique_ptr<CommandStorage>, RhiError> CreateStorage() = 0;
         virtual std::variant<uint64_t, RhiError> Query() = 0;
         virtual std::variant<CompletionStatus, RhiError> Wait(uint64_t value, uint64_t timeoutNs,
                                                               const char* context) = 0;
         virtual RhiError DescribeTimeout(const char* context) const = 0;
-        virtual std::variant<std::monostate, NativeNotEnqueued, RhiError>
-        Submit(CommandStorage& commands, uint64_t value, const SubmissionSync* sync,
-               const char* context) = 0;
+        virtual void Submit(CommandStorage& commands, uint64_t value, const SubmissionSync* sync,
+                            const char* context, NativeSubmission& submission) = 0;
     };
 
     // WSI can read confirmed work and request a poll or wait. Only the shared queue settles batches.

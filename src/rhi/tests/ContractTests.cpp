@@ -4,6 +4,9 @@
 #include <origo/core/Platform.h>
 #include <origo/rhi/RhiError.h>
 
+#if ORIGO_PLATFORM(WINDOWS)
+#include <origo/rhi/test/AllocationCounter.h>
+#endif
 #include <iostream>
 
 // Contracts of the shared RHI code, checked on the fake backend without a GPU.
@@ -253,6 +256,98 @@ namespace
         }
     }
 
+    void CheckSubmitDiagnostics()
+    {
+        const auto fail = [] { throw std::bad_alloc{}; };
+        for (const bool explicitShutdown : {false, true})
+        {
+            for (const bool save : {false, true})
+            {
+                fake::Gpu gpu;
+                gpu.afterSubmit = fail;
+                if (save)
+                {
+#if ORIGO_PLATFORM(WINDOWS)
+                    gpu.afterSubmit = rhi::test::AllocationCounter::FailNextAllocation;
+#else
+                    continue;
+#endif
+                }
+                gpu.Plan(Operation::Submit, 1,
+                         rhi::RhiError{"signal",
+                                       "a long terminal diagnostic requiring allocation",
+                                       {},
+                                       RhiErrorKind::ExecutionUnknown});
+                {
+                    auto instance = fake::CreateInstance(gpu);
+                    auto device = CreateDevice(instance);
+                    auto& queue = device.GetGraphicsQueue();
+                    auto error = Take<rhi::RhiError>(SubmitTexture(device));
+                    const auto again = Take<rhi::RhiError>(queue.Begin());
+                    origo::core::Require(
+                        error.kind == RhiErrorKind::ExecutionUnknown && again.kind == error.kind &&
+                            again.message.empty() && error.message.empty() != save &&
+                            gpu.submitted == 1 && gpu.retainDevice &&
+                            gpu.CountCalls(Operation::Submit) == 1 &&
+                            !gpu.CountCalls(Operation::Reset),
+                        "diagnostic failure must quarantine executed commands before unwind");
+                    if (explicitShutdown)
+                    {
+                        const auto shutdown = std::move(device).Shutdown();
+                        origo::core::Require(
+                            shutdown && shutdown->kind == error.kind &&
+                                shutdown->message.find("last submitted timeline 0") !=
+                                    std::string::npos,
+                            "shutdown must retain the fault without publishing a point");
+                    }
+                }
+                RequireRetained(gpu, 1);
+                origo::core::Require(!gpu.CountCalls(Operation::Reset) &&
+                                         !gpu.CountCalls(Operation::ShutdownWait),
+                                     "quarantine is not cancellation");
+            }
+        }
+
+        for (const auto kind : {RhiErrorKind::Backend, RhiErrorKind::DeviceLost})
+        {
+            fake::Gpu gpu;
+            gpu.afterSubmit = fail;
+            const rhi::RhiError error{"fake", "injected", {}, kind};
+            if (kind == RhiErrorKind::Backend)
+            {
+                gpu.Plan(Operation::Submit, 1, rhi::detail::NativeNotEnqueued{error});
+            }
+            else
+            {
+                gpu.Plan(Operation::Submit, 1, error);
+            }
+            {
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateDevice(instance);
+                auto& queue = device.GetGraphicsQueue();
+                auto result = SubmitTexture(device);
+                if (kind == RhiErrorKind::DeviceLost)
+                {
+                    origo::core::Require(Take<rhi::RhiError>(std::move(result)).kind == kind &&
+                                             std::move(device).Shutdown()->kind == kind,
+                                         "preserve definite device loss");
+                }
+                else
+                {
+                    auto rejected = Take<rhi::NotEnqueued>(std::move(result));
+                    origo::core::Require(!Take(queue.Cancel(std::move(rejected.list))) &&
+                                             !gpu.submitted,
+                                         "definite rejection remains cancellable");
+                    const auto point = SubmitEmpty(queue);
+                    origo::core::Require(point.GetValue() == 1 && gpu.submitted == 1,
+                                         "diagnostics cannot erase a successful signal");
+                    Check(std::move(device).Shutdown());
+                }
+            }
+            RequireClean(gpu);
+        }
+    }
+
     void CheckShutdownTimeout()
     {
         fake::Gpu gpu;
@@ -318,6 +413,7 @@ namespace
         {"wait-timeout", CheckWaitTimeout},
         {"device-lost", [] { CheckSubmitFault(RhiErrorKind::DeviceLost); }},
         {"execution-unknown", [] { CheckSubmitFault(RhiErrorKind::ExecutionUnknown); }},
+        {"submit-diagnostics", CheckSubmitDiagnostics},
         {"shutdown-timeout", CheckShutdownTimeout},
     };
 }

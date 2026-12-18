@@ -22,12 +22,14 @@ namespace origo::rhi::vulkan
 
         std::variant<std::unique_ptr<detail::CommandStorage>, RhiError> CreateStorage() override;
         std::variant<uint64_t, RhiError> Query() override;
+        std::variant<TimestampCapabilities, RhiError> TimestampClock() override;
+        detail::TimestampPageResult CreateTimestampPage(uint32_t capacity) override;
         std::variant<CompletionStatus, RhiError> Wait(uint64_t value, uint64_t timeoutNs,
                                                       const char* context) override;
         RhiError DescribeTimeout(const char* context) const override;
-        std::variant<std::monostate, detail::NativeNotEnqueued, RhiError>
-        Submit(detail::CommandStorage& commands, uint64_t value, const detail::SubmissionSync* sync,
-               const char* context) override;
+        void Submit(detail::CommandStorage& commands, uint64_t value,
+                    const detail::SubmissionSync* sync, const char* context,
+                    detail::NativeSubmission& submission) override;
 
         Device& owner;
         VkQueue queue = VK_NULL_HANDLE;

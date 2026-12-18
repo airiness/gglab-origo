@@ -620,9 +620,115 @@ namespace origo::rhi::fake
             uint64_t image = 0;
         };
 
+        struct Timestamps final : detail::TimestampBackend
+        {
+            Timestamps(Gpu& gpu, uint32_t size)
+                : resource(gpu, &LiveObjects::timestampPages, "timestamp page"), values(size)
+            {
+            }
+
+            std::optional<RhiError> Reset(detail::CommandStorage& storage, uint32_t count) override
+            {
+                auto& gpu = resource.GetGpu();
+                if (gpu.InUse(resource.GetLastUse()) || count > values.size())
+                {
+                    gpu.RecordViolation("unsafe timestamp reset");
+                }
+                static_cast<Commands&>(storage).Use(resource.GetId());
+                written = 0;
+                active = count;
+                if (auto outcome = gpu.Record(Operation::ResetTimestamps, count))
+                {
+                    return TakeError(std::move(*outcome));
+                }
+                return {};
+            }
+
+            std::optional<RhiError> Write(detail::CommandStorage&, uint32_t index) override
+            {
+                auto& gpu = resource.GetGpu();
+                if (index != written || index >= active)
+                {
+                    gpu.RecordViolation("noncontiguous timestamp");
+                    return RhiError{};
+                }
+                if (auto outcome = gpu.Record(Operation::WriteTimestamp, index))
+                {
+                    return TakeError(std::move(*outcome));
+                }
+                values[written++] = gpu.nextTick++;
+                return {};
+            }
+
+            std::optional<RhiError> Resolve(detail::CommandStorage&, uint32_t count) override
+            {
+                auto& gpu = resource.GetGpu();
+                if (count != written || count != active)
+                {
+                    gpu.RecordViolation("resolved an incomplete page");
+                }
+                if (auto outcome = gpu.Record(Operation::ResolveTimestamps, count))
+                {
+                    return TakeError(std::move(*outcome));
+                }
+                return {};
+            }
+
+            std::optional<RhiError> Read(std::span<uint64_t> ticks) override
+            {
+                auto& gpu = resource.GetGpu();
+                if (gpu.InUse(resource.GetLastUse()) || ticks.size() != active)
+                {
+                    gpu.RecordViolation("unsafe timestamp read");
+                }
+                if (auto outcome = gpu.Record(Operation::ReadTimestamps, active))
+                {
+                    ticks.front() = values.front();
+                    return TakeError(std::move(*outcome));
+                }
+                const bool mapped = gpu.clock.stage == TimestampStage::EndOfPipe;
+                if (mapped)
+                {
+                    if (auto error = gpu.Record(Operation::Map, ticks.size_bytes()))
+                    {
+                        return TakeError(std::move(*error));
+                    }
+                }
+                std::copy_n(values.begin(), active, ticks.begin());
+                if (mapped)
+                {
+                    static_cast<void>(gpu.Record(Operation::Unmap));
+                }
+                return {};
+            }
+
+            Resource resource;
+            std::vector<uint64_t> values;
+            uint32_t active = 0;
+            uint32_t written = 0;
+        };
+
         struct Queue final : detail::QueueBackend
         {
             explicit Queue(Gpu& gpu) : gpu(gpu) {}
+
+            std::variant<TimestampCapabilities, RhiError> TimestampClock() override
+            {
+                if (auto outcome = gpu.Record(Operation::TimestampClock))
+                {
+                    return TakeError(std::move(*outcome));
+                }
+                return gpu.clock;
+            }
+
+            detail::TimestampPageResult CreateTimestampPage(uint32_t capacity) override
+            {
+                if (auto outcome = gpu.Record(Operation::CreateTimestampPage, capacity))
+                {
+                    return TakeError(std::move(*outcome));
+                }
+                return std::make_unique<Timestamps>(gpu, capacity);
+            }
 
             std::variant<std::unique_ptr<detail::CommandStorage>, RhiError> CreateStorage() override
             {
@@ -675,24 +781,37 @@ namespace origo::rhi::fake
                 return {"fake timeline wait", context};
             }
 
-            std::variant<std::monostate, detail::NativeNotEnqueued, RhiError>
-            Submit(detail::CommandStorage& storage, uint64_t value,
-                   const detail::SubmissionSync* sync, const char*) override
+            void Submit(detail::CommandStorage& storage, uint64_t value,
+                        const detail::SubmissionSync* sync, const char*,
+                        detail::NativeSubmission& submission) override
             {
                 auto& commands = static_cast<Commands&>(storage);
-                if (auto planned = gpu.Record(Operation::Submit, value))
+                auto planned = gpu.Record(Operation::Submit, value);
+                if (planned && std::holds_alternative<detail::NativeNotEnqueued>(*planned))
                 {
-                    if (auto* notEnqueued = std::get_if<detail::NativeNotEnqueued>(&*planned))
-                    {
-                        return std::move(*notEnqueued);
-                    }
-                    // Any other failure leaves the execution of the work unknown, so the fake
-                    // treats it as submitted.
-                    Enqueue(commands, value, sync);
-                    return TakeError(std::move(*planned));
+                    submission.state = detail::SubmitState::NotEnqueued;
+                    submission.error =
+                        std::move(std::get<detail::NativeNotEnqueued>(*planned).error);
                 }
-                Enqueue(commands, value, sync);
-                return std::monostate{};
+                else
+                {
+                    Enqueue(commands, value, sync);
+                    if (planned)
+                    {
+                        submission.error = TakeError(std::move(*planned));
+                        submission.state = submission.error.kind == RhiErrorKind::DeviceLost
+                                               ? detail::SubmitState::DeviceLost
+                                               : detail::SubmitState::ExecutionUnknown;
+                    }
+                    else
+                    {
+                        submission.state = detail::SubmitState::Enqueued;
+                    }
+                }
+                if (gpu.afterSubmit)
+                {
+                    gpu.afterSubmit();
+                }
             }
 
             void Enqueue(Commands& commands, uint64_t value, const detail::SubmissionSync* sync)

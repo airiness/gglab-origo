@@ -17,8 +17,7 @@ namespace origo::rhi::vulkan
     [[nodiscard]] RhiError Error(const char* operation, const char* message, VkResult result,
                                  bool executionUnknown = false);
 
-    [[nodiscard]] std::variant<std::monostate, detail::NativeNotEnqueued, RhiError>
-    ClassifySubmit(VkResult result, const char* context);
+    void ClassifySubmit(VkResult result, const char* context, detail::NativeSubmission& submission);
 
     [[nodiscard]] std::variant<CompletionStatus, RhiError>
     ClassifyTimelineWait(VkResult result, const char* context);
