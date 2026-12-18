@@ -6,6 +6,38 @@ permissions:
   contents: read
 
 jobs:
+  profiling:
+    name: CPU profiling (${{ matrix.os }}, ${{ matrix.config }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            config: Release
+          - os: windows-2025
+            config: Debug
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configure without graphics backends
+        run: >-
+          cmake -S . -B build/profiling -DCMAKE_BUILD_TYPE=${{ matrix.config }}
+          -DORIGO_ENABLE_VULKAN=OFF -DORIGO_ENABLE_D3D12=OFF
+          -DORIGO_BUILD_PROFILING=ON -DBUILD_TESTING=ON
+
+      - name: Build producers and CPU recorder
+        run: >-
+          cmake --build build/profiling --config ${{ matrix.config }} --parallel
+          --target origo-profiling-api origo-profiling-disabled
+          origo-profiling-tests origo-profiling-benchmark
+
+      - name: Check contracts and benchmark invariants
+        run: >-
+          ctest --test-dir build/profiling -C ${{ matrix.config }}
+          -R "^origo-profiling-" --no-tests=error --output-on-failure
+
   shader-reader:
     name: Shader reader-only
     runs-on: ubuntu-24.04

@@ -52,6 +52,12 @@ function(origo_enable_platform_file_version)
 endfunction()
 
 add_subdirectory(src/core)
+option(ORIGO_BUILD_PROFILING_API "Expose the header-only profiling API" OFF)
+option(ORIGO_BUILD_PROFILING "Build the CPU profiling recorder" OFF)
+if(ORIGO_BUILD_PROFILING_API OR ORIGO_BUILD_PROFILING)
+    add_subdirectory(src/profiling)
+endif()
+
 option(ORIGO_BUILD_MATH "Build the math module even without a built-in consumer" OFF)
 if(ORIGO_BUILD_MATH)
     origo_enable_math()
