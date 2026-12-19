@@ -82,6 +82,12 @@ namespace origo::rhi::test
                  detail::NativeNotEnqueued{RhiError{"fake present", "not enqueued"}});
     }
 
+    void TestDevice::FailNextPresent()
+    {
+        m_Impl->gpu.Plan(fake::Operation::Present, GetPresentAttempts() + 1,
+                         detail::NativePresentError{RhiError{"fake present", "failed"}, true});
+    }
+
     size_t TestDevice::GetPresentAttempts() const
     {
         return m_Impl->gpu.presentAttempts;

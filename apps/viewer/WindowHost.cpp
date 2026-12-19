@@ -44,11 +44,12 @@ namespace origo::viewer
             std::_Exit(EXIT_FAILURE);
         }
 
-        const char* PresentName(const std::optional<rhi::PresentStatus> status)
+        const char* PresentName(const OutputSubmission& output)
         {
+            const auto status = output.presentation;
             if (!status)
             {
-                return "pending";
+                return output.presentationFailed ? "failed" : "pending";
             }
             switch (*status)
             {
@@ -692,15 +693,16 @@ namespace origo::viewer
                     }
                     m_Probes.push_back(std::move(probe));
                 };
-#if ORIGO_VIEWER_PROFILING
-                if (m_Profile)
+                const auto observe = [this]([[maybe_unused]] const render::ScenePollResult& batch)
                 {
-                    return DispatchObservations(
-                        std::move(m_Profile->Poll(*m_Session, m_Timing.ProfileDelivery())),
-                        &m_History, receive);
-                }
+#if ORIGO_VIEWER_PROFILING
+                    if (m_Profile)
+                    {
+                        m_Profile->Collect(batch, m_Timing.ProfileDelivery());
+                    }
 #endif
-                return DispatchObservations(m_Session->Poll(), &m_History, receive);
+                };
+                return PollObservations(*m_Session, m_Observations, &m_History, receive, observe);
             }
 
             void Close(std::exception_ptr& failure)
@@ -799,7 +801,7 @@ namespace origo::viewer
                                       << pendingScenePoint->GetValue() << '\n';
                         }
                         if (const auto& output = m_Output.GetLastSubmission();
-                            output && !output->presentation)
+                            output && !output->presentation && !output->presentationFailed)
                         {
                             std::cerr
                                 << "Pending presentation for output submission graphics point "
@@ -817,7 +819,7 @@ namespace origo::viewer
                 // About six seconds at 165 Hz. Scripted fixed shots retain the small CLI ring.
                 constexpr uint32_t kInteractiveGroups = 1024;
                 m_Profile = std::make_unique<ViewerProfile>(
-                    m_Device, m_Scene.GetScene(), *m_Session, mode, ViewerProfile::kWindowMembers,
+                    m_Device, m_Scene.GetScene(), mode, ViewerProfile::kWindowMembers,
                     ViewerProfile::kDefaultBudget,
                     m_Shot ? ViewerProfile::kHistoryGroups : kInteractiveGroups);
                 constexpr devtools::GraphBudget kGraphBudget{8, 8 * 1024 * 1024};
@@ -1423,7 +1425,7 @@ namespace origo::viewer
                     ImGui::Text("%u x %u | generation %llu | %s", output->target.extent.width,
                                 output->target.extent.height,
                                 static_cast<unsigned long long>(output->target.generation),
-                                PresentName(output->presentation));
+                                PresentName(*output));
                 }
             }
 
@@ -1778,10 +1780,10 @@ namespace origo::viewer
             void ReportOutput(const OutputSubmission& output)
             {
 #if ORIGO_VIEWER_PROFILING
-                if (m_Profile && output.presentation)
+                if (m_Profile)
                 {
-                    m_Profile->Presented(output.scene, output.sceneSequence, output.point,
-                                         *output.presentation);
+                    m_Profile->SettlePresentation(output.scene, output.sceneSequence, output.point,
+                                                  output.presentation);
                 }
 #endif
                 if (!m_Diagnostics)
@@ -1816,7 +1818,7 @@ namespace origo::viewer
                             {"graph", output.graph.has_value()},
                             {"passes", passes},
                             {"presentExport", presentExport},
-                            {"status", PresentName(output.presentation)}};
+                            {"status", PresentName(output)}};
                 if (m_Shot && output.graph)
                 {
                     record["graphSnapshot"] = DescribeGraph(*output.graph, output.run);
@@ -1844,6 +1846,7 @@ namespace origo::viewer
             OrbitCamera m_Camera;
             glm::vec3 m_Draft;
             std::unique_ptr<render::SceneSession> m_Session;
+            render::ScenePollResult m_Observations = m_Session->CreatePollBuffer();
 #if ORIGO_VIEWER_PROFILING
             std::unique_ptr<ViewerProfile> m_Profile;
             ViewerMeasurement m_Measurement;

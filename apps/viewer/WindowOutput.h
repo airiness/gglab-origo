@@ -26,12 +26,14 @@ namespace origo::viewer
         size_t drawCount;
         std::optional<rendergraph::GraphSnapshot> graph;
         rendergraph::GraphRunRecord run;
+        bool presentationFailed = false;
     };
 
     // Owns outstanding image credentials independently of the already published scene.
     class WindowOutput
     {
     public:
+        // One notification per settled business output, including a failed Present.
         using Report = std::function<void(const OutputSubmission&)>;
         WindowOutput(rhi::Device& device, rhi::Swapchain& swapchain, Report report = {})
             : m_Swapchain(swapchain), m_Submission(device, swapchain, "Viewer"),

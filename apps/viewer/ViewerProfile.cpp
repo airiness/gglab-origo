@@ -70,8 +70,8 @@ namespace origo::viewer
     }
 
     ViewerProfile::ViewerProfile(rhi::Device& device, render::RenderScene& scene,
-                                 render::SceneSession& session, std::string_view mode,
-                                 size_t members, size_t budgetBytes, uint32_t historyGroups)
+                                 std::string_view mode, size_t members, size_t budgetBytes,
+                                 uint32_t historyGroups)
         : m_Queue(device.GetGraphicsQueue()), m_Scene(scene),
           m_History(m_Writer.Run(), 1,
                     {historyGroups, kOutstanding, RetentionPins(members), kChangeCapacity,
@@ -80,8 +80,7 @@ namespace origo::viewer
           m_Timings(device, {kTimingPages, kMarkers, kTimingPages * kMarkers * sizeof(uint64_t),
                              kTimingPages}),
           m_SceneTiming{m_Timings, rg::TimingMode::Off, {}, rg::TimingFallback::Skip},
-          m_OutputTiming{m_Timings, rg::TimingMode::Off, {}, rg::TimingFallback::Skip},
-          m_Buffer(session.CreatePollBuffer())
+          m_OutputTiming{m_Timings, rg::TimingMode::Off, {}, rg::TimingFallback::Skip}
     {
         Select(mode);
     }
@@ -267,7 +266,11 @@ namespace origo::viewer
             }
             sample.presentation = status;
         }
-        sample.valid &= status != p::Presentation::Failed;
+        else if (status == p::Presentation::Failed)
+        {
+            // No output was submitted, so there is no presentation state to exclude it.
+            sample.valid = false;
+        }
         const auto handle = m_History.Append(sample);
         Require(handle.has_value(), "Profile history admission failed");
         if (sample.Pending())
@@ -295,8 +298,8 @@ namespace origo::viewer
                                                        : p::Presentation::Suboptimal;
     }
 
-    void ViewerProfile::Presented(uint64_t scene, uint64_t sequence, rhi::SyncPoint point,
-                                  rhi::PresentStatus status)
+    void ViewerProfile::SettlePresentation(uint64_t scene, uint64_t sequence, rhi::SyncPoint point,
+                                           std::optional<rhi::PresentStatus> status)
     {
         for (const auto& entry : m_Matches)
         {
@@ -305,7 +308,8 @@ namespace origo::viewer
                 sample->scene == scene && sample->sequence == sequence && m_Queue.Owns(point) &&
                 sample->outputGraph.id.point == point.GetValue())
             {
-                Require(m_History.Present(entry.handle, sample->outputGraph.id, Describe(status)),
+                const auto outcome = status ? Describe(*status) : p::Presentation::Failed;
+                Require(m_History.Present(entry.handle, sample->outputGraph.id, outcome),
                         "Duplicate output presentation");
                 return;
             }
@@ -391,18 +395,19 @@ namespace origo::viewer
         }
     }
 
-    render::ScenePollResult& ViewerProfile::Poll(render::SceneSession& session,
-                                                 p::HostSpan* delivery)
+    void ViewerProfile::Collect(const render::ScenePollResult& batch, p::HostSpan* delivery)
     {
-        session.PollInto(m_Buffer);
+        if (!Enabled() && !Pending())
+        {
+            return;
+        }
         const auto start = delivery ? CollectionTime() : 0;
-        Receive(m_Buffer);
+        Receive(batch);
         CollectGpu();
         if (delivery)
         {
             delivery->nanoseconds += CollectionTime() - start;
             ++delivery->calls;
         }
-        return m_Buffer;
     }
 }

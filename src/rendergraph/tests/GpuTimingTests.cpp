@@ -147,13 +147,16 @@ namespace
             ++f.preambles;
             return {};
         };
-        auto batch =
-            std::get<ExecutionBatch>(RecordOffscreen(plan, f.device, imports, {},
-                                                     RecordingOptions{.preamble = preamble,
-                                                                      .capturePool = &captures,
-                                                                      .captures = requests,
-                                                                      .timing = &timing}));
-        auto output = std::get<SubmittedGraph>(batch.Submit());
+        CommandCounts counts;
+        f.observation.commands = &counts;
+        auto batch = std::get<ExecutionBatch>(
+            RecordOffscreen(plan, f.device, imports, {},
+                            RecordingOptions{.preamble = preamble,
+                                             .capturePool = &captures,
+                                             .captures = requests,
+                                             .timing = &timing,
+                                             .observation = &f.observation}));
+        auto output = std::get<SubmittedGraph>(batch.Submit(&f.observation));
         f.fixture.Complete(output.point);
         auto sample = f.pool.Poll();
         const auto trace = f.fixture.GetCommandTrace();
@@ -163,6 +166,16 @@ namespace
                     trace.rfind("copy ") > trace.find("1 begin end 2 ") &&
                     trace.ends_with("3 resolve submit read ") && f.fixture.GetSubmitAttempts() == 1,
                 "captures must surround the timed body inside one graph: " + trace);
+        Require(f.observation.result.point == output.point.GetValue(),
+                "expected a submitted observation before preflight rejection");
+        const auto invalid =
+            RecordOffscreen(plan, f.device, imports, {},
+                            RecordingOptions{.captures = requests, .observation = &f.observation});
+        Require(std::holds_alternative<rhi::RhiError>(invalid) &&
+                    f.observation.result.status == ExecutionStatus::None &&
+                    f.observation.result.key == ExecutionKey{} && !f.observation.result.point &&
+                    !counts.passes && !counts.resolvedBarriers,
+                "capture preflight rejection retained a previous observation");
     }
 
     void TestAdmission()
@@ -288,6 +301,42 @@ namespace
                 "a reused page must not starve an older submitted result");
     }
 
+    void TestQueryFailure()
+    {
+        Fixture f;
+        auto batch = f.Batch();
+        const auto point = std::get<SubmittedGraph>(batch.Submit()).point;
+        f.fixture.FailNextQuery(rhi::RhiErrorKind::Backend);
+        Require(!f.pool.Poll() && f.pool.Pending() == 1 && !f.pool.Poll() &&
+                    !f.fixture.GetWaitAttempts() &&
+                    f.fixture.GetCommandTrace().find("read") == std::string::npos &&
+                    std::holds_alternative<rhi::RhiError>(f.Record(f.request)) &&
+                    f.request.decision.issue == TimingIssue::Busy,
+                "a recoverable query error must keep the unfinished page reserved");
+        f.fixture.Complete(point);
+        const auto result = f.pool.Poll();
+        Require(result && !result->error && result->point->GetValue() == point.GetValue() &&
+                    result->ticks.size() == kMarkerCount && !f.pool.Pending() && !f.pool.Poll(),
+                "retry must deliver the original recording exactly once");
+        auto next = f.Batch();
+        Require(!next.Cancel() && !f.fixture.HasBackendViolations(),
+                "a recovered query quarantined the page");
+    }
+
+    void TestTerminalQuery(rhi::RhiErrorKind kind)
+    {
+        Fixture f;
+        auto batch = f.Batch();
+        const auto point = std::get<SubmittedGraph>(batch.Submit()).point;
+        f.fixture.FailNextQuery(kind);
+        const auto result = f.pool.Poll();
+        Require(result && result->point->GetValue() == point.GetValue() && result->error == kind &&
+                    result->ticks.empty() && !f.pool.Pending() && !f.pool.Poll() &&
+                    f.fixture.GetCommandTrace().find("read") == std::string::npos &&
+                    std::holds_alternative<rhi::RhiError>(f.Record(f.request)),
+                "a terminal query must isolate the page and settle once without reading it");
+    }
+
     void TestReadFailure()
     {
         Fixture f;
@@ -376,6 +425,9 @@ int main()
 try
 {
     TestIntervals();
+    TestQueryFailure();
+    TestTerminalQuery(rhi::RhiErrorKind::DeviceLost);
+    TestTerminalQuery(rhi::RhiErrorKind::ExecutionUnknown);
     TestCaptureOrder();
     TestAdmission();
     TestDeliveryOrder();

@@ -163,29 +163,40 @@ namespace origo::viewer
 
     void WindowOutput::Settle()
     {
+        std::optional<rhi::PresentStatus> status;
         try
         {
-            if (const auto status = m_Submission.Settle())
-            {
-                m_Last->presentation = status;
-                // A retry may succeed during shutdown, after the final window tick.
-                if (m_Report)
-                {
-                    m_Report(*m_Last);
-                }
-            }
+            status = m_Submission.Settle();
         }
         catch (...)
         {
             if (!IsPending())
             {
                 m_Color.reset();
+                // Failure while returning a cancelled image does not belong to m_Last.
+                if (m_Last && !m_SceneSequenceWithoutOutput)
+                {
+                    m_Last->presentationFailed = true;
+                    if (m_Report)
+                    {
+                        m_Report(*m_Last);
+                    }
+                }
             }
             throw;
         }
         if (!IsPending())
         {
             m_Color.reset();
+        }
+        if (status)
+        {
+            m_Last->presentation = status;
+            // A retry may succeed during shutdown, after the final window tick.
+            if (m_Report)
+            {
+                m_Report(*m_Last);
+            }
         }
     }
 }

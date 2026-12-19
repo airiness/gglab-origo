@@ -282,7 +282,12 @@ namespace origo::rendergraph
             auto status = queue.Query(*result.point);
             if (const auto* error = std::get_if<rhi::RhiError>(&status))
             {
-                // No completion proof. Never reset the page or read its contents.
+                // A failed probe proves neither completion nor loss of the submission.
+                // Keep the page leased until a later poll can establish completion.
+                if (!IsTerminal(error->kind))
+                {
+                    return {};
+                }
                 m_Fault = error->kind;
             }
             else if (std::get<rhi::CompletionStatus>(status) != rhi::CompletionStatus::Completed)

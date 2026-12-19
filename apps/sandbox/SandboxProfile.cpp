@@ -228,6 +228,7 @@ namespace origo::sandbox
         }
 
         void Collect();
+        void ReportOperation() const;
         void Advance(bool changed = false);
         void Apply(CaseColor color, rhi::Extent2D extent);
         void Export();
@@ -398,6 +399,16 @@ namespace origo::sandbox
         command = {};
     }
 
+    bool SandboxProfile::NeedsStartTime() const
+    {
+        // The operational start precedes the reuse wait. Apply the requests only after
+        // that wait, when the previous operation can be collected safely.
+        const auto& s = *m_State;
+        return s.command.kind == Command::Start ||
+               (!s.stop &&
+                (s.recording || s.nextMode || (s.Measuring() && s.command.kind != Command::Stop)));
+    }
+
     void SandboxProfile::Begin(CaseColor color, rhi::Extent2D extent, bool inspect,
                                uint64_t startNs)
     {
@@ -534,39 +545,53 @@ namespace origo::sandbox
                 s.firstMember = row.key.operation;
             }
         }
-        if (s.diagnostics)
+        if (skip)
         {
-            const auto published = s.inspection.Preview(s.last);
-            s.Emit({{"event", "operation"},
-                    {"run", s.ids.Run()},
-                    {"operation", row.key.operation},
-                    {"workload", row.Workload()},
-                    {"configuration", row.configuration},
-                    {"startNs", row.host->startNs},
-                    {"independent", row.sceneGraph.id.graph},
-                    {"point", row.sceneGraph.id.point},
-                    {"output", row.outputGraph.id.graph},
-                    {"outputPoint", row.outputGraph.id.point},
-                    {"retained", published.scene.plan != nullptr},
-                    {"draws", row.draws},
-                    {"valid", row.valid}});
+            s.ReportOperation();
         }
     }
 
-    void SandboxProfile::Presented(rhi::SyncPoint point, rhi::PresentStatus result)
+    void SandboxProfile::State::ReportOperation() const
+    {
+        if (!diagnostics)
+        {
+            return;
+        }
+        const auto published = inspection.Preview(last);
+        const auto& row = *published.sample;
+        Emit({{"event", "operation"},
+              {"run", ids.Run()},
+              {"operation", row.key.operation},
+              {"workload", row.Workload()},
+              {"configuration", row.configuration},
+              {"startNs", row.host->startNs},
+              {"independent", row.sceneGraph.id.graph},
+              {"point", row.sceneGraph.id.point},
+              {"output", row.outputGraph.id.graph},
+              {"outputPoint", row.outputGraph.id.point},
+              {"retained", published.scene.plan != nullptr},
+              {"draws", row.draws},
+              {"valid", row.Eligible()}});
+    }
+
+    void SandboxProfile::SettlePresentation(rhi::SyncPoint point,
+                                            std::optional<rhi::PresentStatus> result)
     {
         auto& s = *m_State;
         const auto* row = LastOperation();
         if (row && row->presentation == p::Presentation::Pending)
         {
-            const auto status = result == rhi::PresentStatus::Presented ? p::Presentation::Presented
-                                : result == rhi::PresentStatus::Suboptimal
-                                    ? p::Presentation::Suboptimal
-                                    : p::Presentation::OutOfDate;
+            const auto status =
+                !result                                    ? p::Presentation::Failed
+                : result == rhi::PresentStatus::Presented  ? p::Presentation::Presented
+                : result == rhi::PresentStatus::Suboptimal ? p::Presentation::Suboptimal
+                                                           : p::Presentation::OutOfDate;
             Require(s.device.GetGraphicsQueue().Owns(point) &&
                         row->outputGraph.id.point == point.GetValue() &&
                         s.history.Present(s.last, row->outputGraph.id, status),
                     "Stale presentation result");
+            // JSON construction and output must stay outside the submit-to-Present handoff.
+            s.ReportOperation();
         }
     }
 

@@ -24,8 +24,7 @@ namespace origo::viewer
     public:
         static constexpr size_t kWindowMembers = 300;
         static constexpr uint32_t kHistoryGroups = 32;
-        ViewerProfile(rhi::Device& device, render::RenderScene& scene,
-                      render::SceneSession& session, std::string_view mode,
+        ViewerProfile(rhi::Device& device, render::RenderScene& scene, std::string_view mode,
                       size_t members = kWindowMembers, size_t budgetBytes = kDefaultBudget,
                       uint32_t historyGroups = kHistoryGroups);
         ~ViewerProfile();
@@ -41,12 +40,12 @@ namespace origo::viewer
         void Imported(rhi::SyncPoint producer, uint64_t color);
         [[nodiscard]] profiling::Handle
         Finish(profiling::Presentation status = profiling::Presentation::NoOutput);
-        void Presented(uint64_t scene, uint64_t sequence, rhi::SyncPoint point,
-                       rhi::PresentStatus status);
+        // Only called for settled outputs. A failed Present has no native status.
+        void SettlePresentation(uint64_t scene, uint64_t sequence, rhi::SyncPoint point,
+                                std::optional<rhi::PresentStatus> status);
         void CollectGpu();
         void Receive(const render::ScenePollResult& result);
-        render::ScenePollResult& Poll(render::SceneSession& session,
-                                      profiling::HostSpan* delivery = nullptr);
+        void Collect(const render::ScenePollResult& batch, profiling::HostSpan* delivery = nullptr);
         void Skipped(rhi::AcquireStatus status);
         void ReuseWait(uint64_t point)
         {
@@ -104,7 +103,6 @@ namespace origo::viewer
         rendergraph::TimingTarget m_SceneTarget{}, m_OutputTarget{};
         rendergraph::TimingRequest m_SceneTiming;
         rendergraph::TimingRequest m_OutputTiming;
-        render::ScenePollResult m_Buffer;
         std::array<Match, kOutstanding> m_Matches{};
         Match m_Current;
         render::SceneRasterStats m_Raster{};

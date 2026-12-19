@@ -56,6 +56,7 @@ def check(root):
             "late presentation rewrote a member")
     reject(output, lambda d: d["members"][0].update(producerPoint="1"))
     reject(output, lambda d: d["members"][0].update(presentation="presented"))
+    reject(output, lambda d: d["members"][1].update(presentation="failed"))
     reject(output, lambda d: d["header"].update(requireSceneTime=True))
     reject(output, lambda d: d["members"][0].update(attempt="cancelled"))
     graph = read("independent", "independent-graph", "complete", True)

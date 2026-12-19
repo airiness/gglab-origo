@@ -246,16 +246,18 @@ namespace origo::viewer
 
             render::SceneSettlement Poll()
             {
-#if ORIGO_VIEWER_PROFILING
-                if (profile)
+                const auto observe = [this]([[maybe_unused]] const render::ScenePollResult& batch)
                 {
-                    return DispatchObservations(std::move(profile->Poll(*session)), &history,
-                                                [](auto&&)
-                                                { throw std::runtime_error("Unexpected probe"); });
-                }
+#if ORIGO_VIEWER_PROFILING
+                    if (profile)
+                    {
+                        profile->Collect(batch);
+                    }
 #endif
-                return DispatchObservations(session->Poll(), &history, [](auto&&)
-                                            { throw std::runtime_error("Unexpected probe"); });
+                };
+                return PollObservations(
+                    *session, observations, &history,
+                    [](auto&&) { throw std::runtime_error("Unexpected probe"); }, observe);
             }
 
             TimedView Submit(CourtyardShot shot, Status status, bool skip = false)
@@ -382,6 +384,7 @@ namespace origo::viewer
             const render::GeometryWorkRequest request{
                 .inspection = render::GeometryWorkInspection::Detailed, .capacity = 0};
             std::unique_ptr<render::SceneSession> session;
+            render::ScenePollResult observations = session->CreatePollBuffer();
             WorkHistory history;
 #if ORIGO_VIEWER_PROFILING
             std::unique_ptr<ViewerProfile> profile;
@@ -451,12 +454,130 @@ namespace origo::viewer
                     "Retried output lost the Detailed delivery");
         }
 
+#if ORIGO_VIEWER_PROFILING
+        void CheckFailedPresentRetry(const render::SceneShaderArtifacts& shaders)
+        {
+            ObservationSequence run(shaders);
+            ViewerProfile profile(run.device, run.scene.GetScene(), "graph");
+            size_t reports = 0;
+            WindowOutput output(
+                run.device, run.swapchain,
+                [&](const OutputSubmission& submission)
+                {
+                    ++reports;
+                    Require(submission.presentationFailed && !submission.presentation,
+                            "Failed presentation reported as displayed");
+                    profile.SettlePresentation(submission.scene, submission.sceneSequence,
+                                               submission.point, submission.presentation);
+                });
+            const auto view = OrbitCamera::ForCourtyardShot(CourtyardShot::Overview)
+                                  .GetView(kCourtyardShotExtent);
+            profile.Begin();
+            auto frame = Take(run.session->SubmitView({.view = view}, profile.Scene()));
+            profile.Submitted(frame, view, {});
+            run.fixture.RejectNextPresent();
+            output.Render(*run.session, std::move(frame), false, nullptr, nullptr, nullptr,
+                          profile.Output(), profile.Timing());
+            const auto& submitted = *output.GetLastSubmission();
+            profile.Imported(submitted.scenePoint, submitted.colorRevision);
+            const auto handle = profile.Finish(profiling::Presentation::Pending);
+            profile.Select("off");
+            run.fixture.Complete(submitted.point);
+            profile.CollectGpu();
+            const auto* row = profile.Records().Find(handle);
+            Require(!reports && output.IsPending() && row && row->Pending(),
+                    "Refusal ended a retryable presentation");
+            run.fixture.FailNextPresent();
+            bool failed = false;
+            try
+            {
+                output.Settle();
+            }
+            catch (const std::runtime_error& error)
+            {
+                failed =
+                    std::string_view(error.what()).find("fake present") != std::string_view::npos;
+            }
+            output.Settle();
+            Require(run.session->Close().canDestroy && !run.fixture.HasBackendViolations(),
+                    "Present failure leaked an image or scene");
+            Require(failed && reports == 1 && !output.IsPending() && !profile.Pending() &&
+                        row->presentation == profiling::Presentation::Failed && !row->Eligible() &&
+                        row->outputGraph.id.point == submitted.point.GetValue(),
+                    "Failed presentation retry left the original measurement unsettled");
+        }
+
+        void CheckObservationPolicy(const render::SceneShaderArtifacts& shaders)
+        {
+            enum class Recording
+            {
+                Absent,
+                Off,
+                On,
+                Stopped
+            };
+            for (const auto mode :
+                 {Recording::Absent, Recording::Off, Recording::On, Recording::Stopped})
+            {
+                ObservationSequence run(shaders);
+                if (mode != Recording::Absent)
+                {
+                    run.profile = std::make_unique<ViewerProfile>(
+                        run.device, run.scene.GetScene(), mode == Recording::Off ? "off" : "all");
+                }
+                bool consistent = true;
+                for (const size_t failures : {1u, 2u})
+                {
+                    if (mode == Recording::Stopped)
+                    {
+                        run.profile->Select("all");
+                    }
+                    const auto frame = run.Submit(CourtyardShot::Overview, Status::Submitted);
+                    if (mode == Recording::Stopped)
+                    {
+                        run.profile->Select("off");
+                    }
+                    run.fixture.Complete(*frame.output.point);
+                    rhi::test::AllocationCounts counts;
+                    const auto result = [&]
+                    {
+                        rhi::test::AllocationCounter counter(
+                            run.fixture, frame.output.point->GetValue(), counts);
+                        counter.FailNextAllocationOfSize(
+                            sizeof(render::GeometryWorkItem) * kCourtyardMapCapacity, failures);
+                        const auto settlement = run.Poll();
+                        consistent &= !counter.RemainingFailures();
+                        return settlement;
+                    }();
+                    const auto& latest = run.history.GetLatest();
+                    consistent &=
+                        !result.diagnostic && !result.geometryWorkPending &&
+                        !run.history.PendingCount() && latest &&
+                        latest->result.publication.sequence == frame.receipt.sequence &&
+                        (failures == 1 ? std::holds_alternative<render::GeometryWorkDetails>(
+                                             latest->result.value)
+                                       : std::holds_alternative<render::GeometryWorkFailure>(
+                                             latest->result.value)) &&
+                        (!run.profile || !run.profile->Pending());
+                    if (result.geometryWorkPending)
+                    {
+                        run.Poll();
+                    }
+                }
+                Require(run.session->Close().canDestroy && !run.fixture.HasBackendViolations(),
+                        "Observation settlement leaked pending work");
+                Require(consistent, "Recording changed the Detailed allocation retry policy");
+            }
+        }
+#endif
+
         enum class Delivery
         {
             Valid,
             Orphan,
             WrongCamera,
             Rejected,
+            ObserverRejected,
             ProbeRejected
         };
 
@@ -470,7 +591,7 @@ namespace origo::viewer
         {
             ObservationSequence run(shaders, fault == Delivery::Rejected ? RejectFirst : nullptr);
 #if ORIGO_VIEWER_PROFILING
-            ViewerProfile profile(run.device, run.scene.GetScene(), *run.session, "graph");
+            ViewerProfile profile(run.device, run.scene.GetScene(), "graph");
 #endif
             const auto view = OrbitCamera::ForCourtyardShot(CourtyardShot::Overview)
                                   .GetView(kCourtyardShotExtent);
@@ -562,7 +683,8 @@ namespace origo::viewer
                         run.fixture, run.fixture.GetLastSubmittedValue(), counts);
                     counter.FailNextAllocationOfSize(sizeof(render::GeometryWorkItem) *
                                                      kCourtyardMapCapacity);
-                    return run.Poll();
+                    // The unbuffered Render API still retries the whole batch.
+                    return run.session->Poll().settlement;
                 }();
                 Require(retry.diagnostic &&
                             retry.diagnostic->kind == render::SceneSessionErrorKind::Retry &&
@@ -574,22 +696,25 @@ namespace origo::viewer
             size_t probes = 0;
             try
             {
+                const auto observe = [&]([[maybe_unused]] const render::ScenePollResult& batch)
+                {
 #if ORIGO_VIEWER_PROFILING
-                auto& batch = profile.Poll(*run.session);
-#else
-                auto batch = run.session->Poll();
+                    profile.Collect(batch);
 #endif
-                DispatchObservations(std::move(batch), &run.history,
-                                     [&](const auto& probe)
-                                     {
-                                         Require(probe.publication.sequence == 1 &&
-                                                     probe.request.instance == selected.id &&
-                                                     Take(probe.value).material == material,
-                                                 "Incorrect independent probe");
-                                         ++probes;
-                                         Require(fault != Delivery::ProbeRejected,
-                                                 "Rejected probe");
-                                     });
+                    Require(fault != Delivery::ObserverRejected, "Rejected observation batch");
+                };
+                PollObservations(
+                    *run.session, run.observations, &run.history,
+                    [&](const auto& probe)
+                    {
+                        Require(probe.publication.sequence == 1 &&
+                                    probe.request.instance == selected.id &&
+                                    Take(probe.value).material == material,
+                                "Incorrect independent probe");
+                        ++probes;
+                        Require(fault != Delivery::ProbeRejected, "Rejected probe");
+                    },
+                    observe);
             }
             catch (const std::runtime_error& e)
             {
@@ -601,6 +726,8 @@ namespace origo::viewer
                     (fault == Delivery::WrongCamera &&
                      message == "Mismatched geometry work contents #1") ||
                     (fault == Delivery::Rejected && message == "Rejected first observation") ||
+                    (fault == Delivery::ObserverRejected &&
+                     message == "Rejected observation batch") ||
                     (fault == Delivery::ProbeRejected && message == "Rejected probe");
                 Require(rejected, "Incorrect delivery exception");
             }
@@ -638,9 +765,8 @@ namespace origo::viewer
             ObservationSequence run(shaders);
 #if ORIGO_VIEWER_PROFILING
             // Only one visible operation. C must evict B before its work arrives.
-            run.profile =
-                std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), *run.session,
-                                                "graph", 0, ViewerProfile::kDefaultBudget, 1);
+            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), "graph",
+                                                          0, ViewerProfile::kDefaultBudget, 1);
             auto& records = run.profile->Records();
             auto& selection =
                 run.inspection.emplace(records, devtools::GraphBudget{3, 8 * 1024 * 1024});
@@ -773,8 +899,7 @@ namespace origo::viewer
                 }
             } clock;
             ObservationSequence run(shaders);
-            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(),
-                                                          *run.session, "cpu");
+            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), "cpu");
             auto& records = run.profile->Records();
             auto& timing = run.timingHistory;
             timing = WindowTiming({&clock, FakeClock::Read, 1'000'000'000});
@@ -865,8 +990,8 @@ namespace origo::viewer
             const auto exercise = [&](bool read)
             {
                 ObservationSequence run(shaders);
-                run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(),
-                                                              *run.session, "all");
+                run.profile =
+                    std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), "all");
                 if (read)
                 {
                     run.inspection.emplace(run.profile->Records(),
@@ -937,8 +1062,7 @@ namespace origo::viewer
         void CheckIndependentBudgets(const render::SceneShaderArtifacts& shaders)
         {
             ObservationSequence run(shaders);
-            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(),
-                                                          *run.session, "all");
+            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), "all");
             // Deliver work but withhold the GPU poll, keeping both pairs of pages occupied.
             for (size_t i = 0; i < kFrameSlots; ++i)
             {
@@ -966,8 +1090,7 @@ namespace origo::viewer
         void CheckProfileSwitches(const render::SceneShaderArtifacts& shaders)
         {
             ObservationSequence run(shaders);
-            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(),
-                                                          *run.session, "off");
+            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), "off");
             auto& records = run.profile->Records();
             const auto unobserved = run.Submit(CourtyardShot::Overview, Status::Submitted);
             run.profile->Select("all");
@@ -1046,8 +1169,7 @@ namespace origo::viewer
                         "CPU switches were coupled");
             }
             run.profile.reset();
-            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(),
-                                                          *run.session, "cpu");
+            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), "cpu");
             const auto next = run.Submit(CourtyardShot::Reverse, Status::Submitted);
             run.fixture.Complete(*next.output.point);
             static_cast<void>(run.Poll());
@@ -1108,8 +1230,7 @@ namespace origo::viewer
         {
             ObservationSequence run(shaders);
 #if ORIGO_VIEWER_PROFILING
-            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(),
-                                                          *run.session, "all");
+            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), "all");
 #endif
             const auto frame = run.Submit(CourtyardShot::Overview, Status::Submitted);
             run.fixture.FailReadback(run.fixture.GetReadbackIds().front(),
@@ -1158,7 +1279,7 @@ namespace origo::viewer
             };
             const render::GeometryWorkRequest work{.capacity = 0};
 #if ORIGO_VIEWER_PROFILING
-            ViewerProfile profile(device, scene.GetScene(), *session, "all");
+            ViewerProfile profile(device, scene.GetScene(), "all");
             auto& history = profile.Records();
             devtools::ProfileInspection inspection(history, {5, 8 * 1024 * 1024});
 #endif
@@ -1281,7 +1402,8 @@ namespace origo::viewer
             const auto delivered = session->Poll();
 #if ORIGO_VIEWER_PROFILING
             const auto& submitted = *output.GetLastSubmission();
-            profile.Presented(c.sceneId, c.sequence, submitted.point, *submitted.presentation);
+            profile.SettlePresentation(c.sceneId, c.sequence, submitted.point,
+                                       submitted.presentation);
             profile.Select("off");
             profile.Receive(delivered);
 #endif
@@ -1466,6 +1588,8 @@ try
     origo::viewer::CheckDeferredObservations(shaders.GetArtifacts());
 #if ORIGO_VIEWER_PROFILING
     origo::viewer::CheckProfileSwitches(shaders.GetArtifacts());
+    origo::viewer::CheckObservationPolicy(shaders.GetArtifacts());
+    origo::viewer::CheckFailedPresentRetry(shaders.GetArtifacts());
     origo::viewer::CheckHostTiming(shaders.GetArtifacts());
     origo::viewer::CheckReaderIsolation(shaders.GetArtifacts());
     origo::viewer::CheckIndependentBudgets(shaders.GetArtifacts());
@@ -1475,7 +1599,7 @@ try
     origo::viewer::CheckFollowedItem();
     origo::viewer::CheckForeignDelivery(shaders.GetArtifacts());
     for (auto fault : {Delivery::Valid, Delivery::Orphan, Delivery::WrongCamera, Delivery::Rejected,
-                       Delivery::ProbeRejected})
+                       Delivery::ObserverRejected, Delivery::ProbeRejected})
     {
         for (bool closing : {false, true})
         {

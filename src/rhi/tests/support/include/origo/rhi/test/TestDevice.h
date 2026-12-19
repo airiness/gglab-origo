@@ -53,6 +53,7 @@ namespace origo::rhi::test
         void RejectNextSubmit();
         void RejectSubmitAfter(size_t precedingAttempts);
         void RejectNextPresent();
+        void FailNextPresent();
         void SkipNextAcquire(AcquireStatus status);
         void MakeNextAcquireSuboptimal();
         void MakeNextPresentSuboptimal();

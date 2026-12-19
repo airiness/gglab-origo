@@ -318,7 +318,8 @@ def verify(document):
                     any(g["state"] == "pending-at-cutoff" for g in (scene, output, work)))
         missing += ((require_scene and ns is None) or (require_output and out is None)
                     or (header["requireWork"] and not has_work))
-        if not row["valid"] or work["state"] in ("failed-validation", "invalid-identity"):
+        if (not row["valid"] or row["presentation"] == "failed"
+                or work["state"] in ("failed-validation", "invalid-identity")):
             excluded += 1
             continue
         if row["scopes"] and number(row["ticksPerSecond"]):

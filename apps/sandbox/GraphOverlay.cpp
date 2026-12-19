@@ -208,7 +208,7 @@ namespace origo::sandbox
             return SettleWindow(swapchain);
         }
 #if ORIGO_SANDBOX_PROFILING
-        if (profile)
+        if (profile && profile->NeedsStartTime())
         {
             startNs = SandboxProfile::NowNs();
         }
@@ -345,13 +345,15 @@ namespace origo::sandbox
             return Take(std::move(result));
         }
         const auto frame = std::exchange(presenting, std::nullopt);
-        auto status = Take(std::move(result));
 #if ORIGO_SANDBOX_PROFILING
-        if (profile && frame && status)
+        if (profile && frame)
         {
-            profile->Presented(lastSubmission->outputPoint, *status);
+            const auto* status = std::get_if<std::optional<rhi::PresentStatus>>(&result);
+            profile->SettlePresentation(lastSubmission->outputPoint,
+                                        status ? *status : std::nullopt);
         }
 #endif
+        auto status = Take(std::move(result));
         if (!frame || !status || *status == rhi::PresentStatus::OutOfDate)
         {
             return status;

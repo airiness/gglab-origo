@@ -31,8 +31,10 @@ namespace origo::viewer
     {
         namespace rg = rendergraph;
         using Clock = std::chrono::steady_clock;
-        struct Measurement
+        struct BenchmarkRun
         {
+            // Reserve the same delivery storage before warmup in every recording mode.
+            render::ScenePollResult observations;
 #if ORIGO_VIEWER_PROFILING
             std::unique_ptr<ViewerProfile> profile;
             std::unique_ptr<profiling::MeasurementWindow> window;
@@ -74,20 +76,25 @@ namespace origo::viewer
 
         render::SceneSettlement Collect(render::SceneSession& session,
                                         std::vector<render::SceneProbeResult>& probes,
-                                        WorkHistory* work = nullptr,
-                                        [[maybe_unused]] Measurement* measurement = nullptr)
+                                        WorkHistory* work = nullptr, BenchmarkRun* run = nullptr)
         {
             const auto receive = [&](auto&& probe) { probes.push_back(std::move(probe)); };
             auto settlement = [&]
             {
-#if ORIGO_VIEWER_PROFILING
-                if (measurement && measurement->profile)
+                if (!run)
                 {
-                    return DispatchObservations(std::move(measurement->profile->Poll(session)),
-                                                work, receive);
+                    return DispatchObservations(session.Poll(), work, receive);
                 }
+                const auto observe = [run]([[maybe_unused]] const render::ScenePollResult& batch)
+                {
+#if ORIGO_VIEWER_PROFILING
+                    if (run->profile)
+                    {
+                        run->profile->Collect(batch);
+                    }
 #endif
-                return DispatchObservations(session.Poll(), work, receive);
+                };
+                return PollObservations(session, run->observations, work, receive, observe);
             }();
             if (settlement.diagnostic && settlement.diagnostic->kind == ErrorKind::Terminal)
             {
@@ -98,7 +105,7 @@ namespace origo::viewer
 
         render::SceneCloseResult FinishSession(render::SceneSession& session, rhi::Queue& queue,
                                                std::exception_ptr& failure, WorkHistory* work,
-                                               Measurement* measurement = nullptr)
+                                               BenchmarkRun* run = nullptr)
         try
         {
             const auto deadline = Clock::now() + kTimeout;
@@ -137,7 +144,7 @@ namespace origo::viewer
                 try
                 {
                     std::vector<render::SceneProbeResult> late;
-                    Collect(session, late, work, measurement);
+                    Collect(session, late, work, run);
                     core::Require(late.empty(),
                                   "A required scene probe was only collected during close");
                 }
@@ -857,28 +864,31 @@ namespace origo::viewer
         void RunCheckedScene(rhi::Device& device, render::RenderScene& scene,
                              const render::SceneShaderArtifacts& shaders, Check check,
                              render::GeometryWorkBudget budget = {}, WorkHistory* history = nullptr,
-                             Measurement* measurement = nullptr)
+                             BenchmarkRun* run = nullptr)
         {
             auto session = Take(render::SceneSession::Create(device, scene, shaders,
                                                              kViewerGeometryStorageBytes, budget));
             std::exception_ptr failure;
             try
             {
+                if (run)
+                {
+                    run->observations = session->CreatePollBuffer();
+                }
                 check(*session);
             }
             catch (...)
             {
                 failure = std::current_exception();
 #if ORIGO_VIEWER_PROFILING
-                if (measurement && measurement->profile)
+                if (run && run->profile)
                 {
-                    static_cast<void>(
-                        measurement->profile->Finish(profiling::Presentation::Failed));
+                    static_cast<void>(run->profile->Finish(profiling::Presentation::Failed));
                 }
 #endif
             }
             const auto closed =
-                FinishSession(*session, device.GetGraphicsQueue(), failure, history, measurement);
+                FinishSession(*session, device.GetGraphicsQueue(), failure, history, run);
             session.reset();
             if (closed.status == render::SceneCloseStatus::Faulted)
             {
@@ -937,7 +947,7 @@ namespace origo::viewer
         }
 
         void CollectCourtyardWork(render::SceneSession& session, WorkHistory& history,
-                                  Measurement* measurement = nullptr)
+                                  BenchmarkRun* run = nullptr)
         {
             std::vector<render::SceneProbeResult> probes;
             const auto deadline = Clock::now() + kTimeout;
@@ -945,13 +955,13 @@ namespace origo::viewer
             for (;;)
             {
 #if ORIGO_VIEWER_PROFILING
-                if (measurement && measurement->window)
+                if (run && run->window)
                 {
                     // Seal an expired window before collecting results from the final wait.
-                    measurement->window->Collect(Measurement::Now());
+                    run->window->Collect(BenchmarkRun::Now());
                 }
 #endif
-                if (!Collect(session, probes, &history, measurement).geometryWorkPending ||
+                if (!Collect(session, probes, &history, run).geometryWorkPending ||
                     Clock::now() >= deadline)
                 {
                     break;
@@ -972,7 +982,7 @@ namespace origo::viewer
                                  render::SceneViewReceipt& frame, OutputSlot& slot,
                                  const rhi::TextureDesc& desc, rg::ExecutionObservation* execution,
                                  rg::TimingRequest* timing,
-                                 [[maybe_unused]] Measurement* measurement)
+                                 [[maybe_unused]] BenchmarkRun& benchmark)
         {
             rg::Graph graph;
             const auto texture = graph.ImportTexture(desc.debugName, slot.texture.GetHandle(), desc,
@@ -993,13 +1003,13 @@ namespace origo::viewer
             std::vector<rg::RecordedReadback> readbacks;
             std::vector<rg::CaptureReadback> captures;
 #if ORIGO_VIEWER_PROFILING
-            if (measurement)
+            if (benchmark.profile)
             {
                 const auto& ranges =
                     plan.GetResources()[composite.sceneColor.resource].initial.ranges;
                 core::Require(ranges.size() == 1 && ranges.front().contentRevision,
                               "Missing imported color");
-                measurement->profile->Imported(*producer, *ranges.front().contentRevision);
+                benchmark.profile->Imported(*producer, *ranges.front().contentRevision);
             }
 #endif
             auto batch = Take(rg::RecordOffscreen(
@@ -1037,7 +1047,7 @@ namespace origo::viewer
         BatchResult RunBatch(rhi::Device& device, render::SceneSession& session,
                              const render::SceneViewRequest& request, WorkHistory& history,
                              std::span<OutputSlot> slots, const rhi::TextureDesc& desc,
-                             uint32_t count, Measurement* measurement, uint32_t pollInterval)
+                             uint32_t count, BenchmarkRun& run, uint32_t pollInterval)
         {
             auto& queue = device.GetGraphicsQueue();
             std::vector<render::SceneProbeResult> probes;
@@ -1054,14 +1064,14 @@ namespace origo::viewer
                 rg::ExecutionObservation* output = nullptr;
                 rg::TimingRequest* timing = nullptr;
 #if ORIGO_VIEWER_PROFILING
-                auto* profile = measurement ? measurement->profile.get() : nullptr;
+                auto* profile = run.profile.get();
                 if (profile)
                 {
-                    if (measurement->coverage && i >= BenchmarkCoverage::kHistory)
+                    if (run.coverage && i >= BenchmarkCoverage::kHistory)
                     {
-                        measurement->coverage->Checkpoint(profile->Records(), i);
+                        run.coverage->Checkpoint(profile->Records(), i);
                     }
-                    if (measurement->window && measurement->window->Collect(Measurement::Now()))
+                    if (run.window && run.window->Collect(BenchmarkRun::Now()))
                     {
                         break;
                     }
@@ -1105,7 +1115,7 @@ namespace origo::viewer
 #endif
                         return render::SceneSettlement{};
                     }
-                    return Collect(session, probes, &history, measurement);
+                    return Collect(session, probes, &history, &run);
                 }();
                 if (settlement.diagnostic)
                 {
@@ -1139,17 +1149,16 @@ namespace origo::viewer
                     ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
                                         profile->OutputScope());
 #endif
-                    return Composite(device, session, frame, slot, desc, output, timing,
-                                     measurement);
+                    return Composite(device, session, frame, slot, desc, output, timing, run);
                 }();
 #if ORIGO_VIEWER_PROFILING
                 if (profile)
                 {
                     const auto handle = profile->Finish(profiling::Presentation::Offscreen);
-                    if (measurement->window)
+                    if (run.window)
                     {
-                        measurement->window->Observe(handle);
-                        measurement->window->Collect(Measurement::Now());
+                        run.window->Observe(handle);
+                        run.window->Collect(BenchmarkRun::Now());
                     }
                 }
 #endif
@@ -1182,7 +1191,7 @@ namespace origo::viewer
                 Wait(queue, *slots[(result.composites - 1) % slots.size()].state.GetLastUse());
                 result.completedNs = elapsed();
             }
-            CollectCourtyardWork(session, history, measurement);
+            CollectCourtyardWork(session, history, &run);
             result.collectedNs = elapsed();
             core::Require(probes.empty(), "Unexpected courtyard probes");
             return result;
@@ -1410,32 +1419,31 @@ namespace origo::viewer
         static_assert(std::size(slots) == kFrameSlots);
         WorkHistory history(device.GetGraphicsQueue(), false, CheckCourtyardWork);
         BatchResult batch;
-        Measurement measurement;
-        auto* active = benchmark.mode.empty() ? nullptr : &measurement;
+        BenchmarkRun run;
         const auto budget = options.Budget();
         RunCheckedScene(
             device, scene.GetScene(), shaders,
             [&](render::SceneSession& session)
             {
 #if ORIGO_VIEWER_PROFILING
-                if (active && benchmark.report.empty())
+                if (!benchmark.mode.empty() && benchmark.report.empty())
                 {
-                    measurement.profile = std::make_unique<ViewerProfile>(
-                        device, scene.GetScene(), session, "off", 0, ViewerProfile::kDefaultBudget,
-                        BenchmarkCoverage::kHistory);
-                    BenchmarkCoverage::Configure(*measurement.profile, benchmark.mode);
+                    run.profile = std::make_unique<ViewerProfile>(device, scene.GetScene(), "off",
+                                                                  0, ViewerProfile::kDefaultBudget,
+                                                                  BenchmarkCoverage::kHistory);
+                    BenchmarkCoverage::Configure(*run.profile, benchmark.mode);
                 }
-                else if (active)
+                else if (!benchmark.mode.empty())
                 {
-                    measurement.profile = std::make_unique<ViewerProfile>(
-                        device, scene.GetScene(), session, benchmark.mode, benchmark.frames,
+                    run.profile = std::make_unique<ViewerProfile>(
+                        device, scene.GetScene(), benchmark.mode, benchmark.frames,
                         benchmark.budgetBytes.value_or(ViewerProfile::kDefaultBudget));
                     const auto count = static_cast<size_t>(benchmark.frames) + benchmark.warmup;
                     const auto deadline = benchmark.deadlineMs
-                                              ? Measurement::Now() + *benchmark.deadlineMs
+                                              ? BenchmarkRun::Now() + *benchmark.deadlineMs
                                               : UINT64_MAX;
-                    measurement.window = std::make_unique<profiling::MeasurementWindow>(
-                        measurement.profile->Records(),
+                    run.window = std::make_unique<profiling::MeasurementWindow>(
+                        run.profile->Records(),
                         profiling::WindowPlan{benchmark.frames, benchmark.warmup, count, deadline,
                                               profiling::Anchor::Scene, benchmark.mode != "cpu",
                                               benchmark.mode != "cpu",
@@ -1443,34 +1451,34 @@ namespace origo::viewer
                 }
 #endif
                 const auto interval = options.pollInterval.value_or(1);
-                RunBatch(device, session, request, history, slots, desc, benchmark.warmup, active,
+                RunBatch(device, session, request, history, slots, desc, benchmark.warmup, run,
                          interval);
 #if ORIGO_VIEWER_PROFILING
-                if (active && !measurement.window)
+                if (run.profile && !run.window)
                 {
-                    measurement.coverage.emplace();
+                    run.coverage.emplace();
                 }
 #endif
                 batch = RunBatch(device, session, request, history, slots, desc, benchmark.frames,
-                                 active, interval);
+                                 run, interval);
 #if ORIGO_VIEWER_PROFILING
-                if (measurement.coverage)
+                if (run.coverage)
                 {
-                    measurement.coverage->Finish(measurement.profile->Records(), benchmark.frames);
+                    run.coverage->Finish(run.profile->Records(), benchmark.frames);
                 }
-                if (measurement.window)
+                if (run.window)
                 {
-                    auto& window = *measurement.window;
-                    if (!window.Collect(Measurement::Now()))
+                    auto& window = *run.window;
+                    if (!window.Collect(BenchmarkRun::Now()))
                     {
                         window.Stop();
                     }
-                    core::Require(window.Report().data && !measurement.profile->Pending(),
+                    core::Require(window.Report().data && !run.profile->Pending(),
                                   "Unsettled measurement results");
                 }
 #endif
             },
-            budget, &history, active);
+            budget, &history, &run);
         auto record = DescribeView(view);
         record.update(
             {{"event", "courtyard-benchmark"},
@@ -1505,16 +1513,16 @@ namespace origo::viewer
              {"completedNs", batch.completedNs},
              {"collectedNs", batch.collectedNs}});
 #if ORIGO_VIEWER_PROFILING
-        if (measurement.coverage)
+        if (run.coverage)
         {
-            record["coverage"] = measurement.coverage->Describe(benchmark.mode);
+            record["coverage"] = run.coverage->Describe(benchmark.mode);
         }
 #endif
         Emit(record);
 #if ORIGO_VIEWER_PROFILING
-        if (measurement.window)
+        if (run.window)
         {
-            ExportProfile(*measurement.window, benchmark, deviceInfo, record);
+            ExportProfile(*run.window, benchmark, deviceInfo, record);
         }
 #endif
     }

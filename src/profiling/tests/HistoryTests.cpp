@@ -410,6 +410,33 @@ namespace
                 "Rank lookup confused a live slot, an excluded member or another run");
     }
 
+    void CheckFailedPresentation()
+    {
+        for (const bool delayed : {false, true})
+        {
+            History history(kRun, kGeneration, kBudget);
+            MeasurementWindow window(history, {1, 0, 1, 15, Anchor::Output});
+            auto item = Frame(1);
+            item.outputGraph.id = {4, 5, kRun + 2, 1, 1};
+            item.presentation = delayed ? Presentation::Pending : Presentation::Failed;
+            const auto handle = history.Append(item).value();
+            window.Observe(handle);
+            if (delayed)
+            {
+                Require(!window.Collect(1) &&
+                            history.Present(handle, item.outputGraph.id, Presentation::Failed) &&
+                            !history.Present(handle, item.outputGraph.id, Presentation::Presented),
+                        "presentation must settle exactly once");
+            }
+            Require(!history.Pending() && window.Collect(2), "failed presentation stayed pending");
+            const auto review = AnalyzeMeasurement(window);
+            Require(!review.Success() && !review.coverage.businessValid &&
+                        review.coverage.excluded == 1 && !review.sceneNs.count &&
+                        !review.snapshot->members.front().Eligible(),
+                    "failed presentation counted as a successful measurement");
+        }
+    }
+
     void CheckCutoff()
     {
         History history(kRun, kGeneration, kBudget);
@@ -620,6 +647,7 @@ try
     CheckIncremental(1000);
     CheckWindow();
     CheckRankLookup();
+    CheckFailedPresentation();
     CheckCutoff();
     CheckReservations();
     CheckPinTransfer();

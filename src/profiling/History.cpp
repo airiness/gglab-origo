@@ -7,7 +7,8 @@ namespace origo::profiling
 {
     bool Sample::Eligible() const noexcept
     {
-        return valid && work.state != Availability::FailedValidation &&
+        return valid && presentation != Presentation::Failed &&
+               work.state != Availability::FailedValidation &&
                work.state != Availability::InvalidIdentity;
     }
 

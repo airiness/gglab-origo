@@ -290,10 +290,69 @@ namespace origo::sandbox::tests
                           "cleanup presentation must keep the previous successful output record");
         }
 
+#if ORIGO_SANDBOX_PROFILING
+        static void CheckProfileSettlement(GraphOverlay& overlay, rhi::Swapchain& swapchain,
+                                           rhi::test::TestDevice& fixture, bool diagnostics)
+        {
+            auto& host = *overlay.m_Impl;
+            host.profile = std::make_unique<SandboxProfile>(host.device, diagnostics);
+            auto& profile = *host.profile;
+            profile.ToggleRecording();
+            fixture.RejectNextPresent();
+            rhi::test::AllocationCounts counts;
+            const auto outputValue = fixture.GetLastSubmittedValue() + 2;
+            {
+                rhi::test::AllocationCounter counter(fixture, outputValue, counts);
+                core::Require(!overlay.RenderWindow(swapchain), "Expected a presentation retry");
+            }
+            const auto* row = profile.LastOperation();
+            core::Require(row && row->presentation == profiling::Presentation::Pending &&
+                              row->outputGraph.id.point == outputValue && counts.beforeEnqueue &&
+                              !counts.afterEnqueue,
+                          "Profiling allocated between output submission and Present");
+            fixture.FailNextPresent();
+            bool failed = false;
+            try
+            {
+                static_cast<void>(overlay.SettleWindow(swapchain));
+            }
+            catch (const std::runtime_error& error)
+            {
+                failed =
+                    std::string_view(error.what()).find("fake present") != std::string_view::npos;
+            }
+            core::Require(
+                failed && !overlay.HasPendingWindowWork() && row == profile.LastOperation() &&
+                    row->presentation == profiling::Presentation::Failed && !row->Eligible(),
+                "Present failure did not settle the original Sandbox output");
+            fixture.Complete(host.lastSubmission->outputPoint);
+            const auto start = host.startNs;
+            profile.ToggleRecording();
+            for (int i = 0; i < 2; ++i)
+            {
+                core::Require(overlay.RenderWindow(swapchain) == rhi::PresentStatus::Presented &&
+                                  !profile.Pending() && !row->Pending() &&
+                                  profile.LastOperation() == row && host.startNs == start,
+                              "Stopping must drain existing work without starting a new clock");
+            }
+            profile.ToggleRecording();
+            core::Require(overlay.RenderWindow(swapchain) == rhi::PresentStatus::Presented &&
+                              profile.LastOperation() != row &&
+                              profile.LastOperation()->host->startNs > start &&
+                              !profile.LastOperation()->host->intervalNs,
+                          "Resumed recording inherited the stopped interval");
+            fixture.Complete(host.lastSubmission->outputPoint);
+            profile.Close();
+            host.profile.reset();
+        }
+#endif
+
         static int MenuContracts()
         {
             constexpr rhi::Extent2D extent{544, 336};
-            rhi::test::TestDevice fixture(kGraphOverlayBindings, true);
+            // Include the compact profiler's history geometry in the overlay vertex stream.
+            constexpr uint64_t kOverlayStorageBytes = 1024 * 1024;
+            rhi::test::TestDevice fixture(kGraphOverlayBindings, true, kOverlayStorageBytes);
             auto& device = fixture.GetDevice();
             const auto optional = CheckCaseBindings("Triangle", kDrawTriangleBindings, {1, 1},
                                                     device.GetBindlessInfo());
@@ -420,6 +479,8 @@ namespace origo::sandbox::tests
                                   settled->outputGraph.state == profiling::Availability::Available,
                               "Last graph timings were not collected at shutdown");
                 host.profile.reset();
+                CheckProfileSettlement(overlay, swapchain, fixture, true);
+                CheckProfileSettlement(overlay, swapchain, fixture, false);
 #endif
                 host.menu.requested = SandboxCase::Diagnostics;
                 host.menu.quadrants = true;

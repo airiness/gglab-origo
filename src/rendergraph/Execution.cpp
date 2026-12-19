@@ -198,6 +198,10 @@ namespace origo::rendergraph::detail
                 m_Counts = observation->commands;
 #endif
             }
+            if (!m_CapturePool && !requests.empty())
+            {
+                return Invalid("capture requests require a pool");
+            }
             std::vector<CopyObservation> observations;
             if (m_CapturePool)
             {
@@ -1691,22 +1695,18 @@ namespace origo::rendergraph
             {
                 options.skippedCapture->reset();
             }
-            if (!options.capturePool && !options.captures.empty())
-            {
-                return detail::Invalid("capture requests require a pool");
-            }
-            const auto record = [&](CapturePool* pool)
+            const auto record = [&](CapturePool* pool, std::span<const CaptureRequest> requests)
             {
                 return detail::Recorder(plan, device, options.transients, pool, swapchain, image)
-                    .Record(imports, callbacks, options.captures, options.preamble,
-                            options.observation, options.timing);
+                    .Record(imports, callbacks, requests, options.preamble, options.observation,
+                            options.timing);
             };
-            auto result = record(options.capturePool);
+            auto result = record(options.capturePool, options.captures);
             if (auto* error = std::get_if<CaptureDiagnostic>(&result);
                 error && options.skippedCapture)
             {
                 *options.skippedCapture = std::move(*error);
-                return record(nullptr);
+                return record(nullptr, {});
             }
             return result;
         }
