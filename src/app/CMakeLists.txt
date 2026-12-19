@@ -8,7 +8,7 @@ origo_source_tree(origo_app_entry .)
 
 set(appUiHeaders include/origo/app/ImGuiSession.h include/origo/app/WindowSubmission.h)
 set(appUiSources ImGuiSession.cpp WindowSubmission.cpp)
-if(NOT ORIGO_BUILD_VIEWER)
+if(NOT ORIGO_BUILD_VIEWER_WINDOW)
     origo_exclude_sources(include/origo/app/Window.h win32/Window.cpp ${appUiHeaders} ${appUiSources})
     return()
 endif()

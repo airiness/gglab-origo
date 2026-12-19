@@ -285,6 +285,78 @@ namespace
                 "An unpinned late delivery survived retirement");
     }
 
+    void CheckReaderCompetition(bool holdFirst, size_t pins, bool shortSnapshot = false)
+    {
+        constexpr WindowPlan plan{2, 1, 3, 10};
+        constexpr std::array<Entry, 1> dictionary{};
+        auto budget = kBudget;
+        budget.pins = pins;
+        budget.snapshotBytes = sizeof(Snapshot) + sizeof(Entry) + plan.members * sizeof(Sample) -
+                               (shortSnapshot ? 1 : 0);
+        History history(kRun, kGeneration, budget, dictionary);
+        auto original = Frame(1);
+        original.work = {Availability::Pending};
+        const auto selected = history.Append(original).value();
+        const auto before = history.Head();
+        const bool enough = pins >= plan.members + 1;
+        bool held = false;
+        if (holdFirst)
+        {
+            held = history.Hold(selected);
+            Require(held, "First selection rejected");
+        }
+        std::optional<MeasurementWindow> window;
+        try
+        {
+            window.emplace(history, plan);
+        }
+        catch (const std::invalid_argument&)
+        {
+            // A failed preflight must leave the original owner and in-flight work intact.
+        }
+        Require(window.has_value() == (!shortSnapshot && (enough || !holdFirst)) &&
+                    history.Head() == before && history.Pending() == 1,
+                "Window admission changed history before warmup");
+        if (!holdFirst)
+        {
+            held = history.Hold(selected);
+            Require(held == enough, "Hold stole or lost a measurement reservation");
+        }
+        Require(history.PinsAvailable() == pins - held - (window ? plan.members : 0),
+                "Incorrect shared pin charge");
+        if (window)
+        {
+            Require(window->State() == WindowState::Warmup, "Missing warmup");
+            for (uint64_t i = 2; i <= 4; ++i)
+            {
+                window->Observe(history.Append(Frame(i)).value());
+            }
+            Require(window->Collect(1) && window->Report().data->members.size() == plan.members &&
+                        window->Report().data->members.front().sequence == 3,
+                    "Competing reader changed the measured members");
+        }
+        else
+        {
+            Require(history.CanFreeze(plan.members) == !shortSnapshot,
+                    "A refused window consumed snapshot bytes");
+        }
+        Require(history.DeliverWork(selected, original.sceneGraph.id, Frame(1).work) &&
+                    !history.Pending(),
+                "Lost the pending delivery");
+        if (held)
+        {
+            Require(history.Find(selected) &&
+                        history.Find(selected)->work.state == Availability::Available,
+                    "Selection lost its own delivery");
+            history.Release(selected);
+        }
+        window.reset();
+        Require(history.PinsAvailable() == pins &&
+                    history.CanFreeze(plan.members) == !shortSnapshot,
+                "Readers leaked pin or snapshot capacity");
+        MeasurementWindow again(history, {shortSnapshot ? 1u : plan.members, 0, 2, 10});
+    }
+
     void CheckAnchors()
     {
         History history(kRun, kGeneration, kBudget);
@@ -315,6 +387,12 @@ try
     CheckWindow();
     CheckCutoff();
     CheckReservations();
+    for (bool holdFirst : {true, false})
+    {
+        CheckReaderCompetition(holdFirst, 3);
+        CheckReaderCompetition(holdFirst, 2);
+    }
+    CheckReaderCompetition(true, 3, true);
     CheckAnchors();
     return 0;
 }

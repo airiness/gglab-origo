@@ -1,0 +1,99 @@
+#pragma once
+
+#if ORIGO_VIEWER_PROFILING
+#include <origo/core/Require.h>
+#include <origo/profiling/History.h>
+
+#include <utility>
+
+namespace origo::viewer
+{
+    // One monotonic nanosecond clock for both the start axis and its pre-operation spans.
+    class WindowTiming
+    {
+    public:
+        explicit WindowTiming(profiling::Clock clock = profiling::Clock::Steady()) : m_Clock(clock)
+        {
+            core::Require(clock.read && clock.ticksPerSecond == 1'000'000'000,
+                          "Window timing requires a nanosecond clock");
+        }
+
+        void Enable(bool enabled) noexcept
+        {
+            if (m_Enabled && !enabled)
+            {
+                m_Previous.reset();
+                m_Pending = {};
+            }
+            m_Enabled = enabled;
+        }
+
+        template <typename F> auto Poll(F poll)
+        {
+            const Span span(*this, m_Pending.poll);
+            return poll();
+        }
+
+        template <typename F> void RetryPresentation(F settle)
+        {
+            const Span span(*this, m_Pending.presentRetry);
+            settle();
+        }
+
+        template <typename F> bool FrameReady(F check)
+        {
+            const Span span(*this, m_Pending.frameCheck);
+            const bool ready = check();
+            if (m_Enabled && !ready)
+            {
+                ++m_Pending.frameNotReady;
+            }
+            return ready;
+        }
+
+        template <typename F> void WaitForEvents(F wait)
+        {
+            const Span span(*this, m_Pending.eventWait);
+            wait();
+        }
+
+        [[nodiscard]] std::optional<profiling::HostTiming> Start() noexcept
+        {
+            if (!m_Enabled)
+            {
+                return {};
+            }
+            m_Pending.startNs = Now();
+            if (m_Previous)
+            {
+                m_Pending.intervalNs = m_Pending.startNs - *m_Previous;
+            }
+            m_Previous = m_Pending.startNs;
+            return std::exchange(m_Pending, {});
+        }
+
+    private:
+        uint64_t Now() const noexcept { return m_Clock.read(m_Clock.state); }
+
+        struct Span
+        {
+            WindowTiming& timing;
+            profiling::HostSpan& total;
+            uint64_t start = timing.m_Enabled ? timing.Now() : 0;
+            ~Span()
+            {
+                if (timing.m_Enabled)
+                {
+                    total.nanoseconds += timing.Now() - start;
+                    ++total.calls;
+                }
+            }
+        };
+
+        profiling::Clock m_Clock;
+        bool m_Enabled = false;
+        std::optional<uint64_t> m_Previous;
+        profiling::HostTiming m_Pending;
+    };
+}
+#endif

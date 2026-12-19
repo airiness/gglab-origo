@@ -9,9 +9,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from viewer_test_support import (
-    PREFIX, require, validation_environment, validation_evidence, verify_work, work_request,
-)
+
+# Keep --report usable with just this file, a report and the Python standard library.
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
 
 
 def number(value):
@@ -281,6 +283,8 @@ def negatives(doc):
 
 
 def check_limits(base, env, root, args):
+    from viewer_test_support import validation_evidence
+
     for name, options in (("deadline", ["--profile-deadline-ms", "1"]),
                           ("budget", ["--profile-budget", "1"]), ("write", [])):
         path = root / ("absent" if name == "write" else ".") / (name + ".json")
@@ -304,6 +308,7 @@ def check_limits(base, env, root, args):
 
 def check_window(base, env, root, args):
     from run_window_check import Driver
+    from viewer_test_support import validation_evidence, verify_work
 
     path = root / "window.log"
     command = base + ["--profile-window", "all", "--window-diagnostics",
@@ -349,6 +354,15 @@ def check_window(base, env, root, args):
     require(rows and not settlement["pending"] and settlement["retained"] == len(rows)
             and len({r["operation"] for r in rows}) == len(rows)
             and len({r["run"] for r in rows}) == 1, "incorrect shutdown history")
+    if rows[0]["operation"] == 1:
+        require(rows[0]["hostIntervalNs"] is None, "invented first host interval")
+    for previous, row in zip(rows, rows[1:]):
+        elapsed = row["hostStartNs"] - previous["hostStartNs"]
+        measured = sum(row[k] for k in ("pollNs", "presentRetryNs", "frameCheckNs", "eventWaitNs"))
+        require(elapsed == row["hostIntervalNs"] and 0 <= measured <= elapsed
+                and row["eventWaits"] >= 1 and row["frameNotReady"] <= row["frameChecks"],
+                "host interval or pre-operation accounting mismatch")
+    require(any(row["pollCalls"] for row in rows), "missing host collection")
     observed = [row for row in rows if row["sequence"]]
     require(observed and [r["sequence"] for r in observed] == sorted(publications)[-len(observed):],
             "profile lost the latest publications")
@@ -367,6 +381,8 @@ def check_window(base, env, root, args):
 
 
 def run(args, root):
+    from viewer_test_support import PREFIX, validation_environment, validation_evidence, work_request
+
     env = validation_environment(args.backend, args.strict_validation)
     base = [str(args.viewer), "--backend", args.backend, "--courtyard-shot", "overview"]
     if args.work != "none":

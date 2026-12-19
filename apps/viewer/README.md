@@ -69,6 +69,12 @@ Shader containers in `shaders/SceneShaders/` and `shaders/DevtoolsOverlay/` are 
 relative to the executable. Keep both directories next to the executable along with the
 `D3D12/` deployment when that backend is built.
 
+For an offscreen-only Viewer, use the same standalone configure command in a fresh
+directory with `-DORIGO_BUILD_VIEWER_WINDOW=OFF`. Keep Hub and Sandbox disabled.
+Build the same `origo-viewer` target and pass an explicit action such as
+`--list-adapters` or `--measure-offscreen`. This build only needs the scene shaders
+and the selected backend. It omits the window host, ImGui and Graph Inspector.
+
 ## Verification
 
 See [Running Origo checks](../../TESTING.md) for Core and Extended selections and a
@@ -242,6 +248,9 @@ $viewer = "build/windows-vs2026-x64/Develop/origo-viewer.exe"
 python -B apps/viewer/tests/run_measurement.py --report build/courtyard.json
 ```
 
+The `--report` command only needs the script, the JSON file and Python's standard
+library. It can run on a machine without a graphics device or an Origo build.
+
 The example drains two warm-up submissions, then measures the next 300 scene
 submissions and their composites. Selected GPU timings and requested geometry work
 are required. A missing result stays with its original submission. `--profile-budget`
@@ -260,7 +269,14 @@ with separate denominators for each channel. Per-item costs exclude zero work. T
 
 For a live window, `--profile-window cpu|graph|all` records a rolling history. Add
 `--window-diagnostics` to inspect the retained submissions and final pending count on
-close. The following check compares the four offscreen modes, exercises deadline,
+close. The window reserves space for 300 measurement members and one independent
+selection. Each `window-profile` row timestamps the start immediately after the
+frame slot is ready. `hostIntervalNs` measures elapsed time since the previous
+start, including pauses and retries. The first interval is null. Poll, presentation
+retries, frame slot queries and explicit event waits accumulate separately until
+the next start. A busy slot increments `frameNotReady` without starting an operation.
+
+The following check compares the four offscreen modes, exercises deadline,
 budget and file errors, then minimizes, restores and closes a fixed-shot window.
 Omit `--window` on a headless runner.
 

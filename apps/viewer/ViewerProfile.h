@@ -13,13 +13,15 @@ namespace origo::viewer
     class ViewerProfile
     {
     public:
+        static constexpr size_t kWindowMembers = 300;
         ViewerProfile(rhi::Device& device, render::RenderScene& scene,
-                      render::SceneSession& session, std::string_view mode, size_t members = 0,
-                      size_t budgetBytes = kDefaultBudget);
+                      render::SceneSession& session, std::string_view mode,
+                      size_t members = kWindowMembers, size_t budgetBytes = kDefaultBudget);
         ~ViewerProfile();
         static constexpr size_t kDefaultBudget = 64 * 1024 * 1024;
         void Select(std::string_view mode);
-        void Begin();
+        [[nodiscard]] bool Enabled() const noexcept { return m_Enabled; }
+        void Begin(std::optional<profiling::HostTiming> host = {});
         void Submitted(const render::SceneViewReceipt& frame, const render::SceneViewDesc& view,
                        const std::optional<render::GeometryWorkRequest>& request);
         void Imported(rhi::SyncPoint producer, uint64_t color);

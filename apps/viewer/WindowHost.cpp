@@ -7,6 +7,7 @@
 #include "WindowOutput.h"
 #if ORIGO_VIEWER_PROFILING
 #include "ViewerProfile.h"
+#include "WindowTiming.h"
 #endif
 
 #include <origo/app/ImGuiSession.h>
@@ -58,7 +59,7 @@ namespace origo::viewer
             return "unknown";
         }
 
-        ViewerScene CreateWindowScene(const WindowOptions& options)
+        ViewerScene CreateWindowScene(const ViewOptions& options)
         {
             if (!options.courtyard)
             {
@@ -73,7 +74,7 @@ namespace origo::viewer
         public:
             Host(app::Window& window, rhi::Device& device, rhi::Swapchain& swapchain,
                  const render::SceneShaderArtifacts& shaders, std::span<const std::byte> imgui,
-                 const WindowOptions& options)
+                 const ViewOptions& options)
                 : m_Window(window), m_Device(device), m_Swapchain(swapchain),
                   m_Output(device, swapchain, [this](const auto& output) { ReportOutput(output); }),
                   m_Diagnostics(options.diagnostics), m_Shot(options.shot),
@@ -116,9 +117,14 @@ namespace origo::viewer
                     while (Pump())
                     {
                         Tick();
-                        m_Window.WaitForEvents(m_Minimized && !m_Settling && !m_Output.IsPending()
-                                                   ? std::nullopt
-                                                   : std::optional{16u});
+                        const auto timeout = m_Minimized && !m_Settling && !m_Output.IsPending()
+                                                 ? std::nullopt
+                                                 : std::optional{16u};
+#if ORIGO_VIEWER_PROFILING
+                        m_Timing.WaitForEvents([&] { m_Window.WaitForEvents(timeout); });
+#else
+                        m_Window.WaitForEvents(timeout);
+#endif
                     }
                 }
                 catch (...)
@@ -237,7 +243,13 @@ namespace origo::viewer
                 // frame, retry, minimize or unsettled output always resumes progress.
                 const bool defer = m_MayDeferPoll && !minimized && !m_Output.IsPending();
                 m_MayDeferPoll = false;
+#if ORIGO_VIEWER_PROFILING
+                m_Timing.Enable(m_Profile && m_Profile->Enabled());
+                const auto pending =
+                    defer ? render::SceneSettlement{} : m_Timing.Poll([this] { return Poll(); });
+#else
                 const auto pending = defer ? render::SceneSettlement{} : Poll();
+#endif
                 m_Settling = defer || pending.cancellationPending || pending.probesPending ||
                              pending.geometryWorkPending || pending.pendingPoint.has_value();
 #if ORIGO_VIEWER_PROFILING
@@ -254,7 +266,11 @@ namespace origo::viewer
                 }
                 if (m_Output.IsPending())
                 {
+#if ORIGO_VIEWER_PROFILING
+                    m_Timing.RetryPresentation([this] { m_Output.Settle(); });
+#else
                     m_Output.Settle();
+#endif
                 }
                 if (minimized != m_Minimized && m_Diagnostics)
                 {
@@ -292,10 +308,18 @@ namespace origo::viewer
                     m_Output.OnRebuilt();
                 }
                 auto& queue = m_Device.GetGraphicsQueue();
-                if (m_FramePoints[m_FrameSlot] && Take(queue.Query(*m_FramePoints[m_FrameSlot])) !=
-                                                      rhi::CompletionStatus::Completed)
+                if (const auto& point = m_FramePoints[m_FrameSlot])
                 {
-                    return;
+                    const auto ready = [&]
+                    { return Take(queue.Query(*point)) == rhi::CompletionStatus::Completed; };
+#if ORIGO_VIEWER_PROFILING
+                    if (!m_Timing.FrameReady(ready))
+#else
+                    if (!ready())
+#endif
+                    {
+                        return;
+                    }
                 }
                 render::SceneExecution* execution = nullptr;
                 rendergraph::ExecutionObservation* outputExecution = nullptr;
@@ -303,7 +327,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                 if (m_Profile)
                 {
-                    m_Profile->Begin();
+                    m_Profile->Begin(m_Timing.Start());
                     execution = m_Profile->Scene();
                     outputExecution = m_Profile->Output();
                     timing = m_Profile->Timing();
@@ -655,10 +679,23 @@ namespace origo::viewer
                 for (size_t i = 0; i < history.Size(); ++i)
                 {
                     const auto& row = *history.Find(history.At(i));
+                    const auto& host = row.host.value();
                     Emit({{"event", "window-profile"},
                           {"sequence", row.sequence},
                           {"run", row.key.run},
                           {"operation", row.key.operation},
+                          {"hostStartNs", host.startNs},
+                          {"hostIntervalNs",
+                           host.intervalNs ? Json(*host.intervalNs) : Json(nullptr)},
+                          {"pollCalls", host.poll.calls},
+                          {"pollNs", host.poll.nanoseconds},
+                          {"presentRetries", host.presentRetry.calls},
+                          {"presentRetryNs", host.presentRetry.nanoseconds},
+                          {"frameChecks", host.frameCheck.calls},
+                          {"frameCheckNs", host.frameCheck.nanoseconds},
+                          {"frameNotReady", host.frameNotReady},
+                          {"eventWaits", host.eventWait.calls},
+                          {"eventWaitNs", host.eventWait.nanoseconds},
                           {"scenePoint", row.sceneGraph.id.point},
                           {"outputPoint", row.outputGraph.id.point},
                           {"producerPoint", row.producerPoint},
@@ -1367,6 +1404,7 @@ namespace origo::viewer
             std::unique_ptr<render::SceneSession> m_Session;
 #if ORIGO_VIEWER_PROFILING
             std::unique_ptr<ViewerProfile> m_Profile;
+            WindowTiming m_Timing;
 #endif
             std::optional<render::GeometryWorkRequest> m_Work;
             bool m_WorkEnabled;
@@ -1412,7 +1450,7 @@ namespace origo::viewer
         };
     }
 
-    app::WindowDesc DescribeViewerWindow(const WindowOptions& options)
+    app::WindowDesc DescribeViewerWindow(const ViewOptions& options)
     {
         const auto extent = options.shot ? platform::ClientExtent{kCourtyardShotExtent.width,
                                                                   kCourtyardShotExtent.height}
@@ -1422,7 +1460,7 @@ namespace origo::viewer
 
     void RunWindow(app::Window& window, rhi::Surface& surface, rhi::Device& device,
                    const render::SceneShaderArtifacts& sceneShaders,
-                   const std::filesystem::path& imguiShader, const WindowOptions& options,
+                   const std::filesystem::path& imguiShader, const ViewOptions& options,
                    app::RunResult& result)
     {
         result.stage = "swapchain";

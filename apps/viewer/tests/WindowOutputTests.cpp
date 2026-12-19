@@ -7,6 +7,7 @@
 #include "../WindowOutput.h"
 #if ORIGO_VIEWER_PROFILING
 #include "../ViewerProfile.h"
+#include "../WindowTiming.h"
 #endif
 
 #include <origo/core/Bytes.h>
@@ -264,7 +265,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                 if (profile)
                 {
-                    profile->Begin();
+                    profile->Begin(timingHistory.Start());
                     execution = profile->Scene();
                     outputExecution = profile->Output();
                     timing = profile->Timing();
@@ -372,6 +373,7 @@ namespace origo::viewer
             WorkHistory history;
 #if ORIGO_VIEWER_PROFILING
             std::unique_ptr<ViewerProfile> profile;
+            WindowTiming timingHistory;
 #endif
 
             // Only delivery timing is scripted. The hardware courtyard cases check all
@@ -701,6 +703,107 @@ namespace origo::viewer
         }
 
 #if ORIGO_VIEWER_PROFILING
+        void CheckHostTiming(const render::SceneShaderArtifacts& shaders)
+        {
+            struct FakeClock
+            {
+                uint64_t now = 1000;
+                size_t reads = 0;
+                static uint64_t Read(void* state) noexcept
+                {
+                    auto& clock = *static_cast<FakeClock*>(state);
+                    ++clock.reads;
+                    return clock.now;
+                }
+            } clock;
+            ObservationSequence run(shaders);
+            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(),
+                                                          *run.session, "cpu");
+            auto& records = run.profile->Records();
+            auto& timing = run.timingHistory;
+            timing = WindowTiming({&clock, FakeClock::Read, 1'000'000'000});
+            timing.Enable(run.profile->Enabled());
+            const auto first = run.Submit(CourtyardShot::Overview, Status::Submitted);
+            const auto selected = records.At(0);
+            const auto& start = records.Find(selected)->host.value();
+            Require(start.startNs == clock.now && !start.intervalNs && records.Hold(selected),
+                    "First operation invented a host interval or lost its Hold");
+            constexpr auto members = ViewerProfile::kWindowMembers;
+            Require(records.PinsAvailable() == members, "Wrong window retention budget");
+            {
+                profiling::MeasurementWindow window(records, {members, 0, members, 10});
+                Require(!records.PinsAvailable(), "Window failed to reserve all members");
+            }
+            records.Release(selected);
+            const auto attempts = run.fixture.GetSubmitAttempts();
+            const auto waits = run.fixture.GetWaitAttempts();
+            clock.now += 10;
+            for (int tick = 0; tick < 3; ++tick)
+            {
+                timing.WaitForEvents([&] { clock.now += 11; });
+                if (tick == 2)
+                {
+                    run.fixture.Complete(*first.output.point);
+                }
+                static_cast<void>(timing.Poll(
+                    [&]
+                    {
+                        clock.now += 3;
+                        return run.Poll();
+                    }));
+                if (tick == 0)
+                {
+                    timing.RetryPresentation([&] { clock.now += 5; });
+                }
+                if (!timing.FrameReady(
+                        [&]
+                        {
+                            clock.now += 2;
+                            return Take(run.queue.Query(*first.output.point)) ==
+                                   rhi::CompletionStatus::Completed;
+                        }))
+                {
+                    Require(records.Size() == 1 && run.fixture.GetSubmitAttempts() == attempts,
+                            "A blocked frame slot created a submission");
+                    continue;
+                }
+                const auto next = run.Submit(CourtyardShot::Reverse, Status::Submitted);
+                run.fixture.Complete(*next.output.point);
+                static_cast<void>(run.Poll());
+            }
+            Require(records.Size() == 2 && !records.Pending() && run.presented.size() == 2 &&
+                        run.fixture.GetSubmitAttempts() == attempts + 2 &&
+                        run.fixture.GetWaitAttempts() == waits,
+                    "Expected one more scene and output without a queue wait");
+            const auto& row = *records.Find(records.At(1));
+            const auto& host = row.host.value();
+            Require(row.sequence == first.receipt.sequence + 1 && row.step == 2 &&
+                        host.startNs == 1063 && host.intervalNs == 63 && host.poll.calls == 3 &&
+                        host.poll.nanoseconds == 9 && host.presentRetry.calls == 1 &&
+                        host.presentRetry.nanoseconds == 5 && host.frameCheck.calls == 3 &&
+                        host.frameCheck.nanoseconds == 6 && host.frameNotReady == 2 &&
+                        host.eventWait.calls == 3 && host.eventWait.nanoseconds == 33,
+                    "Host time lost a retry, counted a query as a wait or moved the start");
+
+            run.profile->Select("off");
+            timing.Enable(run.profile->Enabled());
+            const auto reads = clock.reads;
+            size_t polls = 0, retries = 0, checks = 0, events = 0;
+            timing.Poll([&] { ++polls; });
+            timing.RetryPresentation([&] { ++retries; });
+            timing.WaitForEvents([&] { ++events; });
+            const bool ready = timing.FrameReady([&] { return ++checks == 1; });
+            Require(ready && !timing.Start() && reads == clock.reads && checks == 1 && polls == 1 &&
+                        retries == 1 && events == 1,
+                    "Disabled measurement read a clock or changed business calls");
+            timing.Enable(true);
+            const auto resumed = timing.Start();
+            Require(resumed && !resumed->intervalNs && !resumed->frameCheck.calls &&
+                        !resumed->poll.calls && !resumed->eventWait.calls &&
+                        !resumed->presentRetry.calls && run.session->Close().canDestroy,
+                    "Host time crossed a disabled interval");
+        }
+
         void CheckIndependentBudgets(const render::SceneShaderArtifacts& shaders)
         {
             ObservationSequence run(shaders);
@@ -1109,6 +1212,7 @@ try
     origo::viewer::CheckDeferredObservations(shaders.GetArtifacts());
 #if ORIGO_VIEWER_PROFILING
     origo::viewer::CheckProfileSwitches(shaders.GetArtifacts());
+    origo::viewer::CheckHostTiming(shaders.GetArtifacts());
     origo::viewer::CheckIndependentBudgets(shaders.GetArtifacts());
 #endif
     origo::viewer::CheckPresentOnClose(shaders.GetArtifacts());

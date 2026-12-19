@@ -23,6 +23,12 @@ namespace origo::viewer
         constexpr size_t kRecordsPerGroup =
             1 + p::kMaxScopes + p::kMaxCounters + 2 * p::kMaxTimedPasses + 3;
 
+        size_t RetentionPins(size_t members)
+        {
+            Require(members < SIZE_MAX, "Invalid profile retention capacity");
+            return members + 1; // One independent Hold may outlive a complete measurement.
+        }
+
         uint64_t CollectionTime()
         {
             using namespace std::chrono;
@@ -153,8 +159,8 @@ namespace origo::viewer
                                  size_t members, size_t budgetBytes)
         : m_Queue(device.GetGraphicsQueue()), m_Scene(scene),
           m_History(m_Writer.Run(), 1,
-                    {kHistoryGroups, kOutstanding, members + 1, kChangeCapacity, budgetBytes / 2,
-                     budgetBytes / 2, kHistoryGroups * kRecordsPerGroup},
+                    {kHistoryGroups, kOutstanding, RetentionPins(members), kChangeCapacity,
+                     budgetBytes / 2, budgetBytes / 2, kHistoryGroups * kRecordsPerGroup},
                     m_Writer.Definitions()),
           m_Timings(device, {kTimingPages, kMarkers, kTimingPages * kMarkers * sizeof(uint64_t),
                              kTimingPages}),
@@ -189,7 +195,7 @@ namespace origo::viewer
         ++m_Version;
     }
 
-    void ViewerProfile::Begin()
+    void ViewerProfile::Begin(std::optional<p::HostTiming> host)
     {
         ++m_Step;
         if (!m_Enabled)
@@ -203,6 +209,7 @@ namespace origo::viewer
         m_Current = {};
         m_Sample.configuration = m_Version;
         m_Sample.step = m_Step;
+        m_Sample.host = host;
         m_Sample.key = {m_Writer.Run(), 1, Scene()->graph.operation};
         Scene()->timing = m_SceneTiming.mode == rg::TimingMode::Off ? nullptr : &m_SceneTiming;
         m_Root.emplace(m_Writer.cpu, [this]() noexcept { return m_Writer.operationScope; });

@@ -114,11 +114,31 @@ namespace origo::profiling
         uint64_t collectedNs = 0;
     };
 
+    struct HostSpan
+    {
+        uint64_t calls = 0;
+        uint64_t nanoseconds = 0;
+    };
+
+    // Work since the previous operation started, including ticks that could not start one.
+    // A frame slot check is a nonblocking query. Only explicit waits belong in eventWait.
+    struct HostTiming
+    {
+        uint64_t startNs = 0;
+        std::optional<uint64_t> intervalNs;
+        HostSpan poll;
+        HostSpan presentRetry;
+        HostSpan frameCheck;
+        uint64_t frameNotReady = 0;
+        HostSpan eventWait;
+    };
+
     struct Sample
     {
         OperationKey key{};
         uint64_t configuration = 1;
         uint64_t step = 0;
+        std::optional<HostTiming> host;
         uint64_t scene = 0;
         uint64_t sequence = 0;
         uint64_t revision = 0;

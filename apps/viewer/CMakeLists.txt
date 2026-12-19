@@ -21,13 +21,18 @@ add_library(origo-viewer-runtime STATIC
     ViewerWork.h
     SceneShaders.cpp
     SceneShaders.h
-    WindowHost.cpp
-    WindowHost.h
-    WindowOutput.cpp
-    WindowOutput.h
+    ViewOptions.h
 )
 target_link_libraries(origo-viewer-runtime PRIVATE origo::render_session origo::platform_process
-    origo::app_imgui origo::graph_inspector origo_viewer_geometry nlohmann_json::nlohmann_json)
+    origo_viewer_geometry nlohmann_json::nlohmann_json)
+set(windowSources WindowHost.cpp WindowHost.h WindowOutput.cpp WindowOutput.h WindowTiming.h)
+if(ORIGO_BUILD_VIEWER_WINDOW)
+    target_sources(origo-viewer-runtime PRIVATE ${windowSources})
+    target_link_libraries(origo-viewer-runtime PRIVATE origo::app_imgui origo::graph_inspector)
+else()
+    origo_exclude_sources(${windowSources})
+endif()
+target_compile_definitions(origo-viewer-runtime PRIVATE ORIGO_VIEWER_WINDOW=$<BOOL:${ORIGO_BUILD_VIEWER_WINDOW}>)
 target_compile_definitions(origo-viewer-runtime PRIVATE ORIGO_VIEWER_BUILD_CONFIGURATION="$<CONFIG>")
 if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
     target_sources(origo-viewer-runtime PRIVATE ViewerProfile.cpp ViewerProfile.h ProfileExport.cpp ProfileExport.h)
@@ -183,12 +188,12 @@ else()
     origo_exclude_sources(tests/CourtyardWorkTests.cpp tests/ProfileScenarios.cpp)
 endif()
 
-if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
+if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
     AND "spirv_1_6" IN_LIST viewerProfiles AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-viewer-window-tests tests/WindowOutputTests.cpp
         Courtyard.cpp SceneShaders.cpp SceneShaders.h ViewerScene.cpp ViewerScene.h
         ViewerDiagnostics.cpp ViewerDiagnostics.h ViewerError.h ViewerWork.cpp ViewerWork.h
-        OrbitCamera.cpp OrbitCamera.h WindowOutput.cpp WindowOutput.h)
+        OrbitCamera.cpp OrbitCamera.h WindowOutput.cpp WindowOutput.h WindowTiming.h)
     target_link_libraries(origo-viewer-window-tests PRIVATE origo::render_session
         origo::app_imgui origo_rhi_test_support origo_viewer_geometry nlohmann_json::nlohmann_json)
     if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
@@ -214,7 +219,7 @@ else()
     origo_exclude_sources(tests/WindowOutputTests.cpp)
 endif()
 
-if(WIN32 AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+if(ORIGO_BUILD_VIEWER_WINDOW AND WIN32 AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-viewer-window-input-tests)
     target_sources(origo-viewer-window-input-tests PRIVATE tests/win32/WindowInputTests.cpp)
     target_link_libraries(origo-viewer-window-input-tests PRIVATE
