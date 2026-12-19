@@ -1,0 +1,77 @@
+#pragma once
+
+#include <origo/profiling/MeasurementSummary.h>
+
+#include <functional>
+#include <string>
+
+namespace origo::devtools
+{
+    struct MeasurementSettings
+    {
+        profiling::Anchor anchor = profiling::Anchor::Scene;
+        int warmup = 2;
+        int members = 300;
+        int attempts = 600;
+        int deadlineMs = 30000;
+        profiling::TimingDetail timing = profiling::TimingDetail::Graph;
+        bool requireScene = true;
+        bool requireOutput = false;
+        bool requireWork = false;
+    };
+
+    struct MeasurementLimits
+    {
+        const profiling::History& history;
+        size_t maxMembers;
+        bool gpu;
+        bool work;
+        bool detailed;
+        uint64_t workBytes;
+        std::optional<uint32_t> workCapacity;
+        bool selectedScene;
+        bool selectedOutput;
+
+        [[nodiscard]] const char* Refusal(const MeasurementSettings& settings) const;
+    };
+
+    struct MeasurementView
+    {
+        MeasurementLimits limits;
+        const profiling::MeasurementWindow* window;
+        const profiling::MeasurementSummary* review;
+        uint64_t firstWarmup;
+        uint64_t firstMember;
+        const std::string& message;
+    };
+
+    struct MeasurementCommand
+    {
+        enum class Kind
+        {
+            None,
+            Start,
+            Stop,
+            Export,
+            Reset
+        };
+        Kind kind = Kind::None;
+        MeasurementSettings settings;
+        std::string path;
+    };
+
+    // Borrows one host update. Only the host can admit members, seal or export a window.
+    class MeasurementPanel
+    {
+    public:
+        using Control = std::function<void(const char*)>;
+        [[nodiscard]] MeasurementCommand Draw(const MeasurementView& view, const Control& control);
+        [[nodiscard]] profiling::OperationKey Selected() const { return m_Selected; }
+
+    private:
+        MeasurementSettings m_Draft;
+        profiling::OperationKey m_Selected{};
+        std::array<char, 512> m_Path{};
+        bool m_IssuesOnly = false;
+    };
+}

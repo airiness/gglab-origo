@@ -615,7 +615,8 @@ namespace origo::devtools
     }
 
     ProfilerAction ProfilerPanel::Draw(const ProfileInspection* reader,
-                                       const std::function<void()>& drawRecording, bool recording)
+                                       const std::function<void()>& drawRecording, bool recording,
+                                       const std::function<void()>& drawMeasurement)
     {
         auto& s = *m_State;
         ProfilerAction action;
@@ -692,7 +693,12 @@ namespace origo::devtools
                 ImGui::SetCursorPos({8, kSplitter + 4});
             }
             s.Toolbar(selected, action, drawRecording);
-            if (!reader || s.history.Empty())
+            if (expanded && drawMeasurement)
+            {
+                ImGui::Separator();
+                drawMeasurement();
+            }
+            else if (!reader || s.history.Empty())
             {
                 ImGui::TextDisabled("No history. Use Recording to start.");
             }

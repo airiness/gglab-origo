@@ -6,6 +6,7 @@
 #include "ViewerScene.h"
 #include "WindowOutput.h"
 #if ORIGO_VIEWER_PROFILING
+#include "ViewerMeasurement.h"
 #include "ViewerProfile.h"
 #include "WindowTiming.h"
 #include <origo/devtools/ProfilerPanel.h>
@@ -75,7 +76,7 @@ namespace origo::viewer
         public:
             Host(app::Window& window, rhi::Device& device, rhi::Swapchain& swapchain,
                  const render::SceneShaderArtifacts& shaders, std::span<const std::byte> imgui,
-                 const ViewOptions& options)
+                 const ViewOptions& options, [[maybe_unused]] const Json& deviceInfo)
                 : m_Window(window), m_Device(device), m_Swapchain(swapchain),
                   m_Output(device, swapchain, [this](const auto& output) { ReportOutput(output); }),
                   m_Diagnostics(options.diagnostics), m_Shot(options.shot),
@@ -88,6 +89,9 @@ namespace origo::viewer
                   m_Session(Take(render::SceneSession::Create(device, m_Scene.GetScene(), shaders,
                                                               kViewerGeometryStorageBytes,
                                                               options.work.Budget()))),
+#if ORIGO_VIEWER_PROFILING
+                  m_Measurement(deviceInfo, options.work, options.courtyard, options.diagnostics),
+#endif
                   m_Work(options.work.request), m_WorkEnabled(m_Work.has_value()),
                   m_History(device.GetGraphicsQueue(), m_Diagnostics),
                   m_PollInterval(options.work.pollInterval.value_or(1)),
@@ -135,6 +139,7 @@ namespace origo::viewer
                     if (m_Profile)
                     {
                         const auto handle = m_Profile->Finish(profiling::Presentation::Failed);
+                        m_Measurement.Observe(handle);
                         if (m_Inspection)
                         {
                             m_Inspection->FinishGraph(handle);
@@ -268,6 +273,19 @@ namespace origo::viewer
                 const bool defer = m_MayDeferPoll && !minimized && !m_Output.IsPending();
                 m_MayDeferPoll = false;
 #if ORIGO_VIEWER_PROFILING
+                // The previous UI was drawn after scene submission. Apply its requests only
+                // here, before either graph or any CPU scope in the next operation.
+                if (m_ShowMeasure && !m_Profile)
+                {
+                    CreateProfile("off");
+                }
+                if (m_Profile && (m_ShowMeasure || m_Measurement.Active()))
+                {
+                    m_Measurement.Prepare(*m_Profile, m_Device.GetGraphicsQueue(),
+                                          {extent.width, extent.height}, m_WorkEnabled,
+                                          m_PendingRecording.has_value() ||
+                                              m_Output.NeedsRebuild() || minimized);
+                }
                 if (m_PendingRecording)
                 {
                     if (!m_Profile)
@@ -310,6 +328,13 @@ namespace origo::viewer
                     m_Output.Settle();
 #endif
                 }
+#if ORIGO_VIEWER_PROFILING
+                if (m_Measurement.Active())
+                {
+                    m_Measurement.Advance(*m_Profile);
+                    m_Timing.Enable(m_Profile->Enabled());
+                }
+#endif
                 if (minimized != m_Minimized && m_Diagnostics)
                 {
                     Emit({{"event", minimized ? "minimized" : "restored"}});
@@ -406,7 +431,9 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                     if (m_Profile)
                     {
-                        m_Inspection->FinishGraph(m_Profile->Finish());
+                        const auto handle = m_Profile->Finish();
+                        m_Measurement.Observe(handle);
+                        m_Inspection->FinishGraph(handle);
                     }
 #endif
                     using Kind = render::SceneSessionErrorKind;
@@ -488,6 +515,7 @@ namespace origo::viewer
                                             ? ViewerProfile::Describe(*output->presentation)
                                             : profiling::Presentation::Pending;
                     const auto handle = m_Profile->Finish(status);
+                    m_Measurement.Observe(handle);
                     if (handle.key.operation)
                     {
                         m_Output.PublishGraphs(*m_Inspection, handle, *m_Latest, queue);
@@ -699,9 +727,13 @@ namespace origo::viewer
                                         std::runtime_error("Work delivery lost on close"));
                                 }
 #if ORIGO_VIEWER_PROFILING
-                                if (m_Profile && m_Diagnostics)
+                                if (m_Profile)
                                 {
-                                    ReportProfile(*m_Inspection);
+                                    m_Measurement.Close(*m_Profile);
+                                    if (m_Diagnostics)
+                                    {
+                                        ReportProfile(*m_Inspection);
+                                    }
                                 }
 #endif
                                 m_Session.reset();
@@ -760,6 +792,15 @@ namespace origo::viewer
                     ImGui::OpenPopup("Record settings");
                 }
                 Control("Recording");
+                ImGui::SameLine();
+                const bool showHistory =
+                    m_ShowMeasure && m_Profiler.Display() == devtools::ProfilerDisplay::Expanded;
+                if (ImGui::Button(showHistory ? "History" : "Measure"))
+                {
+                    m_ShowMeasure = !showHistory;
+                    m_OpenMeasure = m_ShowMeasure;
+                }
+                Control(showHistory ? "History" : "Measure");
                 ImGui::SameLine();
                 ImGui::TextDisabled("v%llu  | Work %s", m_Profile ? m_Profile->Version() : 0,
                                     m_WorkEnabled ? "on" : "off");
@@ -867,9 +908,23 @@ namespace origo::viewer
             void DrawProfiler()
             {
                 using Kind = devtools::ProfilerAction::Kind;
+                std::function<void()> measure;
+                if (m_ShowMeasure && m_Profile)
+                {
+                    measure = [this]
+                    {
+                        m_Measurement.Draw(*m_Profile, m_Latest->sequence,
+                                           [this](const char* name) { Control(name); });
+                    };
+                }
                 const auto action = m_Profiler.Draw(
                     m_Inspection ? &*m_Inspection : nullptr, [this] { DrawRecording(); },
-                    m_Profile && m_Profile->Enabled());
+                    m_Profile && m_Profile->Enabled(), measure);
+                if (m_OpenMeasure)
+                {
+                    m_Profiler.Show(devtools::ProfilerDisplay::Expanded);
+                    m_OpenMeasure = false;
+                }
                 if (m_Inspection && action.kind != Kind::None)
                 {
                     devtools::SelectionResult result;
@@ -1712,6 +1767,9 @@ namespace origo::viewer
             std::unique_ptr<render::SceneSession> m_Session;
 #if ORIGO_VIEWER_PROFILING
             std::unique_ptr<ViewerProfile> m_Profile;
+            ViewerMeasurement m_Measurement;
+            bool m_ShowMeasure = false;
+            bool m_OpenMeasure = false;
             std::optional<devtools::ProfileInspection> m_Inspection;
             devtools::ProfilerPanel m_Profiler;
             ViewerRecording m_DraftRecording;
@@ -1773,7 +1831,7 @@ namespace origo::viewer
     void RunWindow(app::Window& window, rhi::Surface& surface, rhi::Device& device,
                    const render::SceneShaderArtifacts& sceneShaders,
                    const std::filesystem::path& imguiShader, const ViewOptions& options,
-                   app::RunResult& result)
+                   const Json& deviceInfo, app::RunResult& result)
     {
         result.stage = "swapchain";
         const auto extent = window.GetClientExtent();
@@ -1784,7 +1842,7 @@ namespace origo::viewer
             result.stage = "window";
             const auto imgui = options.shot ? std::vector<std::byte>{}
                                             : app::ReadImGuiShader(imguiShader, "Viewer");
-            Host(window, device, swapchain, sceneShaders, imgui, options).Run();
+            Host(window, device, swapchain, sceneShaders, imgui, options, deviceInfo).Run();
         }
         catch (...)
         {

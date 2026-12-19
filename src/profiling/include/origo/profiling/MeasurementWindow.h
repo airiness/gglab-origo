@@ -56,6 +56,12 @@ namespace origo::profiling
 
     [[nodiscard]] Coverage Summarize(const Snapshot& snapshot, const WindowPlan& plan);
 
+    struct MeasurementProgress
+    {
+        size_t pending = 0;
+        size_t failed = 0;
+    };
+
     // Holds the original execution set through collection. Sealing copies it once.
     class MeasurementWindow
     {
@@ -68,6 +74,9 @@ namespace origo::profiling
         // The host supplies a monotonic deadline clock, independent of GPU ticks.
         bool Collect(uint64_t now);
         void Stop();
+        // A host condition can change without another recorded operation (e.g. minimize).
+        void ConfigurationChanged();
+        [[nodiscard]] MeasurementProgress Progress() const noexcept;
         [[nodiscard]] WindowState State() const noexcept { return m_State; }
         [[nodiscard]] StopReason Reason() const noexcept { return m_Reason; }
         [[nodiscard]] size_t Warmed() const noexcept { return m_Warmed; }

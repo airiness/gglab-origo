@@ -171,6 +171,31 @@ namespace origo::profiling
         return m_State == WindowState::Review;
     }
 
+    MeasurementProgress MeasurementWindow::Progress() const noexcept
+    {
+        MeasurementProgress progress;
+        for (const auto handle : m_Members)
+        {
+            const auto& row = *m_History.Find(handle);
+            const auto missing = [](Availability state)
+            { return state != Availability::Pending && state != Availability::Available; };
+            progress.pending += row.Pending();
+            progress.failed += !row.Eligible() ||
+                               (m_Plan.requireSceneTime && missing(row.sceneGraph.state)) ||
+                               (m_Plan.requireOutputTime && missing(row.outputGraph.state)) ||
+                               (m_Plan.requireWork && missing(row.work.state));
+        }
+        return progress;
+    }
+
+    void MeasurementWindow::ConfigurationChanged()
+    {
+        if (m_State != WindowState::Review)
+        {
+            Seal(StopReason::ConfigurationChanged);
+        }
+    }
+
     void MeasurementWindow::Stop()
     {
         if (m_State != WindowState::Review)

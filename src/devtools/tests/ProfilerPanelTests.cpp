@@ -1,3 +1,4 @@
+#include <origo/devtools/MeasurementPanel.h>
 #include <origo/devtools/ProfilerPanel.h>
 
 #include "../ProfilerHistory.h"
@@ -138,6 +139,108 @@ namespace
                     history.At(pixels[16].tracks[Scene].high).handle == records.At(3),
                 "Zoom lost peak identity");
     }
+    void CheckMeasurement()
+    {
+        auto budget = Budget(16);
+        budget.pins = 300;
+        p::History history(7, 1, budget);
+        MeasurementSettings settings;
+        MeasurementLimits limits{history, 300, true, true, false, 96, 8, false, false};
+        Require(!limits.Refusal(settings), "Valid plan refused");
+        limits.gpu = false;
+        Require(limits.Refusal(settings), "Unmet GPU requirement accepted");
+        limits.gpu = true;
+        settings.timing = p::TimingDetail::Selected;
+        Require(limits.Refusal(settings), "Missing selected target accepted");
+        settings.timing = p::TimingDetail::Off;
+        Require(limits.Refusal(settings), "Required GPU channel disabled");
+        settings.requireScene = false;
+        settings.requireWork = true;
+        limits.work = false;
+        Require(limits.Refusal(settings), "Unavailable work accepted");
+        limits.work = true;
+        settings.members = 301;
+        Require(limits.Refusal(settings), "Oversized window accepted");
+        settings.members = 300;
+        settings.attempts = 301;
+        Require(limits.Refusal(settings), "Insufficient attempts accepted");
+
+        // Force eviction from the live history, with ties and different sets of missing rows.
+        p::MeasurementWindow window(history, {300, 0, 300, 15});
+        for (size_t i = 1; i <= 300; ++i)
+        {
+            auto row = Frame(i);
+            row.sequence = i;
+            row.sceneGraph.state = i == 2 || i == 3 ? State::Unsupported : State::Available;
+            row.sceneGraph.graph = {10, 20, 10};
+            row.work = {State::Available, i, 1, 1, 1, 1};
+            if (i >= 3 && i <= 7)
+            {
+                row.work = {State::BudgetFull};
+            }
+            if (i == 9)
+            {
+                row.work.effective = 0;
+            }
+            window.Observe(history.Append(row).value());
+        }
+        Require(window.Collect(10), "Fixture did not settle");
+        const auto summary = p::AnalyzeMeasurement(window);
+        Require(!summary.Success() && summary.sceneNs.count == 298 &&
+                    summary.effectiveItems.count == 295 && summary.coverage.joint == 294 &&
+                    summary.sceneNsPerEffectiveItem.count == 293,
+                "Incorrect measurement denominators");
+
+        MeasurementPanel panel;
+        auto& io = ImGui::GetIO();
+        std::string message;
+        const auto frame = [&](std::string_view name)
+        {
+            ImVec2 center{-1, -1};
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({0, 0});
+            ImGui::SetNextWindowSize({1000, 450});
+            ImGui::Begin("Measurement");
+            (void)panel.Draw({limits, &window, &summary, 0, 5, message},
+                             [&](const char* id)
+                             {
+                                 if (name == id && ImGui::IsItemVisible())
+                                 {
+                                     const auto low = ImGui::GetItemRectMin();
+                                     const auto high = ImGui::GetItemRectMax();
+                                     center = {(low.x + high.x) / 2, (low.y + high.y) / 2};
+                                 }
+                             });
+            ImGui::End();
+            ImGui::Render();
+            return center;
+        };
+        const auto click = [&](const char* name)
+        {
+            frame("");
+            const auto point = frame(name);
+            Require(point.x >= 0 && point.y >= 0, "Missing measurement control");
+            io.AddMousePosEvent(point.x, point.y);
+            frame("");
+            io.AddMouseButtonEvent(0, true);
+            frame("");
+            io.AddMouseButtonEvent(0, false);
+            frame("");
+        };
+        click("Scene ns P50");
+        Require(panel.Selected() == Frame(151).key, "P50 lost tie order");
+        click("Scene ns P95");
+        Require(panel.Selected() == Frame(286).key, "P95 lost tie order");
+        click("Scene ns Max");
+        Require(panel.Selected() == Frame(300).key, "Max did not select the last tied member");
+        click("Items P50");
+        Require(panel.Selected() == Frame(153).key, "Work distribution used scene denominator");
+        click("Filter members");
+        const auto* gap = summary.Find(panel.Selected());
+        Require(gap && gap->sequence == 2 && gap->sceneGraph.state == State::Unsupported,
+                "Missing record did not survive eviction");
+    }
+
     void CheckInput()
     {
         p::History records(7, 1, Budget(16));
@@ -228,6 +331,7 @@ namespace
         Require(frame().kind == Kind::None && !panel.Contains(935, 570) &&
                     reader.Selected().handle == click.handle,
                 "Hidden changed selection");
+        CheckMeasurement();
         ImGui::DestroyContext();
     }
 }

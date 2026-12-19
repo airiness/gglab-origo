@@ -449,7 +449,7 @@ namespace origo::viewer
                 {
                     RunWindow(*window, *surface, device, shaders.GetArtifacts(),
                               shaderDirectory / "DevtoolsOverlay" / "ImGui.orsc", options.view,
-                              result);
+                              boot, result);
                 }
 #endif
             }

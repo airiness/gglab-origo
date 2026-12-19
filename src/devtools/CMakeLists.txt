@@ -24,9 +24,9 @@ else()
     origo_exclude_sources(tests/ProfileInspectionTests.cpp)
 endif()
 
-set(panelSources ProfilerHistory.cpp ProfilerHistory.h ProfilerPanel.cpp
+set(panelSources ProfilerHistory.cpp ProfilerHistory.h ProfilerPanel.cpp MeasurementPanel.cpp
     ProfilerDetails.cpp ProfilerDetails.h ProfileBreakdown.cpp ProfilePass.cpp ProfileGraph.cpp)
-set(panelHeader include/origo/devtools/ProfilerPanel.h)
+set(panelHeader include/origo/devtools/ProfilerPanel.h include/origo/devtools/MeasurementPanel.h)
 if(NOT ORIGO_BUILD_VIEWER_WINDOW AND NOT (ORIGO_BUILD_SANDBOX AND ORIGO_BUILD_SANDBOX_OVERLAY))
     origo_exclude_sources(${panelSources} ${panelHeader} tests/ProfilerPanelTests.cpp
         tests/ProfilerDetailsTests.cpp)

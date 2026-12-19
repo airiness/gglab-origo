@@ -205,6 +205,8 @@ namespace
             window.Observe(history.Append(item).value());
         }
         window.Observe(history.Append(Frame(303)).value());
+        Require(window.Progress().pending == 0 && window.Progress().failed == 2,
+                "Progress counted warm-up or optional work gaps as failures");
         Require(history.DeliverWork(before, warm.sceneGraph.id, Frame(1).work) &&
                     window.Collect(90),
                 "An excluded warmup blocked collection");
@@ -284,7 +286,8 @@ namespace
         item.work = {Availability::Pending};
         const auto handle = history.Append(item).value();
         window.Observe(handle);
-        Require(!window.Collect(14) && window.Collect(15) &&
+        Require(window.Progress().pending == 1 && !window.Progress().failed &&
+                    !window.Collect(14) && window.Collect(15) &&
                     window.Reason() == StopReason::Deadline && history.Pending() == 1,
                 "Deadline retired a pending observation");
         Require(history.DeliverWork(handle, item.sceneGraph.id, Frame(1).work) &&
@@ -304,6 +307,14 @@ namespace
                 "Early stop invented a member");
         Require(!AnalyzeMeasurement(stop).Success() && !AnalyzeMeasurement(stop).cpuNs.p95,
                 "Empty window reported a percentile or success");
+        MeasurementWindow external(history, {2, 0, 2, 50});
+        external.Observe(history.Append(Frame(4)).value());
+        external.ConfigurationChanged();
+        external.Stop();
+        Require(external.State() == WindowState::Review && external.Size() == 1 &&
+                    external.Reason() == StopReason::ConfigurationChanged &&
+                    !external.Progress().pending,
+                "A boundary without another submission lost the original stop reason");
     }
 
     void CheckReservations()
@@ -318,6 +329,8 @@ namespace
             MeasurementWindow window(history, {2, 0, 2, 10});
             window.Observe(handle);
             Require(!history.Hold(handle) && !history.CanFreeze(1) &&
+                        history.SnapshotBytes(2) == budget.snapshotBytes &&
+                        !history.SnapshotBytes(SIZE_MAX) && history.SnapshotBytesAvailable() == 0 &&
                         history.Freeze(std::span{&handle, 1}).refusal == Refusal::Busy,
                     "A second reader stole an armed window's reservation");
             test::StartProbe();

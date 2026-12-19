@@ -35,6 +35,8 @@ namespace origo::devtools::detail
                                                              bool byDuration);
     [[nodiscard]] std::string FormatCounter(const profiling::CounterValue* value);
     [[nodiscard]] const char* Name(profiling::Availability state);
+    [[nodiscard]] const char* TimingIssue(uint32_t issue);
+    void DrawIdentity(const profiling::Sample& sample, profiling::Cursor cutoff);
     [[nodiscard]] bool MatchedColor(const profiling::Sample& sample);
 
     class ProfilerDetails

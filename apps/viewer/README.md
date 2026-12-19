@@ -341,12 +341,41 @@ courtyard with `--geometry-work detailed:8 --profile-window all --animation-time
    changes the next operation's GPU recording to just that occurrence on that
    graph. CPU recording stays unchanged.
 
+#### Measure a window
+
+Open **Profiler** and choose **Measure**. Configure the anchor, warm-up count,
+member count (up to 300), attempt limit, deadline in milliseconds and required
+channels. The panel checks pin and snapshot space before starting. **Selected**
+uses targets set in **Recording**. To include geometry work, launch with
+`--geometry-work auto` for statistics or `--geometry-work detailed:8` for details
+and leave observation enabled in the scene controls.
+
+**Start measurement** takes effect on the next complete operation. With zero
+warm-up, the next matching operation becomes the first member. The Viewer
+temporarily enables CPU scopes and counters with the chosen timing mode. It
+keeps collecting while the panel is hidden. **History** returns to investigation.
+Changing the recording configuration, switching work observation, resizing,
+minimizing or rebuilding the swapchain ends the current window. The previous
+recording settings return after collection unless replaced by a new request.
+
+In **Review**, click **P50**, **P95** or **Max** to inspect the actual member at
+that rank. **Missing & excluded** selects the first gap and filters the member
+list. Zero effective items stay in the item distribution and drop out of the
+per-item cost. **Identity and view** shows submission keys and the camera.
+**Export JSON** saves the sealed report, including partial results from a stop
+or deadline. Enter a new `.json` path or leave it blank for a generated name
+in the working directory. An existing file blocks the write. The snapshot
+remains available for retry until you choose **New measurement** or exit.
+
 Run the panel, profiler details, profile inspection and graph inspector tests with
 CTest. For the actual window, use
 `python -B apps/viewer/tests/run_window_check.py --viewer <exe> --backend vulkan
 --profiler --geometry-work 3 --window-pixels --output <new-directory>`.
 Use `--profiler-graphs` in place of `--profiler --geometry-work 3 --window-pixels`
 to exercise the linked courtyard views and single-graph requests.
+Use `--profiler-measure` instead to check Start, hidden collection, ranked
+member lookup, partial results, write failures and a CPU-only output window.
+This check also runs the independent reader with reversed member order.
 
 For a live window, add
 `--window-diagnostics` to inspect the retained submissions and final pending count on

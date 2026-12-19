@@ -51,7 +51,8 @@ namespace origo::devtools
         void Report(SelectionResult result);
         [[nodiscard]] ProfilerAction Draw(const ProfileInspection* reader,
                                           const std::function<void()>& drawRecording = {},
-                                          bool recording = false);
+                                          bool recording = false,
+                                          const std::function<void()>& drawMeasurement = {});
 
     private:
         struct State;

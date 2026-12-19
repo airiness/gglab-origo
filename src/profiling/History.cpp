@@ -300,14 +300,14 @@ namespace origo::profiling
 
     std::shared_ptr<Snapshot> History::ReserveSnapshot(size_t count, Frozen& result) const
     {
-        const size_t fixed = sizeof(Snapshot) + m_Dictionary.size() * sizeof(Entry);
-        const auto available = m_Budget.snapshotBytes - m_Retained->load();
-        if (count > (SIZE_MAX - fixed) / sizeof(Sample))
+        const auto required = SnapshotBytes(count);
+        const auto available = SnapshotBytesAvailable();
+        if (!required)
         {
             result = {{}, Refusal::TooLarge, SIZE_MAX, available};
             return {};
         }
-        const auto bytes = fixed + count * sizeof(Sample);
+        const auto bytes = *required;
         result = {{}, Refusal::None, bytes, available};
         if (bytes > available)
         {

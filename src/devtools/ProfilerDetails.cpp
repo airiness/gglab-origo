@@ -123,31 +123,35 @@ namespace origo::devtools::detail
             return label;
         }
 
-        const char* TimingIssue(uint32_t issue)
-        {
-            using enum rendergraph::TimingIssue;
-            switch (static_cast<rendergraph::TimingIssue>(issue))
-            {
-            case None:
-                return "none";
-            case Unsupported:
-                return "unsupported clock";
-            case MissingPass:
-                return "missing pass";
-            case LimitExceeded:
-                return "marker limit exceeded";
-            case Busy:
-                return "budget full";
-            case AllocationFailed:
-                return "allocation failed";
-            case Backend:
-                return "backend error";
-            case Stopped:
-                return "collection stopped";
-            }
-            return "unknown";
-        }
+    }
 
+    const char* TimingIssue(uint32_t issue)
+    {
+        using enum rendergraph::TimingIssue;
+        switch (static_cast<rendergraph::TimingIssue>(issue))
+        {
+        case None:
+            return "none";
+        case Unsupported:
+            return "unsupported clock";
+        case MissingPass:
+            return "missing pass";
+        case LimitExceeded:
+            return "marker limit exceeded";
+        case Busy:
+            return "budget full";
+        case AllocationFailed:
+            return "allocation failed";
+        case Backend:
+            return "backend error";
+        case Stopped:
+            return "collection stopped";
+        }
+        return "unknown";
+    }
+
+    namespace
+    {
         void DescribeGraph(const char* label, const p::GpuRecord& gpu)
         {
             const auto& id = gpu.id;
@@ -180,48 +184,52 @@ namespace origo::devtools::detail
             }
         }
 
-        void DrawIdentity(const ProfileView& view)
+    }
+
+    void DrawIdentity(const p::Sample& s, p::Cursor cutoff)
+    {
+        ImGui::Text("Run %llu   dictionary %llu   cutoff %llu   step %llu   configuration %llu",
+                    s.key.run, s.key.dictionary, cutoff.position, s.step, s.configuration);
+        ImGui::TextUnformatted(Presentation(s));
+        ImGui::Text("Scopes %s   counters %s   statistics %s", s.sampling.scopes ? "on" : "off",
+                    s.sampling.counters ? "on" : "off", s.Eligible() ? "eligible" : "excluded");
+        if (s.sceneGraph.id.graph || s.sceneGraph.id.point)
         {
-            const auto& s = *view.sample;
-            ImGui::Text("Run %llu   dictionary %llu   cutoff %llu   step %llu   configuration %llu",
-                        s.key.run, s.key.dictionary, view.cutoff.position, s.step, s.configuration);
-            ImGui::Text("Scopes %s   counters %s   statistics %s", s.sampling.scopes ? "on" : "off",
-                        s.sampling.counters ? "on" : "off", s.Eligible() ? "eligible" : "excluded");
-            if (s.sceneGraph.id.graph || s.sceneGraph.id.point)
+            DescribeGraph(s.scene ? "Scene" : "Independent", s.sceneGraph);
+        }
+        if (s.outputGraph.id.graph || s.outputGraph.id.point)
+        {
+            DescribeGraph("Output", s.outputGraph);
+            if (!s.outputGraph.id.point)
             {
-                DescribeGraph(s.scene ? "Scene" : "Independent", s.sceneGraph);
+                ImGui::TextDisabled("No output submission");
             }
-            if (s.outputGraph.id.graph || s.outputGraph.id.point)
+            else if (MatchedColor(s))
             {
-                DescribeGraph("Output", s.outputGraph);
-                if (!s.outputGraph.id.point)
-                {
-                    ImGui::TextDisabled("No output submission");
-                }
-                else if (MatchedColor(s))
-                {
-                    ImGui::Text("Imports color %llu from scene %llu:%llu at point %llu",
-                                s.producerColor, s.scene, s.sequence, s.producerPoint);
-                }
-                else
-                {
-                    ImGui::Text("Producer not verified: color %llu at point %llu", s.producerColor,
-                                s.producerPoint);
-                }
+                ImGui::Text("Imports color %llu from scene %llu:%llu at point %llu",
+                            s.producerColor, s.scene, s.sequence, s.producerPoint);
             }
-            if (s.width && s.height)
+            else
             {
-                ImGui::Text("View %u x %u   vertical FOV %.9g rad   near %.9g m", s.width, s.height,
-                            s.verticalFovRadians, s.nearPlaneMeters);
-                ImGui::TextDisabled("World to view (rows)");
-                for (size_t i = 0; i < 4; ++i)
-                {
-                    ImGui::Text("%15.9g %15.9g %15.9g %15.9g", s.worldToView[i],
-                                s.worldToView[i + 4], s.worldToView[i + 8], s.worldToView[i + 12]);
-                }
+                ImGui::Text("Producer not verified: color %llu at point %llu", s.producerColor,
+                            s.producerPoint);
             }
         }
+        if (s.width && s.height)
+        {
+            ImGui::Text("View %u x %u   vertical FOV %.9g rad   near %.9g m", s.width, s.height,
+                        s.verticalFovRadians, s.nearPlaneMeters);
+            ImGui::TextDisabled("World to view (rows)");
+            for (size_t i = 0; i < 4; ++i)
+            {
+                ImGui::Text("%15.9g %15.9g %15.9g %15.9g", s.worldToView[i], s.worldToView[i + 4],
+                            s.worldToView[i + 8], s.worldToView[i + 12]);
+            }
+        }
+    }
 
+    namespace
+    {
         void Bar(uint64_t offset, uint64_t ticks, uint64_t total, ImU32 color)
         {
             const auto pos = ImGui::GetCursorScreenPos();
@@ -754,7 +762,7 @@ namespace origo::devtools::detail
                 tab("Work", [&] { DrawWork(s); });
             }
             tab("Observation", [&] { DrawObservation(s); });
-            tab("Identity", [&] { DrawIdentity(view); });
+            tab("Identity", [&] { DrawIdentity(*view.sample, view.cutoff); });
             ImGui::EndTabBar();
         }
     }

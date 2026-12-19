@@ -313,11 +313,23 @@ namespace origo::profiling
         void Release(Handle handle) noexcept;
         [[nodiscard]] Changes Read(Cursor after, std::span<Change> destination) const noexcept;
         [[nodiscard]] Frozen Freeze(std::span<const Handle> selection) const;
-        [[nodiscard]] bool CanFreeze(size_t members) const noexcept
+        [[nodiscard]] size_t SnapshotBytesAvailable() const noexcept
+        {
+            return m_Budget.snapshotBytes - m_Retained->load();
+        }
+        [[nodiscard]] std::optional<size_t> SnapshotBytes(size_t members) const noexcept
         {
             const size_t fixed = sizeof(Snapshot) + m_Dictionary.size() * sizeof(Entry);
-            const auto available = m_Budget.snapshotBytes - m_Retained->load();
-            return available >= fixed && members <= (available - fixed) / sizeof(Sample);
+            if (members > (SIZE_MAX - fixed) / sizeof(Sample))
+            {
+                return {};
+            }
+            return fixed + members * sizeof(Sample);
+        }
+        [[nodiscard]] bool CanFreeze(size_t members) const noexcept
+        {
+            const auto bytes = SnapshotBytes(members);
+            return bytes && *bytes <= SnapshotBytesAvailable();
         }
         [[nodiscard]] Frozen Rebuild() const;
 
