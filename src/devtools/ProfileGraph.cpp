@@ -86,18 +86,19 @@ namespace origo::devtools::detail
         };
         ImGui::TextColored({0.52f, 0.86f, 1.0f, 1.0f}, "%s graph %llu   submit %llu @ %llu",
                            RoleName(key.role), gpu.id.graph, gpu.id.submission, gpu.id.point);
-        if (sample.scene && sample.outputGraph.id.point)
+        if ((sample.scene || sample.color) && sample.outputGraph.id.point)
         {
             if (MatchedColor(sample))
             {
                 ImGui::SameLine();
-                if (ImGui::SmallButton(output ? "Scene source" : "Color output"))
+                if (ImGui::SmallButton(output ? (sample.scene ? "Scene source" : "Graph source")
+                                              : "Color output"))
                 {
                     hold();
                     const auto other = output ? view.scene.key : view.output.key;
                     Locate(other, Selected(other));
                 }
-                ImGui::SetItemTooltip("Scene Color %llu from point %llu", sample.color,
+                ImGui::SetItemTooltip("Color %llu from point %llu", sample.color,
                                       sample.producerPoint);
             }
             else

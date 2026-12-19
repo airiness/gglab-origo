@@ -33,6 +33,10 @@ namespace origo::devtools
         {
             if (t < TrackCount)
             {
+                if (t == Scene && reader.Selected().scene.key.role == GraphRole::Independent)
+                {
+                    return "Graph GPU";
+                }
                 return kNames[t];
             }
             if (t == history.PassTrack())
@@ -91,8 +95,13 @@ namespace origo::devtools
             ImGui::BeginTooltip();
             ImGui::Text("Operation #%llu   step %llu   config %llu", sample.key.operation,
                         sample.step, sample.configuration);
-            ImGui::Text("Scene submit %llu   Output submit %llu", sample.sceneGraph.id.submission,
-                        sample.outputGraph.id.submission);
+            if (sample.workload.front())
+            {
+                ImGui::Text("Case %.*s", static_cast<int>(sample.workload.size()),
+                            sample.workload.data());
+            }
+            ImGui::Text("%s submit %llu   Output submit %llu", sample.scene ? "Scene" : "Graph",
+                        sample.sceneGraph.id.submission, sample.outputGraph.id.submission);
             ImGui::Separator();
             for (size_t t = 0; t < history.Tracks(); ++t)
             {
@@ -728,7 +737,8 @@ namespace origo::devtools
                     ImGui::SetItemTooltip(
                         "Hover to preview, drag to hold, arrows to step. Wheel zooms, middle drag "
                         "pans. Double-click a track to resize it.\nCoverage: green ready, grey not "
-                        "selected, blue pending, amber unavailable. Scene and output marks below.");
+                        "selected, blue pending, amber unavailable. Primary and output marks "
+                        "below.");
                 }
                 else
                 {
@@ -759,21 +769,35 @@ namespace origo::devtools
                                    {std::max(1.0f, side ? avail.x - width - 10 : avail.x),
                                     row * static_cast<float>(tracks) + 9});
                     }
-                    const auto state = last.states[Requested];
-                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(
-                                           state == p::Availability::BudgetFull ? kAlert : kMuted),
-                                       "Work #%llu: %s", last.handle.key.operation, Name(state));
-                    if (expanded && side)
+                    if (selected.scene.key.role == GraphRole::Independent && selected.sample)
                     {
-                        ImGui::SameLine();
-                        ImGui::TextDisabled(" | Scene: %s   Output: %s   | Live View",
-                                            Name(last.states[Scene]), Name(last.states[Output]));
+                        ImGui::Text(
+                            "%.*s  #%llu", static_cast<int>(selected.sample->workload.size()),
+                            selected.sample->workload.data(), selected.handle.key.operation);
+                        ImGui::TextDisabled("Graph %s  Output %s",
+                                            Name(selected.sample->sceneGraph.state),
+                                            Name(selected.sample->outputGraph.state));
                     }
-                    else if (last.states[Scene] != p::Availability::Available ||
-                             last.states[Output] != p::Availability::Available)
+                    else
                     {
-                        ImGui::TextDisabled("Scene %s  Output %s", Name(last.states[Scene]),
-                                            Name(last.states[Output]));
+                        const auto state = last.states[Requested];
+                        ImGui::TextColored(
+                            ImGui::ColorConvertU32ToFloat4(
+                                state == p::Availability::BudgetFull ? kAlert : kMuted),
+                            "Work #%llu: %s", last.handle.key.operation, Name(state));
+                        if (expanded && side)
+                        {
+                            ImGui::SameLine();
+                            ImGui::TextDisabled(" | Scene: %s   Output: %s   | Live View",
+                                                Name(last.states[Scene]),
+                                                Name(last.states[Output]));
+                        }
+                        else if (last.states[Scene] != p::Availability::Available ||
+                                 last.states[Output] != p::Availability::Available)
+                        {
+                            ImGui::TextDisabled("Scene %s  Output %s", Name(last.states[Scene]),
+                                                Name(last.states[Output]));
+                        }
                     }
                 }
                 if (expanded && (!narrow || s.focusDetails))

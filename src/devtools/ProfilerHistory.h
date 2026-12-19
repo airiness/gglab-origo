@@ -32,6 +32,7 @@ namespace origo::devtools::detail
         size_t occurrence;
         uint32_t kind;
         std::optional<size_t> occurrenceCount;
+        std::string workload;
         bool operator==(const PassTarget&) const = default;
     };
 

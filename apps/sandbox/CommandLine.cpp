@@ -99,6 +99,9 @@ namespace origo::sandbox
 #endif
 #if ORIGO_SANDBOX_HAS_OVERLAY
         output << "  --graph-overlay            Open the RenderGraph debug overlay in a window.\n";
+#if ORIGO_SANDBOX_PROFILING
+        output << "  --profile-diagnostics      Log profiler events for --graph-overlay.\n";
+#endif
 #endif
         output << "\nBackends in this build: " << availableBackends
                << " (default: " << defaultBackend << ")\n";
@@ -131,6 +134,7 @@ namespace origo::sandbox
         ClearPair colors{};
         uint32_t readbackRowAlignment = 1;
         bool background = false;
+        bool profileDiagnostics = false;
         bool rowAlignmentSet = false;
         bool backendSet = false;
         std::optional<CaptureExecution> execution;
@@ -166,6 +170,12 @@ namespace origo::sandbox
             {
                 action = Action::WindowOverlay;
             }
+#if ORIGO_SANDBOX_PROFILING
+            else if (arg == "--profile-diagnostics" && !profileDiagnostics)
+            {
+                profileDiagnostics = true;
+            }
+#endif
 #endif
 #if ORIGO_SANDBOX_HAS_RENDERGRAPH
             else if (arg == "--gpu-timing" && timing == TriangleTiming::Off && i + 1 < argc)
@@ -256,6 +266,10 @@ namespace origo::sandbox
                 return CommandLineError{kUsage};
             }
         }
+        if (profileDiagnostics && action != Action::WindowOverlay)
+        {
+            return CommandLineError{"--profile-diagnostics requires --graph-overlay."};
+        }
         if (action == Action::WindowTriangle || action == Action::CaptureTriangle)
         {
             if (const auto error = GetTriangleBackendError(backend); !error.empty())
@@ -297,7 +311,11 @@ namespace origo::sandbox
             }
             return ListAdaptersCommand{backend};
         }
-        return WindowOptions{backend, requestedAdapter, background,
-                             action == Action::WindowTriangle, action == Action::WindowOverlay};
+        return WindowOptions{backend,
+                             requestedAdapter,
+                             background,
+                             action == Action::WindowTriangle,
+                             action == Action::WindowOverlay,
+                             profileDiagnostics};
     }
 }

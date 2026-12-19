@@ -262,35 +262,47 @@ namespace origo::app
             {
                 uploads.push_back(Number(count));
             }
-            return {{"run", Number(sample.key.run)},
-                    {"dictionary", Number(sample.key.dictionary)},
-                    {"operation", Number(sample.key.operation)},
-                    {"configuration", Number(sample.configuration)},
-                    {"step", Number(sample.step)},
-                    {"scene", Number(sample.scene)},
-                    {"sequence", Number(sample.sequence)},
-                    {"revision", Number(sample.revision)},
-                    {"color", Number(sample.color)},
-                    {"producerPoint", Number(sample.producerPoint)},
-                    {"producerColor", Number(sample.producerColor)},
-                    {"worldToView", sample.worldToView},
-                    {"extent", {sample.width, sample.height}},
-                    {"verticalFovRadians", sample.verticalFovRadians},
-                    {"nearPlaneMeters", sample.nearPlaneMeters},
-                    {"sceneGraph", Graph(sample.sceneGraph)},
-                    {"outputGraph", Graph(sample.outputGraph)},
-                    {"attempt", Name(sample.attempt)},
-                    {"acquireSkip", Name(sample.acquireSkip)},
-                    {"presentation", Name(sample.presentation)},
-                    {"tableBytes", Number(sample.uploadBytes)},
-                    {"tableCounts", std::move(uploads)},
-                    {"draws", Number(sample.draws)},
-                    {"triangles", Number(sample.triangles)},
-                    {"valid", sample.valid},
-                    {"work", std::move(work)},
-                    {"ticksPerSecond", Number(sample.ticksPerSecond)},
-                    {"scopes", std::move(scopes)},
-                    {"counters", std::move(counters)}};
+            Json member{{"run", Number(sample.key.run)},
+                        {"dictionary", Number(sample.key.dictionary)},
+                        {"operation", Number(sample.key.operation)},
+                        {"configuration", Number(sample.configuration)},
+                        {"step", Number(sample.step)},
+                        {"scene", Number(sample.scene)},
+                        {"sequence", Number(sample.sequence)},
+                        {"revision", Number(sample.revision)},
+                        {"color", Number(sample.color)},
+                        {"producerPoint", Number(sample.producerPoint)},
+                        {"producerColor", Number(sample.producerColor)},
+                        {"worldToView", sample.worldToView},
+                        {"extent", {sample.width, sample.height}},
+                        {"verticalFovRadians", sample.verticalFovRadians},
+                        {"nearPlaneMeters", sample.nearPlaneMeters},
+                        {"sceneGraph", Graph(sample.sceneGraph)},
+                        {"outputGraph", Graph(sample.outputGraph)},
+                        {"attempt", Name(sample.attempt)},
+                        {"acquireSkip", Name(sample.acquireSkip)},
+                        {"presentation", Name(sample.presentation)},
+                        {"tableBytes", Number(sample.uploadBytes)},
+                        {"tableCounts", std::move(uploads)},
+                        {"draws", Number(sample.draws)},
+                        {"triangles", Number(sample.triangles)},
+                        {"valid", sample.valid},
+                        {"work", std::move(work)},
+                        {"ticksPerSecond", Number(sample.ticksPerSecond)},
+                        {"scopes", std::move(scopes)},
+                        {"counters", std::move(counters)}};
+            if (sample.workload.front())
+            {
+                member["workload"] = sample.Workload();
+            }
+            if (sample.host)
+            {
+                member["hostStartNs"] = Number(sample.host->startNs);
+                member["hostIntervalNs"] = sample.host->intervalNs
+                                               ? Json(Number(*sample.host->intervalNs))
+                                               : Json(nullptr);
+            }
+            return member;
         }
 
         Json Distribution(const p::Distribution& distribution)

@@ -242,6 +242,13 @@ namespace
         gpu.targetOccurrence = 1;
         Require(ResolvePass(append(), target).state == Ambiguous,
                 "Selected timing hid a new duplicate");
+        s.scene = 0;
+        s.workload = {'A'};
+        const auto independent = append();
+        const auto tracked = IdentifyPass(independent, GraphRole::Output, 2).value();
+        Require(ResolvePass(independent, tracked).state != Missing, "Original case lost");
+        s.workload = {'B'};
+        Require(ResolvePass(append(), tracked).state == Missing, "Crossed Sandbox case boundary");
         history.TrackPass({});
         history.Refresh(reader);
         Require(history.Tracks() == TrackCount, "Pass track survived clearing");

@@ -60,13 +60,14 @@ namespace origo::sandbox
     std::variant<rhi::SyncPoint, rhi::RhiError>
     SubmitOffscreenBatch(rendergraph::ExecutionBatch& batch,
                          std::vector<rendergraph::RecordedReadback>& readbacks,
-                         std::vector<rendergraph::CaptureReadback>& captures)
+                         std::vector<rendergraph::CaptureReadback>& captures,
+                         rendergraph::ExecutionObservation* observation)
     {
         if (const auto& error = batch.GetRecordingError())
         {
             return SettleFailedBatch(batch, *error);
         }
-        auto result = batch.Submit(readbacks, captures);
+        auto result = batch.Submit(readbacks, captures, observation);
         if (const auto* point = std::get_if<rhi::SyncPoint>(&result))
         {
             return *point;
@@ -77,10 +78,11 @@ namespace origo::sandbox
     }
 
     std::variant<rhi::SyncPoint, rhi::RhiError>
-    SubmitOffscreenBatch(rendergraph::ExecutionBatch& batch)
+    SubmitOffscreenBatch(rendergraph::ExecutionBatch& batch,
+                         rendergraph::ExecutionObservation* observation)
     {
         std::vector<rendergraph::RecordedReadback> readbacks;
         std::vector<rendergraph::CaptureReadback> captures;
-        return SubmitOffscreenBatch(batch, readbacks, captures);
+        return SubmitOffscreenBatch(batch, readbacks, captures, observation);
     }
 }

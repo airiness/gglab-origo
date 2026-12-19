@@ -86,7 +86,8 @@ namespace origo::devtools::detail
                               pass.name,
                               static_cast<size_t>(occurrence),
                               static_cast<uint32_t>(pass.kind),
-                              std::ranges::count(passes, pass.name, &rg::PlannedPass::name)};
+                              std::ranges::count(passes, pass.name, &rg::PlannedPass::name),
+                              std::string(sample.Workload())};
         }
         const auto passes = Timed(gpu);
         const auto it = std::ranges::find(passes, index, &p::PassTime::index);
@@ -94,8 +95,8 @@ namespace origo::devtools::detail
         {
             return {};
         }
-        PassTarget target{sample.scene, role, std::string(Text(it->name)), it->occurrence,
-                          it->kind};
+        PassTarget target{sample.scene, role, std::string(Text(it->name)),   it->occurrence,
+                          it->kind,     {},   std::string(sample.Workload())};
         if (it->occurrenceCount)
         {
             target.occurrenceCount = it->occurrenceCount;
@@ -113,7 +114,8 @@ namespace origo::devtools::detail
         using enum MatchState;
         const bool output = target.role == GraphRole::Output;
         const auto& graph = output ? view.output : view.scene;
-        if (!view.sample || graph.key.role != target.role || view.sample->scene != target.scene)
+        if (!view.sample || graph.key.role != target.role || view.sample->scene != target.scene ||
+            view.sample->Workload() != target.workload)
         {
             return {Missing};
         }

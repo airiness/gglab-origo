@@ -2,6 +2,7 @@
 
 #include <origo/profiling/Session.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <memory>
@@ -195,6 +196,14 @@ namespace origo::profiling
         Sampling sampling{};
         AcquireSkip acquireSkip = AcquireSkip::None;
         uint64_t reuseWaitPoint = 0;
+        // Keep the host's workload identity even when the current menu or scene changes.
+        std::array<char, 48> workload{};
+        [[nodiscard]] std::string_view Workload() const noexcept
+        {
+            return {workload.data(),
+                    static_cast<size_t>(std::find(workload.begin(), workload.end(), '\0') -
+                                        workload.begin())};
+        }
 
         [[nodiscard]] bool Eligible() const noexcept;
         [[nodiscard]] bool Pending() const noexcept;

@@ -321,6 +321,11 @@ namespace origo::sandbox::tests
                                   overlay.RenderWindow(swapchain) == rhi::PresentStatus::Presented,
                               "first menu output was not submitted");
                 const auto previous = *host.lastSubmission;
+#if ORIGO_SANDBOX_PROFILING
+                host.profile = std::make_unique<SandboxProfile>(device, false);
+                host.profile->Toggle();
+                host.profile->ToggleRecording();
+#endif
                 host.menu.requested = SandboxCase::Clear;
                 for (const auto status :
                      {rhi::AcquireStatus::Timeout, rhi::AcquireStatus::OutOfDate})
@@ -341,6 +346,17 @@ namespace origo::sandbox::tests
                             std::string_view(record.caseName) == "Graph diagnostics",
                         "a skipped acquisition must keep the prior output submission record "
                         "and only advance scene submission");
+#if ORIGO_SANDBOX_PROFILING
+                    const auto* row = host.profile->LastOperation();
+                    core::Require(row && row->valid && row->Workload().starts_with("Clear") &&
+                                      !row->scene && !row->sequence && row->color &&
+                                      row->sceneGraph.id.point == fixture.GetLastSubmittedValue() &&
+                                      !row->outputGraph.id.point && !row->producerPoint &&
+                                      row->acquireSkip == (status == rhi::AcquireStatus::Timeout
+                                                               ? profiling::AcquireSkip::Timeout
+                                                               : profiling::AcquireSkip::OutOfDate),
+                                  "Skipped acquire lost the independent graph or reused an output");
+#endif
                 }
                 const auto skipped = fixture.GetLastSubmittedValue();
                 fixture.InvalidateNextPresent();
@@ -360,6 +376,15 @@ namespace origo::sandbox::tests
                         !record.graph.synchronization.barriers.empty() && !host.menu.firstRed,
                     "present failure must retain the new output record without starting the "
                     "red timer");
+#if ORIGO_SANDBOX_PROFILING
+                const auto* failed = host.profile->LastOperation();
+                core::Require(failed &&
+                                  failed->presentation == profiling::Presentation::OutOfDate &&
+                                  failed->producerPoint == record.scenePoint.GetValue() &&
+                                  failed->producerColor == failed->color &&
+                                  failed->outputGraph.id.point == record.outputPoint.GetValue(),
+                              "Out-of-date present lost its real producer or output");
+#endif
                 core::Require(overlay.RenderWindow(swapchain) == rhi::PresentStatus::Presented &&
                                   host.menu.firstRed.has_value(),
                               "first presented red frame must start the timer");
@@ -376,6 +401,26 @@ namespace origo::sandbox::tests
                                   std::string_view(host.lastSubmission->caseName) == "Clear" &&
                                   host.menu.firstRed == start,
                               "pipeline failure must preserve the current case and timer");
+#if ORIGO_SANDBOX_PROFILING
+                fixture.RejectNextPresent();
+                core::Require(!overlay.RenderWindow(swapchain), "Expected a presentation retry");
+                const auto* pending = host.profile->LastOperation();
+                core::Require(
+                    pending && pending->presentation == profiling::Presentation::Pending &&
+                        overlay.SettleWindow(swapchain) == rhi::PresentStatus::Presented &&
+                        host.profile->LastOperation() == pending &&
+                        pending->presentation == profiling::Presentation::Presented,
+                    "Retry did not settle the original operation");
+                core::Require(host.profile->Pending(), "Expected in-flight GPU timestamps");
+                fixture.Complete(host.lastSubmission->outputPoint);
+                host.profile->Close();
+                const auto* settled = host.profile->LastOperation();
+                core::Require(!host.profile->Pending() && settled &&
+                                  settled->sceneGraph.state == profiling::Availability::Available &&
+                                  settled->outputGraph.state == profiling::Availability::Available,
+                              "Last graph timings were not collected at shutdown");
+                host.profile.reset();
+#endif
                 host.menu.requested = SandboxCase::Diagnostics;
                 host.menu.quadrants = true;
                 CheckCaseDrawExtent(overlay, swapchain, fixture);

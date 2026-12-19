@@ -31,6 +31,7 @@ namespace origo::devtools
         std::optional<uint32_t> workCapacity;
         bool selectedScene;
         bool selectedOutput;
+        bool independent = false;
 
         [[nodiscard]] const char* Refusal(const MeasurementSettings& settings) const;
     };
@@ -65,6 +66,8 @@ namespace origo::devtools
     {
     public:
         using Control = std::function<void(const char*)>;
+        MeasurementPanel() = default;
+        explicit MeasurementPanel(MeasurementSettings settings) : m_Draft(settings) {}
         [[nodiscard]] MeasurementCommand Draw(const MeasurementView& view, const Control& control);
         [[nodiscard]] profiling::OperationKey Selected() const { return m_Selected; }
 

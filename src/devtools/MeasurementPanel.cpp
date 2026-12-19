@@ -13,6 +13,11 @@ namespace origo::devtools
 
     const char* MeasurementLimits::Refusal(const MeasurementSettings& s) const
     {
+        if ((independent && s.anchor == p::Anchor::Scene) ||
+            (!independent && s.anchor == p::Anchor::Independent))
+        {
+            return "This host does not submit that graph role.";
+        }
         if (s.members <= 0 || s.warmup < 0 || s.attempts < s.members ||
             s.warmup > s.attempts - s.members || s.deadlineMs <= 0)
         {
@@ -35,7 +40,8 @@ namespace origo::devtools
             ((!selectedScene && !selectedOutput) || (s.requireScene && !selectedScene) ||
              (s.requireOutput && !selectedOutput)))
         {
-            return "Choose the required pass targets in Recording first.";
+            return independent ? "Choose a pass to time in the profiler first."
+                               : "Choose the required pass targets in Recording first.";
         }
         if (s.requireWork && (!work || !workBytes))
         {
@@ -92,7 +98,8 @@ namespace origo::devtools
             if (ImGui::BeginCombo("Anchor", AnchorName(draft.anchor)))
             {
                 for (const auto anchor :
-                     {p::Anchor::Scene, p::Anchor::Output, p::Anchor::Operation})
+                     {limits.independent ? p::Anchor::Independent : p::Anchor::Scene,
+                      p::Anchor::Output, p::Anchor::Operation})
                 {
                     if (ImGui::Selectable(AnchorName(anchor), anchor == draft.anchor))
                     {
@@ -133,21 +140,30 @@ namespace origo::devtools
             }
             ImGui::TextUnformatted("Required");
             ImGui::SameLine();
-            ImGui::Checkbox("Scene time", &draft.requireScene);
-            control("Scene time");
+            const auto* primary = limits.independent ? "Independent time" : "Scene time";
+            ImGui::Checkbox(primary, &draft.requireScene);
+            control(primary);
             ImGui::SameLine();
             ImGui::Checkbox("Output time", &draft.requireOutput);
             control("Output time");
-            ImGui::SameLine();
-            ImGui::Checkbox("Work", &draft.requireWork);
-            control("Require work");
+            if (!limits.independent)
+            {
+                ImGui::SameLine();
+                ImGui::Checkbox("Work", &draft.requireWork);
+                control("Require work");
+            }
             const auto count = static_cast<size_t>(std::max(0, draft.members));
             ImGui::Text("Pins %zu / %zu available   Snapshot %zu / %zu B available   GPU %s", count,
                         std::min(limits.maxMembers, limits.history.PinsAvailable()),
                         limits.history.SnapshotBytes(count).value_or(SIZE_MAX),
                         limits.history.SnapshotBytesAvailable(),
                         limits.gpu ? "supported" : "unavailable");
-            if (limits.work)
+            if (limits.independent)
+            {
+                ImGui::TextDisabled("The independent graph produces the background. The output "
+                                    "graph composites it with the menu.");
+            }
+            else if (limits.work)
             {
                 const auto capacity =
                     limits.workCapacity ? std::to_string(*limits.workCapacity) : "auto";
@@ -160,7 +176,7 @@ namespace origo::devtools
                 ImGui::TextDisabled("Work off. Enable observation in the scene controls or launch "
                                     "with --geometry-work auto.");
             }
-            if (!limits.detailed)
+            if (!limits.independent && !limits.detailed)
             {
                 ImGui::TextDisabled(
                     "Detailed requires --geometry-work detailed:auto or detailed:<capacity>.");
@@ -221,8 +237,13 @@ namespace origo::devtools
 
         void DrawMember(const p::Sample& row)
         {
-            ImGui::Text("Operation #%llu   Sequence %llu   Config %llu   %s", row.key.operation,
-                        row.sequence, row.configuration, row.Eligible() ? "Eligible" : "Excluded");
+            ImGui::Text("Operation #%llu   Config %llu   %s", row.key.operation, row.configuration,
+                        row.Eligible() ? "Eligible" : "Excluded");
+            if (row.scene)
+            {
+                ImGui::SameLine();
+                ImGui::Text("Sequence %llu", row.sequence);
+            }
             if (row.presentation == p::Presentation::Pending)
             {
                 ImGui::TextDisabled("Presentation pending at cutoff");
@@ -245,18 +266,26 @@ namespace origo::devtools
                     ImGui::Text("  %s (%u)", detail::TimingIssue(graph.issue), graph.issue);
                 }
             };
-            gpu("Scene", row.sceneGraph);
-            gpu("Output", row.outputGraph);
-            ImGui::Text("Work  %s", Name(row.work.state));
-            if (row.work.state == p::Availability::Available || row.work.evidence)
+            if (row.workload.front())
             {
-                ImGui::SameLine();
-                ImGui::Text("%u requested   %u effective   %u dropped", row.work.requested,
-                            row.work.effective, row.work.dropped);
+                ImGui::Text("Case %.*s", static_cast<int>(row.workload.size()),
+                            row.workload.data());
             }
-            if (row.work.state == p::Availability::Available && !row.work.effective)
+            gpu(row.scene ? "Scene" : "Independent", row.sceneGraph);
+            gpu("Output", row.outputGraph);
+            if (row.scene || row.work.state != p::Availability::NotSelected)
             {
-                ImGui::TextDisabled("Zero items excluded from ns / item");
+                ImGui::Text("Work  %s", Name(row.work.state));
+                if (row.work.state == p::Availability::Available || row.work.evidence)
+                {
+                    ImGui::SameLine();
+                    ImGui::Text("%u requested   %u effective   %u dropped", row.work.requested,
+                                row.work.effective, row.work.dropped);
+                }
+                if (row.work.state == p::Availability::Available && !row.work.effective)
+                {
+                    ImGui::TextDisabled("Zero items excluded from ns / item");
+                }
             }
             if (row.scopeCount)
             {
@@ -266,7 +295,7 @@ namespace origo::devtools
         }
 
         void DrawRanks(const p::MeasurementSummary& summary, p::OperationKey& selected,
-                       const Control& control)
+                       const Control& control, bool independent)
         {
             if (!ImGui::BeginTable("Ranks", 5,
                                    ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
@@ -310,10 +339,13 @@ namespace origo::devtools
                 rank("Max", distribution.maximum);
             };
             metric("CPU ns", summary.cpuNs);
-            metric("Scene ns", summary.sceneNs);
+            metric(independent ? "Graph ns" : "Scene ns", summary.sceneNs);
             metric("Output ns", summary.outputNs);
-            metric("Items", summary.effectiveItems);
-            metric("ns / item", summary.sceneNsPerEffectiveItem);
+            if (!independent)
+            {
+                metric("Items", summary.effectiveItems);
+                metric("ns / item", summary.sceneNsPerEffectiveItem);
+            }
             ImGui::EndTable();
         }
     }
@@ -347,11 +379,14 @@ namespace origo::devtools
                 ImGui::SameLine();
                 ImGui::Text("  First member #%llu", view.firstMember);
             }
-            ImGui::TextWrapped(
-                "Joint %zu   Zero items skipped %zu   Excluded %zu   Missing required %zu   "
-                "Pending at cutoff %zu   Skipped attempts %zu",
-                c.joint, c.joint - c.nonzeroWork, c.excluded, c.missingRequired, c.expired,
-                w.Failures());
+            if (!view.limits.independent)
+            {
+                ImGui::Text("Joint %zu   Zero items skipped %zu", c.joint, c.joint - c.nonzeroWork);
+                ImGui::SameLine();
+            }
+            ImGui::TextWrapped("Excluded %zu   Missing required %zu   Pending at cutoff %zu   "
+                               "Skipped attempts %zu",
+                               c.excluded, c.missingRequired, c.expired, w.Failures());
             if (ImGui::Button("New measurement"))
             {
                 command.kind = Kind::Reset;
@@ -377,7 +412,7 @@ namespace origo::devtools
                 ImGui::BeginChild("Distributions", {ImGui::GetContentRegionAvail().x * 0.52f, 0});
             }
             const auto previous = m_Selected;
-            DrawRanks(summary, m_Selected, control);
+            DrawRanks(summary, m_Selected, control, view.limits.independent);
             if (previous != m_Selected)
             {
                 m_IssuesOnly = false;
@@ -425,9 +460,13 @@ namespace origo::devtools
                     {
                         continue;
                     }
-                    const auto label = std::format(
-                        "#{}  {} / {} / {}", item.key.operation, Name(item.sceneGraph.state),
-                        Name(item.outputGraph.state), Name(item.work.state));
+                    auto label =
+                        std::format("#{}  {} / {}", item.key.operation, Name(item.sceneGraph.state),
+                                    Name(item.outputGraph.state));
+                    if (!view.limits.independent)
+                    {
+                        label += std::format(" / {}", Name(item.work.state));
+                    }
                     if (ImGui::Selectable(label.c_str(), m_Selected == item.key))
                     {
                         m_Selected = item.key;
@@ -448,7 +487,9 @@ namespace origo::devtools
             else
             {
                 ImGui::TextWrapped("Select a percentile or member to inspect its frozen record. "
-                                   "Order: scene / output / work.");
+                                   "Order: %s.",
+                                   view.limits.independent ? "independent / output"
+                                                           : "scene / output / work");
             }
             if (split)
             {

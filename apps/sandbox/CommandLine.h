@@ -28,6 +28,7 @@ namespace origo::sandbox
         bool background = false;
         bool drawTriangle = false;
         bool graphOverlay = false;
+        bool profileDiagnostics = false;
     };
 
     struct CaptureOptions

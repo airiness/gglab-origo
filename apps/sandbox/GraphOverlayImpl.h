@@ -3,6 +3,9 @@
 #include "DrawTriangle.h"
 #include "GraphOverlay.h"
 #include "SandboxMenu.h"
+#if ORIGO_SANDBOX_PROFILING
+#include "SandboxProfile.h"
+#endif
 #include "WindowImageSettlement.h"
 
 #include <imgui.h>
@@ -131,7 +134,13 @@ namespace origo::sandbox
         std::optional<overlay::ExternalTexture> background;
         std::optional<rhi::TextureFormat> format;
         rhi::OwnedGraphicsPipeline compositePipeline;
-        std::unique_ptr<overlay::SubmittedOutput> lastSubmission;
+        std::shared_ptr<overlay::SubmittedOutput> lastSubmission;
+#if ORIGO_SANDBOX_PROFILING
+        bool diagnostics = false;
+        uint64_t startNs = 0;
+        std::unique_ptr<SandboxProfile> profile;
+        unsigned uiButtons = 0;
+#endif
         SandboxMenu menu;
         std::variant<GraphicsShader, rhi::RhiError> triangleShader;
         std::optional<rhi::OwnedGraphicsPipeline> trianglePipeline;

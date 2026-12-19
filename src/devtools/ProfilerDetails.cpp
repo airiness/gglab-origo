@@ -101,7 +101,7 @@ namespace origo::devtools::detail
             }
             else if (s.sceneGraph.id.graph)
             {
-                label += std::format("   /   Graph {}", s.sceneGraph.id.graph);
+                label += std::format("   /   {} Graph {}", s.Workload(), s.sceneGraph.id.graph);
             }
             if (s.outputGraph.id.point)
             {
@@ -206,8 +206,16 @@ namespace origo::devtools::detail
             }
             else if (MatchedColor(s))
             {
-                ImGui::Text("Imports color %llu from scene %llu:%llu at point %llu",
-                            s.producerColor, s.scene, s.sequence, s.producerPoint);
+                if (s.scene)
+                {
+                    ImGui::Text("Imports color %llu from scene %llu:%llu at point %llu",
+                                s.producerColor, s.scene, s.sequence, s.producerPoint);
+                }
+                else
+                {
+                    ImGui::Text("Imports background %llu from independent graph at point %llu",
+                                s.producerColor, s.producerPoint);
+                }
             }
             else
             {
@@ -215,7 +223,12 @@ namespace origo::devtools::detail
                             s.producerPoint);
             }
         }
-        if (s.width && s.height)
+        if (s.workload.front())
+        {
+            ImGui::Text("Workload %.*s    %u x %u", static_cast<int>(s.workload.size()),
+                        s.workload.data(), s.width, s.height);
+        }
+        if (s.scene && s.width && s.height)
         {
             ImGui::Text("View %u x %u   vertical FOV %.9g rad   near %.9g m", s.width, s.height,
                         s.verticalFovRadians, s.nearPlaneMeters);

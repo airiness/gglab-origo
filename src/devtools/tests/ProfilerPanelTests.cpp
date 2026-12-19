@@ -147,6 +147,13 @@ namespace
         MeasurementSettings settings;
         MeasurementLimits limits{history, 300, true, true, false, 96, 8, false, false};
         Require(!limits.Refusal(settings), "Valid plan refused");
+        limits.independent = true;
+        Require(limits.Refusal(settings), "Sandbox accepted Scene anchor");
+        settings.anchor = p::Anchor::Independent;
+        Require(!limits.Refusal(settings), "Independent graph refused");
+        limits.independent = false;
+        Require(limits.Refusal(settings), "Viewer accepted independent anchor");
+        settings.anchor = p::Anchor::Scene;
         limits.gpu = false;
         Require(limits.Refusal(settings), "Unmet GPU requirement accepted");
         limits.gpu = true;
