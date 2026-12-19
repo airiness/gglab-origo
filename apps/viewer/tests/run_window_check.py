@@ -523,6 +523,99 @@ class Driver:
         self.check_pixels("restored", after_restore, right_x=5, right_colors=(BACKGROUND, BACKGROUND))
         self.finish()
 
+    def check_profiler(self, backend):
+        self.wait("Viewer window", self.window.find)
+        device = self.wait("device", lambda: self.event("device"))
+        require(device["backend"] == backend, "wrong Viewer backend")
+        initial = self.wait("first scene", lambda: self.event("window-publication"))
+        self.wait_frames(len(self.records), "initial layout")
+        require(self.window.client_extent() == (1000, 780), "expected default profiler layout")
+
+        def ui():
+            self.collect()
+            return next(record for record in reversed(self.records) if record["event"] == "profile-ui")
+
+        def interact(name, action):
+            self.collect()
+            start = len(self.records)
+            action()
+            self.wait_frames(start, name)
+
+        def open_recording():
+            # An auto-sized popup can take a second layout pass to become visible.
+            # Never reuse the previous popup's coordinates after a display change.
+            self.collect()
+            start = len(self.records)
+            self.click("Recording")
+            self.wait("record settings layout", lambda: self.event(
+                "control", start, lambda e: e["name"] == "Stop"))
+
+        self.click("Profiler")
+        self.wait("empty profiler", lambda: self.event("profile-ui"))
+        require(not ui()["recording"] and not ui()["history"], "opening profiler started recording")
+        open_recording()
+        self.click("All")
+        self.click("Apply recording")
+        self.wait("rolling history", lambda: self.event("profile-ui", match=lambda e: e["history"] >= 12))
+        require(ui()["recording"] and not ui()["height"], "recording changed the display")
+        self.verify_pixels("compact", [project(initial, x, y) for x, y in
+                           ((-1.7, -0.45), (-2.3, 0.45), (2.3, -0.45), (1.7, 0.45))],
+                           [RED, GREEN, RED, GREEN])
+        # Hit a compact row, then drag outside the history into the viewport.
+        interact("summary", lambda: self.window.click(755, 128))
+        self.wait("expanded", lambda: self.event("profile-ui", match=lambda e: e["height"] > 0))
+        held = ui()
+        require(held["selection"] == "Hold" and held["height"] == 351, "row did not select its source")
+        interact("history drag", lambda: self.window.drag((420, 570), (620, 300)))
+        interact("history wheel", lambda: self.window.wheel(650, 585))
+        interact("history pan", lambda: self.window.drag((555, 605), (665, 305), pan=True))
+        interact("freeze", lambda: self.window.click(119, 449))
+        frozen = ui()
+        require(frozen["selection"] == "Freeze", "could not freeze a history point")
+        hwnd = self.window._handle()
+        for msg, button, y in ((0x0201, 1, 432), (0x0200, 1, 355), (0x0202, 0, 355)):
+            interact("resize profiler", lambda: check(self.window._post(
+                hwnd, msg, button, self.window.position(665, y)), "PostMessageW (splitter)"))
+        self.wait("splitter at release", lambda: abs(ui()["height"] - 425) <= 1)
+        self.click("Profiler")
+        start = len(self.records)
+        self.click("Profiler")
+        self.wait("compact reopened", lambda: self.event("profile-ui", start,
+                  lambda e: e["height"] == 0 and e["history"] > frozen["history"]))
+        require(ui()["operation"] == frozen["operation"] and ui()["selection"] == "Freeze"
+                and ui()["history"] > frozen["history"] and not ui()["height"],
+                "hiding or collapsing discarded Freeze or paused the host")
+        open_recording()
+        self.click("Stop")
+        self.wait("recording stopped", lambda: self.event("profile-ui",
+                  match=lambda e: e["version"] > held["version"] and not e["recording"]))
+        stopped = ui()
+        self.wait_frames(len(self.records), "stopped")
+        require(ui()["history"] == stopped["history"] and stopped["history"] > 0,
+                "stopping lost history or admitted another operation")
+        fields = ("worldToView", "extent", "verticalFovRadians", "revision", "rasterDraws", "triangles")
+        require(all(all(entry[key] == initial[key] for key in fields) and not entry["graph"]
+                    for entry in self.records if entry["event"] == "window-publication"),
+                "profiler changed the scene, enabled graph capture or moved the camera")
+        start = len(self.records)
+        self.window.drag((570, 310), (790, 170))
+        self.wait("camera drag over compact", lambda: self.event("window-publication", start,
+                  lambda e: e["worldToView"] != initial["worldToView"]))
+        self.click("Profiler")
+        start = len(self.records)
+        previous = next(e for e in reversed(self.records) if e["event"] == "window-publication")
+        self.check_pixels("hidden", previous)
+        self.window.wheel(790, 170)
+        self.wait("wheel over hidden panel", lambda: self.event("window-publication", start,
+                  lambda e: e["worldToView"] != previous["worldToView"]))
+        self.finish()
+        rows = [e for e in self.records if e["event"] == "window-profile"]
+        require(len(rows) == stopped["history"] and all(
+            row["configuration"] == held["version"] and row["scopes"] and row["counters"]
+            and row["sceneTimed"] and row["outputTimed"] and not row["pending"] for row in rows),
+            "recording version, CPU samples or settled graphs did not match the request")
+
+
     def finish(self):
         self.window.close()
         require(self.process.wait(timeout=10) == 0, "Viewer failed to shut down")
@@ -570,7 +663,10 @@ def run(args):
             child = subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
             driver = Driver(child, reader, args.window_pixels)
             try:
-                driver.drive(args.backend, args.courtyard, args.geometry_work)
+                if args.profiler:
+                    driver.check_profiler(args.backend)
+                else:
+                    driver.drive(args.backend, args.courtyard, args.geometry_work)
                 delivered = verify_work(driver.records, args.geometry_work)
                 if args.courtyard:
                     verify_interactive_work(driver.records, delivered)
@@ -592,6 +688,8 @@ def run(args):
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     checks = ("courtyard lighting, animation, selection, and GPU readback" if args.courtyard else
               "camera, edits, GPU readback, graph pairing, resize and restore")
+    if args.profiler:
+        checks = "profiler display, recording, selection, camera routing and settlement"
     print(f"{args.backend}: {checks} passed"
           + (" with window pixel checks" if args.window_pixels else ""))
 
@@ -604,7 +702,9 @@ def main():
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
     parser.add_argument("--window-pixels", action="store_true", help="verify pixels captured from the window")
     add_work_options(parser)
-    parser.add_argument("--courtyard", action="store_true", help="verify the default First World courtyard")
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--courtyard", action="store_true", help="verify the default First World courtyard")
+    scenario.add_argument("--profiler", action="store_true", help="exercise the profiler on the raster fixture")
     args = parser.parse_args()
     try:
         run(args)

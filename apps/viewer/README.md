@@ -267,7 +267,30 @@ the recorded queue clock and valid bit width. The summary uses nearest-rank perc
 with separate denominators for each channel. Per-item costs exclude zero work. The
 `measurement-export` event reports export time separately from the batch.
 
-For a live window, `--profile-window cpu|graph|all` records a rolling history. Add
+### Interactive profiler
+
+In a profiling-enabled build, use **Profiler** beside the scene name to open or hide
+the summary. Recording starts off unless you pass `--profile-window cpu|graph|all`.
+**Recording** applies CPU scopes, counters and GPU settings on the next operation.
+**Selected** accepts one exact pass name per graph, including all occurrences.
+Leave a graph blank to skip it. Hover over the configuration version to compare
+the request with the last published operation. **Stop** keeps the history readable.
+Scene controls still own graph inspection, GPU probes and geometry work.
+
+Each summary row shows its source operation and age in operations. Click a row to
+hold its source, or use **Expand** to browse up to 1024 recent operations. The
+range shows the actual time covered. Toggle **Submission** / **Host Time** to
+see stalls. Hover to preview, release a left drag to hold, then step with the
+arrow keys. Zoom with the wheel, pan with the middle button and double-click to
+enlarge one track. Drag the top edge to resize. **Freeze** keeps the selected
+cutoff, **Hold** returns to the original and **Live** follows new operations.
+The viewport and summary stay live throughout.
+
+Run the independent `origo-devtools-profiler-panel` test or drive the actual window
+with `python -B apps/viewer/tests/run_window_check.py --viewer <exe> --backend vulkan
+--profiler --geometry-work 3 --window-pixels --output <new-directory>`.
+
+For a live window, add
 `--window-diagnostics` to inspect the retained submissions and final pending count on
 close. The window reserves space for 300 measurement members and one independent
 selection. Each `window-profile` row timestamps the start immediately after the

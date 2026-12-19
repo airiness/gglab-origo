@@ -176,7 +176,10 @@ namespace origo::viewer
         if (m_Active)
         {
             m_Root.reset();
-            static_cast<void>(m_Writer.EndBlock(m_Scene, nullptr, nullptr));
+            if (m_Recording.cpu.scopes || m_Recording.cpu.counters)
+            {
+                static_cast<void>(m_Writer.EndBlock(m_Scene, nullptr, nullptr));
+            }
         }
         m_Timings.Stop();
     }
@@ -185,12 +188,42 @@ namespace origo::viewer
     {
         Require(!m_Active && (mode == "cpu" || mode == "graph" || mode == "all" || mode == "off"),
                 "Expected a complete operation boundary and a known profiling mode");
-        m_Enabled = mode != "off";
-        m_SceneTiming.decision = {};
-        m_OutputTiming.decision = {};
-        m_SceneTiming.mode = m_OutputTiming.mode = mode == "all"     ? rg::TimingMode::All
-                                                   : mode == "graph" ? rg::TimingMode::Graph
-                                                                     : rg::TimingMode::Off;
+        Configure({{mode != "off", mode != "off"},
+                   mode == "all"     ? rg::TimingMode::All
+                   : mode == "graph" ? rg::TimingMode::Graph
+                                     : rg::TimingMode::Off});
+    }
+
+    void ViewerProfile::Configure(const ViewerRecording& recording)
+    {
+        Require(!m_Active, "Recording changes require an operation boundary");
+        m_Recording = recording;
+        m_Writer.SelectCpu(recording.cpu);
+        const auto configure =
+            [&](rg::TimingRequest& request, rg::TimingTarget& target, const auto& name)
+        {
+            request.decision = {};
+            request.mode = recording.gpu;
+            request.targets = {};
+            if (request.mode == rg::TimingMode::Selected)
+            {
+                target.name = std::string_view(
+                    name.data(), std::find(name.begin(), name.end(), '\0') - name.begin());
+                if (target.name.empty())
+                {
+                    request.mode = rg::TimingMode::Off;
+                }
+                else
+                {
+                    request.targets = {&target, 1};
+                }
+            }
+        };
+        configure(m_SceneTiming, m_SceneTarget, m_Recording.scene);
+        configure(m_OutputTiming, m_OutputTarget, m_Recording.output);
+        m_Enabled = recording.cpu.scopes || recording.cpu.counters ||
+                    m_SceneTiming.mode != rg::TimingMode::Off ||
+                    m_OutputTiming.mode != rg::TimingMode::Off;
         ++m_Version;
     }
 
@@ -281,8 +314,11 @@ namespace origo::viewer
         auto& sample = m_Sample;
         m_Root.reset();
         const auto* receipt = m_Current.receipt ? &*m_Current.receipt : nullptr;
-        sample.valid =
-            sample.CopyCpu(m_Writer.EndBlock(m_Scene, receipt, receipt ? &m_Raster : nullptr));
+        if (m_Recording.cpu.scopes || m_Recording.cpu.counters)
+        {
+            sample.valid =
+                sample.CopyCpu(m_Writer.EndBlock(m_Scene, receipt, receipt ? &m_Raster : nullptr));
+        }
         m_Active = false;
         if (!receipt)
         {

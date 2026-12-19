@@ -146,6 +146,7 @@ namespace origo::profiling
             (sample.Pending() && m_Pending >= m_Budget.pending))
         {
             Reject();
+            ++m_Missing;
             Notify({sample.key}, ChangeKind::Missing);
             return {};
         }
@@ -157,6 +158,7 @@ namespace origo::profiling
             slot.visible = false;
             m_First = (m_First + 1) % m_Ring.size();
             --m_Size;
+            ++m_Evicted;
             Notify(old, ChangeKind::Evicted);
             Retire(old);
         }

@@ -1,0 +1,250 @@
+#include <origo/devtools/ProfilerPanel.h>
+
+#include "../ProfilerHistory.h"
+
+#include <origo/core/Require.h>
+
+#include <imgui.h>
+
+#include <iostream>
+
+namespace
+{
+    using namespace origo::devtools;
+    using namespace origo::devtools::detail;
+    using origo::core::Require;
+    namespace p = origo::profiling;
+    using State = p::Availability;
+    using Kind = ProfilerAction::Kind;
+
+    p::HistoryBudget Budget(size_t size)
+    {
+        constexpr size_t kBytes = 128 * 1024 * 1024;
+        return {size, 16, 1, 32, kBytes, kBytes, size * 32};
+    }
+
+    p::Sample Frame(uint64_t step)
+    {
+        p::Sample frame;
+        frame.key = {7, 1, step * 5};
+        frame.step = step;
+        frame.host.emplace();
+        frame.host->startNs = step * 10'000'000 + (step > 2 ? 500'000'000 : 0);
+        if (step > 1)
+        {
+            frame.host->intervalNs = 10'000'000;
+        }
+        frame.scopeCount = 1;
+        frame.ticksPerSecond = 1000;
+        frame.scopes[0] = {0, p::kNoScope, 0, step};
+        frame.sceneGraph.id = {1, step, 2 * step, 1, 1};
+        frame.outputGraph.id = {2, step, 2 * step + 1, 1, 1};
+        return frame;
+    }
+
+    void CheckDelivery()
+    {
+        p::History records(7, 1, Budget(6));
+        ProfileInspection reader(records, {});
+        ProfilerHistory history;
+        std::array<p::Handle, 4> handles;
+        for (size_t i = 0; i < handles.size(); ++i)
+        {
+            auto frame = Frame(i + 1);
+            frame.sceneGraph.state = frame.outputGraph.state = State::Pending;
+            frame.work.state = i == 3 ? State::BudgetFull : State::Pending;
+            handles[i] = records.Append(frame).value();
+        }
+        history.Refresh(reader);
+        auto scene = records.Find(handles[1])->sceneGraph;
+        scene.state = State::Available;
+        scene.graph.nanoseconds = 7'000'000;
+        auto output = records.Find(handles[2])->outputGraph;
+        output.state = State::Available;
+        output.graph.nanoseconds = 2'000'000;
+        p::WorkRecord work{State::Available};
+        work.requested = 25;
+        work.effective = 0;
+        work.dropped = 25;
+        Require(
+            records.DeliverGpu(handles[2], true, output) &&
+                records.DeliverWork(handles[0], records.Find(handles[0])->sceneGraph.id, work) &&
+                records.DeliverGpu(handles[1], false, scene),
+            "Delivery failed");
+        history.Refresh(reader);
+        constexpr size_t kAges[] = {0, 0, 0, 2, 1, 3, 3, 3};
+        constexpr double kValues[] = {10, 4, 0, 7, 2, 25, 0, 25};
+        for (size_t t = 0; t < TrackCount; ++t)
+        {
+            const auto& row = history.At(history.Summary().tracks[t].latest);
+            Require(row.handle == handles[3 - kAges[t]] &&
+                        history.At(3).step - row.step == kAges[t] && row.values[t] == kValues[t],
+                    "Summary joined unrelated executions");
+        }
+        Require(history.At(3).states[Requested] == State::BudgetFull &&
+                    history.At(3).states[Scene] == State::Pending &&
+                    history.At(0).states[Output] == State::Pending && history.Counts().points == 3,
+                "Delivery replaced a newer observation");
+        std::array<ProfileBucket, 10> timed;
+        history.Plot(true, 0, 600'000'000, timed);
+        Require(timed[0].tracks[Scene].high == 1 && !timed[5].coverage &&
+                    timed[8].tracks[Output].low == 2,
+                "Host axis collapsed a stall");
+        for (size_t i = 5; i <= 32; ++i)
+        {
+            Require(records.Append(Frame(i)).has_value(), "Could not roll history");
+        }
+        history.Refresh(reader);
+        Require(history.Counts().rebuilt && history.Find(handles[0]) == kAbsent &&
+                    history.At(0).step == 27,
+                "Lost cursor did not rebuild at the current cutoff");
+        history.Refresh(reader);
+        Require(!history.Counts().rebuilt && !history.Counts().points,
+                "Idle refresh reread the history");
+    }
+
+    void CheckBuckets(size_t capacity)
+    {
+        p::History records(7, 1, Budget(capacity));
+        ProfileInspection reader(records, {});
+        ProfilerHistory history;
+        for (size_t step = 1; step <= capacity; ++step)
+        {
+            auto frame = Frame(step);
+            frame.sceneGraph.state = step == 4 ? State::TimedOut : State::Available;
+            frame.sceneGraph.graph.nanoseconds = step == 3 ? 0 : step == 5 ? 90'000'000 : 2'000'000;
+            Require(records.Append(frame).has_value(), "Append failed");
+        }
+        history.Refresh(reader);
+        Require(records.Append(Frame(capacity + 1)).has_value(), "Wrap failed");
+        history.Refresh(reader);
+        std::array<ProfileBucket, 32> pixels;
+        history.Plot(false, 0.5, static_cast<double>(capacity) + 0.5, pixels);
+        const auto counts = history.Counts();
+        Require(!counts.rebuilt && counts.points == 1 && counts.changes == 2 &&
+                    counts.nodes < capacity,
+                "Steady update scanned or copied the full history");
+        std::cout << capacity << " entries, " << pixels.size() << " px: " << counts.changes
+                  << " changes, " << counts.points << " projections, " << counts.nodes
+                  << " plot nodes, "
+                  << counts.changes * sizeof(p::Change) + counts.points * sizeof(ProfilePoint)
+                  << " input bytes\n";
+        const auto& bucket = pixels.front();
+        Require(bucket.tracks[Scene].gap && history.Hit(bucket, Scene, 0) == 2 &&
+                    history.Hit(bucket, Scene, 90) == 4,
+                "Compressed a missing value into a line or lost a source");
+        history.Plot(false, 2, 6, pixels);
+        Require(pixels[0].tracks[Scene].low == 2 && pixels[8].tracks[Scene].high == kAbsent &&
+                    history.At(pixels[16].tracks[Scene].high).handle == records.At(3),
+                "Zoom lost peak identity");
+    }
+    void CheckInput()
+    {
+        p::History records(7, 1, Budget(16));
+        ProfileInspection reader(records, {});
+        for (size_t i = 1; i <= 12; ++i)
+        {
+            Require(records.Append(Frame(i)).has_value(), "Append failed");
+        }
+        ImGui::CreateContext();
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = {1000, 780};
+        io.DeltaTime = 1.0f / 60;
+        io.Fonts->Build();
+        ProfilerPanel panel;
+        const auto frame = [&]()
+        {
+            ImGui::NewFrame();
+            auto action = panel.Draw(&reader);
+            ImGui::Render();
+            return action;
+        };
+        frame();
+        Require(!panel.Contains(900, 50), "Hidden overlay captured the camera");
+        panel.Show(ProfilerDisplay::Compact);
+        frame();
+        Require(panel.Contains(900, 50) && !panel.Contains(500, 700) && !panel.BottomHeight(),
+                "Invalid compact bounds");
+        io.AddMousePosEvent(745, 110);
+        frame();
+        io.AddMouseButtonEvent(0, true);
+        const auto pressed = frame();
+        Require(pressed.preview && pressed.kind == Kind::None, "Expected a compact row preview");
+        Require(records.Append(Frame(13)).has_value(), "Append during click failed");
+        io.AddMouseButtonEvent(0, false);
+        const auto row = frame();
+        Require(row.kind == Kind::Hold && row.handle == pressed.preview &&
+                    panel.Display() == ProfilerDisplay::Expanded,
+                "Click followed a later publication");
+        frame();
+        Require(panel.Contains(500, 700) && !panel.Contains(900, 50) && panel.BottomHeight() == 351,
+                "Invalid expanded bounds");
+        io.AddMousePosEvent(350, 570);
+        const auto hover = frame().preview;
+        Require(hover && reader.Selected().mode == ProfileMode::Live,
+                "Preview moved live selection");
+        io.AddMouseButtonEvent(0, true);
+        Require(frame().kind == Kind::None, "Press selected before release");
+        io.AddMousePosEvent(685, 570);
+        const auto drag = frame();
+        Require(drag.preview && drag.preview != hover && drag.kind == Kind::None,
+                "Scrub committed or did not move");
+        io.AddMouseButtonEvent(0, false);
+        const auto click = frame();
+        Require(click.kind == Kind::Hold && click.handle == drag.preview &&
+                    reader.Hold(click.handle).Accepted(),
+                "Release did not hold preview");
+        io.AddKeyEvent(ImGuiKey_LeftArrow, true);
+        const auto key = frame();
+        Require(key.kind == Kind::Hold &&
+                    key.handle.key.operation + 5 == click.handle.key.operation,
+                "Keyboard moved by key arithmetic");
+        io.AddKeyEvent(ImGuiKey_LeftArrow, false);
+        io.AddMouseWheelEvent(0, 3);
+        frame();
+        io.AddMousePosEvent(935, 570);
+        const auto zoom = frame();
+        Require(zoom.preview && zoom.preview->key.operation < records.At(12).key.operation,
+                "Wheel did not zoom history");
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        panel.CancelInput();
+        io.AddMouseButtonEvent(0, false);
+        Require(frame().kind == Kind::None, "Capture loss committed a scrub");
+        io.AddMousePosEvent(620, 432);
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMousePosEvent(620, 355);
+        frame();
+        const auto resized = panel.BottomHeight();
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        frame();
+        Require(resized >= 424 && resized <= 426 && panel.BottomHeight() == resized,
+                "Leaving the window during resize jumped to the limit");
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        panel.Show(ProfilerDisplay::Hidden);
+        Require(frame().kind == Kind::None && !panel.Contains(935, 570) &&
+                    reader.Selected().handle == click.handle,
+                "Hidden changed selection");
+        ImGui::DestroyContext();
+    }
+}
+
+int main()
+try
+{
+    CheckDelivery();
+    for (size_t capacity : {256, 1024, 4096})
+    {
+        CheckBuckets(capacity);
+    }
+    CheckInput();
+    return 0;
+}
+catch (const std::exception& error)
+{
+    std::cerr << error.what() << '\n';
+    return 1;
+}

@@ -8,6 +8,14 @@
 
 namespace origo::viewer
 {
+    struct ViewerRecording
+    {
+        profiling::Sampling cpu;
+        rendergraph::TimingMode gpu = rendergraph::TimingMode::Off;
+        // Empty names omit the corresponding graph in Selected mode.
+        std::array<char, 96> scene{}, output{};
+    };
+
     // The host owns one profile per run. Only this adapter can see both native queue
     // credentials and the independent numeric records in the CPU history.
     class ViewerProfile
@@ -22,6 +30,9 @@ namespace origo::viewer
         ~ViewerProfile();
         static constexpr size_t kDefaultBudget = 64 * 1024 * 1024;
         void Select(std::string_view mode);
+        void Configure(const ViewerRecording& recording);
+        [[nodiscard]] const ViewerRecording& Recording() const { return m_Recording; }
+        [[nodiscard]] uint64_t Version() const { return m_Version; }
         [[nodiscard]] bool Enabled() const noexcept { return m_Enabled; }
         void Begin(std::optional<profiling::HostTiming> host = {});
         void Submitted(const render::SceneViewReceipt& frame, const render::SceneViewDesc& view,
@@ -78,6 +89,8 @@ namespace origo::viewer
         OffscreenProfile m_Writer{"profile"};
         profiling::History m_History;
         rendergraph::GpuTimings m_Timings;
+        ViewerRecording m_Recording;
+        rendergraph::TimingTarget m_SceneTarget{}, m_OutputTarget{};
         rendergraph::TimingRequest m_SceneTiming;
         rendergraph::TimingRequest m_OutputTiming;
         render::ScenePollResult m_Buffer;

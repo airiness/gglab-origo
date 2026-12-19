@@ -1,0 +1,87 @@
+#pragma once
+
+#include <origo/devtools/ProfileInspection.h>
+
+namespace origo::devtools::detail
+{
+    enum Track : size_t
+    {
+        Host,
+        Cpu,
+        Wait,
+        Scene,
+        Output,
+        Requested,
+        Effective,
+        Dropped
+    };
+    constexpr size_t TrackCount = Dropped + 1;
+    constexpr size_t kAbsent = SIZE_MAX;
+
+    struct ProfilePoint
+    {
+        profiling::Handle handle;
+        uint64_t step = 0;
+        std::optional<uint64_t> startNs;
+        std::array<double, TrackCount> values{};
+        std::array<profiling::Availability, TrackCount> states{};
+        bool sceneSubmitted = false, outputSubmitted = false, breakBefore = false;
+    };
+
+    struct Extrema
+    {
+        size_t low = kAbsent, high = kAbsent, latest = kAbsent;
+        bool gap = false;
+    };
+
+    struct ProfileBucket
+    {
+        std::array<Extrema, TrackCount> tracks{};
+        uint32_t coverage = 0;
+        bool sceneSubmitted = false, outputSubmitted = false;
+    };
+
+    struct RefreshCounts
+    {
+        size_t changes = 0, points = 0, nodes = 0;
+        bool rebuilt = false;
+    };
+
+    // Absolute ordinals index a bounded ring. Tree nodes keep ordinals, never borrowed samples.
+    class ProfilerHistory
+    {
+    public:
+        void Refresh(const ProfileInspection& reader);
+        [[nodiscard]] size_t First() const { return m_First; }
+        [[nodiscard]] size_t End() const { return m_End; }
+        [[nodiscard]] bool Empty() const { return m_First == m_End; }
+        [[nodiscard]] size_t Find(profiling::Handle handle) const;
+        [[nodiscard]] const ProfilePoint& At(size_t index) const
+        {
+            return m_Points[index % m_Points.size()];
+        }
+        [[nodiscard]] const ProfileBucket& Summary() const { return m_Tree[1]; }
+        [[nodiscard]] RefreshCounts Counts() const { return m_Counts; }
+        [[nodiscard]] bool HasHostTime() const { return !Empty() && !m_Untimed; }
+        [[nodiscard]] double Coordinate(size_t index, bool time) const;
+        // Half-open pixel boundaries. Empty pixels stay empty, including pauses in host time.
+        void Plot(bool time, double left, double right, std::span<ProfileBucket> pixels);
+        [[nodiscard]] size_t Nearest(double coordinate, bool time) const;
+        [[nodiscard]] size_t Hit(const ProfileBucket& pixel, size_t track, double value) const;
+
+    private:
+        [[nodiscard]] size_t LowerBound(double coordinate, bool time) const;
+        void Write(size_t index, profiling::Handle handle, const profiling::Sample& sample,
+                   bool gap);
+        void Update(size_t index, ProfileBucket leaf);
+        void Merge(ProfileBucket& into, const ProfileBucket& from) const;
+        void Accumulate(ProfileBucket& into, size_t begin, size_t end);
+
+        profiling::Cursor m_Cursor{};
+        size_t m_First = 0, m_End = 0, m_Untimed = 0;
+        bool m_Break = false;
+        std::vector<ProfilePoint> m_Points;
+        std::vector<ProfileBucket> m_Tree;
+        RefreshCounts m_Counts;
+    };
+}

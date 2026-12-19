@@ -269,6 +269,8 @@ namespace origo::profiling
         [[nodiscard]] size_t Pending() const noexcept { return m_Pending; }
         [[nodiscard]] size_t PinsAvailable() const noexcept { return m_Budget.pins - m_Pins; }
         [[nodiscard]] size_t Rejected() const noexcept { return m_Rejected; }
+        [[nodiscard]] uint64_t Evicted() const noexcept { return m_Evicted; }
+        [[nodiscard]] uint64_t Missing() const noexcept { return m_Missing; }
         [[nodiscard]] Handle At(size_t index) const;
         [[nodiscard]] const Sample* Find(Handle handle) const noexcept;
         [[nodiscard]] std::optional<Handle> Append(const Sample& sample) noexcept;
@@ -311,6 +313,7 @@ namespace origo::profiling
         std::vector<Change> m_Changes;
         std::shared_ptr<std::atomic<size_t>> m_Retained;
         uint64_t m_Position = 0, m_LastOperation = 0;
+        uint64_t m_Evicted = 0, m_Missing = 0;
         size_t m_First = 0, m_Size = 0, m_Records = 0, m_Pending = 0, m_Pins = 0, m_Rejected = 0;
     };
 }

@@ -399,6 +399,11 @@ namespace origo::viewer
     }
 
 #if ORIGO_VIEWER_PROFILING
+    void OffscreenProfile::SelectCpu(profiling::Sampling sampling)
+    {
+        m_Measurements->session.Select(sampling);
+    }
+
     std::span<const profiling::Entry> OffscreenProfile::Definitions() const
     {
         return m_Measurements->definitions.Entries();

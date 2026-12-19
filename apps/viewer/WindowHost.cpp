@@ -8,6 +8,7 @@
 #if ORIGO_VIEWER_PROFILING
 #include "ViewerProfile.h"
 #include "WindowTiming.h"
+#include <origo/devtools/ProfilerPanel.h>
 #endif
 
 #include <origo/app/ImGuiSession.h>
@@ -98,11 +99,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                 if (!options.profile.empty())
                 {
-                    m_Profile = std::make_unique<ViewerProfile>(device, m_Scene.GetScene(),
-                                                                *m_Session, options.profile);
-                    // Four scene/output pairs, independent of timing pages and numeric history.
-                    constexpr devtools::GraphBudget kGraphBudget{8, 8 * 1024 * 1024};
-                    m_Inspection.emplace(m_Profile->Records(), kGraphBudget);
+                    CreateProfile(options.profile);
                 }
 #endif
             }
@@ -181,6 +178,9 @@ namespace origo::viewer
                                        point.y >= m_PanelMin.y && point.y < m_PanelMax.y;
                 // Route using the event position, not the previous ImGui frame's hover state.
                 return inside && !overPanel && !m_UiButtons &&
+#if ORIGO_VIEWER_PROFILING
+                       !m_Profiler.Contains(point.x, point.y) &&
+#endif
                        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
             }
 
@@ -189,10 +189,18 @@ namespace origo::viewer
                 const auto* focus = std::get_if<platform::FocusChanged>(&event);
                 if ((focus && !focus->focused) ||
                     std::holds_alternative<platform::WindowMinimized>(event) ||
-                    std::holds_alternative<platform::PointerCaptureLost>(event))
+                    (std::holds_alternative<platform::PointerCaptureLost>(event) &&
+                     (m_Drag || m_UiButtons)))
                 {
                     m_Drag.reset();
                     m_UiButtons = 0;
+#if ORIGO_VIEWER_PROFILING
+                    m_Profiler.CancelInput();
+#endif
+                    auto& io = ImGui::GetIO();
+                    io.ClearEventsQueue();
+                    io.ClearInputKeys();
+                    io.ClearInputMouse();
                 }
                 if (const auto* button = std::get_if<platform::PointerButtonChanged>(&event))
                 {
@@ -210,6 +218,10 @@ namespace origo::viewer
                     {
                         m_Drag = button->button;
                         m_DragPoint = point;
+#if ORIGO_VIEWER_PROFILING
+                        m_Profiler.CancelInput();
+#endif
+                        ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
                         return true;
                     }
                     m_UiButtons = button->pressed ? m_UiButtons | mask : m_UiButtons & ~mask;
@@ -228,6 +240,11 @@ namespace origo::viewer
                     {
                         m_Camera.Pan(delta, m_InputExtent.height);
                     }
+                    return true;
+                }
+                if (m_Drag && std::holds_alternative<platform::PointerScrolled>(event))
+                {
+                    return true;
                 }
                 if (const auto* wheel = std::get_if<platform::PointerScrolled>(&event);
                     wheel && wheel->deltaY != 0 && CanStartCamera({wheel->x, wheel->y}))
@@ -247,6 +264,15 @@ namespace origo::viewer
                 const bool defer = m_MayDeferPoll && !minimized && !m_Output.IsPending();
                 m_MayDeferPoll = false;
 #if ORIGO_VIEWER_PROFILING
+                if (m_PendingRecording)
+                {
+                    if (!m_Profile)
+                    {
+                        CreateProfile("off");
+                    }
+                    m_Profile->Configure(*m_PendingRecording);
+                    m_PendingRecording.reset();
+                }
                 m_Timing.Enable(m_Profile && m_Profile->Enabled());
                 const auto pending =
                     defer ? render::SceneSettlement{} : m_Timing.Poll([this] { return Poll(); });
@@ -680,6 +706,165 @@ namespace origo::viewer
             }
 
 #if ORIGO_VIEWER_PROFILING
+            void CreateProfile(std::string_view mode)
+            {
+                // About six seconds at 165 Hz. Scripted fixed shots retain the small CLI ring.
+                constexpr uint32_t kInteractiveGroups = 1024;
+                m_Profile = std::make_unique<ViewerProfile>(
+                    m_Device, m_Scene.GetScene(), *m_Session, mode, ViewerProfile::kWindowMembers,
+                    ViewerProfile::kDefaultBudget,
+                    m_Shot ? ViewerProfile::kHistoryGroups : kInteractiveGroups);
+                constexpr devtools::GraphBudget kGraphBudget{8, 8 * 1024 * 1024};
+                m_Inspection.emplace(m_Profile->Records(), kGraphBudget);
+            }
+
+            void DrawRecording()
+            {
+                using Mode = rg::TimingMode;
+                const bool enabled = m_Profile && m_Profile->Enabled();
+                if (ImGui::Button(enabled ? "Recording: on" : "Recording: off"))
+                {
+                    m_DraftRecording =
+                        m_Profile ? m_Profile->Recording() : ViewerRecording{{true, true}};
+                    ImGui::OpenPopup("Record settings");
+                }
+                Control("Recording");
+                ImGui::SameLine();
+                ImGui::TextDisabled("v%llu  | Work %s", m_Profile ? m_Profile->Version() : 0,
+                                    m_WorkEnabled ? "on" : "off");
+                if (m_Profile && ImGui::IsItemHovered())
+                {
+                    const auto& config = m_Profile->Recording();
+                    ImGui::BeginTooltip();
+                    ImGui::Text("CPU scopes %s   Counters %s   GPU %s",
+                                config.cpu.scopes ? "on" : "off",
+                                config.cpu.counters ? "on" : "off",
+                                config.gpu == Mode::Off        ? "Off"
+                                : config.gpu == Mode::Graph    ? "Graph"
+                                : config.gpu == Mode::Selected ? "Selected"
+                                                               : "All");
+                    const auto& records = m_Profile->Records();
+                    if (records.Size())
+                    {
+                        const auto& latest = *records.Find(records.At(records.Size() - 1));
+                        ImGui::Text("Published #%llu v%llu: %zu scopes, %zu counters",
+                                    latest.key.operation, latest.configuration, latest.scopeCount,
+                                    latest.counterCount);
+                        const auto describe =
+                            [](const char* label, const profiling::GpuRecord& graph)
+                        {
+                            using Issue = rg::TimingIssue;
+                            const auto issue = static_cast<Issue>(graph.issue);
+                            ImGui::Text("%s: %s, %zu passes", label,
+                                        issue == Issue::MissingPass        ? "missing pass"
+                                        : issue == Issue::Unsupported      ? "unsupported"
+                                        : issue == Issue::Busy             ? "budget full"
+                                        : issue == Issue::LimitExceeded    ? "limit exceeded"
+                                        : issue == Issue::AllocationFailed ? "allocation failed"
+                                        : issue != Issue::None             ? "unavailable"
+                                        : graph.generation                 ? "timed"
+                                                                           : "not timed",
+                                        graph.count);
+                        };
+                        describe("Scene", latest.sceneGraph);
+                        describe("Output", latest.outputGraph);
+                    }
+                    ImGui::EndTooltip();
+                }
+                if (ImGui::BeginPopup("Record settings"))
+                {
+                    auto& draft = m_DraftRecording;
+                    ImGui::TextUnformatted("Record from the next operation");
+                    ImGui::Checkbox("CPU scopes", &draft.cpu.scopes);
+                    Control("CPU scopes");
+                    ImGui::SameLine();
+                    ImGui::Checkbox("Counters", &draft.cpu.counters);
+                    Control("Counters");
+                    ImGui::TextUnformatted("GPU");
+                    for (const auto& [name, mode] : {std::pair{"Off", Mode::Off},
+                                                     {"Graph", Mode::Graph},
+                                                     {"Selected", Mode::Selected},
+                                                     {"All", Mode::All}})
+                    {
+                        ImGui::SameLine();
+                        if (ImGui::RadioButton(name, draft.gpu == mode))
+                        {
+                            draft.gpu = mode;
+                        }
+                        Control(name);
+                    }
+                    if (draft.gpu == Mode::Selected)
+                    {
+                        ImGui::InputText("Scene pass", draft.scene.data(), draft.scene.size());
+                        ImGui::InputText("Output pass", draft.output.data(), draft.output.size());
+                        ImGui::TextDisabled(
+                            "Exact names, all occurrences. Leave blank to skip a graph.");
+                    }
+                    ImGui::TextDisabled(
+                        "Graph capture, probes and Work use separate scene controls.");
+                    ImGui::BeginDisabled(draft.gpu == Mode::Selected && !draft.scene[0] &&
+                                         !draft.output[0]);
+                    if (ImGui::Button("Apply recording"))
+                    {
+                        m_PendingRecording = draft;
+                        ImGui::CloseCurrentPopup();
+                    }
+                    Control("Apply recording");
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    if (ImGui::Button("Stop"))
+                    {
+                        m_PendingRecording.emplace();
+                        ImGui::CloseCurrentPopup();
+                    }
+                    Control("Stop");
+                    ImGui::EndPopup();
+                }
+            }
+
+            void DrawProfiler()
+            {
+                using Kind = devtools::ProfilerAction::Kind;
+                const auto action = m_Profiler.Draw(m_Inspection ? &*m_Inspection : nullptr,
+                                                    [this] { DrawRecording(); });
+                if (m_Inspection && action.kind != Kind::None)
+                {
+                    devtools::SelectionResult result;
+                    switch (action.kind)
+                    {
+                    case Kind::Live:
+                        m_Inspection->Live();
+                        break;
+                    case Kind::Hold:
+                        result = m_Inspection->Hold(action.handle);
+                        break;
+                    case Kind::ResumeHold:
+                        result = m_Inspection->ResumeHold();
+                        break;
+                    case Kind::Freeze:
+                        result = m_Inspection->Freeze();
+                        break;
+                    case Kind::None:
+                        break;
+                    }
+                    m_Profiler.Report(result);
+                }
+                if (m_Diagnostics && m_Profiler.Display() != devtools::ProfilerDisplay::Hidden)
+                {
+                    const auto selected =
+                        m_Inspection ? m_Inspection->Selected() : devtools::ProfileView{};
+                    Emit({{"event", "profile-ui"},
+                          {"height", m_Profiler.BottomHeight()},
+                          {"recording", m_Profile && m_Profile->Enabled()},
+                          {"version", m_Profile ? m_Profile->Version() : 0},
+                          {"selection", selected.mode == devtools::ProfileMode::Live   ? "Live"
+                                        : selected.mode == devtools::ProfileMode::Hold ? "Hold"
+                                                                                       : "Freeze"},
+                          {"operation", selected.handle.key.operation},
+                          {"history", m_Profile ? m_Profile->Records().Size() : 0}});
+                }
+            }
+
             static void ReportProfile(const devtools::ProfileInspection& inspection)
             {
                 using State = profiling::Availability;
@@ -693,6 +878,9 @@ namespace origo::viewer
                           {"sequence", row.sequence},
                           {"run", row.key.run},
                           {"operation", row.key.operation},
+                          {"configuration", row.configuration},
+                          {"scopes", row.scopeCount},
+                          {"counters", row.counterCount},
                           {"hostStartNs", host.startNs},
                           {"hostIntervalNs",
                            host.intervalNs ? Json(*host.intervalNs) : Json(nullptr)},
@@ -743,10 +931,15 @@ namespace origo::viewer
                 m_InputExtent = extent;
                 m_Ui->BeginFrame(extent);
                 const auto& io = ImGui::GetIO();
+                float toolsHeight = io.DisplaySize.y - 24;
+#if ORIGO_VIEWER_PROFILING
+                DrawProfiler();
+                toolsHeight -= m_Profiler.BottomHeight();
+#endif
                 ImGui::SetNextWindowPos({12, 12});
                 ImGui::SetNextWindowSize(
                     {std::min(376.0f, std::max(1.0f, io.DisplaySize.x * 0.43f)),
-                     std::max(1.0f, io.DisplaySize.y - 24)});
+                     std::max(1.0f, toolsHeight)});
                 if (ImGui::Begin("Origo Viewer", nullptr,
                                  ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove |
                                      ImGuiWindowFlags_NoResize))
@@ -772,6 +965,16 @@ namespace origo::viewer
                 const auto state = m_Session->GetState();
                 ImGui::Text("%s | Scene %llu", m_Scene.GetName(),
                             static_cast<unsigned long long>(state.sceneId));
+#if ORIGO_VIEWER_PROFILING
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Profiler"))
+                {
+                    m_Profiler.Show(m_Profiler.Display() == devtools::ProfilerDisplay::Hidden
+                                        ? devtools::ProfilerDisplay::Compact
+                                        : devtools::ProfilerDisplay::Hidden);
+                }
+                Control("Profiler");
+#endif
                 ImGui::TextWrapped(
                     "Viewport: left drag orbits, middle/right drag pans, wheel zooms.");
                 if (ImGui::Button("Reset camera"))
@@ -1418,6 +1621,9 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
             std::unique_ptr<ViewerProfile> m_Profile;
             std::optional<devtools::ProfileInspection> m_Inspection;
+            devtools::ProfilerPanel m_Profiler;
+            ViewerRecording m_DraftRecording;
+            std::optional<ViewerRecording> m_PendingRecording;
             WindowTiming m_Timing;
 #endif
             std::optional<render::GeometryWorkRequest> m_Work;

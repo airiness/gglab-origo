@@ -980,6 +980,32 @@ namespace origo::viewer
                         entry.outputGraph.count && entry.sceneGraph.count && entry.scopeCount &&
                         entry.counterCount,
                     "Stopping discarded an admitted profile");
+            // Use a real pass name, then change the caller's buffer before submission.
+            ViewerRecording target{{false, false}, rendergraph::TimingMode::Selected};
+            target.scene = entry.sceneGraph.passes.front().name;
+            run.profile->Configure(target);
+            target.scene.fill(0);
+            const auto selected = run.Submit(CourtyardShot::Overview, Status::Submitted);
+            run.fixture.Complete(*selected.output.point);
+            static_cast<void>(run.Poll());
+            const auto& gpu = *records.Find(records.At(1));
+            Require(gpu.configuration == 4 &&
+                        gpu.sceneGraph.state == profiling::Availability::Available &&
+                        gpu.sceneGraph.count &&
+                        gpu.outputGraph.state == profiling::Availability::NotSelected &&
+                        !gpu.scopeCount && !gpu.counterCount && !records.Pending(),
+                    "GPU-only pass selection lost its target or enabled CPU recording");
+            for (const bool scopes : {true, false})
+            {
+                run.profile->Configure({{scopes, !scopes}});
+                const auto sample = run.Submit(CourtyardShot::Overview, Status::Submitted);
+                run.fixture.Complete(*sample.output.point);
+                static_cast<void>(run.Poll());
+                const auto& cpu = *records.Find(records.At(records.Size() - 1));
+                Require((cpu.scopeCount != 0) == scopes && (cpu.counterCount != 0) != scopes &&
+                            cpu.sceneGraph.state == profiling::Availability::NotSelected,
+                        "CPU switches were coupled");
+            }
             run.profile.reset();
             run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(),
                                                           *run.session, "cpu");
