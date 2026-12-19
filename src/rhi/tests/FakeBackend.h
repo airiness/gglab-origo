@@ -36,6 +36,9 @@ namespace origo::rhi::fake
         DestroyDescriptor,
         RecordBindings,
         Dispatch,
+        Barrier,
+        Copy,
+        BeginRendering,
         EndRendering,
         CreateTexture,
         CreateBuffer,
@@ -177,6 +180,7 @@ namespace origo::rhi::fake
         detail::ComputeLimits computeLimits{{1024, 1024, 64}, 1024, {65535, 65535, 65535}};
         LiveObjects live;
         TimestampCapabilities clock{TimestampStage::AllCommands, 36, 2.0};
+        std::function<void()> timestampProbe;
         uint64_t nextTick = 100;
         // Native rules the shared code broke, such as destroying an object that submitted work
         // still uses.

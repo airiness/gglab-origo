@@ -12,6 +12,7 @@ namespace origo::rhi::test
     {
         thread_local AllocationCounter* activeCounter = nullptr;
         thread_local bool failNext = false;
+        thread_local size_t minimumFailureBytes = 0;
     }
 
     AllocationCounter::AllocationCounter(const TestDevice& device, uint64_t submissionValue,
@@ -28,14 +29,22 @@ namespace origo::rhi::test
         activeCounter = nullptr;
     }
 
-    void AllocationCounter::FailNextAllocation() noexcept
+    bool AllocationCounter::ClearPendingFailure() noexcept
     {
+        const bool pending = failNext;
+        failNext = false;
+        return pending;
+    }
+
+    void AllocationCounter::FailNextAllocation(size_t minimumBytes) noexcept
+    {
+        minimumFailureBytes = minimumBytes;
         failNext = true;
     }
 
     void AllocationCounter::Record(size_t bytes)
     {
-        if (failNext)
+        if (failNext && bytes >= minimumFailureBytes)
         {
             failNext = false;
             throw std::bad_alloc{};

@@ -20,6 +20,7 @@ In the full solution, [Origo Hub](../hub/README.md) starts by default. Its
 | `--graph-overlay` | Open the interactive case menu in overlay-enabled Windows builds. |
 | `--draw-triangle` | Present the shader sample in a window. |
 | `--capture-triangle` | Draw the shader sample to the 7×5 RGBA8 target and print the readback. |
+| `--gpu-timing graph\|draw\|all` | With `--capture-triangle --execution graph`, report the whole graph alone, with the draw body, or with both pass bodies. Omit for no timestamps. |
 
 The triangle commands require `ORIGO_BUILD_SHADER_SAMPLE` and a shader profile
 for the selected backend: `spirv_1_6` for Vulkan or `sm_6_6` for D3D12. See
@@ -168,6 +169,12 @@ With `BUILD_TESTING=ON`, CTest registers one triangle test per enabled backend w
 a matching shader profile. `origo-sandbox-triangle-graph-<backend>` runs the manual
 path and compares it with RenderGraph. Without RenderGraph,
 `origo-sandbox-triangle-<backend>` runs the manual path alone.
+The extended `origo-sandbox-gpu-timing-<backend>` checks run the same triangle graph
+with timing off, graph only, graph plus draw, and graph plus both pass bodies.
+They compare pixels, graph dumps and submission points, then recompute durations
+from the raw timestamps. Use `--capture-triangle --execution graph --gpu-timing all`
+to inspect the `gpuTiming` record alongside the normal frame.
+
 From the repository root after building the VS 2026 preset:
 
 ```powershell

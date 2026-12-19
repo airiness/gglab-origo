@@ -1,4 +1,8 @@
+#include <origo/core/Platform.h>
 #include <origo/core/Require.h>
+#if ORIGO_PLATFORM(WINDOWS)
+#include <origo/rhi/test/AllocationCounter.h>
+#endif
 #include <origo/rendergraph/Execution.h>
 #include <origo/rhi/test/TestDevice.h>
 #include <origo/rhi/RhiError.h>
@@ -532,7 +536,126 @@ namespace
             "captured transient must acquire storage with its augmented usage and matching key");
     }
 
-    void TestWindowSettlement()
+#if ORIGO_PLATFORM(WINDOWS)
+    // Target diagnostic storage, not the checked STL's small iterator proxies.
+    constexpr size_t kDiagnosticBytes = sizeof("unable to format this callback diagnostic");
+    struct CallbackFailure : std::exception
+    {
+        const char* what() const noexcept override
+        {
+            rhi::test::AllocationCounter::FailNextAllocation(kDiagnosticBytes);
+            return "unable to format this callback diagnostic";
+        }
+    };
+
+    void TestWindowRecordingFailure(bool timed)
+    {
+        rhi::test::TestDevice fixture({}, true);
+        auto& device = fixture.GetDevice();
+        auto swapchain = fixture.MakeSwapchain({32, 16});
+        auto texture = Take(device.CreateTexture(kColor));
+        ImportedResource intermediate(texture.GetHandle());
+        const auto footprint = Take(device.GetCopyFootprint(kColor));
+        CapturePool captures(device, {1, footprint.sizeBytes});
+        const auto info = swapchain.GetInfo();
+        Graph graph;
+        const auto imported = graph.ImportTexture("Intermediate", texture.GetHandle(), kColor, {});
+        const auto change = graph.AddPass("Update", PassKind::Graphics);
+        const auto updated = graph.UseAttachment(change, imported, {}, {});
+        const auto output =
+            graph.ImportAcquiredTexture("Window",
+                                        {info.extent.width, info.extent.height, info.format,
+                                         rhi::TextureUsage::ColorAttachment},
+                                        {});
+        const auto draw = graph.AddPass("Window color", PassKind::Graphics);
+        const auto color = graph.UseAttachment(draw, output, {}, {});
+        graph.Export(color.version, {Usage::Present}, TextureRange{});
+        const auto plan = Take(graph.Compile());
+        const std::array requests{
+            CaptureRequest{updated.token, PassBoundary::After, TextureRange{}}};
+        const std::array imports{ImportBinding{imported.GetResourceIndex(), intermediate}};
+        constexpr uint32_t markers = 2 * (1 + 2);
+        GpuTimings timings(device, {1, markers, markers * sizeof(uint64_t), 1});
+        TimingRequest request{timings, timed ? TimingMode::All : TimingMode::Off};
+        for (bool copyError : {false, true})
+        {
+            auto image = Take(swapchain.Acquire(0));
+            const auto attempts = fixture.GetSubmitAttempts();
+            const std::array callbacks{PassCallback{
+                draw, GraphicsCallback{[&](GraphicsContext& context)
+                                       {
+                                           if (!copyError)
+                                           {
+                                               throw CallbackFailure{};
+                                           }
+                                           // The first call stores a long diagnostic. Copying it back on the second fails.
+                                           static_cast<void>(context.Draw(updated.token, {}, {}));
+                                           rhi::test::AllocationCounter::FailNextAllocation(
+                                               kDiagnosticBytes);
+                                           static_cast<void>(context.Draw(updated.token, {}, {}));
+                                       }}}};
+            auto batch = Take(RecordWindowed(
+                plan, device, swapchain, std::move(image), imports, callbacks,
+                RecordingOptions{
+                    .capturePool = &captures, .captures = requests, .timing = &request}));
+            std::vector<RecordedReadback> readbacks;
+            std::vector<CaptureReadback> delivered;
+            origo::core::Require(
+                !rhi::test::AllocationCounter::ClearPendingFailure() && batch.GetRecordingError() &&
+                    batch.GetRecordingFailure() &&
+                    batch.GetRecordingFailure()->stage == RecordingStage::Pass &&
+                    batch.GetRecordingFailure()->pass == 1 &&
+                    batch.GetRecordingError()->kind == rhi::RhiErrorKind::InvalidUsage &&
+                    (!copyError ||
+                     batch.GetRecordingError()->message.starts_with("draw requires")) &&
+                    std::holds_alternative<rhi::RhiError>(
+                        batch.SubmitWindow(readbacks, delivered)) &&
+                    fixture.GetSubmitAttempts() == attempts,
+                "secondary diagnostic failure must preserve the original cancel-only batch");
+            fixture.RejectNextSubmit();
+            origo::core::Require(std::holds_alternative<ReturnNotEnqueued>(batch.CancelWindow()) &&
+                                     batch.HasPendingList() && !batch.GetRunRecord().point &&
+                                     timings.Pending() == (timed ? 1u : 0u) && !timings.Poll(),
+                                 "return rejection must preserve the acquired image");
+            Graph probe;
+            const auto source = probe.ImportTexture("Source", texture.GetHandle(), kColor, {});
+            const auto pass = probe.AddPass("Clear", PassKind::Graphics);
+            const auto target = probe.UseAttachment(pass, source, {}, {});
+            const std::array probeRequests{
+                CaptureRequest{target.token, PassBoundary::After, TextureRange{}}};
+            const auto blocked = RecordOffscreen(Take(probe.Compile()), device, imports, {},
+                                                 nullptr, captures, probeRequests);
+            origo::core::Require(std::holds_alternative<CaptureDiagnostic>(blocked) &&
+                                     std::get<CaptureDiagnostic>(blocked).code ==
+                                         CaptureErrorCode::BudgetExceeded,
+                                 "a rejected return must not free the capture reservation");
+            auto returned = batch.CancelWindow();
+            if (auto* sent = std::get_if<rhi::ReturnedImage>(&returned))
+            {
+                origo::core::Require(Take(swapchain.Present(std::move(sent->image))) ==
+                                             rhi::PresentStatus::Presented &&
+                                         fixture.GetSubmitAttempts() == attempts + 2,
+                                     "only the two return attempts may reach the queue");
+                fixture.Complete(sent->point);
+            }
+            else
+            {
+                origo::core::Require(std::holds_alternative<rhi::ReleasedImage>(returned),
+                                     "the retry must release or return the image");
+            }
+            origo::core::Require(
+                !batch.HasPendingList() && !batch.GetRunRecord().point &&
+                    !intermediate.GetLastUse() && intermediate.GetSnapshot() == ImportSnapshot{} &&
+                    delivered.empty() && readbacks.empty() && !timings.Pending() && !timings.Poll(),
+                "cancelled work must never publish");
+        }
+        origo::core::Require(Take(swapchain.Rebuild({40, 24})) == rhi::RebuildStatus::Rebuilt &&
+                                 !fixture.HasBackendViolations(),
+                             "acquisition must be settled before rebuild");
+    }
+#endif
+
+    void TestWindowSettlement(bool timed)
     {
         rhi::test::TestDevice fixture({}, true);
         auto& device = fixture.GetDevice();
@@ -544,6 +667,9 @@ namespace
         const auto footprint = Take(device.GetCopyFootprint(kColor));
         CapturePool captures(device, {1, footprint.sizeBytes});
         CapturePool tiny(device, {1, footprint.sizeBytes - 1});
+        constexpr uint32_t markers = 2 * (1 + 2);
+        GpuTimings timings(device, {1, markers, markers * sizeof(uint64_t), 1});
+        TimingRequest timing{timings, timed ? TimingMode::All : TimingMode::Off};
         const auto compile = [&](bool exportPresent)
         {
             const auto info = swapchain.GetInfo();
@@ -573,8 +699,11 @@ namespace
         {
             const auto [plan, requests] = compile(exportPresent);
             const std::array imports{ImportBinding{0, intermediate}};
-            return RecordWindowed(plan, device, swapchain, std::move(image), imports, {}, nullptr,
-                                  pool, std::span{requests}.subspan(captureAcquired ? 1 : 0, 1));
+            return RecordWindowed(plan, device, swapchain, std::move(image), imports, {},
+                                  RecordingOptions{.capturePool = &pool,
+                                                   .captures = std::span{requests}.subspan(
+                                                       captureAcquired ? 1 : 0, 1),
+                                                   .timing = &timing});
         };
 
         auto image = Take(swapchain.Acquire(0));
@@ -610,7 +739,21 @@ namespace
                 second.GetRunRecord().captures.size() == 1 &&
                 intermediate.GetSnapshot().stateRevision == 1,
             "image not enqueued must retain the acquired token and import candidates");
-        auto outputSubmission = Take(second.SubmitWindow(readbacks, submittedCaptures));
+#if ORIGO_PLATFORM(WINDOWS)
+        rhi::test::AllocationCounts counts;
+#endif
+        auto outputSubmission = [&]
+        {
+#if ORIGO_PLATFORM(WINDOWS)
+            rhi::test::AllocationCounter counter(fixture, fixture.GetLastSubmittedValue() + 1,
+                                                 counts);
+#endif
+            return Take(second.SubmitWindow(readbacks, submittedCaptures));
+        }();
+#if ORIGO_PLATFORM(WINDOWS)
+        origo::core::Require(!counts.afterEnqueue,
+                             "timing must not allocate after window submission");
+#endif
         const auto committed = intermediate.GetSnapshot();
         origo::core::Require(
             Take(device.GetGraphicsQueue().Query(outputSubmission.point)) ==
@@ -636,6 +779,13 @@ namespace
                 intermediate.GetSnapshot() == committed,
             "host retry must only re-present the same image");
         fixture.Complete(outputSubmission.point);
+        const auto sample = timings.Poll();
+        origo::core::Require(
+            timed == static_cast<bool>(sample) && !timings.Pending() &&
+                (!timed || (!sample->error &&
+                            sample->point->GetValue() == outputSubmission.point.GetValue() &&
+                            sample->plan.passes.size() == 2)),
+            "only the actual output submission can deliver timing");
         origo::core::Require(Take(submittedCaptures.front().Read()).extent ==
                                  rhi::Extent2D{kColor.width, kColor.height},
                              "the output submission capture becomes readable at completion");
@@ -1315,7 +1465,12 @@ int main()
         TestCaptureSettlement();
         TestCapturePreservesPassSynchronizationError();
         TestCaptureReplacesOversizedSlot();
-        TestWindowSettlement();
+        TestWindowSettlement(false);
+        TestWindowSettlement(true);
+#if ORIGO_PLATFORM(WINDOWS)
+        TestWindowRecordingFailure(false);
+        TestWindowRecordingFailure(true);
+#endif
         TestCaptureTransientUsage();
         TestEndFailure();
         TestTerminalFault(rhi::RhiErrorKind::ExecutionUnknown);

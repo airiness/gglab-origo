@@ -163,7 +163,7 @@ namespace origo::sandbox
         ReadGraphFrame(rhi::Device& device, rendergraph::TransientPool& pool,
                        rhi::BufferHandle buffer, rhi::BufferImageLayout layout, uint64_t bufferSize,
                        const ClearColor& color, const std::optional<ColorDraw>& draw,
-                       rendergraph::ImportedResource& readback)
+                       rendergraph::ImportedResource& readback, rendergraph::TimingRequest& timing)
         {
             using namespace rendergraph;
             Graph graph;
@@ -216,7 +216,9 @@ namespace origo::sandbox
                                                     }}}};
             std::vector<RecordedReadback> readbacks;
             std::vector<CaptureReadback> captures;
-            auto recorded = RecordOffscreen(plan, device, imports, callbacks, &pool);
+            auto recorded =
+                RecordOffscreen(plan, device, imports, callbacks,
+                                RecordingOptions{.transients = &pool, .timing = &timing});
             if (auto* error = std::get_if<rhi::RhiError>(&recorded))
             {
                 return std::move(*error);
@@ -322,7 +324,7 @@ namespace origo::sandbox
     ExitCode CaptureFrames(const rhi::Instance& instance, rhi::Device& device,
                            std::span<const ClearColor> colors, uint32_t rowAlignment,
                            std::optional<rhi::GraphicsPipelineHandle> pipeline,
-                           CaptureExecution execution)
+                           CaptureExecution execution, [[maybe_unused]] TriangleTiming timing)
     {
         ReportDevice(instance, device.GetAdapterInfo(), execution);
         const auto fail = [](const rhi::RhiError& error)
@@ -364,6 +366,27 @@ namespace origo::sandbox
 #if ORIGO_SANDBOX_HAS_RENDERGRAPH
         rendergraph::TransientPool pool(device);
         rendergraph::ImportedResource readbackState(buffer);
+        using rendergraph::TimingMode;
+        constexpr uint32_t kTriangleMarkers = 2 * (1 + 2); // Graph, draw and readback.
+        rendergraph::GpuTimings timings(
+            device, {1, kTriangleMarkers, kTriangleMarkers * sizeof(uint64_t), 1});
+        const std::array targets{rendergraph::TimingTarget{"DrawTriangle"}};
+        rendergraph::TimingRequest request{timings, TimingMode::Off};
+        switch (timing)
+        {
+        case TriangleTiming::Graph:
+            request.mode = TimingMode::Graph;
+            break;
+        case TriangleTiming::Draw:
+            request.mode = TimingMode::Selected;
+            request.targets = targets;
+            break;
+        case TriangleTiming::All:
+            request.mode = TimingMode::All;
+            break;
+        case TriangleTiming::Off:
+            break;
+        }
 #endif
         const auto draw =
             pipeline ? std::optional{ColorDraw{*pipeline, kCaptureExtent}} : std::nullopt;
@@ -376,7 +399,8 @@ namespace origo::sandbox
                 if (execution == CaptureExecution::Graph)
                 {
                     return ReadGraphFrame(device, pool, buffer, {offset, copy.rowPitchBytes},
-                                          offset + copy.sizeBytes, colors[i], draw, readbackState);
+                                          offset + copy.sizeBytes, colors[i], draw, readbackState,
+                                          request);
                 }
 #endif
                 return ReadFrame(device, texture, buffer, {offset, copy.rowPitchBytes}, before,
@@ -384,10 +408,63 @@ namespace origo::sandbox
             }();
             if (const auto* error = std::get_if<rhi::RhiError>(&result))
             {
+#if ORIGO_SANDBOX_HAS_RENDERGRAPH
+                timings.Stop();
+#endif
                 ReportCaptureError(*error, i);
                 return ExitCode::Failure;
             }
             const auto& frame = std::get<CaptureFrame>(result);
+#if ORIGO_SANDBOX_HAS_RENDERGRAPH
+            if (timing != TriangleTiming::Off)
+            {
+                // The business readback already observed this submission's completion.
+                const auto sample = timings.Poll();
+                if (!sample || sample->error || sample->point->GetValue() != frame.point.GetValue())
+                {
+                    timings.Stop();
+                    ReportCaptureError({"collect GPU timings", "missing submission result"}, i);
+                    return ExitCode::Failure;
+                }
+                const auto graph = sample->Measure();
+                const auto* delta = std::get_if<rhi::TimestampDelta>(&graph);
+                if (!delta)
+                {
+                    ReportCaptureError({"measure graph", "invalid interval"}, i);
+                    return ExitCode::Failure;
+                }
+                Json passes = Json::array();
+                for (const auto& pass : sample->plan.passes)
+                {
+                    const auto body = sample->Measure(pass.pass);
+                    const auto* duration = std::get_if<rhi::TimestampDelta>(&body);
+                    if (!duration)
+                    {
+                        ReportCaptureError({"measure pass", "invalid interval"}, i);
+                        return ExitCode::Failure;
+                    }
+                    passes.push_back({{"pass", pass.pass},
+                                      {"name", pass.name},
+                                      {"begin", pass.body.begin},
+                                      {"end", pass.body.end},
+                                      {"nanoseconds", duration->nanoseconds}});
+                }
+                PrintCaptureRecord(
+                    {{"type", "gpuTiming"},
+                     {"index", i},
+                     {"graphicsTimelineValue", frame.point.GetValue()},
+                     {"ticks", sample->ticks},
+                     {"stage", sample->clock.stage == rhi::TimestampStage::AllCommands
+                                   ? "all-commands"
+                                   : "end-of-pipe"},
+                     {"validBits", sample->clock.validBits},
+                     {"nanosecondsPerTick", sample->clock.nanosecondsPerTick},
+                     {"ticksPerSecond", sample->clock.ticksPerSecond},
+                     {"upperBoundNs", sample->upperBoundNs},
+                     {"graphNanoseconds", delta->nanoseconds},
+                     {"passes", passes}});
+            }
+#endif
             const auto desc = frame.mapping.GetTextureDesc();
             const auto layout = frame.mapping.GetLayout();
             PrintCaptureRecord({{"type", "frame"},

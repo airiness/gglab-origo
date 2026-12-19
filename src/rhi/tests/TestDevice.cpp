@@ -134,6 +134,82 @@ namespace origo::rhi::test
                  RhiError{"fake begin", "recording could not be started"});
     }
 
+    void TestDevice::FailNextTimestampRead()
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::ReadTimestamps,
+                 gpu.CountCalls(fake::Operation::ReadTimestamps) + 1,
+                 RhiError{"fake timestamps", "read failed"});
+    }
+
+    void TestDevice::FailNextTimestampWrite()
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::WriteTimestamp,
+                 gpu.CountCalls(fake::Operation::WriteTimestamp) + 1,
+                 RhiError{"fake timestamps", "write failed"});
+    }
+
+    void TestDevice::SetTimestampProbe(std::function<void()> probe)
+    {
+        m_Impl->gpu.timestampProbe = std::move(probe);
+    }
+
+    void TestDevice::SetTimestampValidBits(uint32_t bits)
+    {
+        m_Impl->gpu.clock.validBits = bits;
+    }
+
+    void TestDevice::SetAfterSubmit(void (*callback)())
+    {
+        m_Impl->gpu.afterSubmit = callback;
+    }
+
+    std::string TestDevice::GetCommandTrace() const
+    {
+        std::string trace;
+        for (const auto& call : m_Impl->gpu.calls)
+        {
+            using enum fake::Operation;
+            switch (call.operation)
+            {
+            case ResetTimestamps:
+                trace += "reset ";
+                break;
+            case WriteTimestamp:
+                trace += std::to_string(call.value) + " ";
+                break;
+            case ResolveTimestamps:
+                trace += "resolve ";
+                break;
+            case ReadTimestamps:
+                trace += "read ";
+                break;
+            case Barrier:
+                trace += "barrier ";
+                break;
+            case BeginRendering:
+                trace += "begin ";
+                break;
+            case EndRendering:
+                trace += "end ";
+                break;
+            case Copy:
+                trace += "copy ";
+                break;
+            case Dispatch:
+                trace += "dispatch ";
+                break;
+            case Submit:
+                trace += "submit ";
+                break;
+            default:
+                break;
+            }
+        }
+        return trace;
+    }
+
     void TestDevice::FailNextEnd()
     {
         auto& gpu = m_Impl->gpu;

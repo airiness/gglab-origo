@@ -3,6 +3,7 @@
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Swapchain.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -55,6 +56,12 @@ namespace origo::rhi::test
         [[nodiscard]] const std::vector<DrawArguments>& GetRecordedDraws() const;
         void FailNextBegin();
         void FailNextEnd();
+        void FailNextTimestampRead();
+        void FailNextTimestampWrite();
+        void SetTimestampProbe(std::function<void()> probe);
+        void SetTimestampValidBits(uint32_t bits);
+        void SetAfterSubmit(void (*callback)());
+        [[nodiscard]] std::string GetCommandTrace() const;
         void FailNextReset(RhiErrorKind kind = RhiErrorKind::Backend);
         void FailNextSubmit(RhiErrorKind fault);
         void FailNextWrite(RhiErrorKind fault);

@@ -93,7 +93,9 @@ namespace origo::sandbox
                       "target.\n";
         }
 #if ORIGO_SANDBOX_HAS_RENDERGRAPH
-        output << "  --execution <manual|graph> Choose the offscreen triangle execution path.\n";
+        output
+            << "  --execution <manual|graph> Choose the offscreen triangle execution path.\n"
+               "  --gpu-timing <graph|draw|all>  Time the graph and optionally its pass bodies.\n";
 #endif
 #if ORIGO_SANDBOX_HAS_OVERLAY
         output << "  --graph-overlay            Open the RenderGraph debug overlay in a window.\n";
@@ -132,6 +134,7 @@ namespace origo::sandbox
         bool rowAlignmentSet = false;
         bool backendSet = false;
         std::optional<CaptureExecution> execution;
+        TriangleTiming timing = TriangleTiming::Off;
         for (int i = 1; i < argc; ++i)
         {
             const std::string_view arg = argv[i];
@@ -162,6 +165,28 @@ namespace origo::sandbox
             else if (arg == "--graph-overlay" && !action)
             {
                 action = Action::WindowOverlay;
+            }
+#endif
+#if ORIGO_SANDBOX_HAS_RENDERGRAPH
+            else if (arg == "--gpu-timing" && timing == TriangleTiming::Off && i + 1 < argc)
+            {
+                const std::string_view value = argv[++i];
+                if (value == "graph")
+                {
+                    timing = TriangleTiming::Graph;
+                }
+                else if (value == "draw")
+                {
+                    timing = TriangleTiming::Draw;
+                }
+                else if (value == "all")
+                {
+                    timing = TriangleTiming::All;
+                }
+                else
+                {
+                    return CommandLineError{"Expected --gpu-timing graph, draw or all."};
+                }
             }
 #endif
             else if (arg == "--execution" && !execution && i + 1 < argc)
@@ -238,6 +263,10 @@ namespace origo::sandbox
                 return CommandLineError{error};
             }
         }
+        if (timing != TriangleTiming::Off && execution != CaptureExecution::Graph)
+        {
+            return CommandLineError{"--gpu-timing requires --execution graph."};
+        }
         if (execution && action != Action::CaptureTriangle)
         {
             return CommandLineError{"--execution applies to --capture-triangle."};
@@ -253,7 +282,8 @@ namespace origo::sandbox
                                   colors,
                                   readbackRowAlignment,
                                   action == Action::CaptureTriangle,
-                                  execution.value_or(CaptureExecution::Manual)};
+                                  execution.value_or(CaptureExecution::Manual),
+                                  timing};
         }
         if (rowAlignmentSet)
         {

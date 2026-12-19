@@ -26,7 +26,9 @@ namespace origo::rhi::test
         // Inject a single failed allocation of the specified size while this counter is active.
         void FailNextAllocationOfSize(size_t bytes) { m_FailSize = bytes; }
         // A one-shot diagnostic allocation failure, independent of the measured device.
-        static void FailNextAllocation() noexcept;
+        static void FailNextAllocation() noexcept { FailNextAllocation(0); }
+        static void FailNextAllocation(size_t minimumBytes) noexcept;
+        static bool ClearPendingFailure() noexcept;
         static void Record(size_t bytes);
 
     private:

@@ -253,12 +253,14 @@ namespace origo::rhi::fake
                          TextureSubresourceRange range) override
             {
                 Use(static_cast<Texture&>(texture).id);
+                static_cast<void>(gpu.Record(Operation::Barrier));
                 gpu.textureBarriers.push_back({transition, range});
             }
 
             void Barrier(detail::BufferBackend& buffer, AccessScope, AccessScope) override
             {
                 Use(static_cast<Buffer&>(buffer).resource.GetId());
+                static_cast<void>(gpu.Record(Operation::Barrier));
                 ++gpu.bufferBarriers;
             }
 
@@ -266,6 +268,7 @@ namespace origo::rhi::fake
                                 const ColorAttachmentOps& color, TextureSubresource subresource,
                                 const std::optional<detail::DepthTarget>& depth) override
             {
+                static_cast<void>(gpu.Record(Operation::BeginRendering));
                 const auto& target = static_cast<Texture&>(texture);
                 Use(target.id);
                 auto& recorded =
@@ -305,6 +308,7 @@ namespace origo::rhi::fake
             void Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
                       BufferCopyRegion region) override
             {
+                static_cast<void>(gpu.Record(Operation::Copy));
                 auto& from = static_cast<Buffer&>(source);
                 auto& to = static_cast<Buffer&>(destination);
                 const auto sourceId = from.resource.GetId();
@@ -317,6 +321,7 @@ namespace origo::rhi::fake
             void Copy(detail::BufferBackend& buffer, detail::TextureBackend& texture,
                       const TextureDesc&, BufferImageLayout, TextureSubresource) override
             {
+                static_cast<void>(gpu.Record(Operation::Copy));
                 Use(static_cast<Buffer&>(buffer).resource.GetId());
                 Use(static_cast<Texture&>(texture).id);
             }
@@ -324,6 +329,7 @@ namespace origo::rhi::fake
             void Copy(detail::TextureBackend& texture, const TextureDesc&,
                       detail::BufferBackend& buffer, BufferImageLayout, TextureSubresource) override
             {
+                static_cast<void>(gpu.Record(Operation::Copy));
                 Use(static_cast<Texture&>(texture).id);
                 Use(static_cast<Buffer&>(buffer).resource.GetId());
             }
@@ -718,6 +724,10 @@ namespace origo::rhi::fake
                 if (auto outcome = gpu.Record(Operation::TimestampClock))
                 {
                     return TakeError(std::move(*outcome));
+                }
+                if (gpu.timestampProbe)
+                {
+                    gpu.timestampProbe();
                 }
                 return gpu.clock;
             }

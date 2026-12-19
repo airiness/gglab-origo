@@ -148,6 +148,30 @@ namespace
         ImportedResource state;
     };
 
+    constexpr uint32_t kTwoPassMarkers = 2 * (1 + 2);
+    constexpr TimingBudget kTwoPassBudget{1, kTwoPassMarkers, kTwoPassMarkers * sizeof(uint64_t),
+                                          1};
+
+    void CheckTiming(GpuTimings& pool, rhi::SyncPoint point, size_t bodies)
+    {
+        const auto sample = pool.Poll();
+        core::Require(sample && !sample->error && !pool.Pending() && !pool.Poll() &&
+                          sample->point->GetValue() == point.GetValue() &&
+                          sample->plan.passes.size() == bodies &&
+                          sample->ticks.size() == 2 * (1 + bodies),
+                      "missing or duplicate graph sample");
+        const auto graph = std::get<rhi::TimestampDelta>(sample->Measure());
+        std::cout << "GPU graph point " << point.GetValue() << " page " << sample->recording.page
+                  << " generation " << sample->recording.generation << " ns " << graph.nanoseconds;
+        for (const auto& pass : sample->plan.passes)
+        {
+            const auto body = std::get<rhi::TimestampDelta>(sample->Measure(pass.pass));
+            core::Require(body.ticks <= graph.ticks, "pass duration exceeds graph");
+            std::cout << " / " << pass.name << " ns " << body.nanoseconds;
+        }
+        std::cout << '\n';
+    }
+
     struct Fixture
     {
         explicit Fixture(rhi::Device& device) : device(device), pool(device) {}
@@ -230,12 +254,21 @@ namespace
 
         std::pair<SubmittedGraph, SynchronizationPlan>
         Run(CapturePool* captures = nullptr, std::span<const CaptureRequest> requests = {},
-            bool wait = true)
+            bool wait = true, TimingRequest* timing = nullptr)
         {
             const auto plan = std::get<ExecutionPlan>(graph.Compile({.textureSubresources = true}));
-            auto batch = captures ? Take(RecordOffscreen(plan, device, imports, callbacks, &pool,
-                                                         *captures, requests))
-                                  : Take(RecordOffscreen(plan, device, imports, callbacks, &pool));
+            size_t preambles = 0;
+            const auto preamble = [&]() -> std::optional<rhi::RhiError>
+            {
+                ++preambles;
+                return {};
+            };
+            auto batch = Take(RecordOffscreen(plan, device, imports, callbacks,
+                                              RecordingOptions{.transients = &pool,
+                                                               .preamble = preamble,
+                                                               .capturePool = captures,
+                                                               .captures = requests,
+                                                               .timing = timing}));
             if (const auto error = batch.GetRecordingError())
             {
                 static_cast<void>(batch.Cancel());
@@ -263,6 +296,7 @@ namespace
                                   rhi::CompletionStatus::Completed,
                               "graph GPU work timed out");
             }
+            core::Require(preambles == 1, "expected one preamble per graph");
             run = batch.GetRunRecord();
             return {std::move(sent), batch.GetSynchronization()};
         }
@@ -284,6 +318,67 @@ namespace
         std::vector<PassCallback> callbacks;
         GraphRunRecord run;
     };
+
+    void CheckTimingPages(rhi::Device& device)
+    {
+        constexpr size_t pageCount = 2;
+        constexpr size_t rounds = 4;
+        GpuTimings pool(device, {pageCount, kTwoPassMarkers,
+                                 pageCount * kTwoPassMarkers * sizeof(uint64_t), pageCount});
+        std::array<rhi::TimestampRecording, pageCount> previous{};
+        for (size_t round = 0; round < rounds; ++round)
+        {
+            std::array frames{Fixture(device), Fixture(device)};
+            std::vector<SubmittedGraph> submitted;
+            for (size_t i = 0; i < pageCount; ++i)
+            {
+                auto& frame = frames[i];
+                const auto image = frame.Texture("Color", kTarget);
+                const auto pass = frame.graph.AddPass("Clear", PassKind::Graphics);
+                const auto color =
+                    i == 0 ? std::array{1.f, 0.f, 0.f, 1.f} : std::array{0.f, 0.f, 1.f, 1.f};
+                const auto output =
+                    frame.graph.UseAttachment(pass, image, {}, {.clearColor = color});
+                frame.Capture(output.version);
+                TimingRequest timing{pool, (i + round) % pageCount == 0 ? TimingMode::All
+                                                                        : TimingMode::Graph};
+                submitted.push_back(frame.Run(nullptr, {}, false, &timing).first);
+            }
+            core::Require(
+                pool.Pending() == pageCount &&
+                    submitted[1].point.GetValue() == submitted[0].point.GetValue() + 1 &&
+                    Take(device.GetGraphicsQueue().Wait(submitted.back().point, kWaitNs)) ==
+                        rhi::CompletionStatus::Completed,
+                "expected two independent submissions with no extra timing work");
+            std::array<bool, pageCount> seen{};
+            for (size_t n = 0; n < pageCount; ++n)
+            {
+                auto sample = pool.Poll();
+                core::Require(sample && !sample->error, "missing completed page");
+                const auto i =
+                    static_cast<size_t>(sample->point->GetValue() - submitted[0].point.GetValue());
+                core::Require(i < pageCount && !seen[i] &&
+                                  sample->recording.count ==
+                                      ((i + round) % pageCount == 0 ? kTwoPassMarkers : 2) &&
+                                  (!round || previous[i].page == sample->recording.page) &&
+                                  sample->recording.generation > previous[i].generation &&
+                                  std::holds_alternative<rhi::TimestampDelta>(sample->Measure()),
+                              "wrong page, generation or prefix");
+                for (const auto& pass : sample->plan.passes)
+                {
+                    core::Require(
+                        std::holds_alternative<rhi::TimestampDelta>(sample->Measure(pass.pass)),
+                        "invalid graphics or copy body");
+                }
+                previous[i] = sample->recording;
+                seen[i] = true;
+                frames[i].PixelAt(submitted[i].readbacks.at(0), 0, 0, i == 0 ? kRed : kBlue);
+            }
+            core::Require(previous[0].page != previous[1].page && !pool.Pending() && !pool.Poll(),
+                          "overlapping recordings must not share a page");
+        }
+        std::cout << "GPU timing pages verified " << pageCount << " x " << rounds << '\n';
+    }
 
     void CheckGeneratedVertices(rhi::Device& device, const std::filesystem::path& shaders,
                                 bool observe)
@@ -419,7 +514,8 @@ namespace
         }
     }
 
-    void CheckInPlaceCapture(rhi::Device& device, const std::filesystem::path& shaders)
+    uint64_t CheckInPlaceCapture(rhi::Device& device, const std::filesystem::path& shaders,
+                                 TimingRequest& timing)
     {
         namespace init = shader::ids::BindlessProbe::GenerateVertices;
         namespace shift = shader::ids::BindlessProbe::ShiftGeneratedVertices;
@@ -471,7 +567,7 @@ namespace
         const std::array requests{CaptureRequest{shifted.token, PassBoundary::Before, range},
                                   CaptureRequest{shifted.token, PassBoundary::After, range}};
         CapturePool captures(device, {2, 2 * range.sizeBytes});
-        auto [output, sync] = fixture.Run(&captures, requests);
+        auto [output, sync] = fixture.Run(&captures, requests, true, &timing);
         const auto before = Take(output.captures.at(0).Read());
         const auto after = Take(output.captures.at(1).Read());
         core::Require(
@@ -491,6 +587,57 @@ namespace
                           sync.observations.size() == 2,
                       "in-place GPU update or observation allocation was incorrect");
         std::cout << "In-place before/after copies verified against the same submission\n";
+        return output.point.GetValue();
+    }
+
+    void CheckTimedUpdates(rhi::Device& device, const std::filesystem::path& shaders)
+    {
+        GpuTimings pool(device, kTwoPassBudget);
+        const std::array targets{TimingTarget{"Shift in place"}};
+        uint64_t previous = 0;
+        uint64_t generation = 0;
+        uint64_t page = 0;
+        for (auto mode :
+             {TimingMode::Off, TimingMode::Graph, TimingMode::Selected, TimingMode::All,
+              TimingMode::All, TimingMode::Selected, TimingMode::Graph, TimingMode::Off})
+        {
+            TimingRequest request{pool, mode};
+            if (mode == TimingMode::Selected)
+            {
+                request.targets = targets;
+            }
+            const auto point = CheckInPlaceCapture(device, shaders, request);
+            core::Require(!previous || point == previous + 1, "timing changed submission count");
+            previous = point;
+            if (mode == TimingMode::Off)
+            {
+                core::Require(!pool.Poll() && !pool.Pending(),
+                              "off unexpectedly measured the graph");
+                continue;
+            }
+            const auto result = pool.Poll();
+            const size_t bodies = mode == TimingMode::All        ? 2
+                                  : mode == TimingMode::Selected ? 1
+                                                                 : 0;
+            core::Require(
+                result && !result->error && !pool.Pending() && result->point->GetValue() == point &&
+                    result->plan.passes.size() == bodies &&
+                    (!page || result->recording.page == page) &&
+                    result->recording.generation > generation &&
+                    (mode != TimingMode::Selected || result->plan.passes.front().pass == 1),
+                "timed capture must use the same point and a new generation");
+            page = result->recording.page;
+            generation = result->recording.generation;
+            const auto graph = std::get<rhi::TimestampDelta>(result->Measure());
+            for (const auto& pass : result->plan.passes)
+            {
+                core::Require(std::get<rhi::TimestampDelta>(result->Measure(pass.pass)).ticks <=
+                                  graph.ticks,
+                              "compute timing outside the graph");
+            }
+            std::cout << "GPU compute point " << point << " generation " << generation << " bodies "
+                      << bodies << " ns " << graph.nanoseconds << '\n';
+        }
     }
 
     void CheckSampling(rhi::Device& device, const std::filesystem::path& shaders)
@@ -1159,7 +1306,8 @@ namespace
         }
     }
 
-    void CheckWindowHandoff(rhi::BackendKind backend, const std::filesystem::path& shaders)
+    void CheckWindowHandoff(rhi::BackendKind backend, const std::filesystem::path& shaders,
+                            std::optional<rhi::AdapterRequest> adapterRequest)
     {
         auto instance = Take(rhi::Instance::Create({.backend = backend, .presentation = true}));
         const auto module = GetModuleHandleW(nullptr);
@@ -1172,7 +1320,8 @@ namespace
         auto surface = Take(rhi::Surface::Create(instance, {window.handle, module}));
         const rhi::BindlessDesc bindings{8, 4};
         auto selection = rhi::SelectAdapters(
-            Take(instance.EnumerateAdapters({.surface = &surface, .bindless = bindings})));
+            Take(instance.EnumerateAdapters({.surface = &surface, .bindless = bindings})),
+            adapterRequest);
         auto device = Take(rhi::CreateOnSelectedAdapter<rhi::Device>(
             selection, "RenderGraph window device",
             [&](const rhi::AdapterId& adapter)
@@ -1188,6 +1337,8 @@ namespace
         const rhi::TextureDesc scratchDesc{1, 1, Format::Rgba8Unorm, TextureUsage::ColorAttachment};
         const auto footprint = Take(device.GetCopyFootprint(kIntermediate));
         TransientPool transients(device);
+        GpuTimings windowTimings(device, kTwoPassBudget);
+        TimingRequest timing{windowTimings, TimingMode::All};
         CapturePool windowCaptures(device, {2, 2 * footprint.sizeBytes});
         const auto recordOutput =
             [&](rhi::AcquiredImage&& image, rhi::GraphicsPipelineHandle pipeline)
@@ -1213,9 +1364,12 @@ namespace
                 CaptureRequest{cleared.token, PassBoundary::After, TextureRange{}},
                 CaptureRequest{sampled.input, PassBoundary::Before, TextureRange{}}};
             const auto plan = std::get<ExecutionPlan>(graph.Compile());
-            auto recorded =
-                RecordWindowed(plan, device, swapchain, std::move(image), fixture.imports,
-                               fixture.callbacks, &transients, windowCaptures, requests);
+            auto recorded = RecordWindowed(plan, device, swapchain, std::move(image),
+                                           fixture.imports, fixture.callbacks,
+                                           RecordingOptions{.transients = &transients,
+                                                            .capturePool = &windowCaptures,
+                                                            .captures = requests,
+                                                            .timing = &timing});
             if (!std::holds_alternative<ExecutionBatch>(recorded))
             {
                 auto returned = swapchain.CancelAcquired(std::move(image));
@@ -1264,6 +1418,7 @@ namespace
             core::Require(Take(queue.Wait(point, kWaitNs)) == rhi::CompletionStatus::Completed &&
                               captured.size() == 2,
                           "Output submission must complete with both requested captures");
+            CheckTiming(windowTimings, point, 2);
             const auto after = Take(captured[0].Read());
             const auto before = Take(captured[1].Read());
             core::Require(
@@ -1321,7 +1476,9 @@ namespace
             auto acquired = Take(swapchain.Acquire(kWaitNs));
             auto cancelled = recordOutput(std::move(acquired), pipeline.GetHandle());
             CancelWindow(swapchain, cancelled);
-            core::Require(!cancelled.GetRunRecord().point && state.GetSnapshot().stateRevision == 3,
+            core::Require(!windowTimings.Pending() && !windowTimings.Poll() &&
+                              !cancelled.GetRunRecord().point &&
+                              state.GetSnapshot().stateRevision == 3,
                           "window cancellation published an output submission");
         }
         Fixture resumed(device);
@@ -1513,13 +1670,21 @@ namespace
 int wmain(int argc, wchar_t** argv)
 try
 {
-    core::Require(argc == 3, "usage: origo-graph-pass-tests vulkan|d3d12 <shader directory>");
+    core::Require(argc == 3 || argc == 4,
+                  "usage: origo-graph-pass-tests vulkan|d3d12 <shader directory> [adapter]");
+    std::optional<rhi::AdapterRequest> adapterRequest;
+    if (argc == 4)
+    {
+        adapterRequest = rhi::ParseAdapterRequest(std::filesystem::path(argv[3]).string());
+        core::Require(adapterRequest.has_value(), "invalid adapter");
+    }
     const std::wstring_view backend = argv[1];
     core::Require(backend == L"vulkan" || backend == L"d3d12", "unknown backend");
     auto instance = Take(rhi::Instance::Create(
         {backend == L"vulkan" ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12}));
     const rhi::BindlessDesc bindless{32, 4};
-    auto selection = rhi::SelectAdapters(Take(instance.EnumerateAdapters({.bindless = bindless})));
+    auto selection = rhi::SelectAdapters(Take(instance.EnumerateAdapters({.bindless = bindless})),
+                                         adapterRequest);
     if (selection.attempts.empty())
     {
         std::cout << rhi::DescribeSelectionFailure(selection, "RenderGraph device").message << '\n';
@@ -1531,7 +1696,8 @@ try
     std::cout << device.GetAdapterInfo().name << '\n';
     CheckGeneratedVertices(device, argv[2], false);
     CheckGeneratedVertices(device, argv[2], true);
-    CheckInPlaceCapture(device, argv[2]);
+    CheckTimedUpdates(device, argv[2]);
+    CheckTimingPages(device);
     CheckSampling(device, argv[2]);
     CheckSubresourceSampling(device, argv[2]);
     CheckSubresourceLayers(device);
@@ -1546,7 +1712,7 @@ try
     CheckCrossGraphCapture(device, argv[2], CaptureSource::BetweenShaderReads);
     CheckExternalReplacement(device, argv[2]);
     Check(std::move(device).Shutdown());
-    CheckWindowHandoff(instance.GetBackendKind(), argv[2]);
+    CheckWindowHandoff(instance.GetBackendKind(), argv[2], adapterRequest);
     return 0;
 }
 catch (const std::exception& error)

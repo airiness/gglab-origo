@@ -1,6 +1,7 @@
 #include <origo/rendergraph/Execution.h>
 
 #include "ResourceRange.h"
+#include "TimingSlot.h"
 
 #include <origo/core/DevAssert.h>
 #include <origo/rhi/Device.h>
@@ -43,19 +44,19 @@ namespace origo::rendergraph
                                            SynchronizationPlan* synchronization) && noexcept
     {
         ORIGO_DEV_ASSERT(!HasPendingList());
-        run.schemaVersion = m_Run.schemaVersion;
-        run.passes.swap(m_Run.passes);
-        run.allocations.swap(m_Run.allocations);
-        run.barriers.swap(m_Run.barriers);
-        run.captures.swap(m_Run.captures);
-        run.commands.swap(m_Run.commands);
-        run.point = m_Run.point;
+        run.schemaVersion = m_Recording->run.schemaVersion;
+        run.passes.swap(m_Recording->run.passes);
+        run.allocations.swap(m_Recording->run.allocations);
+        run.barriers.swap(m_Recording->run.barriers);
+        run.captures.swap(m_Recording->run.captures);
+        run.commands.swap(m_Recording->run.commands);
+        run.point = m_Recording->run.point;
         if (synchronization)
         {
-            synchronization->hazards.swap(m_Sync.hazards);
-            synchronization->barriers.swap(m_Sync.barriers);
-            synchronization->finalAccess.swap(m_Sync.finalAccess);
-            synchronization->observations.swap(m_Sync.observations);
+            synchronization->hazards.swap(m_Recording->sync.hazards);
+            synchronization->barriers.swap(m_Recording->sync.barriers);
+            synchronization->finalAccess.swap(m_Recording->sync.finalAccess);
+            synchronization->observations.swap(m_Recording->sync.observations);
         }
     }
 
@@ -135,20 +136,18 @@ namespace origo::rendergraph
         return error;
     }
 
-    ExecutionBatch::ExecutionBatch(rhi::Queue& queue, rhi::CommandList list,
-                                   SynchronizationPlan sync)
-        : m_Queue(&queue), m_List(std::move(list)), m_Sync(std::move(sync))
+    ExecutionBatch::ExecutionBatch(rhi::Queue& queue)
+        : m_Queue(&queue), m_Recording(std::make_unique<Recording>())
     {
     }
 
     ExecutionBatch::ExecutionBatch(ExecutionBatch&& other) noexcept
         : m_Queue(std::exchange(other.m_Queue, nullptr)), m_List(std::move(other.m_List)),
           m_Swapchain(std::exchange(other.m_Swapchain, nullptr)), m_Image(std::move(other.m_Image)),
-          m_Sync(std::move(other.m_Sync)), m_Updates(std::move(other.m_Updates)),
-          m_Readbacks(std::move(other.m_Readbacks)), m_Pool(std::exchange(other.m_Pool, nullptr)),
-          m_Leases(std::move(other.m_Leases)), m_Run(std::move(other.m_Run)),
-          m_Captures(std::move(other.m_Captures)), m_Error(std::move(other.m_Error)),
-          m_CancelOnly(other.m_CancelOnly), m_Execution(std::exchange(other.m_Execution, {}))
+          m_Recording(std::move(other.m_Recording)),
+          m_Timing(std::exchange(other.m_Timing, nullptr)), m_Failure(other.m_Failure),
+          m_Pool(std::exchange(other.m_Pool, nullptr)), m_CancelOnly(other.m_CancelOnly),
+          m_Execution(std::exchange(other.m_Execution, {}))
     {
         other.m_List.reset();
         other.m_Image.reset();
@@ -158,6 +157,11 @@ namespace origo::rendergraph
     {
         ORIGO_DEV_ASSERT(!m_List && !m_Image);
         m_List.reset();
+        if (m_Timing)
+        {
+            // A preflight reservation can outlive a failed queue.Begin.
+            m_Timing->Cancel();
+        }
         SettlePool({}, false);
     }
 
@@ -168,7 +172,7 @@ namespace origo::rendergraph
             return;
         }
         m_Pool->m_Faulted |= faulted;
-        for (auto& lease : m_Leases)
+        for (auto& lease : m_Recording->leases)
         {
             auto& entry = *lease.entry;
             if (point)
@@ -178,7 +182,7 @@ namespace origo::rendergraph
             }
             entry.leased = false;
         }
-        m_Leases.clear();
+        m_Recording->leases.clear();
         m_Pool = nullptr;
     }
 
@@ -188,7 +192,8 @@ namespace origo::rendergraph
         auto submitted = SubmitOffscreen(observation);
         if (const auto* point = std::get_if<rhi::SyncPoint>(&submitted))
         {
-            return SubmittedGraph{*point, std::move(m_Readbacks), std::move(m_Captures)};
+            return SubmittedGraph{*point, std::move(m_Recording->readbacks),
+                                  std::move(m_Recording->captures)};
         }
         if (auto* rejected = std::get_if<SubmitNotEnqueued>(&submitted))
         {
@@ -215,8 +220,8 @@ namespace origo::rendergraph
     {
         readbacks.clear();
         captures.clear();
-        readbacks.swap(m_Readbacks);
-        captures.swap(m_Captures);
+        readbacks.swap(m_Recording->readbacks);
+        captures.swap(m_Recording->captures);
     }
 
     std::variant<rhi::SyncPoint, SubmitNotEnqueued, rhi::RhiError>
@@ -301,6 +306,10 @@ namespace origo::rendergraph
 
     void ExecutionBatch::BeginSubmission(ExecutionObservation* observation) noexcept
     {
+        if (m_Timing)
+        {
+            m_Timing->started = std::chrono::steady_clock::now();
+        }
         auto& key = m_Execution.key;
         key.submission = 0;
         if (observation && key.graph && key.run == observation->ids.Run() &&
@@ -318,9 +327,10 @@ namespace origo::rendergraph
             return;
         }
         m_Execution.status = status;
-        if (status == ExecutionStatus::Submitted && m_Run.point && m_Queue->Owns(*m_Run.point))
+        if (status == ExecutionStatus::Submitted && m_Recording->run.point &&
+            m_Queue->Owns(*m_Recording->run.point))
         {
-            m_Execution.point = m_Run.point->GetValue();
+            m_Execution.point = m_Recording->run.point->GetValue();
         }
         if (observation && key.run == observation->ids.Run() &&
             key.operation == observation->operation)
@@ -332,17 +342,21 @@ namespace origo::rendergraph
     void ExecutionBatch::SettleSubmission(rhi::SyncPoint point) noexcept
     {
         static_assert(std::is_nothrow_move_assignable_v<ImportSnapshot>);
-        for (auto& update : m_Updates)
+        for (auto& update : m_Recording->updates)
         {
             update.resource->m_Snapshot = std::move(update.snapshot);
             update.resource->m_LastUse = point;
         }
-        m_Updates.clear();
+        m_Recording->updates.clear();
         m_List.reset();
         m_Image.reset();
         SettlePool(point, false);
-        m_Run.point = point;
-        for (auto& capture : m_Captures)
+        m_Recording->run.point = point;
+        if (m_Timing)
+        {
+            std::exchange(m_Timing, nullptr)->Submit(point, m_Execution.key);
+        }
+        for (auto& capture : m_Recording->captures)
         {
             capture.SetSubmitted(point);
         }
@@ -407,12 +421,16 @@ namespace origo::rendergraph
     void ExecutionBatch::SettleCancellation() noexcept
     {
         Report(nullptr, ExecutionStatus::Cancelled);
+        if (m_Timing)
+        {
+            std::exchange(m_Timing, nullptr)->Cancel();
+        }
         m_List.reset();
         m_Image.reset();
         SettlePool({}, false);
-        m_Updates.clear();
-        m_Readbacks.clear();
-        m_Captures.clear();
+        m_Recording->updates.clear();
+        m_Recording->readbacks.clear();
+        m_Recording->captures.clear();
     }
 
     void ExecutionBatch::KeepCancellationOrQuarantine(const rhi::RhiError& error) noexcept
@@ -423,13 +441,17 @@ namespace origo::rendergraph
             m_List.reset();
             m_Image.reset();
             SettlePool({}, true);
-            for (auto& capture : m_Captures)
+            if (m_Timing)
+            {
+                std::exchange(m_Timing, nullptr)->Cancel(error.kind);
+            }
+            for (auto& capture : m_Recording->captures)
             {
                 capture.Quarantine(error.kind);
             }
-            m_Updates.clear();
-            m_Readbacks.clear();
-            m_Captures.clear();
+            m_Recording->updates.clear();
+            m_Recording->readbacks.clear();
+            m_Recording->captures.clear();
         }
     }
 }

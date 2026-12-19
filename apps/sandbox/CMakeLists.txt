@@ -162,10 +162,25 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND
     if(triangleBackends)
         find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
     endif()
+    if(triangleBackends AND TARGET origo_rendergraph)
+        add_custom_target(origo-sandbox-timing-tests
+            COMMAND "${CMAKE_CTEST_COMMAND}" -C "$<CONFIG>" --output-on-failure --no-tests=error
+                -R "^origo-sandbox-gpu-timing-"
+            DEPENDS origo-sandbox
+            SOURCES tests/run_gpu_timing.py
+            VERBATIM)
+        set_property(TARGET origo-sandbox-timing-tests PROPERTY FOLDER "Tests/Sandbox")
+        origo_source_tree(origo-sandbox-timing-tests .)
+    endif()
     foreach(backend IN LISTS triangleBackends)
         if(TARGET origo_rendergraph)
             set(testName "origo-sandbox-triangle-graph-${backend}")
             set(triangleArgs --compare-graph)
+            set(timingTest "origo-sandbox-gpu-timing-${backend}")
+            add_test(NAME ${timingTest}
+                COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gpu_timing.py"
+                    --sandbox "$<TARGET_FILE:origo-sandbox>" --backend "${backend}")
+            set_tests_properties(${timingTest} PROPERTIES LABELS "extended;gpu;sandbox" SKIP_RETURN_CODE 77 TIMEOUT 130)
         else()
             set(testName "origo-sandbox-triangle-${backend}")
             set(triangleArgs)
