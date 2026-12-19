@@ -18,11 +18,45 @@ namespace origo::devtools::detail
     constexpr size_t TrackCount = Dropped + 1;
     // Reserve a bounded number of extra lanes without allocating during publication.
     constexpr size_t kMaxPins = 3;
-    constexpr size_t kTrackCapacity = TrackCount + kMaxPins;
+    constexpr size_t kTrackCapacity = TrackCount + kMaxPins + 1;
     constexpr size_t kAbsent = SIZE_MAX;
 
     [[nodiscard]] const profiling::CounterValue* OperationCounter(const profiling::Sample& sample,
                                                                   uint32_t definition);
+
+    struct PassTarget
+    {
+        uint64_t scene;
+        GraphRole role;
+        std::string name;
+        size_t occurrence;
+        uint32_t kind;
+        std::optional<size_t> occurrenceCount;
+        bool operator==(const PassTarget&) const = default;
+    };
+
+    enum class MatchState
+    {
+        Unknown,
+        Measured,
+        Untimed,
+        Missing,
+        Ambiguous,
+        Pending,
+        NotExecuted,
+        Failed
+    };
+
+    struct PassMatch
+    {
+        MatchState state = MatchState::Unknown;
+        size_t index = kAbsent;
+        double nanoseconds = 0;
+    };
+    [[nodiscard]] const char* DescribeMatch(MatchState state);
+    [[nodiscard]] std::optional<PassTarget> IdentifyPass(const ProfileView& view, GraphRole role,
+                                                         size_t index);
+    [[nodiscard]] PassMatch ResolvePass(const ProfileView& view, const PassTarget& target);
 
     struct ProfilePoint
     {
@@ -32,6 +66,7 @@ namespace origo::devtools::detail
         std::array<double, kTrackCapacity> values{};
         std::array<profiling::Availability, kTrackCapacity> states{};
         bool sceneSubmitted = false, outputSubmitted = false, breakBefore = false;
+        PassMatch match;
     };
 
     struct Extrema
@@ -58,7 +93,13 @@ namespace origo::devtools::detail
     {
     public:
         void Refresh(const ProfileInspection& reader);
-        [[nodiscard]] size_t Tracks() const { return TrackCount + m_Pins.size(); }
+        [[nodiscard]] size_t Tracks() const
+        {
+            return TrackCount + m_Pins.size() + m_Target.has_value();
+        }
+        [[nodiscard]] size_t PassTrack() const { return m_Target ? Tracks() - 1 : kAbsent; }
+        [[nodiscard]] const std::optional<PassTarget>& Target() const { return m_Target; }
+        void TrackPass(std::optional<PassTarget> target);
         [[nodiscard]] std::span<const uint32_t> Pins() const { return m_Pins; }
         void ToggleCounter(uint32_t definition);
         [[nodiscard]] size_t First() const { return m_First; }
@@ -80,14 +121,14 @@ namespace origo::devtools::detail
 
     private:
         [[nodiscard]] size_t LowerBound(double coordinate, bool time) const;
-        void Write(size_t index, profiling::Handle handle, const profiling::Sample& sample,
-                   bool gap);
+        void Write(size_t index, const ProfileView& view, bool gap);
         void Update(size_t index, ProfileBucket leaf);
         void Merge(ProfileBucket& into, const ProfileBucket& from) const;
         void Accumulate(ProfileBucket& into, size_t begin, size_t end);
 
         profiling::Cursor m_Cursor{};
         std::vector<uint32_t> m_Pins;
+        std::optional<PassTarget> m_Target;
         bool m_Rebuild = false;
         size_t m_First = 0, m_End = 0, m_Untimed = 0;
         bool m_Break = false;

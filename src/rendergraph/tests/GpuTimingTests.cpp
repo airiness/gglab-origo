@@ -97,14 +97,14 @@ namespace
                     f.request.decision.issue == TimingIssue::Busy && f.preambles == 1,
                 "completion without collection must retain the page");
         auto result = f.pool.Poll();
-        Require(result && !result->error && result->key == batch.GetExecution().key &&
-                    result->key.graph == key.graph &&
-                    result->key.submission > rejected.submission &&
-                    result->point->GetValue() == sent.point.GetValue() &&
-                    result->ticks.size() == 6 && result->plan.passes.size() == 2 &&
-                    result->plan.passes[0].pass == 0 && result->plan.passes[1].pass == 2 &&
-                    result->plan.passes[1].occurrence == 1 && !f.pool.Poll() && !f.pool.Pending(),
-                "incorrect selection or submission identity");
+        Require(
+            result && !result->error && result->key == batch.GetExecution().key &&
+                result->key.graph == key.graph && result->key.submission > rejected.submission &&
+                result->point->GetValue() == sent.point.GetValue() && result->ticks.size() == 6 &&
+                result->plan.passes.size() == 2 && result->plan.passes[0].pass == 0 &&
+                result->plan.passes[1].pass == 2 && result->plan.passes[1].occurrence == 1 &&
+                result->plan.passes[1].occurrenceCount == 2 && !f.pool.Poll() && !f.pool.Pending(),
+            "incorrect selection or submission identity");
         const auto trace = f.fixture.GetCommandTrace();
         Require(trace == "reset 0 barrier 1 begin end 2 barrier begin end barrier 3 begin end 4 "
                          "barrier 5 resolve submit submit read ",

@@ -134,9 +134,11 @@ namespace origo::viewer
                 &scene.graphDiagnostics);
             if (graph && *graph)
             {
+                const auto& base = (*graph)->baseBarriers;
                 publish(view.scene.key, {{*graph, &(*graph)->graph},
                                          {*graph, &(*graph)->run},
-                                         sizeof(render::SceneGraphDiagnostics)});
+                                         sizeof(render::SceneGraphDiagnostics),
+                                         {*graph, base ? &*base : nullptr}});
             }
             else
             {
@@ -150,8 +152,11 @@ namespace origo::viewer
             m_Last->scenePoint.GetValue() == view.sample->producerPoint &&
             m_Last->colorRevision == view.sample->producerColor)
         {
-            publish(view.output.key,
-                    {{m_Last, &*m_Last->graph}, {m_Last, &m_Last->run}, sizeof(OutputSubmission)});
+            // WindowSubmission uses only imports, with no transient pool or captures.
+            publish(view.output.key, {{m_Last, &*m_Last->graph},
+                                      {m_Last, &m_Last->run},
+                                      sizeof(OutputSubmission),
+                                      {m_Last, &m_Last->graph->synchronization.barriers}});
         }
     }
 #endif

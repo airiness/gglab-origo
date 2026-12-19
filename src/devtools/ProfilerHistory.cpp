@@ -38,12 +38,19 @@ namespace origo::devtools::detail
         m_Rebuild = true;
     }
 
-    void ProfilerHistory::Write(size_t index, p::Handle handle, const p::Sample& sample, bool gap)
+    void ProfilerHistory::TrackPass(std::optional<PassTarget> target)
     {
+        m_Target = std::move(target);
+        m_Rebuild = true;
+    }
+
+    void ProfilerHistory::Write(size_t index, const ProfileView& view, bool gap)
+    {
+        const auto& sample = *view.sample;
         ++m_Counts.points;
         auto& point = m_Points[index % m_Points.size()];
         point = {};
-        point.handle = handle;
+        point.handle = view.handle;
         point.step = sample.step;
         point.breakBefore = gap;
         point.sceneSubmitted = sample.sceneGraph.id.point != 0;
@@ -103,6 +110,15 @@ namespace origo::devtools::detail
                     },
                     *value);
             }
+        }
+        if (m_Target)
+        {
+            point.match = ResolvePass(view, *m_Target);
+            point.values[PassTrack()] = point.match.nanoseconds / kNsPerMs;
+            point.states[PassTrack()] = point.match.state == MatchState::Measured ? State::Available
+                                        : point.match.state == MatchState::Pending
+                                            ? State::Pending
+                                            : State::NotSelected;
         }
         ProfileBucket leaf;
         leaf.sceneSubmitted = point.sceneSubmitted;
@@ -196,6 +212,7 @@ namespace origo::devtools::detail
                 if (page.stale)
                 {
                     m_Pins.clear();
+                    m_Target.reset();
                 }
                 m_Rebuild = false;
                 m_Counts.rebuilt = true;
@@ -207,7 +224,7 @@ namespace origo::devtools::detail
                 {
                     const auto handle = records.At(i);
                     const auto& sample = *records.Find(handle);
-                    Write(i, handle, sample, i && sample.step > At(i - 1).step + 1);
+                    Write(i, reader.Preview(handle), i && sample.step > At(i - 1).step + 1);
                     m_Untimed += !sample.host;
                     ++m_End;
                 }
@@ -234,7 +251,7 @@ namespace origo::devtools::detail
                 {
                     if (change.kind == p::ChangeKind::Published)
                     {
-                        Write(m_End, handle, *sample,
+                        Write(m_End, reader.Preview(handle),
                               m_Break || (!Empty() && sample->step > At(m_End - 1).step + 1));
                         m_Untimed += !sample->host;
                         ++m_End;
@@ -243,7 +260,7 @@ namespace origo::devtools::detail
                     else if (const auto index = Find(handle);
                              index != kAbsent && change.kind != p::ChangeKind::Present)
                     {
-                        Write(index, handle, *sample, At(index).breakBefore);
+                        Write(index, reader.Preview(handle), At(index).breakBefore);
                     }
                 }
             }
@@ -258,7 +275,7 @@ namespace origo::devtools::detail
             for (size_t i = m_First; i < m_End; ++i)
             {
                 const auto handle = At(i).handle;
-                Write(i, handle, *records.Find(handle), At(i).breakBefore);
+                Write(i, reader.Preview(handle), At(i).breakBefore);
             }
         }
     }

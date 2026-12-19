@@ -83,6 +83,8 @@ namespace origo::rendergraph
         size_t occurrence;
         PassKind kind;
         TimingInterval body;
+        // Includes unselected siblings, so a filtered timing still detects a changed group.
+        size_t occurrenceCount = 0;
     };
 
     struct TimingPlan

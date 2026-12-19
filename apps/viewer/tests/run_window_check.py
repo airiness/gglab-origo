@@ -530,7 +530,7 @@ class Driver:
             interact("hover " + name, lambda: self.window.wheel(x, y, 0))
             interact(name, lambda: self.window.click(x, y))
 
-        def find_mark(name, color, top, bottom):
+        def find_mark(name, color, top, bottom, left, right):
             if not self.window_pixels:
                 return
 
@@ -540,8 +540,8 @@ class Driver:
                     return None
                 (width, _), rgb = capture
                 for y in range(top, bottom):
-                    start = (width * y + 460) * 3
-                    end = (width * y + 990) * 3
+                    start = (width * y + left) * 3
+                    end = (width * y + right) * 3
                     offset = rgb.find(bytes(color), start, end)
                     if offset >= 0 and offset % 3 == 0:
                         return [{"client": [offset // 3 % width, y], "rgb": color}]
@@ -554,7 +554,7 @@ class Driver:
         click("first pass", 127, 571)
         click("sort by time", 108, 535)
         click("timeline", 40, 534)
-        find_mark("selected pass", [251, 184, 103], 560, 580)
+        find_mark("selected pass", [251, 184, 103], 560, 580, 216, 485)
         click("output GPU", 161, 514)
         click("counters", 226, 514)
         click("pin first counter", 21, 554)
@@ -562,7 +562,87 @@ class Driver:
         click("observation", 356, 514)
         click("identity", 425, 514)
         click("show history", 39, 473)
-        find_mark("pinned counter", [246, 205, 119], 593, 611)
+        find_mark("pinned counter", [246, 205, 119], 593, 611, 460, 990)
+
+    def check_profile_graphs(self, backend):
+        self.wait("Viewer window", self.window.find)
+        device = self.wait("device", lambda: self.event("device"))
+        require(device["backend"] == backend and self.window.client_extent() == (1000, 780),
+                "unexpected backend or profiler layout")
+        self.wait("settled courtyard", lambda: self.event(
+            "window-publication", match=lambda e: e["sequence"] >= 12))
+        self.click("Profiler")
+        self.wait("profiler", lambda: self.event("profile-ui"))
+
+        def click(name, x, y):
+            for send in (lambda: self.window.wheel(x, y, 0), lambda: self.window.click(x, y)):
+                self.collect()
+                start = len(self.records)
+                send()
+                self.wait_frames(start, name)
+            self.wait_frames(len(self.records), name)
+            return next(e for e in reversed(self.records) if e["event"] == "profile-ui")
+
+        held = click("hold", 755, 128)
+        click("focus", 60, 473)
+        click("scene", 78, 514)
+        selected = click("consume work", 120, 687)
+        require(selected["selection"] == "Hold" and selected["scenePass"] == 7
+                and selected["operation"] == held["operation"], "unexpected timed pass")
+        click("track pass", 656, 550)
+        previous = click("record next scene", 554, 550)
+        require(previous["operation"] == held["operation"] and previous["scenePass"] == 7,
+                "graph request replaced the source")
+        scene = click("jump to retained graph", 514, 568)
+        require(scene["operation"] > held["operation"] and scene["scenePass"] is None,
+                "jump reused the original execution or pass")
+        first = click("first recorded node", 578, 680)
+        require(first["scenePass"] == 0, "recorded node did not select its timing")
+        consume = click("consume time", 112, 721)
+        require(consume["scenePass"] == 7 and consume["sceneGraph"] == scene["sceneGraph"],
+                "timing selected the wrong graph")
+        click("color output", 778, 533)
+        composite = click("composite", 120, 569)
+        require(composite["outputPass"] == 0 and composite["scenePass"] == 7
+                and composite["operation"] == scene["operation"], "color link lost its source")
+        click("scene source", 784, 533)
+        frozen = click("freeze", 117, 449)
+        require(frozen["selection"] == "Freeze" and frozen["scenePass"] == 7
+                and frozen["sceneGraph"] == consume["sceneGraph"], "round trip changed execution")
+        click("output", 161, 514)
+        previous = click("record next output", 556, 550)
+        require(previous["selection"] == "Freeze" and previous["operation"] == scene["operation"],
+                "next output discarded Freeze")
+        output = click("jump to output", 514, 568)
+        require(output["operation"] > scene["operation"] and output["version"] == held["version"],
+                "output navigation changed timing configuration")
+        click("select composite", 120, 569)
+        changed = click("time this occurrence", 770, 550)
+        require(changed["version"] == held["version"] + 1, "explicit Selected plan not applied")
+        click("show tracked history", 52, 474)
+        tracked = click("older consume work instance", 719, 602)
+        require(tracked["scenePass"] == 7 and tracked["outputPass"] is None
+                and held["operation"] < tracked["operation"] < output["operation"]
+                and tracked["version"] == changed["version"], "track lost the selected instance")
+        self.finish()
+        rows = [e for e in self.records if e["event"] == "window-profile"]
+        scenes = [r for r in rows if r["sceneGraphRetained"]]
+        outputs = [r for r in rows if r["outputGraphRetained"]]
+        require(len(scenes) == len(outputs) == 1 and scenes[0]["sceneGraph"] == scene["sceneGraph"]
+                and outputs[0]["outputGraph"] == output["outputGraph"],
+                "retention did not match the requested roles and executions")
+        for event in ("window-publication", "window-output"):
+            require(sum(e["graph"] for e in self.records if e["event"] == event) == 1,
+                    "implicit graph recording")
+        require(not any(e["probeStatus"] for e in self.records
+                        if e["event"] == "window-publication" and e["sequence"] > 12),
+                "historical navigation triggered probes")
+        require(all(not r["pending"] and r["scenePoint"] == r["producerPoint"] and
+                    ((r["scenePassCount"] > 7 and r["outputPassCount"] == 2)
+                     if r["configuration"] == held["version"] else
+                     (not r["sceneTimed"] and r["outputPassCount"] == 1 and r["outputTimed"]))
+                    for r in rows) and rows[-1]["configuration"] == changed["version"],
+                "unexpected timing request, color pairing or incomplete collection")
 
     def check_profiler(self, backend):
         self.wait("Viewer window", self.window.find)
@@ -699,8 +779,10 @@ def run(args):
     env = validation_environment(args.backend, strict=True)
     command = [str(viewer), "--backend", args.backend, "--window-diagnostics"]
     command.extend(work_options(args))
-    if args.courtyard:
+    if args.courtyard or args.profiler_graphs:
         command.extend(("--animation-time", "0"))
+        if args.profiler_graphs:
+            command.extend(("--profile-window", "all"))
     else:
         command.append("--raster-fixture")
     if args.adapter:
@@ -711,7 +793,9 @@ def run(args):
             child = subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
             driver = Driver(child, reader, args.window_pixels)
             try:
-                if args.profiler:
+                if args.profiler_graphs:
+                    driver.check_profile_graphs(args.backend)
+                elif args.profiler:
                     driver.check_profiler(args.backend)
                 else:
                     driver.drive(args.backend, args.courtyard, args.geometry_work)
@@ -738,6 +822,8 @@ def run(args):
               "camera, edits, GPU readback, graph pairing, resize and restore")
     if args.profiler:
         checks = "profiler display, recording, selection, camera routing and settlement"
+    if args.profiler_graphs:
+        checks = "graph navigation, one-shot recording, pass tracking and timing selection"
     print(f"{args.backend}: {checks} passed"
           + (" with window pixel checks" if args.window_pixels else ""))
 
@@ -753,7 +839,13 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--courtyard", action="store_true", help="verify the default First World courtyard")
     scenario.add_argument("--profiler", action="store_true", help="exercise the profiler on the raster fixture")
+    scenario.add_argument("--profiler-graphs", action="store_true",
+                          help="exercise linked graph inspection on the detailed courtyard")
     args = parser.parse_args()
+    if args.profiler_graphs:
+        if args.geometry_work not in (None, "detailed:8") or args.window_pixels or args.work_budget is not None:
+            parser.error("--profiler-graphs uses detailed:8, default budgets and diagnostic events")
+        args.geometry_work = "detailed:8"
     try:
         run(args)
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:

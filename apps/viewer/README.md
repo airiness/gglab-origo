@@ -275,7 +275,8 @@ the summary. Recording starts off unless you pass `--profile-window cpu|graph|al
 **Selected** accepts one exact pass name per graph, including all occurrences.
 Leave a graph blank to skip it. Hover over the configuration version to compare
 the request with the last published operation. **Stop** keeps the history readable.
-Scene controls still own graph inspection, GPU probes and geometry work.
+The separate **Inspect graphs** control enables continuous graph inspection and
+requests a GPU probe. The profiler can retain a single graph independently.
 
 Each summary row shows its source operation and age in operations. Click a row to
 hold its source, or use **Expand** to browse up to 1024 recent operations. The
@@ -306,9 +307,38 @@ history and details share the same area. **Show history** restores the tracks.
 - **Identity** links the scene view and color to the output and presentation result.
   A skipped acquisition leaves the scene available without an output submission.
 
-Run `origo-devtools-profiler-panel` and `origo-devtools-profiler-details` with CTest or drive the actual window
-with `python -B apps/viewer/tests/run_window_check.py --viewer <exe> --backend vulkan
+#### From a pass time to its commands
+
+Open **Scene GPU** or **Output GPU**. The inspector appears on the right. In a
+narrow window, use **Inspect graph** and **GPU times** to switch panes. Try the
+courtyard with `--geometry-work detailed:8 --profile-window all --animation-time 0`:
+
+1. Hold a scene sample and choose **Focus details**. If the graph is unavailable,
+   the inspector explains why. Any available barrier counts are graph totals.
+2. With recording on, choose **Record next graph**. The next eligible execution of
+   that role gets a separate identity. **Jump** selects it; **Release** drops the
+   extra reference. A skipped acquisition leaves an output request pending. The
+   original selection stays in place until you jump. This action leaves probe,
+   geometry work and timing settings unchanged.
+3. Select **Consume work**. **Recorded** shows its dispatch, access indices, resource
+   ranges and synchronization. Click a node label to locate its interval, or the
+   arrow to expand it. **Plan** shows resource lifetimes and access versions.
+   **Compare** separates the base plan, resolved plan and recorded transitions,
+   including extra capture work. Scroll to the top of the inspector to switch modes.
+4. Use **Color output** and **Scene source** to follow a verified Scene Color
+   between the two submissions. Each graph keeps its own selected pass.
+5. **Track pass** adds one history track. Matching uses the scene, graph role,
+   name, kind and zero-based occurrence. Missing, ambiguous and untimed instances
+   leave gaps. Use **Show history** to see them. **Time selected** explicitly
+   changes the next operation's GPU recording to just that occurrence on that
+   graph. CPU recording stays unchanged.
+
+Run the panel, profiler details, profile inspection and graph inspector tests with
+CTest. For the actual window, use
+`python -B apps/viewer/tests/run_window_check.py --viewer <exe> --backend vulkan
 --profiler --geometry-work 3 --window-pixels --output <new-directory>`.
+Use `--profiler-graphs` in place of `--profiler --geometry-work 3 --window-pixels`
+to exercise the linked courtyard views and single-graph requests.
 
 For a live window, add
 `--window-diagnostics` to inspect the retained submissions and final pending count on

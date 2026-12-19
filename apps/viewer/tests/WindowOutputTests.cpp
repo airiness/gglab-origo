@@ -994,6 +994,7 @@ namespace origo::viewer
             // Use a real pass name, then change the caller's buffer before submission.
             ViewerRecording target{{false, false}, rendergraph::TimingMode::Selected};
             target.scene = entry.sceneGraph.passes.front().name;
+            target.sceneOccurrence = entry.sceneGraph.passes.front().occurrence;
             run.profile->Configure(target);
             target.scene.fill(0);
             const auto selected = run.Submit(CourtyardShot::Overview, Status::Submitted);
@@ -1006,10 +1007,32 @@ namespace origo::viewer
                         gpu.sceneGraph.actual == profiling::TimingDetail::Selected &&
                         gpu.sceneGraph.target == entry.sceneGraph.passes.front().name &&
                         gpu.outputGraph.requested == profiling::TimingDetail::Off &&
-                        gpu.sceneGraph.count &&
+                        gpu.sceneGraph.count == 1 && gpu.sceneGraph.targetOccurrence == 0 &&
                         gpu.outputGraph.state == profiling::Availability::NotSelected &&
                         !gpu.scopeCount && !gpu.counterCount && !records.Pending(),
                     "GPU-only pass selection lost its target or enabled CPU recording");
+            {
+                devtools::ProfileInspection reader(records, {1, 1024 * 1024});
+                const auto counts = run.fixture.GetObservationCounts();
+                const auto copies = run.fixture.GetReadbackIds().size();
+                const auto attempts = run.fixture.GetBeginAttempts();
+                const auto version = run.profile->Version();
+                for (size_t i = 0; i < 20; ++i)
+                {
+                    Require(reader.Hold(records.At(i % 2)).Accepted() &&
+                                reader.Selected().scene.state ==
+                                    devtools::GraphRetention::NotRequested &&
+                                reader.Selected().output.state ==
+                                    devtools::GraphRetention::NotRequested &&
+                                !reader.BeginGraph(),
+                            "History requested a graph");
+                }
+                Require(run.fixture.GetObservationCounts() == counts &&
+                            run.fixture.GetReadbackIds().size() == copies &&
+                            run.fixture.GetBeginAttempts() == attempts &&
+                            run.profile->Version() == version,
+                        "Selection changed observation or submission work");
+            }
             for (const bool scopes : {true, false})
             {
                 run.profile->Configure({{scopes, !scopes}});
@@ -1300,7 +1323,16 @@ namespace origo::viewer
             const auto retainedC = inspection.Selected();
             core::Require(
                 retainedA.output.recorded && retainedB.scene.recorded &&
-                    retainedC.output.recorded &&
+                    retainedC.output.recorded && retainedA.scene.baseBarriers &&
+                    retainedA.output.baseBarriers && first.sceneGraph.barriers &&
+                    first.outputGraph.barriers &&
+                    first.sceneGraph.barriers->base == retainedA.scene.baseBarriers->size() &&
+                    first.sceneGraph.barriers->resolved ==
+                        retainedA.scene.plan->synchronization.barriers.size() &&
+                    first.sceneGraph.barriers->recorded ==
+                        retainedA.scene.recorded->barriers.size() +
+                            retainedA.scene.recorded->captures.size() &&
+                    first.outputGraph.barriers->base == retainedA.output.baseBarriers->size() &&
                     retainedA.output.recorded->point->GetValue() == aOutputPoint.GetValue() &&
                     retainedB.scene.recorded->point->GetValue() == b.point.GetValue() &&
                     retainedB.output.state == devtools::GraphRetention::NoSubmission &&
@@ -1337,6 +1369,10 @@ namespace origo::viewer
             rendergraph::TimingRequest* timing = nullptr;
 #if ORIGO_VIEWER_PROFILING
             profile.Select("all");
+            core::Require(inspection.Hold(history.At(0)).Accepted(), "Original graph selection");
+            inspection.RequestGraph(devtools::GraphRole::Output);
+            core::Require(inspection.BeginGraph() == devtools::GraphRole::Output,
+                          "Output request changed graph role");
 #endif
             auto d =
                 Take(session->SubmitView({.view = view, .includeGraphDiagnostics = true}, start()));
@@ -1350,6 +1386,12 @@ namespace origo::viewer
                                 execution, timing);
 #if ORIGO_VIEWER_PROFILING
             const auto rejected = profile.Finish(profiling::Presentation::Failed);
+            inspection.FinishGraph(rejected);
+            core::Require(
+                inspection.Selected().handle == history.At(0) &&
+                    inspection.Request().result == devtools::GraphRetention::NoSubmission &&
+                    inspection.Request().key.origin == rejected.key && !inspection.BeginGraph(),
+                "Output cancellation lost the original selection or retried the request");
 #endif
             fixture.RejectNextSubmit();
             output.Settle();

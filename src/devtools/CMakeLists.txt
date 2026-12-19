@@ -25,7 +25,7 @@ else()
 endif()
 
 set(panelSources ProfilerHistory.cpp ProfilerHistory.h ProfilerPanel.cpp
-    ProfilerDetails.cpp ProfilerDetails.h ProfileBreakdown.cpp)
+    ProfilerDetails.cpp ProfilerDetails.h ProfileBreakdown.cpp ProfilePass.cpp ProfileGraph.cpp)
 set(panelHeader include/origo/devtools/ProfilerPanel.h)
 if(NOT ORIGO_BUILD_VIEWER_WINDOW AND NOT (ORIGO_BUILD_SANDBOX AND ORIGO_BUILD_SANDBOX_OVERLAY))
     origo_exclude_sources(${panelSources} ${panelHeader} tests/ProfilerPanelTests.cpp
@@ -53,7 +53,8 @@ if(TARGET origo_profile_inspection)
     add_library(origo_profiler_panel STATIC ${panelSources})
     add_library(origo::profiler_panel ALIAS origo_profiler_panel)
     target_sources(origo_profiler_panel PUBLIC FILE_SET HEADERS BASE_DIRS include FILES ${panelHeader})
-    target_link_libraries(origo_profiler_panel PUBLIC origo::profile_inspection origo_imgui)
+    target_link_libraries(origo_profiler_panel PUBLIC origo::profile_inspection origo_imgui
+        PRIVATE origo::graph_inspector)
     origo_set_msvc_options(origo_profiler_panel)
     set_property(TARGET origo_profiler_panel PROPERTY FOLDER "Engine/DevTools")
     origo_source_tree(origo_profiler_panel .)

@@ -90,10 +90,15 @@ namespace origo::profiling
         size_t occurrence = 0;
         uint32_t kind = 0;
         Interval body{};
+        size_t occurrenceCount = 0;
     };
 
     struct GpuRecord
     {
+        struct BarrierTotals
+        {
+            uint64_t base, resolved, recorded;
+        };
         Submission id;
         Availability state = Availability::NotSelected;
         uint64_t collected = 0;
@@ -113,6 +118,8 @@ namespace origo::profiling
         TimingDetail actual = TimingDetail::Off;
         std::array<char, 96> target{};
         Attempt attempt = Attempt::Started;
+        std::optional<size_t> targetOccurrence;
+        std::optional<BarrierTotals> barriers;
     };
 
     struct WorkRecord

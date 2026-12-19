@@ -35,6 +35,15 @@ namespace origo::devtools
             {
                 return kNames[t];
             }
+            if (t == history.PassTrack())
+            {
+                const auto& target = *history.Target();
+                return std::format("{} {} [{}]",
+                                   target.role == GraphRole::Output  ? "Out"
+                                   : target.role == GraphRole::Scene ? "Scene"
+                                                                     : "GPU",
+                                   target.name, target.occurrence);
+            }
             const auto& meta =
                 reader.Records().Definitions()[history.Pins()[t - TrackCount]].metadata;
             return std::string(meta.key);
@@ -48,6 +57,12 @@ namespace origo::devtools
         std::string Value(const ProfileInspection& reader, const ProfilerHistory& history,
                           const ProfilePoint& point, size_t t)
         {
+            if (t == history.PassTrack())
+            {
+                return point.match.state == MatchState::Measured
+                           ? std::format("{:.3f} us", point.match.nanoseconds / 1000)
+                           : DescribeMatch(point.match.state);
+            }
             if (t >= TrackCount)
             {
                 const auto definition = history.Pins()[t - TrackCount];
@@ -127,9 +142,13 @@ namespace origo::devtools
         std::vector<ProfileBucket> pixels;
         bool time = false, focused = false, panning = false, resizing = false;
         size_t enlarged = kAbsent;
+        size_t scrubTrack = kAbsent;
+        size_t requestedTrack = kAbsent;
+        p::Handle requestedHandle{};
         std::optional<p::Handle> scrub, pressedRow;
         double span = 0, left = 0;
         bool follow = true;
+        bool revealHistory = false;
         uint64_t run = 0, generation = 0;
 
         void ResetView()
@@ -138,6 +157,31 @@ namespace origo::devtools
             follow = true;
             scrub.reset();
             panning = false;
+        }
+
+        void LocateTrack(const ProfileView& view)
+        {
+            // Hold is applied by the host after Draw. Resolve against the accepted
+            // selection on the next frame, while the old details are no longer in use.
+            const auto track = requestedTrack;
+            requestedTrack = kAbsent;
+            if (!view.sample || view.handle != requestedHandle || track == kAbsent)
+            {
+                return;
+            }
+            if (track != Scene && track != Output && track != history.PassTrack())
+            {
+                return;
+            }
+            const bool tracked = history.Target() && track == history.PassTrack();
+            const bool output =
+                tracked ? history.Target()->role == GraphRole::Output : track == Output;
+            const auto& graph = output ? view.output : view.scene;
+            if (graph.key.submission.graph)
+            {
+                const auto pass = tracked ? ResolvePass(view, *history.Target()).index : kAbsent;
+                details.Locate(graph.key, pass == kAbsent ? std::nullopt : std::optional{pass});
+            }
         }
 
         void Summary(const ProfileInspection& reader, ProfilerAction& action, float width,
@@ -166,6 +210,8 @@ namespace origo::devtools
                 {
                     display = ProfilerDisplay::Expanded;
                     action = {Kind::Hold, *pressedRow};
+                    requestedHandle = *pressedRow;
+                    requestedTrack = t;
                     ResetView();
                 }
                 if (ImGui::IsItemHovered())
@@ -293,6 +339,10 @@ namespace origo::devtools
                 ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
             }
             const bool press = hover && ImGui::IsMouseClicked(0);
+            if (press)
+            {
+                scrubTrack = kAbsent;
+            }
             if (ImGui::IsMouseClicked(0))
             {
                 focused = hover;
@@ -334,6 +384,19 @@ namespace origo::devtools
                 panning = ImGui::IsMouseDown(2);
             }
             const auto selected = history.Find(selection.handle);
+            if (revealHistory)
+            {
+                if (selected != kAbsent)
+                {
+                    const double at = history.Coordinate(selected, time);
+                    if (at < left || at >= left + width)
+                    {
+                        follow = false;
+                        left = at - width / 2;
+                    }
+                }
+                revealHistory = false;
+            }
             if (focused && ImGui::IsWindowFocused() && !io.WantTextInput &&
                 !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
             {
@@ -393,6 +456,10 @@ namespace origo::devtools
                                     t % 2 ? IM_COL32(25, 33, 44, 255) : IM_COL32(29, 39, 51, 255));
                 if (io.MousePos.y >= top && io.MousePos.y < top + height)
                 {
+                    if (press)
+                    {
+                        scrubTrack = t;
+                    }
                     if (const auto point =
                             history.Hit(hit, t, minimum + scale * (floor - io.MousePos.y) / range);
                         point != kAbsent)
@@ -494,6 +561,8 @@ namespace origo::devtools
             if (scrub && ImGui::IsMouseReleased(0))
             {
                 action = {Kind::Hold, *scrub};
+                requestedHandle = *scrub;
+                requestedTrack = scrubTrack;
                 scrub.reset();
             }
         }
@@ -521,6 +590,11 @@ namespace origo::devtools
         return m_State->bottom;
     }
 
+    std::optional<size_t> ProfilerPanel::SelectedPass(ProfileGraphKey graph) const
+    {
+        return m_State->details.Selected(graph);
+    }
+
     bool ProfilerPanel::Contains(float x, float y) const
     {
         const auto& s = *m_State;
@@ -541,7 +615,7 @@ namespace origo::devtools
     }
 
     ProfilerAction ProfilerPanel::Draw(const ProfileInspection* reader,
-                                       const std::function<void()>& drawRecording)
+                                       const std::function<void()>& drawRecording, bool recording)
     {
         auto& s = *m_State;
         ProfilerAction action;
@@ -566,6 +640,7 @@ namespace origo::devtools
                 CancelInput();
             }
             s.history.Refresh(*reader);
+            s.LocateTrack(selected);
         }
         const auto screen = ImGui::GetIO().DisplaySize;
         const bool expanded = s.display == ProfilerDisplay::Expanded;
@@ -661,7 +736,7 @@ namespace origo::devtools
                     const auto start = ImGui::GetCursorScreenPos();
                     const auto avail = ImGui::GetContentRegionAvail();
                     const bool side = expanded && avail.x >= 500;
-                    const auto extra = s.history.Pins().empty() ? 0.0f : kPinnedLabelExtra;
+                    const auto extra = tracks == TrackCount ? 0.0f : kPinnedLabelExtra;
                     const float width = side ? kSummaryContentWidth + extra : avail.x;
                     const float row = side ? std::clamp((avail.y - (narrow ? 34 : 165)) /
                                                             static_cast<float>(tracks),
@@ -697,7 +772,8 @@ namespace origo::devtools
                 }
                 if (expanded && (!narrow || s.focusDetails))
                 {
-                    s.details.Draw(selected, s.history, action);
+                    s.details.Draw(selected, s.history, action, reader->Request(), recording);
+                    s.revealHistory |= action.revealHistory;
                     if (s.history.Tracks() != tracks)
                     {
                         s.enlarged = kAbsent;

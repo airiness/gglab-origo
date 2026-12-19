@@ -35,20 +35,28 @@ namespace origo::devtools::detail
                                                              bool byDuration);
     [[nodiscard]] std::string FormatCounter(const profiling::CounterValue* value);
     [[nodiscard]] const char* Name(profiling::Availability state);
+    [[nodiscard]] bool MatchedColor(const profiling::Sample& sample);
 
     class ProfilerDetails
     {
     public:
-        void Draw(const ProfileView& view, ProfilerHistory& history, ProfilerAction& action);
+        void Draw(const ProfileView& view, ProfilerHistory& history, ProfilerAction& action,
+                  const GraphRequest& request = {}, bool recording = false);
+        void Locate(ProfileGraphKey key, std::optional<size_t> pass = {});
+        [[nodiscard]] std::optional<size_t> Selected(ProfileGraphKey key) const;
 
     private:
         void DrawQueue(const ProfileView& view, bool output, ProfilerAction& action);
+        void DrawGraph(const ProfileView& view, bool output, ProfilerHistory& history,
+                       ProfilerAction& action, const GraphRequest& request, bool recording);
         struct Selection
         {
             ProfileGraphKey graph;
             size_t pass;
         };
-        std::optional<Selection> m_Selected;
+        std::array<std::optional<Selection>, 2> m_Selected;
+        std::optional<ProfileGraphKey> m_Navigate;
+        bool m_RevealGraph = false, m_RevealTime = false, m_NarrowGraph = false;
         bool m_ByDuration = false, m_Timeline = false;
     };
 }

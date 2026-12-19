@@ -96,6 +96,10 @@ namespace origo::devtools
             const auto& sync = plan.synchronization;
             total.Array(sync.hazards);
             total.Barriers(sync.barriers);
+            if (source.baseBarriers && source.baseBarriers.get() != &sync.barriers)
+            {
+                total.Barriers(*source.baseBarriers);
+            }
             total.Array(sync.finalAccess);
             for (const auto& ranges : sync.finalAccess)
             {
@@ -157,7 +161,92 @@ namespace origo::devtools
 
     ProfileInspection::~ProfileInspection()
     {
+        CancelGraph();
         Live();
+    }
+
+    void ProfileInspection::CancelGraph() noexcept
+    {
+        if (m_RequestedGraph)
+        {
+            m_History.Release(m_Request.handle);
+            m_RequestedGraph.reset();
+        }
+        m_Request.stage = GraphRequest::Stage::Cancelled;
+    }
+
+    void ProfileInspection::RequestGraph(GraphRole role) noexcept
+    {
+        if (m_Request.stage != GraphRequest::Stage::Recording)
+        {
+            CancelGraph();
+            m_Request = {GraphRequest::Stage::Pending, role};
+        }
+    }
+
+    std::optional<GraphRole> ProfileInspection::BeginGraph() noexcept
+    {
+        if (m_Request.stage != GraphRequest::Stage::Pending)
+        {
+            return {};
+        }
+        // Only the host thread can acquire a new reader during this operation.
+        // The exact nested payload is checked in Publish before replacing any graph.
+        auto available = m_Budget;
+        for (const auto& slot : m_Graphs)
+        {
+            if (slot.use_count() > 1)
+            {
+                --available.graphs;
+                available.bytes -= slot->bytes;
+            }
+        }
+        constexpr auto minimum =
+            sizeof(detail::StoredGraph) + sizeof(rg::GraphSnapshot) + sizeof(rg::GraphRunRecord);
+        if (!available.graphs || available.bytes < minimum || !m_History.PinsAvailable())
+        {
+            m_Request.stage = GraphRequest::Stage::Finished;
+            m_Request.result =
+                m_Budget.bytes < minimum ? GraphRetention::TooLarge : GraphRetention::Busy;
+            return {};
+        }
+        m_Request.stage = GraphRequest::Stage::Recording;
+        return m_Request.role;
+    }
+
+    void ProfileInspection::FinishGraph(p::Handle handle) noexcept
+    {
+        if (m_Request.stage != GraphRequest::Stage::Recording)
+        {
+            return;
+        }
+        const auto view = Preview(handle);
+        const auto& graph = m_Request.role == GraphRole::Output ? view.output : view.scene;
+        if (view.sample && m_Request.role == GraphRole::Output &&
+            view.sample->acquireSkip != p::AcquireSkip::None)
+        {
+            // Acquisition skipped the entire output attempt.
+            m_Request.stage = GraphRequest::Stage::Pending;
+            return;
+        }
+        m_Request.stage = GraphRequest::Stage::Finished;
+        m_Request.handle = handle;
+        m_Request.key = graph.key;
+        m_Request.result = !view.sample || graph.key.role != m_Request.role ||
+                                   graph.state == GraphRetention::NotRequested
+                               ? GraphRetention::Failed
+                               : graph.state;
+        if (m_Request.result == GraphRetention::Retained)
+        {
+            if (m_History.Hold(handle))
+            {
+                m_RequestedGraph = Lock(handle, graph);
+            }
+            else
+            {
+                m_Request.result = GraphRetention::Busy;
+            }
+        }
     }
 
     ProfileChanges ProfileInspection::Read(p::Cursor after, std::span<p::Change> changes) const
@@ -196,6 +285,8 @@ namespace origo::devtools
         }
         auto& location = Locate(handle, key.role);
         if (location.view.key == key ||
+            (source.baseBarriers && (source.baseBarriers.owner_before(source.plan) ||
+                                     source.plan.owner_before(source.baseBarriers))) ||
             (source.plan && source.recorded &&
              (source.plan.owner_before(source.recorded) ||
               source.recorded.owner_before(source.plan))) ||
@@ -279,6 +370,7 @@ namespace origo::devtools
             {
                 view.plan = slot.source.plan.get();
                 view.recorded = slot.source.recorded.get();
+                view.baseBarriers = slot.source.baseBarriers.get();
             }
         }
         return view;

@@ -14,6 +14,7 @@ namespace origo::viewer
         rendergraph::TimingMode gpu = rendergraph::TimingMode::Off;
         // Empty names omit the corresponding graph in Selected mode.
         std::array<char, 96> scene{}, output{};
+        std::optional<size_t> sceneOccurrence, outputOccurrence;
     };
 
     // The host owns one profile per run. Only this adapter can see both native queue

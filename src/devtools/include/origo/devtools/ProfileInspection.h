@@ -52,6 +52,7 @@ namespace origo::devtools
         std::shared_ptr<const rendergraph::GraphRunRecord> recorded;
         size_t ownerBytes =
             sizeof(rendergraph::GraphSnapshot) + sizeof(rendergraph::GraphRunRecord);
+        std::shared_ptr<const std::vector<rendergraph::PlannedBarrier>> baseBarriers;
     };
 
     // Pointers have the same lifetime as the enclosing ProfileView. Available is
@@ -64,6 +65,24 @@ namespace origo::devtools
         const rendergraph::GraphRunRecord* recorded = nullptr;
         size_t requiredBytes = 0;
         GraphBudget available{};
+        const std::vector<rendergraph::PlannedBarrier>* baseBarriers = nullptr;
+    };
+
+    struct GraphRequest
+    {
+        enum class Stage
+        {
+            Idle,
+            Pending,
+            Recording,
+            Finished,
+            Cancelled
+        };
+        Stage stage = Stage::Idle;
+        GraphRole role{};
+        profiling::Handle handle{};
+        ProfileGraphKey key{};
+        GraphRetention result = GraphRetention::NotRequested;
     };
 
     struct ProfileView
@@ -133,6 +152,12 @@ namespace origo::devtools
         // The host validates the native queue before handing off CPU-only records.
         [[nodiscard]] GraphRetention Publish(profiling::Handle handle, ProfileGraphKey key,
                                              GraphSource source) noexcept;
+        // A request affects one future operation. Publication and jumping to it are separate.
+        void RequestGraph(GraphRole role) noexcept;
+        void CancelGraph() noexcept;
+        [[nodiscard]] std::optional<GraphRole> BeginGraph() noexcept;
+        void FinishGraph(profiling::Handle handle) noexcept;
+        [[nodiscard]] const GraphRequest& Request() const noexcept { return m_Request; }
         [[nodiscard]] SelectionResult Hold(profiling::Handle handle) noexcept;
         [[nodiscard]] SelectionResult Freeze();
         [[nodiscard]] SelectionResult ResumeHold() noexcept;
@@ -162,5 +187,7 @@ namespace origo::devtools
         std::optional<profiling::Handle> m_Held;
         std::shared_ptr<const detail::StoredGraph> m_HeldScene, m_HeldOutput;
         FrozenProfile m_Frozen;
+        GraphRequest m_Request;
+        std::shared_ptr<const detail::StoredGraph> m_RequestedGraph;
     };
 }

@@ -14,6 +14,7 @@ namespace
     using namespace origo::devtools::detail;
     using origo::core::Require;
     namespace p = origo::profiling;
+    namespace rg = origo::rendergraph;
     using State = p::Availability;
 
     constexpr p::Entry Counter(std::string_view key, std::string_view source)
@@ -165,7 +166,7 @@ namespace
         {
             history.ToggleCounter(i);
         }
-        Require(history.Tracks() == kTrackCapacity, "Counter pins exceeded their limit");
+        Require(history.Tracks() == TrackCount + kMaxPins, "Counter pins exceeded their limit");
         history.ToggleCounter(0);
         history.Refresh(reader);
         Require(history.Pins().front() == 1 && history.Summary().tracks[TrackCount].high == kAbsent,
@@ -174,6 +175,76 @@ namespace
         ProfileInspection newReader(next, {});
         history.Refresh(newReader);
         Require(history.Pins().empty(), "Dictionary-local pins survived a new run");
+    }
+
+    void CheckPassTrack()
+    {
+        using enum MatchState;
+        constexpr size_t kBytes = 1024 * 1024;
+        p::History records(7, 1, {6, 2, 1, 32, kBytes, kBytes, 512}, kDictionary);
+        ProfileInspection reader(records, {});
+        ProfilerHistory history;
+        auto s = Example();
+        auto& gpu = s.sceneGraph;
+        gpu.target = {'A'};
+        s.outputGraph = gpu; // Same numeric submission and local indices, different role.
+        s.outputGraph.passes[1].body.nanoseconds = 99;
+        const auto append = [&]
+        {
+            ++s.key.operation;
+            ++s.step;
+            return reader.Preview(records.Append(s).value());
+        };
+        const auto first = append();
+        const auto target = IdentifyPass(first, GraphRole::Scene, 2).value();
+        const auto output = IdentifyPass(first, GraphRole::Output, 2).value();
+        Require(target.occurrence == 1 && target.occurrenceCount == 2 &&
+                    ResolvePass(first, target).nanoseconds == 40 &&
+                    ResolvePass(first, output).nanoseconds == 99,
+                "Role or same-name occurrence was ignored");
+        history.Refresh(reader);
+        history.TrackPass(target);
+        ++gpu.id.graph;
+        gpu.passes[1].index = 5;
+        const auto reordered = append();
+        Require(ResolvePass(reordered, target).index == 5 &&
+                    !IdentifyPass(reordered, GraphRole::Scene, 2),
+                "Track followed a local index");
+        gpu.passes[1].kind = 2;
+        Require(ResolvePass(append(), target).state == Ambiguous, "Changed kind matched");
+        gpu.passes[1].kind = 1;
+        gpu.count = 1;
+        Require(ResolvePass(append(), target).state == Missing, "Lost occurrence matched");
+        gpu.count = 3;
+        gpu.passes[2] = {{'A'}, 7, 2, 1, {172, 180, 16}};
+        Require(ResolvePass(append(), target).state == Ambiguous, "Changed multiplicity matched");
+        gpu.count = 0;
+        gpu.actual = p::TimingDetail::Graph;
+        auto untimed = append();
+        Require(ResolvePass(untimed, target).state == Unknown, "Total proved a pass was missing");
+        rg::GraphSnapshot plan;
+        plan.passes = {
+            {"A", rg::PassKind::Compute}, {"B", rg::PassKind::Copy}, {"A", rg::PassKind::Compute}};
+        untimed.scene.plan = &plan;
+        Require(ResolvePass(untimed, target).state == Untimed, "Untimed pass was lost");
+        history.Refresh(reader);
+        const auto& range = history.Summary().tracks[history.PassTrack()];
+        Require(range.gap && range.latest == 1 && history.At(1).match.index == 5 &&
+                    history.At(2).match.state == Ambiguous && history.At(3).match.state == Missing,
+                "Ambiguous or unavailable pass plotted as zero");
+        ++s.scene;
+        Require(ResolvePass(append(), target).state == Missing, "Crossed scene boundary");
+        --s.scene;
+        gpu.count = 1;
+        gpu.passes[0] = gpu.passes[1];
+        gpu.passes[0].occurrenceCount = 3;
+        gpu.actual = p::TimingDetail::Selected;
+        gpu.targetOccurrence = 1;
+        Require(ResolvePass(append(), target).state == Ambiguous,
+                "Selected timing hid a new duplicate");
+        history.TrackPass({});
+        history.Refresh(reader);
+        Require(history.Tracks() == TrackCount, "Pass track survived clearing");
     }
 
     // Capture the actual ImGui text, including output from the selected tab, without using
@@ -185,6 +256,7 @@ namespace
         ProfilerDetails details;
         ProfilerHistory history;
         std::string text;
+        float width = 1000;
 
         Fixture()
         {
@@ -209,7 +281,7 @@ namespace
             text.clear();
             ImGui::NewFrame();
             ImGui::SetNextWindowPos({0, 0});
-            ImGui::SetNextWindowSize({1000, 600});
+            ImGui::SetNextWindowSize({width, 600});
             ImGui::Begin("Execution test", nullptr,
                          ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoNavInputs);
             ImGui::LogToClipboard(0);
@@ -244,6 +316,79 @@ namespace
         }
     };
 
+    void CheckLinkedDetails()
+    {
+        Fixture ui;
+        auto& s = ui.sample;
+        ui.view.mode = ProfileMode::Hold;
+        ui.view.scene.state = GraphRetention::NotRequested;
+        s.sceneGraph.barriers = {3, 4, 6};
+        ui.details.Locate(ui.view.scene.key, 2);
+        ui.Frame();
+        ui.Frame();
+        ui.Expect("Body [151, 171)");
+        ui.Expect("Graph not requested");
+        ui.Expect("base 3   resolved 4   recorded 6");
+        ui.Expect("Totals only");
+        rg::GraphSnapshot plan;
+        plan.passes = {
+            {"A", rg::PassKind::Compute}, {"B", rg::PassKind::Copy}, {"A", rg::PassKind::Compute}};
+        rg::GraphRunRecord run;
+        run.passes = {0, 1, 2};
+        run.commands.push_back({2, "Consume work", std::array<uint32_t, 3>{4, 2, 1}});
+        ui.view.scene.state = GraphRetention::Retained;
+        ui.view.scene.plan = &plan;
+        ui.view.scene.recorded = &run;
+        ui.details.Locate(ui.view.scene.key, 2);
+        ui.Frame();
+        ui.Expect("Dispatch Consume work   4 x 2 x 1");
+        ui.Expect("Body [151, 171)");
+        ui.width = 610;
+        ui.Frame();
+        ui.Expect("Inspect graph");
+        ui.Click(40, 60);
+        ui.Expect("GPU times");
+        ui.Expect("Dispatch Consume work");
+        ui.Click(40, 60);
+        ui.Expect("Body [151, 171)");
+        ui.width = 1000;
+        ui.details.Locate(ui.view.scene.key, 1);
+        ui.Frame();
+        ui.Expect("[1] B   Found, not timed");
+        s.outputGraph = s.sceneGraph;
+        s.outputGraph.passes[1].body = {151, 165, 28};
+        ui.view.output.key.submission = s.outputGraph.id;
+        ui.details.Locate(ui.view.output.key, 2);
+        ui.Frame();
+        ui.Frame();
+        ui.Expect("Body [151, 165)");
+        Require(ui.details.Selected(ui.view.scene.key) == 1 &&
+                    ui.details.Selected(ui.view.output.key) == 2,
+                "Role-local selection crossed graphs");
+        ui.details.Locate(ui.view.scene.key, 2);
+        ui.Frame();
+        ui.Frame();
+        ui.Expect("Body [151, 171)");
+        s.sceneGraph.state = State::Pending;
+        s.sceneGraph.target = {'A'};
+        ui.Frame();
+        ui.Expect("[2] A   Pending");
+        s.sceneGraph.state = State::ReadFailed;
+        ui.Frame();
+        ui.Expect("[2] A   Timing failed");
+        s.sceneGraph.state = State::NotSelected;
+        ui.Frame();
+        ui.Expect("[2] A   Found, not timed");
+        ui.Expect("Dispatch Consume work");
+        run.passes.pop_back();
+        ui.Frame();
+        ui.Expect("[2] A   Not executed");
+        ++ui.view.scene.key.submission.graph;
+        ui.Frame();
+        Require(!ui.details.Selected(ui.view.scene.key),
+                "Graph replacement inherited a local index");
+    }
+
     void CheckDetails()
     {
         Fixture ui;
@@ -267,6 +412,7 @@ namespace
         ui.Expect("90 ticks");
         ui.Expect("uncovered 59 ticks");
         origo::rendergraph::GraphRunRecord commands;
+        commands.passes = {0, 1, 2};
         commands.commands.resize(3);
         commands.commands[1].pass = commands.commands[2].pass = 2;
         ui.view.scene.recorded = &commands;
@@ -363,6 +509,7 @@ try
 {
     CheckTiming();
     CheckPins();
+    CheckPassTrack();
     const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(
         ImGui::CreateContext(), ImGui::DestroyContext);
     auto& io = ImGui::GetIO();
@@ -370,6 +517,7 @@ try
     io.DisplaySize = {1000, 600};
     io.Fonts->Build();
     CheckDetails();
+    CheckLinkedDetails();
     return 0;
 }
 catch (const std::exception& error)

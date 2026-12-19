@@ -155,6 +155,69 @@ namespace
         return {{data, &data->plan}, {data, &data->run}, sizeof(Evidence)};
     }
 
+    void CheckGraphRequests()
+    {
+        using Stage = GraphRequest::Stage;
+        using Retention = GraphRetention;
+        rhi::test::TestDevice device;
+        const auto graph = MakeGraph(device);
+        auto budget = kBudget;
+        budget.pins = 2;
+        p::History history(7, 1, budget);
+        ProfileInspection host(history, {1, kBytes});
+        const auto first = history.Append(Frame(1)).value();
+        Require(host.Hold(first).Accepted() && host.Freeze().Accepted(), "Select original");
+        const auto original = host.Selected().scene.key;
+        for (size_t i = 0; i < 10; ++i)
+        {
+            Require(host.Selected().scene.state == Retention::NotRequested && !host.BeginGraph(),
+                    "Missing graph scheduled implicit recording");
+        }
+        host.RequestGraph(GraphRole::Scene);
+        host.CancelGraph();
+        Require(!host.BeginGraph() && host.Selected().scene.key == original,
+                "Cancelled request was reused");
+        host.RequestGraph(GraphRole::Output);
+        Require(host.BeginGraph() == GraphRole::Output && !host.BeginGraph(), "Issued twice");
+        auto skipped = Frame(2);
+        skipped.acquireSkip = p::AcquireSkip::NotReady;
+        host.FinishGraph(history.Append(skipped).value());
+        Require(host.Request().stage == Stage::Pending && host.BeginGraph() == GraphRole::Output,
+                "Acquire skip consumed output request");
+        auto frame = Frame(3);
+        frame.outputGraph.id = {10, 11, graph.recorded->point->GetValue(), 1, 1};
+        const auto next = history.Append(frame).value();
+        const auto key = host.Preview(next).output.key;
+        Require(host.Publish(next, key, graph) == Retention::Retained, "Output retention");
+        host.FinishGraph(next);
+        Require(host.Request().stage == Stage::Finished && host.Request().key == key &&
+                    host.Request().result == Retention::Retained && !host.BeginGraph() &&
+                    host.Selected().scene.key == original &&
+                    host.Selected().mode == ProfileMode::Freeze,
+                "Explicit retention displaced the old view");
+        for (uint64_t i = 4; i <= 7; ++i)
+        {
+            Require(history.Append(Frame(i)).has_value(), "Roll while jump pending");
+        }
+        Require(host.Hold(host.Request().handle).Accepted() && host.Selected().output.key == key &&
+                    host.Selected().output.recorded == graph.recorded.get(),
+                "Jump followed a recycled slot");
+        host.RequestGraph(GraphRole::Scene);
+        Require(!host.BeginGraph() && host.Request().result == Retention::Busy &&
+                    host.Selected().output.key == key,
+                "Pinned budget changed selection");
+        ProfileInspection tiny(history, {1, 1});
+        tiny.RequestGraph(GraphRole::Scene);
+        Require(!tiny.BeginGraph() && tiny.Request().result == Retention::TooLarge,
+                "Byte refusal at preflight");
+        host.Live();
+        host.RequestGraph(GraphRole::Scene);
+        Require(host.BeginGraph() == GraphRole::Scene, "Slot not released");
+        host.FinishGraph({});
+        Require(host.Request().result == Retention::Failed && !host.BeginGraph(),
+                "Failed recording was silently retried");
+    }
+
     FrozenProfile CheckGraphs()
     {
         rhi::test::TestDevice device;
@@ -236,6 +299,7 @@ try
 {
     CheckSelection();
     CheckRefusals();
+    CheckGraphRequests();
     const auto frozen = CheckGraphs();
     origo::core::Require(frozen.View().scene.plan->passes.front().name == "Same pass" &&
                              frozen.View().sample->sequence == 3,

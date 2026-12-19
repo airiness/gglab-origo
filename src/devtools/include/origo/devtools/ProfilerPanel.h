@@ -21,11 +21,18 @@ namespace origo::devtools
             Live,
             Hold,
             Freeze,
-            ResumeHold
+            ResumeHold,
+            RecordGraph,
+            CancelGraph,
+            TimePass
         };
         Kind kind = Kind::None;
         profiling::Handle handle{};
         std::optional<profiling::Handle> preview;
+        GraphRole role{};
+        std::string passName;
+        size_t occurrence = 0;
+        bool revealHistory = false;
     };
 
     // One panel per host. Draw borrows the current read boundary, then the host applies
@@ -38,11 +45,13 @@ namespace origo::devtools
         void Show(ProfilerDisplay display);
         [[nodiscard]] ProfilerDisplay Display() const;
         [[nodiscard]] float BottomHeight() const;
+        [[nodiscard]] std::optional<size_t> SelectedPass(ProfileGraphKey graph) const;
         [[nodiscard]] bool Contains(float x, float y) const;
         void CancelInput();
         void Report(SelectionResult result);
         [[nodiscard]] ProfilerAction Draw(const ProfileInspection* reader,
-                                          const std::function<void()>& drawRecording = {});
+                                          const std::function<void()>& drawRecording = {},
+                                          bool recording = false);
 
     private:
         struct State;

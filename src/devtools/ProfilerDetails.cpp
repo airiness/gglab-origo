@@ -5,6 +5,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 
 namespace origo::devtools::detail
@@ -87,14 +88,6 @@ namespace origo::devtools::detail
             return "Unknown";
         }
 
-        bool MatchedColor(const p::Sample& s)
-        {
-            return s.sceneGraph.id.point && s.outputGraph.id.point && s.color &&
-                   s.sceneGraph.id.device == s.outputGraph.id.device &&
-                   s.sceneGraph.id.queue == s.outputGraph.id.queue &&
-                   s.producerPoint == s.sceneGraph.id.point && s.producerColor == s.color;
-        }
-
         std::string Identity(const p::Sample& s)
         {
             auto label = std::format("#{}  {}", s.key.operation, Name(s.attempt));
@@ -170,6 +163,11 @@ namespace origo::devtools::detail
             {
                 ImGui::SameLine();
                 ImGui::Text("target %.*s", static_cast<int>(gpu.target.size()), gpu.target.data());
+                if (gpu.targetOccurrence)
+                {
+                    ImGui::SameLine();
+                    ImGui::Text("occurrence %zu", *gpu.targetOccurrence);
+                }
             }
             if (gpu.issue && gpu.state != p::Availability::ReadFailed)
             {
@@ -536,6 +534,16 @@ namespace origo::devtools::detail
         const auto& graph = output ? view.output : view.scene;
         const auto& gpu = output ? s.outputGraph : s.sceneGraph;
         const char* role = output ? "Output" : s.scene ? "Scene" : "Independent";
+        if (const auto index = Selected(graph.key))
+        {
+            const auto target = IdentifyPass(view, graph.key.role, *index);
+            const auto match = target ? ResolvePass(view, *target) : PassMatch{};
+            if (match.state != MatchState::Measured)
+            {
+                ImGui::Text("[%zu] %s   %s", *index, target ? target->name.c_str() : "Unknown",
+                            DescribeMatch(match.state));
+            }
+        }
         if (!gpu.id.point || gpu.state != p::Availability::Available)
         {
             DescribeGraph(role, gpu);
@@ -555,6 +563,7 @@ namespace origo::devtools::detail
             if (ImGui::SmallButton(m_ByDuration ? "Recorded order" : "Sort by time"))
             {
                 m_ByDuration = !m_ByDuration;
+                m_RevealTime = Selected(graph.key).has_value();
             }
         }
         ImGui::SameLine();
@@ -565,9 +574,8 @@ namespace origo::devtools::detail
                 "Invalid queue clock, ambiguous wrap or inconsistent pass intervals");
             return;
         }
-        ImGui::Text("Queue %u   %s   Graph %.3f us (%llu ticks)   uncovered %llu ticks",
-                    gpu.id.queue, Name(gpu.actual), gpu.graph.nanoseconds / 1000, timing->ticks,
-                    timing->uncovered);
+        ImGui::Text("%s %.3f us %llu ticks  uncovered %llu ticks", Name(gpu.actual),
+                    gpu.graph.nanoseconds / 1000, timing->ticks, timing->uncovered);
         ImGui::SetItemTooltip(
             "Uncovered is the part outside measured pass bodies, including unselected work.");
         if (ImGui::TreeNode("Clock and submission"))
@@ -597,18 +605,23 @@ namespace origo::devtools::detail
             const std::string_view name(pass.name.data(),
                                         std::find(pass.name.begin(), pass.name.end(), '\0') -
                                             pass.name.begin());
-            const bool selected =
-                m_Selected && m_Selected->graph == graph.key && m_Selected->pass == pass.index;
+            const bool selected = Selected(graph.key) == pass.index;
             ImGui::PushID(static_cast<int>(pass.index));
             const auto label = std::format("[{}] {}   {:.3f} us   {} ticks", pass.index, name,
                                            pass.body.nanoseconds / 1000, body.ticks);
             const auto width = ImGui::GetContentRegionAvail().x;
             const auto pos = ImGui::GetCursorScreenPos();
             ImGui::Selectable("##body", selected, 0, {width, ImGui::GetTextLineHeight()});
+            if (selected && m_RevealTime)
+            {
+                ImGui::SetScrollHereY(0.25f);
+                m_RevealTime = false;
+            }
             // A new Live operation can occupy the same row before mouse-up.
             if (ImGui::IsItemActivated())
             {
-                m_Selected = Selection{graph.key, pass.index};
+                m_Selected[output] = Selection{graph.key, pass.index};
+                m_RevealGraph = true;
                 if (view.mode == ProfileMode::Live)
                 {
                     action = {ProfilerAction::Kind::Hold, view.handle};
@@ -633,8 +646,8 @@ namespace origo::devtools::detail
             }
             if (selected)
             {
-                ImGui::Text("Body [%llu, %llu)   occurrence %zu   kind %u", pass.body.begin,
-                            pass.body.end, pass.occurrence, pass.kind);
+                ImGui::Text("Body [%llu, %llu)  #%zu  kind %u", pass.body.begin, pass.body.end,
+                            pass.occurrence, pass.kind);
                 if (graph.recorded)
                 {
                     const auto commands = std::ranges::count(graph.recorded->commands, pass.index,
@@ -652,17 +665,23 @@ namespace origo::devtools::detail
     }
 
     void ProfilerDetails::Draw(const ProfileView& view, ProfilerHistory& history,
-                               ProfilerAction& action)
+                               ProfilerAction& action, const GraphRequest& request, bool recording)
     {
         if (!view.sample)
         {
             return;
         }
         const auto& s = *view.sample;
-        if (m_Selected && m_Selected->graph != view.scene.key &&
-            m_Selected->graph != view.output.key)
+        if (m_Navigate && *m_Navigate != view.scene.key && *m_Navigate != view.output.key)
         {
-            m_Selected.reset();
+            m_Navigate.reset();
+        }
+        for (auto& selected : m_Selected)
+        {
+            if (selected && selected->graph != view.scene.key && selected->graph != view.output.key)
+            {
+                selected.reset();
+            }
         }
         ImGui::Separator();
         const auto label = Identity(s);
@@ -670,27 +689,64 @@ namespace origo::devtools::detail
         ImGui::SetItemTooltip("%s", label.c_str());
         if (ImGui::BeginTabBar("Execution"))
         {
-            const auto tab = [](const char* title, auto draw)
+            const auto tab =
+                [&](const char* title, auto draw, const ProfileGraphView* graph = nullptr)
             {
-                if (ImGui::BeginTabItem(title))
+                const bool navigate = graph && m_Navigate == graph->key;
+                if (ImGui::BeginTabItem(title, nullptr,
+                                        navigate ? ImGuiTabItemFlags_SetSelected : 0))
                 {
-                    if (ImGui::BeginChild("Rows", {0, 0}, 0, ImGuiWindowFlags_HorizontalScrollbar))
+                    if (navigate)
                     {
-                        draw();
+                        m_Navigate.reset();
                     }
-                    ImGui::EndChild();
+                    const auto available = ImGui::GetContentRegionAvail();
+                    constexpr float kMinimumPaneWidth = 375;
+                    const bool split = graph && available.x >= 2 * kMinimumPaneWidth;
+                    if (graph && !split &&
+                        ImGui::SmallButton(m_NarrowGraph ? "GPU times" : "Inspect graph"))
+                    {
+                        m_NarrowGraph = !m_NarrowGraph;
+                    }
+                    if (!graph || split || !m_NarrowGraph)
+                    {
+                        const float width =
+                            split ? std::floor((available.x - ImGui::GetStyle().ItemSpacing.x) / 2)
+                                  : 0;
+                        if (ImGui::BeginChild("Rows", {width, 0}, 0,
+                                              ImGuiWindowFlags_HorizontalScrollbar))
+                        {
+                            draw();
+                        }
+                        ImGui::EndChild();
+                    }
+                    if (graph && (split || m_NarrowGraph))
+                    {
+                        if (split)
+                        {
+                            ImGui::SameLine();
+                        }
+                        if (ImGui::BeginChild("Graph", {0, 0}, 0,
+                                              ImGuiWindowFlags_HorizontalScrollbar))
+                        {
+                            DrawGraph(view, graph == &view.output, history, action, request,
+                                      recording);
+                        }
+                        ImGui::EndChild();
+                    }
                     ImGui::EndTabItem();
                 }
             };
             tab("CPU", [&] { DrawCpu(view); });
             if (s.scene || s.sceneGraph.id.graph || s.sceneGraph.id.point)
             {
-                tab(s.scene ? "Scene GPU" : "Independent GPU",
-                    [&] { DrawQueue(view, false, action); });
+                tab(
+                    s.scene ? "Scene GPU" : "Independent GPU",
+                    [&] { DrawQueue(view, false, action); }, &view.scene);
             }
             if (s.outputGraph.id.graph || s.outputGraph.id.point)
             {
-                tab("Output GPU", [&] { DrawQueue(view, true, action); });
+                tab("Output GPU", [&] { DrawQueue(view, true, action); }, &view.output);
             }
             tab("Counters", [&] { DrawCounters(view, history); });
             if (s.scene || s.workCapacity || s.work.state != p::Availability::NotSelected)

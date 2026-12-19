@@ -52,13 +52,19 @@ namespace origo::viewer
             return p::TimingDetail::Off;
         }
 
-        void DescribeGraph(p::GpuRecord& graph, const rg::ExecutionResult& result,
+        void DescribeGraph(p::GpuRecord& graph, const rg::ExecutionObservation& observation,
                            const rg::TimingRequest& request)
         {
+            const auto& result = observation.result;
+            if (const auto* counts = observation.commands; counts && result.point)
+            {
+                graph.barriers = {counts->baseBarriers, counts->resolvedBarriers, counts->barriers};
+            }
             graph.requested = Detail(request.mode);
             if (!request.targets.empty())
             {
                 std::ranges::copy(request.targets.front().name, graph.target.begin());
+                graph.targetOccurrence = request.targets.front().occurrence;
             }
             if (!result.point)
             {
@@ -154,6 +160,7 @@ namespace origo::viewer
                 pass.index = source.pass;
                 pass.kind = static_cast<uint32_t>(source.kind);
                 pass.occurrence = source.occurrence;
+                pass.occurrenceCount = source.occurrenceCount;
             }
             graph.state = State::Available;
             return true;
@@ -257,6 +264,8 @@ namespace origo::viewer
                 }
             }
         };
+        m_SceneTarget.occurrence = recording.sceneOccurrence;
+        m_OutputTarget.occurrence = recording.outputOccurrence;
         configure(m_SceneTiming, m_SceneTarget, m_Recording.scene);
         configure(m_OutputTiming, m_OutputTarget, m_Recording.output);
         m_Enabled = recording.cpu.scopes || recording.cpu.counters ||
@@ -295,7 +304,7 @@ namespace origo::viewer
         }
         const auto& receipt = frame.publication;
         auto& sample = m_Sample;
-        DescribeGraph(sample.sceneGraph, Scene()->graph.result, m_SceneTiming);
+        DescribeGraph(sample.sceneGraph, Scene()->graph, m_SceneTiming);
         Require(m_Queue.Owns(receipt.point) &&
                     sample.sceneGraph.id.point == receipt.point.GetValue() &&
                     sample.sceneGraph.id.submission,
@@ -372,12 +381,12 @@ namespace origo::viewer
         if (!receipt)
         {
             const auto& result = m_Writer.Scene()->graph.result;
-            DescribeGraph(sample.sceneGraph, result, m_SceneTiming);
+            DescribeGraph(sample.sceneGraph, m_Writer.Scene()->graph, m_SceneTiming);
             sample.attempt = result.status == rg::ExecutionStatus::None ? p::Attempt::Rejected
                                                                         : sample.sceneGraph.attempt;
             sample.valid = false;
         }
-        DescribeGraph(sample.outputGraph, m_Writer.Output()->result, m_OutputTiming);
+        DescribeGraph(sample.outputGraph, *m_Writer.Output(), m_OutputTiming);
         if (sample.outputGraph.id.point)
         {
             if (status != p::Presentation::Failed)

@@ -999,9 +999,21 @@ namespace origo::render::detail
                 snapshot = std::make_shared<SceneGraphDiagnostics>(
                     SceneGraphDiagnostics{rg::SnapshotGraph(*m_Plan, m_Batch->GetSynchronization()),
                                           m_Batch->GetRunRecord()});
+                std::vector<rg::CopyObservation> copies;
+                for (const auto& item : snapshot->run.captures)
+                {
+                    const auto& c = item.capture;
+                    copies.push_back({c.pass, c.position, c.version, c.range});
+                }
+                auto base = rg::PlanSynchronization(*m_Plan, {}, copies);
+                if (auto* plan = std::get_if<rg::SynchronizationPlan>(&base))
+                {
+                    snapshot->baseBarriers = std::move(plan->barriers);
+                }
             }
             catch (const std::bad_alloc&)
             {
+                snapshot.reset();
                 diagnostics = SceneError{SceneErrorKind::OutOfMemory, "capture scene graph", {}};
             }
         }

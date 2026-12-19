@@ -80,6 +80,10 @@ namespace origo::rendergraph
                         reject(TimingIssue::MissingPass);
                     }
                 }
+                for (auto& pass : plan.passes)
+                {
+                    pass.occurrenceCount = occurrences.at(pass.name);
+                }
             }
             plan.graph = {0, 1 + kMarkersPerInterval * static_cast<uint32_t>(plan.passes.size())};
             return plan;
