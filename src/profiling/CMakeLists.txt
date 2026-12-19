@@ -8,8 +8,9 @@ target_sources(origo_profiling_api PUBLIC
 )
 origo_source_tree(origo_profiling_api .)
 
-set(recorderSources Dictionary.cpp History.cpp MeasurementWindow.cpp Recorder.cpp Session.cpp)
+set(recorderSources Dictionary.cpp History.cpp MeasurementSummary.cpp MeasurementWindow.cpp Recorder.cpp Session.cpp)
 set(recorderHeaders include/origo/profiling/History.h include/origo/profiling/MeasurementWindow.h
+    include/origo/profiling/MeasurementSummary.h
     include/origo/profiling/Dictionary.h include/origo/profiling/Recorder.h
     include/origo/profiling/Session.h)
 if(ORIGO_BUILD_PROFILING)

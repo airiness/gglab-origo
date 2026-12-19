@@ -36,7 +36,7 @@ target_compile_definitions(origo-viewer-runtime PRIVATE ORIGO_VIEWER_WINDOW=$<BO
 target_compile_definitions(origo-viewer-runtime PRIVATE ORIGO_VIEWER_BUILD_CONFIGURATION="$<CONFIG>")
 if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
     target_sources(origo-viewer-runtime PRIVATE ViewerProfile.cpp ViewerProfile.h ProfileExport.cpp ProfileExport.h)
-    target_link_libraries(origo-viewer-runtime PRIVATE origo::profiling)
+    target_link_libraries(origo-viewer-runtime PRIVATE origo::profiling origo::measurement_report)
     if(ORIGO_BUILD_VIEWER_WINDOW)
         target_link_libraries(origo-viewer-runtime PRIVATE origo::profiler_panel)
     endif()
@@ -103,14 +103,24 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     get_target_property(shaderc origo_render ORIGO_SHADERC_COMMAND)
 
     if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
+        add_executable(origo-measurement-reports tests/MeasurementReports.cpp tests/check_measurement_reports.py)
+        target_link_libraries(origo-measurement-reports PRIVATE origo::measurement_report origo::core)
+        origo_set_msvc_options(origo-measurement-reports)
+        set_property(TARGET origo-measurement-reports PROPERTY FOLDER "Tests/Viewer")
+        origo_source_tree(origo-measurement-reports .)
+        add_test(NAME origo-viewer-measurement-reports COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_measurement_reports.py" "$<TARGET_FILE:origo-measurement-reports>")
+        set_tests_properties(origo-viewer-measurement-reports PROPERTIES LABELS "core;viewer")
         add_custom_target(origo-viewer-measurement-tests
             COMMAND "${CMAKE_CTEST_COMMAND}" -C "$<CONFIG>" --output-on-failure --no-tests=error
                 -R "^origo-viewer-measurement-"
-            DEPENDS origo-viewer
+            DEPENDS origo-viewer origo-measurement-reports
             SOURCES tests/run_measurement.py
             VERBATIM)
         set_property(TARGET origo-viewer-measurement-tests PROPERTY FOLDER "Tests/Viewer")
         origo_source_tree(origo-viewer-measurement-tests .)
+    else()
+        origo_exclude_sources(tests/MeasurementReports.cpp)
     endif()
     function(origo_viewer_capture_test backend name)
         set(testName "origo-viewer-${name}-${backend}")
@@ -188,7 +198,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
         endif()
     endforeach()
 else()
-    origo_exclude_sources(tests/CourtyardWorkTests.cpp tests/ProfileScenarios.cpp)
+    origo_exclude_sources(tests/CourtyardWorkTests.cpp tests/ProfileScenarios.cpp tests/MeasurementReports.cpp)
 endif()
 
 if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support

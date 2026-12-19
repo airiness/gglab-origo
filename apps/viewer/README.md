@@ -260,12 +260,20 @@ checks it at operation and collection boundaries. It still drains submitted work
 after sealing the report. A deadline, missing required result, validation failure or
 export error produces a nonzero exit code. A `.partial` file is never a published report.
 
-`origo.measurement/1` contains `header`, `members` and `summary`. Read 64-bit member
-IDs, ticks and counters as decimal strings. Join on the run, operation and graph
-submission keys. `collectedNs` in a member uses the CPU steady clock. GPU deltas use
-the recorded queue clock and valid bit width. The summary uses nearest-rank percentiles
-with separate denominators for each channel. Per-item costs exclude zero work. The
-`measurement-export` event reports export time separately from the batch.
+The Viewer writes `origo.measurement/2`. The standalone reader also accepts existing
+`origo.measurement/1` courtyard files. The header identifies the host, membership
+anchor, warm-up and attempt limits, and separate requirements for primary graph time,
+output time and work. Members record the actual acquisition, presentation and timing
+states. Read 64-bit member IDs, ticks and unsigned counts as decimal strings.
+`collectedNs` uses the CPU steady clock. GPU deltas use the recorded queue clock and
+valid bit width. The `measurement-export` event reports export time separately.
+
+Each distribution in `summary` has its own count. For example, `sceneNs.p95Operation`
+identifies the member behind `sceneNs.p95` within the header's run and dictionary
+generation. Sort by value, breaking ties by increasing operation ID, and use the
+nearest rank. The maximum refers to the last member in that order. Empty distributions
+only have a count. Per-item costs require both measurements and exclude zero work.
+Reordering the JSON members preserves all five distributions and their operation IDs.
 
 ### Interactive profiler
 

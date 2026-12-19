@@ -1,4 +1,4 @@
-#include <origo/profiling/MeasurementWindow.h>
+#include <origo/profiling/MeasurementSummary.h>
 
 #include "AllocationProbe.h"
 #include <origo/core/Require.h>
@@ -216,6 +216,64 @@ namespace
                     stats.scene == 298 && stats.work == 295 && stats.joint == 294 &&
                     stats.nonzeroWork == 293 && !stats.complete && stats.missingRequired == 2,
                 "A missing observation was replaced or counted as a zero");
+        const auto review = AnalyzeMeasurement(window);
+        const auto& scene = review.sceneNs;
+        Require(!review.Success() && review.sceneStates.at(Availability::Unsupported) == 2 &&
+                    review.workStates.at(Availability::BudgetFull) == 5 && scene.count == 298 &&
+                    review.effectiveItems.count == 295 &&
+                    review.sceneNsPerEffectiveItem.count == 293 && !review.cpuNs.p50 &&
+                    !review.outputNs.maximum && scene.p50->value == 10 &&
+                    scene.p50->key == snapshot.members[150].key &&
+                    scene.p95->key == snapshot.members[285].key &&
+                    scene.maximum->key == snapshot.members.back().key &&
+                    review.effectiveItems.p50->key == snapshot.members[152].key,
+                "Nearest ranks must preserve execution order across ties, holes and zero work");
+    }
+
+    void CheckRankLookup()
+    {
+        MeasurementSummary review;
+        {
+            auto budget = kBudget;
+            budget.pins = 4;
+            History history(kRun, kGeneration, budget);
+            MeasurementWindow window(history, {4, 0, 4, 10});
+            bool refused = false;
+            try
+            {
+                static_cast<void>(AnalyzeMeasurement(window));
+            }
+            catch (const std::logic_error&)
+            {
+                refused = true;
+            }
+            Require(refused, "An active measurement was reviewed before cutoff");
+            for (uint64_t i = 1; i <= 4; ++i)
+            {
+                auto sample = Frame(i);
+                sample.sceneGraph.graph.nanoseconds = static_cast<double>(i * 10);
+                sample.work.effective = static_cast<uint32_t>(i * i);
+                sample.scopeCount = 1;
+                sample.ticksPerSecond = 1'000'000'000;
+                sample.scopes[0] = {0, kNoScope, kRun, kRun + 4 - i};
+                sample.scopes[0].complete = i != 3;
+                sample.valid = i != 2;
+                window.Observe(history.Append(sample).value());
+            }
+            Require(window.Collect(1), "Cannot seal rank fixture");
+            review = AnalyzeMeasurement(window);
+            Require(review.snapshot == window.Report().data, "Review copied the snapshot");
+        }
+        const auto key = review.sceneNsPerEffectiveItem.maximum->key;
+        const auto* member = review.Find(key);
+        Require(member && member->sequence == 1 && review.sceneNs.p50->key.operation == 3 &&
+                    !review.Success() && review.coverage.excluded == 1 && review.cpuNs.count == 2 &&
+                    review.cpuNs.p50->value == 0 && review.cpuNs.maximum->value == 3 &&
+                    review.Find(Frame(2).key) &&
+                    !review.Find({key.run + 1, key.dictionary, key.operation}) &&
+                    !review.Find({key.run, key.dictionary + 1, key.operation}) &&
+                    !review.Find({key.run, key.dictionary, 5}),
+                "Rank lookup confused a live slot, an excluded member or another run");
     }
 
     void CheckCutoff()
@@ -244,6 +302,8 @@ namespace
         Require(stop.State() == WindowState::Review && !stop.Size() &&
                     stop.Reason() == StopReason::Stopped,
                 "Early stop invented a member");
+        Require(!AnalyzeMeasurement(stop).Success() && !AnalyzeMeasurement(stop).cpuNs.p95,
+                "Empty window reported a percentile or success");
     }
 
     void CheckReservations()
@@ -407,6 +467,7 @@ try
     CheckIncremental(3);
     CheckIncremental(1000);
     CheckWindow();
+    CheckRankLookup();
     CheckCutoff();
     CheckReservations();
     CheckPinTransfer();
