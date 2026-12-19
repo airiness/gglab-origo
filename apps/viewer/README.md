@@ -286,7 +286,27 @@ enlarge one track. Drag the top edge to resize. **Freeze** keeps the selected
 cutoff, **Hold** returns to the original and **Live** follows new operations.
 The viewport and summary stay live throughout.
 
-Run the independent `origo-devtools-profiler-panel` test or drive the actual window
+The identity line below the tracks belongs to the selected operation. **Focus details**
+hides the tracks to give the tabs more space. Use it on short windows, where the
+history and details share the same area. **Show history** restores the tracks.
+
+- **CPU** shows elapsed time and self time. Expand a scope to see its direct children.
+  Hover for raw ticks. Incomplete scopes keep their measured span where possible.
+  **Observation** breaks down the host interval; decode and delivery are part of Poll.
+- **Scene GPU** and **Output GPU** show measured pass bodies. Select a pass to hold
+  its execution. Sorting and switching to **Timeline** keep the same pass selected.
+  **Clock and submission** shows the graph ticks, clock, collection time and actual
+  timing mode. Uncovered ticks include work outside the measured bodies.
+- **Counters** lets you pin up to three unique operation counters to the expanded
+  history. Hover a track for its full value and unit. **Unpin** and **Clear pins**
+  only change the display.
+- **Work** shows the request, capacity, observed counts and eligibility for statistics.
+  A zero effective count is valid but has no per-item cost. **BudgetFull** leaves
+  the counts unknown. A failed validation keeps diagnostic counts out of statistics.
+- **Identity** links the scene view and color to the output and presentation result.
+  A skipped acquisition leaves the scene available without an output submission.
+
+Run `origo-devtools-profiler-panel` and `origo-devtools-profiler-details` with CTest or drive the actual window
 with `python -B apps/viewer/tests/run_window_check.py --viewer <exe> --backend vulkan
 --profiler --geometry-work 3 --window-pixels --output <new-directory>`.
 

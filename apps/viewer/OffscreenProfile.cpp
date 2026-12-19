@@ -64,6 +64,7 @@ namespace origo::viewer
         constexpr auto kOutput = Scope("viewer", "output", "Composite and read back");
         constexpr auto kPoll = Scope("viewer", "poll", "Collect scene observations");
         constexpr auto kWait = Scope("viewer", "wait", "Wait for graphics completion");
+        constexpr auto kUi = Scope("viewer", "ui", "Build Viewer UI");
         constexpr auto kFreeze = Scope("render", "freeze", "Freeze accepted edits");
         constexpr auto kBuild = Scope("render", "build", "Prepare raster and assemble scene graph");
         constexpr auto kCompile = Scope("render", "compile", "Compile scene graph");
@@ -270,7 +271,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
         static constexpr uint64_t kDictionaryGeneration = 1;
         static constexpr uint32_t kCounterCapacity = std::size(kMetrics);
-        static constexpr uint32_t kScopeDefinitions = 11;
+        static constexpr uint32_t kScopeDefinitions = 12;
         // A composite operation can record and submit both a scene and an output graph.
         static constexpr uint32_t kScopeCapacity = kScopeDefinitions + 2;
 
@@ -356,6 +357,7 @@ namespace origo::viewer
         editScope = definitions.Register<kEdit>();
         waitScope = definitions.Register<kWait>();
         pollScope = definitions.Register<kPoll>();
+        uiScope = definitions.Register<kUi>();
         core::Require(!definitions.Rejected(), "invalid CPU metric catalog");
         m_Measurements->session.Select({mode != "counters", mode != "cpu"});
 #else

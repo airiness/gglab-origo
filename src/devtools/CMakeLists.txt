@@ -24,10 +24,12 @@ else()
     origo_exclude_sources(tests/ProfileInspectionTests.cpp)
 endif()
 
-set(panelSources ProfilerHistory.cpp ProfilerHistory.h ProfilerPanel.cpp)
+set(panelSources ProfilerHistory.cpp ProfilerHistory.h ProfilerPanel.cpp
+    ProfilerDetails.cpp ProfilerDetails.h ProfileBreakdown.cpp)
 set(panelHeader include/origo/devtools/ProfilerPanel.h)
 if(NOT ORIGO_BUILD_VIEWER_WINDOW AND NOT (ORIGO_BUILD_SANDBOX AND ORIGO_BUILD_SANDBOX_OVERLAY))
-    origo_exclude_sources(${panelSources} ${panelHeader} tests/ProfilerPanelTests.cpp)
+    origo_exclude_sources(${panelSources} ${panelHeader} tests/ProfilerPanelTests.cpp
+        tests/ProfilerDetailsTests.cpp)
     origo_exclude_sources(GraphInspector.cpp ImGuiRenderer.cpp shaders/ImGuiAbi.h
         include/origo/devtools/GraphInspector.h include/origo/devtools/ImGuiInput.h
         include/origo/devtools/ImGuiRenderer.h tests/GraphInspectorTests.cpp)
@@ -67,8 +69,16 @@ if(TARGET origo_profiler_panel AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NO
     origo_source_tree(origo-devtools-profiler-panel-tests .)
     add_test(NAME origo-devtools-profiler-panel COMMAND origo-devtools-profiler-panel-tests)
     set_tests_properties(origo-devtools-profiler-panel PROPERTIES LABELS core)
+
+    add_executable(origo-devtools-profiler-details-tests tests/ProfilerDetailsTests.cpp)
+    target_link_libraries(origo-devtools-profiler-details-tests PRIVATE origo::profiler_panel)
+    origo_set_msvc_options(origo-devtools-profiler-details-tests)
+    set_property(TARGET origo-devtools-profiler-details-tests PROPERTY FOLDER "Tests/DevTools")
+    origo_source_tree(origo-devtools-profiler-details-tests .)
+    add_test(NAME origo-devtools-profiler-details COMMAND origo-devtools-profiler-details-tests)
+    set_tests_properties(origo-devtools-profiler-details PROPERTIES LABELS core)
 else()
-    origo_exclude_sources(tests/ProfilerPanelTests.cpp)
+    origo_exclude_sources(tests/ProfilerPanelTests.cpp tests/ProfilerDetailsTests.cpp)
 endif()
 
 add_library(origo_graph_inspector STATIC)

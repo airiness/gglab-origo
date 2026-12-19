@@ -47,6 +47,7 @@ namespace origo::viewer
         profiling::ScopeId editScope;
         profiling::ScopeId waitScope;
         profiling::ScopeId pollScope;
+        profiling::ScopeId uiScope;
 
     private:
         struct Measurements;

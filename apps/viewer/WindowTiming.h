@@ -34,6 +34,11 @@ namespace origo::viewer
             return poll();
         }
 
+        [[nodiscard]] profiling::HostSpan* ProfileDelivery() noexcept
+        {
+            return m_Enabled ? &m_Pending.profileDelivery : nullptr;
+        }
+
         template <typename F> void RetryPresentation(F settle)
         {
             const Span span(*this, m_Pending.presentRetry);

@@ -51,6 +51,20 @@ namespace origo::profiling
         Submitted,
         Unknown
     };
+    enum class AcquireSkip
+    {
+        None,
+        NotReady,
+        Timeout,
+        OutOfDate
+    };
+    enum class TimingDetail
+    {
+        Off,
+        Graph,
+        Selected,
+        All
+    };
 
     struct Submission
     {
@@ -95,6 +109,10 @@ namespace origo::profiling
         Interval graph;
         size_t count = 0;
         std::array<PassTime, kMaxTimedPasses> passes{};
+        TimingDetail requested = TimingDetail::Off;
+        TimingDetail actual = TimingDetail::Off;
+        std::array<char, 96> target{};
+        Attempt attempt = Attempt::Started;
     };
 
     struct WorkRecord
@@ -131,6 +149,7 @@ namespace origo::profiling
         HostSpan frameCheck;
         uint64_t frameNotReady = 0;
         HostSpan eventWait;
+        HostSpan profileDelivery; // Subset of poll, including timing decode and history delivery.
     };
 
     struct Sample
@@ -166,7 +185,11 @@ namespace origo::profiling
         size_t counterCount = 0;
         std::array<ScopeRecord, kMaxScopes> scopes{};
         std::array<CounterRecord, kMaxCounters> counters{};
+        Sampling sampling{};
+        AcquireSkip acquireSkip = AcquireSkip::None;
+        uint64_t reuseWaitPoint = 0;
 
+        [[nodiscard]] bool Eligible() const noexcept;
         [[nodiscard]] bool Pending() const noexcept;
         [[nodiscard]] bool CopyCpu(const OperationBlock& block) noexcept;
         [[nodiscard]] size_t Records() const noexcept;

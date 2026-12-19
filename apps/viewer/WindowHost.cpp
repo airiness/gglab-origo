@@ -435,7 +435,15 @@ namespace origo::viewer
                 {
                     ReportPublication(view);
                 }
-                const auto* draws = m_Shot ? nullptr : &Draw(view.extent);
+                const ImDrawData* draws = nullptr;
+                if (!m_Shot)
+                {
+#if ORIGO_VIEWER_PROFILING
+                    ORIGO_PROFILE_SCOPE(m_Profile ? m_Profile->Cpu() : profiling::Context{},
+                                        m_Profile->UiScope());
+#endif
+                    draws = &Draw(view.extent);
+                }
                 {
 #if ORIGO_VIEWER_PROFILING
                     ORIGO_PROFILE_SCOPE(m_Profile ? m_Profile->Cpu() : profiling::Context{},
@@ -453,6 +461,10 @@ namespace origo::viewer
                     if (submittedOutput)
                     {
                         m_Profile->Imported(output->scenePoint, output->colorRevision);
+                    }
+                    else if (const auto skipped = m_Output.GetAcquireStatus())
+                    {
+                        m_Profile->Skipped(*skipped);
                     }
                     const auto status = !submittedOutput ? profiling::Presentation::NoOutput
                                         : output->presentation
@@ -594,8 +606,9 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                 if (m_Profile)
                 {
-                    return DispatchObservations(std::move(m_Profile->Poll(*m_Session)), &m_History,
-                                                receive);
+                    return DispatchObservations(
+                        std::move(m_Profile->Poll(*m_Session, m_Timing.ProfileDelivery())),
+                        &m_History, receive);
                 }
 #endif
                 return DispatchObservations(m_Session->Poll(), &m_History, receive);
@@ -886,6 +899,8 @@ namespace origo::viewer
                            host.intervalNs ? Json(*host.intervalNs) : Json(nullptr)},
                           {"pollCalls", host.poll.calls},
                           {"pollNs", host.poll.nanoseconds},
+                          {"profileDeliveryCalls", host.profileDelivery.calls},
+                          {"profileDeliveryNs", host.profileDelivery.nanoseconds},
                           {"presentRetries", host.presentRetry.calls},
                           {"presentRetryNs", host.presentRetry.nanoseconds},
                           {"frameChecks", host.frameCheck.calls},

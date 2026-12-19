@@ -125,11 +125,11 @@ class ViewerWindow(SandboxWindow):
         check(self._post(hwnd, 0x0200, button, self.position(*end)), "PostMessageW (drag motion)")
         check(self._post(hwnd, up, 0, self.position(*end)), "PostMessageW (drag end)")
 
-    def wheel(self, x, y):
+    def wheel(self, x, y, delta=120):
         hwnd = self._handle()
         point = w.POINT(x, y)
         check(self._client_to_screen(hwnd, c.byref(point)), "ClientToScreen (wheel)")
-        check(self._post(hwnd, 0x020A, 120 << 16, self.position(point.x, point.y)),
+        check(self._post(hwnd, 0x020A, delta << 16, self.position(point.x, point.y)),
               "PostMessageW (wheel)")
 
 
@@ -523,6 +523,47 @@ class Driver:
         self.check_pixels("restored", after_restore, right_x=5, right_colors=(BACKGROUND, BACKGROUND))
         self.finish()
 
+    def check_profile_details(self, interact):
+        # Default window and font. ImGui tabs need a preceding frame of hover. A zero-delta
+        # wheel message supplies the client position without moving the desktop cursor.
+        def click(name, x, y):
+            interact("hover " + name, lambda: self.window.wheel(x, y, 0))
+            interact(name, lambda: self.window.click(x, y))
+
+        def find_mark(name, color, top, bottom):
+            if not self.window_pixels:
+                return
+
+            def mark():
+                capture = self.window.capture_rgb()
+                if not capture:
+                    return None
+                (width, _), rgb = capture
+                for y in range(top, bottom):
+                    start = (width * y + 460) * 3
+                    end = (width * y + 990) * 3
+                    offset = rgb.find(bytes(color), start, end)
+                    if offset >= 0 and offset % 3 == 0:
+                        return [{"client": [offset // 3 % width, y], "rgb": color}]
+                return None
+
+            self.samples[name] = self.wait(name, mark)
+
+        click("focus details", 60, 473)
+        click("scene GPU", 78, 514)
+        click("first pass", 127, 571)
+        click("sort by time", 108, 535)
+        click("timeline", 40, 534)
+        find_mark("selected pass", [251, 184, 103], 560, 580)
+        click("output GPU", 161, 514)
+        click("counters", 226, 514)
+        click("pin first counter", 21, 554)
+        click("work", 287, 514)
+        click("observation", 356, 514)
+        click("identity", 425, 514)
+        click("show history", 39, 473)
+        find_mark("pinned counter", [246, 205, 119], 593, 611)
+
     def check_profiler(self, backend):
         self.wait("Viewer window", self.window.find)
         device = self.wait("device", lambda: self.event("device"))
@@ -566,6 +607,9 @@ class Driver:
         self.wait("expanded", lambda: self.event("profile-ui", match=lambda e: e["height"] > 0))
         held = ui()
         require(held["selection"] == "Hold" and held["height"] == 351, "row did not select its source")
+        self.check_profile_details(interact)
+        require(ui()["selection"] == "Hold" and ui()["operation"] == held["operation"]
+                and ui()["version"] == held["version"], "details changed selection or recording")
         interact("history drag", lambda: self.window.drag((420, 570), (620, 300)))
         interact("history wheel", lambda: self.window.wheel(650, 585))
         interact("history pan", lambda: self.window.drag((555, 605), (665, 305), pan=True))
@@ -610,6 +654,10 @@ class Driver:
                   lambda e: e["worldToView"] != previous["worldToView"]))
         self.finish()
         rows = [e for e in self.records if e["event"] == "window-profile"]
+        require(any(row["profileDeliveryCalls"] for row in rows) and all(
+            row["profileDeliveryCalls"] == row["pollCalls"]
+            and row["profileDeliveryNs"] <= row["pollNs"] for row in rows),
+            "profile delivery must be measured inside poll")
         require(len(rows) == stopped["history"] and all(
             row["configuration"] == held["version"] and row["scopes"] and row["counters"]
             and row["sceneTimed"] and row["outputTimed"] and not row["pending"] for row in rows),

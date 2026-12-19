@@ -1,6 +1,6 @@
 #include <origo/devtools/ProfilerPanel.h>
 
-#include "ProfilerHistory.h"
+#include "ProfilerDetails.h"
 
 #include <imgui.h>
 
@@ -22,45 +22,40 @@ namespace origo::devtools
                                      IM_COL32(171, 153, 255, 255), IM_COL32(161, 203, 230, 255),
                                      IM_COL32(120, 219, 178, 255), IM_COL32(248, 147, 123, 255)};
         constexpr float kMargin = 12, kSummaryWidth = 294, kSplitter = 6;
+        constexpr float kSummaryContentWidth = kSummaryWidth - 16;
+        constexpr float kPinnedLabelExtra = 98;
         constexpr ImU32 kMuted = IM_COL32(158, 174, 194, 255);
         constexpr ImU32 kAlert = IM_COL32(252, 176, 109, 255);
         constexpr ImU32 kActive = IM_COL32(104, 216, 177, 255);
 
-        const char* Name(p::Availability state)
+        std::string TrackName(const ProfileInspection& reader, const ProfilerHistory& history,
+                              size_t t)
         {
-            using enum p::Availability;
-            switch (state)
+            if (t < TrackCount)
             {
-            case NotSelected:
-                return "NotSelected";
-            case NotBuilt:
-                return "NotBuilt";
-            case Unsupported:
-                return "Unsupported";
-            case Rejected:
-                return "Rejected";
-            case BudgetFull:
-                return "BudgetFull";
-            case Pending:
-                return "Pending";
-            case Available:
-                return "Available";
-            case ReadFailed:
-                return "ReadFailed";
-            case InvalidIdentity:
-                return "InvalidIdentity";
-            case FailedValidation:
-                return "FailedValidation";
-            case TimedOut:
-                return "TimedOut";
-            case Cancelled:
-                return "Cancelled";
+                return kNames[t];
             }
-            return "Unknown";
+            const auto& meta =
+                reader.Records().Definitions()[history.Pins()[t - TrackCount]].metadata;
+            return std::string(meta.key);
         }
 
-        std::string Value(const ProfilePoint& point, size_t t)
+        ImU32 Color(size_t t)
         {
+            return t < TrackCount ? kColors[t] : IM_COL32(246, 205, 119, 255);
+        }
+
+        std::string Value(const ProfileInspection& reader, const ProfilerHistory& history,
+                          const ProfilePoint& point, size_t t)
+        {
+            if (t >= TrackCount)
+            {
+                const auto definition = history.Pins()[t - TrackCount];
+                const auto* row = reader.Records().Find(point.handle);
+                return std::format(
+                    "{} {}", FormatCounter(row ? OperationCounter(*row, definition) : nullptr),
+                    reader.Records().Definitions()[definition].metadata.unit);
+            }
             if (point.states[t] != p::Availability::Available)
             {
                 return Name(point.states[t]);
@@ -69,7 +64,8 @@ namespace origo::devtools
                                  : std::format("{:.0f}", point.values[t]);
         }
 
-        void Describe(const ProfileInspection& reader, const ProfilePoint& point)
+        void Describe(const ProfileInspection& reader, const ProfilerHistory& history,
+                      const ProfilePoint& point)
         {
             const auto view = reader.Preview(point.handle);
             if (!view.sample)
@@ -83,9 +79,10 @@ namespace origo::devtools
             ImGui::Text("Scene submit %llu   Output submit %llu", sample.sceneGraph.id.submission,
                         sample.outputGraph.id.submission);
             ImGui::Separator();
-            for (size_t t = 0; t < TrackCount; ++t)
+            for (size_t t = 0; t < history.Tracks(); ++t)
             {
-                ImGui::Text("%-14s %s", kNames[t], Value(point, t).c_str());
+                ImGui::Text("%-14s %s", TrackName(reader, history, t).c_str(),
+                            Value(reader, history, point, t).c_str());
                 if (t == Scene || t == Output || t == Requested)
                 {
                     const auto& gpu = t == Scene ? sample.sceneGraph : sample.outputGraph;
@@ -125,6 +122,8 @@ namespace origo::devtools
         float fraction = 0.45f, bottom = 0;
         SelectionResult result;
         ProfilerHistory history;
+        ProfilerDetails details;
+        bool focusDetails = false;
         std::vector<ProfileBucket> pixels;
         bool time = false, focused = false, panning = false, resizing = false;
         size_t enlarged = kAbsent;
@@ -147,7 +146,8 @@ namespace origo::devtools
             const auto& current = history.At(history.End() - 1);
             auto* draw = ImGui::GetWindowDrawList();
             const auto start = ImGui::GetCursorScreenPos();
-            for (size_t t = 0; t < TrackCount; ++t)
+            const auto count = display == ProfilerDisplay::Expanded ? history.Tracks() : TrackCount;
+            for (size_t t = 0; t < count; ++t)
             {
                 const auto index = history.Summary().tracks[t].latest;
                 const auto& row = index == kAbsent ? current : history.At(index);
@@ -173,19 +173,27 @@ namespace origo::devtools
                     draw->AddRectFilled({start.x, y}, {start.x + width, y + height},
                                         IM_COL32(60, 76, 91, 180));
                     action.preview = row.handle;
-                    Describe(reader, row);
+                    Describe(reader, history, row);
                 }
                 ImGui::PopID();
                 const float baseline = y + (height - ImGui::GetFontSize()) * 0.5f;
-                const auto value = Value(row, t);
+                const auto value = Value(reader, history, row, t);
                 const auto source = std::format("#{}  {}", row.handle.key.operation, age);
-                draw->AddText({start.x + 2, baseline}, kColors[t], kNames[t]);
-                draw->AddText({start.x + 102, baseline}, IM_COL32_WHITE, value.c_str());
+                const float valueX = start.x + 102 + std::max(0.0f, width - kSummaryContentWidth);
+                draw->PushClipRect({start.x, y}, {valueX - 4, y + height}, true);
+                draw->AddText({start.x + 2, baseline}, Color(t),
+                              TrackName(reader, history, t).c_str());
+                draw->PopClipRect();
+                const float sourceX = start.x + width - ImGui::CalcTextSize(source.c_str()).x - 3;
+                draw->PushClipRect({start.x, y}, {std::max(start.x, sourceX - 3), y + height},
+                                   true);
+                draw->AddText({valueX, baseline}, IM_COL32_WHITE, value.c_str());
+                draw->PopClipRect();
                 draw->AddText(
                     {start.x + width - ImGui::CalcTextSize(source.c_str()).x - 3, baseline},
                     old ? kAlert : kMuted, source.c_str());
             }
-            ImGui::SetCursorScreenPos({start.x, start.y + TrackCount * height + 2});
+            ImGui::SetCursorScreenPos({start.x, start.y + static_cast<float>(count) * height + 2});
         }
 
         void Toolbar(const ProfileView& selection, ProfilerAction& action,
@@ -359,26 +367,34 @@ namespace origo::devtools
             const auto& all = history.Summary();
             constexpr float kCoverageHeight = 9;
             const float unit =
-                (extent.y - kCoverageHeight) / (TrackCount + (enlarged == kAbsent ? 0.0f : 2.0f));
+                (extent.y - kCoverageHeight) /
+                (static_cast<float>(history.Tracks()) + (enlarged == kAbsent ? 0.0f : 2.0f));
             float top = pos.y;
             const auto expandedTrack = enlarged;
             draw->PushClipRect(pos, {pos.x + extent.x, pos.y + extent.y}, true);
-            for (size_t t = 0; t < TrackCount; ++t)
+            for (size_t t = 0; t < history.Tracks(); ++t)
             {
                 const float height = t == expandedTrack ? unit * 3 : unit;
                 const float floor = top + height - 4;
                 const float range = height - 8;
                 const auto peak = all.tracks[t].high;
+                const double minimum =
+                    peak == kAbsent ? 0.0 : std::min(0.0, history.At(all.tracks[t].low).values[t]);
                 const double scale =
-                    peak == kAbsent ? 1.0 : std::max(0.000001, history.At(peak).values[t]);
+                    peak == kAbsent
+                        ? 1.0
+                        : std::max(0.000001, std::max(0.0, history.At(peak).values[t]) - minimum);
                 const auto y = [&](size_t index)
-                { return floor - range * static_cast<float>(history.At(index).values[t] / scale); };
+                {
+                    return floor - range * static_cast<float>(
+                                               (history.At(index).values[t] - minimum) / scale);
+                };
                 draw->AddRectFilled({pos.x, top}, {pos.x + extent.x, top + height - 1},
                                     t % 2 ? IM_COL32(25, 33, 44, 255) : IM_COL32(29, 39, 51, 255));
                 if (io.MousePos.y >= top && io.MousePos.y < top + height)
                 {
                     if (const auto point =
-                            history.Hit(hit, t, scale * (floor - io.MousePos.y) / range);
+                            history.Hit(hit, t, minimum + scale * (floor - io.MousePos.y) / range);
                         point != kAbsent)
                     {
                         cursor = point;
@@ -410,22 +426,23 @@ namespace origo::devtools
                     const ImVec2 low{px, y(bounds.low)}, high{px, y(bounds.high)};
                     if (last)
                     {
-                        draw->AddLine(*last, low, kColors[t]);
+                        draw->AddLine(*last, low, Color(t));
                     }
                     if (!bounds.gap)
                     {
-                        draw->AddLine(low, high, kColors[t]);
+                        draw->AddLine(low, high, Color(t));
                         last = ImVec2{px, y(bounds.latest)};
                     }
-                    draw->AddRectFilled({px - 1, low.y - 1}, {px + 1, low.y + 1}, kColors[t]);
+                    draw->AddRectFilled({px - 1, low.y - 1}, {px + 1, low.y + 1}, Color(t));
                     if (bounds.low != bounds.high)
                     {
-                        draw->AddRectFilled({px - 1, high.y - 1}, {px + 1, high.y + 1}, kColors[t]);
+                        draw->AddRectFilled({px - 1, high.y - 1}, {px + 1, high.y + 1}, Color(t));
                     }
                 }
                 if (enlarged != kAbsent)
                 {
-                    draw->AddText({pos.x + 3, top}, kColors[t], kNames[t]);
+                    draw->AddText({pos.x + 3, top}, Color(t),
+                                  TrackName(reader, history, t).c_str());
                 }
                 top += height;
             }
@@ -470,7 +487,7 @@ namespace origo::devtools
                 {
                     marker(cursor, IM_COL32_WHITE);
                     action.preview = history.At(cursor).handle;
-                    Describe(reader, history.At(cursor));
+                    Describe(reader, history, history.At(cursor));
                 }
             }
             draw->PopClipRect();
@@ -543,6 +560,8 @@ namespace origo::devtools
                 s.run = head.run;
                 s.generation = head.generation;
                 s.ResetView();
+                s.enlarged = kAbsent;
+                s.details = {};
                 s.result = {};
                 CancelInput();
             }
@@ -613,6 +632,12 @@ namespace origo::devtools
                 ImGui::Separator();
                 if (expanded)
                 {
+                    if (ImGui::SmallButton(s.focusDetails ? "Show history" : "Focus details"))
+                    {
+                        s.focusDetails = !s.focusDetails;
+                        CancelInput();
+                    }
+                    ImGui::SameLine();
                     ImGui::Text("Live #%llu   #%llu - #%llu   %.2f s   %zu ops   %llu evicted   "
                                 "%llu missing",
                                 last.handle.key.operation, first.handle.key.operation,
@@ -629,37 +654,54 @@ namespace origo::devtools
                     ImGui::TextDisabled("Latest #%llu   source / age (ops)",
                                         last.handle.key.operation);
                 }
-                const auto start = ImGui::GetCursorScreenPos();
-                const auto avail = ImGui::GetContentRegionAvail();
-                const bool side = expanded && avail.x >= 500;
-                const float width = side ? kSummaryWidth - 16 : avail.x;
-                const float row = side ? std::max(19.0f, (avail.y - 34) / TrackCount) : 20.0f;
-                s.Summary(*reader, action, width, row);
-                if (expanded)
+                const auto tracks = s.history.Tracks();
+                const bool narrow = ImGui::GetContentRegionAvail().x < 500 || s.bottom < 310;
+                if (!expanded || !s.focusDetails)
                 {
-                    if (side)
+                    const auto start = ImGui::GetCursorScreenPos();
+                    const auto avail = ImGui::GetContentRegionAvail();
+                    const bool side = expanded && avail.x >= 500;
+                    const auto extra = s.history.Pins().empty() ? 0.0f : kPinnedLabelExtra;
+                    const float width = side ? kSummaryContentWidth + extra : avail.x;
+                    const float row = side ? std::clamp((avail.y - (narrow ? 34 : 165)) /
+                                                            static_cast<float>(tracks),
+                                                        14.0f, 22.0f)
+                                           : 20.0f;
+                    s.Summary(*reader, action, width, row);
+                    if (expanded)
                     {
-                        ImGui::SetCursorScreenPos({start.x + width + 10, start.y});
+                        if (side)
+                        {
+                            ImGui::SetCursorScreenPos({start.x + width + 10, start.y});
+                        }
+                        s.Timeline(*reader, selected, action,
+                                   {std::max(1.0f, side ? avail.x - width - 10 : avail.x),
+                                    row * static_cast<float>(tracks) + 9});
                     }
-                    s.Timeline(*reader, selected, action,
-                               {std::max(1.0f, side ? avail.x - width - 10 : avail.x),
-                                row * TrackCount + 9});
+                    const auto state = last.states[Requested];
+                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(
+                                           state == p::Availability::BudgetFull ? kAlert : kMuted),
+                                       "Work #%llu: %s", last.handle.key.operation, Name(state));
+                    if (expanded && side)
+                    {
+                        ImGui::SameLine();
+                        ImGui::TextDisabled(" | Scene: %s   Output: %s   | Live View",
+                                            Name(last.states[Scene]), Name(last.states[Output]));
+                    }
+                    else if (last.states[Scene] != p::Availability::Available ||
+                             last.states[Output] != p::Availability::Available)
+                    {
+                        ImGui::TextDisabled("Scene %s  Output %s", Name(last.states[Scene]),
+                                            Name(last.states[Output]));
+                    }
                 }
-                const auto state = last.states[Requested];
-                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(
-                                       state == p::Availability::BudgetFull ? kAlert : kMuted),
-                                   "Work #%llu: %s", last.handle.key.operation, Name(state));
-                if (expanded && side)
+                if (expanded && (!narrow || s.focusDetails))
                 {
-                    ImGui::SameLine();
-                    ImGui::TextDisabled(" | Scene: %s   Output: %s   | Live View",
-                                        Name(last.states[Scene]), Name(last.states[Output]));
-                }
-                else if (last.states[Scene] != p::Availability::Available ||
-                         last.states[Output] != p::Availability::Available)
-                {
-                    ImGui::TextDisabled("Scene %s  Output %s", Name(last.states[Scene]),
-                                        Name(last.states[Output]));
+                    s.details.Draw(selected, s.history, action);
+                    if (s.history.Tracks() != tracks)
+                    {
+                        s.enlarged = kAbsent;
+                    }
                 }
             }
         }

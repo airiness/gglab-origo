@@ -44,7 +44,16 @@ namespace origo::viewer
                        rhi::PresentStatus status);
         void CollectGpu();
         void Receive(const render::ScenePollResult& result);
-        render::ScenePollResult& Poll(render::SceneSession& session);
+        render::ScenePollResult& Poll(render::SceneSession& session,
+                                      profiling::HostSpan* delivery = nullptr);
+        void Skipped(rhi::AcquireStatus status);
+        void ReuseWait(uint64_t point)
+        {
+            if (m_Active)
+            {
+                m_Sample.reuseWaitPoint = point;
+            }
+        }
         [[nodiscard]] size_t Pending() const { return m_History.Pending(); }
         [[nodiscard]] profiling::History& Records() { return m_History; }
         [[nodiscard]] render::SceneExecution* Scene()
@@ -65,6 +74,7 @@ namespace origo::viewer
             return m_Active ? m_Writer.cpu : profiling::Context{};
         }
         [[nodiscard]] profiling::ScopeId WaitScope() const noexcept { return m_Writer.waitScope; }
+        [[nodiscard]] profiling::ScopeId UiScope() const noexcept { return m_Writer.uiScope; }
         [[nodiscard]] profiling::ScopeId PollScope() const noexcept { return m_Writer.pollScope; }
         [[nodiscard]] profiling::ScopeId SceneScope() const noexcept { return m_Writer.sceneScope; }
         [[nodiscard]] profiling::ScopeId OutputScope() const noexcept

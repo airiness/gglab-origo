@@ -197,12 +197,15 @@ namespace origo::viewer
         }
 
         void CheckRejectedOutput(WindowOutput& output, render::SceneSession& session,
-                                 render::SceneViewReceipt view, std::string_view operation)
+                                 render::SceneViewReceipt view, std::string_view operation,
+                                 rendergraph::ExecutionObservation* execution = nullptr,
+                                 rendergraph::TimingRequest* timing = nullptr)
         {
             const auto sequence = view.publication.sequence;
             try
             {
-                output.Render(session, std::move(view), true);
+                output.Render(session, std::move(view), true, nullptr, nullptr, nullptr, execution,
+                              timing);
             }
             catch (const std::runtime_error& error)
             {
@@ -310,6 +313,10 @@ namespace origo::viewer
                     {
                         const auto& source = *output.GetLastSubmission();
                         profile->Imported(source.scenePoint, source.colorRevision);
+                    }
+                    else
+                    {
+                        profile->Skipped(*output.GetAcquireStatus());
                     }
                     const auto handle = profile->Finish(skip ? profiling::Presentation::NoOutput
                                                              : profiling::Presentation::Presented);
@@ -705,6 +712,7 @@ namespace origo::viewer
             const auto& earlier = *early.View().sample;
             const auto& late = *selection.Selected().sample;
             Require(earlier.work.state == profiling::Availability::Pending &&
+                        earlier.acquireSkip == profiling::AcquireSkip::NotReady &&
                         earlier.sceneGraph.state == profiling::Availability::Pending &&
                         late.sceneGraph.state == profiling::Availability::Available &&
                         late.work.state == profiling::Availability::Available &&
@@ -973,7 +981,10 @@ namespace origo::viewer
             static_cast<void>(run.Poll());
             const auto snapshot = records.Freeze(std::span{&handle, 1});
             const auto& entry = snapshot.data->members.front();
-            Require(!records.Pending() && entry.configuration == 2 &&
+            Require(!records.Pending() && entry.configuration == 2 && entry.sampling.scopes &&
+                        entry.sampling.counters &&
+                        entry.sceneGraph.requested == profiling::TimingDetail::All &&
+                        entry.outputGraph.actual == profiling::TimingDetail::All &&
                         entry.sequence == observed.receipt.sequence && entry.work.requested == 25 &&
                         entry.sceneGraph.state == profiling::Availability::Available &&
                         entry.outputGraph.state == profiling::Availability::Available &&
@@ -991,6 +1002,10 @@ namespace origo::viewer
             const auto& gpu = *records.Find(records.At(1));
             Require(gpu.configuration == 4 &&
                         gpu.sceneGraph.state == profiling::Availability::Available &&
+                        gpu.sceneGraph.requested == profiling::TimingDetail::Selected &&
+                        gpu.sceneGraph.actual == profiling::TimingDetail::Selected &&
+                        gpu.sceneGraph.target == entry.sceneGraph.passes.front().name &&
+                        gpu.outputGraph.requested == profiling::TimingDetail::Off &&
                         gpu.sceneGraph.count &&
                         gpu.outputGraph.state == profiling::Availability::NotSelected &&
                         !gpu.scopeCount && !gpu.counterCount && !records.Pending(),
@@ -1003,6 +1018,7 @@ namespace origo::viewer
                 static_cast<void>(run.Poll());
                 const auto& cpu = *records.Find(records.At(records.Size() - 1));
                 Require((cpu.scopeCount != 0) == scopes && (cpu.counterCount != 0) != scopes &&
+                            cpu.sampling.scopes == scopes && cpu.sampling.counters != scopes &&
                             cpu.sceneGraph.state == profiling::Availability::NotSelected,
                         "CPU switches were coupled");
             }
@@ -1143,6 +1159,10 @@ namespace origo::viewer
                 if (!output.GetAcquireStatus())
                 {
                     profile.Imported(last->scenePoint, last->colorRevision);
+                }
+                else
+                {
+                    profile.Skipped(*output.GetAcquireStatus());
                 }
                 const auto status = output.GetAcquireStatus() ? profiling::Presentation::NoOutput
                                     : last->presentation
@@ -1296,10 +1316,13 @@ namespace origo::viewer
                     second.sceneGraph.id.point == b.point.GetValue() &&
                     second.sceneGraph.state == State::Available &&
                     second.presentation == profiling::Presentation::NoOutput &&
+                    second.acquireSkip == profiling::AcquireSkip::NotReady &&
+                    second.worldToView != first.worldToView && !second.producerPoint &&
                     !second.outputGraph.id.graph && first.work.state == State::Available &&
                     second.work.state == State::Available && second.work.collected > second.step &&
                     third.work.state == State::BudgetFull &&
                     third.outputGraph.id.point == submitted.point.GetValue() &&
+                    third.producerPoint == c.point.GetValue() && third.producerColor == cColor &&
                     third.color == cColor && third.sceneGraph.state == State::Available &&
                     third.outputGraph.state == State::Available &&
                     third.presentation == profiling::Presentation::OutOfDate &&
@@ -1310,9 +1333,24 @@ namespace origo::viewer
                           "Could not rebuild after out-of-date present");
             output.OnRebuilt();
             view.extent = {48, 20};
-            auto d = Take(session->SubmitView({.view = view, .includeGraphDiagnostics = true}));
+            rendergraph::ExecutionObservation* execution = nullptr;
+            rendergraph::TimingRequest* timing = nullptr;
+#if ORIGO_VIEWER_PROFILING
+            profile.Select("all");
+#endif
+            auto d =
+                Take(session->SubmitView({.view = view, .includeGraphDiagnostics = true}, start()));
+#if ORIGO_VIEWER_PROFILING
+            profile.Submitted(d, view, {});
+            execution = profile.Output();
+            timing = profile.Timing();
+#endif
             fixture.RejectNextSubmit();
-            CheckRejectedOutput(output, *session, std::move(d), "submit output submission");
+            CheckRejectedOutput(output, *session, std::move(d), "submit output submission",
+                                execution, timing);
+#if ORIGO_VIEWER_PROFILING
+            const auto rejected = profile.Finish(profiling::Presentation::Failed);
+#endif
             fixture.RejectNextSubmit();
             output.Settle();
             core::Require(output.IsPending(), "A rejected cancellation lost the original batch");
@@ -1328,6 +1366,17 @@ namespace origo::viewer
                           "A preflight failure did not return the raw acquisition");
             CheckOutput(output, c, cColor);
             fixture.Complete(ePoint);
+#if ORIGO_VIEWER_PROFILING
+            profile.CollectGpu();
+            const auto& cancelled = *history.Find(rejected);
+            core::Require(cancelled.sceneGraph.state == State::Available &&
+                              cancelled.outputGraph.attempt == profiling::Attempt::Rejected &&
+                              cancelled.outputGraph.state == State::Rejected &&
+                              !cancelled.outputGraph.id.point && !cancelled.outputGraph.count &&
+                              cancelled.presentation == profiling::Presentation::NoOutput &&
+                              !cancelled.Eligible() && !history.Pending(),
+                          "Returning a cancelled image invented an output measurement");
+#endif
             auto frameF =
                 Take(session->SubmitView({.view = view, .includeGraphDiagnostics = true}));
             const auto f = frameF.publication;

@@ -8,6 +8,36 @@ namespace origo::devtools::detail
     namespace p = profiling;
     using State = p::Availability;
 
+    const p::CounterValue* OperationCounter(const p::Sample& sample, uint32_t definition)
+    {
+        const p::CounterValue* value = nullptr;
+        for (const auto& counter : std::span(sample.counters).first(sample.counterCount))
+        {
+            if (counter.definition == definition)
+            {
+                if (value || counter.scope != p::kNoScope)
+                {
+                    return nullptr; // Never join repeated or differently scoped instances.
+                }
+                value = &counter.value;
+            }
+        }
+        return value;
+    }
+
+    void ProfilerHistory::ToggleCounter(uint32_t definition)
+    {
+        if (!std::erase(m_Pins, definition))
+        {
+            if (m_Pins.size() == kMaxPins)
+            {
+                return;
+            }
+            m_Pins.push_back(definition);
+        }
+        m_Rebuild = true;
+    }
+
     void ProfilerHistory::Write(size_t index, p::Handle handle, const p::Sample& sample, bool gap)
     {
         ++m_Counts.points;
@@ -54,10 +84,30 @@ namespace origo::devtools::detail
         point.states[Requested] = point.states[Effective] = point.states[Dropped] =
             sample.work.state;
 
+        for (size_t i = 0; i < m_Pins.size(); ++i)
+        {
+            const auto* value = OperationCounter(sample, m_Pins[i]);
+            if (value)
+            {
+                const auto track = TrackCount + i;
+                std::visit(
+                    [&](auto v)
+                    {
+                        if constexpr (!std::is_same_v<decltype(v), p::Unavailable>)
+                        {
+                            point.values[track] = static_cast<double>(v);
+                            point.states[track] = std::isfinite(point.values[track])
+                                                      ? State::Available
+                                                      : State::FailedValidation;
+                        }
+                    },
+                    *value);
+            }
+        }
         ProfileBucket leaf;
         leaf.sceneSubmitted = point.sceneSubmitted;
         leaf.outputSubmitted = point.outputSubmitted;
-        for (size_t t = 0; t < TrackCount; ++t)
+        for (size_t t = 0; t < Tracks(); ++t)
         {
             auto& range = leaf.tracks[t];
             const auto state = point.states[t];
@@ -76,7 +126,7 @@ namespace origo::devtools::detail
         into.coverage |= from.coverage;
         into.sceneSubmitted |= from.sceneSubmitted;
         into.outputSubmitted |= from.outputSubmitted;
-        for (size_t t = 0; t < TrackCount; ++t)
+        for (size_t t = 0; t < Tracks(); ++t)
         {
             auto& a = into.tracks[t];
             const auto& b = from.tracks[t];
@@ -143,6 +193,11 @@ namespace origo::devtools::detail
             const auto page = records.Read(m_Cursor, changes);
             if (page.stale || page.gap)
             {
+                if (page.stale)
+                {
+                    m_Pins.clear();
+                }
+                m_Rebuild = false;
                 m_Counts.rebuilt = true;
                 m_Points.resize(records.SlotCount());
                 m_Tree.assign(2 * m_Points.size(), {});
@@ -193,6 +248,18 @@ namespace origo::devtools::detail
                 }
             }
             m_Cursor = page.next;
+        }
+        // Consume concurrent evictions first. A pin edit must preserve the visible ordinals,
+        // the user's zoom and breaks caused by a rejected publication.
+        if (m_Rebuild)
+        {
+            m_Rebuild = false;
+            m_Counts.rebuilt = true;
+            for (size_t i = m_First; i < m_End; ++i)
+            {
+                const auto handle = At(i).handle;
+                Write(i, handle, *records.Find(handle), At(i).breakBefore);
+            }
         }
     }
 

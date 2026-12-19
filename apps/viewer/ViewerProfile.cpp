@@ -35,18 +35,56 @@ namespace origo::viewer
                 duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
         }
 
+        p::TimingDetail Detail(rg::TimingMode mode)
+        {
+            using enum rg::TimingMode;
+            switch (mode)
+            {
+            case Graph:
+                return p::TimingDetail::Graph;
+            case Selected:
+                return p::TimingDetail::Selected;
+            case All:
+                return p::TimingDetail::All;
+            case Off:
+                return p::TimingDetail::Off;
+            }
+            return p::TimingDetail::Off;
+        }
+
         void DescribeGraph(p::GpuRecord& graph, const rg::ExecutionResult& result,
                            const rg::TimingRequest& request)
         {
+            graph.requested = Detail(request.mode);
+            if (!request.targets.empty())
+            {
+                std::ranges::copy(request.targets.front().name, graph.target.begin());
+            }
             if (!result.point)
             {
+                using enum rg::ExecutionStatus;
+                graph.attempt = result.status == Cancelled     ? p::Attempt::Cancelled
+                                : result.status == Failed      ? p::Attempt::Unknown
+                                : result.status == Recorded    ? p::Attempt::Recorded
+                                : result.status == NotEnqueued ? p::Attempt::Rejected
+                                                               : p::Attempt::Started;
                 graph.id.graph = result.key.graph;
                 graph.id.submission = result.key.submission;
+                if (result.status == Cancelled)
+                {
+                    graph.state = State::Cancelled;
+                }
+                else if (result.status == NotEnqueued || result.status == Failed)
+                {
+                    graph.state = State::Rejected;
+                }
                 return;
             }
             // A Viewer run has one device generation and one graphics queue.
             graph.id = {result.key.graph, result.key.submission, result.point, 1, 1};
             const auto& decision = request.decision;
+            graph.attempt = p::Attempt::Submitted;
+            graph.actual = Detail(decision.actual);
             graph.issue = static_cast<uint32_t>(decision.issue);
             if (request.mode == rg::TimingMode::Off)
             {
@@ -293,6 +331,17 @@ namespace origo::viewer
                                                                              : State::NotSelected;
     }
 
+    void ViewerProfile::Skipped(rhi::AcquireStatus status)
+    {
+        if (m_Active)
+        {
+            using enum rhi::AcquireStatus;
+            m_Sample.acquireSkip = status == NotReady  ? p::AcquireSkip::NotReady
+                                   : status == Timeout ? p::AcquireSkip::Timeout
+                                                       : p::AcquireSkip::OutOfDate;
+        }
+    }
+
     void ViewerProfile::Imported(rhi::SyncPoint producer, uint64_t color)
     {
         if (m_Active)
@@ -324,9 +373,8 @@ namespace origo::viewer
         {
             const auto& result = m_Writer.Scene()->graph.result;
             DescribeGraph(sample.sceneGraph, result, m_SceneTiming);
-            sample.attempt = result.status == rg::ExecutionStatus::Cancelled ? p::Attempt::Cancelled
-                             : result.status == rg::ExecutionStatus::Failed  ? p::Attempt::Unknown
-                                                                             : p::Attempt::Rejected;
+            sample.attempt = result.status == rg::ExecutionStatus::None ? p::Attempt::Rejected
+                                                                        : sample.sceneGraph.attempt;
             sample.valid = false;
         }
         DescribeGraph(sample.outputGraph, m_Writer.Output()->result, m_OutputTiming);
@@ -473,11 +521,18 @@ namespace origo::viewer
         }
     }
 
-    render::ScenePollResult& ViewerProfile::Poll(render::SceneSession& session)
+    render::ScenePollResult& ViewerProfile::Poll(render::SceneSession& session,
+                                                 p::HostSpan* delivery)
     {
         session.PollInto(m_Buffer);
+        const auto start = delivery ? CollectionTime() : 0;
         Receive(m_Buffer);
         CollectGpu();
+        if (delivery)
+        {
+            delivery->nanoseconds += CollectionTime() - start;
+            ++delivery->calls;
+        }
         return m_Buffer;
     }
 }

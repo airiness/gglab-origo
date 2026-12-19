@@ -1074,6 +1074,10 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                     ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
                                         profile->WaitScope());
+                    if (profile)
+                    {
+                        profile->ReuseWait(previous->GetValue());
+                    }
 #endif
                     Wait(queue, *previous);
                     ++result.reuseWaits;

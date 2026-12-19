@@ -17,8 +17,7 @@ namespace origo::profiling
             result.missingRequired += (plan.requireSceneTime && !scene) ||
                                       (plan.requireOutputTime && !output) ||
                                       (plan.requireWork && !work);
-            if (!sample.valid || sample.work.state == Availability::FailedValidation ||
-                sample.work.state == Availability::InvalidIdentity)
+            if (!sample.Eligible())
             {
                 result.businessValid = false;
                 ++result.excluded;

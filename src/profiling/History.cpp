@@ -5,6 +5,12 @@
 
 namespace origo::profiling
 {
+    bool Sample::Eligible() const noexcept
+    {
+        return valid && work.state != Availability::FailedValidation &&
+               work.state != Availability::InvalidIdentity;
+    }
+
     bool Sample::Pending() const noexcept
     {
         return sceneGraph.state == Availability::Pending ||
@@ -20,6 +26,7 @@ namespace origo::profiling
         {
             return false;
         }
+        sampling = data.sampling;
         ticksPerSecond = data.ticksPerSecond;
         diagnostics = data.diagnostics;
         scopeCount = data.scopes.size();

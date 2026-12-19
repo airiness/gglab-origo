@@ -16,15 +16,21 @@ namespace origo::devtools::detail
         Dropped
     };
     constexpr size_t TrackCount = Dropped + 1;
+    // Reserve a bounded number of extra lanes without allocating during publication.
+    constexpr size_t kMaxPins = 3;
+    constexpr size_t kTrackCapacity = TrackCount + kMaxPins;
     constexpr size_t kAbsent = SIZE_MAX;
+
+    [[nodiscard]] const profiling::CounterValue* OperationCounter(const profiling::Sample& sample,
+                                                                  uint32_t definition);
 
     struct ProfilePoint
     {
         profiling::Handle handle;
         uint64_t step = 0;
         std::optional<uint64_t> startNs;
-        std::array<double, TrackCount> values{};
-        std::array<profiling::Availability, TrackCount> states{};
+        std::array<double, kTrackCapacity> values{};
+        std::array<profiling::Availability, kTrackCapacity> states{};
         bool sceneSubmitted = false, outputSubmitted = false, breakBefore = false;
     };
 
@@ -36,7 +42,7 @@ namespace origo::devtools::detail
 
     struct ProfileBucket
     {
-        std::array<Extrema, TrackCount> tracks{};
+        std::array<Extrema, kTrackCapacity> tracks{};
         uint32_t coverage = 0;
         bool sceneSubmitted = false, outputSubmitted = false;
     };
@@ -52,6 +58,9 @@ namespace origo::devtools::detail
     {
     public:
         void Refresh(const ProfileInspection& reader);
+        [[nodiscard]] size_t Tracks() const { return TrackCount + m_Pins.size(); }
+        [[nodiscard]] std::span<const uint32_t> Pins() const { return m_Pins; }
+        void ToggleCounter(uint32_t definition);
         [[nodiscard]] size_t First() const { return m_First; }
         [[nodiscard]] size_t End() const { return m_End; }
         [[nodiscard]] bool Empty() const { return m_First == m_End; }
@@ -78,6 +87,8 @@ namespace origo::devtools::detail
         void Accumulate(ProfileBucket& into, size_t begin, size_t end);
 
         profiling::Cursor m_Cursor{};
+        std::vector<uint32_t> m_Pins;
+        bool m_Rebuild = false;
         size_t m_First = 0, m_End = 0, m_Untimed = 0;
         bool m_Break = false;
         std::vector<ProfilePoint> m_Points;
