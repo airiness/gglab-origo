@@ -6,6 +6,7 @@
 #include <origo/rhi/Device.h>
 
 #include <cstring>
+#include <stdexcept>
 
 namespace origo::render
 {
@@ -385,9 +386,26 @@ namespace origo::render
 
     SceneSettlement SceneSession::Impl::Report(std::optional<SceneSessionError> diagnostic) const
     {
+        if (fault)
+        {
+            try
+            {
+                diagnostic = *fault;
+            }
+            catch (const std::bad_alloc&)
+            {
+                // A failed copy of the backend text must not unwind a delivered prefix.
+                const auto* cause = std::get_if<rhi::RhiError>(&fault->cause);
+                const auto field = cause && cause->kind == rhi::RhiErrorKind::DeviceLost
+                                       ? "deviceLost"
+                                       : "executionUnknown";
+                diagnostic = SceneSessionError{
+                    SceneSessionErrorKind::Terminal,
+                    SceneError{SceneErrorKind::ExecutionUnknown, "settle scene", field}};
+            }
+        }
         return {gpu->HasPendingPublishCancellation(), !probes.empty(), geometryWork.HasPending(),
-                fault ? std::nullopt : gpu->GetPendingCompletion(),
-                fault ? fault : std::move(diagnostic)};
+                fault ? std::nullopt : gpu->GetPendingCompletion(), std::move(diagnostic)};
     }
 
     void SceneSession::Impl::SettleFault()
@@ -500,13 +518,40 @@ namespace origo::render
         return (instanceFlags & SceneAbi::kRasterEnabled) != 0;
     }
 
+    ScenePollResult SceneSession::CreatePollBuffer() const
+    {
+        ScenePollResult buffer;
+        buffer.probes.reserve(Impl::kProbeLimit * Impl::kProbeGroups);
+        buffer.geometryWork.reserve(m_Impl->geometryWork.Capacity());
+        return buffer;
+    }
+
+    void SceneSession::PollInto(ScenePollResult& buffer)
+    {
+        if (buffer.probes.capacity() < Impl::kProbeLimit * Impl::kProbeGroups ||
+            buffer.geometryWork.capacity() < m_Impl->geometryWork.Capacity())
+        {
+            throw std::invalid_argument("PollInto requires a prepared scene poll buffer");
+        }
+        buffer.probes.clear();
+        buffer.geometryWork.clear();
+        Collect(buffer, true);
+    }
+
     ScenePollResult SceneSession::Poll()
     {
+        ScenePollResult result;
+        Collect(result, false);
+        return result;
+    }
+
+    void SceneSession::Collect(ScenePollResult& result, bool reliable)
+    {
         auto& impl = *m_Impl;
-        ScenePollResult result{impl.Advance(), {}, {}};
+        result.settlement = impl.Advance();
         if (impl.fault)
         {
-            return result;
+            return;
         }
         const auto ready = [&impl](const auto& group)
         { return group.publication->point.GetValue() <= impl.gpu->GetCompletedValue(); };
@@ -525,7 +570,8 @@ namespace origo::render
         try
         {
             result.probes.reserve(probeCount);
-            impl.geometryWork.PrepareResults(impl.gpu->GetCompletedValue(), result.geometryWork);
+            impl.geometryWork.PrepareResults(impl.gpu->GetCompletedValue(), result.geometryWork,
+                                             reliable);
         }
         catch (const std::bad_alloc&)
         {
@@ -533,7 +579,7 @@ namespace origo::render
             result.settlement.diagnostic = SceneSessionError{
                 SceneSessionErrorKind::Retry,
                 SceneError{SceneErrorKind::OutOfMemory, "poll scene", "observationResults"}};
-            return result;
+            return;
         }
         const auto terminal = [&](SceneSessionError error)
         {
@@ -556,7 +602,7 @@ namespace origo::render
                 {
                     result.geometryWork.clear();
                     terminal(std::move(*error));
-                    return result;
+                    return;
                 }
                 result.probes.push_back(
                     {*group.publication, group.identities[index].request, std::move(value)});
@@ -566,7 +612,7 @@ namespace origo::render
         if (auto error = impl.geometryWork.Deliver(impl.device, result.geometryWork))
         {
             terminal(std::move(*error));
-            return result;
+            return;
         }
         for (size_t i = 0; i < probeGroups; ++i)
         {
@@ -574,7 +620,6 @@ namespace origo::render
         }
         result.settlement.probesPending = !impl.probes.empty();
         result.settlement.geometryWorkPending = impl.geometryWork.HasPending();
-        return result;
     }
 
     SceneCloseResult SceneSession::Close()

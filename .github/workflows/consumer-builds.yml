@@ -31,7 +31,7 @@ jobs:
         run: >-
           cmake --build build/profiling --config ${{ matrix.config }} --parallel
           --target origo-profiling-api origo-profiling-disabled
-          origo-profiling-tests origo-profiling-benchmark
+          origo-profiling-tests origo-profiling-history origo-profiling-benchmark
 
       - name: Check contracts and benchmark invariants
         run: >-

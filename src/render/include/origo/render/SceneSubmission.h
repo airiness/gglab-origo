@@ -6,7 +6,7 @@
 #include <origo/render/SceneTable.h>
 #include <origo/render/SceneView.h>
 #include <origo/rendergraph/Capture.h>
-#include <origo/rendergraph/ExecutionObservation.h>
+#include <origo/rendergraph/GpuTimings.h>
 #include <origo/rhi/Queue.h>
 
 #include <variant>
@@ -45,6 +45,7 @@ namespace origo::render
         profiling::ScopeId freeze{};
         profiling::ScopeId build{};
         profiling::ScopeId compile{};
+        rendergraph::TimingRequest* timing = nullptr;
     };
 
     struct ScenePublishReceipt

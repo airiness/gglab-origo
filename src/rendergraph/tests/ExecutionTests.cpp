@@ -503,7 +503,10 @@ namespace
         const std::array requests{CaptureRequest{clear.token, PassBoundary::After, TextureRange{}}};
         ExecutionIds ids(1);
         constexpr uint64_t kUntouched = UINT64_MAX;
-        CommandCounts counts{.passes = kUntouched, .barriers = kUntouched};
+        CommandCounts counts{.passes = kUntouched,
+                             .barriers = kUntouched,
+                             .baseBarriers = kUntouched,
+                             .resolvedBarriers = kUntouched};
         ExecutionObservation observation{ids, ids.Next()};
         observation.commands = &counts;
         const auto before = fixture.GetRecordedBarrierCount();
@@ -515,12 +518,18 @@ namespace
                              "the capture must record barriers and an independent execution key");
         if constexpr (ORIGO_EXPECT_COMMAND_COUNTS)
         {
-            origo::core::Require(counts.passes == 1 && counts.barriers == barriers,
+            origo::core::Require(counts.passes == 1 && counts.barriers == barriers &&
+                                     counts.resolvedBarriers ==
+                                         observed.GetSynchronization().barriers.size() &&
+                                     counts.baseBarriers == counts.resolvedBarriers &&
+                                     counts.resolvedBarriers < barriers,
                                  "count every backend barrier, including capture host visibility");
         }
         else
         {
-            origo::core::Require(counts.passes == kUntouched && counts.barriers == kUntouched,
+            origo::core::Require(counts.passes == kUntouched && counts.barriers == kUntouched &&
+                                     counts.baseBarriers == kUntouched &&
+                                     counts.resolvedBarriers == kUntouched,
                                  "compiled-out instrumentation must not touch caller storage");
         }
         const auto& allocation = observed.GetTransientAllocations().front();

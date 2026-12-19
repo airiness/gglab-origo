@@ -5,6 +5,9 @@
 #include "ViewerError.h"
 #include "ViewerScene.h"
 #include "WindowOutput.h"
+#if ORIGO_VIEWER_PROFILING
+#include "ViewerProfile.h"
+#endif
 
 #include <origo/app/ImGuiSession.h>
 #include <origo/core/Require.h>
@@ -91,6 +94,13 @@ namespace origo::viewer
                   m_DirectionalLight(options.courtyard),
                   m_PlayAnimation(options.courtyard && !options.animationTime && !options.shot)
             {
+#if ORIGO_VIEWER_PROFILING
+                if (!options.profile.empty())
+                {
+                    m_Profile = std::make_unique<ViewerProfile>(device, m_Scene.GetScene(),
+                                                                *m_Session, options.profile);
+                }
+#endif
             }
 
             void Run()
@@ -114,6 +124,13 @@ namespace origo::viewer
                 catch (...)
                 {
                     failure = std::current_exception();
+#if ORIGO_VIEWER_PROFILING
+                    // A scene can already be queued when output recording or reporting fails.
+                    if (m_Profile)
+                    {
+                        static_cast<void>(m_Profile->Finish(profiling::Presentation::Failed));
+                    }
+#endif
                 }
                 Close(failure);
                 if (failure)
@@ -223,6 +240,12 @@ namespace origo::viewer
                 const auto pending = defer ? render::SceneSettlement{} : Poll();
                 m_Settling = defer || pending.cancellationPending || pending.probesPending ||
                              pending.geometryWorkPending || pending.pendingPoint.has_value();
+#if ORIGO_VIEWER_PROFILING
+                if (m_Profile)
+                {
+                    m_Settling |= m_Profile->Pending() != 0;
+                }
+#endif
                 if (pending.diagnostic &&
                     pending.diagnostic->kind == render::SceneSessionErrorKind::Terminal)
                 {
@@ -241,6 +264,14 @@ namespace origo::viewer
                 if (minimized)
                 {
                     m_LastAnimationTick.reset();
+#if ORIGO_VIEWER_PROFILING
+                    if (m_Diagnostics && m_Profile && !m_Settling && !m_Output.IsPending())
+                    {
+                        Emit({{"event", "profile-idle"},
+                              {"pending", m_Profile->Pending()},
+                              {"workPending", m_History.PendingCount()}});
+                    }
+#endif
                 }
                 if (minimized || pending.cancellationPending || m_Output.IsPending())
                 {
@@ -266,6 +297,18 @@ namespace origo::viewer
                 {
                     return;
                 }
+                render::SceneExecution* execution = nullptr;
+                rendergraph::ExecutionObservation* outputExecution = nullptr;
+                rendergraph::TimingRequest* timing = nullptr;
+#if ORIGO_VIEWER_PROFILING
+                if (m_Profile)
+                {
+                    m_Profile->Begin();
+                    execution = m_Profile->Scene();
+                    outputExecution = m_Profile->Output();
+                    timing = m_Profile->Timing();
+                }
+#endif
                 ApplyEdit();
                 UpdateAnimation();
                 const auto probes = m_RequestProbe ? m_Scene.GetProbeRequests(m_ProbeSection)
@@ -276,12 +319,26 @@ namespace origo::viewer
                     view.directionalLight = kCourtyardLight;
                 }
                 const auto request = m_WorkEnabled ? m_Work : std::nullopt;
-                auto result = m_Session->SubmitView({.view = view,
-                                                     .probes = probes,
-                                                     .includeGraphDiagnostics = m_Inspect,
-                                                     .geometryWork = request});
+                auto result = [&]
+                {
+#if ORIGO_VIEWER_PROFILING
+                    ORIGO_PROFILE_SCOPE(m_Profile ? m_Profile->Cpu() : profiling::Context{},
+                                        m_Profile->SceneScope());
+#endif
+                    return m_Session->SubmitView({.view = view,
+                                                  .probes = probes,
+                                                  .includeGraphDiagnostics = m_Inspect,
+                                                  .geometryWork = request},
+                                                 execution);
+                }();
                 if (const auto* error = std::get_if<render::SceneSessionError>(&result))
                 {
+#if ORIGO_VIEWER_PROFILING
+                    if (m_Profile)
+                    {
+                        static_cast<void>(m_Profile->Finish());
+                    }
+#endif
                     using Kind = render::SceneSessionErrorKind;
                     if (error->kind == Kind::Retry || error->kind == Kind::CancellationPending)
                     {
@@ -297,6 +354,12 @@ namespace origo::viewer
                 }
                 m_PublishError.reset();
                 auto frame = Take(std::move(result));
+#if ORIGO_VIEWER_PROFILING
+                if (m_Profile)
+                {
+                    m_Profile->Submitted(frame, view, request);
+                }
+#endif
                 m_Latest = frame.publication;
                 m_WorkStatus = frame.geometryWorkStatus;
                 auto* work = m_History.Track(frame, view, request);
@@ -320,10 +383,31 @@ namespace origo::viewer
                     ReportPublication(view);
                 }
                 const auto* draws = m_Shot ? nullptr : &Draw(view.extent);
-                m_Output.Render(*m_Session, std::move(frame), m_Inspect,
-                                m_Ui ? &m_Ui->GetRenderer() : nullptr, draws, work);
+                {
+#if ORIGO_VIEWER_PROFILING
+                    ORIGO_PROFILE_SCOPE(m_Profile ? m_Profile->Cpu() : profiling::Context{},
+                                        m_Profile->OutputScope());
+#endif
+                    m_Output.Render(*m_Session, std::move(frame), m_Inspect,
+                                    m_Ui ? &m_Ui->GetRenderer() : nullptr, draws, work,
+                                    outputExecution, timing);
+                }
                 const auto* output = m_Output.GetLastSubmission();
                 const bool submittedOutput = output && output->sceneSequence == m_Latest->sequence;
+#if ORIGO_VIEWER_PROFILING
+                if (m_Profile)
+                {
+                    if (submittedOutput)
+                    {
+                        m_Profile->Imported(output->scenePoint, output->colorRevision);
+                    }
+                    const auto status = !submittedOutput ? profiling::Presentation::NoOutput
+                                        : output->presentation
+                                            ? ViewerProfile::Describe(*output->presentation)
+                                            : profiling::Presentation::Pending;
+                    static_cast<void>(m_Profile->Finish(status));
+                }
+#endif
                 if (submittedOutput)
                 {
                     core::Require(output->scene == m_Latest->sceneId &&
@@ -428,31 +512,36 @@ namespace origo::viewer
             render::SceneSettlement Poll()
             {
                 m_SubmissionsSincePoll = 0;
-                return DispatchObservations(
-                    m_Session->Poll(), &m_History,
-                    [this](auto&& probe)
+                const auto receive = [this](auto&& probe)
+                {
+                    if (m_Diagnostics)
                     {
-                        if (m_Diagnostics)
+                        ReportProbe(probe);
+                    }
+                    if (m_LastEdit && m_LastEdit->sequence == probe.publication.sequence)
+                    {
+                        if (!m_EditProbes.empty() &&
+                            m_EditProbes.front().publication.sequence != probe.publication.sequence)
                         {
-                            ReportProbe(probe);
+                            m_EditProbes.clear();
                         }
-                        if (m_LastEdit && m_LastEdit->sequence == probe.publication.sequence)
-                        {
-                            if (!m_EditProbes.empty() &&
-                                m_EditProbes.front().publication.sequence !=
-                                    probe.publication.sequence)
-                            {
-                                m_EditProbes.clear();
-                            }
-                            m_EditProbes.push_back(probe);
-                        }
-                        if (!m_Probes.empty() &&
-                            m_Probes.front().publication.sequence != probe.publication.sequence)
-                        {
-                            m_Probes.clear();
-                        }
-                        m_Probes.push_back(std::move(probe));
-                    });
+                        m_EditProbes.push_back(probe);
+                    }
+                    if (!m_Probes.empty() &&
+                        m_Probes.front().publication.sequence != probe.publication.sequence)
+                    {
+                        m_Probes.clear();
+                    }
+                    m_Probes.push_back(std::move(probe));
+                };
+#if ORIGO_VIEWER_PROFILING
+                if (m_Profile)
+                {
+                    return DispatchObservations(std::move(m_Profile->Poll(*m_Session)), &m_History,
+                                                receive);
+                }
+#endif
+                return DispatchObservations(m_Session->Poll(), &m_History, receive);
             }
 
             void Close(std::exception_ptr& failure)
@@ -485,7 +574,17 @@ namespace origo::viewer
                             auto closed = m_Session->Close();
                             pendingScenePoint = closed.settlement.pendingPoint;
                             static_cast<void>(Poll());
-                            if (closed.canDestroy)
+                            bool ready = closed.canDestroy;
+#if ORIGO_VIEWER_PROFILING
+                            // The output graph can outlive the last scene use. Keep driving
+                            // Poll at the normal close cadence until both have settled.
+                            if (ready && closed.status != render::SceneCloseStatus::Faulted &&
+                                m_Profile && m_Profile->Pending())
+                            {
+                                ready = false;
+                            }
+#endif
+                            if (ready)
                             {
                                 if (!failure && closed.status == render::SceneCloseStatus::Faulted)
                                 {
@@ -511,6 +610,12 @@ namespace origo::viewer
                                     failure = std::make_exception_ptr(
                                         std::runtime_error("Work delivery lost on close"));
                                 }
+#if ORIGO_VIEWER_PROFILING
+                                if (m_Profile && m_Diagnostics)
+                                {
+                                    ReportProfile(m_Profile->Records());
+                                }
+#endif
                                 m_Session.reset();
                                 return;
                             }
@@ -542,6 +647,34 @@ namespace origo::viewer
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
             }
+
+#if ORIGO_VIEWER_PROFILING
+            static void ReportProfile(const profiling::History& history)
+            {
+                using State = profiling::Availability;
+                for (size_t i = 0; i < history.Size(); ++i)
+                {
+                    const auto& row = *history.Find(history.At(i));
+                    Emit({{"event", "window-profile"},
+                          {"sequence", row.sequence},
+                          {"run", row.key.run},
+                          {"operation", row.key.operation},
+                          {"scenePoint", row.sceneGraph.id.point},
+                          {"outputPoint", row.outputGraph.id.point},
+                          {"producerPoint", row.producerPoint},
+                          {"colorRevision", row.producerColor},
+                          {"sceneTimed", row.sceneGraph.state == State::Available},
+                          {"outputTimed", row.outputGraph.state == State::Available},
+                          {"workAvailable", row.work.state == State::Available},
+                          {"workBudgetFull", row.work.state == State::BudgetFull},
+                          {"pending", row.Pending()}});
+                }
+                Emit({{"event", "profile-settlement"},
+                      {"retained", history.Size()},
+                      {"pending", history.Pending()},
+                      {"changes", history.Head().position}});
+            }
+#endif
 
             void Control(const char* name)
             {
@@ -1165,6 +1298,13 @@ namespace origo::viewer
 
             void ReportOutput(const OutputSubmission& output)
             {
+#if ORIGO_VIEWER_PROFILING
+                if (m_Profile && output.presentation)
+                {
+                    m_Profile->Presented(output.scene, output.sceneSequence, output.point,
+                                         *output.presentation);
+                }
+#endif
                 if (!m_Diagnostics)
                 {
                     return;
@@ -1225,6 +1365,9 @@ namespace origo::viewer
             OrbitCamera m_Camera;
             glm::vec3 m_Draft;
             std::unique_ptr<render::SceneSession> m_Session;
+#if ORIGO_VIEWER_PROFILING
+            std::unique_ptr<ViewerProfile> m_Profile;
+#endif
             std::optional<render::GeometryWorkRequest> m_Work;
             bool m_WorkEnabled;
             render::GeometryWorkObservationStatus m_WorkStatus =
@@ -1255,7 +1398,7 @@ namespace origo::viewer
             std::optional<uint64_t> m_RequestedSequence;
             std::vector<render::SceneProbeResult> m_Probes;
             std::vector<render::SceneProbeResult> m_EditProbes;
-            std::array<std::optional<rhi::SyncPoint>, 2> m_FramePoints;
+            std::array<std::optional<rhi::SyncPoint>, kFrameSlots> m_FramePoints;
             size_t m_FrameSlot = 0;
             int m_GraphSelection = 1;
             bool m_RequestProbe = true;

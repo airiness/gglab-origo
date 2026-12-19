@@ -56,6 +56,8 @@ namespace origo::rendergraph
         TimingIssue issue = TimingIssue::None;
         std::optional<size_t> missingTarget;
         std::optional<rhi::TimestampSupport> unsupportedClock;
+        // Set only after recording completes. Match delayed deliveries to this generation.
+        rhi::TimestampRecording recording{};
     };
 
     struct TimingRequest

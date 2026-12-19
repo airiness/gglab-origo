@@ -228,6 +228,48 @@ the last output submission, confirmed completion, and final collection. Divide
 `completedNs` by `frames` for amortized host time per unit, not GPU time or a frame
 percentile. Estimate repeatability from the paired differences before comparing changes.
 
+### Measuring a fixed set of submissions
+
+Build with `ORIGO_BUILD_PROFILING=ON` and `ORIGO_ENABLE_PROFILING=ON`. Select `cpu`
+for CPU scopes and counters, `graph` to add both GPU graphs, or `all` to include each
+pass body. The normal `--benchmark-offscreen` command keeps measurement disabled.
+Use a new `.json` filename in an existing directory for each report.
+
+```powershell
+$viewer = "build/windows-vs2026-x64/Develop/origo-viewer.exe"
+& $viewer --backend vulkan --courtyard-shot overview --geometry-work detailed:auto `
+    --measure-offscreen all 2 300 1080 build/courtyard.json
+python -B apps/viewer/tests/run_measurement.py --report build/courtyard.json
+```
+
+The example drains two warm-up submissions, then measures the next 300 scene
+submissions and their composites. Selected GPU timings and requested geometry work
+are required. A missing result stays with its original submission. `--profile-budget`
+sets the history and snapshot budget in bytes (64 MiB by default, divided equally).
+`--profile-deadline-ms` sets an elapsed host deadline including warm-up. The host
+checks it at operation and collection boundaries. It still drains submitted work
+after sealing the report. A deadline, missing required result, validation failure or
+export error produces a nonzero exit code. A `.partial` file is never a published report.
+
+`origo.measurement/1` contains `header`, `members` and `summary`. Read 64-bit member
+IDs, ticks and counters as decimal strings. Join on the run, operation and graph
+submission keys. `collectedNs` in a member uses the CPU steady clock. GPU deltas use
+the recorded queue clock and valid bit width. The summary uses nearest-rank percentiles
+with separate denominators for each channel. Per-item costs exclude zero work. The
+`measurement-export` event reports export time separately from the batch.
+
+For a live window, `--profile-window cpu|graph|all` records a rolling history. Add
+`--window-diagnostics` to inspect the retained submissions and final pending count on
+close. The following check compares the four offscreen modes, exercises deadline,
+budget and file errors, then minimizes, restores and closes a fixed-shot window.
+Omit `--window` on a headless runner.
+
+```powershell
+python -B apps/viewer/tests/run_measurement.py --viewer $viewer --backend vulkan `
+    --adapter $adapter --strict-validation --frames 300 --limits --window `
+    --output build/measurement-check
+```
+
 ### Offscreen courtyard regression
 
 CTest runs all three shots for direct rendering (`origo-viewer-courtyard-capture-*`) and full

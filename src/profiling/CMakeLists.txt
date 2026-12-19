@@ -8,8 +8,9 @@ target_sources(origo_profiling_api PUBLIC
 )
 origo_source_tree(origo_profiling_api .)
 
-set(recorderSources Dictionary.cpp Recorder.cpp Session.cpp)
-set(recorderHeaders include/origo/profiling/Dictionary.h include/origo/profiling/Recorder.h
+set(recorderSources Dictionary.cpp History.cpp MeasurementWindow.cpp Recorder.cpp Session.cpp)
+set(recorderHeaders include/origo/profiling/History.h include/origo/profiling/MeasurementWindow.h
+    include/origo/profiling/Dictionary.h include/origo/profiling/Recorder.h
     include/origo/profiling/Session.h)
 if(ORIGO_BUILD_PROFILING)
     add_library(origo_profiling STATIC ${recorderSources})
@@ -50,11 +51,12 @@ else()
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND ORIGO_BUILD_PROFILING)
+    origo_profiling_test(origo-profiling-history origo::profiling core tests/HistoryTests.cpp tests/AllocationProbe.cpp tests/AllocationProbe.h)
     origo_profiling_test(origo-profiling-tests origo::profiling core tests/RecorderTests.cpp ${support})
     origo_profiling_test(origo-profiling-benchmark origo::profiling extended tests/Benchmark.cpp ${support})
-    foreach(target IN ITEMS origo-profiling-tests origo-profiling-benchmark)
+    foreach(target IN ITEMS origo-profiling-tests origo-profiling-benchmark origo-profiling-history)
         target_link_libraries(${target} PRIVATE origo::core)
     endforeach()
 else()
-    origo_exclude_sources(tests/RecorderTests.cpp tests/Benchmark.cpp ${support})
+    origo_exclude_sources(tests/HistoryTests.cpp tests/RecorderTests.cpp tests/Benchmark.cpp ${support})
 endif()

@@ -101,16 +101,19 @@ namespace origo::render::test
                 core::Require(scene.BeginWorkCounts() == bool(ORIGO_EXPECT_SCENE_COUNTS),
                               "Unexpected freeze instrumentation availability");
                 Submit(scene, sequence);
-                if constexpr (!ORIGO_EXPECT_SCENE_COUNTS)
+                const auto work = scene.EndWorkCounts();
+                if constexpr (ORIGO_EXPECT_SCENE_COUNTS)
                 {
-                    core::Require(!scene.EndWorkCounts(), "Uninstrumented freeze returned counts");
-                    continue;
+                    core::Require(
+                        work && work->instanceSlots == slots && work->mapInstanceSlots == slots &&
+                            work->mapSections == slots &&
+                            work->dirtyInstances == (sequence == 2 ? 1u : 0u),
+                        "Freeze visits scale with slots even when dirty work stays fixed");
                 }
-                const auto work = scene.EndWorkCounts().value();
-                core::Require(work.instanceSlots == slots && work.mapInstanceSlots == slots &&
-                                  work.mapSections == slots &&
-                                  work.dirtyInstances == (sequence == 2 ? 1u : 0u),
-                              "Freeze visits scale with slots even when dirty work stays fixed");
+                else
+                {
+                    core::Require(!work, "Uninstrumented freeze returned counts");
+                }
             }
         }
 

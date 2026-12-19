@@ -168,12 +168,47 @@ namespace origo::viewer
                     core::Require(options.captureImage.extension() == ".ppm",
                                   "capture image must end in .ppm");
                 }
-                else if (arg == "--benchmark-offscreen")
+                else if (arg == "--profile-window")
+                {
+                    core::Require(options.window.profile.empty() && ++i < argc,
+                                  "expected one --profile-window cpu|graph|all");
+                    options.window.profile = argv[i];
+                    core::Require(options.window.profile == "cpu" ||
+                                      options.window.profile == "graph" ||
+                                      options.window.profile == "all",
+                                  "invalid window profile");
+                }
+                else if (arg == "--profile-budget")
+                {
+                    core::Require(!options.benchmark.budgetBytes && ++i < argc,
+                                  "expected one --profile-budget <bytes>");
+                    options.benchmark.budgetBytes =
+                        ParseUnsigned<size_t>(argv[i], "invalid profile budget");
+                }
+                else if (arg == "--profile-deadline-ms")
+                {
+                    core::Require(!options.benchmark.deadlineMs && ++i < argc,
+                                  "expected one --profile-deadline-ms <milliseconds>");
+                    options.benchmark.deadlineMs =
+                        ParseUnsigned<uint32_t>(argv[i], "invalid collection deadline");
+                    core::Require(*options.benchmark.deadlineMs > 0,
+                                  "expected a positive deadline");
+                }
+                else if (arg == "--benchmark-offscreen" || arg == "--measure-offscreen")
                 {
                     core::Require(!options.action && argc - i > 3,
                                   "expected --benchmark-offscreen <warmup> <frames> 1080|1440");
                     options.action = Action::Benchmark;
                     auto& benchmark = options.benchmark;
+                    if (arg == "--measure-offscreen")
+                    {
+                        core::Require(argc - i > 5, "expected --measure-offscreen cpu|graph|all "
+                                                    "<warmup> <frames> 1080|1440 <file.json>");
+                        benchmark.mode = argv[++i];
+                        core::Require(benchmark.mode == "cpu" || benchmark.mode == "graph" ||
+                                          benchmark.mode == "all",
+                                      "invalid measurement mode");
+                    }
                     benchmark.warmup = ParseUnsigned<uint32_t>(argv[++i], "invalid warmup count");
                     benchmark.frames = ParseUnsigned<uint32_t>(argv[++i], "invalid frame count");
                     const auto height = ParseUnsigned<uint32_t>(argv[++i], "invalid height");
@@ -181,6 +216,13 @@ namespace origo::viewer
                                   "expected at least two warmup frames and one measured frame");
                     core::Require(height == 1080 || height == 1440, "expected height 1080 or 1440");
                     benchmark.extent = {height * 16 / 9, height};
+                    if (!benchmark.mode.empty())
+                    {
+                        benchmark.report = argv[++i];
+                        core::Require(benchmark.report.extension() == ".json" &&
+                                          !std::filesystem::exists(benchmark.report),
+                                      "measurement needs a new .json file");
+                    }
                 }
                 else if (arg == "--animation-time")
                 {
@@ -200,6 +242,15 @@ namespace origo::viewer
                     throw std::runtime_error(std::format("unknown option {}", arg));
                 }
             }
+            core::Require(options.window.profile.empty() || !options.action,
+                          "--profile-window requires a window");
+            core::Require(!options.benchmark.mode.empty() ||
+                              (!options.benchmark.deadlineMs && !options.benchmark.budgetBytes),
+                          "profile limits require --measure-offscreen");
+#if !ORIGO_VIEWER_PROFILING
+            core::Require(options.window.profile.empty() && options.benchmark.mode.empty(),
+                          "Viewer built without profiling");
+#endif
             const bool offscreenShot =
                 options.action == Action::Capture || options.action == Action::Benchmark;
             core::Require(!options.adapter || !options.action ||
@@ -262,6 +313,11 @@ namespace origo::viewer
                        "window\n"
                        "       --benchmark-offscreen <warmup> <frames> 1080|1440 runs that shot "
                        "continuously without screenshots\n"
+                       "       --measure-offscreen cpu|graph|all <warmup> <frames> 1080|1440 "
+                       "<file.json>\n"
+                       "         [--profile-budget <bytes>] [--profile-deadline-ms "
+                       "<milliseconds>]\n"
+                       "       --profile-window cpu|graph|all enables rolling history\n"
                        "       --profile-offscreen off|reader|cpu|counters|profile|both runs the "
                        "offscreen scene and composite workload\n"
                        "       --geometry-work auto|<capacity> requests scene statistics\n"
@@ -365,7 +421,7 @@ namespace origo::viewer
                 else if (options.action == Action::Benchmark)
                 {
                     BenchmarkCourtyard(device, shaders.GetArtifacts(), *options.window.shot,
-                                       options.benchmark, options.window.work);
+                                       options.benchmark, options.window.work, boot);
                 }
                 else
                 {

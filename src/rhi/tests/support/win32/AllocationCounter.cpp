@@ -51,9 +51,9 @@ namespace origo::rhi::test
         }
         if (auto* counter = activeCounter)
         {
-            if (bytes && counter->m_FailSize == bytes)
+            if (bytes && counter->m_Remaining && counter->m_FailSize == bytes)
             {
-                counter->m_FailSize = 0;
+                --counter->m_Remaining;
                 throw std::bad_alloc{};
             }
             auto& counts = counter->m_Counts;

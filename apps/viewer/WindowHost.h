@@ -20,6 +20,7 @@ namespace origo::viewer
         std::optional<double> animationTime;
         std::optional<CourtyardShot> shot;
         WorkOptions work;
+        std::string_view profile;
     };
 
     [[nodiscard]] app::WindowDesc DescribeViewerWindow(const WindowOptions& options);

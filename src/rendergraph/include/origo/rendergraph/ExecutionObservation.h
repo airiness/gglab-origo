@@ -54,6 +54,10 @@ namespace origo::rendergraph
     {
         uint64_t passes = 0;
         uint64_t barriers = 0;
+        // Main synchronization plan, before and after applying previous transient
+        // accesses. Capture copies add their own barriers outside this list.
+        uint64_t baseBarriers = 0;
+        uint64_t resolvedBarriers = 0;
         uint64_t draws = 0;
         uint64_t dispatches = 0;
         profiling::Count dispatchGroups;

@@ -233,6 +233,10 @@ namespace origo::rendergraph::detail
             {
                 return SynchronizationError(*error);
             }
+            if (m_Counts)
+            {
+                m_Counts->baseBarriers = std::get<SynchronizationPlan>(syncResult).barriers.size();
+            }
             std::vector<CaptureStorage> captureStorage;
             if (m_CapturePool)
             {
@@ -264,6 +268,10 @@ namespace origo::rendergraph::detail
                 }
             }
             auto& sync = std::get<SynchronizationPlan>(syncResult);
+            if (m_Counts)
+            {
+                m_Counts->resolvedBarriers = sync.barriers.size();
+            }
             for (auto& lease : m_Leases)
             {
                 lease.final = sync.finalAccess[lease.resource];
@@ -333,6 +341,12 @@ namespace origo::rendergraph::detail
                     return batch;
                 }
                 Execute();
+                if (batch.m_Timing && !batch.m_Failure)
+                {
+                    auto& result = *batch.m_Timing->result;
+                    timing->decision.recording = result.recording;
+                    result.plan.decision = timing->decision;
+                }
             }
             catch (const std::exception& error)
             {

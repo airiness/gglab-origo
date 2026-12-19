@@ -8,6 +8,7 @@
 #endif
 
 #include <atomic>
+#include <random>
 #include <stdexcept>
 
 namespace origo::viewer
@@ -20,7 +21,14 @@ namespace origo::viewer
 
         uint64_t NewRun()
         {
-            static std::atomic<uint64_t> next{1};
+            // Reports from separate Viewer processes can be opened together. Start each
+            // process in a fresh range and keep allocation monotonic across Hub re-entry.
+            static std::atomic<uint64_t> next{[]
+                                              {
+                                                  std::random_device source;
+                                                  return (static_cast<uint64_t>(source()) << 32) |
+                                                         source() | uint64_t{1};
+                                              }()};
             const auto id = next.fetch_add(1);
             core::Require(id != 0, "Viewer profiling run IDs exhausted");
             return id;
@@ -50,7 +58,7 @@ namespace origo::viewer
                      "CPU scopes enabled"}};
         }
 
-        constexpr auto kOperation = Scope("viewer", "operation", "Offscreen attempt");
+        constexpr auto kOperation = Scope("viewer", "operation", "Viewer attempt");
         constexpr auto kEdit = Scope("viewer", "edit", "Apply scene edit");
         constexpr auto kScene = Scope("viewer", "scene", "Publish or submit view");
         constexpr auto kOutput = Scope("viewer", "output", "Composite and read back");
@@ -213,6 +221,10 @@ namespace origo::viewer
             {"graph.barriers", "graph", "recorded barriers",
              Read<&Facts::graph, &Commands::barriers>, Measure::Items, "rendergraph",
              kObservedWorkVersion},
+            {"graph.baseBarriers", "graph", "planned barriers before transient reuse",
+             Read<&Facts::graph, &Commands::baseBarriers>, Measure::Items, "rendergraph"},
+            {"graph.resolvedBarriers", "graph", "planned barriers after transient reuse",
+             Read<&Facts::graph, &Commands::resolvedBarriers>, Measure::Items, "rendergraph"},
             {"graph.dispatchGroups", "graph", "dispatched groups",
              Read<&Facts::graph, &Commands::dispatchGroups>, Measure::Items, "rendergraph"},
             {"graph.bufferCopyBytes", "graph", "buffer copy bytes",
@@ -291,9 +303,8 @@ namespace origo::viewer
             }
         }
 
-        Json Finish()
+        Json Describe(const prof::OperationBlock& result)
         {
-            const auto result = session.Finish().value();
             const auto& block = result.records;
             const auto& diagnostics = block.diagnostics;
             core::Require(!diagnostics.invalidDefinitions && !diagnostics.invalidTimes &&
@@ -387,6 +398,30 @@ namespace origo::viewer
 #endif
     }
 
+#if ORIGO_VIEWER_PROFILING
+    std::span<const profiling::Entry> OffscreenProfile::Definitions() const
+    {
+        return m_Measurements->definitions.Entries();
+    }
+
+    profiling::OperationBlock
+    OffscreenProfile::EndBlock(render::RenderScene& scene,
+                               const render::ScenePublishReceipt* publication,
+                               const render::SceneRasterStats* raster)
+    {
+        const auto& graph = m_Scene->graph;
+        if (cpu.CountersEnabled())
+        {
+            const auto work = scene.EndWorkCounts().value();
+            m_Measurements->Project(
+                cpu, {work, publication, raster, graph.result.key.graph ? graph.commands : nullptr,
+                      m_Output->result.key.graph ? m_Output->commands : nullptr});
+        }
+
+        return m_Measurements->session.Finish().value();
+    }
+#endif
+
     void OffscreenProfile::Finish([[maybe_unused]] render::RenderScene& scene,
                                   std::string_view step,
                                   const render::ScenePublishReceipt* publication,
@@ -439,15 +474,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
             if (m_Measurements)
             {
-                if (cpu.CountersEnabled())
-                {
-                    const auto work = scene.EndWorkCounts().value();
-                    m_Measurements->Project(
-                        cpu, {work, publication, raster,
-                              graph.result.key.graph ? graph.commands : nullptr,
-                              m_Output->result.key.graph ? m_Output->commands : nullptr});
-                }
-                auto profile = m_Measurements->Finish();
+                auto profile = m_Measurements->Describe(EndBlock(scene, publication, raster));
                 profile["links"] = links(graph.result, m_Output->result);
                 item["profile"] = std::move(profile);
             }

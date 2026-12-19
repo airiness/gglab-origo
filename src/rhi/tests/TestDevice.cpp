@@ -250,9 +250,9 @@ namespace origo::rhi::test
                  RhiError{"fake query", "graphics completion could not be queried", {}, fault});
     }
 
-    void TestDevice::FailReadback(uint64_t resource, RhiErrorKind fault)
+    void TestDevice::FailReadback(uint64_t resource, RhiErrorKind fault, void (*diagnostic)())
     {
-        m_Impl->gpu.readbackErrors[resource] = fault;
+        m_Impl->gpu.readbackErrors[resource] = {fault, diagnostic};
     }
 
     std::span<const uint64_t> TestDevice::GetReadbackIds() const

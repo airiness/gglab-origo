@@ -1,0 +1,88 @@
+#pragma once
+
+#include "OffscreenProfile.h"
+#include "ViewerWork.h"
+
+#include <origo/profiling/MeasurementWindow.h>
+#include <origo/rhi/Swapchain.h>
+
+namespace origo::viewer
+{
+    // The host owns one profile per run. Only this adapter can see both native queue
+    // credentials and the independent numeric records in the CPU history.
+    class ViewerProfile
+    {
+    public:
+        ViewerProfile(rhi::Device& device, render::RenderScene& scene,
+                      render::SceneSession& session, std::string_view mode, size_t members = 0,
+                      size_t budgetBytes = kDefaultBudget);
+        ~ViewerProfile();
+        static constexpr size_t kDefaultBudget = 64 * 1024 * 1024;
+        void Select(std::string_view mode);
+        void Begin();
+        void Submitted(const render::SceneViewReceipt& frame, const render::SceneViewDesc& view,
+                       const std::optional<render::GeometryWorkRequest>& request);
+        void Imported(rhi::SyncPoint producer, uint64_t color);
+        [[nodiscard]] profiling::Handle
+        Finish(profiling::Presentation status = profiling::Presentation::NoOutput);
+        void Presented(uint64_t scene, uint64_t sequence, rhi::SyncPoint point,
+                       rhi::PresentStatus status);
+        void CollectGpu();
+        void Receive(const render::ScenePollResult& result);
+        render::ScenePollResult& Poll(render::SceneSession& session);
+        [[nodiscard]] size_t Pending() const { return m_History.Pending(); }
+        [[nodiscard]] profiling::History& Records() { return m_History; }
+        [[nodiscard]] render::SceneExecution* Scene()
+        {
+            return m_Active ? m_Writer.Scene() : nullptr;
+        }
+        [[nodiscard]] rendergraph::ExecutionObservation* Output()
+        {
+            return m_Active ? m_Writer.Output() : nullptr;
+        }
+        [[nodiscard]] rendergraph::TimingRequest* Timing()
+        {
+            return m_Active && m_OutputTiming.mode != rendergraph::TimingMode::Off ? &m_OutputTiming
+                                                                                   : nullptr;
+        }
+        [[nodiscard]] profiling::Context Cpu() const
+        {
+            return m_Active ? m_Writer.cpu : profiling::Context{};
+        }
+        [[nodiscard]] profiling::ScopeId WaitScope() const noexcept { return m_Writer.waitScope; }
+        [[nodiscard]] profiling::ScopeId PollScope() const noexcept { return m_Writer.pollScope; }
+        [[nodiscard]] profiling::ScopeId SceneScope() const noexcept { return m_Writer.sceneScope; }
+        [[nodiscard]] profiling::ScopeId OutputScope() const noexcept
+        {
+            return m_Writer.outputScope;
+        }
+        [[nodiscard]] static profiling::Presentation Describe(rhi::PresentStatus status);
+
+    private:
+        struct Match
+        {
+            profiling::Handle handle;
+            std::optional<render::ScenePublishReceipt> receipt;
+            render::SceneViewDesc view;
+            std::optional<render::GeometryWorkRequest> request;
+        };
+        // Two graphs per frame slot, deferred work and one outstanding presentation.
+        // Allow one more active attempt.
+        static constexpr size_t kOutstanding = 2 * kFrameSlots + kViewerWorkGroups + 2;
+        rhi::Queue& m_Queue;
+        render::RenderScene& m_Scene;
+        OffscreenProfile m_Writer{"profile"};
+        profiling::History m_History;
+        rendergraph::GpuTimings m_Timings;
+        rendergraph::TimingRequest m_SceneTiming;
+        rendergraph::TimingRequest m_OutputTiming;
+        render::ScenePollResult m_Buffer;
+        std::array<Match, kOutstanding> m_Matches{};
+        Match m_Current;
+        render::SceneRasterStats m_Raster{};
+        profiling::Sample m_Sample;
+        std::optional<profiling::Scope> m_Root;
+        uint64_t m_Step = 0, m_Version = 0;
+        bool m_Active = false, m_Enabled = false;
+    };
+}

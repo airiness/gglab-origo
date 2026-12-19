@@ -17,7 +17,8 @@ namespace origo::viewer
 
     void WindowOutput::Render(render::SceneSession& session, render::SceneViewReceipt view,
                               bool inspect, devtools::ImGuiRenderer* renderer,
-                              const ImDrawData* draws, WorkOutput* work)
+                              const ImDrawData* draws, WorkOutput* work,
+                              rg::ExecutionObservation* execution, rg::TimingRequest* timing)
     {
         core::Require(!IsPending(), "Output submission still holds a swapchain image");
         const auto& publication = view.publication;
@@ -80,9 +81,9 @@ namespace origo::viewer
         }
         try
         {
-            pending->point =
-                m_Submission.Submit(plan, imports, callbacks, std::move(overlay), &pending->run,
-                                    pending->graph ? &pending->graph->synchronization : nullptr);
+            pending->point = m_Submission.Submit(
+                plan, imports, callbacks, std::move(overlay), &pending->run,
+                pending->graph ? &pending->graph->synchronization : nullptr, execution, timing);
         }
         catch (...)
         {

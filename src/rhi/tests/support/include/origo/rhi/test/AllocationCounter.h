@@ -23,8 +23,13 @@ namespace origo::rhi::test
         AllocationCounter(const AllocationCounter&) = delete;
         AllocationCounter& operator=(const AllocationCounter&) = delete;
 
-        // Inject a single failed allocation of the specified size while this counter is active.
-        void FailNextAllocationOfSize(size_t bytes) { m_FailSize = bytes; }
+        // Fail the next matching allocations while this counter is active.
+        void FailNextAllocationOfSize(size_t bytes, size_t attempts = 1)
+        {
+            m_FailSize = bytes;
+            m_Remaining = attempts;
+        }
+        [[nodiscard]] size_t RemainingFailures() const { return m_Remaining; }
         // A one-shot diagnostic allocation failure, independent of the measured device.
         static void FailNextAllocation() noexcept { FailNextAllocation(0); }
         static void FailNextAllocation(size_t minimumBytes) noexcept;
@@ -37,5 +42,6 @@ namespace origo::rhi::test
         size_t m_PresentAttempts;
         AllocationCounts& m_Counts;
         size_t m_FailSize = 0;
+        size_t m_Remaining = 0;
     };
 }

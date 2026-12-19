@@ -853,16 +853,14 @@ namespace origo::render::detail
                 return {};
             };
         }
-        using Recorded = std::variant<rg::ExecutionBatch, rhi::RhiError, rg::CaptureDiagnostic>;
-        auto recorded =
-            pool ? rg::RecordOffscreen(*m_Plan, m_Gpu.m_Device, m_Graph->imports,
-                                       m_Graph->passes.GetCallbacks(), m_Gpu.m_Transients.get(),
-                                       *pool, captures, execution ? &execution->graph : nullptr)
-                 : std::visit([](auto&& value) -> Recorded { return std::move(value); },
-                              rg::RecordOffscreen(*m_Plan, m_Gpu.m_Device, m_Graph->imports,
-                                                  m_Graph->passes.GetCallbacks(),
-                                                  m_Gpu.m_Transients.get(), borrow,
-                                                  execution ? &execution->graph : nullptr));
+        auto recorded = rg::RecordOffscreen(
+            *m_Plan, m_Gpu.m_Device, m_Graph->imports, m_Graph->passes.GetCallbacks(),
+            rg::RecordingOptions{.transients = m_Gpu.m_Transients.get(),
+                                 .preamble = std::move(borrow),
+                                 .capturePool = pool,
+                                 .captures = captures,
+                                 .timing = execution ? execution->timing : nullptr,
+                                 .observation = execution ? &execution->graph : nullptr});
         if (auto* batch = std::get_if<rg::ExecutionBatch>(&recorded))
         {
             m_Batch.emplace(std::move(*batch));

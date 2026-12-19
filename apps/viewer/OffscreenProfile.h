@@ -2,6 +2,9 @@
 
 #include <origo/render/SceneSession.h>
 
+#if ORIGO_VIEWER_PROFILING
+#include <origo/profiling/Session.h>
+#endif
 #include <string_view>
 
 namespace origo::viewer
@@ -29,6 +32,13 @@ namespace origo::viewer
             return m_Output ? &*m_Output : nullptr;
         }
 
+#if ORIGO_VIEWER_PROFILING
+        [[nodiscard]] uint64_t Run() const { return m_Ids.Run(); }
+        [[nodiscard]] std::span<const profiling::Entry> Definitions() const;
+        [[nodiscard]] profiling::OperationBlock
+        EndBlock(render::RenderScene& scene, const render::ScenePublishReceipt* publication,
+                 const render::SceneRasterStats* raster);
+#endif
         profiling::Context cpu;
         profiling::ScopeId operationScope;
         profiling::ScopeId sceneScope;

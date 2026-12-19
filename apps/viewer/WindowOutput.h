@@ -38,7 +38,9 @@ namespace origo::viewer
 
         void Render(render::SceneSession& session, render::SceneViewReceipt view, bool inspect,
                     devtools::ImGuiRenderer* renderer = nullptr, const ImDrawData* draws = nullptr,
-                    WorkOutput* work = nullptr);
+                    WorkOutput* work = nullptr,
+                    rendergraph::ExecutionObservation* execution = nullptr,
+                    rendergraph::TimingRequest* timing = nullptr);
         void Settle();
         [[nodiscard]] bool IsPending() const { return m_Submission.IsPending(); }
         [[nodiscard]] bool NeedsRebuild() const { return m_Submission.NeedsRebuild(); }

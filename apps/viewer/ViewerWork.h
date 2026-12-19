@@ -8,6 +8,7 @@
 
 namespace origo::viewer
 {
+    inline constexpr size_t kFrameSlots = 2;
     inline constexpr size_t kViewerWorkGroups = 2;
 
     struct WorkOptions
@@ -82,7 +83,7 @@ namespace origo::viewer
 
     // Poll transfers both channels exactly once. Finish every delivery before reporting errors.
     template <typename ReceiveProbe>
-    render::SceneSettlement DispatchObservations(render::ScenePollResult batch, WorkHistory* work,
+    render::SceneSettlement DispatchObservations(render::ScenePollResult&& batch, WorkHistory* work,
                                                  ReceiveProbe&& receive)
     {
         std::exception_ptr rejected;

@@ -7,6 +7,7 @@
 
 namespace
 {
+    thread_local bool failNext = false;
     thread_local bool probing = false;
     thread_local uint64_t allocations = 0;
 
@@ -26,6 +27,10 @@ namespace
 
 namespace origo::profiling::test
 {
+    void FailAllocation() noexcept
+    {
+        failNext = true;
+    }
     void StartProbe() noexcept
     {
         allocations = 0;
@@ -41,6 +46,11 @@ namespace origo::profiling::test
 
 void* operator new(size_t bytes)
 {
+    if (failNext)
+    {
+        failNext = false;
+        throw std::bad_alloc{};
+    }
     return Check(std::malloc(bytes ? bytes : 1));
 }
 

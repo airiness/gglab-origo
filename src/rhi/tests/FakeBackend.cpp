@@ -153,8 +153,13 @@ namespace origo::rhi::fake
                 }
                 if (auto failure = gpu.readbackErrors.extract(resource.GetId()))
                 {
-                    gpu.lost |= failure.mapped() == RhiErrorKind::DeviceLost;
-                    return RhiError{"fake map", "readback mapping failed", {}, failure.mapped()};
+                    const auto& fault = failure.mapped();
+                    gpu.lost |= fault.kind == RhiErrorKind::DeviceLost;
+                    if (fault.diagnostic)
+                    {
+                        fault.diagnostic();
+                    }
+                    return RhiError{"fake map", "readback mapping failed", {}, fault.kind};
                 }
                 auto bytes = std::span(memory).subspan(static_cast<size_t>(offset), size);
                 if (auto data = gpu.readbackData.find(resource.GetId());

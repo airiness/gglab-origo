@@ -1,0 +1,292 @@
+#pragma once
+
+#include <origo/profiling/Session.h>
+
+#include <array>
+#include <atomic>
+#include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace origo::profiling
+{
+    // Fixed payloads include the worst case for every retained member. A producer must
+    // reject an oversized selection rather than silently truncating the last interval.
+    inline constexpr size_t kMaxTimedPasses = 32;
+    inline constexpr size_t kMaxScopes = 24;
+    inline constexpr size_t kMaxCounters = 64;
+
+    enum class Availability
+    {
+        NotSelected,
+        NotBuilt,
+        Unsupported,
+        Rejected,
+        BudgetFull,
+        Pending,
+        Available,
+        ReadFailed,
+        InvalidIdentity,
+        FailedValidation,
+        TimedOut,
+        Cancelled
+    };
+    enum class Presentation
+    {
+        NoOutput,
+        Offscreen,
+        Pending,
+        Presented,
+        Suboptimal,
+        OutOfDate,
+        Failed
+    };
+    enum class Attempt
+    {
+        Started,
+        Recorded,
+        Rejected,
+        Cancelled,
+        Submitted,
+        Unknown
+    };
+
+    struct Submission
+    {
+        uint64_t graph = 0;
+        uint64_t submission = 0;
+        uint64_t point = 0;
+        uint64_t device = 0;
+        uint32_t queue = 0;
+        bool operator==(const Submission&) const = default;
+    };
+
+    struct Interval
+    {
+        uint64_t begin = 0;
+        uint64_t end = 0;
+        double nanoseconds = 0;
+    };
+
+    struct PassTime
+    {
+        std::array<char, 96> name{};
+        size_t index = 0;
+        size_t occurrence = 0;
+        uint32_t kind = 0;
+        Interval body{};
+    };
+
+    struct GpuRecord
+    {
+        Submission id;
+        Availability state = Availability::NotSelected;
+        uint64_t collected = 0;
+        uint64_t collectedNs = 0;
+        uint64_t page = 0;
+        uint64_t generation = 0;
+        uint64_t domain = 0;
+        uint64_t upperBoundNs = 0;
+        uint64_t ticksPerSecond = 0;
+        double nanosecondsPerTick = 0;
+        uint32_t validBits = 0;
+        uint32_t issue = 0;
+        Interval graph;
+        size_t count = 0;
+        std::array<PassTime, kMaxTimedPasses> passes{};
+    };
+
+    struct WorkRecord
+    {
+        Availability state = Availability::NotSelected;
+        uint64_t collected = 0;
+        uint32_t tested = 0;
+        uint32_t passed = 0;
+        uint32_t requested = 0;
+        uint32_t effective = 0;
+        uint32_t dropped = 0;
+        uint32_t invalid = 0;
+        bool evidence = false;
+        uint32_t invalidInputs = 0;
+        uint32_t numericFallbacks = 0;
+        uint32_t overflow = 0;
+        uint64_t collectedNs = 0;
+    };
+
+    struct Sample
+    {
+        OperationKey key{};
+        uint64_t configuration = 1;
+        uint64_t step = 0;
+        uint64_t scene = 0;
+        uint64_t sequence = 0;
+        uint64_t revision = 0;
+        uint64_t color = 0;
+        uint64_t producerPoint = 0;
+        uint64_t producerColor = 0;
+        std::array<float, 16> worldToView{};
+        uint32_t width = 0, height = 0;
+        float verticalFovRadians = 0, nearPlaneMeters = 0;
+        bool detailed = false, frustumCulling = false;
+        std::optional<uint32_t> workCapacity;
+        uint64_t uploadBytes = 0;
+        std::array<uint64_t, 4> uploads{};
+        uint64_t draws = 0;
+        uint64_t triangles = 0;
+        Attempt attempt = Attempt::Started;
+        Presentation presentation = Presentation::NoOutput;
+        bool valid = true;
+        GpuRecord sceneGraph;
+        GpuRecord outputGraph;
+        WorkRecord work;
+        uint64_t ticksPerSecond = 0;
+        Diagnostics diagnostics{};
+        size_t scopeCount = 0;
+        size_t counterCount = 0;
+        std::array<ScopeRecord, kMaxScopes> scopes{};
+        std::array<CounterRecord, kMaxCounters> counters{};
+
+        [[nodiscard]] bool Pending() const noexcept;
+        [[nodiscard]] bool CopyCpu(const OperationBlock& block) noexcept;
+        [[nodiscard]] size_t Records() const noexcept;
+    };
+
+    struct Handle
+    {
+        OperationKey key{};
+        size_t slot = 0;
+        bool operator==(const Handle&) const = default;
+    };
+
+    enum class ChangeKind
+    {
+        Published,
+        Scene,
+        Output,
+        Work,
+        Present,
+        Evicted,
+        Missing
+    };
+    struct Change
+    {
+        uint64_t position;
+        Handle handle;
+        ChangeKind kind;
+        Submission origin{};
+        Availability state = Availability::NotSelected;
+        Presentation presentation = Presentation::NoOutput;
+        double graphNs = 0;
+        WorkRecord work{};
+    };
+    struct Cursor
+    {
+        uint64_t run = 0;
+        uint64_t generation = 0;
+        uint64_t position = 0;
+        bool operator==(const Cursor&) const = default;
+    };
+
+    struct Changes
+    {
+        Cursor cutoff;
+        Cursor next;
+        uint64_t earliest;
+        size_t written = 0;
+        bool stale = false;
+        bool gap = false;
+    };
+
+    struct Snapshot
+    {
+        Cursor cutoff;
+        // Definition metadata uses the same static strings as the registered definitions.
+        std::vector<Entry> dictionary;
+        std::vector<Sample> members;
+    };
+
+    enum class Refusal
+    {
+        None,
+        Invalid,
+        TooLarge,
+        Busy,
+        AllocationFailed
+    };
+    struct Frozen
+    {
+        std::shared_ptr<const Snapshot> data;
+        Refusal refusal = Refusal::None;
+        size_t required = 0;
+        size_t available = 0;
+    };
+
+    struct HistoryBudget
+    {
+        size_t history;
+        size_t pending;
+        size_t pins;
+        size_t changes;
+        size_t storageBytes;
+        size_t snapshotBytes;
+        size_t historyRecords;
+    };
+
+    // One host writer. Live references expire on the next mutation. Only a Frozen result
+    // can cross a reader boundary. Pending deliveries outlive eviction independently of pins.
+    class History
+    {
+    public:
+        History(uint64_t run, uint64_t generation, HistoryBudget budget,
+                std::span<const Entry> dictionary = {});
+        History(const History&) = delete;
+        History& operator=(const History&) = delete;
+        [[nodiscard]] Cursor Head() const noexcept { return {m_Run, m_Generation, m_Position}; }
+        [[nodiscard]] size_t Size() const noexcept { return m_Size; }
+        [[nodiscard]] size_t Pending() const noexcept { return m_Pending; }
+        [[nodiscard]] size_t PinsAvailable() const noexcept { return m_Budget.pins - m_Pins; }
+        [[nodiscard]] size_t Rejected() const noexcept { return m_Rejected; }
+        [[nodiscard]] Handle At(size_t index) const;
+        [[nodiscard]] const Sample* Find(Handle handle) const noexcept;
+        [[nodiscard]] std::optional<Handle> Append(const Sample& sample) noexcept;
+        bool DeliverGpu(Handle handle, bool output, const GpuRecord& record) noexcept;
+        bool DeliverWork(Handle handle, Submission origin, const WorkRecord& work) noexcept;
+        bool Present(Handle handle, Submission output, Presentation status) noexcept;
+        bool Hold(Handle handle) noexcept;
+        void Release(Handle handle) noexcept;
+        [[nodiscard]] Changes Read(Cursor after, std::span<Change> destination) const noexcept;
+        [[nodiscard]] Frozen Freeze(std::span<const Handle> selection) const;
+        [[nodiscard]] bool CanFreeze(size_t members) const noexcept
+        {
+            const size_t fixed = sizeof(Snapshot) + m_Dictionary.size() * sizeof(Entry);
+            const auto available = m_Budget.snapshotBytes - m_Retained->load();
+            return available >= fixed && members <= (available - fixed) / sizeof(Sample);
+        }
+        [[nodiscard]] Frozen Rebuild() const;
+
+    private:
+        friend class MeasurementWindow;
+        [[nodiscard]] std::shared_ptr<Snapshot> ReserveSnapshot(size_t count, Frozen& result) const;
+        struct Slot
+        {
+            Sample sample;
+            size_t pins = 0;
+            bool visible = false;
+        };
+        void Notify(Handle handle, ChangeKind kind) noexcept;
+        void Retire(Handle handle) noexcept;
+        void Settle(Handle handle, ChangeKind kind) noexcept;
+        bool Reject() noexcept;
+        uint64_t m_Run, m_Generation;
+        HistoryBudget m_Budget;
+        std::vector<Entry> m_Dictionary;
+        std::vector<Slot> m_Slots;
+        std::vector<size_t> m_Free;
+        std::vector<Handle> m_Ring;
+        std::vector<Change> m_Changes;
+        std::shared_ptr<std::atomic<size_t>> m_Retained;
+        uint64_t m_Position = 0, m_LastOperation = 0;
+        size_t m_First = 0, m_Size = 0, m_Records = 0, m_Pending = 0, m_Pins = 0, m_Rejected = 0;
+    };
+}
