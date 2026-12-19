@@ -838,6 +838,7 @@ namespace origo::sandbox
         {
             const auto view = s.inspection.Selected();
             const auto selected = s.panel.SelectedPass(view.scene.key);
+            const auto output = s.panel.SelectedPass(view.output.key);
             s.Emit({{"event", "profile-ui"},
                     {"run", s.ids.Run()},
                     {"height", s.panel.BottomHeight()},
@@ -846,6 +847,9 @@ namespace origo::sandbox
                     {"live", view.mode == ui::ProfileMode::Live},
                     {"retained", view.scene.plan != nullptr},
                     {"workload", view.sample ? view.sample->Workload() : std::string_view{}},
+                    {"outputPass", output ? Json(*output) : Json(nullptr)},
+                    {"point", view.scene.key.submission.point},
+                    {"outputPoint", view.output.key.submission.point},
                     {"pass", selected ? Json(*selected) : Json(nullptr)}});
         }
     }
@@ -858,6 +862,16 @@ namespace origo::sandbox
     void SandboxProfile::CancelInput()
     {
         m_State->panel.CancelInput();
+    }
+
+    float SandboxProfile::BottomHeight() const
+    {
+        return Visible() ? m_State->panel.BottomHeight() : 0.0f;
+    }
+
+    float SandboxProfile::CompactWidth() const
+    {
+        return m_State->panel.CompactWidth();
     }
 
     bool SandboxProfile::Visible() const

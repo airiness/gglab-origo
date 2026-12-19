@@ -286,9 +286,11 @@ the request with the last published operation. **Stop** keeps the history readab
 The separate **Inspect graphs** control enables continuous graph inspection and
 requests a GPU probe. The profiler can retain a single graph independently.
 
-Each summary row shows its source operation and age in operations. Click a row to
-hold its source, or use **Expand** to browse up to 1024 recent operations. The
-range shows the actual time covered. Toggle **Submission** / **Host Time** to
+Each summary row shows its source operation and age in operations. Left-click a row
+to hold its source. Right-click to expand the history and hold the highest available
+value on that track. The tooltip identifies the peak operation. **Expand** opens
+up to 1024 recent operations. The range shows the actual time covered.
+Toggle **Submission** / **Host Time** to
 see stalls. Hover to preview, release a left drag to hold, then step with the
 arrow keys. Zoom with the wheel, pan with the middle button and double-click to
 enlarge one track. Drag the top edge to resize. **Freeze** keeps the selected
@@ -401,6 +403,37 @@ Omit `--window` on a headless runner.
 python -B apps/viewer/tests/run_measurement.py --viewer $viewer --backend vulkan `
     --adapter $adapter --strict-validation --frames 300 --limits --window `
     --output build/measurement-check
+```
+
+### Profiler display comparison and report review
+
+With profiling and window support enabled, `--measure-display hidden|compact|expanded`
+runs the 1000 by 780 courtyard paused at time zero. Each process uses all-pass
+recording, the same scene tools area and the same held sample (the 60th operation).
+Leave the window untouched. The host records 120 warmup operations and 300 measured
+operations, then drains outstanding results before writing the samples. Graph
+retention, extra work observation and interactive diagnostics stay off.
+
+Use an idle Windows desktop, an explicit adapter and a fresh output directory.
+The comparison starts with five hidden pairs, then runs two balanced blocks.
+It checks scene inputs and submission coverage across processes. Inspect the raw
+logs, `noise.json` and `comparison.json` together. The intervals describe these
+blocks only.
+
+```powershell
+python -B apps/viewer/tests/run_display_comparison.py --viewer $viewer --backend vulkan `
+    --adapter $adapter --output build/display-vulkan
+```
+
+To review a real headless report, build `origo-viewer` with
+`ORIGO_BUILD_VIEWER_WINDOW=OFF` in a separate tree. Build `origo-measurement-review`
+in the window tree with testing enabled. The script validates a complete courtyard
+report with work, reverses its members and drives all 15 rank buttons in a test
+ImGui context. This test projects just the fields the shared review panel needs.
+
+```powershell
+python -B apps/viewer/tests/run_report_review.py --headless $headlessViewer `
+    --review $review --backend vulkan --adapter $adapter --output build/review-vulkan
 ```
 
 ### Offscreen courtyard regression

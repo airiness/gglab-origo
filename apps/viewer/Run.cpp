@@ -172,6 +172,15 @@ namespace origo::viewer
                     core::Require(options.captureImage.extension() == ".ppm",
                                   "capture image must end in .ppm");
                 }
+                else if (arg == "--measure-display")
+                {
+                    core::Require(options.view.displayMeasurement.empty() && ++i < argc,
+                                  "expected one --measure-display hidden|compact|expanded");
+                    options.view.displayMeasurement = argv[i];
+                    const auto mode = options.view.displayMeasurement;
+                    core::Require(mode == "hidden" || mode == "compact" || mode == "expanded",
+                                  "invalid display state");
+                }
                 else if (arg == "--profile-window")
                 {
                     core::Require(options.view.profile.empty() && ++i < argc,
@@ -250,6 +259,16 @@ namespace origo::viewer
             core::Require(options.action.has_value(),
                           "Viewer built without window support. Select an offscreen action.");
 #endif
+            if (!options.view.displayMeasurement.empty())
+            {
+                core::Require(
+                    !options.action && options.view.courtyard && !options.view.shot &&
+                        options.view.profile.empty() && !options.view.diagnostics &&
+                        !work.request && options.view.animationTime.value_or(0) == 0,
+                    "display measurement requires the default courtyard without extra diagnostics");
+                options.view.animationTime = 0;
+                options.view.profile = "all";
+            }
             core::Require(options.view.profile.empty() || !options.action,
                           "--profile-window requires a window");
             core::Require(!options.benchmark.mode.empty() ||
@@ -324,6 +343,8 @@ namespace origo::viewer
                        "       --animation-time <seconds> opens the courtyard paused at a "
                        "fixed pose\n"
                        "       --profile-window cpu|graph|all enables rolling history\n"
+                       "       --measure-display hidden|compact|expanded samples the fixed "
+                       "courtyard window\n"
                        "       --window-diagnostics logs window controls and submissions\n"
 #else
                        "       Offscreen build. An explicit action is required.\n"

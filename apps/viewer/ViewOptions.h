@@ -16,5 +16,6 @@ namespace origo::viewer
         std::optional<CourtyardShot> shot;
         WorkOptions work;
         std::string_view profile;
+        std::string_view displayMeasurement;
     };
 }

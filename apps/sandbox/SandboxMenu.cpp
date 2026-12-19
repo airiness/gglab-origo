@@ -117,7 +117,10 @@ namespace origo::sandbox
             ImGui::EndDisabled();
         }
 #if ORIGO_SANDBOX_PROFILING
-        ImGui::SameLine();
+        if (ImGui::GetWindowWidth() >= 400)
+        {
+            ImGui::SameLine();
+        }
         if (ImGui::Button("Profiler"))
         {
             if (!profile)

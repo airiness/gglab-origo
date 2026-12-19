@@ -6,6 +6,7 @@
 #include "ViewerScene.h"
 #include "WindowOutput.h"
 #if ORIGO_VIEWER_PROFILING
+#include "DisplayMeasurement.h"
 #include "ViewerMeasurement.h"
 #include "ViewerProfile.h"
 #include "WindowTiming.h"
@@ -104,6 +105,10 @@ namespace origo::viewer
                 if (!options.profile.empty())
                 {
                     CreateProfile(options.profile);
+                    if (!options.displayMeasurement.empty())
+                    {
+                        m_DisplayMeasurement.emplace(options.displayMeasurement, m_Profiler);
+                    }
                 }
 #endif
             }
@@ -121,6 +126,12 @@ namespace origo::viewer
                     while (Pump())
                     {
                         Tick();
+#if ORIGO_VIEWER_PROFILING
+                        if (m_DisplayMeasurement && m_DisplayMeasurement->Done())
+                        {
+                            break;
+                        }
+#endif
                         const auto timeout = m_Minimized && !m_Settling && !m_Output.IsPending()
                                                  ? std::nullopt
                                                  : std::optional{16u};
@@ -152,6 +163,12 @@ namespace origo::viewer
                 {
                     std::rethrow_exception(failure);
                 }
+#if ORIGO_VIEWER_PROFILING
+                if (m_DisplayMeasurement)
+                {
+                    m_DisplayMeasurement->Report(*m_Inspection);
+                }
+#endif
             }
 
         private:
@@ -518,8 +535,34 @@ namespace origo::viewer
                     m_Measurement.Observe(handle);
                     if (handle.key.operation)
                     {
+                        const auto start = m_Diagnostics && (recordScene || recordOutput)
+                                               ? Clock::now()
+                                               : Clock::time_point{};
                         m_Output.PublishGraphs(*m_Inspection, handle, *m_Latest, queue);
                         m_Inspection->FinishGraph(handle);
+                        if (m_Diagnostics && (recordScene || recordOutput))
+                        {
+                            const auto elapsed =
+                                std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
+                                                                                     start);
+                            const auto publication = m_Inspection->Preview(handle);
+                            const auto& retained =
+                                recordScene ? publication.scene : publication.output;
+                            Emit({{"event", "profile-graph"},
+                                  {"operation", handle.key.operation},
+                                  {"role", recordScene ? "scene" : "output"},
+                                  {"bytes", retained.requiredBytes},
+                                  {"publishNs", elapsed.count()},
+                                  {"graph", retained.plan && retained.recorded
+                                                ? DescribeGraph(*retained.plan, *retained.recorded)
+                                                : Json(nullptr)}});
+                        }
+                        if (m_DisplayMeasurement)
+                        {
+                            m_DisplayMeasurement->Observe(*m_Inspection, handle, m_Profiler,
+                                                          draws->TotalVtxCount,
+                                                          draws->TotalIdxCount);
+                        }
                     }
                 }
 #endif
@@ -940,8 +983,24 @@ namespace origo::viewer
                         result = m_Inspection->ResumeHold();
                         break;
                     case Kind::Freeze:
+                    {
+                        const auto start = m_Diagnostics ? Clock::now() : Clock::time_point{};
                         result = m_Inspection->Freeze();
+                        if (m_Diagnostics)
+                        {
+                            const auto elapsed =
+                                std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
+                                                                                     start);
+                            const auto selected = m_Inspection->Selected();
+                            Emit({{"event", "profile-freeze"},
+                                  {"operation", selected.handle.key.operation},
+                                  {"cutoff", selected.cutoff.position},
+                                  {"accepted", result.Accepted()},
+                                  {"copyNs", elapsed.count()},
+                                  {"bytes", result.required}});
+                        }
                         break;
+                    }
                     case Kind::RecordGraph:
                         if (m_Profile->Enabled())
                         {
@@ -988,6 +1047,15 @@ namespace origo::viewer
                         return index ? Json(*index) : Json(nullptr);
                     };
                     Emit({{"event", "profile-ui"},
+                          {"run", selected.handle.key.run},
+                          {"sceneNs", selected.sample && selected.sample->sceneGraph.state ==
+                                                             profiling::Availability::Available
+                                          ? Json(selected.sample->sceneGraph.graph.nanoseconds)
+                                          : Json(nullptr)},
+                          {"sequence", selected.sample ? selected.sample->sequence : 0},
+                          {"tracked", m_Profiler.TrackedPass()},
+                          {"popup", ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)},
+                          {"sceneRetained", selected.scene.plan != nullptr},
                           {"height", m_Profiler.BottomHeight()},
                           {"recording", m_Profile && m_Profile->Enabled()},
                           {"version", m_Profile ? m_Profile->Version() : 0},
@@ -1035,6 +1103,11 @@ namespace origo::viewer
                           {"eventWaitNs", host.eventWait.nanoseconds},
                           {"scenePoint", row.sceneGraph.id.point},
                           {"sceneGraph", row.sceneGraph.id.graph},
+                          {"sceneNs", row.sceneGraph.graph.nanoseconds},
+                          {"worldToView", row.worldToView},
+                          {"extent", {row.width, row.height}},
+                          {"fov", row.verticalFovRadians},
+                          {"sceneSubmission", row.sceneGraph.id.submission},
                           {"outputGraph", row.outputGraph.id.graph},
                           {"scenePassCount", row.sceneGraph.count},
                           {"outputPassCount", row.outputGraph.count},
@@ -1052,6 +1125,8 @@ namespace origo::viewer
                           {"pending", row.Pending()}});
                 }
                 Emit({{"event", "profile-settlement"},
+                      {"rejected", history.Rejected()},
+                      {"run", history.Head().run},
                       {"retained", history.Size()},
                       {"pending", history.Pending()},
                       {"changes", history.Head().position}});
@@ -1079,6 +1154,10 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                 DrawProfiler();
                 toolsHeight -= m_Profiler.BottomHeight();
+                if (m_DisplayMeasurement)
+                {
+                    toolsHeight = DisplayMeasurement::kToolHeight;
+                }
 #endif
                 ImGui::SetNextWindowPos({12, 12});
                 ImGui::SetNextWindowSize(
@@ -1768,6 +1847,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
             std::unique_ptr<ViewerProfile> m_Profile;
             ViewerMeasurement m_Measurement;
+            std::optional<DisplayMeasurement> m_DisplayMeasurement;
             bool m_ShowMeasure = false;
             bool m_OpenMeasure = false;
             std::optional<devtools::ProfileInspection> m_Inspection;
@@ -1825,7 +1905,8 @@ namespace origo::viewer
         const auto extent = options.shot ? platform::ClientExtent{kCourtyardShotExtent.width,
                                                                   kCourtyardShotExtent.height}
                                          : kInitialExtent;
-        return {L"OrigoViewerWindow", L"Origo Viewer", extent, options.diagnostics};
+        return {L"OrigoViewerWindow", L"Origo Viewer", extent,
+                options.diagnostics || !options.displayMeasurement.empty()};
     }
 
     void RunWindow(app::Window& window, rhi::Surface& surface, rhi::Device& device,

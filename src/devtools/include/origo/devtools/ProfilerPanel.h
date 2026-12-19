@@ -3,6 +3,7 @@
 #include <origo/devtools/ProfileInspection.h>
 
 #include <functional>
+#include <string_view>
 
 namespace origo::devtools
 {
@@ -45,6 +46,8 @@ namespace origo::devtools
         void Show(ProfilerDisplay display);
         [[nodiscard]] ProfilerDisplay Display() const;
         [[nodiscard]] float BottomHeight() const;
+        [[nodiscard]] float CompactWidth() const;
+        [[nodiscard]] std::string_view TrackedPass() const;
         [[nodiscard]] std::optional<size_t> SelectedPass(ProfileGraphKey graph) const;
         [[nodiscard]] bool Contains(float x, float y) const;
         void CancelInput();

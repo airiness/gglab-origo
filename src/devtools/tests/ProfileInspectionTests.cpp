@@ -122,7 +122,10 @@ namespace
                     host.Selected().handle == b,
                 "A refused freeze displaced Hold");
         external = {};
-        Require(host.Freeze().Accepted(), "Last reader did not release snapshot storage");
+        const auto restored = host.Freeze();
+        Require(restored.Accepted() && restored.required == budget.snapshotBytes &&
+                    restored.available == budget.snapshotBytes && !history.SnapshotBytesAvailable(),
+                "Freeze did not report the original charge after releasing the last reader");
         const auto cursor = history.Head();
         for (uint64_t i = 3; i <= 6; ++i)
         {

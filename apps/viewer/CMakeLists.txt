@@ -38,15 +38,15 @@ if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
     target_sources(origo-viewer-runtime PRIVATE ViewerProfile.cpp ViewerProfile.h ProfileExport.cpp ProfileExport.h)
     target_link_libraries(origo-viewer-runtime PRIVATE origo::profiling origo::measurement_report origo::graph_profile)
     if(ORIGO_BUILD_VIEWER_WINDOW)
-        target_sources(origo-viewer-runtime PRIVATE ViewerMeasurement.cpp ViewerMeasurement.h)
+        target_sources(origo-viewer-runtime PRIVATE DisplayMeasurement.cpp DisplayMeasurement.h ViewerMeasurement.cpp ViewerMeasurement.h)
         target_link_libraries(origo-viewer-runtime PRIVATE origo::profiler_panel)
     else()
-        origo_exclude_sources(ViewerMeasurement.cpp ViewerMeasurement.h)
+        origo_exclude_sources(DisplayMeasurement.cpp DisplayMeasurement.h ViewerMeasurement.cpp ViewerMeasurement.h)
     endif()
     target_compile_definitions(origo-viewer-runtime PRIVATE ORIGO_VIEWER_PROFILING=1)
 else()
     origo_exclude_sources(ViewerProfile.cpp ViewerProfile.h ProfileExport.cpp ProfileExport.h)
-    origo_exclude_sources(ViewerMeasurement.cpp ViewerMeasurement.h)
+    origo_exclude_sources(DisplayMeasurement.cpp DisplayMeasurement.h ViewerMeasurement.cpp ViewerMeasurement.h)
     target_compile_definitions(origo-viewer-runtime PRIVATE ORIGO_VIEWER_PROFILING=0 ORIGO_DISABLE_PROFILING)
 endif()
 add_library(origo::viewer ALIAS origo-viewer-runtime)
@@ -119,7 +119,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
             COMMAND "${CMAKE_CTEST_COMMAND}" -C "$<CONFIG>" --output-on-failure --no-tests=error
                 -R "^origo-viewer-measurement-"
             DEPENDS origo-viewer origo-measurement-reports
-            SOURCES tests/run_measurement.py
+            SOURCES tests/run_measurement.py tests/run_display_comparison.py
             VERBATIM)
         set_property(TARGET origo-viewer-measurement-tests PROPERTY FOLDER "Tests/Viewer")
         origo_source_tree(origo-viewer-measurement-tests .)
@@ -234,6 +234,18 @@ if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARG
         PROPERTIES LABELS "core;viewer" TIMEOUT 15)
 else()
     origo_exclude_sources(tests/WindowOutputTests.cpp)
+endif()
+
+if(ORIGO_BUILD_VIEWER_WINDOW AND TARGET origo_profiler_panel AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING
+    AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(origo-measurement-review tests/ReviewMeasurement.cpp tests/run_report_review.py)
+    target_link_libraries(origo-measurement-review PRIVATE origo::profiler_panel origo::core
+        origo_imgui nlohmann_json::nlohmann_json)
+    origo_set_msvc_options(origo-measurement-review)
+    set_property(TARGET origo-measurement-review PROPERTY FOLDER "Tests/Viewer")
+    origo_source_tree(origo-measurement-review .)
+else()
+    origo_exclude_sources(tests/ReviewMeasurement.cpp)
 endif()
 
 if(ORIGO_BUILD_VIEWER_WINDOW AND WIN32 AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)

@@ -254,7 +254,14 @@ namespace
         ProfileInspection reader(records, {});
         for (size_t i = 1; i <= 12; ++i)
         {
-            Require(records.Append(Frame(i)).has_value(), "Append failed");
+            auto sample = Frame(i);
+            if (i == 4)
+            {
+                sample.host->intervalNs = 500'000'000;
+                sample.host->eventWait = {1, 400'000'000};
+                sample.scopes.front().end = 100;
+            }
+            Require(records.Append(sample).has_value(), "Append failed");
         }
         ImGui::CreateContext();
         auto& io = ImGui::GetIO();
@@ -277,6 +284,16 @@ namespace
         Require(panel.Contains(900, 50) && !panel.Contains(500, 700) && !panel.BottomHeight(),
                 "Invalid compact bounds");
         io.AddMousePosEvent(745, 110);
+        frame();
+        io.AddMouseButtonEvent(1, true);
+        const auto peak = frame();
+        Require(peak.kind == Kind::Hold && peak.handle == records.At(3) &&
+                    panel.Display() == ProfilerDisplay::Expanded,
+                "Right-click missed the earlier high point");
+        io.AddMouseButtonEvent(1, false);
+        frame();
+        panel.Show(ProfilerDisplay::Compact);
+        frame();
         frame();
         io.AddMouseButtonEvent(0, true);
         const auto pressed = frame();

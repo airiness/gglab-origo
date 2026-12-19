@@ -467,7 +467,7 @@ namespace origo::devtools
         frozen.cutoff = m_Frozen.m_Snapshot->cutoff;
         frozen.sample = &m_Frozen.m_Snapshot->members.front();
         frozen.definitions = m_Frozen.m_Snapshot->dictionary;
-        return {};
+        return {snapshot.refusal, snapshot.required, snapshot.available};
     }
 
     SelectionResult ProfileInspection::ResumeHold() noexcept

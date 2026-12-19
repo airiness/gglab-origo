@@ -29,6 +29,8 @@ namespace origo::sandbox
         [[nodiscard]] const profiling::Sample* LastOperation() const;
         void CancelInput();
         [[nodiscard]] bool Visible() const;
+        [[nodiscard]] float BottomHeight() const;
+        [[nodiscard]] float CompactWidth() const;
         [[nodiscard]] bool Pending() const;
         static uint64_t NowNs();
 

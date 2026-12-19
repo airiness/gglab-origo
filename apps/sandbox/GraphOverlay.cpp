@@ -11,6 +11,7 @@
 #include <origo/app/ImGuiInput.h>
 #include <origo/rhi/RhiError.h>
 
+#include <algorithm>
 #include <iostream>
 #include <utility>
 
@@ -112,8 +113,16 @@ namespace origo::sandbox
         ImGui::NewFrame();
         ImGui::SetNextWindowPos({static_cast<float>(kMenu.x), static_cast<float>(kMenu.y)},
                                 ImGuiCond_Always);
-        ImGui::SetNextWindowSize(
-            {static_cast<float>(kMenu.width), static_cast<float>(kMenu.height)}, ImGuiCond_Always);
+        ImVec2 size{static_cast<float>(kMenu.width), static_cast<float>(kMenu.height)};
+#if ORIGO_SANDBOX_PROFILING
+        if (profile && profile->Visible())
+        {
+            size.x =
+                std::clamp(io.DisplaySize.x - profile->CompactWidth() - 2 * kMenu.x, 1.0f, size.x);
+            size.y = std::clamp(io.DisplaySize.y - profile->BottomHeight() - kMenu.y, 1.0f, size.y);
+        }
+#endif
+        ImGui::SetNextWindowSize(size, ImGuiCond_Always);
         if (ImGui::Begin("Sandbox", nullptr,
                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
                              ImGuiWindowFlags_NoCollapse))

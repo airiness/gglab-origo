@@ -84,7 +84,7 @@ namespace origo::devtools
         }
 
         void Describe(const ProfileInspection& reader, const ProfilerHistory& history,
-                      const ProfilePoint& point)
+                      const ProfilePoint& point, size_t peak = kAbsent)
         {
             const auto view = reader.Preview(point.handle);
             if (!view.sample)
@@ -93,6 +93,11 @@ namespace origo::devtools
             }
             const auto& sample = *view.sample;
             ImGui::BeginTooltip();
+            if (peak != kAbsent)
+            {
+                ImGui::TextDisabled("Right-click to hold peak #%llu",
+                                    history.At(peak).handle.key.operation);
+            }
             ImGui::Text("Operation #%llu   step %llu   config %llu", sample.key.operation,
                         sample.step, sample.configuration);
             if (sample.workload.front())
@@ -211,6 +216,16 @@ namespace origo::devtools
                 ImGui::SetCursorScreenPos({start.x, y});
                 ImGui::PushID(static_cast<int>(t));
                 const bool clicked = ImGui::InvisibleButton("summary", {width, height});
+                const auto peak = history.Summary().tracks[t].high;
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && peak != kAbsent)
+                {
+                    const auto& high = history.At(peak);
+                    display = ProfilerDisplay::Expanded;
+                    action = {Kind::Hold, high.handle};
+                    requestedHandle = high.handle;
+                    requestedTrack = t;
+                    ResetView();
+                }
                 if (ImGui::IsItemActivated())
                 {
                     pressedRow = row.handle;
@@ -228,7 +243,7 @@ namespace origo::devtools
                     draw->AddRectFilled({start.x, y}, {start.x + width, y + height},
                                         IM_COL32(60, 76, 91, 180));
                     action.preview = row.handle;
-                    Describe(reader, history, row);
+                    Describe(reader, history, row, peak);
                 }
                 ImGui::PopID();
                 const float baseline = y + (height - ImGui::GetFontSize()) * 0.5f;
@@ -604,6 +619,17 @@ namespace origo::devtools
         return m_State->details.Selected(graph);
     }
 
+    float ProfilerPanel::CompactWidth() const
+    {
+        return m_State->display == ProfilerDisplay::Compact ? kSummaryWidth + kMargin : 0.0f;
+    }
+
+    std::string_view ProfilerPanel::TrackedPass() const
+    {
+        const auto& target = m_State->history.Target();
+        return target ? std::string_view(target->name) : std::string_view{};
+    }
+
     bool ProfilerPanel::Contains(float x, float y) const
     {
         const auto& s = *m_State;
@@ -672,7 +698,7 @@ namespace origo::devtools
         }
         else
         {
-            const float width = std::min(kSummaryWidth, screen.x - 2 * kMargin);
+            const float width = std::max(1.0f, std::min(kSummaryWidth, screen.x - 2 * kMargin));
             s.origin = {screen.x - width - kMargin, kMargin};
             s.size = {width, std::min(screen.y - 2 * kMargin,
                                       reader && !s.history.Empty() ? 280.0f : 114.0f)};
