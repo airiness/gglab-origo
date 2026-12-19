@@ -2,6 +2,9 @@
 
 #include <origo/app/WindowSubmission.h>
 #include <origo/render/SceneSession.h>
+#if ORIGO_VIEWER_PROFILING
+#include <origo/devtools/ProfileInspection.h>
+#endif
 
 #include <functional>
 #include <memory>
@@ -42,6 +45,11 @@ namespace origo::viewer
                     rendergraph::ExecutionObservation* execution = nullptr,
                     rendergraph::TimingRequest* timing = nullptr);
         void Settle();
+#if ORIGO_VIEWER_PROFILING
+        void PublishGraphs(devtools::ProfileInspection& inspection, profiling::Handle handle,
+                           const render::ScenePublishReceipt& scene,
+                           const rhi::Queue& queue) const noexcept;
+#endif
         [[nodiscard]] bool IsPending() const { return m_Submission.IsPending(); }
         [[nodiscard]] bool NeedsRebuild() const { return m_Submission.NeedsRebuild(); }
         void RequestRebuild() { m_Submission.RequestRebuild(); }
@@ -58,7 +66,7 @@ namespace origo::viewer
         app::WindowSubmission m_Submission;
         Report m_Report;
         std::optional<render::SceneColor> m_Color;
-        std::unique_ptr<OutputSubmission> m_Last;
+        std::shared_ptr<OutputSubmission> m_Last;
         std::optional<uint64_t> m_SceneSequenceWithoutOutput;
         std::optional<rhi::AcquireStatus> m_AcquireStatus;
     };

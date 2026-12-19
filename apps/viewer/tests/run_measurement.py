@@ -377,6 +377,11 @@ def check_window(base, env, root, args):
                 and row["colorRevision"] == (publication["colorRevision"] if output else 0),
                 "window profile lost the producer or work association")
     require(any(r["sceneTimed"] and r["outputTimed"] for r in observed), "no timed output pair")
+    last_pair = next(row for row in reversed(observed) if row["outputPoint"])
+    require(last_pair["sceneGraphRetained"] and last_pair["outputGraphRetained"]
+            and last_pair["sceneGraphBytes"] > 0 and last_pair["outputGraphBytes"] > 0
+            and sum(row["sceneGraphRetained"] + row["outputGraphRetained"] for row in rows) <= 8,
+            "graph retention lost the latest pair or exceeded its slot budget")
     print("Window minimized, restored and closed with", len(rows), "settled records")
 
 

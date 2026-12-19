@@ -61,7 +61,9 @@ namespace origo::viewer
                            work->sequence == publication.sequence &&
                            work->colorRevision == view.color.GetContentRevision() && !work->point),
                       "Work observation names a different Scene Color");
-        auto pending = std::make_unique<OutputSubmission>(
+        // Prepare shared ownership before enqueue. Readers alias only the immutable graph
+        // and run, even if presentation is retried or the next output replaces m_Last.
+        auto pending = std::make_shared<OutputSubmission>(
             OutputSubmission{publication.sceneId,
                              publication.revision,
                              publication.sequence,
@@ -102,6 +104,57 @@ namespace origo::viewer
         m_SceneSequenceWithoutOutput.reset();
         Settle();
     }
+
+#if ORIGO_VIEWER_PROFILING
+    void WindowOutput::PublishGraphs(devtools::ProfileInspection& inspection,
+                                     profiling::Handle handle,
+                                     const render::ScenePublishReceipt& scene,
+                                     const rhi::Queue& queue) const noexcept
+    {
+        const auto view = inspection.Preview(handle);
+        if (!view.sample || view.sample->scene != scene.sceneId ||
+            view.sample->sequence != scene.sequence || !queue.Owns(scene.point) ||
+            view.scene.key.submission.point != scene.point.GetValue())
+        {
+            return;
+        }
+        const auto publish = [&](devtools::ProfileGraphKey key, devtools::GraphSource source)
+        {
+            if (source.recorded &&
+                (!source.recorded->point || !queue.Owns(*source.recorded->point) ||
+                 source.recorded->point->GetValue() != key.submission.point))
+            {
+                source = {};
+            }
+            static_cast<void>(inspection.Publish(handle, key, std::move(source)));
+        };
+        if (!std::holds_alternative<std::monostate>(scene.graphDiagnostics))
+        {
+            const auto* graph = std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+                &scene.graphDiagnostics);
+            if (graph && *graph)
+            {
+                publish(view.scene.key, {{*graph, &(*graph)->graph},
+                                         {*graph, &(*graph)->run},
+                                         sizeof(render::SceneGraphDiagnostics)});
+            }
+            else
+            {
+                publish(view.scene.key, {});
+            }
+        }
+        if (view.output.key.submission.point && m_Last && m_Last->graph &&
+            m_Last->scene == scene.sceneId && m_Last->sceneSequence == scene.sequence &&
+            queue.Owns(m_Last->point) && queue.Owns(m_Last->scenePoint) &&
+            m_Last->point.GetValue() == view.output.key.submission.point &&
+            m_Last->scenePoint.GetValue() == view.sample->producerPoint &&
+            m_Last->colorRevision == view.sample->producerColor)
+        {
+            publish(view.output.key,
+                    {{m_Last, &*m_Last->graph}, {m_Last, &m_Last->run}, sizeof(OutputSubmission)});
+        }
+    }
+#endif
 
     void WindowOutput::Settle()
     {

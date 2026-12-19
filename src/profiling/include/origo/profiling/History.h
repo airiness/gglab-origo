@@ -264,6 +264,8 @@ namespace origo::profiling
         History& operator=(const History&) = delete;
         [[nodiscard]] Cursor Head() const noexcept { return {m_Run, m_Generation, m_Position}; }
         [[nodiscard]] size_t Size() const noexcept { return m_Size; }
+        [[nodiscard]] size_t SlotCount() const noexcept { return m_Slots.size(); }
+        [[nodiscard]] std::span<const Entry> Definitions() const noexcept { return m_Dictionary; }
         [[nodiscard]] size_t Pending() const noexcept { return m_Pending; }
         [[nodiscard]] size_t PinsAvailable() const noexcept { return m_Budget.pins - m_Pins; }
         [[nodiscard]] size_t Rejected() const noexcept { return m_Rejected; }
@@ -274,6 +276,8 @@ namespace origo::profiling
         bool DeliverWork(Handle handle, Submission origin, const WorkRecord& work) noexcept;
         bool Present(Handle handle, Submission output, Presentation status) noexcept;
         bool Hold(Handle handle) noexcept;
+        // Transfer one owned pin even when a measurement has reserved all remaining pins.
+        bool ReplaceHold(Handle held, Handle next) noexcept;
         void Release(Handle handle) noexcept;
         [[nodiscard]] Changes Read(Cursor after, std::span<Change> destination) const noexcept;
         [[nodiscard]] Frozen Freeze(std::span<const Handle> selection) const;

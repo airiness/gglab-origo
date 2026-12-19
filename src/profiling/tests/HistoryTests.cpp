@@ -357,6 +357,28 @@ namespace
         MeasurementWindow again(history, {shortSnapshot ? 1u : plan.members, 0, 2, 10});
     }
 
+    void CheckPinTransfer()
+    {
+        auto budget = kBudget;
+        budget.history = 1;
+        History history(kRun, kGeneration, budget);
+        const auto old = history.Append(Frame(1)).value();
+        Require(history.Hold(old), "Initial Hold failed");
+        MeasurementWindow window(history, {1, 0, 1, 10});
+        const auto next = history.Append(Frame(2)).value();
+        auto stale = next;
+        ++stale.key.dictionary;
+        Require(!history.PinsAvailable() && !history.ReplaceHold(old, stale) && history.Find(old) &&
+                    history.ReplaceHold(old, next) && !history.Find(old) &&
+                    !history.PinsAvailable(),
+                "Selection transfer lost its reserved pin");
+        window.Observe(next);
+        history.Release(next);
+        Require(history.PinsAvailable() == 1 && window.Collect(1) &&
+                    history.PinsAvailable() == budget.pins,
+                "Transferring Hold displaced a measurement member");
+    }
+
     void CheckAnchors()
     {
         History history(kRun, kGeneration, kBudget);
@@ -387,6 +409,7 @@ try
     CheckWindow();
     CheckCutoff();
     CheckReservations();
+    CheckPinTransfer();
     for (bool holdFirst : {true, false})
     {
         CheckReaderCompetition(holdFirst, 3);

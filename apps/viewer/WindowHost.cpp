@@ -100,6 +100,9 @@ namespace origo::viewer
                 {
                     m_Profile = std::make_unique<ViewerProfile>(device, m_Scene.GetScene(),
                                                                 *m_Session, options.profile);
+                    // Four scene/output pairs, independent of timing pages and numeric history.
+                    constexpr devtools::GraphBudget kGraphBudget{8, 8 * 1024 * 1024};
+                    m_Inspection.emplace(m_Profile->Records(), kGraphBudget);
                 }
 #endif
             }
@@ -429,7 +432,11 @@ namespace origo::viewer
                                         : output->presentation
                                             ? ViewerProfile::Describe(*output->presentation)
                                             : profiling::Presentation::Pending;
-                    static_cast<void>(m_Profile->Finish(status));
+                    const auto handle = m_Profile->Finish(status);
+                    if (handle.key.operation)
+                    {
+                        m_Output.PublishGraphs(*m_Inspection, handle, *m_Latest, queue);
+                    }
                 }
 #endif
                 if (submittedOutput)
@@ -637,7 +644,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                                 if (m_Profile && m_Diagnostics)
                                 {
-                                    ReportProfile(m_Profile->Records());
+                                    ReportProfile(*m_Inspection);
                                 }
 #endif
                                 m_Session.reset();
@@ -673,12 +680,14 @@ namespace origo::viewer
             }
 
 #if ORIGO_VIEWER_PROFILING
-            static void ReportProfile(const profiling::History& history)
+            static void ReportProfile(const devtools::ProfileInspection& inspection)
             {
                 using State = profiling::Availability;
+                const auto& history = inspection.Records();
                 for (size_t i = 0; i < history.Size(); ++i)
                 {
-                    const auto& row = *history.Find(history.At(i));
+                    const auto view = inspection.Preview(history.At(i));
+                    const auto& row = *view.sample;
                     const auto& host = row.host.value();
                     Emit({{"event", "window-profile"},
                           {"sequence", row.sequence},
@@ -697,6 +706,10 @@ namespace origo::viewer
                           {"eventWaits", host.eventWait.calls},
                           {"eventWaitNs", host.eventWait.nanoseconds},
                           {"scenePoint", row.sceneGraph.id.point},
+                          {"sceneGraphRetained", view.scene.plan != nullptr},
+                          {"outputGraphRetained", view.output.plan != nullptr},
+                          {"sceneGraphBytes", view.scene.requiredBytes},
+                          {"outputGraphBytes", view.output.requiredBytes},
                           {"outputPoint", row.outputGraph.id.point},
                           {"producerPoint", row.producerPoint},
                           {"colorRevision", row.producerColor},
@@ -1404,6 +1417,7 @@ namespace origo::viewer
             std::unique_ptr<render::SceneSession> m_Session;
 #if ORIGO_VIEWER_PROFILING
             std::unique_ptr<ViewerProfile> m_Profile;
+            std::optional<devtools::ProfileInspection> m_Inspection;
             WindowTiming m_Timing;
 #endif
             std::optional<render::GeometryWorkRequest> m_Work;

@@ -29,6 +29,14 @@ namespace origo::rhi::test
         std::vector<RecordedDescriptor> descriptors;
     };
 
+    struct ObservationCounts
+    {
+        size_t queries, waits, maps, submissions;
+        size_t pageCreations, timestampReads;
+        size_t livePages, liveBuffers, liveTextures, liveDescriptors, liveCommandStorage;
+        bool operator==(const ObservationCounts&) const = default;
+    };
+
     // Keeps the scripted backend alive while the public device and its children are in use.
     class TestDevice
     {
@@ -62,6 +70,7 @@ namespace origo::rhi::test
         void SetTimestampValidBits(uint32_t bits);
         void SetAfterSubmit(void (*callback)());
         [[nodiscard]] std::string GetCommandTrace() const;
+        [[nodiscard]] ObservationCounts GetObservationCounts() const;
         void FailNextReset(RhiErrorKind kind = RhiErrorKind::Backend);
         void FailNextSubmit(RhiErrorKind fault);
         void FailNextWrite(RhiErrorKind fault);

@@ -18,7 +18,6 @@ namespace origo::viewer
         using core::Require;
         constexpr uint32_t kMarkers = 2 * (1 + p::kMaxTimedPasses);
         constexpr size_t kTimingPages = 2 * kFrameSlots;
-        constexpr size_t kHistoryGroups = 32;
         constexpr size_t kChangeCapacity = 256;
         constexpr size_t kRecordsPerGroup =
             1 + p::kMaxScopes + p::kMaxCounters + 2 * p::kMaxTimedPasses + 3;
@@ -156,11 +155,11 @@ namespace origo::viewer
 
     ViewerProfile::ViewerProfile(rhi::Device& device, render::RenderScene& scene,
                                  render::SceneSession& session, std::string_view mode,
-                                 size_t members, size_t budgetBytes)
+                                 size_t members, size_t budgetBytes, uint32_t historyGroups)
         : m_Queue(device.GetGraphicsQueue()), m_Scene(scene),
           m_History(m_Writer.Run(), 1,
-                    {kHistoryGroups, kOutstanding, RetentionPins(members), kChangeCapacity,
-                     budgetBytes / 2, budgetBytes / 2, kHistoryGroups * kRecordsPerGroup},
+                    {historyGroups, kOutstanding, RetentionPins(members), kChangeCapacity,
+                     budgetBytes / 2, budgetBytes / 2, historyGroups * kRecordsPerGroup},
                     m_Writer.Definitions()),
           m_Timings(device, {kTimingPages, kMarkers, kTimingPages * kMarkers * sizeof(uint64_t),
                              kTimingPages}),

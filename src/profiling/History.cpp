@@ -243,6 +243,21 @@ namespace origo::profiling
         return true;
     }
 
+    bool History::ReplaceHold(Handle held, Handle next) noexcept
+    {
+        if (!Find(held) || !m_Slots[held.slot].pins || !Find(next))
+        {
+            return Reject();
+        }
+        if (held != next)
+        {
+            ++m_Slots[next.slot].pins;
+            --m_Slots[held.slot].pins;
+            Retire(held);
+        }
+        return true;
+    }
+
     void History::Release(Handle handle) noexcept
     {
         if (Find(handle) && m_Slots[handle.slot].pins)

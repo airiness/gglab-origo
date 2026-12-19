@@ -276,6 +276,13 @@ start, including pauses and retries. The first interval is null. Poll, presentat
 retries, frame slot queries and explicit event waits accumulate separately until
 the next start. A busy slot increments `frameNotReady` without starting an operation.
 
+The window keeps up to eight existing graph records within an independent 8 MiB
+payload budget. `sceneGraphRetained` and `outputGraphRetained` indicate which plans
+and recordings remain available at shutdown. The corresponding `*GraphBytes` fields
+give the admission charge. Reading history never requests diagnostics or issues a
+probe. A missing graph leaves its original timing and submission identity available.
+The UI-independent selection test is `origo-devtools-profile-inspection`.
+
 The following check compares the four offscreen modes, exercises deadline,
 budget and file errors, then minimizes, restores and closes a fixed-shot window.
 Omit `--window` on a headless runner.

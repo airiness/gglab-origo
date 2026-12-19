@@ -14,9 +14,11 @@ namespace origo::viewer
     {
     public:
         static constexpr size_t kWindowMembers = 300;
+        static constexpr uint32_t kHistoryGroups = 32;
         ViewerProfile(rhi::Device& device, render::RenderScene& scene,
                       render::SceneSession& session, std::string_view mode,
-                      size_t members = kWindowMembers, size_t budgetBytes = kDefaultBudget);
+                      size_t members = kWindowMembers, size_t budgetBytes = kDefaultBudget,
+                      uint32_t historyGroups = kHistoryGroups);
         ~ViewerProfile();
         static constexpr size_t kDefaultBudget = 64 * 1024 * 1024;
         void Select(std::string_view mode);

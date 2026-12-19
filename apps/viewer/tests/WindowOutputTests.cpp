@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
+#include <utility>
 
 namespace origo::viewer
 {
@@ -310,8 +311,12 @@ namespace origo::viewer
                         const auto& source = *output.GetLastSubmission();
                         profile->Imported(source.scenePoint, source.colorRevision);
                     }
-                    static_cast<void>(profile->Finish(skip ? profiling::Presentation::NoOutput
-                                                           : profiling::Presentation::Presented));
+                    const auto handle = profile->Finish(skip ? profiling::Presentation::NoOutput
+                                                             : profiling::Presentation::Presented);
+                    if (inspection && handle.key.operation)
+                    {
+                        output.PublishGraphs(*inspection, handle, result.receipt, queue);
+                    }
                 }
 #endif
                 if (skip)
@@ -373,6 +378,7 @@ namespace origo::viewer
             WorkHistory history;
 #if ORIGO_VIEWER_PROFILING
             std::unique_ptr<ViewerProfile> profile;
+            std::optional<devtools::ProfileInspection> inspection;
             WindowTiming timingHistory;
 #endif
 
@@ -624,11 +630,20 @@ namespace origo::viewer
         {
             ObservationSequence run(shaders);
 #if ORIGO_VIEWER_PROFILING
-            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(),
-                                                          *run.session, "graph");
+            // Only one visible operation. C must evict B before its work arrives.
+            run.profile =
+                std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), *run.session,
+                                                "graph", 0, ViewerProfile::kDefaultBudget, 1);
             auto& records = run.profile->Records();
+            auto& selection =
+                run.inspection.emplace(records, devtools::GraphBudget{3, 8 * 1024 * 1024});
 #endif
             const auto a = run.Submit(CourtyardShot::Overview, Status::Submitted);
+#if ORIGO_VIEWER_PROFILING
+            Require(selection.Freeze().Accepted(), "Failed to retain A");
+            const auto first = selection.Snapshot();
+            selection.Live();
+#endif
             const auto b = run.Submit(CourtyardShot::Reverse, Status::Submitted, true);
             CheckOutput(run.output, a.receipt, a.output.colorRevision);
             Require(a.receipt.sceneId == b.receipt.sceneId &&
@@ -640,15 +655,41 @@ namespace origo::viewer
             run.fixture.Complete(*a.output.point);
 #if ORIGO_VIEWER_PROFILING
             run.profile->CollectGpu();
-            const auto held = records.At(1);
-            Require(records.Hold(held), "Could not pin B");
-            const auto early = records.Freeze(std::span{&held, 1});
+            const auto held = records.At(0);
+            Require(selection.Hold(held).Accepted() && selection.Freeze().Accepted() &&
+                        selection.Selected().scene.recorded &&
+                        selection.Selected().output.state == devtools::GraphRetention::NoSubmission,
+                    "Acquire skip borrowed A's graph");
+            const auto early = selection.Snapshot();
 #endif
             constexpr size_t kAmber = 4;
             Require(run.scene.Select(run.scene.GetInstances()[kAmber].id) &&
                         !run.scene.SetSelectedRasterEnabled(false),
                     "Hide six Amber sections");
             const auto c = run.Submit(CourtyardShot::Reverse, Status::BudgetFull);
+#if ORIGO_VIEWER_PROFILING
+            const auto& reader = std::as_const(selection);
+            const auto head = records.Head();
+            const auto trace = run.fixture.GetCommandTrace();
+            const auto attempts = run.fixture.GetSubmitAttempts();
+            const auto waits = run.fixture.GetWaitAttempts();
+            std::array<profiling::Change, 8> changes{};
+            const auto delta = reader.Read(early.View().cutoff, changes);
+            const auto original = first.View();
+            Require(
+                records.Size() == 1 && records.At(0) != held && records.Find(held) &&
+                    delta.page.written && !delta.page.gap &&
+                    reader.Preview(records.At(0)).sample->sequence == c.receipt.sequence &&
+                    reader.Selected().handle == held && original.output.recorded &&
+                    original.output.recorded->point->GetValue() == a.output.point->GetValue() &&
+                    original.scene.recorded->point->GetValue() == a.receipt.point.GetValue() &&
+                    early.View().scene.recorded->point->GetValue() == b.receipt.point.GetValue() &&
+                    reader.Preview(records.At(0)).output.state == devtools::GraphRetention::Busy &&
+                    records.Head() == head && run.fixture.GetCommandTrace() == trace &&
+                    run.fixture.GetSubmitAttempts() == attempts &&
+                    run.fixture.GetWaitAttempts() == waits,
+                "Reader changed the producer or lost an evicted execution");
+#endif
             Require(c.receipt.revision > b.receipt.revision &&
                         c.receipt.sequence == b.receipt.sequence + 1 &&
                         c.output.colorRevision != a.output.colorRevision &&
@@ -659,16 +700,23 @@ namespace origo::viewer
             const auto delivered = run.Poll();
             run.CheckLatest(b, 25);
 #if ORIGO_VIEWER_PROFILING
-            const auto& earlier = early.data->members.front();
-            const auto& late = *records.Find(held);
+            Require(selection.Selected().sample->Pending() && selection.ResumeHold().Accepted(),
+                    "Late delivery rewrote the frozen view");
+            const auto& earlier = *early.View().sample;
+            const auto& late = *selection.Selected().sample;
             Require(earlier.work.state == profiling::Availability::Pending &&
+                        earlier.sceneGraph.state == profiling::Availability::Pending &&
+                        late.sceneGraph.state == profiling::Availability::Available &&
                         late.work.state == profiling::Availability::Available &&
                         late.work.requested == 25 && late.revision == b.receipt.revision &&
                         late.revision != c.receipt.revision &&
-                        records.Find(records.At(2))->work.state ==
+                        records.Find(records.At(0))->work.state ==
                             profiling::Availability::BudgetFull,
                     "An edited camera replaced frozen work");
-            records.Release(held);
+            selection.Live();
+            Require(!records.Find(held) &&
+                        selection.Selected().sample->sequence == c.receipt.sequence,
+                    "Leaving Hold retained an evicted sample");
 #endif
             Require(!run.history.PendingCount() && !delivered.geometryWorkPending &&
                         run.fixture.GetMapAttempts() == 8 &&
@@ -802,6 +850,80 @@ namespace origo::viewer
                         !resumed->poll.calls && !resumed->eventWait.calls &&
                         !resumed->presentRetry.calls && run.session->Close().canDestroy,
                     "Host time crossed a disabled interval");
+        }
+
+        void CheckReaderIsolation(const render::SceneShaderArtifacts& shaders)
+        {
+            const auto exercise = [&](bool read)
+            {
+                ObservationSequence run(shaders);
+                run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(),
+                                                              *run.session, "all");
+                if (read)
+                {
+                    run.inspection.emplace(run.profile->Records(),
+                                           devtools::GraphBudget{2, 1024 * 1024});
+                }
+                devtools::FrozenProfile copy;
+                std::vector<rhi::test::ObservationCounts> counts;
+                size_t polls = 0;
+                for (size_t i = 0; i <= kFrameSlots; ++i)
+                {
+                    const auto frame = run.Submit(CourtyardShot::Overview, Status::Submitted);
+                    counts.push_back(run.fixture.GetObservationCounts());
+                    if (read)
+                    {
+                        auto& host = *run.inspection;
+                        if (!i)
+                        {
+                            Require(host.Hold(host.Selected().handle).Accepted() &&
+                                        host.Freeze().Accepted(),
+                                    "Failed to arm readers");
+                            copy = host.Snapshot();
+                        }
+                        const auto& reader = std::as_const(host);
+                        std::array<profiling::Change, 3> changes{};
+                        const auto delta = reader.Read(copy.View().cutoff, changes);
+                        Require(reader.Selected().sample->Pending() && !delta.page.stale &&
+                                    reader.Preview(reader.Records().At(i)).sample->sequence ==
+                                        frame.receipt.sequence &&
+                                    run.fixture.GetObservationCounts() == counts.back(),
+                                "Reading a selection polled or touched GPU resources");
+                    }
+                    run.fixture.Complete(*frame.output.point);
+                    static_cast<void>(run.Poll());
+                    ++polls;
+                    const auto& records = run.profile->Records();
+                    const auto& sample = *records.Find(records.At(i));
+                    Require(!records.Pending() &&
+                                sample.sceneGraph.state == profiling::Availability::Available &&
+                                sample.outputGraph.state == profiling::Availability::Available &&
+                                sample.work.state == profiling::Availability::Available,
+                            "Graph retention blocked reuse or lost a timing");
+                    counts.push_back(run.fixture.GetObservationCounts());
+                }
+                Require(run.session->Close().canDestroy && !run.fixture.HasBackendViolations(),
+                        "A reader delayed retirement");
+                run.inspection.reset();
+                run.profile.reset();
+                run.session.reset();
+                counts.push_back(run.fixture.GetObservationCounts());
+                Require(!counts.back().livePages && counts.back().pageCreations &&
+                            counts.back().timestampReads &&
+                            (!read || (copy.View().scene.plan && copy.View().output.recorded &&
+                                       copy.View().sample->Pending())),
+                        "A snapshot retained GPU pages or lost CPU evidence");
+                std::cout << "Inspection readers=" << read << " polls=" << polls
+                          << " queries=" << counts.back().queries
+                          << " pages=" << counts.back().pageCreations
+                          << " reads=" << counts.back().timestampReads
+                          << " maps=" << counts.back().maps
+                          << " submits=" << counts.back().submissions << '\n';
+                return std::pair{counts, run.fixture.GetCommandTrace()};
+            };
+            const auto baseline = exercise(false);
+            Require(exercise(true) == baseline,
+                    "Readers changed timing traffic or resource lifetime");
         }
 
         void CheckIndependentBudgets(const render::SceneShaderArtifacts& shaders)
@@ -973,6 +1095,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
             ViewerProfile profile(device, scene.GetScene(), *session, "all");
             auto& history = profile.Records();
+            devtools::ProfileInspection inspection(history, {5, 8 * 1024 * 1024});
 #endif
             const auto start = [&]() -> render::SceneExecution*
             {
@@ -987,6 +1110,7 @@ namespace origo::viewer
             {
 #if ORIGO_VIEWER_PROFILING
                 profile.Submitted(frame, view, work);
+                const auto publication = frame.publication;
                 output.Render(*session, std::move(frame), true, nullptr, nullptr, nullptr,
                               profile.Output(), profile.Timing());
                 const auto* last = output.GetLastSubmission();
@@ -998,7 +1122,8 @@ namespace origo::viewer
                                     : last->presentation
                                         ? ViewerProfile::Describe(*last->presentation)
                                         : profiling::Presentation::Pending;
-                static_cast<void>(profile.Finish(status));
+                const auto handle = profile.Finish(status);
+                output.PublishGraphs(inspection, handle, publication, device.GetGraphicsQueue());
 #else
                 output.Render(*session, std::move(frame), true);
 #endif
@@ -1124,6 +1249,18 @@ namespace origo::viewer
             const auto& first = *history.Find(history.At(0));
             const auto& second = *history.Find(history.At(1));
             const auto& third = *history.Find(history.At(2));
+            const auto retainedA = inspection.Preview(history.At(0));
+            const auto retainedB = inspection.Preview(history.At(1));
+            const auto retainedC = inspection.Selected();
+            core::Require(
+                retainedA.output.recorded && retainedB.scene.recorded &&
+                    retainedC.output.recorded &&
+                    retainedA.output.recorded->point->GetValue() == aOutputPoint.GetValue() &&
+                    retainedB.scene.recorded->point->GetValue() == b.point.GetValue() &&
+                    retainedB.output.state == devtools::GraphRetention::NoSubmission &&
+                    retainedC.output.recorded->point->GetValue() == submitted.point.GetValue() &&
+                    retainedC.sample->presentation == profiling::Presentation::OutOfDate,
+                "Same-revision graph lookup confused a camera or presentation retry");
             core::Require(
                 !history.Pending() && history.Size() == 3 && !history.Rejected() &&
                     first.sceneGraph.state == State::Available &&
@@ -1213,6 +1350,7 @@ try
 #if ORIGO_VIEWER_PROFILING
     origo::viewer::CheckProfileSwitches(shaders.GetArtifacts());
     origo::viewer::CheckHostTiming(shaders.GetArtifacts());
+    origo::viewer::CheckReaderIsolation(shaders.GetArtifacts());
     origo::viewer::CheckIndependentBudgets(shaders.GetArtifacts());
 #endif
     origo::viewer::CheckPresentOnClose(shaders.GetArtifacts());

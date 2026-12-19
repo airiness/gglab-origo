@@ -165,6 +165,23 @@ namespace origo::rhi::test
         m_Impl->gpu.afterSubmit = callback;
     }
 
+    ObservationCounts TestDevice::GetObservationCounts() const
+    {
+        const auto& gpu = m_Impl->gpu;
+        const auto& live = gpu.live;
+        return {gpu.CountCalls(fake::Operation::Query),
+                GetWaitAttempts(),
+                GetMapAttempts(),
+                GetSubmitAttempts(),
+                gpu.CountCalls(fake::Operation::CreateTimestampPage),
+                gpu.CountCalls(fake::Operation::ReadTimestamps),
+                live.timestampPages,
+                live.buffers,
+                live.textures,
+                live.descriptors,
+                live.storages};
+    }
+
     std::string TestDevice::GetCommandTrace() const
     {
         std::string trace;
