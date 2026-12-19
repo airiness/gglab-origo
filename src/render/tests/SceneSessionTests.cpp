@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <iostream>
 #include <limits>
+#include <vector>
 
 namespace origo::render::detail
 {
@@ -435,6 +436,105 @@ namespace
         }
         core::Require(session->Close().canDestroy && !backend.HasBackendViolations(),
                       "Storage reuse violated the queue lifetime");
+    }
+
+    void CheckViewCounts(const SceneShaderArtifacts& shaders)
+    {
+        struct Case
+        {
+            uint32_t capacity, slots, live, enabled, dirty, sections;
+        };
+        // Fixed scatter ABI expectation, independent of the submitted publication.
+        constexpr uint32_t kInstanceUpdateBytes = 112;
+        // Keep the same triangle count per enabled instance as the slot and section counts vary.
+        constexpr Case cases[]{{8, 8, 8, 8, 1, 1},
+                               {128, 8, 8, 8, 1, 1},
+                               {128, 65, 65, 65, 1, 1},
+                               {128, 65, 33, 33, 1, 1},
+                               {128, 65, 33, 4, 1, 1},
+                               {128, 65, 33, 4, 4, 1},
+                               {128, 65, 33, 4, 4, test::kCubeFaces}};
+        for (const auto& c : cases)
+        {
+            rhi::test::TestDevice device(rhi::BindlessDesc{128, 8});
+            auto scene = Take(RenderScene::Create({c.capacity, 1, 1, c.capacity * c.sections}));
+            const auto material = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
+            const auto cube = test::Cube();
+            auto faces = test::Faces(material);
+            if (c.sections == 1)
+            {
+                faces[0].triangleCount = test::kCubeTriangles;
+            }
+            const auto mesh =
+                Take(scene.CreateGeometry({test::kCubeVertices, test::kCubeTriangles, glm::vec3(-1),
+                                           glm::vec3(1), std::span(faces).first(c.sections)},
+                                          {cube.positions, cube.triangleIndices, cube.normals}));
+            std::vector<InstanceId> slots;
+            for (uint32_t i = 0; i < c.slots; ++i)
+            {
+                slots.push_back(Take(scene.CreateInstance({mesh})));
+            }
+            std::vector<InstanceId> live;
+            for (uint32_t i = 0; i < c.slots; ++i)
+            {
+                if (c.live < c.slots && i % 2)
+                {
+                    core::Require(!scene.DestroyInstance(slots[i]), "Could not open sparse slot");
+                    continue;
+                }
+                if (live.size() >= c.enabled)
+                {
+                    core::Require(!scene.SetRasterEnabled(slots[i], false),
+                                  "Could not hide instance");
+                }
+                live.push_back(slots[i]);
+            }
+            const auto session =
+                Take(SceneSession::Create(device.GetDevice(), scene, shaders, 4096));
+            const SceneViewDesc view{.extent = {16, 16}};
+            device.Complete(Take(session->SubmitView({.view = view})).publication.point);
+            for (uint32_t i = 0; i < c.dirty; ++i)
+            {
+                core::Require(!scene.SetTransform(live[i], Translate(2)), "Missing transform edit");
+            }
+            rendergraph::ExecutionIds ids(1);
+            for (const auto dirty : {c.dirty, 0u})
+            {
+                rendergraph::CommandCounts commands;
+                SceneExecution execution{{ids, ids.Next(), {}, &commands}};
+                core::Require(scene.BeginWorkCounts() == bool(ORIGO_EXPECT_SCENE_COUNTS),
+                              "Unexpected scene count mode");
+                const auto frame = Take(session->SubmitView({.view = view}, &execution));
+                const auto counts = scene.EndWorkCounts();
+                const auto draws = c.enabled * c.sections;
+                core::Require(frame.raster.draws == draws &&
+                                  frame.raster.triangles == c.enabled * test::kCubeTriangles &&
+                                  frame.publication.uploadCounts[0] == dirty &&
+                                  frame.publication.uploadBytes == dirty * kInstanceUpdateBytes,
+                              "Scene edit or draw count changed");
+                if constexpr (ORIGO_EXPECT_SCENE_COUNTS)
+                {
+                    const auto groups = std::get<uint64_t>(commands.dispatchGroups.Value());
+                    core::Require(counts && counts->instanceSlots == c.slots &&
+                                      counts->mapInstanceSlots == c.slots &&
+                                      counts->mapSections == c.live * c.sections &&
+                                      counts->rasterSlots == c.slots &&
+                                      counts->enabledInstances == c.enabled &&
+                                      counts->dirtyInstances == dirty &&
+                                      counts->rasterSections == draws && commands.draws == draws &&
+                                      groups == (dirty ? 1u : 0u),
+                                  "Scene traversal or scatter disagrees with fixed inputs");
+                    std::cout << "View capacity=" << c.capacity << " slots=" << c.slots
+                              << " live=" << c.live << " enabled=" << c.enabled
+                              << " sections=" << c.sections << " dirty=" << dirty
+                              << " draws=" << draws << " groups=" << groups
+                              << " bytes=" << frame.publication.uploadBytes << '\n';
+                }
+                device.Complete(frame.publication.point);
+            }
+            core::Require(session->Close().canDestroy && !device.HasBackendViolations(),
+                          "View counts leaked resources");
+        }
     }
 
     void CheckViewSettlement(const SceneShaderArtifacts& shaders)
@@ -1042,6 +1142,7 @@ try
         }
         else if (test == "view-settlement")
         {
+            CheckViewCounts(raster);
             CheckViewSettlement(raster);
         }
         else

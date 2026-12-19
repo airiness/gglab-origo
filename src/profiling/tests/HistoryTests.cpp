@@ -3,8 +3,11 @@
 #include "AllocationProbe.h"
 #include <origo/core/Require.h>
 
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
+#include <vector>
 
 namespace
 {
@@ -146,6 +149,135 @@ namespace
         History limited(kRun, kGeneration, budget);
         Require(limited.Append(Frame(1)) && limited.Append(Frame(2)) && limited.Size() == 1,
                 "Record budget did not evict whole groups");
+    }
+
+    void CheckRepeatedRecovery()
+    {
+        auto budget = kBudget;
+        budget.history = budget.pending = budget.pins = 1;
+        budget.snapshotBytes = sizeof(Snapshot) + sizeof(Sample);
+        History history(kRun, kGeneration, budget);
+        const auto slots = history.SlotCount();
+        constexpr size_t kCycles = 4096;
+        for (size_t cycle = 0; cycle < kCycles; ++cycle)
+        {
+            auto a = Frame(2 * cycle + 1);
+            a.work = {Availability::Pending};
+            auto b = Frame(a.sequence + 1);
+            b.work = {Availability::Pending};
+            const auto held = history.Append(a).value();
+            Require(history.Hold(held) && !history.Append(b) && history.Pending() == 1,
+                    "Pending capacity did not reject a second delivery");
+            {
+                const auto handles = std::span{&held, 1};
+                const auto frozen = history.Freeze(handles);
+                Require(frozen.data && history.Freeze(handles).refusal == Refusal::Busy &&
+                            !history.SnapshotBytesAvailable(),
+                        "Snapshot capacity did not saturate");
+                const auto work = Frame(a.sequence).work;
+                test::StartProbe();
+                const bool delivered = history.DeliverWork(held, a.sceneGraph.id, work);
+                const auto next = history.Append(b);
+                const auto allocations = test::StopProbe();
+                Require(delivered && next && !allocations && frozen.data->members[0].Pending() &&
+                            !history.Find(held)->Pending() && !history.Hold(*next) &&
+                            !history.DeliverWork(*next, a.sceneGraph.id, work) &&
+                            history.DeliverWork(*next, b.sceneGraph.id, Frame(b.sequence).work),
+                        "Backpressure displaced a reader or accepted the previous result");
+                history.Release(held);
+            }
+            Require(history.Size() == 1 && history.SlotCount() == slots && !history.Pending() &&
+                        history.PinsAvailable() == 1 && !history.Find(held) &&
+                        history.SnapshotBytesAvailable() == budget.snapshotBytes &&
+                        history.Missing() == cycle + 1,
+                    "Resources did not recover");
+        }
+        Require(history.Evicted() == kCycles * 2 - 1, "Lost a history generation");
+    }
+
+    // Exercise only the CPU reader and writer. Keep fixture creation outside the timed loops.
+    void Replay()
+    {
+        using std::chrono::duration_cast;
+        using std::chrono::nanoseconds;
+        using std::chrono::steady_clock;
+        constexpr size_t kBatch = 300;
+        constexpr size_t kIterations = 100;
+        std::vector<Sample> samples;
+        for (size_t i = 1; i <= kBatch; ++i)
+        {
+            samples.push_back(Frame(i));
+        }
+        std::array<Handle, kBatch> handles{};
+        std::array<Change, kBatch> changes{};
+        std::cout
+            << "round,case,iterations,members,totalNs,allocations,bytesPerSnapshot,checksum\n";
+        for (size_t round = 1; round <= 7; ++round)
+        {
+            History history(kRun, kGeneration,
+                            {kBatch, 0, 0, kBatch * 2, kBytes, kBytes, kBatch * 4});
+            auto publish = [&]
+            {
+                for (size_t i = 0; i < kBatch; ++i)
+                {
+                    samples[i].key.operation += kBatch;
+                    handles[i] = history.Append(samples[i]).value();
+                }
+                return handles.back().key.operation;
+            };
+            const auto measure = [&](std::string_view name, auto step, size_t bytes = 0)
+            {
+                uint64_t sum = 0;
+                test::StartProbe();
+                const auto begin = steady_clock::now();
+                for (size_t i = 0; i < kIterations; ++i)
+                {
+                    sum += step();
+                }
+                const auto elapsed = duration_cast<nanoseconds>(steady_clock::now() - begin);
+                const auto allocations = test::StopProbe();
+                Require(sum != 0 && (bytes || !allocations), "Incomplete replay or hot allocation");
+                std::cout << round << ',' << name << ',' << kIterations << ',' << kBatch << ','
+                          << elapsed.count() << ',' << allocations << ',' << bytes << ',' << sum
+                          << '\n';
+            };
+            publish();
+            measure("replace", publish);
+            const auto cursor = history.Head();
+            const auto last = publish();
+            measure("read",
+                    [&]
+                    {
+                        const auto first = history.Read(cursor, changes);
+                        const auto second = history.Read(first.next, changes);
+                        Require(first.written == kBatch && second.written == kBatch &&
+                                    second.next == second.cutoff &&
+                                    changes.back().handle == handles.back(),
+                                "Missing replay delta");
+                        return changes.back().handle.key.operation;
+                    });
+            measure("lookup",
+                    [&]
+                    {
+                        uint64_t sum = 0;
+                        for (const auto handle : handles)
+                        {
+                            sum += history.Find(handle)->sequence;
+                        }
+                        Require(sum == kBatch * (kBatch + 1) / 2, "Wrong replay selection");
+                        return sum;
+                    });
+            measure(
+                "freeze",
+                [&]
+                {
+                    const auto frozen = history.Freeze(handles);
+                    Require(frozen.data && frozen.data->members.back().key.operation == last,
+                            "Replay snapshot lost its cutoff");
+                    return frozen.data->members.back().key.operation;
+                },
+                history.SnapshotBytes(kBatch).value());
+        }
     }
 
     void CheckIncremental(size_t size)
@@ -472,11 +604,18 @@ namespace
     }
 }
 
-int main()
+int main(int argc, char** argv)
 try
 {
+    if (argc == 2 && std::string_view(argv[1]) == "--replay")
+    {
+        Replay();
+        return 0;
+    }
+    Require(argc == 1, "Expected no arguments or --replay");
     CheckChanges();
     CheckBudgets();
+    CheckRepeatedRecovery();
     CheckIncremental(3);
     CheckIncremental(1000);
     CheckWindow();

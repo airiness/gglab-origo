@@ -234,6 +234,42 @@ the last output submission, confirmed completion, and final collection. Divide
 `completedNs` by `frames` for amortized host time per unit, not GPU time or a frame
 percentile. Estimate repeatability from the paired differences before comparing changes.
 
+### Checking recording overhead
+
+In a profiling-enabled build, replace `--benchmark-offscreen` with
+`--benchmark-profile <mode>`. Use `counters` or `scopes` to enable one CPU channel,
+`both` to enable the two together, and `graph`, `selected` or `all` to add GPU times.
+The fixed subset selects Geometry Pass and Composite scene color. Each run reports
+aggregate coverage on the benchmark event. There is no measurement window or
+per-operation JSON export. Compare batch clocks only when the work matches.
+
+The host audits the last 1,024 operations after the batch clock stops. Longer
+runs also check the older half of the history before reuse. Use them for bounded
+storage and delivery tests. To exercise backpressure, use
+`--geometry-work detailed:auto --work-budget 3248 --work-poll-interval 2`.
+This defers work collection while keeping GPU timing delivery active. It changes
+the workload and must be excluded from throughput comparisons.
+
+Run the following from the repository root with the same device arguments as
+above. Use `--baseline` and `--removed` together to include a pre-instrumentation
+Viewer and a matching build with instrumentation compiled out.
+
+```powershell
+python -B apps/viewer/tests/run_profile_qualification.py @device --suite check `
+    --warmup 4 --frames 16 --output build/profile-check
+python -B apps/viewer/tests/run_profile_qualification.py @device --suite compare `
+    --work full --blocks 5 --frames 900 --output build/profile-pairs
+python -B apps/viewer/tests/run_profile_qualification.py @device --suite soak `
+    --frames 32768 --output build/profile-soak
+```
+
+The check requires strict validation. The comparison runs five Off pairs, then
+two opposite orders per block. Inspect `plan.json`, `noise.json`, `result.json`
+and the numbered logs together. Each interval resamples entire blocks, preserving
+the paired order. An optional `--no-copy` executable must be an isolated control
+that denies all readback reservations while preserving the full Detailed computation.
+Its comparison includes changes to synchronization, copies and host processing.
+
 ### Measuring a fixed set of submissions
 
 Build with `ORIGO_BUILD_PROFILING=ON` and `ORIGO_ENABLE_PROFILING=ON`. Select `cpu`
@@ -443,7 +479,9 @@ consumption (`origo-viewer-detailed-auto-*`). These compare the two cameras and 
 edit. The other modes use `--offscreen-only --check-shot`: `overview` for both zero capacities,
 `reverse` for Detailed 8, and `reverse-edited` for deferred collection. Each still checks the
 first frame and its unchanged repeat, scene and output graphs, image and work delivery.
-Single-shot checks cannot write or compare baseline manifests.
+Single-shot checks cannot write or compare baseline manifests. For a window check,
+add `--profile-window` to record all passes while keeping the overlay hidden.
+Use `--reference` with the unprofiled manifest to compare exact RGB on each path.
 
 Before merging changes to the courtyard, cameras, work generation or delivery, rendering,
 or capture tools, rerun the affected modes across all three shots. The full offscreen matrix

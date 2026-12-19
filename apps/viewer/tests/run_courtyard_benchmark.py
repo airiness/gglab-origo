@@ -13,7 +13,7 @@ from viewer_test_support import (
 )
 
 
-def run_once(command, args, path):
+def run_once(command, args, path, *, expected_full=0):
     env = validation_environment(args.backend, args.validate)
     if not args.validate:
         for key in ("VK_INSTANCE_LAYERS", "VK_LOADER_LAYERS_ENABLE", "VK_LOADER_LAYERS_ALLOW",
@@ -50,8 +50,8 @@ def run_once(command, args, path):
             and batch["lastOutputPoint"] - batch["firstScenePoint"] == 2 * n - 1
             and batch["draws"] == 25 * n and batch["triangles"] == 4250 * n
             and batch["composites"] == n and batch["tableBytes"] == 0
-            and batch["observations"] == (n if args.geometry_work else 0)
-            and batch["budgetFull"] == 0, f"incomplete or changed work: {path}")
+            and batch["observations"] == (n - expected_full if args.geometry_work else 0)
+            and batch["budgetFull"] == expected_full, f"incomplete or changed work: {path}")
     require(0 < batch["submittedNs"] <= batch["completedNs"] <= batch["collectedNs"],
             f"invalid host clock boundaries: {path}")
     return device, batch

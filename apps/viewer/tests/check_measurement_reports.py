@@ -66,6 +66,30 @@ def check(root):
     require(changed["summary"]["excluded"] == 1 and changed["summary"]["members"] == 2
             and changed["members"][1]["attempt"] == "rejected", "lost rejected attempt")
     reject(changed, lambda d: d["members"][0].update(configuration="2"))
+    early = read("early", "scene-submission", "deadline")
+    late = read("late", "scene-submission", "complete")
+    old = sorted(early["members"], key=lambda r: int(r["operation"]))
+    rows = sorted(late["members"], key=lambda r: int(r["operation"]))
+    a, b, c, cancelled, invalid = rows
+    require(int(early["header"]["cutoff"]) < int(late["header"]["cutoff"])
+            and [r["operation"] for r in old] == [r["operation"] for r in rows]
+            and early["summary"]["pendingAtCutoff"] == 2 and late["summary"]["pendingAtCutoff"] == 0
+            and [r["sceneGraph"]["state"] for r in old[:2]] == ["pending-at-cutoff", "available"]
+            and [r["work"]["state"] for r in old[:2]] == ["available", "pending-at-cutoff"]
+            and all(r["work"]["requested"] == 25 and r["sceneGraph"]["state"] == "available"
+                    for r in rows[:2]), "a later delivery rewrote the earlier snapshot")
+    require(a["revision"] == b["revision"] == c["revision"]
+            and a["verticalFovRadians"] != b["verticalFovRadians"]
+            and a["presentation"] == "presented" and b["acquireSkip"] == "not-ready"
+            and c["work"]["state"] == "budget-full" and c["presentation"] == "out-of-date"
+            and cancelled["outputGraph"]["attempt"] == "rejected"
+            and invalid["work"]["state"] == "failed-validation" and invalid["work"]["evidence"]
+            and invalid["work"]["invalidWorkItems"] == 1 and late["summary"]["excluded"] == 2,
+            "failed or skipped observations became successful")
+    reject(late, lambda d: d["members"][-1].update(producerPoint=b["sceneGraph"]["point"]))
+    reject(late, lambda d: d["members"][0]["work"].update(state="available"))
+    reject(early, lambda d: d["summary"].update(pendingAtCutoff=0))
+
     stopped = read("stopped", "scene-submission", "stopped")
     reject(stopped, lambda d: d["summary"]["cpuNs"].update(p95Operation="1"))
 

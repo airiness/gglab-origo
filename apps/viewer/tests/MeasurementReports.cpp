@@ -135,6 +135,68 @@ namespace
         Write(directory / "independent.json", window, true);
     }
 
+    // Export the same members at two cutoffs. Both windows consume the original handles.
+    void CheckHandoff(const std::filesystem::path& directory)
+    {
+        History history(kRun, 1, kBudget);
+        constexpr size_t kCount = 5;
+        MeasurementWindow early(history, {kCount, 0, kCount, 10});
+        MeasurementWindow late(history, {kCount, 0, kCount, 20});
+        const auto publish = [&](Sample& sample)
+        {
+            const auto handle = history.Append(sample).value();
+            early.Observe(handle);
+            late.Observe(handle);
+            return handle;
+        };
+        auto a = Member(1);
+        a.revision = 7;
+        a.verticalFovRadians = 0.8f;
+        AddOutput(a, Presentation::Presented);
+        auto b = Member(2);
+        b.revision = a.revision;
+        b.verticalFovRadians = 1.0f;
+        b.acquireSkip = AcquireSkip::NotReady;
+        auto ta = a.sceneGraph;
+        auto tb = b.sceneGraph;
+        // Separate query pages can remain outstanding at the same time.
+        tb.page = b.sceneGraph.page = 3;
+        ta.collected = tb.collected = 5;
+        a.sceneGraph.state = b.sceneGraph.state = Availability::Pending;
+        a.work.state = b.work.state = Availability::Pending;
+        const auto first = publish(a);
+        const auto second = publish(b);
+
+        auto c = Member(3);
+        c.revision = a.revision;
+        c.work.state = Availability::BudgetFull;
+        AddOutput(c, Presentation::OutOfDate);
+        publish(c);
+        auto cancelled = Member(4);
+        cancelled.outputGraph.attempt = Attempt::Rejected;
+        cancelled.outputGraph.state = Availability::Rejected;
+        cancelled.valid = false;
+        publish(cancelled);
+        auto invalid = Member(5);
+        invalid.detailed = true;
+        invalid.work = {Availability::FailedValidation, 5, 9, 9, 25, 8, 17, 1, true};
+        invalid.work.collectedNs = 110;
+        publish(invalid);
+
+        WorkRecord work{Availability::Available, 5, 9, 9, 25, 25};
+        work.collectedNs = 120;
+        Require(!history.DeliverWork(first, b.sceneGraph.id, work) &&
+                    history.DeliverWork(first, a.sceneGraph.id, work) &&
+                    history.DeliverGpu(second, false, tb) && early.Collect(10) && !late.Collect(10),
+                "Delivery crossed an execution or cutoff");
+        Require(history.DeliverGpu(first, false, ta) &&
+                    history.DeliverWork(second, b.sceneGraph.id, work) && late.Collect(11) &&
+                    !history.Pending(),
+                "Late delivery did not settle");
+        Write(directory / "early.json", early, false);
+        Write(directory / "late.json", late, false);
+    }
+
     void CheckAttempts(const std::filesystem::path& directory)
     {
         History history(kRun, 1, kBudget);
@@ -169,6 +231,7 @@ try
     CheckOutput(directory);
     CheckIndependent(directory);
     CheckAttempts(directory);
+    CheckHandoff(directory);
     return 0;
 }
 catch (const std::exception& error)

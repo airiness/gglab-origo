@@ -207,13 +207,26 @@ namespace origo::viewer
                     core::Require(*options.benchmark.deadlineMs > 0,
                                   "expected a positive deadline");
                 }
-                else if (arg == "--benchmark-offscreen" || arg == "--measure-offscreen")
+                else if (arg == "--benchmark-offscreen" || arg == "--benchmark-profile" ||
+                         arg == "--measure-offscreen")
                 {
                     core::Require(!options.action && argc - i > 3,
                                   "expected --benchmark-offscreen <warmup> <frames> 1080|1440");
                     options.action = Action::Benchmark;
                     auto& benchmark = options.benchmark;
-                    if (arg == "--measure-offscreen")
+                    if (arg == "--benchmark-profile")
+                    {
+                        core::Require(
+                            argc - i > 4,
+                            "expected --benchmark-profile "
+                            "counters|scopes|both|graph|selected|all <warmup> <frames> 1080|1440");
+                        benchmark.mode = argv[++i];
+                        core::Require(benchmark.mode == "counters" || benchmark.mode == "scopes" ||
+                                          benchmark.mode == "both" || benchmark.mode == "graph" ||
+                                          benchmark.mode == "selected" || benchmark.mode == "all",
+                                      "invalid benchmark mode");
+                    }
+                    else if (arg == "--measure-offscreen")
                     {
                         core::Require(argc - i > 5, "expected --measure-offscreen cpu|graph|all "
                                                     "<warmup> <frames> 1080|1440 <file.json>");
@@ -229,7 +242,7 @@ namespace origo::viewer
                                   "expected at least two warmup frames and one measured frame");
                     core::Require(height == 1080 || height == 1440, "expected height 1080 or 1440");
                     benchmark.extent = {height * 16 / 9, height};
-                    if (!benchmark.mode.empty())
+                    if (arg == "--measure-offscreen")
                     {
                         benchmark.report = argv[++i];
                         core::Require(benchmark.report.extension() == ".json" &&
@@ -271,7 +284,7 @@ namespace origo::viewer
             }
             core::Require(options.view.profile.empty() || !options.action,
                           "--profile-window requires a window");
-            core::Require(!options.benchmark.mode.empty() ||
+            core::Require(!options.benchmark.report.empty() ||
                               (!options.benchmark.deadlineMs && !options.benchmark.budgetBytes),
                           "profile limits require --measure-offscreen");
 #if !ORIGO_VIEWER_PROFILING
@@ -295,9 +308,9 @@ namespace origo::viewer
                           "--geometry-work requires a window or an offscreen courtyard shot");
             core::Require(!offscreenShot || options.view.shot,
                           "offscreen courtyard runs require --courtyard-shot");
-            core::Require(options.action != Action::Benchmark ||
+            core::Require(options.benchmark.report.empty() ||
                               (!work.pollInterval && !work.budgetBytes),
-                          "benchmark uses a fixed work budget and poll interval");
+                          "measurement uses a fixed work budget and poll interval");
             core::Require(options.view.courtyard ||
                               (!options.action && !courtyardRequested && !options.view.shot),
                           "--raster-fixture requires a window and cannot be combined with "
@@ -355,6 +368,8 @@ namespace origo::viewer
                        "window\n"
                        "       --benchmark-offscreen <warmup> <frames> 1080|1440 runs that shot "
                        "continuously without screenshots\n"
+                       "       --benchmark-profile counters|scopes|both|graph|selected|all "
+                       "<warmup> <frames> 1080|1440 records coverage without export\n"
                        "       --measure-offscreen cpu|graph|all <warmup> <frames> 1080|1440 "
                        "<file.json>\n"
                        "         [--profile-budget <bytes>] [--profile-deadline-ms "
