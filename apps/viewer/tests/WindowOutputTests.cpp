@@ -456,49 +456,71 @@ namespace origo::viewer
         }
 
 #if ORIGO_VIEWER_PROFILING
-        void CheckFailedPresentRetry(const render::SceneShaderArtifacts& shaders)
+        void CheckFailedPresentRetry(const render::SceneShaderArtifacts& shaders, bool retry)
         {
             ObservationSequence run(shaders);
             ViewerProfile profile(run.device, run.scene.GetScene(), "graph");
             size_t reports = 0;
-            WindowOutput output(
-                run.device, run.swapchain,
-                [&](const OutputSubmission& submission)
-                {
-                    ++reports;
-                    Require(submission.presentationFailed && !submission.presentation,
-                            "Failed presentation reported as displayed");
-                    profile.SettlePresentation(submission.scene, submission.sceneSequence,
-                                               submission.point, submission.presentation);
-                });
+            WindowOutput output(run.device, run.swapchain,
+                                [&](const OutputSubmission& submission)
+                                {
+                                    ++reports;
+                                    Require(submission.presentationFailed &&
+                                                !submission.presentation,
+                                            "Failed presentation reported as displayed");
+                                    submission.ReportPresentation(profile);
+                                });
             const auto view = OrbitCamera::ForCourtyardShot(CourtyardShot::Overview)
                                   .GetView(kCourtyardShotExtent);
             profile.Begin();
             auto frame = Take(run.session->SubmitView({.view = view}, profile.Scene()));
             profile.Submitted(frame, view, {});
-            run.fixture.RejectNextPresent();
-            output.Render(*run.session, std::move(frame), false, nullptr, nullptr, nullptr,
-                          profile.Output(), profile.Timing());
-            const auto& submitted = *output.GetLastSubmission();
-            profile.Imported(submitted.scenePoint, submitted.colorRevision);
-            const auto handle = profile.Finish(profiling::Presentation::Pending);
-            profile.Select("off");
-            run.fixture.Complete(submitted.point);
-            profile.CollectGpu();
-            const auto* row = profile.Records().Find(handle);
-            Require(!reports && output.IsPending() && row && row->Pending(),
-                    "Refusal ended a retryable presentation");
-            run.fixture.FailNextPresent();
+            if (retry)
+            {
+                run.fixture.RejectNextPresent();
+            }
+            else
+            {
+                run.fixture.FailNextPresent();
+            }
             bool failed = false;
+            profiling::Handle handle;
             try
             {
+                output.Render(*run.session, std::move(frame), false, nullptr, nullptr, nullptr,
+                              profile.Output(), profile.Timing());
+                const auto& submitted = *output.GetLastSubmission();
+                profile.Imported(submitted.scenePoint, submitted.colorRevision);
+                handle = profile.Finish(profiling::Presentation::Pending);
+                profile.Select("off");
+                run.fixture.Complete(submitted.point);
+                profile.CollectGpu();
+                Require(retry && !reports && output.IsPending() &&
+                            profile.Records().Find(handle)->Pending(),
+                        "Refusal ended a retryable presentation");
+                run.fixture.FailNextPresent();
                 output.Settle();
             }
             catch (const std::runtime_error& error)
             {
                 failed =
                     std::string_view(error.what()).find("fake present") != std::string_view::npos;
+                if (!retry)
+                {
+                    handle = profile.Finish(profiling::Presentation::Failed);
+                }
             }
+            const auto& submitted = *output.GetLastSubmission();
+            if (!retry)
+            {
+                profile.Select("off");
+                run.fixture.Complete(submitted.point);
+                profile.CollectGpu();
+            }
+            const auto* row = profile.Records().Find(handle);
+            Require(row && row->producerPoint == submitted.scenePoint.GetValue() &&
+                        row->producerColor == submitted.colorRevision && !profile.HasPending(),
+                    "Failed Present lost the verified producer");
             output.Settle();
             Require(run.session->Close().canDestroy && !run.fixture.HasBackendViolations(),
                     "Present failure leaked an image or scene");
@@ -940,6 +962,30 @@ namespace origo::viewer
             auto& records = run.profile->Records();
             auto& timing = run.timingHistory;
             timing = WindowTiming({&clock, FakeClock::Read, 1'000'000'000});
+            auto surface = run.swapchain.GetInfo();
+            MeasurementSurface displayed{surface.generation};
+            auto resized = surface.extent;
+            ++resized.width;
+            Require(!displayed.Changed(surface.extent, surface, false) &&
+                        displayed.Changed(resized, surface, false) &&
+                        displayed.Changed(surface.extent, surface, true),
+                    "Start admitted a resize or pending rebuild");
+            ++surface.generation;
+            Require(displayed.Changed(surface.extent, surface, false),
+                    "Same-size replacement crossed the measurement boundary");
+
+            timing.Poll([&] { timing.Enable(true); });
+            Require(clock.reads == 0, "Off span read an end clock after recording started");
+            timing.Poll(
+                [&]
+                {
+                    timing.Enable(false);
+                    timing.Enable(true);
+                });
+            Require(clock.reads == 1 && !timing.Start()->poll.calls,
+                    "An old span leaked across a configuration change");
+            timing.Enable(false);
+            clock.reads = 0;
             timing.Enable(run.profile->Enabled());
             const auto first = run.Submit(CourtyardShot::Overview, Status::Submitted);
             const auto selected = records.At(0);
@@ -1729,7 +1775,8 @@ try
 #if ORIGO_VIEWER_PROFILING
     origo::viewer::CheckProfileSwitches(shaders.GetArtifacts());
     origo::viewer::CheckObservationPolicy(shaders.GetArtifacts());
-    origo::viewer::CheckFailedPresentRetry(shaders.GetArtifacts());
+    origo::viewer::CheckFailedPresentRetry(shaders.GetArtifacts(), false);
+    origo::viewer::CheckFailedPresentRetry(shaders.GetArtifacts(), true);
     origo::viewer::CheckProfileBudgets();
     origo::viewer::CheckHostTiming(shaders.GetArtifacts());
     origo::viewer::CheckReaderIsolation(shaders.GetArtifacts());

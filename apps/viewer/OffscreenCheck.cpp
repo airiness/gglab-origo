@@ -961,13 +961,20 @@ namespace origo::viewer
                     run->window->Collect(BenchmarkRun::Now());
                 }
 #endif
-                if (!Collect(session, probes, &history, run).geometryWorkPending ||
-                    Clock::now() >= deadline)
+                bool pending = Collect(session, probes, &history, run).geometryWorkPending;
+#if ORIGO_VIEWER_PROFILING
+                pending |= run && run->profile && run->profile->HasPending();
+#endif
+                if (!pending || Clock::now() >= deadline)
                 {
                     break;
                 }
                 std::this_thread::sleep_for(kRetryInterval);
             }
+#if ORIGO_VIEWER_PROFILING
+            core::Require(!run || !run->profile || !run->profile->HasPending(),
+                          "Missing courtyard profiling delivery");
+#endif
             core::Require(probes.empty() && !history.PendingCount(),
                           "Missing courtyard work delivery");
         }
@@ -1473,7 +1480,7 @@ namespace origo::viewer
                     {
                         window.Stop();
                     }
-                    core::Require(window.Report().data && !run.profile->Pending(),
+                    core::Require(window.Report().data && !run.profile->HasPending(),
                                   "Unsettled measurement results");
                 }
 #endif

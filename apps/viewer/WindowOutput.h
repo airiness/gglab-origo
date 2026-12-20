@@ -15,6 +15,9 @@
 namespace origo::viewer
 {
     struct WorkOutput;
+#if ORIGO_VIEWER_PROFILING
+    class ViewerProfile;
+#endif
 
     struct OutputSubmission
     {
@@ -30,6 +33,9 @@ namespace origo::viewer
         std::optional<rendergraph::GraphSnapshot> graph;
         rendergraph::GraphRunRecord run;
         bool presentationFailed = false;
+#if ORIGO_VIEWER_PROFILING
+        void ReportPresentation(ViewerProfile& profile) const;
+#endif
     };
 
     // Owns outstanding image credentials independently of the already published scene.

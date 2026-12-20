@@ -38,10 +38,10 @@ namespace origo::viewer
                 ViewerProfile::kWindowMembers,
                 m_Gpu.value_or(false),
                 m_WorkEnabled && m_Work.request.has_value(),
-                m_Work.request &&
+                m_WorkEnabled && m_Work.request &&
                     m_Work.request->inspection == render::GeometryWorkInspection::Detailed,
                 m_Work.Budget().maxOutstandingBytes,
-                m_Work.request ? m_Work.request->capacity : std::nullopt,
+                m_WorkEnabled && m_Work.request ? m_Work.request->capacity : std::nullopt,
                 selected && recording.scene[0],
                 selected && recording.output[0]};
     }
@@ -156,8 +156,13 @@ namespace origo::viewer
         }
     }
 
-    void ViewerMeasurement::Advance(ViewerProfile& profile)
+    void ViewerMeasurement::Advance(ViewerProfile& profile, bool rebuild)
     {
+        // A Present retry can request a same-size rebuild after Prepare, before Begin.
+        if (Active() && rebuild && !m_Window->Collect(NowMs()))
+        {
+            m_Window->ConfigurationChanged();
+        }
         if (Active() && m_Window->Collect(NowMs()))
         {
             profile.Configure(m_Previous);
@@ -191,7 +196,7 @@ namespace origo::viewer
                 {"inspection", m_WorkEnabled && m_Work.request
                                    ? InspectionName(m_Work.request->inspection)
                                    : "None"},
-                {"capacity", m_Work.request && m_Work.request->capacity
+                {"capacity", m_WorkEnabled && m_Work.request && m_Work.request->capacity
                                  ? Json(*m_Work.request->capacity)
                                  : Json(nullptr)},
                 {"workBudgetBytes", std::to_string(m_Work.Budget().maxOutstandingBytes)},

@@ -17,7 +17,7 @@ namespace origo::viewer
 
         void Prepare(ViewerProfile& profile, rhi::Queue& queue, rhi::Extent2D extent,
                      bool workEnabled, bool changed);
-        void Advance(ViewerProfile& profile);
+        void Advance(ViewerProfile& profile, bool rebuild = false);
         void Close(ViewerProfile& profile);
         void Observe(profiling::Handle handle);
         void Draw(ViewerProfile& profile, uint64_t sequence);

@@ -398,7 +398,7 @@ namespace origo::viewer
 
     void ViewerProfile::Collect(const render::ScenePollResult& batch, p::HostSpan* delivery)
     {
-        if (!Enabled() && !Pending())
+        if (!Enabled() && !HasPending())
         {
             return;
         }

@@ -3,11 +3,25 @@
 #if ORIGO_VIEWER_PROFILING
 #include <origo/core/Require.h>
 #include <origo/profiling/History.h>
+#include <origo/rhi/Swapchain.h>
 
 #include <utility>
 
 namespace origo::viewer
 {
+    // A Start command and all subsequent members refer to the surface seen by the UI.
+    struct MeasurementSurface
+    {
+        uint64_t generation = 0;
+
+        [[nodiscard]] bool Changed(rhi::Extent2D client, const rhi::SwapchainInfo& info,
+                                   bool rebuild) const
+        {
+            return rebuild || !client.width || !client.height || client != info.extent ||
+                   (generation && generation != info.generation);
+        }
+    };
+
     // One monotonic nanosecond clock for both the start axis and its pre-operation spans.
     class WindowTiming
     {
@@ -22,6 +36,7 @@ namespace origo::viewer
         {
             if (m_Enabled && !enabled)
             {
+                ++m_Reset;
                 m_Previous.reset();
                 m_Pending = {};
             }
@@ -84,10 +99,12 @@ namespace origo::viewer
         {
             WindowTiming& timing;
             profiling::HostSpan& total;
-            uint64_t start = timing.m_Enabled ? timing.Now() : 0;
+            bool active = timing.m_Enabled;
+            uint64_t reset = timing.m_Reset;
+            uint64_t start = active ? timing.Now() : 0;
             ~Span()
             {
-                if (timing.m_Enabled)
+                if (active && reset == timing.m_Reset)
                 {
                     total.nanoseconds += timing.Now() - start;
                     ++total.calls;
@@ -97,6 +114,7 @@ namespace origo::viewer
 
         profiling::Clock m_Clock;
         bool m_Enabled = false;
+        uint64_t m_Reset = 0;
         std::optional<uint64_t> m_Previous;
         profiling::HostTiming m_Pending;
     };

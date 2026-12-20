@@ -59,6 +59,7 @@ namespace origo::viewer
             }
         }
         [[nodiscard]] size_t Pending() const { return m_History.Pending(); }
+        [[nodiscard]] bool HasPending() const { return Pending() || m_Timings.Pending(); }
         [[nodiscard]] profiling::History& Records() { return m_History; }
         [[nodiscard]] render::SceneExecution* Scene()
         {

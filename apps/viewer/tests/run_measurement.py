@@ -132,6 +132,7 @@ def verify_source(header, rows, version):
                 and header["anchor"] != "independent-graph"
                 and (workload["capacity"] is None or uint(workload["capacity"]) < 2**32)
                 and workload["inspection"] in ("None", "Statistics", "Detailed")
+                and (workload["inspection"] != "None" or workload["capacity"] is None)
                 and (not header["requireWork"] or (workload["inspection"] != "None"
                                                   and number(workload["workBudgetBytes"]))),
                 "wrong viewer window plan")

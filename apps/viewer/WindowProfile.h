@@ -19,10 +19,10 @@ namespace origo::viewer
         WindowProfile(rhi::Device& device, render::RenderScene& scene, const ViewOptions& options,
                       const nlohmann::json& deviceInfo);
         [[nodiscard]] ViewerProfile* Recorder() { return m_Profile.get(); }
-        [[nodiscard]] bool Pending() const { return m_Profile && m_Profile->Pending(); }
+        [[nodiscard]] bool Pending() const { return m_Profile && m_Profile->HasPending(); }
         void Prepare(rhi::Extent2D extent, bool workEnabled, bool changed);
         [[nodiscard]] bool Measuring() const { return m_Measurement.Active(); }
-        void Advance() { m_Measurement.Advance(*m_Profile); }
+        void Advance(bool rebuild) { m_Measurement.Advance(*m_Profile, rebuild); }
         [[nodiscard]] std::optional<devtools::GraphRole> BeginGraph();
         void FinishAttempt(profiling::Presentation status);
         void FinishOutput(const WindowOutput& output, const OutputSubmission* submitted,

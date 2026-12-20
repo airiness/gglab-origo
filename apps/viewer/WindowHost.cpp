@@ -249,16 +249,30 @@ namespace origo::viewer
                 const bool defer = m_MayDeferPoll && !minimized && !m_Output.IsPending();
                 m_MayDeferPoll = false;
 #if ORIGO_VIEWER_PROFILING
-                m_Profiler.Prepare({extent.width, extent.height}, m_WorkEnabled,
-                                   m_Output.NeedsRebuild() || minimized);
+                const rhi::Extent2D client{extent.width, extent.height};
+                m_Profiler.Prepare(client, m_WorkEnabled,
+                                   m_MeasurementSurface.Changed(client, m_Swapchain.GetInfo(),
+                                                                m_Output.NeedsRebuild()));
                 auto* profile = m_Profiler.Recorder();
                 m_Timing.Enable(profile && profile->Enabled());
-                if (!defer && profile)
+                if (profile && !defer)
                 {
                     profile->BeforeWindowPoll();
                 }
-                const auto pending =
-                    defer ? render::SceneSettlement{} : m_Timing.Poll([this] { return Poll(); });
+                const auto pending = m_Timing.Poll(
+                    [&]
+                    {
+                        if (!defer)
+                        {
+                            return Poll();
+                        }
+                        // Defer only scene observations. Timestamp pages have a separate budget.
+                        if (profile)
+                        {
+                            profile->Collect({}, m_Timing.ProfileDelivery());
+                        }
+                        return render::SceneSettlement{};
+                    });
 #else
                 const auto pending = defer ? render::SceneSettlement{} : Poll();
 #endif
@@ -284,7 +298,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                 if (m_Profiler.Measuring())
                 {
-                    m_Profiler.Advance();
+                    m_Profiler.Advance(m_Output.NeedsRebuild());
                     m_Timing.Enable(profile->Enabled());
                 }
 #endif
@@ -342,6 +356,7 @@ namespace origo::viewer
                 rendergraph::TimingRequest* timing = nullptr;
                 bool recordScene = false, recordOutput = false;
 #if ORIGO_VIEWER_PROFILING
+                m_MeasurementSurface.generation = m_Swapchain.GetInfo().generation;
                 if (profile)
                 {
                     profile->Begin(m_Timing.Start());
@@ -1327,8 +1342,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                 if (auto* recorder = m_Profiler.Recorder())
                 {
-                    recorder->SettlePresentation(output.scene, output.sceneSequence, output.point,
-                                                 output.presentation);
+                    output.ReportPresentation(*recorder);
                 }
 #endif
                 if (m_Diagnostics)
@@ -1359,6 +1373,7 @@ namespace origo::viewer
             render::ScenePollResult m_Observations = m_Session->CreatePollBuffer();
 #if ORIGO_VIEWER_PROFILING
             WindowProfile m_Profiler;
+            MeasurementSurface m_MeasurementSurface;
             WindowTiming m_Timing;
 #endif
             std::optional<render::GeometryWorkRequest> m_Work;

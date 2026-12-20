@@ -1,4 +1,7 @@
 #include "WindowOutput.h"
+#if ORIGO_VIEWER_PROFILING
+#include "ViewerProfile.h"
+#endif
 
 #include "ViewerError.h"
 #include "ViewerWork.h"
@@ -106,6 +109,17 @@ namespace origo::viewer
     }
 
 #if ORIGO_VIEWER_PROFILING
+    void OutputSubmission::ReportPresentation(ViewerProfile& profile) const
+    {
+        // A first-call failure bypasses FinishOutput. On a retry the attempt is
+        // already closed, so Imported is inert and only the pending row is settled.
+        if (presentationFailed)
+        {
+            profile.Imported(scenePoint, colorRevision);
+        }
+        profile.SettlePresentation(scene, sceneSequence, point, presentation);
+    }
+
     void WindowOutput::PublishGraphs(devtools::ProfileInspection& inspection,
                                      profiling::Handle handle,
                                      const render::ScenePublishReceipt& scene,
