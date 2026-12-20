@@ -195,6 +195,7 @@ namespace origo::rhi::fake
             void (*diagnostic)();
         };
         std::map<uint64_t, ReadbackFailure> readbackErrors;
+        std::optional<ReadbackFailure> timestampReadFailure;
         // The graphics timeline: the last submitted value and the last completed value.
         uint64_t submitted = 0;
         size_t presentAttempts = 0;

@@ -200,18 +200,23 @@ namespace origo::rhi::vulkan
         return {};
     }
 
-    std::variant<std::span<const std::byte>, RhiError> Buffer::Map(uint64_t offset, size_t size)
+    std::variant<std::span<const std::byte>, RhiError> Buffer::Map(uint64_t offset, size_t size,
+                                                                   RhiErrorKind& failureKind)
     {
         void* mapped = nullptr;
         auto result = vmaMapMemory(owner.allocator, allocation, &mapped);
         if (result != VK_SUCCESS)
         {
+            failureKind =
+                result == VK_ERROR_DEVICE_LOST ? RhiErrorKind::DeviceLost : RhiErrorKind::Backend;
             return Error("vmaMapMemory", "readback buffer", result);
         }
         result = vmaInvalidateAllocation(owner.allocator, allocation, offset, size);
         if (result != VK_SUCCESS)
         {
             vmaUnmapMemory(owner.allocator, allocation);
+            failureKind =
+                result == VK_ERROR_DEVICE_LOST ? RhiErrorKind::DeviceLost : RhiErrorKind::Backend;
             return Error("vmaInvalidateAllocation", "readback buffer", result);
         }
         const auto* start = static_cast<const std::byte*>(mapped) + offset;

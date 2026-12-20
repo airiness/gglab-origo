@@ -32,6 +32,15 @@ namespace origo::rhi::d3d12
                                executionMayHaveStarted);
     }
 
+    RhiError Device::ReadError(const char* operation, const char* context, HRESULT result,
+                               RhiErrorKind& failureKind) const
+    {
+        const auto removal = device->GetDeviceRemovedReason();
+        failureKind =
+            IsDeviceLost(result, removal) ? RhiErrorKind::DeviceLost : RhiErrorKind::Backend;
+        return ClassifyFailure(operation, context, result, removal);
+    }
+
     Device::~Device()
     {
         if (retainNative)

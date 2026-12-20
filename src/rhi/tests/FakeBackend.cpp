@@ -134,8 +134,8 @@ namespace origo::rhi::fake
                 return {};
             }
 
-            std::variant<std::span<const std::byte>, RhiError> Map(uint64_t offset,
-                                                                   size_t size) override
+            std::variant<std::span<const std::byte>, RhiError>
+            Map(uint64_t offset, size_t size, RhiErrorKind& failureKind) override
             {
                 auto& gpu = resource.GetGpu();
                 if (auto planned = gpu.Record(Operation::Map))
@@ -154,6 +154,7 @@ namespace origo::rhi::fake
                 if (auto failure = gpu.readbackErrors.extract(resource.GetId()))
                 {
                     const auto& fault = failure.mapped();
+                    failureKind = fault.kind;
                     gpu.lost |= fault.kind == RhiErrorKind::DeviceLost;
                     if (fault.diagnostic)
                     {
@@ -686,12 +687,24 @@ namespace origo::rhi::fake
                 return {};
             }
 
-            std::optional<RhiError> Read(std::span<uint64_t> ticks) override
+            std::optional<RhiError> Read(std::span<uint64_t> ticks,
+                                         RhiErrorKind& failureKind) override
             {
                 auto& gpu = resource.GetGpu();
                 if (gpu.InUse(resource.GetLastUse()) || ticks.size() != active)
                 {
                     gpu.RecordViolation("unsafe timestamp read");
+                }
+                if (auto failure = std::exchange(gpu.timestampReadFailure, std::nullopt))
+                {
+                    failureKind = failure->kind;
+                    gpu.lost |= failureKind == RhiErrorKind::DeviceLost;
+                    ticks.front() = values.front();
+                    if (failure->diagnostic)
+                    {
+                        failure->diagnostic();
+                    }
+                    return RhiError{"read timestamps", "scripted read error", {}, failureKind};
                 }
                 if (auto outcome = gpu.Record(Operation::ReadTimestamps, active))
                 {

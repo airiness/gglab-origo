@@ -109,6 +109,7 @@ namespace origo::rhi
         ~Impl();
 
         void CheckThread() const { instance->CheckThread(); }
+        bool LatchFaultKind(RhiErrorKind kind) noexcept;
         void LatchFault(const RhiError& error);
         [[nodiscard]] RhiError RememberFault(RhiError error);
         [[nodiscard]] std::optional<RhiError> CheckCpuAccess(const detail::BufferSlot& buffer,

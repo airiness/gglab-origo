@@ -36,14 +36,16 @@ namespace origo::rhi::d3d12
                 return {};
             }
 
-            std::optional<RhiError> Read(std::span<uint64_t> ticks) override
+            std::optional<RhiError> Read(std::span<uint64_t> ticks,
+                                         RhiErrorKind& failureKind) override
             {
                 const D3D12_RANGE range{0, ticks.size_bytes()};
                 void* bytes = nullptr;
                 const auto result = readback->Map(0, &range, &bytes);
                 if (FAILED(result))
                 {
-                    return owner.Error("ID3D12Resource::Map", "timestamps", result);
+                    return owner.ReadError("ID3D12Resource::Map", "timestamps", result,
+                                           failureKind);
                 }
                 std::memcpy(ticks.data(), bytes, ticks.size_bytes());
                 const D3D12_RANGE noWrites{};

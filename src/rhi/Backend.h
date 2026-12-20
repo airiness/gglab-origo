@@ -56,8 +56,10 @@ namespace origo::rhi::detail
         virtual ~BufferBackend() = default;
         virtual std::optional<RhiError> Write(uint64_t offset,
                                               std::span<const std::byte> bytes) = 0;
-        virtual std::variant<std::span<const std::byte>, RhiError> Map(uint64_t offset,
-                                                                       size_t size) = 0;
+        // Set failureKind before allocating a native read diagnostic. A throw before
+        // classification leaves the caller's conservative default in place.
+        virtual std::variant<std::span<const std::byte>, RhiError>
+        Map(uint64_t offset, size_t size, RhiErrorKind& failureKind) = 0;
         virtual void Unmap() = 0;
     };
 
@@ -202,7 +204,8 @@ namespace origo::rhi::detail
         virtual std::optional<RhiError> Reset(CommandStorage& commands, uint32_t count) = 0;
         virtual std::optional<RhiError> Write(CommandStorage& commands, uint32_t index) = 0;
         virtual std::optional<RhiError> Resolve(CommandStorage& commands, uint32_t count) = 0;
-        virtual std::optional<RhiError> Read(std::span<uint64_t> ticks) = 0;
+        virtual std::optional<RhiError> Read(std::span<uint64_t> ticks,
+                                             RhiErrorKind& failureKind) = 0;
     };
 
     using TimestampPageResult = std::variant<std::unique_ptr<TimestampBackend>, RhiError>;

@@ -97,6 +97,10 @@ namespace origo::rhi
     {
         m_Impl->CheckThread();
         constexpr auto operation = "create timestamp page";
+        if (m_Impl->fault)
+        {
+            return *m_Impl->fault;
+        }
         if (&queue != &m_Impl->graphics)
         {
             return detail::UsageError(operation, "foreign queue");
@@ -281,12 +285,30 @@ namespace origo::rhi
         }
         auto& slot = *page.m_Slot;
         auto scratch = std::span(slot.scratch).first(recording.count);
-        auto error = slot.backend->Read(scratch);
-        slot.state = detail::TimestampState::Idle;
-        if (error)
+        auto failureKind = RhiErrorKind::ExecutionUnknown;
+        slot.state = detail::TimestampState::Failed;
+        try
         {
-            return m_Impl->owner.RememberFault(std::move(*error));
+            if (auto error = slot.backend->Read(scratch, failureKind))
+            {
+                m_Impl->owner.LatchFault(*error);
+                if (!m_Impl->owner.fault)
+                {
+                    slot.state = detail::TimestampState::Idle;
+                }
+                return std::move(*error);
+            }
         }
+        catch (const std::bad_alloc&)
+        {
+            m_Impl->owner.LatchFaultKind(failureKind);
+            if (!m_Impl->owner.fault)
+            {
+                slot.state = detail::TimestampState::Idle;
+            }
+            return RhiError{"read timestamps", "read failed", {}, failureKind};
+        }
+        slot.state = detail::TimestampState::Idle;
         std::ranges::copy(scratch, ticks.begin());
         return CompletionStatus::Completed;
     }

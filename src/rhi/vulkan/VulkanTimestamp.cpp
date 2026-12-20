@@ -38,13 +38,16 @@ namespace origo::rhi::vulkan
                 return {};
             }
 
-            std::optional<RhiError> Read(std::span<uint64_t> ticks) override
+            std::optional<RhiError> Read(std::span<uint64_t> ticks,
+                                         RhiErrorKind& failureKind) override
             {
                 const auto result = vkGetQueryPoolResults(
                     owner.device, pool, 0, static_cast<uint32_t>(ticks.size()), ticks.size_bytes(),
                     ticks.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
                 if (result != VK_SUCCESS)
                 {
+                    failureKind = result == VK_ERROR_DEVICE_LOST ? RhiErrorKind::DeviceLost
+                                                                 : RhiErrorKind::Backend;
                     return Error("vkGetQueryPoolResults", "timestamps after queue completion",
                                  result);
                 }

@@ -377,15 +377,17 @@ namespace origo::rhi
         auto textureCopy = copy->textureCopy;
         // The backend may fail while building a map diagnostic. A throw does not
         // prove that the device is still usable. Latch the fault before handing it off.
+        auto failureKind = RhiErrorKind::ExecutionUnknown;
         auto mapped = [&]() -> std::variant<std::span<const std::byte>, RhiError>
         {
             try
             {
-                return buffer->backend->Map(copy->offsetBytes, copy->sizeBytes);
+                return buffer->backend->Map(copy->offsetBytes, copy->sizeBytes, failureKind);
             }
             catch (const std::bad_alloc&)
             {
-                return RhiError{"map readback", "map failed", {}, RhiErrorKind::ExecutionUnknown};
+                owner.LatchFaultKind(failureKind);
+                return RhiError{"map readback", "map failed", {}, failureKind};
             }
         }();
         if (auto* error = std::get_if<RhiError>(&mapped))

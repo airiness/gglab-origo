@@ -1,6 +1,10 @@
 #include "ContractTestSupport.h"
 #include "ResourceRegistry.h"
 
+#include <origo/core/Platform.h>
+#if ORIGO_PLATFORM(WINDOWS)
+#include <origo/rhi/test/AllocationCounter.h>
+#endif
 #include <origo/core/Require.h>
 
 #include <limits>
@@ -407,6 +411,81 @@ namespace origo::rhi::tests
             RequireClean(gpu);
         }
 
+        void CheckMapDiagnosticFailure()
+        {
+            for (auto kind :
+                 {RhiErrorKind::Backend, RhiErrorKind::ExecutionUnknown, RhiErrorKind::DeviceLost})
+            {
+                fake::Gpu gpu;
+                {
+                    auto instance = fake::CreateInstance(gpu);
+                    auto device = CreateDevice(instance);
+                    auto& queue = device.GetGraphicsQueue();
+                    {
+                        auto texture = Take(device.CreateTexture(kTarget));
+                        const auto footprint = Take(device.GetCopyFootprint(kTarget));
+                        auto buffer = Take(device.CreateReadbackBuffer(footprint.sizeBytes));
+                        const auto handle = buffer.GetHandle();
+                        auto list = Take(queue.Begin());
+                        const auto copy = Take(list.CopyTextureToBuffer(
+                            texture.GetHandle(), handle, {0, footprint.rowPitchBytes}));
+                        Check(list.Barrier(handle, kCopyWrite, kHostRead));
+                        const auto point = Take(queue.Submit(std::move(list)));
+                        gpu.Complete(point.GetValue());
+                        gpu.readbackErrors[gpu.readbackIds.back()] = {
+                            kind, []
+                            {
+#if ORIGO_PLATFORM(WINDOWS)
+                                test::AllocationCounter::FailUntilCleared();
+#endif
+                                throw std::bad_alloc{};
+                            }};
+                        std::optional<RhiErrorKind> reported;
+                        try
+                        {
+                            auto result = device.MapReadback(handle, copy);
+                            reported = std::get<RhiError>(result).kind;
+                        }
+                        catch (const std::bad_alloc&)
+                        {
+                            // The fallback diagnostic itself can need an iterator proxy.
+                        }
+                        const auto fault = device.GetFaultKind();
+#if ORIGO_PLATFORM(WINDOWS)
+                        const bool injected = test::AllocationCounter::ClearPendingFailure();
+                        core::Require(injected, "Map diagnostic injection did not run");
+#endif
+                        core::Require((!reported || *reported == kind) &&
+                                          !gpu.CountCalls(Operation::Unmap),
+                                      "Failed map exposed a mapping or lost its failure kind");
+                        if (kind == RhiErrorKind::Backend)
+                        {
+                            core::Require(
+                                !fault &&
+                                    Take(device.MapReadback(handle, copy)).GetBytes().size() ==
+                                        footprint.sizeBytes,
+                                "Recoverable map fault blocked retry");
+                        }
+                        else
+                        {
+                            core::Require(
+                                fault == kind && Take<RhiError>(queue.Begin()).kind == kind &&
+                                    gpu.retainDevice == (kind == RhiErrorKind::ExecutionUnknown),
+                                "Map failure bypassed device quarantine");
+                        }
+                    }
+                    const auto error = std::move(device).Shutdown();
+                    core::Require(kind == RhiErrorKind::Backend ? !error
+                                                                : error && error->kind == kind,
+                                  "Map failure lost at shutdown");
+                }
+                RequireNoViolations(gpu);
+                core::Require(gpu.live.buffers ==
+                                  (kind == RhiErrorKind::ExecutionUnknown ? 1u : 0u),
+                              "Map failure left the wrong native storage lifetime");
+            }
+        }
+
         void CheckMapping()
         {
             fake::Gpu gpu;
@@ -791,6 +870,7 @@ namespace origo::rhi::tests
         else if (name == "resource-readback")
         {
             CheckMapping();
+            CheckMapDiagnosticFailure();
         }
         else if (name == "resource-descriptions")
         {

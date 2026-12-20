@@ -33,6 +33,8 @@ namespace origo::rhi::test
         // A one-shot diagnostic allocation failure, independent of the measured device.
         static void FailNextAllocation() noexcept { FailNextAllocation(0); }
         static void FailNextAllocation(size_t minimumBytes) noexcept;
+        // Keep failing through every fallback until the test clears this thread.
+        static void FailUntilCleared() noexcept;
         static bool ClearPendingFailure() noexcept;
         static void Record(size_t bytes);
 

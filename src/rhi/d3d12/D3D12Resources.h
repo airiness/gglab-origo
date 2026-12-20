@@ -37,8 +37,8 @@ namespace origo::rhi::d3d12
         Buffer(Device& owner, MemoryUsage memoryUsage);
         ~Buffer() override;
 
-        std::variant<std::span<const std::byte>, RhiError> Map(uint64_t offset,
-                                                               size_t size) override;
+        std::variant<std::span<const std::byte>, RhiError> Map(uint64_t offset, size_t size,
+                                                               RhiErrorKind& failureKind) override;
         void Unmap() override;
 
         Device& owner;

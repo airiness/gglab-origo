@@ -71,16 +71,15 @@ namespace origo::rhi
         return error;
     }
 
-    void Device::Impl::LatchFault(const RhiError& error)
+    bool Device::Impl::LatchFaultKind(RhiErrorKind kind) noexcept
     {
-        if (!fault && (error.kind == RhiErrorKind::DeviceLost ||
-                       error.kind == RhiErrorKind::ExecutionUnknown))
+        if (!fault && (kind == RhiErrorKind::DeviceLost || kind == RhiErrorKind::ExecutionUnknown))
         {
             // Latch the terminal state without copying strings. Never let a failed diagnostic
             // send the caller back through the abandoned-list reset path.
-            firstFault.kind = error.kind;
+            firstFault.kind = kind;
             fault = &firstFault;
-            if (error.kind == RhiErrorKind::ExecutionUnknown)
+            if (kind == RhiErrorKind::ExecutionUnknown)
             {
                 RetainNativeUntilExit();
             }
@@ -92,6 +91,15 @@ namespace origo::rhi
                     resources.Collect();
                 }
             }
+            return true;
+        }
+        return false;
+    }
+
+    void Device::Impl::LatchFault(const RhiError& error)
+    {
+        if (LatchFaultKind(error.kind))
+        {
             try
             {
                 auto description = error;
@@ -204,6 +212,12 @@ namespace origo::rhi
     {
         m_Impl->CheckThread();
         return m_Impl->adapter;
+    }
+
+    std::optional<RhiErrorKind> Device::GetFaultKind() const noexcept
+    {
+        m_Impl->CheckThread();
+        return m_Impl->fault ? std::optional{m_Impl->fault->kind} : std::nullopt;
     }
 
     Queue& Device::GetGraphicsQueue()

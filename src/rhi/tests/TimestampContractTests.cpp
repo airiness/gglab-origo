@@ -333,6 +333,71 @@ namespace
         }
     }
 
+    void ReadDiagnosticFailure()
+    {
+        for (const auto kind :
+             {RhiErrorKind::Backend, RhiErrorKind::ExecutionUnknown, RhiErrorKind::DeviceLost})
+        {
+            fake::Gpu gpu;
+            {
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateDevice(instance);
+                auto& queue = device.GetGraphicsQueue();
+                {
+                    auto page = Take(device.CreateTimestampPage(queue, 2));
+                    auto list = Take(queue.Begin());
+                    const auto recording = Record(list, page);
+                    const auto point = Take(queue.Submit(std::move(list)));
+                    gpu.Complete(point.GetValue());
+                    gpu.timestampReadFailure.emplace(
+                        kind,
+                        []
+                        {
+#if ORIGO_PLATFORM(WINDOWS)
+                            test::AllocationCounter::FailUntilCleared();
+#endif
+                            throw std::bad_alloc{};
+                        });
+                    std::array<uint64_t, 2> ticks{41, 42};
+                    std::optional<RhiErrorKind> reported;
+                    try
+                    {
+                        auto value = queue.TryReadTimestamps(page, recording, point, ticks);
+                        reported = std::get<RhiError>(value).kind;
+                    }
+                    catch (const std::bad_alloc&)
+                    {
+                        // Debug iterator proxies can fail even for short strings.
+                    }
+#if ORIGO_PLATFORM(WINDOWS)
+                    const bool injected = test::AllocationCounter::ClearPendingFailure();
+                    Require(injected, "Timestamp diagnostic injection did not run");
+#endif
+                    Require((!reported || *reported == kind) && ticks[0] == 41 && ticks[1] == 42,
+                            "Timestamp failure published partial data or lost classification");
+                    if (kind == RhiErrorKind::Backend)
+                    {
+                        Require(!device.GetFaultKind(), "Recoverable read quarantined the device");
+                        auto retry = Take(queue.Begin());
+                        Record(retry, page);
+                        Require(!Take(queue.Cancel(std::move(retry))), "Expected cancellation");
+                    }
+                    else
+                    {
+                        Require(device.GetFaultKind() == kind &&
+                                    Take<RhiError>(queue.Begin()).kind == kind &&
+                                    gpu.retainDevice == (kind == RhiErrorKind::ExecutionUnknown),
+                                "Nested timestamp diagnostic failure lost the device fault");
+                    }
+                }
+                auto failure = std::move(device).Shutdown();
+                Require(kind == RhiErrorKind::Backend ? !failure : failure && failure->kind == kind,
+                        "Timestamp fault lost at shutdown");
+            }
+            RequireNoViolations(gpu);
+        }
+    }
+
     void Terminal()
     {
         for (auto kind : {RhiErrorKind::ExecutionUnknown, RhiErrorKind::DeviceLost})
@@ -425,6 +490,7 @@ int main(int argc, char** argv)
         }
         else if (test == "terminal")
         {
+            ReadDiagnosticFailure();
             Terminal();
         }
         else
