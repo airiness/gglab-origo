@@ -2,13 +2,12 @@
 
 #include "ViewerDiagnostics.h"
 
+#include <origo/app/ExecutionRun.h>
 #include <origo/core/Require.h>
 #if ORIGO_VIEWER_PROFILING
-#include <origo/profiling/Session.h>
+#include <origo/app/GraphProfile.h>
 #endif
 
-#include <atomic>
-#include <random>
 #include <stdexcept>
 
 namespace origo::viewer
@@ -18,21 +17,6 @@ namespace origo::viewer
         namespace rg = rendergraph;
         namespace prof = profiling;
         using Json = nlohmann::json;
-
-        uint64_t NewRun()
-        {
-            // Reports from separate Viewer processes can be opened together. Start each
-            // process in a fresh range and keep allocation monotonic across Hub re-entry.
-            static std::atomic<uint64_t> next{[]
-                                              {
-                                                  std::random_device source;
-                                                  return (static_cast<uint64_t>(source()) << 32) |
-                                                         source() | uint64_t{1};
-                                              }()};
-            const auto id = next.fetch_add(1);
-            core::Require(id != 0, "Viewer profiling run IDs exhausted");
-            return id;
-        }
 
         Json DescribeExecution(const rg::ExecutionResult& result)
         {
@@ -70,6 +54,10 @@ namespace origo::viewer
         constexpr auto kCompile = Scope("render", "compile", "Compile scene graph");
         constexpr auto kRecord = Scope("rendergraph", "record", "Record graph commands");
         constexpr auto kSubmit = Scope("rendergraph", "submit", "Submit recorded graph");
+        constexpr auto kHostScopes =
+            std::array{kOperation, kEdit, kScene, kOutput, kPoll, kWait, kUi};
+        constexpr auto kSceneScopes = std::array{kFreeze, kBuild, kCompile};
+        constexpr auto kGraphScopes = std::array{kRecord, kSubmit};
 
         struct Facts
         {
@@ -153,6 +141,7 @@ namespace origo::viewer
 
         // One fixed projection per fact. Never walk geometry or graph snapshots to fill a counter.
         constexpr Metric kMetrics[]{
+            // Scene traversal and edit work, including reclamation before the operation.
             {"work.instanceSlots", "work", "instance slots", Work<&WorkCounts::instanceSlots>},
             {"work.dirtyInstances", "work", "dirty instances", Work<&WorkCounts::dirtyInstances>},
             {"work.mapInstanceSlots", "work", "map instance slots",
@@ -191,6 +180,8 @@ namespace origo::viewer
             {"work.failedSection", "work", "failed section", Work<&WorkCounts::failedSection>,
              Measure::Gauge},
             {"work.failureKind", "work", "scene error kind", FailureKind, Measure::Gauge},
+
+            // Publication receipts count table uploads, independently of geometry residency.
             {"publication.uploadBytes", "publication", "upload bytes",
              Read<&Facts::publication, &Publication::uploadBytes>, Measure::Bytes},
             {"publication.instanceUploads", "publication", "instance uploads",
@@ -200,6 +191,8 @@ namespace origo::viewer
             {"publication.materialUploads", "publication", "material uploads",
              Uploads<Table::Material>},
             {"publication.mapUploads", "publication", "map uploads", Uploads<Table::MaterialMap>},
+
+            // Raster preparation and geometry residency.
             {"raster.draws", "raster", "draws", Read<&Facts::raster, &Raster::draws>},
             {"raster.triangles", "raster", "triangles", Read<&Facts::raster, &Raster::triangles>},
             {"raster.geometryUploads", "raster", "geometry uploads",
@@ -216,6 +209,8 @@ namespace origo::viewer
              Read<&Facts::raster, &Raster::geometryClearBytes>, Measure::Bytes},
             {"raster.geometryClearDispatches", "raster", "geometry clear dispatches",
              Read<&Facts::raster, &Raster::geometryClearDispatches>},
+
+            // Scene graph commands and barrier planning.
             {"graph.passes", "graph", "passes", Read<&Facts::graph, &Commands::passes>,
              Measure::Items, "rendergraph"},
             {"graph.draws", "graph", "draws", Read<&Facts::graph, &Commands::draws>, Measure::Items,
@@ -233,6 +228,8 @@ namespace origo::viewer
              Read<&Facts::graph, &Commands::dispatchGroups>, Measure::Items, "rendergraph"},
             {"graph.bufferCopyBytes", "graph", "buffer copy bytes",
              Read<&Facts::graph, &Commands::bufferCopyBytes>, Measure::Bytes, "rendergraph"},
+
+            // An acquire skip has no output graph and contributes no output counters.
             {"output.passes", "output", "passes", Read<&Facts::output, &Commands::passes>,
              Measure::Items, "rendergraph"},
             {"output.draws", "output", "draws", Read<&Facts::output, &Commands::draws>,
@@ -273,14 +270,12 @@ namespace origo::viewer
     {
 #if ORIGO_VIEWER_PROFILING
         static constexpr uint64_t kDictionaryGeneration = 1;
-        static constexpr uint32_t kCounterCapacity = std::size(kMetrics);
-        static constexpr uint32_t kScopeDefinitions = 12;
-        // A composite operation can record and submit both a scene and an output graph.
-        static constexpr uint32_t kScopeCapacity = kScopeDefinitions + 2;
+        static constexpr auto kRecording = app::ProfileRecordingBudget(
+            kHostScopes.size() + kSceneScopes.size(), kGraphScopes.size(), std::size(kMetrics));
 
         explicit Measurements(uint64_t run)
-            : session(run, kDictionaryGeneration, kScopeDefinitions + kCounterCapacity,
-                      kScopeCapacity, kCounterCapacity)
+            : session(run, kDictionaryGeneration, kRecording.definitions, kRecording.scopes,
+                      kRecording.counters)
         {
         }
 
@@ -356,7 +351,8 @@ namespace origo::viewer
     };
 
     OffscreenProfile::OffscreenProfile(std::string_view mode)
-        : m_Reader(mode == "reader" || mode == "both"), m_Ids(mode == "off" ? 0 : NewRun())
+        : m_Reader(mode == "reader" || mode == "both"),
+          m_Ids(mode == "off" ? 0 : app::NewExecutionRun())
     {
         if (mode == "reader" || mode == "off")
         {
@@ -374,7 +370,9 @@ namespace origo::viewer
         waitScope = definitions.Register<kWait>();
         pollScope = definitions.Register<kPoll>();
         uiScope = definitions.Register<kUi>();
-        core::Require(!definitions.Rejected(), "invalid CPU metric catalog");
+        core::Require(!definitions.Rejected() &&
+                          definitions.Entries().size() == Measurements::kRecording.definitions,
+                      "invalid CPU metric catalog");
         m_Measurements->session.Select({mode != "counters", mode != "cpu"});
 #else
         throw std::runtime_error("Viewer built without CPU profiling");

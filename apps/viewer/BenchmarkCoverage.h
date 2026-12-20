@@ -10,7 +10,7 @@ namespace origo::viewer
     class BenchmarkCoverage
     {
     public:
-        static constexpr uint32_t kHistory = 1024;
+        static constexpr uint32_t kHistory = ViewerProfile::kInteractiveGroups;
         static void Configure(ViewerProfile& profile, std::string_view mode);
         void Checkpoint(const profiling::History& history, uint32_t completed);
         void Finish(const profiling::History& history, uint32_t frames);

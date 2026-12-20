@@ -1,6 +1,7 @@
 #include "ViewerMeasurement.h"
 #include "ViewerDiagnostics.h"
 
+#include <origo/app/GraphProfile.h>
 #include <origo/app/MeasurementReport.h>
 #include <origo/rhi/Queue.h>
 
@@ -20,22 +21,6 @@ namespace origo::viewer
             using namespace std::chrono;
             return static_cast<uint64_t>(
                 duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
-        }
-
-        const char* Mode(p::TimingDetail mode)
-        {
-            switch (mode)
-            {
-            case p::TimingDetail::Off:
-                return "cpu";
-            case p::TimingDetail::Graph:
-                return "graph";
-            case p::TimingDetail::All:
-                return "all";
-            case p::TimingDetail::Selected:
-                return "selected";
-            }
-            std::terminate();
         }
     }
 
@@ -70,21 +55,11 @@ namespace origo::viewer
             return;
         }
         m_Previous = profile.Recording();
-        ViewerRecording requested{{true, true}};
-        switch (s.timing)
+        ViewerRecording requested{{true, true}, app::GraphTimingMode(s.timing)};
+        if (s.timing == p::TimingDetail::Selected)
         {
-        case p::TimingDetail::Off:
-            break;
-        case p::TimingDetail::Graph:
-            requested.gpu = rendergraph::TimingMode::Graph;
-            break;
-        case p::TimingDetail::All:
-            requested.gpu = rendergraph::TimingMode::All;
-            break;
-        case p::TimingDetail::Selected:
             requested = m_Previous;
             requested.cpu = {true, true};
-            break;
         }
         const p::WindowPlan plan{static_cast<size_t>(s.members),
                                  static_cast<size_t>(s.warmup),
@@ -225,7 +200,7 @@ namespace origo::viewer
                 {"firstMember", std::to_string(m_FirstMember)}};
             const bool success = app::WriteMeasurementReport(
                 path, *m_Window,
-                {"viewer", Mode(m_Settings.timing), m_Device, workload,
+                {"viewer", app::MeasurementMode(m_Settings.timing), m_Device, workload,
                  ViewerProfile::kDefaultBudget, static_cast<uint32_t>(m_Settings.deadlineMs)});
             const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now() - start)

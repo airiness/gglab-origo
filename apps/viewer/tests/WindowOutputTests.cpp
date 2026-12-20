@@ -886,6 +886,42 @@ namespace origo::viewer
         }
 
 #if ORIGO_VIEWER_PROFILING
+        void CheckProfileBudgets()
+        {
+            constexpr auto recording = app::ProfileRecordingBudget(2, 2, 2);
+            static_assert(recording.definitions == 6 && recording.scopes == 6 &&
+                          recording.counters == 2);
+            constexpr size_t kGroups = 3;
+            constexpr size_t kMembers = 5;
+            constexpr size_t kBytes = 1'000'001;
+            const auto budget = app::ProfileHistoryBudget(kGroups, 1, kMembers, kBytes);
+            Require(budget.history == kGroups && budget.pending == 1 &&
+                        budget.pins == kMembers + 1 && budget.changes == kGroups * 6 &&
+                        budget.historyRecords == kGroups * profiling::Sample::kMaxRecords &&
+                        budget.snapshotBytes == kBytes / 2 &&
+                        budget.storageBytes + budget.snapshotBytes == kBytes,
+                    "Host retention did not cover a full turnover, measurement and Hold");
+            for (const auto [groups, members] :
+                 {std::pair{kGroups, SIZE_MAX}, std::pair{SIZE_MAX, kMembers}})
+            {
+                bool rejected = false;
+                try
+                {
+                    static_cast<void>(app::ProfileHistoryBudget(groups, 1, members, kBytes));
+                }
+                catch (const std::runtime_error&)
+                {
+                    rejected = true;
+                }
+                Require(rejected, "Host retention budget wrapped");
+            }
+            constexpr auto timing = app::GraphTimingBudget(4);
+            static_assert(timing.pages == 4 && timing.pendingGroups == timing.pages &&
+                          timing.markersPerPage == 2 * (1 + profiling::kMaxTimedPasses) &&
+                          timing.resultBytes ==
+                              timing.pages * timing.markersPerPage * sizeof(uint64_t));
+        }
+
         void CheckHostTiming(const render::SceneShaderArtifacts& shaders)
         {
             struct FakeClock
@@ -1692,6 +1728,7 @@ try
     origo::viewer::CheckProfileSwitches(shaders.GetArtifacts());
     origo::viewer::CheckObservationPolicy(shaders.GetArtifacts());
     origo::viewer::CheckFailedPresentRetry(shaders.GetArtifacts());
+    origo::viewer::CheckProfileBudgets();
     origo::viewer::CheckHostTiming(shaders.GetArtifacts());
     origo::viewer::CheckReaderIsolation(shaders.GetArtifacts());
     origo::viewer::CheckTimingDelivery(shaders.GetArtifacts());

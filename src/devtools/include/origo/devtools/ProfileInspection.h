@@ -41,6 +41,7 @@ namespace origo::devtools
 
     struct GraphBudget
     {
+        static constexpr size_t kDefaultBytes = 8 * 1024 * 1024;
         size_t graphs;
         size_t bytes;
     };

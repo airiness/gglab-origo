@@ -3,7 +3,6 @@
 #include "SandboxMenu.h"
 
 #include <origo/devtools/MeasurementPanel.h>
-#include <origo/rendergraph/GpuTimings.h>
 #include <origo/rhi/Device.h>
 
 namespace origo::sandbox
@@ -24,7 +23,7 @@ namespace origo::sandbox
         [[nodiscard]] bool HasCommand() const { return m_Command.kind != Command::None; }
         [[nodiscard]] bool Starting() const { return m_Command.kind == Command::Start; }
         [[nodiscard]] bool Stopping() const { return m_Command.kind == Command::Stop; }
-        [[nodiscard]] rendergraph::TimingMode Timing() const;
+        [[nodiscard]] profiling::TimingDetail Timing() const { return m_Settings.timing; }
 
         // Return true on a recording configuration change (start or seal).
         [[nodiscard]] bool Prepare(const devtools::MeasurementLimits& limits, SandboxCase workload,

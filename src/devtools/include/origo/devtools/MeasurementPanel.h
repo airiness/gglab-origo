@@ -12,9 +12,9 @@ namespace origo::devtools
     {
         profiling::Anchor anchor = profiling::Anchor::Scene;
         int warmup = 2;
-        int members = 300;
-        int attempts = 600;
-        int deadlineMs = 30000;
+        int members = profiling::kDefaultMeasurementMembers;
+        int attempts = 2 * profiling::kDefaultMeasurementMembers;
+        int deadlineMs = 30'000;
         profiling::TimingDetail timing = profiling::TimingDetail::Graph;
         bool requireScene = true;
         bool requireOutput = false;

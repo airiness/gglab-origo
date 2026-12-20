@@ -502,6 +502,11 @@ namespace origo::app
         }
     }
 
+    std::string_view MeasurementMode(p::TimingDetail timing)
+    {
+        return timing == p::TimingDetail::Off ? "cpu" : Name(timing);
+    }
+
     bool WriteMeasurementReport(const std::filesystem::path& path,
                                 const profiling::MeasurementWindow& window,
                                 const MeasurementSource& source)

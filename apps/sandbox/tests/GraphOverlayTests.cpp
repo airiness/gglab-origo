@@ -310,6 +310,13 @@ namespace origo::sandbox::tests
                               row->outputGraph.id.point == outputValue && counts.beforeEnqueue &&
                               !counts.afterEnqueue,
                           "Profiling allocated between output submission and Present");
+            core::Require(row->counterCount == 2 &&
+                              row->counters[0].definition != row->counters[1].definition &&
+                              row->counters[0].scope == profiling::kNoScope &&
+                              row->counters[1].scope == profiling::kNoScope &&
+                              std::get<uint64_t>(row->counters[0].value) == row->draws &&
+                              std::get<uint64_t>(row->counters[1].value) > 0,
+                          "Draw totals must be unique operation counters for pinning");
             fixture.FailNextPresent();
             bool failed = false;
             try
@@ -415,6 +422,10 @@ namespace origo::sandbox::tests
                                                                ? profiling::AcquireSkip::Timeout
                                                                : profiling::AcquireSkip::OutOfDate),
                                   "Skipped acquire lost the independent graph or reused an output");
+                    core::Require(row->counterCount == 1 &&
+                                      row->counters[0].scope == profiling::kNoScope &&
+                                      std::get<uint64_t>(row->counters[0].value) == 0,
+                                  "Clear must publish zero independent draws and no output count");
 #endif
                 }
                 const auto skipped = fixture.GetLastSubmittedValue();

@@ -79,7 +79,7 @@ if(ORIGO_BUILD_SANDBOX_OVERLAY)
     if(TARGET origo_profiler_panel)
         target_sources(origo-sandbox-overlay PRIVATE SandboxProfile.cpp SandboxProfile.h
             SandboxMeasurement.cpp SandboxMeasurement.h ProfileDiagnostics.h)
-        target_link_libraries(origo-sandbox-overlay PRIVATE origo::profiler_panel
+        target_link_libraries(origo-sandbox-overlay PRIVATE origo::app_entry origo::profiler_panel
             origo::graph_profile origo::measurement_report)
         target_compile_definitions(origo-sandbox-overlay PUBLIC ORIGO_SANDBOX_PROFILING=1
             PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")

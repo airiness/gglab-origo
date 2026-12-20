@@ -124,7 +124,7 @@ namespace origo::viewer
                 {"counters", m_Counters},
                 {"graphs", m_Graphs},
                 {"passes", m_Passes},
-                {"markers", 2 * (m_Graphs + m_Passes)},
+                {"markers", rendergraph::kMarkersPerInterval * (m_Graphs + m_Passes)},
                 {"maxAgeSteps", m_MaxAge},
                 {"sceneNs", m_SceneNs},
                 {"outputNs", m_OutputNs},

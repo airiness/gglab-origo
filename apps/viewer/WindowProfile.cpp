@@ -29,12 +29,12 @@ namespace origo::viewer
 
     void WindowProfile::CreateProfile(std::string_view mode)
     {
-        // About six seconds at 165 Hz. Scripted fixed shots retain the small CLI ring.
-        constexpr uint32_t kInteractiveGroups = 1024;
         m_Profile = std::make_unique<ViewerProfile>(
             m_Device, m_Scene, mode, ViewerProfile::kWindowMembers, ViewerProfile::kDefaultBudget,
-            m_FixedShot ? ViewerProfile::kHistoryGroups : kInteractiveGroups);
-        constexpr devtools::GraphBudget kGraphBudget{8, 8 * 1024 * 1024};
+            m_FixedShot ? ViewerProfile::kHistoryGroups : ViewerProfile::kInteractiveGroups);
+        constexpr size_t kRetainedPairs = 4;
+        constexpr devtools::GraphBudget kGraphBudget{kRetainedPairs * profiling::Sample::kGraphs,
+                                                     devtools::GraphBudget::kDefaultBytes};
         m_Inspection.emplace(m_Profile->Records(), kGraphBudget);
     }
 

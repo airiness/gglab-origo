@@ -2,15 +2,14 @@
 #include "ProfileDiagnostics.h"
 #include "SandboxMeasurement.h"
 
+#include <origo/app/ExecutionRun.h>
 #include <origo/app/GraphProfile.h>
 #include <origo/core/Require.h>
 #include <origo/devtools/ProfilerPanel.h>
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <format>
-#include <random>
 #include <thread>
 #include <imgui.h>
 
@@ -26,35 +25,17 @@ namespace origo::sandbox
         using Mode = rg::TimingMode;
         using Role = ui::GraphRole;
 
-        constexpr size_t kMembers = 300;
+        constexpr size_t kMembers = p::kDefaultMeasurementMembers;
         constexpr size_t kHistory = 256;
-        constexpr size_t kBytes = 64 * 1024 * 1024;
-        constexpr size_t kGraphs = 2; // One independent graph and its composite per operation.
-        constexpr uint32_t kScopeDefinitions = 4;
-        constexpr uint32_t kScopeSlots =
-            2 + kGraphs * 2; // Operation, UI, record and submit per graph.
-        constexpr uint32_t kCounters = kGraphs;
-        // Each operation can append, settle presentation and receive one delivery per graph.
-        constexpr size_t kChanges = kHistory * (2 + kGraphs);
-        constexpr size_t kRecords =
-            1 + p::kMaxScopes + p::kMaxCounters + kGraphs * p::kMaxTimedPasses + 3;
-        constexpr p::HistoryBudget kBudget{kHistory,   1,          kMembers + 1,      kChanges,
-                                           kBytes / 2, kBytes / 2, kHistory* kRecords};
+        // The previous operation is settled at the next reuse wait.
+        constexpr size_t kPending = 1;
+        constexpr auto kTimingBudget = app::GraphTimingBudget(kPending * p::Sample::kGraphs);
         // Leave room for both graphs between pressing and releasing a history row.
-        constexpr ui::GraphBudget kGraphBudget{128, 8 * 1024 * 1024};
-        constexpr rg::TimingBudget kTimingBudget{
-            kGraphs, app::kGraphMarkers, kGraphs* app::kGraphMarkers * sizeof(uint64_t), kGraphs};
-
-        uint64_t NewRun()
-        {
-            static std::atomic<uint64_t> next{[]
-                                              {
-                                                  std::random_device random;
-                                                  return (static_cast<uint64_t>(random()) << 32) |
-                                                         random() | uint64_t{1};
-                                              }()};
-            return next.fetch_add(1);
-        }
+        constexpr size_t kRetainedPairs = 64;
+        constexpr ui::GraphBudget kGraphBudget{kRetainedPairs * p::Sample::kGraphs,
+                                               ui::GraphBudget::kDefaultBytes};
+        constexpr auto kShutdownBudget = std::chrono::seconds(5);
+        constexpr auto kPollInterval = std::chrono::milliseconds(1);
 
         constexpr p::Definition<> Scope(std::string_view name, std::string_view meaning)
         {
@@ -72,6 +53,12 @@ namespace origo::sandbox
         constexpr p::Definition<uint64_t> kOutputDraws{
             {"sandbox", "output.draws", 1, p::Kind::Count, "draws", "Composite and menu draw calls",
              "operation", "recorded commands", p::Aggregation::Sum, "output submitted"}};
+
+        constexpr auto kHostScopes = std::array{kOperation, kUi};
+        constexpr auto kGraphScopes = std::array{kRecord, kSubmit};
+        constexpr auto kCounters = std::array{kDraws, kOutputDraws};
+        constexpr auto kRecording =
+            app::ProfileRecordingBudget(kHostScopes.size(), kGraphScopes.size(), kCounters.size());
 
         struct StoredGraph
         {
@@ -131,6 +118,9 @@ namespace origo::sandbox
         State(rhi::Device& device, bool diagnostics)
             : device(device), diagnostics(diagnostics), timings(device, kTimingBudget)
         {
+            Require(!definitions.Rejected() &&
+                        definitions.Entries().size() == kRecording.definitions,
+                    "Invalid Sandbox metric catalog");
             session.Select({true, true});
             const auto capabilities = device.GetGraphicsQueue().GetTimestampCapabilities();
             const auto* clock = std::get_if<rhi::TimestampCapabilities>(&capabilities);
@@ -141,8 +131,9 @@ namespace origo::sandbox
         rhi::Device& device;
         bool diagnostics;
         bool gpu = false;
-        rg::ExecutionIds ids{NewRun()};
-        p::Session session{ids.Run(), 1, kScopeDefinitions + kCounters, kScopeSlots, kCounters};
+        rg::ExecutionIds ids{app::NewExecutionRun()};
+        p::Session session{ids.Run(), 1, kRecording.definitions, kRecording.scopes,
+                           kRecording.counters};
         p::Dictionary& definitions = session.Definitions();
         p::ScopeId operation = definitions.Register<kOperation>();
         p::ScopeId record = definitions.Register<kRecord>();
@@ -150,7 +141,10 @@ namespace origo::sandbox
         p::ScopeId uiScope = definitions.Register<kUi>();
         p::CounterId<uint64_t> draws = definitions.Register<kDraws>();
         p::CounterId<uint64_t> outputDraws = definitions.Register<kOutputDraws>();
-        p::History history{ids.Run(), 1, kBudget, definitions.Entries()};
+        p::History history{
+            ids.Run(), 1,
+            app::ProfileHistoryBudget(kHistory, kPending, kMembers, app::kProfileBudgetBytes),
+            definitions.Entries()};
         ui::ProfileInspection inspection{history, kGraphBudget};
         ui::ProfilerPanel panel;
         rg::GpuTimings timings;
@@ -171,7 +165,7 @@ namespace origo::sandbox
         bool stop = false;
         std::optional<PassSelection> pass, nextPass;
 
-        SandboxMeasurement measurement{device, history, kBytes, diagnostics};
+        SandboxMeasurement measurement{device, history, app::kProfileBudgetBytes, diagnostics};
         bool showMeasure = false;
 
         bool Enabled() const { return recording || measurement.Active(); }
@@ -333,7 +327,8 @@ namespace origo::sandbox
         s.retain = inspect || request == Role::Independent;
         s.cpu = s.session.Begin(row.key.operation);
         s.root.emplace(s.cpu, [&]() noexcept { return s.operation; });
-        const auto mode = s.measurement.Active() ? s.measurement.Timing() : s.mode;
+        const auto mode =
+            s.measurement.Active() ? app::GraphTimingMode(s.measurement.Timing()) : s.mode;
         s.primary.Begin(s.ids, row.key.operation, s.cpu, s.record, s.submit, mode, s.pass,
                         Role::Independent);
         s.output.Begin(s.ids, row.key.operation, s.cpu, s.record, s.submit, mode, s.pass,
@@ -378,7 +373,6 @@ namespace origo::sandbox
         row.color = *background.ranges.front().contentRevision;
         row.attempt = p::Attempt::Submitted;
         row.draws = s.primary.counts.draws;
-        ORIGO_PROFILE_COUNTER(s.cpu, s.draws, row.draws);
         if (s.graph)
         {
             std::move(batch).TransferRecording(s.graph->run, &s.graph->plan.synchronization);
@@ -409,9 +403,14 @@ namespace origo::sandbox
             row.producerPoint = row.sceneGraph.id.point;
             row.producerColor = row.color;
             row.presentation = p::Presentation::Pending;
+        }
+        // Both totals belong to the operation, outside the CPU scope tree.
+        s.root.reset();
+        ORIGO_PROFILE_COUNTER(s.cpu, s.draws, row.draws);
+        if (!skip)
+        {
             ORIGO_PROFILE_COUNTER(s.cpu, s.outputDraws, s.output.counts.draws);
         }
-        s.root.reset();
         row.valid = row.CopyCpu(s.session.Finish().value());
         s.last = s.history.Append(row).value();
         const auto view = s.inspection.Preview(s.last);
@@ -504,7 +503,7 @@ namespace origo::sandbox
         s.Advance();
         s.inspection.CancelGraph();
         s.inspection.Live();
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const auto deadline = std::chrono::steady_clock::now() + kShutdownBudget;
         while (Pending())
         {
             s.Collect();
@@ -512,7 +511,7 @@ namespace origo::sandbox
             {
                 Require(std::chrono::steady_clock::now() < deadline,
                         "Sandbox timing shutdown timed out");
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                std::this_thread::sleep_for(kPollInterval);
             }
         }
         Require(!s.history.Pending(), "Sandbox profile closed with pending output");

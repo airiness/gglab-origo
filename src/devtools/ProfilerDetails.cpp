@@ -416,16 +416,21 @@ namespace origo::devtools::detail
         void DrawWork(const p::Sample& s)
         {
             const auto& work = s.work;
+            const bool requested = work.state != p::Availability::NotSelected;
             const bool measured = work.state == p::Availability::Available;
             const bool eligible = s.Eligible() && measured;
             const bool joint = eligible && s.sceneGraph.state == p::Availability::Available;
+            const auto capacity = !requested       ? "n/a"
+                                  : s.workCapacity ? std::to_string(*s.workCapacity)
+                                                   : "auto";
             ImGui::Text("Work %s   |   capacity %s   |   %s   |   frustum culling %s",
-                        detail::Name(work.state),
-                        s.workCapacity ? std::to_string(*s.workCapacity).c_str() : "n/a",
-                        !s.workCapacity ? "not requested"
-                        : s.detailed    ? "detailed"
-                                        : "statistics",
-                        s.frustumCulling ? "on" : "off");
+                        detail::Name(work.state), capacity.c_str(),
+                        !requested   ? "not requested"
+                        : s.detailed ? "detailed"
+                                     : "statistics",
+                        !requested         ? "n/a"
+                        : s.frustumCulling ? "on"
+                                           : "off");
             if (measured || work.state == p::Availability::FailedValidation)
             {
                 ImGui::Text("Requested %u   effective %u   dropped %u   tested %u   passed %u",
@@ -477,44 +482,49 @@ namespace origo::devtools::detail
                     }
                 }
             }
-            constexpr const char* kGroups[] = {"RenderScene",
-                                               "GPU Scene",
-                                               "Geometry",
-                                               "RenderGraph / Scene totals",
-                                               "RenderGraph / Output totals",
-                                               "Other"};
-            const auto group = [](std::string_view source)
+            struct Group
             {
-                return source == "work"          ? 0u
-                       : source == "publication" ? 1u
-                       : source == "raster"      ? 2u
-                       : source == "graph"       ? 3u
-                       : source == "output"      ? 4u
-                                                 : 5u;
+                std::string_view source;
+                const char* label;
             };
-            for (size_t g = 0; g < std::size(kGroups); ++g)
+            constexpr Group kGroups[]{
+                {"work", "RenderScene"},
+                {"publication", "GPU Scene"},
+                {"raster", "Geometry"},
+                {"graph", "RenderGraph / Scene totals"},
+                {"output", "RenderGraph / Output totals"},
+                {"recorded commands", "Recorded commands"},
+            };
+            // Classify each record once; the end index holds unfamiliar producer sources.
+            std::array<size_t, p::kMaxCounters> groups{};
+            for (size_t i = 0; i < s.counterCount; ++i)
+            {
+                const auto id = s.counters[i].definition;
+                if (id >= view.definitions.size())
+                {
+                    ImGui::TextDisabled("Unknown counter %u", id);
+                    groups[i] = kAbsent;
+                    continue;
+                }
+                const auto source = view.definitions[id].metadata.source;
+                groups[i] = std::ranges::find(kGroups, source, &Group::source) - kGroups;
+            }
+            for (size_t g = 0; g <= std::size(kGroups); ++g)
             {
                 bool shown = false;
                 for (size_t i = 0; i < s.counterCount; ++i)
                 {
+                    if (groups[i] != g)
+                    {
+                        continue;
+                    }
                     const auto& row = s.counters[i];
                     const auto id = row.definition;
-                    if (id >= view.definitions.size())
-                    {
-                        if (!g)
-                        {
-                            ImGui::TextDisabled("Unknown counter %u", id);
-                        }
-                        continue;
-                    }
                     const auto& meta = view.definitions[id].metadata;
-                    if (group(meta.source) != g)
-                    {
-                        continue;
-                    }
                     if (!shown)
                     {
-                        if (!ImGui::CollapsingHeader(kGroups[g], ImGuiTreeNodeFlags_DefaultOpen))
+                        const char* label = g == std::size(kGroups) ? "Other" : kGroups[g].label;
+                        if (!ImGui::CollapsingHeader(label, ImGuiTreeNodeFlags_DefaultOpen))
                         {
                             break;
                         }

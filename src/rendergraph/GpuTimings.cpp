@@ -12,8 +12,6 @@ namespace origo::rendergraph
 {
     namespace
     {
-        constexpr uint32_t kMarkersPerInterval = 2;
-
         bool IsTerminal(rhi::RhiErrorKind kind)
         {
             return kind == rhi::RhiErrorKind::ExecutionUnknown ||

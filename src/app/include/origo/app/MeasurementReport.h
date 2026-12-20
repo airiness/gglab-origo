@@ -18,6 +18,9 @@ namespace origo::app
         std::optional<uint32_t> deadlineMs;
     };
 
+    // The measurement still records CPU data when GPU timing is off.
+    [[nodiscard]] std::string_view MeasurementMode(profiling::TimingDetail timing);
+
     // Writes a sealed report, including partial results. Returns the measurement verdict.
     // Opening, writing or publishing the file can throw independently of that verdict.
     [[nodiscard]] bool WriteMeasurementReport(const std::filesystem::path& path,

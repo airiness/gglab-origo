@@ -3,7 +3,7 @@ add_library(origo_app_entry INTERFACE)
 add_library(origo::app_entry ALIAS origo_app_entry)
 target_link_libraries(origo_app_entry INTERFACE origo::core)
 target_sources(origo_app_entry INTERFACE
-    FILE_SET HEADERS BASE_DIRS include FILES include/origo/app/Run.h)
+    FILE_SET HEADERS BASE_DIRS include FILES include/origo/app/Run.h include/origo/app/ExecutionRun.h)
 origo_source_tree(origo_app_entry .)
 
 set(reportHeader include/origo/app/MeasurementReport.h)

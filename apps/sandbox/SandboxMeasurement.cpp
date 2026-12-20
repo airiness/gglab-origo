@@ -12,7 +12,6 @@ namespace origo::sandbox
     namespace
     {
         namespace p = profiling;
-        using Mode = rendergraph::TimingMode;
         using Json = nlohmann::json;
         using core::Require;
 
@@ -22,38 +21,6 @@ namespace origo::sandbox
             return static_cast<uint64_t>(
                 duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
         }
-
-        const char* Name(Mode mode)
-        {
-            switch (mode)
-            {
-            case Mode::Off:
-                return "cpu";
-            case Mode::Graph:
-                return "graph";
-            case Mode::All:
-                return "all";
-            case Mode::Selected:
-                return "selected";
-            }
-            std::terminate();
-        }
-    }
-
-    Mode SandboxMeasurement::Timing() const
-    {
-        switch (m_Settings.timing)
-        {
-        case p::TimingDetail::Off:
-            return Mode::Off;
-        case p::TimingDetail::Graph:
-            return Mode::Graph;
-        case p::TimingDetail::All:
-            return Mode::All;
-        case p::TimingDetail::Selected:
-            return Mode::Selected;
-        }
-        std::terminate();
     }
 
     bool SandboxMeasurement::Advance(bool changed)
@@ -247,7 +214,7 @@ namespace origo::sandbox
                                 {"firstMember", std::to_string(m_FirstMember)}};
             const bool success = app::WriteMeasurementReport(
                 path, *m_Window,
-                {"sandbox", Name(Timing()), info, workload, m_BudgetBytes,
+                {"sandbox", app::MeasurementMode(m_Settings.timing), info, workload, m_BudgetBytes,
                  static_cast<uint32_t>(m_Settings.deadlineMs)});
             const auto ns = duration_cast<nanoseconds>(steady_clock::now() - start).count();
             const auto utf8 = path.u8string();

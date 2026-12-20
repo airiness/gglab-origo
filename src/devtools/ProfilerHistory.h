@@ -140,7 +140,9 @@ namespace origo::devtools::detail
         const auto& records = reader.Records();
         // A single host read boundary covers the change pages and every borrowed source.
         // Rebuild directly from visible rows, without reserving a second frozen history.
-        std::array<profiling::Change, 32> changes;
+        // Page the log with bounded stack space, independent of the retention budget.
+        constexpr size_t kChangesPerRead = 32;
+        std::array<profiling::Change, kChangesPerRead> changes;
         while (m_Cursor != records.Head())
         {
             const auto page = records.Read(m_Cursor, changes);

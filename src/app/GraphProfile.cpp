@@ -13,6 +13,14 @@ namespace origo::app
         using State = p::Availability;
         using core::Require;
 
+        p::Submission HostSubmission(const rg::ExecutionKey& key, uint64_t point) noexcept
+        {
+            // Each host run owns one device generation and one graphics queue.
+            constexpr uint64_t kDeviceGeneration = 1;
+            constexpr uint32_t kGraphicsQueue = 1;
+            return {key.graph, key.submission, point, kDeviceGeneration, kGraphicsQueue};
+        }
+
         p::TimingDetail Detail(rg::TimingMode mode)
         {
             using enum rg::TimingMode;
@@ -73,7 +81,7 @@ namespace origo::app
                 result.recording.generation != graph.generation ||
                 result.recording.page != graph.page || result.plan.passes.size() != graph.count ||
                 graph.count > graph.passes.size() ||
-                result.recording.count != 2 * (graph.count + 1) ||
+                result.recording.count != rg::kMarkersPerInterval * (graph.count + 1) ||
                 Detail(decision.requested) != graph.requested ||
                 Detail(decision.actual) != graph.actual ||
                 static_cast<uint32_t>(decision.issue) != graph.issue)
@@ -128,6 +136,43 @@ namespace origo::app
         }
     }
 
+    p::HistoryBudget ProfileHistoryBudget(size_t groups, size_t pending, size_t members,
+                                          size_t bytes)
+    {
+        // Allow one turnover of the ring: publish, evict, settle presentation, deliver
+        // each graph and Work. A reader lagging further can rebuild from live history.
+        constexpr size_t kChangesPerGroup = 3 + p::Sample::kGraphs + 1;
+        static_assert(kChangesPerGroup <= p::Sample::kMaxRecords);
+        Require(groups <= SIZE_MAX / p::Sample::kMaxRecords && members < SIZE_MAX,
+                "Invalid profile retention capacity");
+        // A Hold can outlive a complete measurement. Reserve half the bytes for snapshots.
+        const auto snapshots = bytes / 2;
+        return {groups,
+                pending,
+                members + 1,
+                groups * kChangesPerGroup,
+                bytes - snapshots,
+                snapshots,
+                groups * p::Sample::kMaxRecords};
+    }
+
+    rg::TimingMode GraphTimingMode(p::TimingDetail detail)
+    {
+        using enum p::TimingDetail;
+        switch (detail)
+        {
+        case Off:
+            return rg::TimingMode::Off;
+        case Graph:
+            return rg::TimingMode::Graph;
+        case All:
+            return rg::TimingMode::All;
+        case Selected:
+            return rg::TimingMode::Selected;
+        }
+        std::terminate();
+    }
+
     void DescribeGraph(p::GpuRecord& graph, const rg::ExecutionObservation& observation,
                        const rg::TimingRequest& request)
     {
@@ -164,8 +209,7 @@ namespace origo::app
             }
             return;
         }
-        // A host run has one device generation and one graphics queue.
-        graph.id = {result.key.graph, result.key.submission, result.point, 1, 1};
+        graph.id = HostSubmission(result.key, result.point);
         const auto& decision = request.decision;
         graph.attempt = p::Attempt::Submitted;
         graph.actual = Detail(decision.actual);
@@ -182,13 +226,14 @@ namespace origo::app
             return;
         }
         const auto& token = decision.recording;
-        Require(token.count >= 2 && token.count <= kGraphMarkers && token.count % 2 == 0,
+        Require(token.count >= rg::kMarkersPerInterval && token.count <= kGraphMarkers &&
+                    token.count % rg::kMarkersPerInterval == 0,
                 "Missing timestamp reservation");
         graph.state = State::Pending;
         graph.page = token.page;
         graph.generation = token.generation;
         graph.domain = token.domain;
-        graph.count = token.count / 2 - 1;
+        graph.count = token.count / rg::kMarkersPerInterval - 1;
     }
 
     bool DeliverTiming(p::History& history, p::Handle handle, const rhi::Queue& queue,
@@ -203,7 +248,7 @@ namespace origo::app
         }
         const bool output = sample->outputGraph.id.graph == key.graph;
         auto record = output ? sample->outputGraph : sample->sceneGraph;
-        if (record.id != p::Submission{key.graph, key.submission, result.point->GetValue(), 1, 1})
+        if (record.id != HostSubmission(key, result.point->GetValue()))
         {
             return false;
         }

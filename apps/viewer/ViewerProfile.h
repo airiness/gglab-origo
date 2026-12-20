@@ -3,6 +3,7 @@
 #include "OffscreenProfile.h"
 #include "ViewerWork.h"
 
+#include <origo/app/GraphProfile.h>
 #include <origo/profiling/MeasurementWindow.h>
 #include <origo/rhi/Swapchain.h>
 
@@ -13,7 +14,7 @@ namespace origo::viewer
         profiling::Sampling cpu;
         rendergraph::TimingMode gpu = rendergraph::TimingMode::Off;
         // Empty names omit the corresponding graph in Selected mode.
-        std::array<char, 96> scene{}, output{};
+        profiling::PassName scene{}, output{};
         std::optional<size_t> sceneOccurrence, outputOccurrence;
     };
 
@@ -22,13 +23,15 @@ namespace origo::viewer
     class ViewerProfile
     {
     public:
-        static constexpr size_t kWindowMembers = 300;
+        static constexpr size_t kWindowMembers = profiling::kDefaultMeasurementMembers;
+        static constexpr size_t kDefaultBudget = app::kProfileBudgetBytes;
+        // Scripted captures retain a short ring; interactive runs keep about 6 s at 165 Hz.
         static constexpr uint32_t kHistoryGroups = 32;
+        static constexpr uint32_t kInteractiveGroups = 1024;
         ViewerProfile(rhi::Device& device, render::RenderScene& scene, std::string_view mode,
                       size_t members = kWindowMembers, size_t budgetBytes = kDefaultBudget,
                       uint32_t historyGroups = kHistoryGroups);
         ~ViewerProfile();
-        static constexpr size_t kDefaultBudget = 64 * 1024 * 1024;
         void Select(std::string_view mode);
         void Configure(const ViewerRecording& recording);
         [[nodiscard]] const ViewerRecording& Recording() const { return m_Recording; }
@@ -92,9 +95,10 @@ namespace origo::viewer
             render::SceneViewDesc view;
             std::optional<render::GeometryWorkRequest> request;
         };
-        // Two graphs per frame slot, deferred work and one outstanding presentation.
-        // Allow one more active attempt.
-        static constexpr size_t kOutstanding = 2 * kFrameSlots + kViewerWorkGroups + 2;
+        static constexpr auto kTimingPages = profiling::Sample::kGraphs * kFrameSlots;
+        // The graphs and Work may belong to different operations. Also allow an
+        // outstanding presentation and the active attempt.
+        static constexpr size_t kOutstanding = kTimingPages + kViewerWorkGroups + 1 + 1;
         rhi::Queue& m_Queue;
         render::RenderScene& m_Scene;
         OffscreenProfile m_Writer{"profile"};

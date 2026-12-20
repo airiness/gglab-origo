@@ -17,6 +17,8 @@ namespace origo::profiling
     inline constexpr size_t kMaxTimedPasses = 32;
     inline constexpr size_t kMaxScopes = 24;
     inline constexpr size_t kMaxCounters = 64;
+    // Include the terminator. A selection must fit the same field as a delivered pass.
+    using PassName = std::array<char, 96>;
 
     enum class Availability
     {
@@ -108,7 +110,7 @@ namespace origo::profiling
 
     struct PassTime
     {
-        std::array<char, 96> name{};
+        PassName name{};
         size_t index = 0;
         size_t occurrence = 0;
         uint32_t kind = 0;
@@ -141,7 +143,7 @@ namespace origo::profiling
         std::array<PassTime, kMaxTimedPasses> passes{};
         TimingDetail requested = TimingDetail::Off;
         TimingDetail actual = TimingDetail::Off;
-        std::array<char, 96> target{};
+        PassName target{};
         Attempt attempt = Attempt::Started;
         std::optional<size_t> targetOccurrence;
         std::optional<BarrierTotals> barriers;
@@ -186,42 +188,57 @@ namespace origo::profiling
 
     struct Sample
     {
+        // One primary graph (scene or independent) and its optional output.
+        static constexpr size_t kGraphs = 2;
+        static constexpr size_t kMaxGraphRecords = 1 + kMaxTimedPasses;
+        // The operation and Work each contribute one record in addition to CPU and GPU data.
+        static constexpr size_t kMaxRecords =
+            1 + kMaxScopes + kMaxCounters + kGraphs * kMaxGraphRecords + 1;
+
         OperationKey key{};
         uint64_t configuration = 1;
         uint64_t step = 0;
+        Attempt attempt = Attempt::Started;
+        bool valid = true;
+        // Keep the host's workload identity even when the current menu or scene changes.
+        std::array<char, 48> workload{};
         std::optional<HostTiming> host;
+        uint64_t reuseWaitPoint = 0;
+
+        // Publication, workload and view at submission.
         uint64_t scene = 0;
         uint64_t sequence = 0;
         uint64_t revision = 0;
-        uint64_t color = 0;
-        uint64_t producerPoint = 0;
-        uint64_t producerColor = 0;
-        std::array<float, 16> worldToView{};
-        uint32_t width = 0, height = 0;
-        float verticalFovRadians = 0, nearPlaneMeters = 0;
-        bool detailed = false, frustumCulling = false;
-        std::optional<uint32_t> workCapacity;
         uint64_t uploadBytes = 0;
         std::array<uint64_t, 4> uploads{};
         uint64_t draws = 0;
         uint64_t triangles = 0;
-        Attempt attempt = Attempt::Started;
+        std::array<float, 16> worldToView{};
+        uint32_t width = 0, height = 0;
+        float verticalFovRadians = 0, nearPlaneMeters = 0;
+
+        // Color production and the downstream output that actually consumed it.
+        uint64_t color = 0;
+        uint64_t producerPoint = 0;
+        uint64_t producerColor = 0;
+        AcquireSkip acquireSkip = AcquireSkip::None;
         Presentation presentation = Presentation::NoOutput;
-        bool valid = true;
         GpuRecord sceneGraph;
         GpuRecord outputGraph;
+
+        // Preserve the request independently of the replaceable delivery payload.
+        bool detailed = false, frustumCulling = false;
+        std::optional<uint32_t> workCapacity;
         WorkRecord work;
+
+        Sampling sampling{};
         uint64_t ticksPerSecond = 0;
         Diagnostics diagnostics{};
         size_t scopeCount = 0;
         size_t counterCount = 0;
         std::array<ScopeRecord, kMaxScopes> scopes{};
         std::array<CounterRecord, kMaxCounters> counters{};
-        Sampling sampling{};
-        AcquireSkip acquireSkip = AcquireSkip::None;
-        uint64_t reuseWaitPoint = 0;
-        // Keep the host's workload identity even when the current menu or scene changes.
-        std::array<char, 48> workload{};
+
         [[nodiscard]] std::string_view Workload() const noexcept
         {
             return {workload.data(),

@@ -4,6 +4,7 @@
 #include <origo/app/GraphProfile.h>
 #include <origo/core/Require.h>
 #include <origo/math/Math.h>
+#include <origo/render/SceneTable.h>
 #include <origo/rhi/Device.h>
 
 #include <algorithm>
@@ -18,17 +19,6 @@ namespace origo::viewer
         using State = p::Availability;
         using app::DescribeGraph;
         using core::Require;
-        constexpr uint32_t kMarkers = app::kGraphMarkers;
-        constexpr size_t kTimingPages = 2 * kFrameSlots;
-        constexpr size_t kChangeCapacity = 256;
-        constexpr size_t kRecordsPerGroup =
-            1 + p::kMaxScopes + p::kMaxCounters + 2 * p::kMaxTimedPasses + 3;
-
-        size_t RetentionPins(size_t members)
-        {
-            Require(members < SIZE_MAX, "Invalid profile retention capacity");
-            return members + 1; // One independent Hold may outlive a complete measurement.
-        }
 
         uint64_t CollectionTime()
         {
@@ -74,11 +64,9 @@ namespace origo::viewer
                                  uint32_t historyGroups)
         : m_Queue(device.GetGraphicsQueue()), m_Scene(scene),
           m_History(m_Writer.Run(), 1,
-                    {historyGroups, kOutstanding, RetentionPins(members), kChangeCapacity,
-                     budgetBytes / 2, budgetBytes / 2, historyGroups * kRecordsPerGroup},
+                    app::ProfileHistoryBudget(historyGroups, kOutstanding, members, budgetBytes),
                     m_Writer.Definitions()),
-          m_Timings(device, {kTimingPages, kMarkers, kTimingPages * kMarkers * sizeof(uint64_t),
-                             kTimingPages}),
+          m_Timings(device, app::GraphTimingBudget(kTimingPages)),
           m_SceneTiming{m_Timings, rg::TimingMode::Off, {}, rg::TimingFallback::Skip},
           m_OutputTiming{m_Timings, rg::TimingMode::Off, {}, rg::TimingFallback::Skip}
     {
@@ -193,6 +181,10 @@ namespace origo::viewer
         sample.sequence = receipt.sequence;
         sample.revision = receipt.revision;
         sample.color = frame.color.GetContentRevision();
+        // The report has a fixed table order, independent of Render's scatter plan.
+        using Table = render::SceneTable;
+        static_assert(render::kSceneTables == std::array{Table::Instance, Table::Geometry,
+                                                         Table::Material, Table::MaterialMap});
         sample.uploadBytes = receipt.uploadBytes;
         sample.uploads = receipt.uploadCounts;
         sample.draws = frame.raster.draws;

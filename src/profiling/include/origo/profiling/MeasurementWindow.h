@@ -4,6 +4,9 @@
 
 namespace origo::profiling
 {
+    // Default sampling window. A host can admit a different size after checking retention.
+    inline constexpr int kDefaultMeasurementMembers = 300;
+
     enum class Anchor
     {
         Operation,

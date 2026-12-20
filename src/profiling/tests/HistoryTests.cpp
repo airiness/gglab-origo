@@ -149,6 +149,21 @@ namespace
         History limited(kRun, kGeneration, budget);
         Require(limited.Append(Frame(1)) && limited.Append(Frame(2)) && limited.Size() == 1,
                 "Record budget did not evict whole groups");
+
+        auto full = Frame(1);
+        full.scopeCount = full.scopes.size();
+        full.counterCount = full.counters.size();
+        full.sceneGraph.count = full.sceneGraph.passes.size();
+        full.outputGraph.count = full.outputGraph.passes.size();
+        full.outputGraph.state = Availability::Pending;
+        budget.historyRecords = Sample::kMaxRecords;
+        History exact(kRun, kGeneration, budget);
+        Require(full.Records() == budget.historyRecords && exact.Append(full),
+                "A full operation did not fit the maximum record count");
+        --budget.historyRecords;
+        History shortByOne(kRun, kGeneration, budget);
+        Require(!shortByOne.Append(full) && !shortByOne.Size() && !shortByOne.Pending(),
+                "An incomplete operation entered the history");
     }
 
     void CheckRepeatedRecovery()

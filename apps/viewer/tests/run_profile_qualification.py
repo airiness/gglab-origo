@@ -21,6 +21,11 @@ WORK = {"direct": (None, 0, 0, 2), "statistics": ("auto", 3, 48, 8),
         "zero": ("detailed:0", 5, 448, 11)}
 SEED = 41791
 RESAMPLES = 2000
+# Independent expectations for a steady courtyard composite. The optional wait
+# adds a scope; the five edit-failure gauges are absent on a successful operation.
+SCOPES = 4 + 3 + 2 * 2  # operation/poll/scene/output, Render, record/submit for two graphs
+COUNTERS = 21 + 5 + 9 + 8 + 6  # work, publication, raster, scene graph, output graph
+HISTORY = 1024
 # Compare every tier to Off, and change only one factor for the adjacent contrasts.
 CONTRASTS = [("B0", "B1"), ("B1", "P0"), ("P1", "P3"), ("P2", "P3"), ("P3", "P4"),
              ("P4", "P5"), ("P4", "subset"), ("subset", "P5"), ("noCopy", "P4")]
@@ -41,9 +46,10 @@ def verify(batch, tier, work, full):
     delivered = n - full if size else 0
     capacity = batch["capacity"] if size else 0
     require(c["mode"] == mode and c["operations"] == n and c["firstSequence"] == batch["firstSequence"]
+            and c["history"] == HISTORY
             and c["evicted"] == max(0, batch["warmup"] + n - c["history"])
-            and c["scopes"] == (0 if mode == "counters" else 11 * n + batch["reuseWaits"])
-            and c["counters"] == (0 if mode == "scopes" else 49 * n), "wrong CPU or history coverage")
+            and c["scopes"] == (0 if mode == "counters" else SCOPES * n + batch["reuseWaits"])
+            and c["counters"] == (0 if mode == "scopes" else COUNTERS * n), "wrong CPU or history coverage")
     gpu = mode in ("graph", "selected", "all")
     # Six Detailed copy passes disappear for a denied group in the full-capacity fixture.
     timed = passes * n - full * 6 if mode == "all" else 2 * n if mode == "selected" else 0
@@ -110,9 +116,9 @@ def run(args):
     require(not args.no_copy or args.work == "full", "no-copy control requires full Detailed")
     require(args.frames > 0 and args.warmup >= 2 and args.blocks >= 2, "invalid batch plan")
     if args.suite == "compare":
-        require(args.frames <= 1024, "use soak for batches that need in-loop coverage checks")
+        require(args.frames <= HISTORY, "use soak for batches that need in-loop coverage checks")
     if args.suite == "soak":
-        require(args.frames >= 4096, "soak must exercise multiple history wraps")
+        require(args.frames >= 4 * HISTORY, "soak must exercise multiple history wraps")
     tiers = [t for t in MODES if t not in ("B0", "B1") or t in viewers]
     if args.endpoints:
         tiers = ["P0", "P5"]

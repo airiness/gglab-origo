@@ -10,7 +10,7 @@ import sys
 import time
 
 from run_graph_overlay import SandboxWindow, check_layers, d3d12_evidence, environment
-from apps.viewer.tests.run_measurement import verify, window_negatives
+from apps.viewer.tests.run_measurement import NO_SCOPE, verify, window_negatives
 
 
 def require(ok, reason):
@@ -196,6 +196,8 @@ class Driver:
                 and summary["pendingAtCutoff"] == review["pending"], "review and report differ")
         previous = None
         for row in reversed(report["members"]):
+            require(all(c["scope"] == NO_SCOPE for c in row["counters"]),
+                    "Sandbox draw totals cannot be pinned as operation counters")
             require(row["workload"].startswith(review["case"]) and row["scene"] == row["sequence"] == "0"
                     and row["work"]["state"] == "not-selected" and int(row["color"]) > 0,
                     "invented scene or unrelated work")

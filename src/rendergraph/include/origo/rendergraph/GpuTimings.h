@@ -70,6 +70,9 @@ namespace origo::rendergraph
         TimingDecision decision{};
     };
 
+    // One begin/end pair for the whole graph and each selected pass.
+    inline constexpr uint32_t kMarkersPerInterval = 2;
+
     struct TimingInterval
     {
         uint32_t begin;

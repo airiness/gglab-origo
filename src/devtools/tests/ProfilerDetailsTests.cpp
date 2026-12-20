@@ -25,10 +25,13 @@ namespace
                 p::ValueType::Unsigned};
     }
 
-    constexpr std::array kDictionary{
-        Counter("work.instanceSlots", "work"),
-        Counter("publication.instanceUploads", "publication"), Counter("raster.draws", "raster"),
-        Counter("graph.passes", "graph"), Counter("output.passes", "output")};
+    constexpr std::array kDictionary{Counter("work.instanceSlots", "work"),
+                                     Counter("publication.instanceUploads", "publication"),
+                                     Counter("raster.draws", "raster"),
+                                     Counter("graph.passes", "graph"),
+                                     Counter("output.passes", "output"),
+                                     Counter("draws", "recorded commands"),
+                                     Counter("custom", "unknown source")};
     constexpr uint64_t kLarge = (uint64_t{1} << 53) + 1;
 
     p::Sample Example()
@@ -453,6 +456,8 @@ namespace
         ui.Expect("Geometry");
         ui.Expect("RenderGraph / Scene totals");
         ui.Expect("RenderGraph / Output totals");
+        ui.Expect("Recorded commands");
+        ui.Expect("Other");
         ui.Expect("9007199254740993 items");
         ui.Expect("Overflow");
         ui.Click(20, 80);
@@ -469,13 +474,18 @@ namespace
         snapshot.members.push_back(s);
         s.work.effective = 0;
         s.work.dropped = 25;
+        s.workCapacity = 0;
         ui.Frame();
+        ui.Expect("capacity 0");
         ui.Expect("effective 0");
         ui.Expect("intersection yes   scene time / effective item n/a");
         snapshot.members.push_back(s);
+        s.workCapacity.reset();
+        s.detailed = true;
         s.work.state = State::BudgetFull;
         ui.Frame();
         ui.Expect("Work BudgetFull");
+        ui.Expect("capacity auto   |   detailed");
         ui.Expect("counts unknown");
         ui.Expect("excluded   scene time intersection no");
         snapshot.members.push_back(s);
@@ -484,6 +494,13 @@ namespace
         ui.Expect("Diagnostic values only");
         ui.Expect("excluded   scene time intersection no");
         snapshot.members.push_back(s);
+        s.detailed = false;
+        s.work.state = State::Pending;
+        ui.Frame();
+        ui.Expect("capacity auto   |   statistics");
+        s.work.state = State::NotSelected;
+        ui.Frame();
+        ui.Expect("capacity n/a   |   not requested");
         const auto coverage = p::Summarize(snapshot, {4, 0, 4, 10});
         Require(coverage.scene == 3 && coverage.work == 2 && coverage.joint == 2 &&
                     coverage.nonzeroWork == 1 && coverage.excluded == 1,
