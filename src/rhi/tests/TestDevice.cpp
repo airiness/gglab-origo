@@ -41,6 +41,13 @@ namespace origo::rhi::test
                                              *impl.surface, {extent}));
     }
 
+    void TestDevice::FailNextAcquire()
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::Acquire, gpu.CountCalls(fake::Operation::Acquire) + 1,
+                 RhiError{"fake acquire", "acquire failed"});
+    }
+
     void TestDevice::SkipNextAcquire(AcquireStatus status)
     {
         auto& gpu = m_Impl->gpu;
@@ -133,10 +140,10 @@ namespace origo::rhi::test
         return m_Impl->gpu.draws;
     }
 
-    void TestDevice::FailNextBegin()
+    void TestDevice::FailNextBegin(size_t skip)
     {
         auto& gpu = m_Impl->gpu;
-        gpu.Plan(fake::Operation::Begin, gpu.CountCalls(fake::Operation::Begin) + 1,
+        gpu.Plan(fake::Operation::Begin, gpu.CountCalls(fake::Operation::Begin) + skip + 1,
                  RhiError{"fake begin", "recording could not be started"});
     }
 

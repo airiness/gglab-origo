@@ -176,8 +176,14 @@ namespace origo::sandbox
                         return ExitCode::Success;
                     }
                     const auto* key = std::get_if<platform::KeyChanged>(&event);
-                    if (std::holds_alternative<platform::WindowThreadQuit>(event) ||
-                        (key && key->pressed && key->key == platform::Key::Escape))
+                    bool escape = key && key->pressed && key->key == platform::Key::Escape;
+#if ORIGO_SANDBOX_HAS_OVERLAY
+                    if (escape && overlay && overlay->ConsumesEscape())
+                    {
+                        escape = false;
+                    }
+#endif
+                    if (std::holds_alternative<platform::WindowThreadQuit>(event) || escape)
                     {
                         return ExitCode::Success;
                     }
@@ -370,9 +376,16 @@ namespace origo::sandbox
                 std::this_thread::sleep_for(std::chrono::milliseconds(kRetryMs));
             }
 #if ORIGO_SANDBOX_HAS_OVERLAY
-            if (overlay && status == ExitCode::Success)
+            if (overlay && !device.GetFaultKind())
             {
-                overlay->CloseProfile();
+                try
+                {
+                    overlay->CloseProfile();
+                }
+                catch (const std::exception& error)
+                {
+                    status = PrintWindowError(run, error.what());
+                }
             }
 #endif
             return status;

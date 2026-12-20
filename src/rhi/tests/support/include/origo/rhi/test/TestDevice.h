@@ -54,6 +54,7 @@ namespace origo::rhi::test
         void RejectSubmitAfter(size_t precedingAttempts);
         void RejectNextPresent();
         void FailNextPresent();
+        void FailNextAcquire();
         void SkipNextAcquire(AcquireStatus status);
         void MakeNextAcquireSuboptimal();
         void MakeNextPresentSuboptimal();
@@ -63,7 +64,7 @@ namespace origo::rhi::test
         [[nodiscard]] size_t GetPresentAttempts() const;
         void FailNextPipeline();
         [[nodiscard]] const std::vector<DrawArguments>& GetRecordedDraws() const;
-        void FailNextBegin();
+        void FailNextBegin(size_t skip = 0);
         void FailNextEnd();
         void FailNextTimestampRead();
         void FailNextTimestampWrite(size_t skip = 0);

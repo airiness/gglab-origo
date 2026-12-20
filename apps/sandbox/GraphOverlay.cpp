@@ -304,9 +304,7 @@ namespace origo::sandbox
 #if ORIGO_SANDBOX_PROFILING
         if (profile)
         {
-            profile->Finish({{lastSubmission, &lastSubmission->graph},
-                             {lastSubmission, &lastSubmission->run},
-                             sizeof(SubmittedOutput)});
+            profile->EndCpu();
         }
 #endif
         return SettleWindow(swapchain);
@@ -340,6 +338,15 @@ namespace origo::sandbox
         }
 
         auto result = windowImage.Settle(swapchain);
+#if ORIGO_SANDBOX_PROFILING
+        if (profile && presenting)
+        {
+            // Finish consumes the open operation once, including on a Present retry.
+            profile->Finish({{lastSubmission, &lastSubmission->graph},
+                             {lastSubmission, &lastSubmission->run},
+                             sizeof(SubmittedOutput)});
+        }
+#endif
         if (windowImage.HasPending())
         {
             return Take(std::move(result));
@@ -393,6 +400,13 @@ namespace origo::sandbox
 #endif
     }
     GraphOverlay::~GraphOverlay() = default;
+
+    bool GraphOverlay::ConsumesEscape() const
+    {
+        ImGui::SetCurrentContext(m_Impl->context.get());
+        return ImGui::GetIO().WantTextInput ||
+               ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+    }
 
     void GraphOverlay::Input(const platform::WindowEvent& event)
     {
@@ -448,7 +462,22 @@ namespace origo::sandbox
 
     std::optional<rhi::PresentStatus> GraphOverlay::RenderWindow(rhi::Swapchain& swapchain)
     {
+#if ORIGO_SANDBOX_PROFILING
+        try
+        {
+            return m_Impl->RenderWindow(swapchain);
+        }
+        catch (...)
+        {
+            if (m_Impl->profile)
+            {
+                m_Impl->profile->FailAttempt();
+            }
+            throw;
+        }
+#else
         return m_Impl->RenderWindow(swapchain);
+#endif
     }
 
     bool GraphOverlay::HasPendingWindowWork() const

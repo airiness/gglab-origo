@@ -11,6 +11,7 @@
 #include <chrono>
 #include <format>
 #include <thread>
+#include <utility>
 #include <imgui.h>
 
 namespace origo::sandbox
@@ -153,6 +154,7 @@ namespace origo::sandbox
         p::Sample sample;
         p::Context cpu;
         std::optional<p::Scope> root;
+        bool active = false;
         std::shared_ptr<StoredGraph> graph;
         p::Handle last;
         uint64_t step = 0, configuration = 1;
@@ -333,6 +335,7 @@ namespace origo::sandbox
                         Role::Independent);
         s.output.Begin(s.ids, row.key.operation, s.cpu, s.record, s.submit, mode, s.pass,
                        Role::Output);
+        s.active = true;
     }
 
     rg::RecordingOptions SandboxProfile::Options(bool output)
@@ -379,21 +382,40 @@ namespace origo::sandbox
         }
     }
 
+    void SandboxProfile::EndCpu() noexcept
+    {
+        m_State->root.reset();
+    }
+
+    void SandboxProfile::FailAttempt() noexcept
+    {
+        try
+        {
+            Finish({});
+        }
+        catch (...)
+        {
+            // Preserve the original rendering failure, including on diagnostic OOM.
+        }
+    }
+
     void SandboxProfile::Finish(ui::GraphSource output, std::optional<rhi::AcquireStatus> skip)
     {
         auto& s = *m_State;
-        if (!s.root)
+        if (!std::exchange(s.active, false))
         {
             return;
         }
+        EndCpu();
         auto& row = s.sample;
+        const bool submitted = output.recorded != nullptr;
         if (skip)
         {
             row.acquireSkip = *skip == rhi::AcquireStatus::NotReady    ? p::AcquireSkip::NotReady
                               : *skip == rhi::AcquireStatus::OutOfDate ? p::AcquireSkip::OutOfDate
                                                                        : p::AcquireSkip::Timeout;
         }
-        else
+        else if (submitted)
         {
             app::DescribeGraph(row.outputGraph, *s.output.observation, s.output.timing);
             Require(output.recorded && output.recorded->point &&
@@ -404,14 +426,24 @@ namespace origo::sandbox
             row.producerColor = row.color;
             row.presentation = p::Presentation::Pending;
         }
+        else
+        {
+            // Preserve any real independent submission. A return image is never output.
+            app::DescribeGraph(row.outputGraph, *s.output.observation, s.output.timing);
+            if (!row.sceneGraph.id.point)
+            {
+                app::DescribeGraph(row.sceneGraph, *s.primary.observation, s.primary.timing);
+                row.attempt = row.sceneGraph.attempt;
+                s.graph.reset();
+            }
+        }
         // Both totals belong to the operation, outside the CPU scope tree.
-        s.root.reset();
         ORIGO_PROFILE_COUNTER(s.cpu, s.draws, row.draws);
-        if (!skip)
+        if (submitted)
         {
             ORIGO_PROFILE_COUNTER(s.cpu, s.outputDraws, s.output.counts.draws);
         }
-        row.valid = row.CopyCpu(s.session.Finish().value());
+        row.valid = row.CopyCpu(s.session.Finish().value()) && (submitted || skip);
         s.last = s.history.Append(row).value();
         const auto view = s.inspection.Preview(s.last);
         if (s.graph)
@@ -421,13 +453,13 @@ namespace origo::sandbox
                 {{s.graph, &s.graph->plan}, {s.graph, &s.graph->run}, sizeof(StoredGraph)}));
             s.graph.reset();
         }
-        if (!skip)
+        if (submitted)
         {
             static_cast<void>(s.inspection.Publish(s.last, view.output.key, std::move(output)));
         }
         s.inspection.FinishGraph(s.last);
         s.measurement.Observe(s.last);
-        if (skip)
+        if (!submitted)
         {
             s.ReportOperation();
         }

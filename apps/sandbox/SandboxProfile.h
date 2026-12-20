@@ -19,7 +19,10 @@ namespace origo::sandbox
         void Independent(rendergraph::ExecutionBatch& batch, rhi::SyncPoint point,
                          const rendergraph::ImportSnapshot& background);
         void PrepareGraph(const rendergraph::ExecutionPlan& plan);
-        void Finish(devtools::GraphSource output = {}, std::optional<rhi::AcquireStatus> skip = {});
+        // Stop the measured scope before Present. Publish only after the handoff.
+        void EndCpu() noexcept;
+        void Finish(devtools::GraphSource output, std::optional<rhi::AcquireStatus> skip = {});
+        void FailAttempt() noexcept;
         // Only called after the image leaves the retry queue. No status means Present failed.
         void SettlePresentation(rhi::SyncPoint point, std::optional<rhi::PresentStatus> result);
         void Boundary();

@@ -21,6 +21,7 @@ namespace origo::sandbox
         explicit GraphOverlay(rhi::Device& device, bool profileDiagnostics = false);
         ~GraphOverlay();
 
+        [[nodiscard]] bool ConsumesEscape() const;
         void Input(const platform::WindowEvent& event);
         [[nodiscard]] bool SuspendProfile();
         void CloseProfile();
