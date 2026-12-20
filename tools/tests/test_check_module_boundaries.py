@@ -1,11 +1,119 @@
 from pathlib import Path
+import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from tools.check_module_boundaries import check_includes
+from tools.check_module_boundaries import ROOT, check_includes
 
 
 class TestHeaderBoundaries(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("cmake"), "Requires CMake")
+    def test_configured_links(self):
+        cases = (
+            ("origo_rendergraph", "origo::profiling_api", True),
+            ("origo_rendergraph", "origo::profiling", False),
+            ("origo_rendergraph", "$<LINK_ONLY:origo::profiling>", False),
+            ("origo_rhi", "origo::profiling_api", False),
+            ("origo_profiling", "origo_rendergraph", False),
+            ("origo_render", "origo_rendergraph", False),
+            ("origo_render", "$<LINK_ONLY:origo_rendergraph>", True),
+            ("origo-viewer-runtime", "$<LINK_ONLY:origo_profiler_panel>", False),
+            ("origo-viewer-runtime", "$<LINK_ONLY:origo_rhi_test_support>", False),
+            ("origo-sandbox-overlay", "origo_profiler_panel", False),
+            ("origo-sandbox-overlay", "$<LINK_ONLY:origo_profiler_panel>", True),
+            ("origo-sandbox-overlay", "origo_rhi_test_support", False),
+        )
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.24)\n"
+                "project(CheckDependencies NONE)\n"
+                "set(ORIGO_ENABLE_PROFILING ON)\n"
+                "foreach(target IN ITEMS render rendergraph rhi profiling_api profiling)\n"
+                "    add_library(origo_${target} INTERFACE)\n"
+                "    add_library(origo::${target} ALIAS origo_${target})\n"
+                "endforeach()\n"
+                "add_library(origo-viewer-runtime INTERFACE)\n"
+                "add_library(origo-sandbox-overlay INTERFACE)\n"
+                "target_link_libraries(${OWNER} INTERFACE ${DEPENDENCY})\n"
+                f'include("{(ROOT / "cmake/ModuleBoundaries.cmake").as_posix()}")\n', encoding="utf-8")
+            for owner, dependency, accepted in cases:
+                with self.subTest(owner=owner, dependency=dependency):
+                    result = subprocess.run(
+                        ["cmake", "-S", root, "-B", root / "build", f"-DOWNER={owner}",
+                         f"-DDEPENDENCY={dependency}"], capture_output=True, text=True, errors="replace")
+                    if accepted:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(f"Unexpected dependency of {owner}", result.stderr)
+
+    def test_public_dependencies(self):
+        headers = {
+            "profiling": ("Context", "Definition", "Session", "History"),
+            "rhi": ("Device",),
+            "rendergraph": ("Execution",),
+            "render": ("RenderScene",),
+            "devtools": ("ProfileInspection", "ProfilerPanel"),
+            "app": ("Window",),
+            "core": ("Require",),
+        }
+        cases = (
+            ("rhi/Device.cpp", "origo/profiling/Context.h", "rhi -> profiling_api"),
+            ("rhi/include/origo/rhi/Device.h", "origo/profiling/History.h", "rhi -> profiling"),
+            ("rendergraph/Execution.cpp", "origo/profiling/Context.h", None),
+            ("rendergraph/Execution.cpp", "Origo/Profiling/SESSION.h", "rendergraph -> profiling"),
+            ("rendergraph/Execution.cpp", r"..\profiling\include\origo\profiling\History.h",
+             "rendergraph -> profiling"),
+            ("render/SceneGpu.cpp", "origo/profiling/Definition.h", None),
+            ("render/SceneGpu.cpp", "origo/profiling/History.h", "render -> profiling"),
+            ("render/include/origo/render/RenderScene.h", "origo/profiling/Context.h",
+             "render -> profiling_api"),
+            ("render/tests/Session.cpp", "origo/profiling/Session.h", None),
+            ("profiling/include/origo/profiling/Context.h", "Session.h", "profiling_api -> profiling"),
+            ("profiling/include/origo/profiling/Context.h", "origo/profiling/Definition.h", None),
+            ("profiling/Recorder.cpp", "origo/core/Require.h", None),
+            ("profiling/Recorder.cpp", "origo/rendergraph/Execution.h", "profiling -> rendergraph"),
+            ("profiling/Recorder.cpp", "origo/rhi/Device.h", "profiling -> rhi"),
+            ("profiling/Recorder.cpp", "origo/devtools/ProfilerPanel.h", "profiling -> devtools"),
+            ("profiling/Recorder.cpp", "imgui.h", "profiling -> imgui"),
+            ("devtools/ProfileInspection.cpp", "imgui_internal.h", "profile_inspection -> imgui"),
+            ("devtools/ProfileInspection.cpp", "origo/devtools/ProfilerPanel.h",
+             "profile_inspection -> devtools"),
+            ("devtools/ProfilerPanel.cpp", "origo/app/Window.h", "devtools -> app"),
+            ("devtools/ProfilerPanel.cpp", "origo/devtools/ProfileInspection.h", None),
+            ("app/GraphProfile.cpp", "origo/devtools/ProfilerPanel.h", "graph_profile -> devtools"),
+            ("app/MeasurementReport.cpp", "origo/rhi/Device.h", "measurement_report -> rhi"),
+            ("app/Window.cpp", "origo/devtools/ProfilerPanel.h", None),
+        )
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = {}
+            for module, names in headers.items():
+                base = Path("src") / module
+                for name in names:
+                    path = base / "include/origo" / module / f"{name}.h"
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).touch()
+                    files[path] = base
+            (root / "src/render/CMakeLists.txt").write_text(
+                "target_sources(origo_render PUBLIC FILE_SET HEADERS BASE_DIRS include "
+                "FILES include/origo/render/RenderScene.h)\n", encoding="utf-8")
+            for relative, include, expected in cases:
+                with self.subTest(source=relative, include=include):
+                    source = Path("src") / relative
+                    module = Path("src") / source.parts[1]
+                    (root / source).parent.mkdir(parents=True, exist_ok=True)
+                    (root / source).write_text(f'#include "{include}"\n', encoding="utf-8")
+                    errors = list(check_includes(root, {**files, source: module}))
+                    (root / source).write_text("", encoding="utf-8")
+                    if expected:
+                        self.assertEqual(len(errors), 1)
+                        self.assertIn(f"forbidden dependency {expected}", errors[0])
+                    else:
+                        self.assertEqual(errors, [])
+
     def test_render_target_direction(self):
         module = Path("src/render")
         base = module / "Base.cpp"
@@ -53,10 +161,13 @@ class TestHeaderBoundaries(unittest.TestCase):
             (graph, "tests/GraphPasses.cpp", "BindlessProbeShared.h", None),
             (graph, "tests/GraphPasses.cpp", "DrawProbeSupport.h", "private"),
             (graph, "Execution.cpp", "origo/rhi/Device.h", None),
+            (graph, "include/origo/rendergraph/Execution.h", "ExecutionImpl.h", "private"),
+            (graph, "Execution.cpp", "ExecutionImpl.h", None),
         )
         with TemporaryDirectory() as directory:
             root = Path(directory)
             targets = dict.fromkeys((test_device, shader_abi, private_test, public), rhi)
+            targets[graph / "ExecutionImpl.h"] = graph
             targets[render / "tests/support/include/origo/render/test/FixedWorkFixture.h"] = render
             targets[render / "tests/SceneObservationTests.h"] = render
             for target in targets:

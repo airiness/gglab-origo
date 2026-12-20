@@ -34,6 +34,11 @@ namespace origo::devtools
         std::string passName;
         size_t occurrence = 0;
         bool revealHistory = false;
+
+        // Called by the host after Draw releases its views. TimePass changes the host's
+        // next recording configuration and does not change the inspection.
+        [[nodiscard]] SelectionResult ApplySelection(ProfileInspection& inspection,
+                                                     bool recording) const;
     };
 
     // One panel per host. Draw borrows the current read boundary, then the host applies

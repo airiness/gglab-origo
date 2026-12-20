@@ -206,6 +206,7 @@ elseif(ORIGO_BUILD_VIEWER AND NOT TARGET origo-sandbox)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)
+    include(cmake/ModuleBoundaries.cmake)
     if(TARGET origo-sandbox)
         set_property(TARGET origo-sandbox PROPERTY FOLDER "Apps/Sandbox")
     endif()

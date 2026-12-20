@@ -1,7 +1,7 @@
 #include <origo/devtools/MeasurementPanel.h>
 #include <origo/devtools/ProfilerPanel.h>
 
-#include "../ProfilerHistory.h"
+#include "HistoryReads.h"
 
 #include <origo/core/Require.h>
 
@@ -72,7 +72,7 @@ namespace
                 records.DeliverWork(handles[0], records.Find(handles[0])->sceneGraph.id, work) &&
                 records.DeliverGpu(handles[1], false, scene),
             "Delivery failed");
-        history.Refresh(reader);
+        const auto delivered = tests::CountReads(history, reader);
         constexpr size_t kAges[] = {0, 0, 0, 2, 1, 3, 3, 3};
         constexpr double kValues[] = {10, 4, 0, 7, 2, 25, 0, 25};
         for (size_t t = 0; t < TrackCount; ++t)
@@ -84,7 +84,7 @@ namespace
         }
         Require(history.At(3).states[Requested] == State::BudgetFull &&
                     history.At(3).states[Scene] == State::Pending &&
-                    history.At(0).states[Output] == State::Pending && history.Counts().points == 3,
+                    history.At(0).states[Output] == State::Pending && delivered.points == 3,
                 "Delivery replaced a newer observation");
         std::array<ProfileBucket, 10> timed;
         history.Plot(true, 0, 600'000'000, timed);
@@ -95,13 +95,12 @@ namespace
         {
             Require(records.Append(Frame(i)).has_value(), "Could not roll history");
         }
-        history.Refresh(reader);
-        Require(history.Counts().rebuilt && history.Find(handles[0]) == kAbsent &&
+        const auto rebuilt = tests::CountReads(history, reader);
+        Require(rebuilt.points == records.Size() && history.Find(handles[0]) == kAbsent &&
                     history.At(0).step == 27,
                 "Lost cursor did not rebuild at the current cutoff");
-        history.Refresh(reader);
-        Require(!history.Counts().rebuilt && !history.Counts().points,
-                "Idle refresh reread the history");
+        const auto idle = tests::CountReads(history, reader);
+        Require(!idle.changes && !idle.points, "Idle refresh reread the history");
     }
 
     void CheckBuckets(size_t capacity)
@@ -118,18 +117,20 @@ namespace
         }
         history.Refresh(reader);
         Require(records.Append(Frame(capacity + 1)).has_value(), "Wrap failed");
-        history.Refresh(reader);
+        const auto reads = tests::CountReads(history, reader);
         std::array<ProfileBucket, 32> pixels;
-        history.Plot(false, 0.5, static_cast<double>(capacity) + 0.5, pixels);
-        const auto counts = history.Counts();
-        Require(!counts.rebuilt && counts.points == 1 && counts.changes == 2 &&
-                    counts.nodes < capacity,
+        const auto right = static_cast<double>(capacity) + 0.5;
+        size_t nodes = 0;
+        history.VisitBuckets(false, 0.5, right, pixels.size(),
+                             [&](size_t, const ProfileBucket&) { ++nodes; });
+        Require(reads.points == 1 && reads.changes == 2 && nodes >= pixels.size() &&
+                    nodes < capacity,
                 "Steady update scanned or copied the full history");
-        std::cout << capacity << " entries, " << pixels.size() << " px: " << counts.changes
-                  << " changes, " << counts.points << " projections, " << counts.nodes
-                  << " plot nodes, "
-                  << counts.changes * sizeof(p::Change) + counts.points * sizeof(ProfilePoint)
+        std::cout << capacity << " entries, " << pixels.size() << " px: " << reads.changes
+                  << " changes, " << reads.points << " projections, " << nodes << " plot nodes, "
+                  << reads.changes * sizeof(p::Change) + reads.points * sizeof(ProfilePoint)
                   << " input bytes\n";
+        history.Plot(false, 0.5, right, pixels);
         const auto& bucket = pixels.front();
         Require(bucket.tracks[Scene].gap && history.Hit(bucket, Scene, 0) == 2 &&
                     history.Hit(bucket, Scene, 90) == 4,
@@ -201,6 +202,7 @@ namespace
         MeasurementPanel panel;
         auto& io = ImGui::GetIO();
         std::string message;
+        PanelLayout layout;
         const auto frame = [&](std::string_view name)
         {
             ImVec2 center{-1, -1};
@@ -208,18 +210,29 @@ namespace
             ImGui::SetNextWindowPos({0, 0});
             ImGui::SetNextWindowSize({1000, 450});
             ImGui::Begin("Measurement");
-            (void)panel.Draw({limits, &window, &summary, 0, 5, message},
-                             [&](const char* id)
-                             {
-                                 if (name == id && ImGui::IsItemVisible())
-                                 {
-                                     const auto low = ImGui::GetItemRectMin();
-                                     const auto high = ImGui::GetItemRectMax();
-                                     center = {(low.x + high.x) / 2, (low.y + high.y) / 2};
-                                 }
-                             });
+            const MeasurementView view{limits, &window, &summary, 0, 5, message};
+            if (name.empty())
+            {
+                (void)panel.Draw(view);
+            }
+            else
+            {
+                (void)panel.Draw(view, &layout);
+            }
             ImGui::End();
             ImGui::Render();
+            if (!name.empty())
+            {
+                for (const auto& item : layout)
+                {
+                    if (item.name == name)
+                    {
+                        Require(center.x < 0, "Layout retained an old frame");
+                        const auto [x0, y0, x1, y1] = item.rect;
+                        center = {(x0 + x1) / 2, (y0 + y1) / 2};
+                    }
+                }
+            }
             return center;
         };
         const auto click = [&](const char* name)
@@ -246,6 +259,48 @@ namespace
         const auto* gap = summary.Find(panel.Selected());
         Require(gap && gap->sequence == 2 && gap->sceneGraph.state == State::Unsupported,
                 "Missing record did not survive eviction");
+    }
+
+    void CheckSelection()
+    {
+        p::History records(7, 1, Budget(3));
+        ProfileInspection reader(records, {});
+        const auto first = records.Append(Frame(1)).value();
+        const auto second = records.Append(Frame(2)).value();
+        ProfilerAction action{Kind::RecordGraph, first};
+        action.role = GraphRole::Output;
+        using Stage = GraphRequest::Stage;
+        Require(action.ApplySelection(reader, false).Accepted() &&
+                    reader.Request().stage == Stage::Idle && reader.Selected().handle == second,
+                "Stopped recording requested a graph or moved the selection");
+        Require(action.ApplySelection(reader, true).Accepted() &&
+                    reader.Request().stage == Stage::Pending &&
+                    reader.Request().role == GraphRole::Output &&
+                    reader.Selected().handle == first &&
+                    reader.Selected().mode == ProfileMode::Hold,
+                "Graph request lost the source of the click");
+        action.kind = Kind::CancelGraph;
+        Require(action.ApplySelection(reader, false).Accepted() &&
+                    reader.Request().stage == Stage::Cancelled,
+                "Could not cancel pending graph after stopping");
+        action.kind = Kind::Freeze;
+        Require(action.ApplySelection(reader, false).Accepted() &&
+                    reader.Selected().mode == ProfileMode::Freeze,
+                "Could not freeze the selection");
+        action.kind = Kind::ResumeHold;
+        Require(action.ApplySelection(reader, false).Accepted() &&
+                    reader.Selected().handle == first &&
+                    reader.Selected().mode == ProfileMode::Hold,
+                "Resume lost the original selection");
+        action.kind = Kind::Live;
+        Require(action.ApplySelection(reader, false).Accepted() &&
+                    reader.Selected().handle == second,
+                "Live did not resume at latest publication");
+        action.kind = Kind::RecordGraph;
+        action.handle = {};
+        Require(!action.ApplySelection(reader, true).Accepted() &&
+                    reader.Request().stage != Stage::Pending && reader.Selected().handle == second,
+                "Failed hold still requested a graph");
     }
 
     void CheckInput()
@@ -320,7 +375,7 @@ namespace
         io.AddMouseButtonEvent(0, false);
         const auto click = frame();
         Require(click.kind == Kind::Hold && click.handle == drag.preview &&
-                    reader.Hold(click.handle).Accepted(),
+                    click.ApplySelection(reader, true).Accepted(),
                 "Release did not hold preview");
         io.AddKeyEvent(ImGuiKey_LeftArrow, true);
         const auto key = frame();
@@ -364,6 +419,7 @@ int main()
 try
 {
     CheckDelivery();
+    CheckSelection();
     for (size_t capacity : {256, 1024, 4096})
     {
         CheckBuckets(capacity);

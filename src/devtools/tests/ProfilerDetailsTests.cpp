@@ -1,4 +1,5 @@
 #include "../ProfilerDetails.h"
+#include "HistoryReads.h"
 
 #include <origo/core/Require.h>
 #include <origo/profiling/MeasurementWindow.h>
@@ -156,17 +157,16 @@ namespace
         history.Refresh(reader);
         history.ToggleCounter(0);
         append(uint64_t{18});
-        history.Refresh(reader);
+        const auto pin = tests::CountReads(history, reader);
         const auto& range = history.Summary().tracks[TrackCount];
         Require(history.First() == 1 && history.At(range.low).handle == zero && range.high == 3 &&
-                    range.gap && history.Counts().rebuilt,
+                    range.gap && pin.points >= records.Size(),
                 "Pinning during eviction moved the history or hid a missing value");
-        history.Refresh(reader);
-        Require(!history.Counts().points, "Idle pin reprojected the history");
+        Require(!tests::CountReads(history, reader).points, "Idle pin reprojected the history");
         sample.counters[1].definition = 0;
         append(uint64_t{100});
-        history.Refresh(reader);
-        Require(history.Counts().points == 1 && range.latest == 3 && !OperationCounter(sample, 0),
+        const auto update = tests::CountReads(history, reader);
+        Require(update.points == 1 && range.latest == 3 && !OperationCounter(sample, 0),
                 "A duplicate counter was pinned or the full history was scanned");
         sample.counterCount = 1;
         sample.counters[0].scope = 0;

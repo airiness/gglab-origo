@@ -52,9 +52,18 @@ namespace origo::devtools
 
     namespace
     {
-        using Control = MeasurementPanel::Control;
         using Kind = MeasurementCommand::Kind;
         using detail::Name;
+
+        void DescribeItem(PanelLayout* layout, const char* name)
+        {
+            if (layout && ImGui::IsItemVisible())
+            {
+                const auto low = ImGui::GetItemRectMin();
+                const auto high = ImGui::GetItemRectMax();
+                layout->push_back({name, {low.x, low.y, high.x, high.y}});
+            }
+        }
 
         const char* AnchorName(p::Anchor anchor)
         {
@@ -91,7 +100,7 @@ namespace origo::devtools
         }
 
         void Configure(MeasurementSettings& draft, const MeasurementLimits& limits,
-                       MeasurementCommand& command, const Control& control)
+                       MeasurementCommand& command, PanelLayout* layout)
         {
             ImGui::TextUnformatted("Measure from the next complete operation");
             ImGui::SetNextItemWidth(185);
@@ -105,11 +114,11 @@ namespace origo::devtools
                     {
                         draft.anchor = anchor;
                     }
-                    control(AnchorName(anchor));
+                    DescribeItem(layout, AnchorName(anchor));
                 }
                 ImGui::EndCombo();
             }
-            control("Measure anchor");
+            DescribeItem(layout, "Measure anchor");
             if (ImGui::BeginTable("Plan", ImGui::GetContentRegionAvail().x > 790 ? 4 : 2))
             {
                 const auto field = [&](const char* name, int& value)
@@ -117,7 +126,7 @@ namespace origo::devtools
                     ImGui::TableNextColumn();
                     ImGui::SetNextItemWidth(100);
                     ImGui::InputInt(name, &value);
-                    control(name);
+                    DescribeItem(layout, name);
                 };
                 field("Warm-up", draft.warmup);
                 field("Members", draft.members);
@@ -136,21 +145,21 @@ namespace origo::devtools
                 {
                     draft.timing = timing;
                 }
-                control(label);
+                DescribeItem(layout, label);
             }
             ImGui::TextUnformatted("Required");
             ImGui::SameLine();
             const auto* primary = limits.independent ? "Independent time" : "Scene time";
             ImGui::Checkbox(primary, &draft.requireScene);
-            control(primary);
+            DescribeItem(layout, primary);
             ImGui::SameLine();
             ImGui::Checkbox("Output time", &draft.requireOutput);
-            control("Output time");
+            DescribeItem(layout, "Output time");
             if (!limits.independent)
             {
                 ImGui::SameLine();
                 ImGui::Checkbox("Work", &draft.requireWork);
-                control("Require work");
+                DescribeItem(layout, "Require work");
             }
             const auto count = static_cast<size_t>(std::max(0, draft.members));
             ImGui::Text("Pins %zu / %zu available   Snapshot %zu / %zu B available   GPU %s", count,
@@ -188,7 +197,7 @@ namespace origo::devtools
                 command.kind = Kind::Start;
                 command.settings = draft;
             }
-            control("Start measurement");
+            DescribeItem(layout, "Start measurement");
             ImGui::EndDisabled();
             ImGui::SameLine();
             ImGui::TextWrapped("%s", reason ? reason
@@ -196,8 +205,7 @@ namespace origo::devtools
                                               "restored after collection.");
         }
 
-        void Progress(const MeasurementView& view, MeasurementCommand& command,
-                      const Control& control)
+        void Progress(const MeasurementView& view, MeasurementCommand& command, PanelLayout* layout)
         {
             const auto& w = *view.window;
             const auto& plan = w.Plan();
@@ -232,7 +240,7 @@ namespace origo::devtools
             {
                 command.kind = Kind::Stop;
             }
-            control("Stop measurement");
+            DescribeItem(layout, "Stop measurement");
         }
 
         void DrawMember(const p::Sample& row)
@@ -292,7 +300,7 @@ namespace origo::devtools
         }
 
         void DrawRanks(const p::MeasurementSummary& summary, p::OperationKey& selected,
-                       const Control& control, bool independent)
+                       PanelLayout* layout, bool independent)
         {
             if (!ImGui::BeginTable("Ranks", 5,
                                    ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
@@ -319,16 +327,20 @@ namespace origo::devtools
                         ImGui::TextDisabled("-");
                         return;
                     }
-                    const auto id = std::format("{} {}", label, field);
-                    ImGui::PushID(id.c_str());
+                    ImGui::PushID(label);
+                    ImGui::PushID(field);
                     const auto text = std::format("{:.6g}", value->value);
                     if (ImGui::Selectable(text.c_str(), selected == value->key))
                     {
                         selected = value->key;
                     }
-                    control(id.c_str());
+                    if (layout)
+                    {
+                        DescribeItem(layout, std::format("{} {}", label, field).c_str());
+                    }
                     ImGui::SetItemTooltip("Operation #%llu   %.17g", value->key.operation,
                                           value->value);
+                    ImGui::PopID();
                     ImGui::PopID();
                 };
                 rank("P50", distribution.p50);
@@ -347,8 +359,12 @@ namespace origo::devtools
         }
     }
 
-    MeasurementCommand MeasurementPanel::Draw(const MeasurementView& view, const Control& control)
+    MeasurementCommand MeasurementPanel::Draw(const MeasurementView& view, PanelLayout* layout)
     {
+        if (layout)
+        {
+            layout->clear();
+        }
         MeasurementCommand command;
         if (!view.message.empty())
         {
@@ -356,11 +372,11 @@ namespace origo::devtools
         }
         if (!view.window)
         {
-            Configure(m_Draft, view.limits, command, control);
+            Configure(m_Draft, view.limits, command, layout);
         }
         else if (!view.review)
         {
-            Progress(view, command, control);
+            Progress(view, command, layout);
         }
         else
         {
@@ -390,26 +406,26 @@ namespace origo::devtools
                 m_Selected = {};
                 m_IssuesOnly = false;
             }
-            control("New measurement");
+            DescribeItem(layout, "New measurement");
             ImGui::SameLine();
             ImGui::SetNextItemWidth(std::max(100.0f, ImGui::GetContentRegionAvail().x - 130));
             ImGui::InputTextWithHint("##Path", "Automatic .json in current directory",
                                      m_Path.data(), m_Path.size());
-            control("Measurement file");
+            DescribeItem(layout, "Measurement file");
             ImGui::SameLine();
             if (ImGui::Button("Export JSON"))
             {
                 command.kind = Kind::Export;
                 command.path = m_Path.data();
             }
-            control("Export JSON");
+            DescribeItem(layout, "Export JSON");
             const bool split = ImGui::GetContentRegionAvail().x >= 850;
             if (split)
             {
                 ImGui::BeginChild("Distributions", {ImGui::GetContentRegionAvail().x * 0.52f, 0});
             }
             const auto previous = m_Selected;
-            DrawRanks(summary, m_Selected, control, view.limits.independent);
+            DrawRanks(summary, m_Selected, layout, view.limits.independent);
             if (previous != m_Selected)
             {
                 m_IssuesOnly = false;
@@ -443,7 +459,7 @@ namespace origo::devtools
                     m_Selected = first == members.end() ? p::OperationKey{} : first->key;
                 }
             }
-            control("Filter members");
+            DescribeItem(layout, "Filter members");
             ImGui::SameLine();
             const auto preview = summary.Find(m_Selected) ? std::format("#{}", m_Selected.operation)
                                  : m_IssuesOnly           ? "No gaps"
@@ -468,11 +484,11 @@ namespace origo::devtools
                     {
                         m_Selected = item.key;
                     }
-                    control(label.c_str());
+                    DescribeItem(layout, label.c_str());
                 }
                 ImGui::EndCombo();
             }
-            control("Measurement members");
+            DescribeItem(layout, "Measurement members");
             if (const auto* selected = summary.Find(m_Selected))
             {
                 DrawMember(*selected);

@@ -2,6 +2,9 @@
 
 #include <origo/app/WindowSubmission.h>
 #include <origo/render/SceneSession.h>
+#ifndef ORIGO_VIEWER_PROFILING
+#error "Use the Viewer runtime profiling definitions when including private Viewer headers."
+#endif
 #if ORIGO_VIEWER_PROFILING
 #include <origo/devtools/ProfileInspection.h>
 #endif

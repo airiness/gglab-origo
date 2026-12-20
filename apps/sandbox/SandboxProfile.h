@@ -2,8 +2,7 @@
 
 #include "SandboxMenu.h"
 
-#include <origo/devtools/MeasurementPanel.h>
-#include <origo/devtools/ProfilerPanel.h>
+#include <origo/devtools/ProfileInspection.h>
 #include <origo/rhi/Device.h>
 
 namespace origo::sandbox

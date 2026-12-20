@@ -2,8 +2,9 @@
 
 #include <origo/profiling/MeasurementSummary.h>
 
-#include <functional>
+#include <array>
 #include <string>
+#include <vector>
 
 namespace origo::devtools
 {
@@ -61,14 +62,23 @@ namespace origo::devtools
         std::string path;
     };
 
+    // Optional window diagnostics. Each frame owns its labels and screen coordinates;
+    // the host can consume them after drawing without borrowing ImGui's last item.
+    struct PanelItem
+    {
+        std::string name;
+        std::array<float, 4> rect;
+    };
+    using PanelLayout = std::vector<PanelItem>;
+
     // Borrows one host update. Only the host can admit members, seal or export a window.
     class MeasurementPanel
     {
     public:
-        using Control = std::function<void(const char*)>;
         MeasurementPanel() = default;
         explicit MeasurementPanel(MeasurementSettings settings) : m_Draft(settings) {}
-        [[nodiscard]] MeasurementCommand Draw(const MeasurementView& view, const Control& control);
+        [[nodiscard]] MeasurementCommand Draw(const MeasurementView& view,
+                                              PanelLayout* layout = nullptr);
         [[nodiscard]] profiling::OperationKey Selected() const { return m_Selected; }
 
     private:

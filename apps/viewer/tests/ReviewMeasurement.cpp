@@ -135,19 +135,20 @@ namespace
             ImGui::SetNextWindowPos({0, 0});
             ImGui::SetNextWindowSize(io.DisplaySize);
             ImGui::Begin("Review");
+            devtools::PanelLayout layout;
             (void)panel.Draw({limits, &window, &summary, 0,
                               summary.snapshot->members.front().key.operation, message},
-                             [&](const char* id)
-                             {
-                                 if (name == id && ImGui::IsItemVisible())
-                                 {
-                                     const auto a = ImGui::GetItemRectMin();
-                                     const auto b = ImGui::GetItemRectMax();
-                                     center = {(a.x + b.x) / 2, (a.y + b.y) / 2};
-                                 }
-                             });
+                             name.empty() ? nullptr : &layout);
             ImGui::End();
             ImGui::Render();
+            for (const auto& item : layout)
+            {
+                if (item.name == name)
+                {
+                    const auto [x0, y0, x1, y1] = item.rect;
+                    center = {(x0 + x1) / 2, (y0 + y1) / 2};
+                }
+            }
             return center;
         };
         frame("");

@@ -77,9 +77,10 @@ if(ORIGO_BUILD_SANDBOX_OVERLAY)
     target_link_libraries(origo-sandbox-overlay PUBLIC
         origo::imgui_renderer origo::graph_inspector origo-sandbox-cases origo::app_input)
     if(TARGET origo_profiler_panel)
-        target_sources(origo-sandbox-overlay PRIVATE SandboxProfile.cpp SandboxProfile.h)
-        target_link_libraries(origo-sandbox-overlay PUBLIC origo::profiler_panel
-            PRIVATE origo::graph_profile origo::measurement_report)
+        target_sources(origo-sandbox-overlay PRIVATE SandboxProfile.cpp SandboxProfile.h
+            SandboxMeasurement.cpp SandboxMeasurement.h ProfileDiagnostics.h)
+        target_link_libraries(origo-sandbox-overlay PRIVATE origo::profiler_panel
+            origo::graph_profile origo::measurement_report)
         target_compile_definitions(origo-sandbox-overlay PUBLIC ORIGO_SANDBOX_PROFILING=1
             PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
     else()
@@ -105,7 +106,8 @@ else()
         GraphOverlayImpl.h shaders/GraphCompositeAbi.h)
 endif()
 if(NOT (ORIGO_BUILD_SANDBOX_OVERLAY AND TARGET origo_profiler_panel))
-    origo_exclude_sources(SandboxProfile.cpp SandboxProfile.h)
+    origo_exclude_sources(SandboxProfile.cpp SandboxProfile.h SandboxMeasurement.cpp
+        SandboxMeasurement.h ProfileDiagnostics.h)
 endif()
 target_compile_definitions(origo-sandbox-runtime PRIVATE
     ORIGO_SANDBOX_HAS_OVERLAY=$<BOOL:${ORIGO_BUILD_SANDBOX_OVERLAY}>)
@@ -146,6 +148,9 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO
         tests/GraphOverlayTests.cpp tests/CheckOffscreenCancelTimeout.cmake tests/run_profile_window.py)
     target_include_directories(origo-sandbox-overlay-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(origo-sandbox-overlay-tests PRIVATE origo-sandbox-overlay origo_rhi_test_support)
+    if(TARGET origo_profiler_panel)
+        target_link_libraries(origo-sandbox-overlay-tests PRIVATE origo::profile_inspection)
+    endif()
     if("spirv_1_6" IN_LIST triangleProfiles)
         add_test(NAME origo-sandbox-menu-submissions COMMAND origo-sandbox-overlay-tests --menu-contracts)
         set_tests_properties(origo-sandbox-menu-submissions PROPERTIES LABELS core)

@@ -4,13 +4,11 @@
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
 #include "ViewerScene.h"
+#include "WindowDiagnostics.h"
 #include "WindowOutput.h"
 #if ORIGO_VIEWER_PROFILING
-#include "DisplayMeasurement.h"
-#include "ViewerMeasurement.h"
-#include "ViewerProfile.h"
+#include "WindowProfile.h"
 #include "WindowTiming.h"
-#include <origo/devtools/ProfilerPanel.h>
 #endif
 
 #include <origo/app/ImGuiSession.h>
@@ -44,61 +42,6 @@ namespace origo::viewer
             std::_Exit(EXIT_FAILURE);
         }
 
-        const char* PresentName(const OutputSubmission& output)
-        {
-            const auto status = output.presentation;
-            if (!status)
-            {
-                return output.presentationFailed ? "failed" : "pending";
-            }
-            switch (*status)
-            {
-            case rhi::PresentStatus::Presented:
-                return "presented";
-            case rhi::PresentStatus::Suboptimal:
-                return "suboptimal";
-            case rhi::PresentStatus::OutOfDate:
-                return "out-of-date";
-            }
-            return "unknown";
-        }
-
-#if ORIGO_VIEWER_PROFILING
-        const char* TimingStatus(const profiling::GpuRecord& graph)
-        {
-            using State = profiling::Availability;
-            switch (graph.state)
-            {
-            case State::Pending:
-                return "pending";
-            case State::Available:
-                return "timed";
-            case State::InvalidIdentity:
-                return "invalid identity";
-            case State::ReadFailed:
-                return profiling::GpuFailureName(graph.failure);
-            case State::Unsupported:
-                return "unsupported";
-            case State::BudgetFull:
-                return "budget full";
-            case State::Rejected:
-                switch (static_cast<rg::TimingIssue>(graph.issue))
-                {
-                case rg::TimingIssue::MissingPass:
-                    return "missing pass";
-                case rg::TimingIssue::LimitExceeded:
-                    return "limit exceeded";
-                case rg::TimingIssue::AllocationFailed:
-                    return "allocation failed";
-                default:
-                    return "unavailable";
-                }
-            default:
-                return "not timed";
-            }
-        }
-#endif
-
         ViewerScene CreateWindowScene(const ViewOptions& options)
         {
             if (!options.courtyard)
@@ -128,7 +71,7 @@ namespace origo::viewer
                                                               kViewerGeometryStorageBytes,
                                                               options.work.Budget()))),
 #if ORIGO_VIEWER_PROFILING
-                  m_Measurement(deviceInfo, options.work, options.courtyard, options.diagnostics),
+                  m_Profiler(device, m_Scene.GetScene(), options, deviceInfo),
 #endif
                   m_Work(options.work.request), m_WorkEnabled(m_Work.has_value()),
                   m_History(device.GetGraphicsQueue(), m_Diagnostics),
@@ -138,16 +81,6 @@ namespace origo::viewer
                   m_DirectionalLight(options.courtyard),
                   m_PlayAnimation(options.courtyard && !options.animationTime && !options.shot)
             {
-#if ORIGO_VIEWER_PROFILING
-                if (!options.profile.empty())
-                {
-                    CreateProfile(options.profile);
-                    if (!options.displayMeasurement.empty())
-                    {
-                        m_DisplayMeasurement.emplace(options.displayMeasurement, m_Profiler);
-                    }
-                }
-#endif
             }
 
             void Run()
@@ -164,7 +97,7 @@ namespace origo::viewer
                     {
                         Tick();
 #if ORIGO_VIEWER_PROFILING
-                        if (m_DisplayMeasurement && m_DisplayMeasurement->Done())
+                        if (m_Profiler.DisplayDone())
                         {
                             break;
                         }
@@ -184,15 +117,7 @@ namespace origo::viewer
                     failure = std::current_exception();
 #if ORIGO_VIEWER_PROFILING
                     // A scene can already be queued when output recording or reporting fails.
-                    if (m_Profile)
-                    {
-                        const auto handle = m_Profile->Finish(profiling::Presentation::Failed);
-                        m_Measurement.Observe(handle);
-                        if (m_Inspection)
-                        {
-                            m_Inspection->FinishGraph(handle);
-                        }
-                    }
+                    m_Profiler.FinishAttempt(profiling::Presentation::Failed);
 #endif
                 }
                 Close(failure);
@@ -201,10 +126,7 @@ namespace origo::viewer
                     std::rethrow_exception(failure);
                 }
 #if ORIGO_VIEWER_PROFILING
-                if (m_DisplayMeasurement)
-                {
-                    m_DisplayMeasurement->Report(*m_Inspection);
-                }
+                m_Profiler.ReportDisplay();
 #endif
             }
 
@@ -242,7 +164,7 @@ namespace origo::viewer
                 // Route using the event position, not the previous ImGui frame's hover state.
                 return inside && !overPanel && !m_UiButtons &&
 #if ORIGO_VIEWER_PROFILING
-                       !m_Profiler.Contains(point.x, point.y) &&
+                       !m_Profiler.Panel().Contains(point.x, point.y) &&
 #endif
                        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
             }
@@ -258,7 +180,7 @@ namespace origo::viewer
                     m_Drag.reset();
                     m_UiButtons = 0;
 #if ORIGO_VIEWER_PROFILING
-                    m_Profiler.CancelInput();
+                    m_Profiler.Panel().CancelInput();
 #endif
                     auto& io = ImGui::GetIO();
                     io.ClearEventsQueue();
@@ -282,7 +204,7 @@ namespace origo::viewer
                         m_Drag = button->button;
                         m_DragPoint = point;
 #if ORIGO_VIEWER_PROFILING
-                        m_Profiler.CancelInput();
+                        m_Profiler.Panel().CancelInput();
 #endif
                         ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
                         return true;
@@ -327,37 +249,13 @@ namespace origo::viewer
                 const bool defer = m_MayDeferPoll && !minimized && !m_Output.IsPending();
                 m_MayDeferPoll = false;
 #if ORIGO_VIEWER_PROFILING
-                // The previous UI was drawn after scene submission. Apply its requests only
-                // here, before either graph or any CPU scope in the next operation.
-                if (m_ShowMeasure && !m_Profile)
+                m_Profiler.Prepare({extent.width, extent.height}, m_WorkEnabled,
+                                   m_Output.NeedsRebuild() || minimized);
+                auto* profile = m_Profiler.Recorder();
+                m_Timing.Enable(profile && profile->Enabled());
+                if (!defer && profile)
                 {
-                    CreateProfile("off");
-                }
-                if (m_Profile && (m_ShowMeasure || m_Measurement.Active()))
-                {
-                    m_Measurement.Prepare(*m_Profile, m_Device.GetGraphicsQueue(),
-                                          {extent.width, extent.height}, m_WorkEnabled,
-                                          m_PendingRecording.has_value() ||
-                                              m_Output.NeedsRebuild() || minimized);
-                }
-                if (m_PendingRecording)
-                {
-                    if (!m_Profile)
-                    {
-                        CreateProfile("off");
-                    }
-                    m_Profile->Configure(*m_PendingRecording);
-                    if (!m_Profile->Enabled() &&
-                        m_Inspection->Request().stage == devtools::GraphRequest::Stage::Pending)
-                    {
-                        m_Inspection->CancelGraph();
-                    }
-                    m_PendingRecording.reset();
-                }
-                m_Timing.Enable(m_Profile && m_Profile->Enabled());
-                if (!defer && m_Profile)
-                {
-                    m_Profile->BeforeWindowPoll();
+                    profile->BeforeWindowPoll();
                 }
                 const auto pending =
                     defer ? render::SceneSettlement{} : m_Timing.Poll([this] { return Poll(); });
@@ -367,10 +265,7 @@ namespace origo::viewer
                 m_Settling = defer || pending.cancellationPending || pending.probesPending ||
                              pending.geometryWorkPending || pending.pendingPoint.has_value();
 #if ORIGO_VIEWER_PROFILING
-                if (m_Profile)
-                {
-                    m_Settling |= m_Profile->Pending() != 0;
-                }
+                m_Settling |= m_Profiler.Pending();
 #endif
                 if (pending.diagnostic &&
                     pending.diagnostic->kind == render::SceneSessionErrorKind::Terminal)
@@ -387,10 +282,10 @@ namespace origo::viewer
 #endif
                 }
 #if ORIGO_VIEWER_PROFILING
-                if (m_Measurement.Active())
+                if (m_Profiler.Measuring())
                 {
-                    m_Measurement.Advance(*m_Profile);
-                    m_Timing.Enable(m_Profile->Enabled());
+                    m_Profiler.Advance();
+                    m_Timing.Enable(profile->Enabled());
                 }
 #endif
                 if (minimized != m_Minimized && m_Diagnostics)
@@ -402,10 +297,10 @@ namespace origo::viewer
                 {
                     m_LastAnimationTick.reset();
 #if ORIGO_VIEWER_PROFILING
-                    if (m_Diagnostics && m_Profile && !m_Settling && !m_Output.IsPending())
+                    if (m_Diagnostics && profile && !m_Settling && !m_Output.IsPending())
                     {
                         Emit({{"event", "profile-idle"},
-                              {"pending", m_Profile->Pending()},
+                              {"pending", profile->Pending()},
                               {"workPending", m_History.PendingCount()}});
                     }
 #endif
@@ -447,15 +342,15 @@ namespace origo::viewer
                 rendergraph::TimingRequest* timing = nullptr;
                 bool recordScene = false, recordOutput = false;
 #if ORIGO_VIEWER_PROFILING
-                if (m_Profile)
+                if (profile)
                 {
-                    m_Profile->Begin(m_Timing.Start());
-                    execution = m_Profile->Scene();
-                    outputExecution = m_Profile->Output();
-                    timing = m_Profile->Timing();
+                    profile->Begin(m_Timing.Start());
+                    execution = profile->Scene();
+                    outputExecution = profile->Output();
+                    timing = profile->Timing();
                     if (execution)
                     {
-                        const auto role = m_Inspection->BeginGraph();
+                        const auto role = m_Profiler.BeginGraph();
                         recordScene = role == devtools::GraphRole::Scene;
                         recordOutput = role == devtools::GraphRole::Output;
                     }
@@ -474,8 +369,8 @@ namespace origo::viewer
                 auto result = [&]
                 {
 #if ORIGO_VIEWER_PROFILING
-                    ORIGO_PROFILE_SCOPE(m_Profile ? m_Profile->Cpu() : profiling::Context{},
-                                        m_Profile->SceneScope());
+                    ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
+                                        profile->SceneScope());
 #endif
                     return m_Session->SubmitView(
                         {.view = view,
@@ -487,12 +382,7 @@ namespace origo::viewer
                 if (const auto* error = std::get_if<render::SceneSessionError>(&result))
                 {
 #if ORIGO_VIEWER_PROFILING
-                    if (m_Profile)
-                    {
-                        const auto handle = m_Profile->Finish();
-                        m_Measurement.Observe(handle);
-                        m_Inspection->FinishGraph(handle);
-                    }
+                    m_Profiler.FinishAttempt(profiling::Presentation::NoOutput);
 #endif
                     using Kind = render::SceneSessionErrorKind;
                     if (error->kind == Kind::Retry || error->kind == Kind::CancellationPending)
@@ -510,9 +400,9 @@ namespace origo::viewer
                 m_PublishError.reset();
                 auto frame = Take(std::move(result));
 #if ORIGO_VIEWER_PROFILING
-                if (m_Profile)
+                if (profile)
                 {
-                    m_Profile->Submitted(frame, view, request);
+                    profile->Submitted(frame, view, request);
                 }
 #endif
                 m_Latest = frame.publication;
@@ -541,15 +431,15 @@ namespace origo::viewer
                 if (!m_Shot)
                 {
 #if ORIGO_VIEWER_PROFILING
-                    ORIGO_PROFILE_SCOPE(m_Profile ? m_Profile->Cpu() : profiling::Context{},
-                                        m_Profile->UiScope());
+                    ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
+                                        profile->UiScope());
 #endif
                     draws = &Draw(view.extent);
                 }
                 {
 #if ORIGO_VIEWER_PROFILING
-                    ORIGO_PROFILE_SCOPE(m_Profile ? m_Profile->Cpu() : profiling::Context{},
-                                        m_Profile->OutputScope());
+                    ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
+                                        profile->OutputScope());
 #endif
                     m_Output.Render(*m_Session, std::move(frame), m_Inspect || recordOutput,
                                     m_Ui ? &m_Ui->GetRenderer() : nullptr, draws, work,
@@ -558,54 +448,8 @@ namespace origo::viewer
                 const auto* output = m_Output.GetLastSubmission();
                 const bool submittedOutput = output && output->sceneSequence == m_Latest->sequence;
 #if ORIGO_VIEWER_PROFILING
-                if (m_Profile)
-                {
-                    if (submittedOutput)
-                    {
-                        m_Profile->Imported(output->scenePoint, output->colorRevision);
-                    }
-                    else if (const auto skipped = m_Output.GetAcquireStatus())
-                    {
-                        m_Profile->Skipped(*skipped);
-                    }
-                    const auto status = !submittedOutput ? profiling::Presentation::NoOutput
-                                        : output->presentation
-                                            ? ViewerProfile::Describe(*output->presentation)
-                                            : profiling::Presentation::Pending;
-                    const auto handle = m_Profile->Finish(status);
-                    m_Measurement.Observe(handle);
-                    if (handle.key.operation)
-                    {
-                        const auto start = m_Diagnostics && (recordScene || recordOutput)
-                                               ? Clock::now()
-                                               : Clock::time_point{};
-                        m_Output.PublishGraphs(*m_Inspection, handle, *m_Latest, queue);
-                        m_Inspection->FinishGraph(handle);
-                        if (m_Diagnostics && (recordScene || recordOutput))
-                        {
-                            const auto elapsed =
-                                std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
-                                                                                     start);
-                            const auto publication = m_Inspection->Preview(handle);
-                            const auto& retained =
-                                recordScene ? publication.scene : publication.output;
-                            Emit({{"event", "profile-graph"},
-                                  {"operation", handle.key.operation},
-                                  {"role", recordScene ? "scene" : "output"},
-                                  {"bytes", retained.requiredBytes},
-                                  {"publishNs", elapsed.count()},
-                                  {"graph", retained.plan && retained.recorded
-                                                ? DescribeGraph(*retained.plan, *retained.recorded)
-                                                : Json(nullptr)}});
-                        }
-                        if (m_DisplayMeasurement)
-                        {
-                            m_DisplayMeasurement->Observe(*m_Inspection, handle, m_Profiler,
-                                                          draws->TotalVtxCount,
-                                                          draws->TotalIdxCount);
-                        }
-                    }
-                }
+                m_Profiler.FinishOutput(m_Output, submittedOutput ? output : nullptr, *m_Latest,
+                                        draws);
 #endif
                 if (submittedOutput)
                 {
@@ -736,9 +580,9 @@ namespace origo::viewer
                 const auto observe = [this]([[maybe_unused]] const render::ScenePollResult& batch)
                 {
 #if ORIGO_VIEWER_PROFILING
-                    if (m_Profile)
+                    if (auto* recorder = m_Profiler.Recorder())
                     {
-                        m_Profile->Collect(batch, m_Timing.ProfileDelivery());
+                        recorder->Collect(batch, m_Timing.ProfileDelivery());
                     }
 #endif
                 };
@@ -780,7 +624,7 @@ namespace origo::viewer
                             // The output graph can outlive the last scene use. Keep driving
                             // Poll at the normal close cadence until both have settled.
                             if (ready && closed.status != render::SceneCloseStatus::Faulted &&
-                                m_Profile && m_Profile->Pending())
+                                m_Profiler.Pending())
                             {
                                 ready = false;
                             }
@@ -812,14 +656,7 @@ namespace origo::viewer
                                         std::runtime_error("Work delivery lost on close"));
                                 }
 #if ORIGO_VIEWER_PROFILING
-                                if (m_Profile)
-                                {
-                                    m_Measurement.Close(*m_Profile);
-                                    if (m_Diagnostics)
-                                    {
-                                        ReportProfile(*m_Inspection);
-                                    }
-                                }
+                                m_Profiler.Close();
 #endif
                                 m_Session.reset();
                                 return;
@@ -853,330 +690,6 @@ namespace origo::viewer
                 }
             }
 
-#if ORIGO_VIEWER_PROFILING
-            void CreateProfile(std::string_view mode)
-            {
-                // About six seconds at 165 Hz. Scripted fixed shots retain the small CLI ring.
-                constexpr uint32_t kInteractiveGroups = 1024;
-                m_Profile = std::make_unique<ViewerProfile>(
-                    m_Device, m_Scene.GetScene(), mode, ViewerProfile::kWindowMembers,
-                    ViewerProfile::kDefaultBudget,
-                    m_Shot ? ViewerProfile::kHistoryGroups : kInteractiveGroups);
-                constexpr devtools::GraphBudget kGraphBudget{8, 8 * 1024 * 1024};
-                m_Inspection.emplace(m_Profile->Records(), kGraphBudget);
-            }
-
-            void DrawRecording()
-            {
-                using Mode = rg::TimingMode;
-                const bool enabled = m_Profile && m_Profile->Enabled();
-                if (ImGui::Button(enabled ? "Recording: on" : "Recording: off"))
-                {
-                    m_DraftRecording =
-                        m_Profile ? m_Profile->Recording() : ViewerRecording{{true, true}};
-                    ImGui::OpenPopup("Record settings");
-                }
-                Control("Recording");
-                ImGui::SameLine();
-                const bool showHistory =
-                    m_ShowMeasure && m_Profiler.Display() == devtools::ProfilerDisplay::Expanded;
-                if (ImGui::Button(showHistory ? "History" : "Measure"))
-                {
-                    m_ShowMeasure = !showHistory;
-                    m_OpenMeasure = m_ShowMeasure;
-                }
-                Control(showHistory ? "History" : "Measure");
-                ImGui::SameLine();
-                ImGui::TextDisabled("v%llu  | Work %s", m_Profile ? m_Profile->Version() : 0,
-                                    m_WorkEnabled ? "on" : "off");
-                if (m_Profile && ImGui::IsItemHovered())
-                {
-                    const auto& config = m_Profile->Recording();
-                    ImGui::BeginTooltip();
-                    ImGui::Text("CPU scopes %s   Counters %s   GPU %s",
-                                config.cpu.scopes ? "on" : "off",
-                                config.cpu.counters ? "on" : "off",
-                                config.gpu == Mode::Off        ? "Off"
-                                : config.gpu == Mode::Graph    ? "Graph"
-                                : config.gpu == Mode::Selected ? "Selected"
-                                                               : "All");
-                    const auto& records = m_Profile->Records();
-                    if (records.Size())
-                    {
-                        const auto& latest = *records.Find(records.At(records.Size() - 1));
-                        ImGui::Text("Published #%llu v%llu: %zu scopes, %zu counters",
-                                    latest.key.operation, latest.configuration, latest.scopeCount,
-                                    latest.counterCount);
-                        const auto describe =
-                            [](const char* label, const profiling::GpuRecord& graph)
-                        {
-                            ImGui::Text("%s: %s, %zu passes", label, TimingStatus(graph),
-                                        graph.count);
-                        };
-                        describe("Scene", latest.sceneGraph);
-                        describe("Output", latest.outputGraph);
-                    }
-                    ImGui::EndTooltip();
-                }
-                if (ImGui::BeginPopup("Record settings"))
-                {
-                    auto& draft = m_DraftRecording;
-                    ImGui::TextUnformatted("Record from the next operation");
-                    ImGui::Checkbox("CPU scopes", &draft.cpu.scopes);
-                    Control("CPU scopes");
-                    ImGui::SameLine();
-                    ImGui::Checkbox("Counters", &draft.cpu.counters);
-                    Control("Counters");
-                    ImGui::TextUnformatted("GPU");
-                    for (const auto& [name, mode] : {std::pair{"Off", Mode::Off},
-                                                     {"Graph", Mode::Graph},
-                                                     {"Selected", Mode::Selected},
-                                                     {"All", Mode::All}})
-                    {
-                        ImGui::SameLine();
-                        if (ImGui::RadioButton(name, draft.gpu == mode))
-                        {
-                            draft.gpu = mode;
-                        }
-                        Control(name);
-                    }
-                    if (draft.gpu == Mode::Selected)
-                    {
-                        const auto edit = [](const char* label, auto& name, auto& occurrence)
-                        {
-                            if (ImGui::InputText(label, name.data(), name.size()))
-                            {
-                                occurrence.reset();
-                            }
-                            if (occurrence)
-                            {
-                                ImGui::TextDisabled("Occurrence %zu (edit to select all)",
-                                                    *occurrence);
-                            }
-                        };
-                        edit("Scene pass", draft.scene, draft.sceneOccurrence);
-                        edit("Output pass", draft.output, draft.outputOccurrence);
-                        ImGui::TextDisabled("Exact names. Leave blank to skip a graph.");
-                    }
-                    ImGui::TextDisabled(
-                        "Graph capture, probes and Work use separate scene controls.");
-                    ImGui::BeginDisabled(draft.gpu == Mode::Selected && !draft.scene[0] &&
-                                         !draft.output[0]);
-                    if (ImGui::Button("Apply recording"))
-                    {
-                        m_PendingRecording = draft;
-                        ImGui::CloseCurrentPopup();
-                    }
-                    Control("Apply recording");
-                    ImGui::EndDisabled();
-                    ImGui::SameLine();
-                    if (ImGui::Button("Stop"))
-                    {
-                        m_PendingRecording.emplace();
-                        ImGui::CloseCurrentPopup();
-                    }
-                    Control("Stop");
-                    ImGui::EndPopup();
-                }
-            }
-
-            void DrawProfiler()
-            {
-                using Kind = devtools::ProfilerAction::Kind;
-                std::function<void()> measure;
-                if (m_ShowMeasure && m_Profile)
-                {
-                    measure = [this]
-                    {
-                        m_Measurement.Draw(*m_Profile, m_Latest->sequence,
-                                           [this](const char* name) { Control(name); });
-                    };
-                }
-                const auto action = m_Profiler.Draw(
-                    m_Inspection ? &*m_Inspection : nullptr, [this] { DrawRecording(); },
-                    m_Profile && m_Profile->Enabled(), measure);
-                if (m_OpenMeasure)
-                {
-                    m_Profiler.Show(devtools::ProfilerDisplay::Expanded);
-                    m_OpenMeasure = false;
-                }
-                if (m_Inspection && action.kind != Kind::None)
-                {
-                    devtools::SelectionResult result;
-                    switch (action.kind)
-                    {
-                    case Kind::Live:
-                        m_Inspection->Live();
-                        break;
-                    case Kind::Hold:
-                        result = m_Inspection->Hold(action.handle);
-                        break;
-                    case Kind::ResumeHold:
-                        result = m_Inspection->ResumeHold();
-                        break;
-                    case Kind::Freeze:
-                    {
-                        const auto start = m_Diagnostics ? Clock::now() : Clock::time_point{};
-                        result = m_Inspection->Freeze();
-                        if (m_Diagnostics)
-                        {
-                            const auto elapsed =
-                                std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
-                                                                                     start);
-                            const auto selected = m_Inspection->Selected();
-                            Emit({{"event", "profile-freeze"},
-                                  {"operation", selected.handle.key.operation},
-                                  {"cutoff", selected.cutoff.position},
-                                  {"accepted", result.Accepted()},
-                                  {"copyNs", elapsed.count()},
-                                  {"bytes", result.required}});
-                        }
-                        break;
-                    }
-                    case Kind::RecordGraph:
-                        if (m_Profile->Enabled())
-                        {
-                            if (m_Inspection->Selected().mode == devtools::ProfileMode::Live)
-                            {
-                                result = m_Inspection->Hold(action.handle);
-                            }
-                            if (result.Accepted())
-                            {
-                                m_Inspection->RequestGraph(action.role);
-                            }
-                        }
-                        break;
-                    case Kind::CancelGraph:
-                        m_Inspection->CancelGraph();
-                        break;
-                    case Kind::TimePass:
-                    {
-                        ViewerRecording config{m_Profile->Recording().cpu,
-                                               rg::TimingMode::Selected};
-                        const bool output = action.role == devtools::GraphRole::Output;
-                        auto& target = output ? config.output : config.scene;
-                        if (!action.passName.empty() && action.passName.size() < target.size())
-                        {
-                            std::ranges::copy(action.passName, target.begin());
-                            (output ? config.outputOccurrence : config.sceneOccurrence) =
-                                action.occurrence;
-                            m_PendingRecording = config;
-                        }
-                        break;
-                    }
-                    case Kind::None:
-                        break;
-                    }
-                    m_Profiler.Report(result);
-                }
-                if (m_Diagnostics && m_Profiler.Display() != devtools::ProfilerDisplay::Hidden)
-                {
-                    const auto selected =
-                        m_Inspection ? m_Inspection->Selected() : devtools::ProfileView{};
-                    const auto pass = [&](const auto& graph)
-                    {
-                        const auto index = m_Profiler.SelectedPass(graph.key);
-                        return index ? Json(*index) : Json(nullptr);
-                    };
-                    Emit({{"event", "profile-ui"},
-                          {"run", selected.handle.key.run},
-                          {"sceneNs", selected.sample && selected.sample->sceneGraph.state ==
-                                                             profiling::Availability::Available
-                                          ? Json(selected.sample->sceneGraph.graph.nanoseconds)
-                                          : Json(nullptr)},
-                          {"sequence", selected.sample ? selected.sample->sequence : 0},
-                          {"tracked", m_Profiler.TrackedPass()},
-                          {"popup", ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)},
-                          {"sceneRetained", selected.scene.plan != nullptr},
-                          {"height", m_Profiler.BottomHeight()},
-                          {"recording", m_Profile && m_Profile->Enabled()},
-                          {"version", m_Profile ? m_Profile->Version() : 0},
-                          {"selection", selected.mode == devtools::ProfileMode::Live   ? "Live"
-                                        : selected.mode == devtools::ProfileMode::Hold ? "Hold"
-                                                                                       : "Freeze"},
-                          {"operation", selected.handle.key.operation},
-                          {"scenePass", pass(selected.scene)},
-                          {"outputPass", pass(selected.output)},
-                          {"sceneGraph", selected.scene.key.submission.graph},
-                          {"outputGraph", selected.output.key.submission.graph},
-                          {"history", m_Profile ? m_Profile->Records().Size() : 0}});
-                }
-            }
-
-            static void ReportProfile(const devtools::ProfileInspection& inspection)
-            {
-                using State = profiling::Availability;
-                const auto& history = inspection.Records();
-                for (size_t i = 0; i < history.Size(); ++i)
-                {
-                    const auto view = inspection.Preview(history.At(i));
-                    const auto& row = *view.sample;
-                    const auto& host = row.host.value();
-                    Emit({{"event", "window-profile"},
-                          {"sequence", row.sequence},
-                          {"run", row.key.run},
-                          {"operation", row.key.operation},
-                          {"configuration", row.configuration},
-                          {"scopes", row.scopeCount},
-                          {"counters", row.counterCount},
-                          {"hostStartNs", host.startNs},
-                          {"hostIntervalNs",
-                           host.intervalNs ? Json(*host.intervalNs) : Json(nullptr)},
-                          {"pollCalls", host.poll.calls},
-                          {"pollNs", host.poll.nanoseconds},
-                          {"profileDeliveryCalls", host.profileDelivery.calls},
-                          {"profileDeliveryNs", host.profileDelivery.nanoseconds},
-                          {"presentRetries", host.presentRetry.calls},
-                          {"presentRetryNs", host.presentRetry.nanoseconds},
-                          {"frameChecks", host.frameCheck.calls},
-                          {"frameCheckNs", host.frameCheck.nanoseconds},
-                          {"frameNotReady", host.frameNotReady},
-                          {"eventWaits", host.eventWait.calls},
-                          {"eventWaitNs", host.eventWait.nanoseconds},
-                          {"scenePoint", row.sceneGraph.id.point},
-                          {"sceneGraph", row.sceneGraph.id.graph},
-                          {"sceneNs", row.sceneGraph.graph.nanoseconds},
-                          {"worldToView", row.worldToView},
-                          {"extent", {row.width, row.height}},
-                          {"fov", row.verticalFovRadians},
-                          {"sceneSubmission", row.sceneGraph.id.submission},
-                          {"outputGraph", row.outputGraph.id.graph},
-                          {"scenePassCount", row.sceneGraph.count},
-                          {"outputPassCount", row.outputGraph.count},
-                          {"sceneGraphRetained", view.scene.plan != nullptr},
-                          {"outputGraphRetained", view.output.plan != nullptr},
-                          {"sceneGraphBytes", view.scene.requiredBytes},
-                          {"outputGraphBytes", view.output.requiredBytes},
-                          {"outputPoint", row.outputGraph.id.point},
-                          {"producerPoint", row.producerPoint},
-                          {"colorRevision", row.producerColor},
-                          {"sceneTimed", row.sceneGraph.state == State::Available},
-                          {"outputTimed", row.outputGraph.state == State::Available},
-                          {"workAvailable", row.work.state == State::Available},
-                          {"workBudgetFull", row.work.state == State::BudgetFull},
-                          {"pending", row.Pending()}});
-                }
-                Emit({{"event", "profile-settlement"},
-                      {"rejected", history.Rejected()},
-                      {"run", history.Head().run},
-                      {"retained", history.Size()},
-                      {"pending", history.Pending()},
-                      {"changes", history.Head().position}});
-            }
-#endif
-
-            void Control(const char* name)
-            {
-                if (m_Diagnostics && ImGui::IsItemVisible())
-                {
-                    const auto low = ImGui::GetItemRectMin();
-                    const auto high = ImGui::GetItemRectMax();
-                    Emit({{"event", "control"},
-                          {"name", name},
-                          {"rect", {low.x, low.y, high.x, high.y}}});
-                }
-            }
-
             const ImDrawData& Draw(rhi::Extent2D extent)
             {
                 m_InputExtent = extent;
@@ -1184,9 +697,9 @@ namespace origo::viewer
                 const auto& io = ImGui::GetIO();
                 float toolsHeight = io.DisplaySize.y - 24;
 #if ORIGO_VIEWER_PROFILING
-                DrawProfiler();
-                toolsHeight -= m_Profiler.BottomHeight();
-                if (m_DisplayMeasurement)
+                m_Profiler.Draw(m_Latest->sequence, m_WorkEnabled);
+                toolsHeight -= m_Profiler.Panel().BottomHeight();
+                if (m_Profiler.MeasuringDisplay())
                 {
                     toolsHeight = DisplayMeasurement::kToolHeight;
                 }
@@ -1224,11 +737,12 @@ namespace origo::viewer
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Profiler"))
                 {
-                    m_Profiler.Show(m_Profiler.Display() == devtools::ProfilerDisplay::Hidden
-                                        ? devtools::ProfilerDisplay::Compact
-                                        : devtools::ProfilerDisplay::Hidden);
+                    auto& panel = m_Profiler.Panel();
+                    panel.Show(panel.Display() == devtools::ProfilerDisplay::Hidden
+                                   ? devtools::ProfilerDisplay::Compact
+                                   : devtools::ProfilerDisplay::Hidden);
                 }
-                Control("Profiler");
+                ReportControl(m_Diagnostics, "Profiler");
 #endif
                 ImGui::TextWrapped(
                     "Viewport: left drag orbits, middle/right drag pans, wheel zooms.");
@@ -1236,17 +750,17 @@ namespace origo::viewer
                 {
                     m_Camera.Reset();
                 }
-                Control("Reset camera");
+                ReportControl(m_Diagnostics, "Reset camera");
                 if (!m_Scene.IsFixture())
                 {
                     ImGui::SameLine();
                     ImGui::Checkbox("Directional light", &m_DirectionalLight);
-                    Control("Directional light");
+                    ReportControl(m_Diagnostics, "Directional light");
                     if (ImGui::Checkbox("Animate sculpture", &m_PlayAnimation))
                     {
                         m_LastAnimationTick.reset();
                     }
-                    Control("Animate sculpture");
+                    ReportControl(m_Diagnostics, "Animate sculpture");
                     if (m_PlayAnimation && m_Scene.IsAnimationSelectionPaused())
                     {
                         ImGui::SameLine();
@@ -1284,20 +798,20 @@ namespace origo::viewer
                     ImGui::SetNextItemWidth(65);
                     ImGui::InputFloat(axes[axis], &m_Draft[axis], 0, 0, "%.3f",
                                       ImGuiInputTextFlags_AutoSelectAll);
-                    Control(axes[axis]);
+                    ReportControl(m_Diagnostics, axes[axis]);
                     ImGui::SameLine();
                 }
                 if (ImGui::Button("Apply"))
                 {
                     m_Edit.emplace(selected.id, m_Draft);
                 }
-                Control("Apply");
+                ReportControl(m_Diagnostics, "Apply");
                 auto enabled = selected.rasterEnabled;
                 if (ImGui::Checkbox("Raster enabled", &enabled))
                 {
                     m_Edit.emplace(selected.id, enabled);
                 }
-                Control("Raster enabled");
+                ReportControl(m_Diagnostics, "Raster enabled");
                 for (uint32_t section = 0; section < selected.overrides.size(); ++section)
                 {
                     DrawMaterial(selected, section);
@@ -1310,13 +824,13 @@ namespace origo::viewer
                 {
                     m_RequestProbe = true;
                 }
-                Control("Read GPU");
+                ReportControl(m_Diagnostics, "Read GPU");
                 ImGui::SameLine();
                 if (ImGui::Checkbox("Inspect graphs", &m_Inspect) && m_Inspect)
                 {
                     m_RequestProbe = true;
                 }
-                Control("Inspect graphs");
+                ReportControl(m_Diagnostics, "Inspect graphs");
             }
 
             void DrawInstanceChoice(const SceneInstance& instance, ImVec2 size)
@@ -1334,7 +848,7 @@ namespace origo::viewer
                         m_RequestProbe = true;
                     }
                 }
-                Control(instance.label);
+                ReportControl(m_Diagnostics, instance.label);
             }
 
             void DrawMaterial(const SceneInstance& selected, uint32_t section)
@@ -1380,7 +894,8 @@ namespace origo::viewer
                     }
                     if (m_Diagnostics)
                     {
-                        Control(std::format("Section {} {}", section, labels[i]).c_str());
+                        ReportControl(m_Diagnostics,
+                                      std::format("Section {} {}", section, labels[i]).c_str());
                     }
                 }
                 ImGui::PopID();
@@ -1470,7 +985,7 @@ namespace origo::viewer
                 {
                     const auto* label = InspectionName(m_Work->inspection);
                     ImGui::Checkbox(label, &m_WorkEnabled);
-                    Control(label);
+                    ReportControl(m_Diagnostics, label);
                     ImGui::SameLine();
                 }
                 ImGui::Text("Scene #%llu: %s", static_cast<unsigned long long>(m_Latest->sequence),
@@ -1495,7 +1010,7 @@ namespace origo::viewer
                             m_Followed.reset();
                         }
                     }
-                    Control("Follow item");
+                    ReportControl(m_Diagnostics, "Follow item");
                 }
                 if (m_WorkStatus == render::GeometryWorkObservationStatus::BudgetFull)
                 {
@@ -1810,51 +1325,16 @@ namespace origo::viewer
             void ReportOutput(const OutputSubmission& output)
             {
 #if ORIGO_VIEWER_PROFILING
-                if (m_Profile)
+                if (auto* recorder = m_Profiler.Recorder())
                 {
-                    m_Profile->SettlePresentation(output.scene, output.sceneSequence, output.point,
-                                                  output.presentation);
+                    recorder->SettlePresentation(output.scene, output.sceneSequence, output.point,
+                                                 output.presentation);
                 }
 #endif
-                if (!m_Diagnostics)
+                if (m_Diagnostics)
                 {
-                    return;
+                    ReportWindowOutput(output, m_Shot.has_value());
                 }
-                std::vector<std::string> passes;
-                if (output.graph)
-                {
-                    for (const auto pass : output.run.passes)
-                    {
-                        passes.push_back(output.graph->passes[pass].name);
-                    }
-                }
-                const bool presentExport = std::ranges::any_of(
-                    output.run.barriers,
-                    [](const rg::RecordedBarrier& barrier)
-                    {
-                        return !barrier.barrier.beforePass && barrier.barrier.texture &&
-                               barrier.barrier.texture->after == rhi::ImageLayout::Present;
-                    });
-                Json record{{"event", "window-output"},
-                            {"scene", output.scene},
-                            {"sceneRevision", output.revision},
-                            {"sceneSubmissionSequence", output.sceneSequence},
-                            {"sceneSubmissionPoint", output.scenePoint.GetValue()},
-                            {"colorRevision", output.colorRevision},
-                            {"outputSubmissionPoint", output.point.GetValue()},
-                            {"generation", output.target.generation},
-                            {"extent", {output.target.extent.width, output.target.extent.height}},
-                            {"draws", output.drawCount},
-                            {"graph", output.graph.has_value()},
-                            {"passes", passes},
-                            {"presentExport", presentExport},
-                            {"status", PresentName(output)}};
-                if (m_Shot && output.graph)
-                {
-                    record["graphSnapshot"] = DescribeGraph(*output.graph, output.run);
-                    record["targetFormat"] = output.target.format;
-                }
-                Emit(record);
             }
 
             struct SectionMaterial
@@ -1878,15 +1358,7 @@ namespace origo::viewer
             std::unique_ptr<render::SceneSession> m_Session;
             render::ScenePollResult m_Observations = m_Session->CreatePollBuffer();
 #if ORIGO_VIEWER_PROFILING
-            std::unique_ptr<ViewerProfile> m_Profile;
-            ViewerMeasurement m_Measurement;
-            std::optional<DisplayMeasurement> m_DisplayMeasurement;
-            bool m_ShowMeasure = false;
-            bool m_OpenMeasure = false;
-            std::optional<devtools::ProfileInspection> m_Inspection;
-            devtools::ProfilerPanel m_Profiler;
-            ViewerRecording m_DraftRecording;
-            std::optional<ViewerRecording> m_PendingRecording;
+            WindowProfile m_Profiler;
             WindowTiming m_Timing;
 #endif
             std::optional<render::GeometryWorkRequest> m_Work;

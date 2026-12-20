@@ -1,18 +1,18 @@
 #include "SandboxProfile.h"
+#include "ProfileDiagnostics.h"
+#include "SandboxMeasurement.h"
 
 #include <origo/app/GraphProfile.h>
-#include <origo/app/MeasurementReport.h>
 #include <origo/core/Require.h>
+#include <origo/devtools/ProfilerPanel.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <format>
-#include <iostream>
 #include <random>
 #include <thread>
 #include <imgui.h>
-#include <nlohmann/json.hpp>
 
 namespace origo::sandbox
 {
@@ -23,7 +23,6 @@ namespace origo::sandbox
         namespace ui = devtools;
         using core::Require;
         using Json = nlohmann::json;
-        using Command = ui::MeasurementCommand::Kind;
         using Mode = rg::TimingMode;
         using Role = ui::GraphRole;
 
@@ -80,6 +79,13 @@ namespace origo::sandbox
             rg::GraphRunRecord run;
         };
 
+        struct PassSelection
+        {
+            Role role;
+            std::string name;
+            size_t occurrence;
+        };
+
         struct Channel
         {
             rg::CommandCounts counts;
@@ -88,8 +94,8 @@ namespace origo::sandbox
             rg::TimingTarget target{};
 
             void Begin(rg::ExecutionIds& ids, uint64_t operation, p::Context cpu, p::ScopeId record,
-                       p::ScopeId submit, Mode mode, const std::optional<ui::ProfilerAction>& pass,
-                       bool output)
+                       p::ScopeId submit, Mode mode, const std::optional<PassSelection>& pass,
+                       Role role)
             {
                 counts = {};
                 observation.emplace(
@@ -99,9 +105,9 @@ namespace origo::sandbox
                 timing.mode = mode;
                 if (mode == Mode::Selected)
                 {
-                    if (pass && (pass->role == Role::Output) == output)
+                    if (pass && pass->role == role)
                     {
-                        target = {pass->passName, pass->occurrence};
+                        target = {pass->name, pass->occurrence};
                         timing.targets = {&target, 1};
                     }
                     else
@@ -111,38 +117,6 @@ namespace origo::sandbox
                 }
             }
         };
-
-        Mode Timing(p::TimingDetail mode)
-        {
-            switch (mode)
-            {
-            case p::TimingDetail::Off:
-                return Mode::Off;
-            case p::TimingDetail::Graph:
-                return Mode::Graph;
-            case p::TimingDetail::All:
-                return Mode::All;
-            case p::TimingDetail::Selected:
-                return Mode::Selected;
-            }
-            std::terminate();
-        }
-
-        const char* Name(Mode mode)
-        {
-            switch (mode)
-            {
-            case Mode::Off:
-                return "cpu";
-            case Mode::Graph:
-                return "graph";
-            case Mode::All:
-                return "all";
-            case Mode::Selected:
-                return "selected";
-            }
-            std::terminate();
-        }
     }
 
     uint64_t SandboxProfile::NowNs()
@@ -195,23 +169,12 @@ namespace origo::sandbox
         Mode mode = Mode::All;
         std::optional<Mode> nextMode;
         bool stop = false;
-        std::optional<ui::ProfilerAction> pass, nextPass;
+        std::optional<PassSelection> pass, nextPass;
 
-        ui::MeasurementPanel measure{ui::MeasurementSettings{p::Anchor::Independent}};
-        ui::MeasurementCommand command;
-        ui::MeasurementSettings settings;
-        std::optional<p::MeasurementWindow> window;
-        std::optional<p::MeasurementSummary> review;
-        std::string message;
+        SandboxMeasurement measurement{device, history, kBytes, diagnostics};
         bool showMeasure = false;
-        uint64_t firstWarmup = 0, firstMember = 0;
-        SandboxCase measuredCase{};
-        rhi::Extent2D measuredExtent{};
 
-        bool Measuring() const { return window && !review; }
-        bool Enabled() const { return recording || Measuring(); }
-
-        void Emit(Json event) const { std::cout << "ORIGO_SANDBOX " << event.dump() << std::endl; }
+        bool Enabled() const { return recording || measurement.Active(); }
 
         ui::MeasurementLimits Limits() const
         {
@@ -231,7 +194,6 @@ namespace origo::sandbox
         void ReportOperation() const;
         void Advance(bool changed = false);
         void Apply(CaseColor color, rhi::Extent2D extent);
-        void Export();
         bool Toolbar(bool& expand);
         void ApplyAction(ui::ProfilerAction action);
         void Control(const char* label) const;
@@ -276,39 +238,9 @@ namespace origo::sandbox
 
     void SandboxProfile::State::Advance(bool changed)
     {
-        if (!Measuring())
+        if (measurement.Advance(changed))
         {
-            return;
-        }
-        if (!window->Collect(NowNs() / 1'000'000))
-        {
-            if (command.kind == Command::Stop)
-            {
-                window->Stop();
-            }
-            else if (changed)
-            {
-                window->ConfigurationChanged();
-            }
-            else
-            {
-                return;
-            }
-        }
-        review.emplace(p::AnalyzeMeasurement(*window));
-        ++configuration;
-        if (diagnostics)
-        {
-            Emit({{"event", "review"},
-                  {"run", ids.Run()},
-                  {"case", CaseName(measuredCase)},
-                  {"members", window->Size()},
-                  {"attempts", window->Attempts()},
-                  {"firstMember", firstMember},
-                  {"firstWarmup", firstWarmup},
-                  {"success", review->Success()},
-                  {"pending", review->coverage.expired},
-                  {"cutoff", review->snapshot->cutoff.position}});
+            ++configuration;
         }
     }
 
@@ -352,51 +284,11 @@ namespace origo::sandbox
                 stop = false;
             }
         }
-        if (command.kind == Command::Reset && review)
+        if (measurement.HasCommand() &&
+            measurement.Prepare(Limits(), CaseOf(color), extent, changed))
         {
-            review.reset();
-            window.reset();
-            message.clear();
+            ++configuration;
         }
-        if (command.kind == Command::Export && review)
-        {
-            Export();
-        }
-        if (command.kind == Command::Start && !window)
-        {
-            const auto& s = command.settings;
-            if (changed)
-            {
-                message = "Case changed. Confirm the new workload and start again.";
-            }
-            else if (const auto* reason = Limits().Refusal(s))
-            {
-                message = reason;
-            }
-            else
-            {
-                try
-                {
-                    window.emplace(
-                        history,
-                        p::WindowPlan{static_cast<size_t>(s.members), static_cast<size_t>(s.warmup),
-                                      static_cast<size_t>(s.attempts),
-                                      NowNs() / 1'000'000 + static_cast<uint64_t>(s.deadlineMs),
-                                      s.anchor, s.requireScene, s.requireOutput, false});
-                    settings = s;
-                    measuredCase = CaseOf(color);
-                    measuredExtent = extent;
-                    firstWarmup = firstMember = 0;
-                    message.clear();
-                    ++configuration;
-                }
-                catch (const std::exception& error)
-                {
-                    message = error.what();
-                }
-            }
-        }
-        command = {};
     }
 
     bool SandboxProfile::NeedsStartTime() const
@@ -404,9 +296,9 @@ namespace origo::sandbox
         // The operational start precedes the reuse wait. Apply the requests only after
         // that wait, when the previous operation can be collected safely.
         const auto& s = *m_State;
-        return s.command.kind == Command::Start ||
-               (!s.stop &&
-                (s.recording || s.nextMode || (s.Measuring() && s.command.kind != Command::Stop)));
+        return s.measurement.Starting() ||
+               (!s.stop && (s.recording || s.nextMode ||
+                            (s.measurement.Active() && !s.measurement.Stopping())));
     }
 
     void SandboxProfile::Begin(CaseColor color, rhi::Extent2D extent, bool inspect,
@@ -441,9 +333,11 @@ namespace origo::sandbox
         s.retain = inspect || request == Role::Independent;
         s.cpu = s.session.Begin(row.key.operation);
         s.root.emplace(s.cpu, [&]() noexcept { return s.operation; });
-        const auto mode = s.Measuring() ? Timing(s.settings.timing) : s.mode;
-        s.primary.Begin(s.ids, row.key.operation, s.cpu, s.record, s.submit, mode, s.pass, false);
-        s.output.Begin(s.ids, row.key.operation, s.cpu, s.record, s.submit, mode, s.pass, true);
+        const auto mode = s.measurement.Active() ? s.measurement.Timing() : s.mode;
+        s.primary.Begin(s.ids, row.key.operation, s.cpu, s.record, s.submit, mode, s.pass,
+                        Role::Independent);
+        s.output.Begin(s.ids, row.key.operation, s.cpu, s.record, s.submit, mode, s.pass,
+                       Role::Output);
     }
 
     rg::RecordingOptions SandboxProfile::Options(bool output)
@@ -533,18 +427,7 @@ namespace origo::sandbox
             static_cast<void>(s.inspection.Publish(s.last, view.output.key, std::move(output)));
         }
         s.inspection.FinishGraph(s.last);
-        if (s.Measuring() && !s.window->Collect(NowNs() / 1'000'000))
-        {
-            s.window->Observe(s.last);
-            if (!s.firstWarmup && s.window->Warmed())
-            {
-                s.firstWarmup = row.key.operation;
-            }
-            if (!s.firstMember && s.window->Size())
-            {
-                s.firstMember = row.key.operation;
-            }
-        }
+        s.measurement.Observe(s.last);
         if (skip)
         {
             s.ReportOperation();
@@ -611,21 +494,14 @@ namespace origo::sandbox
             ++s.configuration;
             s.current.reset();
         }
-        if (s.command.kind == Command::Start)
-        {
-            s.command = {};
-            s.message = "Window changed. Confirm settings before starting.";
-        }
+        s.measurement.CancelStart();
     }
 
     void SandboxProfile::Close()
     {
         auto& s = *m_State;
-        if (s.Measuring())
-        {
-            s.command.kind = Command::Stop;
-            s.Advance();
-        }
+        s.measurement.Stop();
+        s.Advance();
         s.inspection.CancelGraph();
         s.inspection.Live();
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -642,70 +518,11 @@ namespace origo::sandbox
         Require(!s.history.Pending(), "Sandbox profile closed with pending output");
         if (s.diagnostics)
         {
-            s.Emit({{"event", "settled"},
-                    {"run", s.ids.Run()},
-                    {"pending", s.history.Pending()},
-                    {"timings", s.timings.Pending()},
-                    {"rejected", s.history.Rejected()}});
-        }
-    }
-
-    void SandboxProfile::State::Export()
-    {
-        try
-        {
-            const auto start = NowNs();
-            const auto& cutoff = review->snapshot->cutoff;
-            const auto name = command.path.empty() ? std::format("origo-sandbox-{}-{}.json",
-                                                                 cutoff.run, cutoff.position)
-                                                   : command.path;
-            const auto path = std::filesystem::absolute(std::u8string(name.begin(), name.end()));
-            Require(path.extension() == ".json", "Choose a new .json file");
-            const auto& adapter = device.GetAdapterInfo();
-            const bool vulkan =
-                device.GetBindlessInfo()->strategy == rhi::BindlessStrategy::VulkanMutableV1;
-            Json details = Json::object();
-            for (const auto& detail : adapter.backendDetails)
-            {
-                details[detail.label] = detail.value;
-            }
-            Json info{{"adapter", {{"name", adapter.name}, {"details", details}}},
-                      {"backend", vulkan ? "vulkan" : "d3d12"},
-                      {"binding", vulkan ? "VulkanMutableV1" : "D3d12DirectV1"},
-                      {"configuration", ORIGO_BUILD_CONFIGURATION}};
-            if (adapter.driver)
-            {
-                info["adapter"]["driver"] = {{"name", adapter.driver->name},
-                                             {"info", adapter.driver->info}};
-            }
-            const Json workload{{"event", "sandbox-window"},
-                                {"case", CaseName(measuredCase)},
-                                {"extent", {measuredExtent.width, measuredExtent.height}},
-                                {"firstWarmup", std::to_string(firstWarmup)},
-                                {"firstMember", std::to_string(firstMember)}};
-            const bool success = app::WriteMeasurementReport(
-                path, *window,
-                {"sandbox", Name(Timing(settings.timing)), info, workload, kBytes,
-                 static_cast<uint32_t>(settings.deadlineMs)});
-            const auto ns = NowNs() - start;
-            const auto utf8 = path.u8string();
-            const std::string display(utf8.begin(), utf8.end());
-            message = std::format("Saved {} ({:.2f} ms)", display, static_cast<double>(ns) * 1e-6);
-            if (diagnostics)
-            {
-                Emit({{"event", "export"},
-                      {"success", success},
-                      {"path", display},
-                      {"exportNs", ns}});
-            }
-        }
-        catch (const std::exception& error)
-        {
-            message = std::format("Export failed: {}", error.what());
-            if (diagnostics)
-            {
-                Emit({{"event", "export-error"}, {"reason", message}});
-            }
+            Emit({{"event", "settled"},
+                  {"run", s.ids.Run()},
+                  {"pending", s.history.Pending()},
+                  {"timings", s.timings.Pending()},
+                  {"rejected", s.history.Rejected()}});
         }
     }
 
@@ -730,10 +547,7 @@ namespace origo::sandbox
         if (s.Enabled())
         {
             s.stop = true;
-            if (s.Measuring())
-            {
-                s.command.kind = Command::Stop;
-            }
+            s.measurement.Stop();
         }
         else
         {
@@ -765,49 +579,17 @@ namespace origo::sandbox
     void SandboxProfile::State::ApplyAction(ui::ProfilerAction action)
     {
         using Kind = ui::ProfilerAction::Kind;
-        ui::SelectionResult result;
-        switch (action.kind)
+        if (action.kind == Kind::None)
         {
-        case Kind::Live:
-            inspection.Live();
-            break;
-        case Kind::Hold:
-            result = inspection.Hold(action.handle);
-            break;
-        case Kind::ResumeHold:
-            result = inspection.ResumeHold();
-            break;
-        case Kind::Freeze:
-            result = inspection.Freeze();
-            break;
-        case Kind::RecordGraph:
-            if (Enabled())
-            {
-                if (inspection.Selected().mode == ui::ProfileMode::Live)
-                {
-                    result = inspection.Hold(action.handle);
-                }
-                if (result.Accepted())
-                {
-                    inspection.RequestGraph(action.role);
-                }
-            }
-            break;
-        case Kind::CancelGraph:
-            inspection.CancelGraph();
-            break;
-        case Kind::TimePass:
-            if (!action.passName.empty() &&
-                action.passName.size() < sample.sceneGraph.target.size())
-            {
-                nextMode = Mode::Selected;
-                nextPass = std::move(action);
-            }
-            break;
-        case Kind::None:
             return;
         }
-        panel.Report(result);
+        panel.Report(action.ApplySelection(inspection, Enabled()));
+        if (action.kind == Kind::TimePass && !action.passName.empty() &&
+            action.passName.size() < sample.sceneGraph.target.size())
+        {
+            nextMode = Mode::Selected;
+            nextPass = PassSelection{action.role, std::move(action.passName), action.occurrence};
+        }
     }
 
     void SandboxProfile::Draw()
@@ -822,28 +604,7 @@ namespace origo::sandbox
         std::function<void()> drawMeasure;
         if (s.showMeasure)
         {
-            drawMeasure = [&]
-            {
-                const auto selected = s.measure.Selected();
-                auto intent = s.measure.Draw({s.Limits(), s.window ? &*s.window : nullptr,
-                                              s.review ? &*s.review : nullptr, s.firstWarmup,
-                                              s.firstMember, s.message},
-                                             [&](const char* name) { s.Control(name); });
-                if (intent.kind != Command::None)
-                {
-                    s.command = std::move(intent);
-                }
-                if (s.diagnostics && s.review && s.measure.Selected() != selected)
-                {
-                    if (const auto* member = s.review->Find(s.measure.Selected()))
-                    {
-                        s.Emit({{"event", "member"},
-                                {"operation", member->key.operation},
-                                {"workload", member->Workload()},
-                                {"point", member->sceneGraph.id.point}});
-                    }
-                }
-            };
+            drawMeasure = [&] { s.measurement.Draw(s.Limits()); };
         }
         s.ApplyAction(s.panel.Draw(
             &s.inspection,
@@ -864,18 +625,18 @@ namespace origo::sandbox
             const auto view = s.inspection.Selected();
             const auto selected = s.panel.SelectedPass(view.scene.key);
             const auto output = s.panel.SelectedPass(view.output.key);
-            s.Emit({{"event", "profile-ui"},
-                    {"run", s.ids.Run()},
-                    {"height", s.panel.BottomHeight()},
-                    {"recording", s.Enabled()},
-                    {"operation", view.handle.key.operation},
-                    {"live", view.mode == ui::ProfileMode::Live},
-                    {"retained", view.scene.plan != nullptr},
-                    {"workload", view.sample ? view.sample->Workload() : std::string_view{}},
-                    {"outputPass", output ? Json(*output) : Json(nullptr)},
-                    {"point", view.scene.key.submission.point},
-                    {"outputPoint", view.output.key.submission.point},
-                    {"pass", selected ? Json(*selected) : Json(nullptr)}});
+            Emit({{"event", "profile-ui"},
+                  {"run", s.ids.Run()},
+                  {"height", s.panel.BottomHeight()},
+                  {"recording", s.Enabled()},
+                  {"operation", view.handle.key.operation},
+                  {"live", view.mode == ui::ProfileMode::Live},
+                  {"retained", view.scene.plan != nullptr},
+                  {"workload", view.sample ? view.sample->Workload() : std::string_view{}},
+                  {"outputPass", output ? Json(*output) : Json(nullptr)},
+                  {"point", view.scene.key.submission.point},
+                  {"outputPoint", view.output.key.submission.point},
+                  {"pass", selected ? Json(*selected) : Json(nullptr)}});
         }
     }
 

@@ -20,8 +20,7 @@ namespace origo::viewer
         void Advance(ViewerProfile& profile);
         void Close(ViewerProfile& profile);
         void Observe(profiling::Handle handle);
-        void Draw(ViewerProfile& profile, uint64_t sequence,
-                  const devtools::MeasurementPanel::Control& control);
+        void Draw(ViewerProfile& profile, uint64_t sequence);
         [[nodiscard]] bool Active() const { return m_Window && !m_Review; }
 
     private:
@@ -38,6 +37,7 @@ namespace origo::viewer
         bool m_WorkEnabled = false;
         rhi::Extent2D m_Extent{};
         devtools::MeasurementPanel m_Panel;
+        devtools::PanelLayout m_Layout;
         devtools::MeasurementCommand m_Command;
         devtools::MeasurementSettings m_Settings;
         ViewerRecording m_Previous;

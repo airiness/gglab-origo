@@ -644,6 +644,44 @@ namespace origo::devtools
         m_State->pressedRow.reset();
     }
 
+    SelectionResult ProfilerAction::ApplySelection(ProfileInspection& inspection,
+                                                   bool recording) const
+    {
+        switch (kind)
+        {
+        case Kind::Live:
+            inspection.Live();
+            break;
+        case Kind::Hold:
+            return inspection.Hold(handle);
+        case Kind::ResumeHold:
+            return inspection.ResumeHold();
+        case Kind::Freeze:
+            return inspection.Freeze();
+        case Kind::RecordGraph:
+            if (recording)
+            {
+                if (inspection.Selected().mode == ProfileMode::Live)
+                {
+                    const auto result = inspection.Hold(handle);
+                    if (!result.Accepted())
+                    {
+                        return result;
+                    }
+                }
+                inspection.RequestGraph(role);
+            }
+            break;
+        case Kind::CancelGraph:
+            inspection.CancelGraph();
+            break;
+        case Kind::TimePass:
+        case Kind::None:
+            break;
+        }
+        return {};
+    }
+
     void ProfilerPanel::Report(SelectionResult result)
     {
         m_State->result = result;

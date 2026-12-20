@@ -265,14 +265,20 @@ namespace origo::viewer
         }
     }
 
-    void ViewerMeasurement::Draw(ViewerProfile& profile, uint64_t sequence,
-                                 const devtools::MeasurementPanel::Control& control)
+    void ViewerMeasurement::Draw(ViewerProfile& profile, uint64_t sequence)
     {
         const auto before = m_Panel.Selected();
         m_Command =
             m_Panel.Draw({Limits(profile), m_Window ? &*m_Window : nullptr,
                           m_Review ? &*m_Review : nullptr, m_FirstWarmup, m_FirstMember, m_Message},
-                         control);
+                         m_Diagnostics ? &m_Layout : nullptr);
+        if (m_Diagnostics)
+        {
+            for (const auto& item : m_Layout)
+            {
+                Emit({{"event", "control"}, {"name", item.name}, {"rect", item.rect}});
+            }
+        }
         if (m_Command.kind == Command::Start)
         {
             m_StartSequence = sequence;

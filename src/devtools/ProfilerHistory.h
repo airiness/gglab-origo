@@ -2,6 +2,9 @@
 
 #include <origo/devtools/ProfileInspection.h>
 
+#include <algorithm>
+#include <cmath>
+
 namespace origo::devtools::detail
 {
     enum Track : size_t
@@ -83,17 +86,11 @@ namespace origo::devtools::detail
         bool sceneSubmitted = false, outputSubmitted = false;
     };
 
-    struct RefreshCounts
-    {
-        size_t changes = 0, points = 0, nodes = 0;
-        bool rebuilt = false;
-    };
-
     // Absolute ordinals index a bounded ring. Tree nodes keep ordinals, never borrowed samples.
     class ProfilerHistory
     {
     public:
-        void Refresh(const ProfileInspection& reader);
+        template <typename Reader> void Refresh(const Reader& reader);
         [[nodiscard]] size_t Tracks() const
         {
             return TrackCount + m_Pins.size() + m_Target.has_value();
@@ -112,11 +109,13 @@ namespace origo::devtools::detail
             return m_Points[index % m_Points.size()];
         }
         [[nodiscard]] const ProfileBucket& Summary() const { return m_Tree[1]; }
-        [[nodiscard]] RefreshCounts Counts() const { return m_Counts; }
         [[nodiscard]] bool HasHostTime() const { return !Empty() && !m_Untimed; }
         [[nodiscard]] double Coordinate(size_t index, bool time) const;
         // Half-open pixel boundaries. Empty pixels stay empty, including pauses in host time.
-        void Plot(bool time, double left, double right, std::span<ProfileBucket> pixels);
+        void Plot(bool time, double left, double right, std::span<ProfileBucket> pixels) const;
+        // Visit the disjoint tree nodes covering each pixel, including ring wrap.
+        template <typename Visit>
+        void VisitBuckets(bool time, double left, double right, size_t width, Visit visit) const;
         [[nodiscard]] size_t Nearest(double coordinate, bool time) const;
         [[nodiscard]] size_t Hit(const ProfileBucket& pixel, size_t track, double value) const;
 
@@ -125,7 +124,6 @@ namespace origo::devtools::detail
         void Write(size_t index, const ProfileView& view, bool gap);
         void Update(size_t index, ProfileBucket leaf);
         void Merge(ProfileBucket& into, const ProfileBucket& from) const;
-        void Accumulate(ProfileBucket& into, size_t begin, size_t end);
 
         profiling::Cursor m_Cursor{};
         std::vector<uint32_t> m_Pins;
@@ -135,6 +133,123 @@ namespace origo::devtools::detail
         bool m_Break = false;
         std::vector<ProfilePoint> m_Points;
         std::vector<ProfileBucket> m_Tree;
-        RefreshCounts m_Counts;
     };
+
+    template <typename Reader> void ProfilerHistory::Refresh(const Reader& reader)
+    {
+        const auto& records = reader.Records();
+        // A single host read boundary covers the change pages and every borrowed source.
+        // Rebuild directly from visible rows, without reserving a second frozen history.
+        std::array<profiling::Change, 32> changes;
+        while (m_Cursor != records.Head())
+        {
+            const auto page = records.Read(m_Cursor, changes);
+            if (page.stale || page.gap)
+            {
+                if (page.stale)
+                {
+                    m_Pins.clear();
+                    m_Target.reset();
+                }
+                m_Rebuild = false;
+                m_Points.resize(records.SlotCount());
+                m_Tree.assign(2 * m_Points.size(), {});
+                m_First = m_End = m_Untimed = 0;
+                m_Break = false;
+                for (size_t i = 0; i < records.Size(); ++i)
+                {
+                    const auto handle = records.At(i);
+                    const auto& sample = *records.Find(handle);
+                    Write(i, reader.Preview(handle), i && sample.step > At(i - 1).step + 1);
+                    m_Untimed += !sample.host;
+                    ++m_End;
+                }
+                m_Cursor = page.cutoff;
+                return;
+            }
+            for (const auto& change : std::span(changes).first(page.written))
+            {
+                const auto handle = change.handle;
+                if (change.kind == profiling::ChangeKind::Missing)
+                {
+                    m_Break = true;
+                }
+                else if (change.kind == profiling::ChangeKind::Evicted)
+                {
+                    if (!Empty() && At(m_First).handle == handle)
+                    {
+                        m_Untimed -= !At(m_First).startNs;
+                        Update(m_First++, {});
+                    }
+                }
+                else if (const auto* sample = records.Find(handle))
+                {
+                    if (change.kind == profiling::ChangeKind::Published)
+                    {
+                        Write(m_End, reader.Preview(handle),
+                              m_Break || (!Empty() && sample->step > At(m_End - 1).step + 1));
+                        m_Untimed += !sample->host;
+                        ++m_End;
+                        m_Break = false;
+                    }
+                    else if (const auto index = Find(handle);
+                             index != kAbsent && change.kind != profiling::ChangeKind::Present)
+                    {
+                        Write(index, reader.Preview(handle), At(index).breakBefore);
+                    }
+                }
+            }
+            m_Cursor = page.next;
+        }
+        // Consume concurrent evictions first. A pin edit must preserve the visible ordinals,
+        // the user's zoom and breaks caused by a rejected publication.
+        if (m_Rebuild)
+        {
+            m_Rebuild = false;
+            for (size_t i = m_First; i < m_End; ++i)
+            {
+                const auto handle = At(i).handle;
+                Write(i, reader.Preview(handle), At(i).breakBefore);
+            }
+        }
+    }
+
+    template <typename Visit>
+    void ProfilerHistory::VisitBuckets(bool time, double left, double right, size_t width,
+                                       Visit visit) const
+    {
+        const auto capacity = m_Points.size();
+        auto first = LowerBound(left, time);
+        for (size_t i = 0; i < width; ++i)
+        {
+            const auto end = LowerBound(
+                std::lerp(left, right, static_cast<double>(i + 1) / static_cast<double>(width)),
+                time);
+            if (end > first)
+            {
+                const auto range = [&](size_t low, size_t high)
+                {
+                    for (low += capacity, high += capacity; low < high; low /= 2, high /= 2)
+                    {
+                        if (low % 2)
+                        {
+                            visit(i, m_Tree[low++]);
+                        }
+                        if (high % 2)
+                        {
+                            visit(i, m_Tree[--high]);
+                        }
+                    }
+                };
+                const auto start = first % capacity;
+                const auto stop = start + end - first;
+                range(start, std::min(capacity, stop));
+                if (stop > capacity)
+                {
+                    range(0, stop - capacity);
+                }
+            }
+            first = end;
+        }
+    }
 }
