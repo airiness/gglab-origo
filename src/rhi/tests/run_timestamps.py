@@ -64,7 +64,7 @@ def run(args, block=None):
         require(evidence["status"] == "passed", evidence.get("error"))
 
     def rows(tag):
-        return [line.split(",")[1:] for line in output.splitlines() if line.startswith(tag + ",")]
+        return [line.split(",", 2 if tag == "detail" else -1)[1:] for line in output.splitlines() if line.startswith(tag + ",")]
 
     device, = rows("device")
     require(device[:2] == [args.backend, args.adapter], "unexpected adapter")
@@ -87,7 +87,8 @@ def run(args, block=None):
             expected = ((9, 2), (2, max(DENSITIES) + 2))[iteration % 2][slot]
             require(page == int(ids[slot]) and generation == iteration + 1 + slot
                     and point == 2 * iteration + 2 - slot and count == expected
-                    and (end - start) % (1 << int(bits)) == delta and delta * tick_ns <= bound + tick_ns,
+                    and (end - start) % (1 << int(bits)) == delta and bound + tick_ns < (1 << int(bits)) * tick_ns
+                    and delta * tick_ns <= bound + tick_ns,
                     f"incorrect page or completion: {row}")
         require([(mode, int(n)) for mode, n, *_ in rows("work")] == CASES[1:], "missing workload")
         for mode, inner, total, ticks, ns in rows("work"):

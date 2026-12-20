@@ -40,7 +40,9 @@ namespace origo::rhi
         const double period = clock.stage == TimestampStage::AllCommands
                                   ? clock.nanosecondsPerTick
                                   : 1e9 / static_cast<double>(clock.ticksPerSecond);
-        if (!upperBoundNs || static_cast<double>(*upperBoundNs) >=
+        // Even an interval shorter than one wrap can straddle a full counter's
+        // worth of tick boundaries. Apply the same quantization bound to both tests.
+        if (!upperBoundNs || static_cast<double>(*upperBoundNs) + period >=
                                  std::ldexp(period, static_cast<int>(clock.validBits)))
         {
             return TimestampError::AmbiguousWrap;
@@ -81,6 +83,7 @@ namespace origo::rhi
             auto clock = std::get<TimestampCapabilities>(probe);
             clock.domain = impl.GetId();
             // A page has bounded host storage and at most 512 KiB of 64-bit results.
+            clock.maxCount = 0;
             constexpr uint64_t maxQueries = 65536;
             if (clock.Support() == TimestampSupport::Supported)
             {

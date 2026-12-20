@@ -46,6 +46,13 @@ namespace
                 "delta exceeds host bound plus one tick");
         last.ticks = first.ticks;
         Require(std::get<TimestampDelta>(measure()).ticks == 0, "zero ticks remain a sample");
+        clock.nanosecondsPerTick = 10;
+        Require(std::get<TimestampError>(measure(2555)) == TimestampError::AmbiguousWrap &&
+                    std::get<TimestampDelta>(measure(2549)).ticks == 0,
+                "quantized endpoints can hide a complete 8-bit wrap");
+        last.ticks = first.ticks + 1;
+        Require(std::get<TimestampDelta>(measure(1)).nanoseconds == 10,
+                "one quantized tick may exceed the host bound");
         clock = {TimestampStage::EndOfPipe, 64, 0, 1000000000, 11};
         first.ticks = UINT64_MAX - 1;
         last.ticks = 1;
@@ -92,6 +99,7 @@ namespace
     {
         fake::Gpu gpu;
         gpu.clock.validBits = 0;
+        gpu.clock.maxCount = 42;
         gpu.Plan(Operation::TimestampClock, 1, RhiError{"clock", "probe failed"});
         {
             auto instance = fake::CreateInstance(gpu);
@@ -101,6 +109,7 @@ namespace
                     "probe failure");
             Require(Take(queue.GetTimestampCapabilities()).Support() ==
                             TimestampSupport::NoValidBits &&
+                        !Take(queue.GetTimestampCapabilities()).maxCount &&
                         std::holds_alternative<RhiError>(device.CreateTimestampPage(queue, 2)) &&
                         !gpu.CountCalls(Operation::CreateTimestampPage),
                     "unsupported must not allocate");

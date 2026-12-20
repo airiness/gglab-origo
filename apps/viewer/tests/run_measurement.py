@@ -310,7 +310,7 @@ def gpu_clock(graph, backend, version):
     period = tick_ns if stage == "all-commands" else 1e9 / frequency
     require(0 < bits <= 64 and period > 0, "invalid timestamp clock")
     if graph["state"] == "available":
-        require(float(bound) < (1 << bits) * period, "ambiguous clock")
+        require(float(bound) + period < (1 << bits) * period, "ambiguous clock")
     return bits, period, bound
 
 

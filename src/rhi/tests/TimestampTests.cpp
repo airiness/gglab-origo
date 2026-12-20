@@ -39,6 +39,13 @@ namespace
                 "timestamp submission did not complete");
     }
 
+    double Period(const TimestampCapabilities& clock)
+    {
+        return clock.stage == TimestampStage::AllCommands
+                   ? clock.nanosecondsPerTick
+                   : 1e9 / static_cast<double>(clock.ticksPerSecond);
+    }
+
     TimestampDelta Delta(const TimestampCapabilities& clock, TimestampRecording id,
                          std::span<const uint64_t> ticks, uint32_t from, uint32_t to,
                          uint64_t bound)
@@ -100,7 +107,8 @@ namespace
                     sum += d.ticks;
                 }
                 const auto full = Delta(clock, id, ticks, 0, id.count - 1, bound);
-                Require(full.ticks == sum && full.nanoseconds <= static_cast<double>(bound) + 1.0,
+                Require(full.ticks == sum &&
+                            full.nanoseconds <= static_cast<double>(bound) + Period(clock),
                         "adjacent intervals disagree with the submitted range");
                 std::cout << "page," << id.page << ',' << id.generation << ',' << point.GetValue()
                           << ',' << id.count << ',' << ticks.front() << ',' << ticks.back() << ','
@@ -201,7 +209,7 @@ namespace
                         CompletionStatus::Completed,
                     "missing submitted timestamps");
             const auto full = Delta(m_Clock, id, ticks, 0, id.count - 1, bound);
-            Require(full.nanoseconds <= static_cast<double>(bound) + 1.0,
+            Require(full.nanoseconds <= static_cast<double>(bound) + Period(m_Clock),
                     "GPU interval exceeds submission bound");
             if (checkAll)
             {

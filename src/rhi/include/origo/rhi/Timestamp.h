@@ -28,8 +28,8 @@ namespace origo::rhi
     // One queue is one time domain. Only the conversion field for its stage is used.
     struct TimestampCapabilities
     {
-        TimestampStage stage;
-        uint32_t validBits;
+        TimestampStage stage = TimestampStage::AllCommands;
+        uint32_t validBits = 0;
         double nanosecondsPerTick = 0;
         uint64_t ticksPerSecond = 0;
         uint64_t domain = 0;
