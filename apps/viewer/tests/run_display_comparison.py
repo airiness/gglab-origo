@@ -10,7 +10,7 @@ import statistics
 import subprocess
 import time
 
-from viewer_test_support import PREFIX, artifact_hashes, require, validation_environment
+from viewer_test_support import PREFIX, artifact_hashes, require, measurement_environment
 
 MODES = {"H": "hidden", "C": "compact", "E": "expanded"}
 # Two directions in each independent block, with the order reversed on alternate blocks.
@@ -107,9 +107,7 @@ def run(args):
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=False)
     viewer = args.viewer.resolve()
-    env = validation_environment(args.backend, False)
-    for key in ("ORIGO_D3D12_DEBUG_LAYER", "VK_INSTANCE_LAYERS", "VK_LOADER_LAYERS_ENABLE"):
-        env.pop(key, None)
+    env = measurement_environment()
     plan = {"backend": args.backend, "adapter": args.adapter, "viewer": artifact_hashes(viewer, overlay=True),
             "validation": "off", "seed": SEED, "pilot": CALIBRATION, "blocks": BLOCKS,
             "warmup": 120, "members": 300, "input": "paused courtyard, no interaction",

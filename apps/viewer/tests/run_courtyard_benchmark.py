@@ -9,17 +9,12 @@ import subprocess
 import sys
 
 from viewer_test_support import (
-    PREFIX, artifact_hashes, require, validation_environment, validation_evidence, work_request,
+    PREFIX, artifact_hashes, measurement_environment, require, validation_environment, validation_evidence, work_request,
 )
 
 
 def run_once(command, args, path, *, expected_full=0):
-    env = validation_environment(args.backend, args.validate)
-    if not args.validate:
-        for key in ("VK_INSTANCE_LAYERS", "VK_LOADER_LAYERS_ENABLE", "VK_LOADER_LAYERS_ALLOW",
-                    "VK_LOADER_DEBUG"):
-            env.pop(key, None)
-        env.update(VK_LOADER_LAYERS_DISABLE="~all~", ORIGO_D3D12_DEBUG_LAYER="0")
+    env = validation_environment(args.backend, True) if args.validate else measurement_environment()
     with path.open("xb") as log:
         result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, env=env, timeout=180)
     require(result.returncode == 0, f"Viewer exited with {result.returncode}: {path}")
