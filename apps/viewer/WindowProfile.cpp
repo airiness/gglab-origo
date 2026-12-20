@@ -188,6 +188,7 @@ namespace origo::viewer
                   {"scenePoint", row.sceneGraph.id.point},
                   {"sceneGraph", row.sceneGraph.id.graph},
                   {"sceneNs", row.sceneGraph.graph.nanoseconds},
+                  {"sceneCollected", row.sceneGraph.collected},
                   {"worldToView", row.worldToView},
                   {"extent", {row.width, row.height}},
                   {"fov", row.verticalFovRadians},

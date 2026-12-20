@@ -251,8 +251,10 @@ def verify_history(driver, proof):
                 and row["producerPoint"] == row["scenePoint"] and row["sceneTimed"] and row["outputTimed"]
                 and row["sceneGraphRetained"] == (name == "retained"), "wrong retained identity")
         if name == "high":
-            require(row["sceneNs"] == max(e["sceneNs"] for e in rows[:target["history"]]),
-                    "shortcut missed the completed maximum")
+            available = [e["sceneNs"] for e in rows[:target["history"]]
+                         if e["sceneTimed"] and e["sceneCollected"] < target["step"]]
+            require(available and row["sceneCollected"] < target["step"] and row["sceneNs"] == max(available),
+                    "shortcut missed the completed maximum at selection")
         else:
             require(row["scenePoint"] == proof["graph"]["graph"]["point"], "wrong graph point")
         proof[name + "Row"] = row

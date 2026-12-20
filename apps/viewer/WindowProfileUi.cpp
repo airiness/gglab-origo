@@ -220,7 +220,10 @@ namespace origo::viewer
             const auto index = m_Profiler.SelectedPass(graph.key);
             return index ? Json(*index) : Json(nullptr);
         };
+        // Poll precedes Begin. Deliveries from this step onward were not visible
+        // to the selection shortcut, even if shutdown later settles the same rows.
         Emit({{"event", "profile-ui"},
+              {"step", m_Profile ? m_Profile->Step() : 0},
               {"run", selected.handle.key.run},
               {"sceneNs", selected.sample && selected.sample->sceneGraph.state ==
                                                  profiling::Availability::Available

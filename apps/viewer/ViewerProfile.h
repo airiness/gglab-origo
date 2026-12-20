@@ -36,6 +36,7 @@ namespace origo::viewer
         void Configure(const ViewerRecording& recording);
         [[nodiscard]] const ViewerRecording& Recording() const { return m_Recording; }
         [[nodiscard]] uint64_t Version() const { return m_Version; }
+        [[nodiscard]] uint64_t Step() const { return m_Step; }
         [[nodiscard]] bool Enabled() const noexcept { return m_Enabled; }
         void BeforeWindowPoll();
         void Begin(std::optional<profiling::HostTiming> host = {});
