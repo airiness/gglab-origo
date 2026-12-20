@@ -75,6 +75,8 @@ namespace origo::profiling
         MeasurementWindow& operator=(const MeasurementWindow&) = delete;
         void Observe(Handle handle);
         // The host supplies a monotonic deadline clock, independent of GPU ticks.
+        // At or after the deadline, seal as Deadline even if all members are ready.
+        // Hosts check before polling late deliveries and after observing progress.
         bool Collect(uint64_t now);
         void Stop();
         // A host condition can change without another recorded operation (e.g. minimize).

@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -32,6 +33,142 @@ namespace
         sample.sceneGraph.graph = {10, 20, 10};
         sample.work = {Availability::Available, index, 1, 1, 1, 1};
         return sample;
+    }
+
+    void CheckAdmissionAndDelivery()
+    {
+        History history(kRun, kGeneration, kBudget);
+        const auto start = history.Head();
+        for (int channel = 0; channel < 4; ++channel)
+        {
+            auto row = Frame(1);
+            row.sceneGraph.id.point = 0;
+            switch (channel)
+            {
+            case 0:
+                row.sceneGraph.state = Availability::Pending;
+                break;
+            case 1:
+                row.outputGraph.state = Availability::Pending;
+                break;
+            case 2:
+                row.work.state = Availability::Pending;
+                break;
+            case 3:
+                row.presentation = Presentation::Pending;
+                break;
+            }
+            Require(!history.Append(row), "Accepted a pending channel with no completion point");
+        }
+        auto row = Frame(1);
+        ++row.key.run;
+        Require(!history.Append(row), "Accepted a foreign run");
+        row = Frame(1);
+        ++row.key.dictionary;
+        Require(!history.Append(row), "Accepted a foreign dictionary");
+        Require(history.Rejected() == 6 && history.Head() == start && !history.Size() &&
+                    !history.Missing() && !history.Pending(),
+                "Invalid input changed coverage");
+
+        row = Frame(1);
+        auto& gpu = row.sceneGraph;
+        gpu.state = Availability::Pending;
+        gpu.count = 1;
+        gpu.requested = gpu.actual = TimingDetail::Selected;
+        gpu.attempt = Attempt::Submitted;
+        gpu.barriers = {1, 2, 3};
+        gpu.target[0] = 'A';
+        const auto handle = history.Append(row).value();
+        const auto published = history.Head();
+        Require(!history.Append(row) && !history.Missing() && history.Head() == published,
+                "Duplicate operation created an artificial gap");
+        auto result = gpu;
+        result.state = Availability::Available;
+        const auto reject = [&](auto change)
+        {
+            auto invalid = result;
+            change(invalid);
+            Require(!history.DeliverGpu(handle, false, invalid) && history.Head() == published &&
+                        history.Pending() == 1 &&
+                        history.Find(handle)->sceneGraph.barriers == gpu.barriers,
+                    "Illegal delivery mutated or settled its admission");
+        };
+        reject([](auto& g) { g.requested = TimingDetail::All; });
+        reject([](auto& g) { g.actual = TimingDetail::Off; });
+        reject([](auto& g) { ++g.issue; });
+        reject([](auto& g) { g.attempt = Attempt::Cancelled; });
+        reject([](auto& g) { g.target[0] = 'B'; });
+        reject([](auto& g) { g.targetOccurrence = 2; });
+        reject([](auto& g) { g.barriers.reset(); });
+        for (double value : {-1., std::numeric_limits<double>::infinity(),
+                             std::numeric_limits<double>::quiet_NaN()})
+        {
+            reject([&](auto& g) { g.graph.nanoseconds = value; });
+            reject([&](auto& g) { g.passes[0].body.nanoseconds = value; });
+        }
+        Require(history.DeliverGpu(handle, false, result) && !history.Pending(),
+                "Corrected delivery did not settle");
+        auto invalid = handle;
+        ++invalid.key.run;
+        const auto available = history.SnapshotBytesAvailable();
+        test::StartProbe();
+        const auto refused = history.Freeze(std::span{&invalid, 1});
+        const auto allocations = test::StopProbe();
+        Require(refused.refusal == Refusal::Invalid && !allocations &&
+                    available == history.SnapshotBytesAvailable(),
+                "Invalid freeze allocated storage");
+    }
+
+    void CheckCpuCopy()
+    {
+        auto sample = Frame(1);
+        std::array<ScopeRecord, kMaxScopes + 1> scopes{};
+        std::array<CounterRecord, kMaxCounters + 1> counters{};
+        scopes[0] = {2, kNoScope, 9, 12};
+        OperationBlock block{sample.key, {}};
+        block.records.operation = sample.key.operation;
+        block.records.sampling = {true, true};
+        block.records.ticksPerSecond = 1000;
+        block.records.scopes = std::span(scopes).first(1);
+        block.records.counters = std::span(counters).first(1);
+        Require(sample.CopyCpu(block) && sample.scopeCount == 1 && sample.counterCount == 1 &&
+                    sample.scopes[0].begin == 9 && sample.ticksPerSecond == 1000 &&
+                    sample.sampling.counters,
+                "Missing CPU recording fields");
+        ++block.key.operation;
+        Require(!sample.CopyCpu(block), "Copied another operation");
+        block.key = sample.key;
+        block.records.scopes = scopes;
+        Require(!sample.CopyCpu(block), "Oversized CPU scope block");
+        block.records.scopes = {};
+        block.records.counters = counters;
+        Require(!sample.CopyCpu(block) && sample.scopeCount == 1,
+                "Oversized block replaced CPU data");
+        block.records.counters = {};
+        block.records.diagnostics.droppedScopes = 1;
+        Require(!sample.CopyCpu(block) && sample.diagnostics.droppedScopes == 1,
+                "Invalid CPU recording lost its diagnostic");
+    }
+
+    void CheckStrictDeadline()
+    {
+        for (uint64_t now : {9u, 10u, 11u})
+        {
+            History history(kRun, kGeneration, kBudget);
+            MeasurementWindow window(history, {1, 0, 1, 10});
+            auto sample = Frame(1);
+            sample.work.state = Availability::Pending;
+            const auto handle = history.Append(sample).value();
+            window.Observe(handle);
+            Require(!window.Collect(8) &&
+                        history.DeliverWork(handle, sample.sceneGraph.id, Frame(1).work),
+                    "Expected a final work delivery before the next collection");
+            Require(window.Collect(now) &&
+                        window.Reason() ==
+                            (now < 10 ? StopReason::Complete : StopReason::Deadline) &&
+                        AnalyzeMeasurement(window).Success() == (now < 10),
+                    "Deadline must take precedence over a ready set");
+        }
     }
 
     void CheckChanges()
@@ -155,6 +292,7 @@ namespace
         full.counterCount = full.counters.size();
         full.sceneGraph.count = full.sceneGraph.passes.size();
         full.outputGraph.count = full.outputGraph.passes.size();
+        full.outputGraph.id = {4, 5, kRun + 2, 1, 1};
         full.outputGraph.state = Availability::Pending;
         budget.historyRecords = Sample::kMaxRecords;
         History exact(kRun, kGeneration, budget);
@@ -655,6 +793,9 @@ try
         return 0;
     }
     Require(argc == 1, "Expected no arguments or --replay");
+    CheckAdmissionAndDelivery();
+    CheckCpuCopy();
+    CheckStrictDeadline();
     CheckChanges();
     CheckBudgets();
     CheckRepeatedRecovery();

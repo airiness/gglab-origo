@@ -246,12 +246,14 @@ namespace origo::app
         {
             return false;
         }
-        const bool output = sample->outputGraph.id.graph == key.graph;
-        auto record = output ? sample->outputGraph : sample->sceneGraph;
-        if (record.id != HostSubmission(key, result.point->GetValue()))
+        const auto id = HostSubmission(key, result.point->GetValue());
+        const bool primary = sample->sceneGraph.id == id;
+        const bool output = sample->outputGraph.id == id;
+        if (primary == output)
         {
             return false;
         }
+        auto record = output ? sample->outputGraph : sample->sceneGraph;
         record.collected = step;
         record.collectedNs = nowNs;
         Decode(record, result);

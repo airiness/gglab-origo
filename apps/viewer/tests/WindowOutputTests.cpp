@@ -1058,6 +1058,8 @@ namespace origo::viewer
             sample.key = {1, 1, 1};
             auto& graph = sample.sceneGraph;
             graph.id = {2, 3, frame.receipt.point.GetValue(), 1, 1};
+            // Controlled producers may use role-local graph and submission numbers.
+            sample.outputGraph.id = {2, 3, frame.output.point->GetValue(), 1, 1};
             graph.state = p::Availability::Pending;
             graph.requested = graph.actual = p::TimingDetail::All;
             graph.domain = graph.page = graph.generation = graph.count = 1;

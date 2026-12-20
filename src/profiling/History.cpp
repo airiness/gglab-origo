@@ -1,6 +1,7 @@
 #include <origo/profiling/History.h>
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace origo::profiling
@@ -181,7 +182,16 @@ namespace origo::profiling
             sample.counterCount > sample.counters.size() ||
             sample.sceneGraph.count > kMaxTimedPasses ||
             sample.outputGraph.count > kMaxTimedPasses ||
-            sample.Records() > m_Budget.historyRecords ||
+            (!sample.sceneGraph.id.point && (sample.sceneGraph.state == Availability::Pending ||
+                                             sample.work.state == Availability::Pending)) ||
+            (!sample.outputGraph.id.point && (sample.outputGraph.state == Availability::Pending ||
+                                              sample.presentation == Presentation::Pending)))
+        {
+            // Invalid input does not describe a lost operation in this run.
+            Reject();
+            return {};
+        }
+        if (sample.Records() > m_Budget.historyRecords ||
             (sample.Pending() && m_Pending >= m_Budget.pending))
         {
             Reject();
@@ -236,9 +246,24 @@ namespace origo::profiling
         auto& target = output ? sample.outputGraph : sample.sceneGraph;
         if (target.state != Availability::Pending || !record.id.point || target.id != record.id ||
             target.count != record.count || record.page != target.page ||
-            record.generation != target.generation || record.domain != target.domain)
+            record.generation != target.generation || record.domain != target.domain ||
+            record.requested != target.requested || record.actual != target.actual ||
+            record.issue != target.issue || record.attempt != target.attempt ||
+            record.target != target.target || record.targetOccurrence != target.targetOccurrence ||
+            record.barriers != target.barriers)
         {
             return Reject();
+        }
+        if (record.state == Availability::Available)
+        {
+            const auto valid = [](const Interval& interval)
+            { return std::isfinite(interval.nanoseconds) && interval.nanoseconds >= 0; };
+            if (!valid(record.graph) || record.failure != GpuFailure::None ||
+                !std::ranges::all_of(std::span(record.passes).first(record.count),
+                                     [&](const PassTime& pass) { return valid(pass.body); }))
+            {
+                return Reject();
+            }
         }
         target = record;
         Settle(handle, output ? ChangeKind::Output : ChangeKind::Scene);
@@ -370,18 +395,17 @@ namespace origo::profiling
     Frozen History::Freeze(std::span<const Handle> selection) const
     {
         Frozen result;
+        if (std::ranges::any_of(selection, [this](Handle handle) { return !Find(handle); }))
+        {
+            result.refusal = Refusal::Invalid;
+            return result;
+        }
         if (auto copy = ReserveSnapshot(selection.size(), result))
         {
             copy->cutoff = Head();
             for (auto handle : selection)
             {
-                const auto* sample = Find(handle);
-                if (!sample)
-                {
-                    result.refusal = Refusal::Invalid;
-                    return result;
-                }
-                copy->members.push_back(*sample);
+                copy->members.push_back(*Find(handle));
             }
             result.data = std::move(copy);
         }

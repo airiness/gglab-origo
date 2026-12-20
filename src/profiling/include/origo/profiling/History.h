@@ -122,7 +122,8 @@ namespace origo::profiling
     {
         struct BarrierTotals
         {
-            uint64_t base, resolved, recorded;
+            uint64_t base = 0, resolved = 0, recorded = 0;
+            bool operator==(const BarrierTotals&) const = default;
         };
         Submission id;
         Availability state = Availability::NotSelected;
@@ -190,6 +191,8 @@ namespace origo::profiling
     {
         // One primary graph (scene or independent) and its optional output.
         static constexpr size_t kGraphs = 2;
+        static constexpr size_t kWorkloadBytes = 48;
+        static constexpr size_t kUploadTables = 4;
         static constexpr size_t kMaxGraphRecords = 1 + kMaxTimedPasses;
         // The operation and Work each contribute one record in addition to CPU and GPU data.
         static constexpr size_t kMaxRecords =
@@ -201,7 +204,7 @@ namespace origo::profiling
         Attempt attempt = Attempt::Started;
         bool valid = true;
         // Keep the host's workload identity even when the current menu or scene changes.
-        std::array<char, 48> workload{};
+        std::array<char, kWorkloadBytes> workload{};
         std::optional<HostTiming> host;
         uint64_t reuseWaitPoint = 0;
 
@@ -210,7 +213,7 @@ namespace origo::profiling
         uint64_t sequence = 0;
         uint64_t revision = 0;
         uint64_t uploadBytes = 0;
-        std::array<uint64_t, 4> uploads{};
+        std::array<uint64_t, kUploadTables> uploads{};
         uint64_t draws = 0;
         uint64_t triangles = 0;
         std::array<float, 16> worldToView{};
