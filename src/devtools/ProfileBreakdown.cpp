@@ -12,6 +12,11 @@ namespace origo::devtools::detail
     CpuBreakdown AnalyzeCpu(const p::Sample& sample)
     {
         CpuBreakdown result;
+        if (sample.scopeCount > sample.scopes.size())
+        {
+            result.validTree = false;
+            return result;
+        }
         std::array<uint64_t, p::kMaxScopes> lastEnd{}, children{};
         result.validTree = !sample.diagnostics.invalidNesting;
         for (size_t i = 0; i < sample.scopeCount; ++i)
@@ -19,6 +24,11 @@ namespace origo::devtools::detail
             const auto& scope = sample.scopes[i];
             auto& row = result.rows[i];
             row.elapsed = scope.ElapsedTicks();
+            if (!row.elapsed)
+            {
+                result.validTree = false;
+                continue;
+            }
             result.begin = std::min(result.begin, scope.begin);
             result.end = std::max(result.end, scope.end);
             const auto parent = scope.parent;
@@ -27,8 +37,7 @@ namespace origo::devtools::detail
                 continue;
             }
             if (parent >= i || scope.begin < sample.scopes[parent].begin ||
-                scope.end > sample.scopes[parent].end || scope.begin < lastEnd[parent] ||
-                !row.elapsed)
+                scope.end > sample.scopes[parent].end || scope.begin < lastEnd[parent])
             {
                 result.validTree = false;
                 continue;

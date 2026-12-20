@@ -58,6 +58,10 @@ namespace origo::devtools::detail
         if (sample.host)
         {
             point.startNs = sample.host->startNs;
+            if (!m_TimeOrigin)
+            {
+                m_TimeOrigin = point.startNs;
+            }
             if (sample.host->intervalNs)
             {
                 point.values[Host] = static_cast<double>(*sample.host->intervalNs) / kNsPerMs;
@@ -95,7 +99,7 @@ namespace origo::devtools::detail
             const auto* value = OperationCounter(sample, m_Pins[i]);
             if (value)
             {
-                const auto track = TrackCount + i;
+                const auto track = kTrackCount + i;
                 std::visit(
                     [&](auto v)
                     {
@@ -120,6 +124,7 @@ namespace origo::devtools::detail
                                             : State::NotSelected;
         }
         ProfileBucket leaf;
+        leaf.last = index;
         leaf.sceneSubmitted = point.sceneSubmitted;
         leaf.outputSubmitted = point.outputSubmitted;
         for (size_t t = 0; t < Tracks(); ++t)
@@ -138,6 +143,10 @@ namespace origo::devtools::detail
 
     void ProfilerHistory::Merge(ProfileBucket& into, const ProfileBucket& from) const
     {
+        if (from.last != kAbsent && (into.last == kAbsent || from.last > into.last))
+        {
+            into.last = from.last;
+        }
         into.coverage |= from.coverage;
         into.sceneSubmitted |= from.sceneSubmitted;
         into.outputSubmitted |= from.outputSubmitted;
@@ -198,7 +207,13 @@ namespace origo::devtools::detail
 
     double ProfilerHistory::Coordinate(size_t index, bool time) const
     {
-        return time ? static_cast<double>(*At(index).startNs) : static_cast<double>(index);
+        if (!time)
+        {
+            return static_cast<double>(index);
+        }
+        const auto ns = *At(index).startNs;
+        const auto origin = *m_TimeOrigin;
+        return ns >= origin ? static_cast<double>(ns - origin) : -static_cast<double>(origin - ns);
     }
 
     size_t ProfilerHistory::LowerBound(double coordinate, bool time) const

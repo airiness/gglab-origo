@@ -106,6 +106,14 @@ namespace
                 "Missing wait left an apparently complete parent");
         s.scopes[2].begin = 149;
         Require(!AnalyzeCpu(s).validTree, "Overlapping siblings accepted");
+        auto malformed = Example();
+        malformed.scopeCount = p::kMaxScopes + 1;
+        Require(!AnalyzeCpu(malformed).validTree, "Oversized CPU tree accepted");
+        malformed.scopeCount = 2;
+        malformed.scopes[0].begin = 999;
+        const auto invalid = AnalyzeCpu(malformed);
+        Require(!invalid.validTree && invalid.begin == 110 && invalid.end == 150,
+                "Invalid root changed the bounds of the usable scopes");
 
         auto& gpu = s.sceneGraph;
         const auto list = AnalyzeQueue(gpu, false).value();
@@ -161,7 +169,7 @@ namespace
         history.ToggleCounter(0);
         append(uint64_t{18});
         const auto pin = tests::CountReads(history, reader);
-        const auto& range = history.Summary().tracks[TrackCount];
+        const auto& range = history.Summary().tracks[kTrackCount];
         Require(history.First() == 1 && history.At(range.low).handle == zero && range.high == 3 &&
                     range.gap && pin.points >= records.Size(),
                 "Pinning during eviction moved the history or hid a missing value");
@@ -178,10 +186,11 @@ namespace
         {
             history.ToggleCounter(i);
         }
-        Require(history.Tracks() == TrackCount + kMaxPins, "Counter pins exceeded their limit");
+        Require(history.Tracks() == kTrackCount + kMaxPins, "Counter pins exceeded their limit");
         history.ToggleCounter(0);
         history.Refresh(reader);
-        Require(history.Pins().front() == 1 && history.Summary().tracks[TrackCount].high == kAbsent,
+        Require(history.Pins().front() == 1 &&
+                    history.Summary().tracks[kTrackCount].high == kAbsent,
                 "Unpinning retained the previous track's values");
         p::History next(8, 1, budget);
         ProfileInspection newReader(next, {});
@@ -263,7 +272,7 @@ namespace
         Require(ResolvePass(append(), tracked).state == Missing, "Crossed Sandbox case boundary");
         history.TrackPass({});
         history.Refresh(reader);
-        Require(history.Tracks() == TrackCount, "Pass track survived clearing");
+        Require(history.Tracks() == kTrackCount, "Pass track survived clearing");
     }
 
     // Capture the actual ImGui text, including output from the selected tab, without using
@@ -490,10 +499,15 @@ namespace
         ui.Expect("excluded   scene time intersection no");
         snapshot.members.push_back(s);
         s.work.state = State::FailedValidation;
+        s.work.evidence = false;
+        ui.Frame();
+        ui.Expect("counts unknown");
+        s.work.evidence = true;
         ui.Frame();
         ui.Expect("Diagnostic values only");
         ui.Expect("excluded   scene time intersection no");
         snapshot.members.push_back(s);
+        s.work.evidence = false;
         s.detailed = false;
         s.work.state = State::Pending;
         ui.Frame();

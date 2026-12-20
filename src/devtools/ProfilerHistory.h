@@ -18,10 +18,10 @@ namespace origo::devtools::detail
         Effective,
         Dropped
     };
-    constexpr size_t TrackCount = Dropped + 1;
+    constexpr size_t kTrackCount = Dropped + 1;
     // Reserve a bounded number of extra lanes without allocating during publication.
     constexpr size_t kMaxPins = 3;
-    constexpr size_t kTrackCapacity = TrackCount + kMaxPins + 1;
+    constexpr size_t kTrackCapacity = kTrackCount + kMaxPins + 1;
     constexpr size_t kAbsent = SIZE_MAX;
 
     [[nodiscard]] const profiling::CounterValue* OperationCounter(const profiling::Sample& sample,
@@ -82,6 +82,11 @@ namespace origo::devtools::detail
     struct ProfileBucket
     {
         std::array<Extrema, kTrackCapacity> tracks{};
+        size_t last = kAbsent;
+        [[nodiscard]] bool EndsWithValue(size_t track) const
+        {
+            return last != kAbsent && tracks[track].latest == last;
+        }
         uint32_t coverage = 0;
         bool sceneSubmitted = false, outputSubmitted = false;
     };
@@ -93,7 +98,7 @@ namespace origo::devtools::detail
         template <typename Reader> void Refresh(const Reader& reader);
         [[nodiscard]] size_t Tracks() const
         {
-            return TrackCount + m_Pins.size() + m_Target.has_value();
+            return kTrackCount + m_Pins.size() + m_Target.has_value();
         }
         [[nodiscard]] size_t PassTrack() const { return m_Target ? Tracks() - 1 : kAbsent; }
         [[nodiscard]] const std::optional<PassTarget>& Target() const { return m_Target; }
@@ -130,6 +135,7 @@ namespace origo::devtools::detail
         std::optional<PassTarget> m_Target;
         bool m_Rebuild = false;
         size_t m_First = 0, m_End = 0, m_Untimed = 0;
+        std::optional<uint64_t> m_TimeOrigin;
         bool m_Break = false;
         std::vector<ProfilePoint> m_Points;
         std::vector<ProfileBucket> m_Tree;
@@ -157,6 +163,7 @@ namespace origo::devtools::detail
                 m_Points.resize(records.SlotCount());
                 m_Tree.assign(2 * m_Points.size(), {});
                 m_First = m_End = m_Untimed = 0;
+                m_TimeOrigin.reset();
                 m_Break = false;
                 for (size_t i = 0; i < records.Size(); ++i)
                 {

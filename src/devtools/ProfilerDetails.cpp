@@ -290,7 +290,7 @@ namespace origo::devtools::detail
                 ImGui::Text("Explicit wait: frame slot reuse at graphics point %llu",
                             s.reuseWaitPoint);
             }
-            if (!s.scopeCount)
+            if (!s.scopeCount || s.scopeCount > s.scopes.size())
             {
                 ImGui::TextDisabled("CPU scopes: %s",
                                     s.sampling.scopes ? "no usable records" : "not selected");
@@ -431,7 +431,7 @@ namespace origo::devtools::detail
                         !requested         ? "n/a"
                         : s.frustumCulling ? "on"
                                            : "off");
-            if (measured || work.state == p::Availability::FailedValidation)
+            if (measured || (work.state == p::Availability::FailedValidation && work.evidence))
             {
                 ImGui::Text("Requested %u   effective %u   dropped %u   tested %u   passed %u",
                             work.requested, work.effective, work.dropped, work.tested, work.passed);

@@ -43,6 +43,29 @@ namespace
         return frame;
     }
 
+    void CheckTimeOrigin()
+    {
+        p::History records(7, 1, Budget(6));
+        ProfileInspection reader(records, {});
+        ProfilerHistory history;
+        constexpr uint64_t start = uint64_t{1} << 60;
+        auto frame = Frame(1);
+        frame.host->startNs = start;
+        Require(records.Append(frame).has_value(), "Missing first sample");
+        history.Refresh(reader);
+        Require(history.Coordinate(0, true) == 0, "Absolute clock escaped into plot coordinates");
+        frame = Frame(3);
+        frame.host->startNs = start + 1;
+        Require(records.Append(frame).has_value(), "Missing step after gap");
+        history.Refresh(reader);
+        std::array<ProfileBucket, 2> pixels;
+        history.Plot(true, -0.5, 1.5, pixels);
+        Require(history.Coordinate(1, true) == 1 && history.Nearest(1, true) == 1 &&
+                    pixels[1].tracks[Cpu].gap && pixels[1].EndsWithValue(Cpu) &&
+                    !pixels[1].EndsWithValue(Scene),
+                "One-nanosecond step or valid tail was lost at high uptime");
+    }
+
     void CheckDelivery()
     {
         p::History records(7, 1, Budget(6));
@@ -75,7 +98,7 @@ namespace
         const auto delivered = tests::CountReads(history, reader);
         constexpr size_t kAges[] = {0, 0, 0, 2, 1, 3, 3, 3};
         constexpr double kValues[] = {10, 4, 0, 7, 2, 25, 0, 25};
-        for (size_t t = 0; t < TrackCount; ++t)
+        for (size_t t = 0; t < kTrackCount; ++t)
         {
             const auto& row = history.At(history.Summary().tracks[t].latest);
             Require(row.handle == handles[3 - kAges[t]] &&
@@ -418,6 +441,7 @@ namespace
 int main()
 try
 {
+    CheckTimeOrigin();
     CheckDelivery();
     CheckSelection();
     for (size_t capacity : {256, 1024, 4096})

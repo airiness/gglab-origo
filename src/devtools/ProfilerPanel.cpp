@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <limits>
 
 namespace origo::devtools
 {
@@ -24,6 +25,7 @@ namespace origo::devtools
         constexpr float kMargin = 12, kSummaryWidth = 294, kSplitter = 6;
         constexpr float kSummaryContentWidth = kSummaryWidth - 16;
         constexpr float kPinnedLabelExtra = 98;
+        constexpr float kCoverageHeight = 9;
         constexpr ImU32 kMuted = IM_COL32(158, 174, 194, 255);
         constexpr ImU32 kAlert = IM_COL32(252, 176, 109, 255);
         constexpr ImU32 kActive = IM_COL32(104, 216, 177, 255);
@@ -31,7 +33,7 @@ namespace origo::devtools
         std::string TrackName(const ProfileInspection& reader, const ProfilerHistory& history,
                               size_t t)
         {
-            if (t < TrackCount)
+            if (t < kTrackCount)
             {
                 if (t == Scene && reader.Selected().scene.key.role == GraphRole::Independent)
                 {
@@ -48,14 +50,15 @@ namespace origo::devtools
                                                                      : "GPU",
                                    target.name, target.occurrence);
             }
-            const auto& meta =
-                reader.Records().Definitions()[history.Pins()[t - TrackCount]].metadata;
-            return std::string(meta.key);
+            const auto definitions = reader.Records().Definitions();
+            const auto id = history.Pins()[t - kTrackCount];
+            return id < definitions.size() ? std::string(definitions[id].metadata.key)
+                                           : "Unknown counter";
         }
 
         ImU32 Color(size_t t)
         {
-            return t < TrackCount ? kColors[t] : IM_COL32(246, 205, 119, 255);
+            return t < kTrackCount ? kColors[t] : IM_COL32(246, 205, 119, 255);
         }
 
         std::string Value(const ProfileInspection& reader, const ProfilerHistory& history,
@@ -67,9 +70,13 @@ namespace origo::devtools
                            ? std::format("{:.3f} us", point.match.nanoseconds / 1000)
                            : DescribeMatch(point.match.state);
             }
-            if (t >= TrackCount)
+            if (t >= kTrackCount)
             {
-                const auto definition = history.Pins()[t - TrackCount];
+                const auto definition = history.Pins()[t - kTrackCount];
+                if (definition >= reader.Records().Definitions().size())
+                {
+                    return "n/a";
+                }
                 const auto* row = reader.Records().Find(point.handle);
                 return std::format(
                     "{} {}", FormatCounter(row ? OperationCounter(*row, definition) : nullptr),
@@ -204,7 +211,8 @@ namespace origo::devtools
             const auto& current = history.At(history.End() - 1);
             auto* draw = ImGui::GetWindowDrawList();
             const auto start = ImGui::GetCursorScreenPos();
-            const auto count = display == ProfilerDisplay::Expanded ? history.Tracks() : TrackCount;
+            const auto count =
+                display == ProfilerDisplay::Expanded ? history.Tracks() : kTrackCount;
             for (size_t t = 0; t < count; ++t)
             {
                 const auto index = history.Summary().tracks[t].latest;
@@ -342,9 +350,17 @@ namespace origo::devtools
             }
             if (!result.Accepted())
             {
-                ImGui::TextWrapped("Selection refused (%d). Need %zu, available %zu.",
-                                   static_cast<int>(result.refusal), result.required,
-                                   result.available);
+                const auto reason = result.refusal == p::Refusal::Invalid    ? "expired selection"
+                                    : result.refusal == p::Refusal::Busy     ? "budget in use"
+                                    : result.refusal == p::Refusal::TooLarge ? "over budget"
+                                                                             : "allocation failed";
+                ImGui::TextWrapped("Selection refused (%s). Need %zu, available %zu.", reason,
+                                   result.required, result.available);
+            }
+            else if (mode == ProfileMode::Freeze && result.required)
+            {
+                ImGui::TextDisabled("Snapshot %zu bytes of %zu available at capture",
+                                    result.required, result.available);
             }
         }
 
@@ -374,9 +390,12 @@ namespace origo::devtools
             const float x = std::clamp(io.MousePos.x - pos.x, 0.0f, extent.x - 1);
             const double anchor = x / extent.x;
             time &= history.HasHostTime();
-            const double pad = time ? 1.0 : 0.5;
+            const double lastCoord = history.Coordinate(history.End() - 1, time);
+            const double pad =
+                time ? std::max(1.0, std::abs(lastCoord) * std::numeric_limits<double>::epsilon())
+                     : 0.5;
             const double first = history.Coordinate(history.First(), time) - pad;
-            const double end = history.Coordinate(history.End() - 1, time) + pad;
+            const double end = lastCoord + pad;
             const double full = end - first;
             if (!span || span > full)
             {
@@ -452,7 +471,6 @@ namespace origo::devtools
             const auto& hit = pixels[static_cast<size_t>(x)];
             size_t cursor = history.Nearest(left + anchor * width, time);
             const auto& all = history.Summary();
-            constexpr float kCoverageHeight = 9;
             const float unit =
                 (extent.y - kCoverageHeight) /
                 (static_cast<float>(history.Tracks()) + (enlarged == kAbsent ? 0.0f : 2.0f));
@@ -522,6 +540,11 @@ namespace origo::devtools
                     if (!bounds.gap)
                     {
                         draw->AddLine(low, high, Color(t));
+                    }
+                    // A step break suppresses the incoming edge only. Resume from a
+                    // valid tail even when this pixel also contains a missing point.
+                    if (pixel.EndsWithValue(t))
+                    {
                         last = ImVec2{px, y(bounds.latest)};
                     }
                     draw->AddRectFilled({px - 1, low.y - 1}, {px + 1, low.y + 1}, Color(t));
@@ -551,7 +574,8 @@ namespace origo::devtools
                     }
                     if (pixel.outputSubmitted)
                     {
-                        draw->AddRectFilled({px, top + 7}, {px + 1, top + 9}, kColors[Output]);
+                        draw->AddRectFilled({px, top + 7}, {px + 1, top + kCoverageHeight},
+                                            kColors[Output]);
                     }
                 }
             }
@@ -738,8 +762,9 @@ namespace origo::devtools
         {
             const float width = std::max(1.0f, std::min(kSummaryWidth, screen.x - 2 * kMargin));
             s.origin = {screen.x - width - kMargin, kMargin};
-            s.size = {width, std::min(screen.y - 2 * kMargin,
-                                      reader && !s.history.Empty() ? 280.0f : 114.0f)};
+            s.size = {width,
+                      std::max(1.0f, std::min(screen.y - 2 * kMargin,
+                                              reader && !s.history.Empty() ? 280.0f : 114.0f))};
         }
         ImGui::SetNextWindowPos(s.origin);
         ImGui::SetNextWindowSize(s.size);
@@ -816,7 +841,7 @@ namespace origo::devtools
                     const auto start = ImGui::GetCursorScreenPos();
                     const auto avail = ImGui::GetContentRegionAvail();
                     const bool side = expanded && avail.x >= 500;
-                    const auto extra = tracks == TrackCount ? 0.0f : kPinnedLabelExtra;
+                    const auto extra = tracks == kTrackCount ? 0.0f : kPinnedLabelExtra;
                     const float width = side ? kSummaryContentWidth + extra : avail.x;
                     const float row = side ? std::clamp((avail.y - (narrow ? 34 : 165)) /
                                                             static_cast<float>(tracks),
@@ -831,7 +856,7 @@ namespace origo::devtools
                         }
                         s.Timeline(*reader, selected, action,
                                    {std::max(1.0f, side ? avail.x - width - 10 : avail.x),
-                                    row * static_cast<float>(tracks) + 9});
+                                    row * static_cast<float>(tracks) + kCoverageHeight});
                     }
                     if (selected.scene.key.role == GraphRole::Independent && selected.sample)
                     {

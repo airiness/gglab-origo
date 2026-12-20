@@ -130,30 +130,39 @@ namespace origo::devtools::detail
                 action.handle = view.handle;
             }
             ImGui::EndDisabled();
-            ImGui::SetItemTooltip("Keep the next %s graph only. Recording must be on.",
-                                  RoleName(key.role));
-            if (target)
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             {
-                ImGui::SameLine();
-                const bool tracking = history.Target() == target;
-                if (ImGui::SmallButton(tracking ? "Untrack pass" : "Track pass"))
-                {
-                    history.TrackPass(tracking ? std::nullopt : target);
-                }
-                ImGui::SameLine();
-                ImGui::BeginDisabled(target->name.empty() ||
-                                     target->name.size() >= gpu.target.size());
-                if (ImGui::SmallButton("Time selected"))
-                {
-                    action.kind = Kind::TimePass;
-                    action.role = key.role;
-                    action.passName = target->name;
-                    action.occurrence = target->occurrence;
-                }
-                ImGui::SetItemTooltip("Switch GPU recording to Selected for this occurrence only "
-                                      "on the next operation.");
-                ImGui::EndDisabled();
+                ImGui::SetTooltip("Keep the next %s graph only. Recording must be on.",
+                                  RoleName(key.role));
             }
+        }
+        if (target)
+        {
+            ImGui::SameLine();
+            const bool tracking = history.Target() == target;
+            if (ImGui::SmallButton(tracking ? "Untrack pass" : "Track pass"))
+            {
+                history.TrackPass(tracking ? std::nullopt : target);
+            }
+            ImGui::SameLine();
+            const bool waiting =
+                request.stage == Stage::Pending || request.stage == Stage::Recording;
+            ImGui::BeginDisabled(waiting || target->name.empty() ||
+                                 target->name.size() >= gpu.target.size());
+            if (ImGui::SmallButton("Time selected"))
+            {
+                action.kind = Kind::TimePass;
+                action.role = key.role;
+                action.passName = target->name;
+                action.occurrence = target->occurrence;
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            {
+                ImGui::SetTooltip("%s", waiting ? "Finish or cancel the graph request first."
+                                                : "Switch GPU recording to Selected for this "
+                                                  "occurrence only on the next operation.");
+            }
+            ImGui::EndDisabled();
         }
         if (request.stage == Stage::Finished)
         {
