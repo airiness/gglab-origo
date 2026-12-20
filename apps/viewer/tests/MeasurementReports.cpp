@@ -2,6 +2,7 @@
 #include <origo/core/Require.h>
 #include <origo/profiling/MeasurementSummary.h>
 
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <nlohmann/json.hpp>
@@ -137,10 +138,73 @@ namespace
         }
         catch (const std::runtime_error&)
         {
-            Require(!std::filesystem::exists(path), "Published an invalid measurement");
+            Require(!std::filesystem::exists(path) &&
+                        !std::filesystem::exists(directory / "nonfinite.json.partial"),
+                    "Invalid report was published or blocked a retry");
+            Write(path, window, false);
+            std::filesystem::remove(path);
             return;
         }
         throw std::runtime_error("Non-finite counter was serialized");
+    }
+    void CheckNonFiniteFields(const std::filesystem::path& directory)
+    {
+        const auto path = directory / "fields.json";
+        const auto partial = directory / "fields.json.partial";
+        const auto reject = [&](auto modify)
+        {
+            History history(kRun, 1, kBudget);
+            MeasurementWindow window(history, {1, 0, 1, 10});
+            auto sample = Member(1);
+            modify(sample);
+            window.Observe(history.Append(sample).value());
+            Require(window.Collect(1), "Expected a ready member");
+            bool refused = false;
+            try
+            {
+                Write(path, window, sample.Eligible());
+            }
+            catch (const std::runtime_error&)
+            {
+                refused = true;
+            }
+            Require(refused && !std::filesystem::exists(path) && !std::filesystem::exists(partial),
+                    "Non-finite field escaped or left a partial report");
+        };
+        reject([](auto& s) { s.worldToView[5] = std::numeric_limits<float>::infinity(); });
+        reject([](auto& s) { s.verticalFovRadians = std::numeric_limits<float>::quiet_NaN(); });
+        reject(
+            [](auto& s)
+            {
+                s.sceneGraph.count = 1;
+                s.sceneGraph.passes[0].body.nanoseconds = std::numeric_limits<double>::infinity();
+            });
+        reject(
+            [](auto& s)
+            {
+                s.valid = false;
+                s.sceneGraph.graph.nanoseconds = std::numeric_limits<double>::quiet_NaN();
+            });
+
+        History history(kRun, 1, kBudget);
+        MeasurementWindow window(history, {1, 0, 1, 10});
+        window.Observe(history.Append(Member(1)).value());
+        Require(window.Collect(1), "Expected a ready member");
+        std::ofstream(partial) << "previous";
+        bool blocked = false;
+        try
+        {
+            Write(path, window, true);
+        }
+        catch (const std::runtime_error&)
+        {
+            blocked = true;
+        }
+        Require(blocked && std::filesystem::file_size(partial) == 8,
+                "Removed another attempt's partial file");
+        std::filesystem::remove(partial);
+        Write(path, window, true);
+        std::filesystem::remove(path);
     }
 
     void CheckCoverage(const std::filesystem::path& directory)
@@ -314,6 +378,7 @@ try
 {
     Require(argc == 2, "Expected a fresh output directory");
     const std::filesystem::path directory(argv[1]);
+    CheckNonFiniteFields(directory);
     CheckPayload(directory);
     CheckCoverage(directory);
     CheckOutput(directory);

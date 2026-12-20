@@ -17,6 +17,29 @@ namespace origo::app
         namespace p = profiling;
         using State = p::Availability;
 
+        void CheckNumbers(const Json& value)
+        {
+            if (value.is_number_float())
+            {
+                core::Require(std::isfinite(value.get<double>()), "Non-finite measurement field");
+            }
+            else if (value.is_structured())
+            {
+                for (const auto& child : value)
+                {
+                    CheckNumbers(child);
+                }
+            }
+        }
+
+        std::string Serialize(const Json& value)
+        {
+            // JSON encoders can silently replace NaN or infinity with null. Check
+            // every emitted field, including members excluded from distributions.
+            CheckNumbers(value);
+            return value.dump();
+        }
+
         std::string Number(uint64_t value)
         {
             return std::to_string(value);
@@ -563,20 +586,36 @@ namespace origo::app
         std::ofstream stream;
         stream.exceptions(std::ios::badbit | std::ios::failbit);
         stream.open(temporary, std::ios::binary);
-        stream << R"({"header":)" << header.dump() << R"(,"members":[)";
-        bool first = true;
-        for (const auto& sample : snapshot.members)
+        try
         {
-            if (!first)
+            stream << R"({"header":)" << Serialize(header) << R"(,"members":[)";
+            bool first = true;
+            for (const auto& sample : snapshot.members)
             {
-                stream << ',';
+                if (!first)
+                {
+                    stream << ',';
+                }
+                stream << Serialize(Member(sample));
+                first = false;
             }
-            stream << Member(sample).dump();
-            first = false;
+            stream << R"(],"summary":)" << Serialize(Summary(review)) << "}\n";
+            stream.close();
+            std::filesystem::rename(temporary, path);
         }
-        stream << R"(],"summary":)" << Summary(review).dump() << "}\n";
-        stream.close();
-        std::filesystem::rename(temporary, path);
+        catch (...)
+        {
+            // Only clean up the file opened by this attempt. Close before removal
+            // on Windows, preserving the original serialization or I/O failure.
+            stream.exceptions(std::ios::goodbit);
+            if (stream.is_open())
+            {
+                stream.close();
+            }
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            throw;
+        }
         return review.Success();
     }
 }
