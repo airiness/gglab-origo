@@ -1,6 +1,7 @@
 #include <origo/devtools/ProfileInspection.h>
 
 #include <algorithm>
+#include <atomic>
 
 namespace origo::devtools
 {
@@ -12,7 +13,38 @@ namespace origo::devtools
         ProfileGraphKey key;
         GraphSource source;
         size_t bytes = 0;
+        std::atomic<size_t> readers{0};
+
+        bool Pinned() const noexcept { return readers.load(std::memory_order_acquire) != 0; }
     };
+
+    detail::GraphPin::GraphPin(std::shared_ptr<StoredGraph> slot) noexcept : m_Slot(std::move(slot))
+    {
+        if (m_Slot)
+        {
+            m_Slot->readers.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    detail::GraphPin::GraphPin(const GraphPin& other) noexcept : GraphPin(other.m_Slot)
+    {
+    }
+
+    detail::GraphPin& detail::GraphPin::operator=(GraphPin other) noexcept
+    {
+        m_Slot.swap(other.m_Slot);
+        return *this;
+    }
+
+    detail::GraphPin::~GraphPin()
+    {
+        if (m_Slot)
+        {
+            // Only the host can acquire the first pin. Reader copies always start
+            // from an existing pin, so zero stays stable until the next host lock.
+            m_Slot->readers.fetch_sub(1, std::memory_order_release);
+        }
+    }
 
     namespace
     {
@@ -151,8 +183,7 @@ namespace origo::devtools
         : m_History(history), m_Budget(budget), m_Publications(history.SlotCount()),
           m_Graphs(budget.graphs)
     {
-        // Allocate handoff storage before any submission. Only the host can create
-        // references to these slots. A reader can release its copy on any thread.
+        // Allocate handoff storage before any submission. Reader pins may outlive the host.
         for (auto& slot : m_Graphs)
         {
             slot = std::make_shared<detail::StoredGraph>();
@@ -170,7 +201,7 @@ namespace origo::devtools
         if (m_RequestedGraph)
         {
             m_History.Release(m_Request.handle);
-            m_RequestedGraph.reset();
+            m_RequestedGraph = {};
         }
         m_Request.stage = GraphRequest::Stage::Cancelled;
     }
@@ -195,7 +226,7 @@ namespace origo::devtools
         auto available = m_Budget;
         for (const auto& slot : m_Graphs)
         {
-            if (slot.use_count() > 1)
+            if (slot->Pinned())
             {
                 --available.graphs;
                 available.bytes -= slot->bytes;
@@ -310,7 +341,7 @@ namespace origo::devtools
         {
             const auto& slot = m_Graphs[i];
             used += slot->bytes;
-            if (slot.use_count() > 1)
+            if (slot->Pinned())
             {
                 --view.available.graphs;
                 view.available.bytes -= slot->bytes;
@@ -331,20 +362,29 @@ namespace origo::devtools
         }
         // Do not displace any record until both limits admit the incoming graph.
         used -= m_Graphs[candidate]->bytes;
-        for (auto& slot : m_Graphs)
+        while (used > m_Budget.bytes - view.requiredBytes)
         {
-            if (used <= m_Budget.bytes - view.requiredBytes)
+            // Slot order no longer reflects age after the first turnover.
+            detail::StoredGraph* oldest = nullptr;
+            for (const auto& slot : m_Graphs)
             {
-                break;
+                if (slot != m_Graphs[candidate] && slot->bytes && !slot->Pinned() &&
+                    (!oldest || slot->key.origin.operation < oldest->key.origin.operation))
+                {
+                    oldest = slot.get();
+                }
             }
-            if (slot != m_Graphs[candidate] && slot.use_count() == 1)
-            {
-                used -= slot->bytes;
-                *slot = {};
-            }
+            // Admission already excluded all pinned bytes. Readers can only leave.
+            used -= oldest->bytes;
+            oldest->source = {};
+            oldest->key = {};
+            oldest->bytes = 0;
         }
         location.index = candidate;
-        *m_Graphs[candidate] = {key, std::move(source), view.requiredBytes};
+        auto& destination = *m_Graphs[candidate];
+        destination.key = key;
+        destination.source = std::move(source);
+        destination.bytes = view.requiredBytes;
         return view.state = State::Retained;
     }
 
@@ -376,8 +416,8 @@ namespace origo::devtools
         return view;
     }
 
-    std::shared_ptr<const detail::StoredGraph>
-    ProfileInspection::Lock(p::Handle handle, const ProfileGraphView& graph) const noexcept
+    detail::GraphPin ProfileInspection::Lock(p::Handle handle,
+                                             const ProfileGraphView& graph) const noexcept
     {
         if (graph.state != GraphRetention::Retained)
         {
@@ -385,7 +425,7 @@ namespace origo::devtools
         }
         const auto& entry = m_Publications[handle.slot];
         const auto& location = graph.key.role == GraphRole::Output ? entry.output : entry.scene;
-        return m_Graphs[location.index];
+        return detail::GraphPin(m_Graphs[location.index]);
     }
 
     ProfileView ProfileInspection::Preview(p::Handle handle) const noexcept
@@ -485,8 +525,8 @@ namespace origo::devtools
         {
             m_History.Release(*m_Held);
             m_Held.reset();
-            m_HeldScene.reset();
-            m_HeldOutput.reset();
+            m_HeldScene = {};
+            m_HeldOutput = {};
         }
     }
 

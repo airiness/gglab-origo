@@ -3,7 +3,9 @@
 #include <origo/core/Require.h>
 #include <origo/rhi/test/TestDevice.h>
 
+#include <chrono>
 #include <iostream>
+#include <thread>
 #include <utility>
 
 namespace
@@ -221,6 +223,45 @@ namespace
                 "Failed recording was silently retried");
     }
 
+    void CheckByteEviction()
+    {
+        rhi::test::TestDevice device;
+        const auto graph = MakeGraph(device);
+        auto budget = kBudget;
+        budget.history = 4;
+        p::History history(7, 1, budget);
+        const auto add = [&](uint64_t operation)
+        {
+            auto row = Frame(operation);
+            row.sceneGraph.id.point = graph.recorded->point->GetValue();
+            row.outputGraph.id = {12, 13, row.sceneGraph.id.point, 1, 1};
+            return history.Append(row).value();
+        };
+        const auto first = add(1);
+        ProfileInspection measure(history, {1, kBytes});
+        Require(measure.Publish(first, measure.Preview(first).scene.key, graph) ==
+                    GraphRetention::Retained,
+                "Measure graph size");
+        const auto bytes = measure.Preview(first).scene.requiredBytes;
+        ProfileInspection host(history, {3, 3 * bytes});
+        const auto second = add(2);
+        const auto third = add(3);
+        const auto last = add(4);
+        for (auto handle : {first, second, third, last})
+        {
+            Require(host.Publish(handle, host.Preview(handle).scene.key, graph) ==
+                        GraphRetention::Retained,
+                    "Fill and turn over graph slots");
+        }
+        auto larger = graph;
+        ++larger.ownerBytes;
+        Require(host.Publish(last, host.Preview(last).output.key, larger) ==
+                        GraphRetention::Retained &&
+                    host.Preview(last).scene.plan && host.Preview(last).output.plan &&
+                    host.Preview(third).scene.state == GraphRetention::Evicted,
+                "Byte pressure displaced the newer graph of the same operation");
+    }
+
     FrozenProfile CheckGraphs()
     {
         rhi::test::TestDevice device;
@@ -261,7 +302,28 @@ namespace
                     host.Preview(b).sample->sceneGraph.graph.nanoseconds == 15 &&
                     copy.View().scene.plan == first.plan.get(),
                 "Graph exhaustion lost timing or displaced a frozen graph");
-        copy = {};
+        std::jthread reader(
+            [snapshot = std::move(copy)]() mutable
+            {
+                auto another = snapshot;
+                snapshot = {};
+                Require(another.View().scene.plan->passes.front().name == "Same pass",
+                        "Reader lost its immutable graph");
+                another = {};
+            });
+        // Observe release through the production admission check. The join
+        // deliberately comes after the new graph has reused the slot.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        host.RequestGraph(GraphRole::Scene);
+        while (!host.BeginGraph())
+        {
+            Require(host.Request().result == GraphRetention::Busy &&
+                        std::chrono::steady_clock::now() < deadline,
+                    "Last reader did not release the graph budget");
+            std::this_thread::yield();
+            host.RequestGraph(GraphRole::Scene);
+        }
+        host.CancelGraph();
         const auto c = add(3, third);
         Require(host.Publish(c, host.Preview(c).scene.key, third) == GraphRetention::Retained &&
                     host.Selected().scene.recorded == third.recorded.get(),
@@ -303,6 +365,7 @@ try
     CheckSelection();
     CheckRefusals();
     CheckGraphRequests();
+    CheckByteEviction();
     const auto frozen = CheckGraphs();
     origo::core::Require(frozen.View().scene.plan->passes.front().name == "Same pass" &&
                              frozen.View().sample->sequence == 3,

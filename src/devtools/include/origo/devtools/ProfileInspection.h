@@ -115,6 +115,23 @@ namespace origo::devtools
     namespace detail
     {
         struct StoredGraph;
+
+        // The shared owner keeps storage alive after host shutdown. Pins additionally
+        // synchronize the last reader with in-place reuse by the single publisher.
+        class GraphPin
+        {
+        public:
+            GraphPin() = default;
+            explicit GraphPin(std::shared_ptr<StoredGraph> slot) noexcept;
+            GraphPin(const GraphPin& other) noexcept;
+            GraphPin(GraphPin&&) noexcept = default;
+            GraphPin& operator=(GraphPin other) noexcept;
+            ~GraphPin();
+            explicit operator bool() const noexcept { return bool(m_Slot); }
+
+        private:
+            std::shared_ptr<StoredGraph> m_Slot;
+        };
     }
 
     // An owned cutoff can outlive the host. Its View borrows from this copy.
@@ -127,7 +144,7 @@ namespace origo::devtools
         friend class ProfileInspection;
         ProfileView m_View;
         std::shared_ptr<const profiling::Snapshot> m_Snapshot;
-        std::shared_ptr<const detail::StoredGraph> m_Scene, m_Output;
+        detail::GraphPin m_Scene, m_Output;
     };
 
     // One host owns the selection and applies intents between reads. The history outlives
@@ -178,17 +195,17 @@ namespace origo::devtools
         [[nodiscard]] Location& Locate(profiling::Handle handle, GraphRole role) noexcept;
         [[nodiscard]] ProfileGraphView Lookup(profiling::Handle handle, GraphRole role,
                                               profiling::Submission id) const noexcept;
-        [[nodiscard]] std::shared_ptr<const detail::StoredGraph>
-        Lock(profiling::Handle handle, const ProfileGraphView& graph) const noexcept;
+        [[nodiscard]] detail::GraphPin Lock(profiling::Handle handle,
+                                            const ProfileGraphView& graph) const noexcept;
 
         profiling::History& m_History;
         const GraphBudget m_Budget;
         std::vector<Publication> m_Publications;
         std::vector<std::shared_ptr<detail::StoredGraph>> m_Graphs;
         std::optional<profiling::Handle> m_Held;
-        std::shared_ptr<const detail::StoredGraph> m_HeldScene, m_HeldOutput;
+        detail::GraphPin m_HeldScene, m_HeldOutput;
         FrozenProfile m_Frozen;
         GraphRequest m_Request;
-        std::shared_ptr<const detail::StoredGraph> m_RequestedGraph;
+        detail::GraphPin m_RequestedGraph;
     };
 }
