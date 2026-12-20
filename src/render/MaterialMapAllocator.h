@@ -64,7 +64,10 @@ namespace origo::render::detail
         [[nodiscard]] std::optional<MaterialMapCounts> EndCounts() noexcept;
 #endif
 
-        bool operator==(const MaterialMapAllocator&) const = default;
+        bool operator==(const MaterialMapAllocator& other) const
+        {
+            return m_HighWater == other.m_HighWater && m_Segments == other.m_Segments;
+        }
 
     private:
         struct Segment

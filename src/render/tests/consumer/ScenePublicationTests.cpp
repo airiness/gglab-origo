@@ -228,7 +228,9 @@ namespace origo::render::test
 #if ORIGO_EXPECT_SCENE_COUNTS
         {
             MaterialMapAllocator maps(8);
+            const auto original = maps;
             core::Require(maps.BeginCounts(), "begin allocator batch");
+            core::Require(maps == original, "Accounting changed allocator equality");
             for (uint32_t i = 0; i < 4; ++i)
             {
                 const auto range = maps.Find(2);
@@ -242,8 +244,10 @@ namespace origo::render::test
             maps.Retain({2, 2});
             maps.Release({0, 2});
             maps.Release({4, 2});
+            const auto beforeSearch = maps;
             maps.BeginCounts();
             core::Require(maps.Find(2)->base == 0 && !maps.Find(3), "two nonadjacent holes");
+            core::Require(maps == beforeSearch, "A profiled search changed allocator equality");
             maps.Release({2, 2});
             counts = maps.EndCounts().value();
             core::Require(counts.findVisits == 5 && counts.mergeVisits == 4 &&
