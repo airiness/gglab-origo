@@ -144,6 +144,15 @@ namespace origo::viewer
         ++m_Version;
     }
 
+    void ViewerProfile::BeforeWindowPoll()
+    {
+        Require(!m_Active, "Window poll requires an operation boundary");
+        if (m_Recording.cpu.counters)
+        {
+            m_Writer.CountPollWork(m_Scene);
+        }
+    }
+
     void ViewerProfile::Begin(std::optional<p::HostTiming> host)
     {
         ++m_Step;

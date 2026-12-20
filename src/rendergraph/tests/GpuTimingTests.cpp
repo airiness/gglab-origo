@@ -116,6 +116,52 @@ namespace
                     std::get<rhi::TimestampDelta>(result->Measure(2)).ticks == 20 &&
                     std::holds_alternative<rhi::TimestampError>(result->Measure(1)),
                 "graph and selected bodies must use their own pairs");
+        result->clock.stage = rhi::TimestampStage::AllCommands;
+        result->clock.validBits = 8;
+        result->clock.nanosecondsPerTick = 2;
+        result->clock.ticksPerSecond = 1;
+        result->upperBoundNs = 400;
+        result->ticks = {250, 250, 250, 255, 3, 3};
+        std::array<rhi::TimestampDelta, 2> bodies{};
+        Require(std::get<rhi::TimestampDelta>(result->MeasureAll(bodies)).nanoseconds == 18 &&
+                    !bodies[0].ticks && bodies[1].nanoseconds == 8,
+                "Lost a zero-length body or wrap at the graph boundary");
+        const auto invalid = [&]
+        {
+            for (const auto& measurement :
+                 {result->Measure(), result->Measure(0), result->MeasureAll(bodies)})
+            {
+                Require(std::get<rhi::TimestampError>(measurement) ==
+                            rhi::TimestampError::InvalidRange,
+                        "Published a duration from an inconsistent recording");
+            }
+        };
+        result->ticks = {250, 255, 2, 1, 3, 4};
+        invalid(); // Overlap across wrap.
+        result->ticks = {250, 1, 3, 251, 253, 4};
+        invalid(); // Non-overlapping but out of order.
+        result->ticks = {250, 249, 251, 1, 2, 4};
+        invalid();
+        result->ticks = {250, 251, 253, 1, 5, 4};
+        invalid();
+        result->ticks = {250, 251, 253, 3, 1, 4};
+        invalid();
+        result->ticks = {250, 251, 253, 1, 3, 4};
+        result->clock.stage = rhi::TimestampStage::EndOfPipe;
+        result->clock.ticksPerSecond = 1'000'000'000;
+        result->upperBoundNs = 100;
+        Require(std::get<rhi::TimestampDelta>(result->Measure()).nanoseconds == 10,
+                "Used the inactive clock conversion");
+        Require(std::holds_alternative<rhi::TimestampError>(result->MeasureAll({})),
+                "Accepted incomplete body storage");
+        result->plan.decision.actual = TimingMode::Graph;
+        invalid();
+        result->plan.decision.actual = TimingMode::All;
+        invalid(); // Pass 1 is missing.
+        result->plan.decision.actual = TimingMode::Selected;
+        std::swap(result->plan.passes[0].pass, result->plan.passes[1].pass);
+        invalid();
+        std::swap(result->plan.passes[0].pass, result->plan.passes[1].pass);
         std::swap(result->plan.passes[0].body.end, result->plan.passes[1].body.end);
         Require(std::holds_alternative<rhi::TimestampError>(result->Measure(0)) &&
                     std::holds_alternative<rhi::TimestampError>(result->Measure(2)),

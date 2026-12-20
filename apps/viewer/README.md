@@ -296,13 +296,23 @@ checks it at operation and collection boundaries. It still drains submitted work
 after sealing the report. A deadline, missing required result, validation failure or
 export error produces a nonzero exit code. A `.partial` file is never a published report.
 
-The Viewer writes `origo.measurement/2`. The standalone reader also accepts existing
-`origo.measurement/1` courtyard files. The header identifies the host, membership
+The Viewer writes `origo.measurement/3`. The standalone reader also accepts v2
+reports and v1 courtyard files. The header identifies the host, membership
 anchor, warm-up and attempt limits, and separate requirements for primary graph time,
-output time and work. Members record the actual acquisition, presentation and timing
-states. Read 64-bit member IDs, ticks and unsigned counts as decimal strings.
-`collectedNs` uses the CPU steady clock. GPU deltas use the recorded queue clock and
-valid bit width. The `measurement-export` event reports export time separately.
+output time and work. Each definition includes its kind, value type and aggregation.
+Read 64-bit member IDs, ticks and integer counter values as decimal strings. Floating
+point and boolean counters use JSON numbers and booleans. An unavailable counter
+has `unavailable` (`missing` or `overflow`) in place of `value`.
+
+Members retain CPU sampling and loss diagnostics, acquisition and presentation,
+work settings, reuse waits and barrier counts. `collectedNs` uses the CPU steady
+clock. GPU `issue` records admission; `failure` identifies a later read or decode
+error. A reserved page keeps its domain and generation even at cutoff. Check GPU
+markers in recording order relative to the graph start, using the valid bit width.
+`all-commands` uses `nanosecondsPerTick`; `end-of-pipe` uses `ticksPerSecond`.
+For legacy native reports the reader derives the stage from the backend. It cannot
+recover counter values or reasons omitted by old writers. The `measurement-export`
+event reports export time separately.
 
 Each distribution in `summary` has its own count. For example, `sceneNs.p95Operation`
 identifies the member behind `sceneNs.p95` within the header's run and dictionary
@@ -423,6 +433,11 @@ frame slot is ready. `hostIntervalNs` measures elapsed time since the previous
 start, including pauses and retries. The first interval is null. Poll, presentation
 retries, frame slot queries and explicit event waits accumulate separately until
 the next start. A busy slot increments `frameNotReady` without starting an operation.
+In the report, `hostTiming.profileDelivery` is part of `hostTiming.poll`. With
+counters enabled, the next operation includes reference releases, reclamation and
+merges from these polls. Changing the recording configuration discards unassigned
+counts. Compare `work.releaseReferenceVisits`, `work.reclaimedEntries` and
+`work.mergeVisits` only within the same definition version (now 2).
 
 The window keeps up to eight existing graph records within an independent 8 MiB
 payload budget. `sceneGraphRetained` and `outputGraphRetained` indicate which plans

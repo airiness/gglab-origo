@@ -66,6 +66,28 @@ namespace origo::profiling
         Selected,
         All
     };
+    enum class TimestampStage
+    {
+        Unknown,
+        AllCommands,
+        EndOfPipe
+    };
+    enum class GpuFailure
+    {
+        None,
+        ReadBackend,
+        ReadInvalidUsage,
+        ReadDeviceLost,
+        ReadExecutionUnknown,
+        ReadOutOfDescriptors,
+        DecodeInvalidClock,
+        DecodeMismatchedRecording,
+        DecodeInvalidRange,
+        DecodeAmbiguousWrap,
+        DecodeNameTooLong
+    };
+
+    [[nodiscard]] const char* GpuFailureName(GpuFailure failure) noexcept;
 
     struct Submission
     {
@@ -111,7 +133,9 @@ namespace origo::profiling
         uint64_t ticksPerSecond = 0;
         double nanosecondsPerTick = 0;
         uint32_t validBits = 0;
-        uint32_t issue = 0;
+        TimestampStage stage = TimestampStage::Unknown;
+        uint32_t issue = 0; // Admission decision, preserved even when a fallback later fails.
+        GpuFailure failure = GpuFailure::None;
         Interval graph;
         size_t count = 0;
         std::array<PassTime, kMaxTimedPasses> passes{};

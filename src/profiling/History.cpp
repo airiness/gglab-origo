@@ -5,6 +5,37 @@
 
 namespace origo::profiling
 {
+    const char* GpuFailureName(GpuFailure failure) noexcept
+    {
+        using enum GpuFailure;
+        switch (failure)
+        {
+        case None:
+            return "none";
+        case ReadBackend:
+            return "read-backend";
+        case ReadInvalidUsage:
+            return "read-invalid-usage";
+        case ReadDeviceLost:
+            return "read-device-lost";
+        case ReadExecutionUnknown:
+            return "read-execution-unknown";
+        case ReadOutOfDescriptors:
+            return "read-out-of-descriptors";
+        case DecodeInvalidClock:
+            return "decode-invalid-clock";
+        case DecodeMismatchedRecording:
+            return "decode-mismatched-recording";
+        case DecodeInvalidRange:
+            return "decode-invalid-range";
+        case DecodeAmbiguousWrap:
+            return "decode-ambiguous-wrap";
+        case DecodeNameTooLong:
+            return "decode-name-too-long";
+        }
+        std::terminate();
+    }
+
     bool Sample::Eligible() const noexcept
     {
         return valid && presentation != Presentation::Failed &&

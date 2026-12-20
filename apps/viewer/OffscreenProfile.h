@@ -35,6 +35,8 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
         [[nodiscard]] uint64_t Run() const { return m_Ids.Run(); }
         void SelectCpu(profiling::Sampling sampling);
+        // Window polls may retire scene references before the next operation can start.
+        void CountPollWork(render::RenderScene& scene);
         [[nodiscard]] std::span<const profiling::Entry> Definitions() const;
         [[nodiscard]] profiling::OperationBlock
         EndBlock(render::RenderScene& scene, const render::ScenePublishReceipt* publication,

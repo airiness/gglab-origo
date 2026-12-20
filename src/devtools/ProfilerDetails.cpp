@@ -125,7 +125,7 @@ namespace origo::devtools::detail
 
     }
 
-    const char* TimingIssue(uint32_t issue)
+    static const char* TimingIssue(uint32_t issue)
     {
         using enum rendergraph::TimingIssue;
         switch (static_cast<rendergraph::TimingIssue>(issue))
@@ -148,6 +148,18 @@ namespace origo::devtools::detail
             return "collection stopped";
         }
         return "unknown";
+    }
+
+    void DrawTimingIssues(const p::GpuRecord& graph)
+    {
+        if (graph.issue)
+        {
+            ImGui::Text("Admission: %s (%u)", TimingIssue(graph.issue), graph.issue);
+        }
+        if (graph.failure != p::GpuFailure::None)
+        {
+            ImGui::Text("Timing failure: %s", p::GpuFailureName(graph.failure));
+        }
     }
 
     namespace
@@ -173,11 +185,7 @@ namespace origo::devtools::detail
                     ImGui::Text("occurrence %zu", *gpu.targetOccurrence);
                 }
             }
-            if (gpu.issue && gpu.state != p::Availability::ReadFailed)
-            {
-                ImGui::SameLine();
-                ImGui::Text("%s (%u)", TimingIssue(gpu.issue), gpu.issue);
-            }
+            DrawTimingIssues(gpu);
             if (gpu.collectedNs)
             {
                 ImGui::Text("Collected at step %llu, %llu ns", gpu.collected, gpu.collectedNs);
@@ -604,13 +612,13 @@ namespace origo::devtools::detail
             DescribeGraph(role, gpu);
             ImGui::Text("Graph [%llu, %llu)   domain %llu   %u valid bits", gpu.graph.begin,
                         gpu.graph.end, gpu.domain, gpu.validBits);
-            if (gpu.ticksPerSecond)
+            if (gpu.stage == p::TimestampStage::EndOfPipe)
             {
-                ImGui::Text("Frequency %llu Hz", gpu.ticksPerSecond);
+                ImGui::Text("End of pipe   frequency %llu Hz", gpu.ticksPerSecond);
             }
             else
             {
-                ImGui::Text("Period %.17g ns/tick", gpu.nanosecondsPerTick);
+                ImGui::Text("All commands   period %.17g ns/tick", gpu.nanosecondsPerTick);
             }
             ImGui::Text("Page %llu generation %llu   upper bound %llu ns", gpu.page, gpu.generation,
                         gpu.upperBoundNs);

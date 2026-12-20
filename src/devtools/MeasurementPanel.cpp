@@ -261,10 +261,7 @@ namespace origo::devtools
                     ImGui::Text("  %.9g ns    [%llu, %llu) ticks", graph.graph.nanoseconds,
                                 graph.graph.begin, graph.graph.end);
                 }
-                else if (graph.issue && graph.state != p::Availability::ReadFailed)
-                {
-                    ImGui::Text("  %s (%u)", detail::TimingIssue(graph.issue), graph.issue);
-                }
+                detail::DrawTimingIssues(graph);
             };
             if (row.workload.front())
             {

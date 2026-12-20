@@ -22,53 +22,380 @@ def number(value):
     return int(value)
 
 
+def uint(value):
+    require(type(value) is int and 0 <= value < 2**64, "expected unsigned integer")
+    return value
+
+
+def finite(value):
+    require(type(value) in (int, float) and math.isfinite(value), "expected finite number")
+    return value
+
+
+def text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+NO_SCOPE = 2**32 - 1
+SCHEMAS = ("origo.measurement/1", "origo.measurement/2", "origo.measurement/3")
+ATTEMPTS = {"started", "recorded", "rejected", "cancelled", "submitted", "unknown"}
+TIMING_MODES = {"off", "graph", "selected", "all"}
+# TimingIssue is the numeric admission code on the wire. Read/decode failures are separate.
+ADMISSION = ("none", "unsupported", "missing-pass", "limit", "busy", "allocation", "backend", "stopped")
+CPU_TYPES = {"scope": ({"ticks"}, {"distribution"}), "count": ({"uint64"}, {"sum"}),
+             "gauge": ({"uint64", "int64", "double"}, {"distribution", "last", "peak"}),
+             "flag": ({"bool"}, {"raw"})}
+GPU_FAILURES = {"read-backend", "read-invalid-usage", "read-device-lost", "read-execution-unknown",
+                "read-out-of-descriptors", "decode-invalid-clock", "decode-mismatched-recording",
+                "decode-invalid-range", "decode-ambiguous-wrap", "decode-name-too-long"}
 MISSING = {"not-built", "unsupported", "rejected", "budget-full", "pending-at-cutoff",
            "read-failed", "invalid-identity", "failed-validation", "timed-out", "cancelled"}
+CLOCK_FIELDS = {"stage", "validBits", "ticksPerSecond", "nanosecondsPerTick", "upperBoundNs"}
 
 
-def graph_time(graph, mode, step, generations):
-    if mode == "cpu":
-        require(graph["state"] == "not-selected", "unexpected GPU timing")
-    if graph["state"] in MISSING or (mode in ("off", "cpu") and graph["state"] == "not-selected"):
-        require("ticks" not in graph and "ns" not in graph, "missing graph reported a duration")
+def native_definitions(host, version):
+    """Independent catalog of the two hosts. Lookup by key, never by registration order."""
+    if host == "sandbox":
+        return {key: ("sandbox", 1, "scope" if scope else "count", "tick" if scope else "draws")
+                for scope, names in ((True, "operation record submit ui"), (False, "draws output.draws"))
+                for key in names.split()}
+    scopes = {"viewer": "operation scene output edit wait poll ui", "render": "freeze build compile",
+              "rendergraph": "record submit"}
+    catalog = {key: (owner, 1, "scope", "tick") for owner, names in scopes.items() for key in names.split()}
+    commands = "passes draws dispatches barriers dispatchGroups bufferCopyBytes"
+    gauges = {"requestedEntries", "freeEntries", "largestFreeRange", "failedSection", "failureKind"}
+    counters = {
+        "work": ("instanceSlots dirtyInstances mapInstanceSlots mapSections rasterSlots enabledInstances "
+                 "rasterSections findVisits mergeVisits statsVisits sectionVisits overrideChecks allocations "
+                 "allocatedEntries resizes releases retiredEntries reclaimedEntries releaseReferenceVisits "
+                 "editAttempts failedEdits requestedEntries freeEntries largestFreeRange failedSection failureKind"),
+        "publication": "uploadBytes instanceUploads geometryTableUploads materialUploads mapUploads",
+        "raster": ("draws triangles geometryUploads geometryUploadBytes geometrySectionBytes "
+                   "geometryPaddingBytes geometryDirectoryBytes geometryClearBytes geometryClearDispatches"),
+        "graph": commands + " baseBarriers resolvedBarriers",
+        "output": commands,
+    }
+    revised = {"work.mapSections", "work.rasterSections", "graph.barriers", "output.barriers"}
+    if version == 3:
+        revised.update(("work.mergeVisits", "work.reclaimedEntries", "work.releaseReferenceVisits"))
+    for group, names in counters.items():
+        owner = "rendergraph" if group in ("graph", "output") else "render"
+        for name in names.split():
+            key = group + "." + name
+            catalog[key] = (owner, 2 if key in revised else 1, "gauge" if name in gauges else "count",
+                            "B" if name.endswith("Bytes") else "items")
+    return catalog
+
+
+def verify_source(header, rows, version):
+    workload, device = header["workload"], header["device"]
+    host = "viewer" if version == 1 else header["host"]
+    event = workload["event"]
+    require(header["mode"] in ("cpu", "graph", "selected", "all"), "unknown measurement mode")
+    require(header["uint64"] == "decimal-string in members and identities"
+            and ("host" in header) == (version > 1) and ("requireGpu" in header) == (version == 1),
+            "inconsistent schema or integer encoding")
+    require((host, event) in {("viewer", "courtyard-benchmark"), ("viewer", "viewer-window"),
+                              ("sandbox", "sandbox-window"), ("fixture", "controlled")}
+            and (version != 1 or event == "courtyard-benchmark"), "unknown measurement source")
+    if host == "fixture":
+        require(device == {"backend": "controlled"} and workload == {"event": "controlled"},
+                "wrong controlled source")
+        return host
+    backend, adapter = device["backend"], device["adapter"]
+    vulkan = backend == "vulkan"
+    require(backend in ("vulkan", "d3d12") and text(adapter["name"]) and text(device["configuration"])
+            and device["binding"] == ("VulkanMutableV1" if vulkan else "D3d12DirectV1"),
+            "incomplete device description")
+    if host == "viewer":
+        require(device["event"] == "device" and text(device["profile"])
+                and (text(adapter.get("uuid")) or text(adapter.get("luid"))), "missing adapter identity")
+    driver = ("driverVersionRaw" if vulkan else "driverVersion") if host == "viewer" else (
+        "Driver version (raw)" if vulkan else "Driver version")
+    require(text(adapter["details"][driver]), "missing driver version")
+    if event == "courtyard-benchmark":
+        require("firstMember" not in workload and all("hostStartNs" not in r for r in rows),
+                "window members in a courtyard batch")
+        return host
+    require("frames" not in workload and "composites" not in workload and header["deadlineMs"]
+            and len(workload["extent"]) == 2 and all(uint(n) for n in workload["extent"])
+            and number(workload["firstMember"]) == (number(rows[0]["operation"]) if rows else 0)
+            and bool(number(workload["firstWarmup"])) == bool(header["warmed"])
+            and (not rows or number(workload["firstWarmup"]) < number(workload["firstMember"])),
+            "incorrect window boundary")
+    if host == "sandbox":
+        require(workload["case"] in ("Clear", "Triangle", "Graph diagnostics")
+                and header["anchor"] != "scene-submission" and not header["requireWork"],
+                "wrong sandbox plan")
+    else:
+        require(workload["scene"] in ("courtyard", "raster-fixture")
+                and header["anchor"] != "independent-graph"
+                and (workload["capacity"] is None or uint(workload["capacity"]) < 2**32)
+                and workload["inspection"] in ("None", "Statistics", "Detailed")
+                and (not header["requireWork"] or (workload["inspection"] != "None"
+                                                  and number(workload["workBudgetBytes"]))),
+                "wrong viewer window plan")
+        number(workload["startSequence"])
+    return host
+
+
+def verify_dictionary(entries, host, version):
+    require(isinstance(entries, list) and (entries or host == "fixture"), "missing dictionary")
+    catalog = None if host == "fixture" else native_definitions(host, version)
+    seen = set()
+    types = []
+    for entry in entries:
+        require(all(text(entry[k]) for k in ("producer", "key", "unit", "source", "meaning",
+                                             "domain", "availability")), "incomplete definition")
+        producer, key, revision = entry["producer"], entry["key"], uint(entry["version"])
+        identity = producer, key, revision
+        require(0 < revision < 2**32 and identity not in seen, "duplicate or unversioned definition")
+        seen.add(identity)
+        if version == 3:
+            allowed, aggregation = CPU_TYPES[entry["kind"]]
+            require(entry["type"] in allowed and entry["aggregation"] in aggregation,
+                    "incompatible definition")
+            types.append(entry["type"])
+        else:
+            # The two original hosts only wrote unsigned counters and CPU tick scopes.
+            require(not {"type", "kind", "aggregation"}.intersection(entry), "mixed dictionary schemas")
+            types.append("ticks" if entry["unit"] == "tick" else "uint64")
+        if catalog is not None:
+            owner, expected, kind, unit = catalog.pop(key)
+            require((producer, revision, entry["unit"]) == (owner, expected, unit)
+                    and entry["domain"] == "operation"
+                    and types[-1] == ("ticks" if kind == "scope" else "uint64")
+                    and (version != 3 or (entry["kind"] == kind
+                                          and (kind != "gauge" or entry["aggregation"] == "last"))),
+                    f"wrong host definition: {key}")
+    require(not catalog, "incomplete host dictionary")
+    return types
+
+
+def verify_counter(item, value_type):
+    if "unavailable" in item:
+        require("value" not in item and item["unavailable"] in ("overflow", "missing"),
+                "invalid unavailable counter")
+        return
+    value = item["value"]
+    if value_type == "uint64":
+        number(value)
+    elif value_type == "int64":
+        require(isinstance(value, str) and str(int(value)) == value and -(2**63) <= int(value) < 2**63,
+                "expected exact signed decimal")
+    elif value_type == "double":
+        finite(value)
+    else:
+        require(value_type == "bool" and type(value) is bool, "expected boolean")
+
+
+def verify_cpu(row, types, version):
+    scopes, counters = row["scopes"], row["counters"]
+    frequency = number(row["ticksPerSecond"])
+    require(isinstance(scopes, list) and isinstance(counters, list) and (not scopes or frequency),
+            "missing CPU clock")
+    children = [0] * len(scopes)
+    ends = {}
+    active = []
+    invalid = 0
+    for index, scope in enumerate(scopes):
+        require(types[uint(scope["definition"])] == "ticks", "expected scope definition")
+        parent = uint(scope["parent"])
+        while active and active[-1] != parent:
+            active.pop()
+        require(parent == NO_SCOPE or active, "invalid CPU parent or recording order")
+        active.append(index)
+        begin, end = number(scope["begin"]), number(scope["end"])
+        valid = version == 1 or scope["validTime"]
+        complete = version == 1 or scope["complete"]
+        require(type(valid) is bool and type(complete) is bool, "invalid CPU flags")
+        if parent != NO_SCOPE and not (valid and complete):
+            require(not scopes[parent]["complete"], "incomplete subtree reported complete")
+        if not valid:
+            invalid += 1
+            require(not row["valid"] and scope["self"] is None, "invented invalid CPU duration")
+            continue
+        require(begin <= end and begin >= ends.get(parent, 0), "overlapping or inverted CPU scopes")
+        ends[parent] = end
+        if parent != NO_SCOPE:
+            outer = scopes[parent]
+            if version == 1 or outer["validTime"]:
+                require(number(outer["begin"]) <= begin and end <= number(outer["end"]),
+                        "CPU scope outside parent")
+            children[parent] += end - begin
+    for index, scope in enumerate(scopes):
+        if version != 1 and not (scope["complete"] and scope["validTime"]):
+            require(scope["self"] is None and not row["valid"], "invented exclusive time")
+        else:
+            require(number(scope["end"]) - number(scope["begin"]) - children[index] == number(scope["self"]),
+                    "wrong exclusive time")
+    for item in counters:
+        value_type = types[uint(item["definition"])]
+        scope = uint(item["scope"])
+        require(value_type != "ticks" and (scope == NO_SCOPE or scope < len(scopes)),
+                "invalid counter definition or scope")
+        require(version == 3 or "unavailable" not in item, "wrong counter encoding")
+        verify_counter(item, value_type)
+    if version == 3:
+        sampling, diag = row["sampling"], row["diagnostics"]
+        require(type(sampling["scopes"]) is type(sampling["counters"]) is bool
+                and (sampling["scopes"] or not scopes) and (sampling["counters"] or not counters)
+                and type(diag["invalidNesting"]) is bool, "disabled CPU channel has data")
+        losses = [number(diag[k]) for k in ("droppedScopes", "droppedCounters", "invalidDefinitions",
+                                            "invalidTimes")]
+        reads = number(diag["clockReads"])
+        require((not row["valid"] or not (any(losses) or diag["invalidNesting"]))
+                and (not sampling["scopes"] or frequency)
+                and ((not scopes and not counters) if diag["invalidNesting"]
+                     else reads == 2 * len(scopes) and invalid == losses[-1]), "wrong CPU diagnostics")
+
+
+def verify_host_timing(row, previous, version):
+    if "hostStartNs" not in row:
+        require("hostTiming" not in row and "hostIntervalNs" not in row, "missing host origin")
+        return
+    start = number(row["hostStartNs"])
+    interval = row["hostIntervalNs"]
+    if interval is not None:
+        interval = number(interval)
+        require(interval <= start, "invalid host interval")
+    if previous and "hostStartNs" in previous:
+        elapsed = start - number(previous["hostStartNs"])
+        adjacent = number(row["step"]) == number(previous["step"]) + 1
+        require(elapsed >= 0 and interval is not None and interval <= elapsed
+                and (not adjacent or interval == elapsed), "wrong host start interval")
+    if version == 3:
+        timing = row["hostTiming"]
+        spans = {k: (number(timing[k]["calls"]), number(timing[k]["ns"]))
+                 for k in ("poll", "profileDelivery", "frameCheck", "presentRetry", "eventWait")}
+        require(all(calls or not ns for calls, ns in spans.values())
+                and number(timing["frameNotReady"]) <= spans["frameCheck"][0]
+                and all(a <= b for a, b in zip(spans["profileDelivery"], spans["poll"]))
+                and (interval is None or sum(v[1] for k, v in spans.items() if k != "profileDelivery") <= interval),
+                "inconsistent host timing")
+
+
+class QueryPages:
+    def __init__(self):
+        self.domains = {}
+        self.pages = {}
+
+    def reserve(self, graph, step, version):
+        queue = number(graph["device"]), uint(graph["queue"])
+        domain, page, generation = (number(graph[k]) for k in ("domain", "page", "generation"))
+        require(domain and page and domain == self.domains.setdefault(queue, domain),
+                "missing page or inconsistent queue domain")
+        previous, collected = self.pages.get((queue, page), (0, 0))
+        require(generation > previous and (not previous or version < 3 or 0 < collected <= step),
+                "stale generation or query page still in use")
+        self.pages[queue, page] = generation, number(graph["collected"])
+
+
+def gpu_clock(graph, backend, version):
+    bits = uint(graph["validBits"])
+    frequency = number(graph["ticksPerSecond"])
+    tick_ns = finite(graph["nanosecondsPerTick"])
+    bound = number(graph["upperBoundNs"])
+    expected = {"vulkan": "all-commands", "d3d12": "end-of-pipe"}.get(backend)
+    if version == 3:
+        stage = graph["stage"]
+        if graph["failure"] == "decode-invalid-clock":
+            require(stage in ("unknown", "all-commands", "end-of-pipe"), "unknown clock encoding")
+            return None
+        require(stage in ("all-commands", "end-of-pipe") and (not expected or stage == expected),
+                "wrong timestamp stage")
+    else:
+        # Only historical controlled reports lack both a recorded stage and a real backend.
+        stage = expected or ("all-commands" if tick_ns else "end-of-pipe")
+    period = tick_ns if stage == "all-commands" else 1e9 / frequency
+    require(0 < bits <= 64 and period > 0, "invalid timestamp clock")
+    if graph["state"] == "available":
+        require(float(bound) < (1 << bits) * period, "ambiguous clock")
+    return bits, period, bound
+
+
+def verify_gpu_delivery(graph, mode, step):
+    state = graph["state"]
+    failure = graph["failure"]
+    require(failure in GPU_FAILURES if state == "read-failed" else failure == "none",
+            "wrong GPU delivery failure")
+    delivered = state in ("available", "read-failed", "invalid-identity")
+    collected, ns = number(graph["collected"]), number(graph["collectedNs"])
+    require((collected >= step and ns) if delivered else not (collected or ns),
+            "wrong collection boundary")
+    if "barriers" in graph:
+        require(number(graph["point"]), "unsubmitted barriers")
+        for key in ("base", "resolved", "recorded"):
+            number(graph["barriers"][key])
+    reserved = mode != "off"
+    require(all((key in graph) == reserved for key in ("page", "domain", "generation", "passCount"))
+            and all((key in graph) == (state in ("available", "read-failed")) for key in CLOCK_FIELDS),
+            "wrong timestamp reservation or clock evidence")
+    if reserved:
+        count = uint(graph["passCount"])
+        require((mode != "graph" or not count) and (mode != "selected" or count),
+                "wrong pass reservation")
+
+
+def graph_time(graph, header, step, pages, version):
+    mode = header["mode"] if version == 1 else graph["actual"]
+    state = graph["state"]
+    if version == 3:
+        verify_gpu_delivery(graph, mode, step)
+    else:
+        require(not {"stage", "failure", "passCount"}.intersection(graph), "mixed timing schemas")
+    if state == "available" or (version == 3 and mode != "off"):
+        pages.reserve(graph, step, version)
+    if state in MISSING or (mode in ("off", "cpu") and state == "not-selected"):
+        if version == 3 and state == "read-failed":
+            gpu_clock(graph, header["device"]["backend"], version)
+        require(not any(k in graph for k in ("ticks", "ns", "passes")), "missing graph reported a duration")
         return None
-    require(mode in ("graph", "selected", "all"), "unexpected GPU time")
-    require(graph["state"] == "available" and number(graph["collected"]) >= step
-            and number(graph["collectedNs"]) > 0, "missing GPU delivery")
-    page = number(graph["device"]), graph["queue"], number(graph["domain"]), number(graph["page"])
-    generation = number(graph["generation"])
-    require(generation > generations.get(page, 0), "stale query generation")
-    generations[page] = generation
+    require(state == "available" and mode in ("graph", "selected", "all")
+            and number(graph["collected"]) >= step and number(graph["collectedNs"]) > 0,
+            "missing GPU delivery")
+    bits, period, bound = gpu_clock(graph, header["device"]["backend"], version)
+    require(isinstance(graph["ticks"], list) and isinstance(graph["passes"], list), "invalid timing arrays")
     ticks = list(map(number, graph["ticks"]))
-    bits = graph["validBits"]
-    require(0 < bits <= 64, "invalid timestamp width")
-    period = graph["nanosecondsPerTick"] or 1e9 / number(graph["ticksPerSecond"])
-    require(0 < period and number(graph["upperBoundNs"]) < (1 << bits) * period, "ambiguous clock")
-
-    def elapsed(a, b):
-        return ((ticks[b] - ticks[a]) % (1 << bits)) * period
-
-    ns = elapsed(0, -1)
-    require(math.isclose(ns, graph["ns"]) and ns <= number(graph["upperBoundNs"]) + period,
-            "invalid graph time")
     count = len(graph["passes"])
-    require((mode != "graph" or not count) and len(ticks) == 2 + 2 * count, "wrong pass selection")
+    require((mode != "graph" or not count) and len(ticks) == 2 + 2 * count
+            and (version != 3 or count == graph["passCount"]), "wrong pass selection")
+    offsets = [(tick - ticks[0]) % (1 << bits) for tick in ticks]
+    require(all(a <= b for a, b in zip(offsets, offsets[1:])), "misordered GPU intervals")
+    ns = offsets[-1] * period
+    require(math.isclose(ns, finite(graph["ns"])) and ns <= bound + period, "invalid graph time")
+    if mode == "selected":
+        require(count > 0, "empty selected pass list")
     if mode == "selected" and "targetOccurrence" in graph:
         require(count == 1, "ambiguous selected occurrence")
     seen = {}
     for i, item in enumerate(graph["passes"]):
         first = 2 * i + 1
         name = item["name"]
-        require((item["begin"], item["end"]) == (first, first + 1), "wrong pass interval")
+        require(text(name) and (uint(item["begin"]), uint(item["end"])) == (first, first + 1),
+                "wrong pass interval")
+        uint(item["id"])
+        uint(item["occurrence"])
+        require(uint(item["kind"]) in (0, 1, 2), "unknown graphics, compute or copy pass")
         if mode == "selected":
-            require(name == graph["target"] and 0 <= item["occurrence"] < item["occurrenceCount"]
+            require(name == graph["target"] and item["occurrence"] < uint(item["occurrenceCount"])
                     and item["occurrence"] == graph.get("targetOccurrence", seen.get(name, 0))
                     and (not i or item["id"] > graph["passes"][i - 1]["id"]), "wrong selected pass")
         else:
             require((item["id"], item["occurrence"]) == (i, seen.get(name, 0)), "wrong pass identity")
         seen[name] = seen.get(name, 0) + 1
-        require(math.isclose(elapsed(first, first + 1), item["ns"]) and item["ns"] <= ns, "wrong body time")
+        elapsed = (offsets[first + 1] - offsets[first]) * period
+        require(math.isclose(elapsed, finite(item["ns"])) and item["ns"] <= ns, "wrong body time")
+    if version != 1 and "targetOccurrence" not in graph:
+        require(all(uint(item["occurrenceCount"]) == seen[item["name"]] for item in graph["passes"]),
+                "wrong pass occurrence count")
     return ns
+
+
+# Fixed courtyard: one section draw per material map entry.
+COURTYARD_INSTANCES = 9
+COURTYARD_SECTIONS = 25
+COURTYARD_TRIANGLES = 4250
 
 
 def verify_batch(workload, rows):
@@ -76,11 +403,14 @@ def verify_batch(workload, rows):
     full = sum(row["work"]["state"] == "budget-full" for row in rows)
     require(workload["schemaVersion"] == 1 and workload["warmup"] >= 2 and workload["frames"] > 0
             and workload["inspection"] in ("None", "Statistics", "Detailed")
+            and (workload["capacity"] is None if workload["inspection"] == "None"
+                 else uint(workload["capacity"]) <= COURTYARD_SECTIONS)
             and workload["extent"] in ([1920, 1080], [2560, 1440])
             and workload["shot"] in ("overview", "reverse", "reverse-edited"), "unknown courtyard input")
     require(workload["lastSequence"] == (number(rows[-1]["sequence"]) if size else 0)
             and workload["lastOutputPoint"] == (number(rows[-1]["outputGraph"]["point"]) if size else 0)
-            and workload["draws"] == 25 * size and workload["triangles"] == 4250 * size
+            and workload["draws"] == COURTYARD_SECTIONS * size
+            and workload["triangles"] == COURTYARD_TRIANGLES * size
             and workload["tableBytes"] == 0 and workload["budgetFull"] == full
             and workload["observations"] + full == (0 if workload["inspection"] == "None" else size)
             and 0 <= workload["submittedNs"] <= workload["completedNs"] <= workload["collectedNs"],
@@ -92,6 +422,7 @@ def verify_courtyard(header, rows, require_scene, require_output):
     workload = header["workload"]
     require(mode in ("cpu", "graph", "all") and header["anchor"] == "scene-submission"
             and header["warmed"] <= workload["warmup"]
+            and (header["schema"] == "origo.measurement/1" or uint(workload["workPollInterval"]) == 1)
             and require_scene == require_output == (mode != "cpu")
             and header["requireWork"] == (workload["inspection"] != "None"), "wrong measurement contract")
     verify_batch(workload, rows)
@@ -100,7 +431,7 @@ def verify_courtyard(header, rows, require_scene, require_output):
             and number(header["snapshotBytes"]) <= number(header["budgetBytes"]) // 2,
             "incorrect courtyard window")
     detailed = workload["inspection"] == "Detailed"
-    require(workload["compactShaders"] == header["requireWork"] and workload["detailedShaders"] == detailed
+    require(workload["compactShaders"] is header["requireWork"] and workload["detailedShaders"] is detailed
             and workload["workBudgetGroups"] == 2 and workload["outputSlots"] == 2,
             "work shader selection or outstanding depth changed")
     # Nine instances with 25 map entries. The three compact metadata records
@@ -108,16 +439,16 @@ def verify_courtyard(header, rows, require_scene, require_output):
     dispatches, copy_bytes = (3, 48) if header["requireWork"] else (0, 0)
     if detailed:
         dispatches += 4 if workload["capacity"] else 2
-        copy_bytes += 25 * 16 + workload["capacity"] * (16 + 96)
+        copy_bytes += COURTYARD_SECTIONS * 16 + workload["capacity"] * (16 + 96)
     require(workload["workBudgetBytes"] >= 2 * copy_bytes, "insufficient readback budget")
     definitions = header["definitions"]
     released = 0
+    waits = 0
     business = []
     for i, row in enumerate(rows):
         sequence = workload["firstSequence"] + i
         step = number(row["step"])
-        require(row["run"] == header["run"] and row["dictionary"] == header["dictionary"]
-                and number(row["scene"]) == number(rows[0]["scene"]) > 0
+        require(number(row["scene"]) == number(rows[0]["scene"]) > 0
                 and number(row["revision"]) == number(rows[0]["revision"]) > 0
                 and number(row["configuration"]) == 1 and step == number(row["sequence"]) == sequence
                 and sequence == header["warmed"] + i + 1, "membership shifted or belongs to another run")
@@ -128,48 +459,30 @@ def verify_courtyard(header, rows, require_scene, require_output):
                 and number(row["color"]) == number(row["producerColor"]) > 0
                 and all(row[key] == workload[key] for key in
                         ("worldToView", "extent", "verticalFovRadians", "nearPlaneMeters")), "wrong output producer")
-        require(all(g["device"] == "1" and g["queue"] == 1 for g in (scene, output)), "wrong queue")
-        if "actual" in scene:
-            expected = "off" if mode == "cpu" else mode
-            for graph in (scene, output):
-                require(graph["requested"] == expected and
-                        (graph["state"] != "available" or graph["actual"] == expected),
-                        "wrong courtyard timing selection")
-
-        scopes = row["scopes"]
-        child = [0] * len(scopes)
-        names = []
-        for j, scope in enumerate(scopes):
-            names.append(definitions[scope["definition"]]["key"])
-            parent = scope["parent"]
-            first, last = number(scope["begin"]), number(scope["end"])
-            require(last >= first, "inverted CPU interval")
-            if j:
-                require(0 <= parent < j and number(scopes[parent]["begin"]) <= first
-                        and last <= number(scopes[parent]["end"]), "invalid CPU nesting")
-                child[parent] += last - first
-        require(names[0] == "operation" and names.count("submit") == names.count("record") == 2, "wrong CPU coverage")
-        for j, scope in enumerate(scopes):
-            require(number(scope["end"]) - number(scope["begin"]) - child[j] == number(scope["self"]),
-                    "wrong exclusive time")
+        names = [definitions[s["definition"]]["key"] for s in row["scopes"]]
+        require(names.count("submit") == names.count("record") == 2, "wrong CPU coverage")
+        if "reuseWaitPoint" in row:
+            wait = number(row["reuseWaitPoint"])
+            prior = i - workload["outputSlots"]
+            require(names.count("wait") == bool(wait)
+                    and (not wait or (prior >= 0 and wait == number(rows[prior]["outputGraph"]["point"]))),
+                    "wrong slot reuse wait")
+            waits += bool(wait)
         counters = {definitions[item["definition"]]["key"]: number(item["value"]) for item in row["counters"]}
         require(len(counters) == len(row["counters"])
                 and counters["publication.uploadBytes"] == number(row["tableBytes"]) == 0
                 and list(map(number, row["tableCounts"])) == [0] * 4
-                and counters["raster.draws"] == number(row["draws"]) == counters["graph.draws"] == 25
-                and counters["raster.triangles"] == number(row["triangles"]) == 4250
+                and counters["raster.draws"] == number(row["draws"]) == counters["graph.draws"] == COURTYARD_SECTIONS
+                and counters["raster.triangles"] == number(row["triangles"]) == COURTYARD_TRIANGLES
                 and counters["output.draws"] == 1 and counters["graph.dispatches"] == dispatches
                 and counters["graph.bufferCopyBytes"] == (0 if row["work"]["state"] == "budget-full" else copy_bytes),
                 "unexpected publication, draw, dispatch or copy counts")
-        for graph, key in ((scene, "graph.passes"), (output, "output.passes")):
-            if mode == "all" and graph["state"] == "available":
-                require(len(graph["passes"]) == counters[key], "incomplete courtyard pass coverage")
         work = row["work"]
         has_work = work["state"] == "available"
         if has_work:
-            require(header["requireWork"] and work["tested"] == work["passed"] == 9
-                    and work["requested"] == 25 and work["effective"] == min(25, workload["capacity"])
-                    and work["effective"] + work["dropped"] == 25 and work["overflow"] == bool(work["dropped"])
+            require(header["requireWork"] and work["tested"] == work["passed"] == COURTYARD_INSTANCES
+                    and work["requested"] == COURTYARD_SECTIONS
+                    and work["effective"] == min(COURTYARD_SECTIONS, workload["capacity"])
                     and not work["invalidWorkItems"] and not work["invalidInputs"]
                     and not work["numericFallbacks"], "wrong work")
         elif header["requireWork"]:
@@ -182,8 +495,10 @@ def verify_courtyard(header, rows, require_scene, require_output):
         # Each publication releases nine references. Completed uses retire on Poll,
         # so one of the two frame slots may still be outstanding at the next boundary.
         visits = counters.pop("work.releaseReferenceVisits")
-        require(visits in (9, 18, 27), "invalid courtyard reference release count")
-        released += visits // 9
+        batches, remainder = divmod(visits, COURTYARD_INSTANCES)
+        require(not remainder and 1 <= batches <= 1 + workload["outputSlots"],
+                "invalid courtyard reference release count")
+        released += batches
         require(max(1, 2 * i) <= released <= 2 * i + 1, "missing or repeated release")
         # No captures in this workload. A new transient has no previous accesses.
         # Check actual calls against this recording's resolved synchronization,
@@ -191,50 +506,88 @@ def verify_courtyard(header, rows, require_scene, require_output):
         require(counters.pop("graph.barriers") == counters.pop("graph.resolvedBarriers")
                 and counters["graph.baseBarriers"] > 0, "recorded barriers disagree with the plan")
         business.append((row["sequence"], row["scene"], row["revision"], counters))
+    if header["schema"] == "origo.measurement/3":
+        require(waits == uint(workload["reuseWaits"]), "wrong reuse wait total")
     return business
 
 
-def verify_submission(graph, ids, legacy, role):
+def verify_submission(graph, ids, points, header, version, role):
     point = number(graph["point"])
-    if not legacy:
-        require(graph["attempt"] in ("started", "recorded", "rejected", "cancelled", "submitted", "unknown")
+    device, queue = number(graph["device"]), uint(graph["queue"])
+    state = graph["state"]
+    if version != 1:
+        require(graph["attempt"] in ATTEMPTS
                 and (graph["attempt"] == "submitted") == bool(point), "wrong submission status")
-        require(graph["requested"] in ("off", "graph", "selected", "all")
-                and graph["actual"] in ("off", "graph", "selected", "all"), "unknown timing mode")
+        requested, actual = graph["requested"], graph["actual"]
+        mode = "off" if header["mode"] == "cpu" else header["mode"]
+        issue = ADMISSION[uint(graph["issue"])]
+        require(requested in TIMING_MODES and actual in TIMING_MODES, "unknown timing mode")
+        if requested == "selected":
+            require(text(graph["target"]), "missing timing target")
+            if "targetOccurrence" in graph:
+                uint(graph["targetOccurrence"])
+        else:
+            require("target" not in graph and "targetOccurrence" not in graph, "invented timing target")
+        if point:
+            if header["host"] != "fixture" or version == 3:
+                optional = mode == "selected" or header["host"] == "fixture"
+                require(requested == mode or (optional and requested == "off"),
+                        "request disagrees with the measurement plan")
+            if actual != "off":
+                require(requested == actual or (header["host"] == "fixture" and actual == "graph"
+                                                 and requested in ("selected", "all")
+                                                 and issue in ("missing-pass", "limit")), "invalid timing fallback")
+                require(state in ("available", "read-failed", "invalid-identity", "pending-at-cutoff",
+                                  "cancelled", "timed-out"), "invalid timed graph state")
+            else:
+                require(state not in ("available", "pending-at-cutoff", "read-failed")
+                        and (requested == "off") == (state == "not-selected"), "wrong inactive timing state")
+            if version == 3:
+                require((issue == "none") == (actual == requested)
+                        and (issue != "missing-pass" or requested == "selected"), "wrong timing admission")
+                if actual == "off":
+                    expected = {"none": "not-selected", "unsupported": "unsupported", "busy": "budget-full"}
+                    require(state == expected.get(issue, "rejected"), "wrong timing refusal")
+        else:
+            require(actual == "off" and issue == "none", "unsubmitted timing reservation")
     if point:
-        require(number(graph["device"]) and graph["queue"] > 0, "wrong queue")
+        require(device and queue and point > points.get((device, queue), 0), "stale or reused queue point")
+        points[device, queue] = point
         for kind in ("graph", "submission"):
             value = number(graph[kind])
-            # The courtyard uses a single ID allocator. Other hosts can have role-local IDs.
+            # Native hosts share one ID allocator. Controlled submissions may use role-local IDs.
             key = (role, kind, value) if role else value
             require(value and key not in ids, "duplicate execution")
             ids.add(key)
     else:
-        require(graph["state"] not in ("available", "pending-at-cutoff"), "unsubmitted graph timed")
+        require(not device and not queue and state not in ("available", "pending-at-cutoff"),
+                "unsubmitted graph timed")
+        number(graph["graph"])
+        number(graph["submission"])
     return point
 
 
-def verify_identity(row, header, ids, legacy, courtyard):
+def verify_identity(row, header, ids, points, version, host):
     operation = number(row["operation"])
     require(operation and operation not in ids and row["run"] == header["run"]
             and row["dictionary"] == header["dictionary"], "wrong operation identity")
     ids.add(operation)
     scene, output = row["sceneGraph"], row["outputGraph"]
-    primary = verify_submission(scene, ids, legacy, None if courtyard else "primary")
-    presented = verify_submission(output, ids, legacy, None if courtyard else "output")
+    primary = verify_submission(scene, ids, points, header, version, "primary" if host == "fixture" else None)
+    presented = verify_submission(output, ids, points, header, version, "output" if host == "fixture" else None)
     anchors = {"operation": True, "scene-submission": primary and number(row["sequence"]),
                "output-submission": presented, "independent-graph": primary and not number(row["scene"])}
     require(anchors.get(header["anchor"]), "wrong member anchor")
     require(row["presentation"] in ("no-output", "offscreen", "pending", "presented",
                                     "suboptimal", "out-of-date", "failed")
             and (row["presentation"] != "no-output") == bool(presented), "wrong presentation")
-    if not legacy:
-        require(row["attempt"] in ("started", "recorded", "rejected", "cancelled", "submitted", "unknown")
+    if version != 1:
+        require(row["attempt"] in ATTEMPTS
                 and (row["attempt"] == "submitted") == bool(primary or presented), "invalid attempt")
         require(row["acquireSkip"] in ("none", "not-ready", "timeout", "out-of-date")
                 and (not presented or row["acquireSkip"] == "none"), "invalid acquisition")
     producer, color = number(row["producerPoint"]), number(row["producerColor"])
-    if presented and primary:
+    if presented and primary and not (row["presentation"] == "failed" and not producer):
         require(producer == primary and color == number(row["color"])
                 and scene["device"] == output["device"] and scene["queue"] == output["queue"]
                 and primary < presented, "wrong output producer")
@@ -243,77 +596,194 @@ def verify_identity(row, header, ids, legacy, courtyard):
     return operation
 
 
+def verify_native_member(row, header, host, version):
+    definitions = header["definitions"]
+    workload = header["workload"]
+    scene, output = row["sceneGraph"], row["outputGraph"]
+    if row["valid"]:
+        require(row["scopes"] and definitions[row["scopes"][0]["definition"]]["key"] == "operation"
+                and all(s["parent"] != NO_SCOPE for s in row["scopes"][1:]), "missing operation scope")
+    counters = {definitions[c["definition"]]["key"]: c.get("value") for c in row["counters"]}
+    require(len(counters) == len(row["counters"]), "duplicate host counter")
+    for graph, required in ((scene, "requireSceneTime"), (output, "requireOutputTime")):
+        if not number(graph["point"]):
+            continue
+        require(graph["device"] == "1" and graph["queue"] == 1, "wrong device generation or queue")
+        if version > 1 and header[required]:
+            require(graph["requested"] != "off", "required graph timing disabled")
+        if version == 3:
+            require("barriers" in graph, "missing command counts")
+    if version == 3:
+        require(row["sampling"] == {"scopes": True, "counters": True}, "wrong host sampling")
+    if host == "sandbox":
+        require(row["scene"] == row["sequence"] == "0" and row["work"]["state"] == "not-selected"
+                and row["workload"].startswith(workload["case"] + " / ")
+                and (not row["valid"] or (counters["draws"] == row["draws"]
+                                          and ("output.draws" in counters) == bool(number(output["point"])))),
+                "wrong independent graph or workload")
+    else:
+        if number(scene["point"]):
+            require(number(row["scene"]) and number(row["sequence"]) and number(row["color"]),
+                    "missing viewer publication")
+            if row["valid"]:
+                require(counters["raster.draws"] == row["draws"] and counters["raster.triangles"] == row["triangles"]
+                        and counters["publication.uploadBytes"] == row["tableBytes"], "wrong viewer totals")
+            if version == 3:
+                work = row["work"]
+                require(work["detailed"] == (workload["inspection"] == "Detailed")
+                        and work["frustumCulling"] == (workload["inspection"] != "None")
+                        and (work["state"] == "not-selected") == (workload["inspection"] == "None"),
+                        "work selection disagrees with the measurement")
+                if work["capacity"] is not None or (workload["event"] == "viewer-window"
+                                                    and workload["inspection"] != "None"):
+                    require(work["capacity"] == workload["capacity"], "wrong work capacity")
+        for graph, channel in ((scene, "graph"), (output, "output")):
+            if not number(graph["point"]) or not row["valid"]:
+                continue
+            if version == 3:
+                require(graph["barriers"]["recorded"] == counters[channel + ".barriers"],
+                        "wrong recorded barrier count")
+                if channel == "graph":
+                    require(graph["barriers"]["base"] == counters["graph.baseBarriers"]
+                            and graph["barriers"]["resolved"] == counters["graph.resolvedBarriers"],
+                            "wrong barrier plan")
+            if graph["state"] == "available" and graph.get("actual", header["mode"]) == "all":
+                require(len(graph["passes"]) == number(counters[channel + ".passes"]), "missing pass")
+    if workload["event"] != "courtyard-benchmark":
+        require("hostStartNs" in row and row["presentation"] != "offscreen"
+                and (version < 3 or row["reuseWaitPoint"] == "0")
+                and (not number(scene["point"]) or row["extent"] == workload["extent"]),
+                "wrong window member")
+
+
+def verify_work_record(work, step, version):
+    available = work["state"] == "available"
+    evidence = work["evidence"]
+    require(type(evidence) is bool and (not evidence or work["state"] == "failed-validation")
+            and (available or work["state"] in MISSING or work["state"] == "not-selected"),
+            "unknown work state or invalid evidence")
+    if version == 3:
+        require(type(work["detailed"]) is type(work["frustumCulling"]) is bool
+                and (work["capacity"] is None or uint(work["capacity"]) < 2**32), "wrong work request")
+    collected, ns = number(work["collected"]), number(work["collectedNs"])
+    if available or evidence or work["state"] in ("invalid-identity", "read-failed", "failed-validation"):
+        require(collected >= step and ns, "incorrect work delivery")
+    else:
+        require(not collected and not ns, "invented work delivery")
+    fields = ("tested", "passed", "requested", "effective", "dropped", "invalidWorkItems",
+              "invalidInputs", "numericFallbacks", "overflow")
+    if available or evidence:
+        require(all(uint(work[key]) < 2**32 for key in fields), "invalid work counts")
+    else:
+        require(not any(key in work for key in fields), "invented work")
+    if available:
+        require(work["passed"] <= work["tested"] and work["effective"] + work["dropped"] == work["requested"]
+                and (work.get("capacity") is None or work["effective"] <= work["capacity"])
+                and work["overflow"] == bool(work["dropped"]) and not work["invalidWorkItems"],
+                "incorrect work delivery")
+    return available
+
+
 def verify_ranks(summary, samples, legacy):
     for name, values in samples.items():
         values.sort()  # (value, operation), independent of JSON member order
         actual = summary[name]
-        require(actual["count"] == len(values), "wrong denominator")
+        require(uint(actual["count"]) == len(values), "wrong denominator")
         for field, rank in (("p50", 50), ("p95", 95), ("max", 100)):
             key = field + "Operation"
             if not values:
                 require(field not in actual and key not in actual, "empty distribution has a value")
                 continue
             value, op = values[(len(values) * rank + 99) // 100 - 1]
-            require(math.isclose(actual[field], value), name)
+            require(math.isclose(finite(actual[field]), value), name)
             if not legacy:
                 require(number(actual[key]) == op, "wrong ranked member")
 
 
 def verify(document):
-    header, summary = document["header"], document["summary"]
-    legacy = header["schema"] == "origo.measurement/1"
-    require(legacy or header["schema"] == "origo.measurement/2", "unsupported measurement schema")
-    rows = sorted(document["members"], key=lambda row: number(row["operation"]))
-    stop, count = summary["stop"], header["target"]
-    require(0 < count and len(rows) == summary["members"] <= count and summary["method"] == "nearest-rank"
-            and header["failedAttempts"] >= 0
-            and header["attempts"] == header["warmed"] + len(rows) + header["failedAttempts"]
+    try:
+        return verify_report(document)
+    except (KeyError, IndexError, TypeError, AttributeError, ArithmeticError) as error:
+        raise ValueError(f"invalid measurement field: {error}") from error
+
+
+def verify_plan(header, summary, rows, version):
+    stop, count = summary["stop"], uint(header["target"])
+    require(0 < count and len(rows) == uint(summary["members"]) <= count and summary["method"] == "nearest-rank"
+            and uint(header["attempts"]) == uint(header["warmed"]) + len(rows) + uint(header["failedAttempts"])
+            and (header["deadlineMs"] is None or uint(header["deadlineMs"]) > 0)
+            and (stop != "deadline" or header["deadlineMs"])
             and stop in ("complete", "deadline", "stopped", "attempt-limit", "configuration-changed")
             and (stop != "complete" or len(rows) == count), "wrong membership")
     require(number(header["run"]) and number(header["dictionary"]) and number(header["cutoff"]) >= len(rows)
             and 0 < number(header["snapshotBytes"]) <= number(header["budgetBytes"])
             and header["cpuClock"] == "steady" and header["collectionClock"] == "steady-ns",
             "incorrect source, budget or clock domain")
-    courtyard = legacy or header["workload"].get("event") == "courtyard-benchmark"
-    if legacy:
+    if version == 1:
         require_scene = require_output = header["requireGpu"]
     else:
         require_scene, require_output = header["requireSceneTime"], header["requireOutputTime"]
-        require(header["host"] and header["anchor"] in
+        require((not number(header["failedTicks"]) or header["failedAttempts"]) and header["anchor"] in
                 ("operation", "scene-submission", "output-submission", "independent-graph")
-                and 0 <= header["warmed"] <= header["warmup"]
+                and header["warmed"] <= uint(header["warmup"])
                 and (not rows or header["warmed"] == header["warmup"])
-                and header["maxAttempts"] >= header["warmup"] + count
+                and uint(header["maxAttempts"]) >= header["warmup"] + count
                 and header["attempts"] <= header["maxAttempts"]
                 and (stop != "attempt-limit" or header["attempts"] == header["maxAttempts"]),
                 "invalid measurement plan")
-        if courtyard:
-            require(header["host"] == "viewer" and header["warmup"] == header["workload"]["warmup"],
-                    "wrong courtyard source")
-    business = []
-    if courtyard:
-        require(stop != "deadline" or header["deadlineMs"], "no deadline configured")
-        business = verify_courtyard(header, rows, require_scene, require_output)
+        if header["workload"]["event"] == "courtyard-benchmark":
+            require(header["warmup"] == header["workload"]["warmup"], "wrong courtyard warmup")
+    require(type(require_scene) is type(require_output) is type(header["requireWork"]) is bool
+            and (header["mode"] != "cpu" or not (require_scene or require_output)), "invalid requirements")
+    return require_scene, require_output
 
-    ids, generations = set(), {}
+
+def verify_member_fields(row, previous, version):
+    require(type(row["valid"]) is bool and number(row["configuration"])
+            and (not previous or row["configuration"] == previous["configuration"])
+            and number(row["step"]) > (number(previous["step"]) if previous else 0),
+            "invalid member configuration or step")
+    for key in ("scene", "sequence", "revision", "color", "draws", "triangles", "tableBytes"):
+        number(row[key])
+    require(isinstance(row["tableCounts"], list) and len(row["tableCounts"]) == 4
+            and all(number(x) >= 0 for x in row["tableCounts"]), "wrong table counts")
+    require(isinstance(row["extent"], list) and len(row["extent"]) == 2
+            and all(uint(x) < 2**32 for x in row["extent"])
+            and isinstance(row["worldToView"], list) and len(row["worldToView"]) == 16,
+            "wrong extent or view matrix")
+    for value in (*row["worldToView"], row["verticalFovRadians"], row["nearPlaneMeters"]):
+        finite(value)
+    if version == 3:
+        number(row["reuseWaitPoint"])
+    else:
+        require(not {"sampling", "diagnostics", "reuseWaitPoint", "hostTiming"}.intersection(row),
+                "mixed member schemas")
+    verify_host_timing(row, previous, version)
+
+
+def verify_report(document):
+    header, summary = document["header"], document["summary"]
+    require(header["schema"] in SCHEMAS, "unsupported measurement schema")
+    version = SCHEMAS.index(header["schema"]) + 1
+    legacy = version == 1
+    require(isinstance(document["members"], list), "invalid member array")
+    rows = sorted(document["members"], key=lambda row: number(row["operation"]))
+    host = verify_source(header, rows, version)
+    types = verify_dictionary(header["definitions"], host, version)
+    require_scene, require_output = verify_plan(header, summary, rows, version)
+    ids, pages, points = set(), QueryPages(), {}
     samples = {name: [] for name in ("cpuNs", "sceneNs", "outputNs", "effectiveItems", "sceneNsPerEffectiveItem")}
     joint = pending = missing = excluded = 0
-    for row in rows:
-        op = verify_identity(row, header, ids, legacy, courtyard)
-        require(number(row["configuration"]) == number(rows[0]["configuration"]) > 0,
-                "configuration changed within measurement")
+    for index, row in enumerate(rows):
+        op = verify_identity(row, header, ids, points, version, host)
+        verify_member_fields(row, rows[index - 1] if index else None, version)
+        verify_cpu(row, types, version)
         scene, output, work = row["sceneGraph"], row["outputGraph"], row["work"]
         step = number(row["step"])
-        ns, out = (graph_time(g, header["mode"] if legacy else g["actual"], step, generations)
-                   for g in (scene, output))
-        has_work = work["state"] == "available"
-        require(has_work or work["state"] in MISSING or work["state"] == "not-selected", "unknown work state")
-        if has_work:
-            require(number(work["collected"]) >= step and number(work["collectedNs"])
-                    and 0 <= work["effective"] <= work["requested"]
-                    and work["effective"] + work["dropped"] == work["requested"], "incorrect work delivery")
-        else:
-            require(work["evidence"] or "effective" not in work, "invented work")
+        ns, out = (graph_time(g, header, step, pages, version) for g in (scene, output))
+        has_work = verify_work_record(work, step, version)
+        if host != "fixture":
+            verify_native_member(row, header, host, version)
         pending += (row["presentation"] == "pending" or
                     any(g["state"] == "pending-at-cutoff" for g in (scene, output, work)))
         missing += ((require_scene and ns is None) or (require_output and out is None)
@@ -325,7 +795,7 @@ def verify(document):
         if row["scopes"] and number(row["ticksPerSecond"]):
             root = row["scopes"][0]
             elapsed = number(root["end"]) - number(root["begin"])
-            if (root["parent"] == 2**32 - 1 and elapsed >= 0
+            if (root["parent"] == NO_SCOPE and elapsed >= 0
                     and (legacy or (root["complete"] and root["validTime"]))):
                 samples["cpuNs"].append((elapsed * 1e9 / number(row["ticksPerSecond"]), op))
         if out is not None:
@@ -338,20 +808,63 @@ def verify(document):
                 joint += 1
                 if work["effective"]:
                     samples["sceneNsPerEffectiveItem"].append((ns / work["effective"], op))
+    stop = summary["stop"]
     require(stop != "complete" or not pending, "unsettled window reported completion")
     verify_ranks(summary, samples, legacy)
-    complete = len(rows) == count and not missing
+    complete = len(rows) == header["target"] and not missing
     success = complete and not excluded and stop == "complete"
     states = {}
     if rows:
         for label, key in (("scene", "sceneGraph"), ("output", "outputGraph"), ("work", "work")):
             states[label] = Counter(r[key]["state"] for r in rows)
-    require(summary["sceneAndWork"] == joint and summary["pendingAtCutoff"] == pending
-            and summary["states"] == states and summary["zeroWorkExcluded"] == joint - len(samples["sceneNsPerEffectiveItem"])
-            and summary["excluded"] == excluded and summary["businessValid"] == (not excluded)
+    require(all(type(summary[k]) is bool for k in ("complete", "businessValid", "success"))
+            and uint(summary["sceneAndWork"]) == joint and uint(summary["pendingAtCutoff"]) == pending
+            and summary["states"] == states
+            and all(uint(n) for bucket in summary["states"].values() for n in bucket.values())
+            and uint(summary["zeroWorkExcluded"]) == joint - len(samples["sceneNsPerEffectiveItem"])
+            and uint(summary["excluded"]) == excluded and summary["businessValid"] == (not excluded)
             and summary["complete"] == complete and summary["success"] == success
-            and summary["missingRequired"] == missing, "incorrect coverage or success")
-    return business
+            and uint(summary["missingRequired"]) == missing, "incorrect coverage or success")
+    if header["workload"]["event"] == "courtyard-benchmark":
+        return verify_courtyard(header, rows, require_scene, require_output)
+    return []
+
+
+def reject(document, change):
+    altered = copy.deepcopy(document)
+    change(altered)
+    try:
+        verify(altered)
+    except ValueError:
+        return
+    raise AssertionError("accepted an altered measurement")
+
+
+def window_negatives(doc):
+    """Mutate a complete two-graph measurement after the live window has closed."""
+    def reuse_points(d):
+        first, second = sorted(d["members"], key=lambda row: number(row["operation"]))[:2]
+        for role in ("sceneGraph", "outputGraph"):
+            second[role]["point"] = first[role]["point"]
+        second["producerPoint"] = first["producerPoint"]
+
+    def rename_counter(d):
+        index = d["members"][0]["counters"][0]["definition"]
+        d["header"]["definitions"][index]["key"] = "work.unknown"
+
+    reject(doc, reuse_points)
+    reject(doc, rename_counter)
+    reject(doc, lambda d: d["header"].update(definitions=[]))
+    reject(doc, lambda d: d["header"].update(mode="all" if d["header"]["mode"] == "graph" else "graph"))
+    reject(doc, lambda d: d["header"]["workload"].update(event="courtyard-benchmark"))
+    reject(doc, lambda d: d["header"]["device"]["adapter"].pop("details"))
+    reject(doc, lambda d: d["members"][0]["counters"][0].update(definition=len(d["header"]["definitions"])))
+    reject(doc, lambda d: d["members"][0]["scopes"][1].update(end="0"))
+    reject(doc, lambda d: d["members"][0]["sceneGraph"].update(requested="off"))
+    if doc["header"]["schema"] == "origo.measurement/3":
+        reject(doc, lambda d: d["header"].update(schema="origo.measurement/2"))
+        reject(doc, lambda d: d["members"][0].pop("hostTiming"))
+        reject(doc, lambda d: d["members"][0]["outputGraph"].pop("barriers"))
 
 
 def negatives(doc):
@@ -361,39 +874,34 @@ def negatives(doc):
     for row in exact["members"]:
         row["run"] = exact["header"]["run"]
     verify(json.loads(json.dumps(exact)))
-    for key in ("point", "scope", "summary", "interval", "identity", "missing", "cutoff", "run",
-                "barrier", "batch", "revision"):
-        changed = copy.deepcopy(exact)
-        first = changed["members"][0]
-        if key == "point":
-            first["producerPoint"] = first["outputGraph"]["point"]
-        elif key == "scope":
-            first["scopes"][0]["self"] = "9007199254740993"
-        elif key == "summary":
-            changed["summary"]["sceneAndWork"] += 1
-        elif key == "interval":
-            first["sceneGraph"]["passes"][0]["end"] += 2
-        elif key == "missing":
-            first["sceneGraph"] = {**first["sceneGraph"], "state": "unsupported"}
-        elif key == "cutoff":
-            changed["summary"]["stop"] = "deadline"
-        elif key == "run":
-            first["run"] = "9007199254740992"
-        elif key == "batch":
-            changed["header"]["workload"]["lastOutputPoint"] += 1
-        elif key == "revision":
-            first["revision"] = str(number(first["revision"]) + 1)
-        elif key == "barrier":
-            definitions = changed["header"]["definitions"]
-            item = next(c for c in first["counters"] if definitions[c["definition"]]["key"] == "graph.barriers")
-            item["value"] = str(number(item["value"]) + 1)
-        else:
-            first["operation"] = changed["members"][1]["operation"]
-        try:
-            verify(changed)
-        except ValueError:
-            continue
-        raise ValueError(f"accepted altered {key}")
+    if doc["header"]["schema"] == "origo.measurement/3":
+        reject(doc, lambda d: d["members"][0].update(reuseWaitPoint=d["members"][0]["producerPoint"]))
+        reject(doc, lambda d: d["members"][0]["sceneGraph"]["barriers"].update(base="0"))
+        reject(doc, lambda d: d["members"][0]["work"].update(frustumCulling=not d["header"]["requireWork"]))
+
+    def wrong_barrier(d):
+        definitions = d["header"]["definitions"]
+        item = next(c for c in d["members"][0]["counters"]
+                    if definitions[c["definition"]]["key"] == "graph.barriers")
+        item["value"] = str(number(item["value"]) + 1)
+
+    first = exact["members"][0]
+    reject(exact, wrong_barrier)
+    reject(exact, lambda d: d["members"][0].update(run="9007199254740992"))
+    reject(exact, lambda d: d["members"][0].update(operation=d["members"][1]["operation"]))
+    reject(exact, lambda d: d["members"][0].update(producerPoint=first["outputGraph"]["point"]))
+    reject(exact, lambda d: d["members"][0].update(revision=str(number(first["revision"]) + 1)))
+    reject(exact, lambda d: d["members"][0]["scopes"][0].update(self="9007199254740993"))
+    reject(exact, lambda d: d["members"][0]["sceneGraph"]["passes"][0].update(end=4))
+    reject(exact, lambda d: d["members"][0]["sceneGraph"].update(state="unsupported"))
+    reject(exact, lambda d: d["members"][0]["sceneGraph"].update(domain="0"))
+    reject(exact, lambda d: d["summary"].update(sceneAndWork=d["summary"]["sceneAndWork"] + 1))
+    reject(exact, lambda d: d["summary"].update(stop="deadline"))
+    reject(exact, lambda d: d["header"]["workload"].update(lastOutputPoint=0))
+    reject(exact, lambda d: d["header"]["workload"].update(event="viewer-window"))
+    reject(exact, lambda d: d["header"]["definitions"][0].update(producer="other"))
+    reject(exact, lambda d: d["header"]["definitions"][0].update(version=99))
+    reject(exact, lambda d: d["header"].pop("device"))
 
 
 def check_limits(base, env, root, args):
@@ -534,7 +1042,7 @@ def run(args, root):
                 (adapter.get("luid"), adapter.get("uuid"))), "wrong adapter")
         if not args.adapter and mode == "off":
             base += ["--adapter", adapter.get("luid") or adapter["uuid"]]
-        inspection, capacity = work_request(args.work, 25) if args.work != "none" else ("None", None)
+        inspection, capacity = work_request(args.work, COURTYARD_SECTIONS) if args.work != "none" else ("None", None)
         require(info["warmup"] == 2 and info["frames"] == info["composites"] == args.frames
                 and info["shot"] == "overview" and info["extent"] == [1920, 1080]
                 and (info["inspection"], info["capacity"]) == (inspection, capacity), "wrong workload")
@@ -550,7 +1058,7 @@ def run(args, root):
             run_id = number(doc["header"]["run"])
             require(run_id not in runs and doc["summary"]["success"], "reused run or incomplete report")
             runs.add(run_id)
-            require(doc["header"]["schema"] == "origo.measurement/2" and doc["header"]["host"] == "viewer"
+            require(doc["header"]["schema"] == "origo.measurement/3" and doc["header"]["host"] == "viewer"
                     and doc["header"]["device"] == device and doc["header"]["workload"] == info
                     and doc["header"]["mode"] == mode, "report belongs to another workload")
             doc["members"].reverse()

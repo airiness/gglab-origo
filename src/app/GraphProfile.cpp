@@ -30,50 +30,94 @@ namespace origo::app
             return p::TimingDetail::Off;
         }
 
-        bool Decode(p::GpuRecord& graph, const rg::GpuTimingResult& result)
+        p::GpuFailure Failure(rhi::RhiErrorKind error)
         {
+            using enum rhi::RhiErrorKind;
+            switch (error)
+            {
+            case Backend:
+                return p::GpuFailure::ReadBackend;
+            case InvalidUsage:
+                return p::GpuFailure::ReadInvalidUsage;
+            case DeviceLost:
+                return p::GpuFailure::ReadDeviceLost;
+            case ExecutionUnknown:
+                return p::GpuFailure::ReadExecutionUnknown;
+            case OutOfDescriptors:
+                return p::GpuFailure::ReadOutOfDescriptors;
+            }
+            std::terminate();
+        }
+
+        p::GpuFailure Failure(rhi::TimestampError error)
+        {
+            using enum rhi::TimestampError;
+            switch (error)
+            {
+            case InvalidClock:
+                return p::GpuFailure::DecodeInvalidClock;
+            case MismatchedRecording:
+                return p::GpuFailure::DecodeMismatchedRecording;
+            case InvalidRange:
+                return p::GpuFailure::DecodeInvalidRange;
+            case AmbiguousWrap:
+                return p::GpuFailure::DecodeAmbiguousWrap;
+            }
+            std::terminate();
+        }
+
+        void Decode(p::GpuRecord& graph, const rg::GpuTimingResult& result)
+        {
+            const auto& decision = result.plan.decision;
             if (result.recording.domain != graph.domain ||
                 result.recording.generation != graph.generation ||
-                result.recording.page != graph.page || result.plan.passes.size() != graph.count)
+                result.recording.page != graph.page || result.plan.passes.size() != graph.count ||
+                graph.count > graph.passes.size() ||
+                result.recording.count != 2 * (graph.count + 1) ||
+                Detail(decision.requested) != graph.requested ||
+                Detail(decision.actual) != graph.actual ||
+                static_cast<uint32_t>(decision.issue) != graph.issue)
             {
                 graph.state = State::InvalidIdentity;
-                return false;
+                return;
             }
             graph.state = State::ReadFailed;
             graph.upperBoundNs = result.upperBoundNs;
+            graph.stage = result.clock.stage == rhi::TimestampStage::AllCommands
+                              ? p::TimestampStage::AllCommands
+                          : result.clock.stage == rhi::TimestampStage::EndOfPipe
+                              ? p::TimestampStage::EndOfPipe
+                              : p::TimestampStage::Unknown;
             graph.ticksPerSecond = result.clock.ticksPerSecond;
             graph.nanosecondsPerTick = result.clock.nanosecondsPerTick;
             graph.validBits = result.clock.validBits;
             if (result.error)
             {
-                graph.issue = static_cast<uint32_t>(*result.error);
-                return false;
+                graph.failure = Failure(*result.error);
+                return;
             }
-            const auto interval =
-                [&](p::Interval& out, rg::TimingInterval indices, std::optional<rg::PassIndex> pass)
+            std::array<rhi::TimestampDelta, p::kMaxTimedPasses> bodies;
+            const auto total = result.MeasureAll(std::span(bodies).first(graph.count));
+            if (const auto* error = std::get_if<rhi::TimestampError>(&total))
             {
-                const auto measured = result.Measure(pass);
-                const auto* delta = std::get_if<rhi::TimestampDelta>(&measured);
-                if (!delta)
-                {
-                    return false;
-                }
-                out = {result.ticks[indices.begin], result.ticks[indices.end], delta->nanoseconds};
-                return true;
-            };
-            if (!interval(graph.graph, result.plan.graph, {}))
-            {
-                return false;
+                graph.failure = Failure(*error);
+                return;
             }
+            if (std::ranges::any_of(
+                    result.plan.passes, [&](const auto& pass)
+                    { return pass.name.size() >= graph.passes.front().name.size(); }))
+            {
+                graph.failure = p::GpuFailure::DecodeNameTooLong;
+                return;
+            }
+            graph.graph = {result.ticks.front(), result.ticks.back(),
+                           std::get<rhi::TimestampDelta>(total).nanoseconds};
             for (size_t i = 0; i < graph.count; ++i)
             {
                 const auto& source = result.plan.passes[i];
                 auto& pass = graph.passes[i];
-                if (source.name.size() >= pass.name.size() ||
-                    !interval(pass.body, source.body, source.pass))
-                {
-                    return false;
-                }
+                pass.body = {result.ticks[source.body.begin], result.ticks[source.body.end],
+                             bodies[i].nanoseconds};
                 std::ranges::copy(source.name, pass.name.begin());
                 pass.index = source.pass;
                 pass.kind = static_cast<uint32_t>(source.kind);
@@ -81,7 +125,6 @@ namespace origo::app
                 pass.occurrenceCount = source.occurrenceCount;
             }
             graph.state = State::Available;
-            return true;
         }
     }
 
@@ -139,7 +182,8 @@ namespace origo::app
             return;
         }
         const auto& token = decision.recording;
-        Require(token.count >= 2 && token.count <= kGraphMarkers, "Missing timestamp reservation");
+        Require(token.count >= 2 && token.count <= kGraphMarkers && token.count % 2 == 0,
+                "Missing timestamp reservation");
         graph.state = State::Pending;
         graph.page = token.page;
         graph.generation = token.generation;

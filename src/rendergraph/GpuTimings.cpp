@@ -88,36 +88,90 @@ namespace origo::rendergraph
             plan.graph = {0, 1 + kMarkersPerInterval * static_cast<uint32_t>(plan.passes.size())};
             return plan;
         }
+
+        using Measurement = std::variant<rhi::TimestampDelta, rhi::TimestampError>;
+
+        Measurement MeasureRecording(const GpuTimingResult& result, std::optional<PassIndex> pass,
+                                     std::span<rhi::TimestampDelta> bodies) noexcept
+        {
+            const auto& plan = result.plan;
+            const auto& recording = result.recording;
+            const auto& ticks = result.ticks;
+            if (result.error || !result.point || ticks.size() != recording.count ||
+                plan.MarkerCount() != recording.count || plan.graph.begin != 0 ||
+                recording.count < kMarkersPerInterval || recording.count % kMarkersPerInterval ||
+                plan.passes.size() != recording.count / kMarkersPerInterval - 1 ||
+                (plan.decision.actual == TimingMode::Graph && !plan.passes.empty()))
+            {
+                return rhi::TimestampError::InvalidRange;
+            }
+            const auto measure = [&](uint32_t begin, uint32_t end)
+            {
+                return rhi::MeasureTimestamps(result.clock, {recording, begin, ticks[begin]},
+                                              {recording, end, ticks[end]}, result.upperBoundNs);
+            };
+            const auto graph = measure(0, plan.graph.end);
+            const auto* total = std::get_if<rhi::TimestampDelta>(&graph);
+            if (!total)
+            {
+                return graph;
+            }
+            Measurement selected = rhi::TimestampError::InvalidRange;
+            uint64_t previous = 0;
+            for (size_t i = 0; i < plan.passes.size(); ++i)
+            {
+                const auto& item = plan.passes[i];
+                const auto begin = 1 + kMarkersPerInterval * static_cast<uint32_t>(i);
+                if (item.body.begin != begin || item.body.end != begin + 1 ||
+                    (i && item.pass <= plan.passes[i - 1].pass) ||
+                    (plan.decision.actual == TimingMode::All && item.pass != i))
+                {
+                    return rhi::TimestampError::InvalidRange;
+                }
+                // Compare exact offsets from the same origin, even across a counter wrap.
+                const auto offset = measure(0, begin);
+                const auto* start = std::get_if<rhi::TimestampDelta>(&offset);
+                if (!start)
+                {
+                    return offset;
+                }
+                const auto duration = measure(begin, begin + 1);
+                const auto* body = std::get_if<rhi::TimestampDelta>(&duration);
+                if (!body)
+                {
+                    return duration;
+                }
+                if (start->ticks < previous || start->ticks > total->ticks ||
+                    body->ticks > total->ticks - start->ticks)
+                {
+                    return rhi::TimestampError::InvalidRange;
+                }
+                previous = start->ticks + body->ticks;
+                if (!bodies.empty())
+                {
+                    bodies[i] = *body;
+                }
+                if (pass == item.pass)
+                {
+                    selected = duration;
+                }
+            }
+            return pass ? selected : graph;
+        }
     }
 
-    std::variant<rhi::TimestampDelta, rhi::TimestampError>
-    GpuTimingResult::Measure(std::optional<PassIndex> pass) const noexcept
+    Measurement GpuTimingResult::Measure(std::optional<PassIndex> pass) const noexcept
     {
-        if (error || !point || ticks.size() != recording.count ||
-            plan.MarkerCount() != recording.count || plan.graph.begin != 0 ||
-            recording.count < kMarkersPerInterval || recording.count % kMarkersPerInterval ||
-            plan.passes.size() != recording.count / kMarkersPerInterval - 1)
+        return MeasureRecording(*this, pass, {});
+    }
+
+    Measurement GpuTimingResult::MeasureAll(std::span<rhi::TimestampDelta> bodies) const noexcept
+    {
+        if (bodies.size() != plan.passes.size())
         {
             return rhi::TimestampError::InvalidRange;
         }
-        auto interval = plan.graph;
-        if (pass)
-        {
-            const auto it = std::ranges::lower_bound(plan.passes, *pass, {}, &TimedPass::pass);
-            if (it == plan.passes.end() || it->pass != *pass)
-            {
-                return rhi::TimestampError::InvalidRange;
-            }
-            interval = it->body;
-            const auto begin =
-                1 + kMarkersPerInterval * static_cast<uint32_t>(it - plan.passes.begin());
-            if (interval.begin != begin || interval.end != begin + 1)
-            {
-                return rhi::TimestampError::InvalidRange;
-            }
-        }
-        return rhi::MeasureTimestamps(clock, {recording, interval.begin, ticks[interval.begin]},
-                                      {recording, interval.end, ticks[interval.end]}, upperBoundNs);
+        return MeasureRecording(*this, {}, bodies);
     }
 
     GpuTimings::GpuTimings(rhi::Device& device, TimingBudget budget)

@@ -10,7 +10,7 @@ import sys
 import time
 
 from run_graph_overlay import SandboxWindow, check_layers, d3d12_evidence, environment
-from apps.viewer.tests.run_measurement import verify
+from apps.viewer.tests.run_measurement import verify, window_negatives
 
 
 def require(ok, reason):
@@ -150,6 +150,7 @@ class Driver:
         settled = self.event("settled")
         require(settled and not any(settled[k] for k in ("pending", "timings", "rejected")),
                 "unsettled profiler on close")
+        window_negatives(doc)
         operations = {r["operation"]: r for r in self.rows if r["event"] == "operation"}
         seen = set()
         switches = set()
@@ -185,7 +186,8 @@ class Driver:
         header, summary = report["header"], report["summary"]
         report["members"].reverse()
         verify(report)
-        require(header["host"] == "sandbox" and header["device"]["backend"] == backend
+        require(header["schema"] == "origo.measurement/3" and header["host"] == "sandbox"
+                and header["device"]["backend"] == backend
                 and header["anchor"] == "independent-graph" and int(header["run"]) == review["run"]
                 and header["mode"] == "all" and header["requireOutputTime"]
                 and header["workload"]["case"] == review["case"] and summary["stop"] == stop

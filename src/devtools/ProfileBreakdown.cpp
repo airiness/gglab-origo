@@ -54,14 +54,15 @@ namespace origo::devtools::detail
 
     std::optional<QueueBreakdown> AnalyzeQueue(const p::GpuRecord& gpu, bool byDuration)
     {
-        if (gpu.state != p::Availability::Available || gpu.count > gpu.passes.size())
+        if (gpu.state != p::Availability::Available || gpu.count > gpu.passes.size() ||
+            gpu.stage == p::TimestampStage::Unknown)
         {
             return {};
         }
         using Stage = rhi::TimestampStage;
         const rhi::TimestampCapabilities clock{
-            gpu.ticksPerSecond ? Stage::EndOfPipe : Stage::AllCommands, gpu.validBits,
-            gpu.nanosecondsPerTick, gpu.ticksPerSecond, gpu.domain};
+            gpu.stage == p::TimestampStage::EndOfPipe ? Stage::EndOfPipe : Stage::AllCommands,
+            gpu.validBits, gpu.nanosecondsPerTick, gpu.ticksPerSecond, gpu.domain};
         const rhi::TimestampRecording source{gpu.domain, gpu.page, gpu.generation,
                                              static_cast<uint32_t>(2 + 2 * gpu.count)};
         const auto offset = [&](uint64_t tick, uint32_t index) -> std::optional<uint64_t>

@@ -113,8 +113,12 @@ namespace origo::rendergraph
         std::vector<uint64_t> ticks;
         std::optional<rhi::RhiErrorKind> error;
 
+        // Even a single interval requires validating the full sequence of markers.
         [[nodiscard]] std::variant<rhi::TimestampDelta, rhi::TimestampError>
         Measure(std::optional<PassIndex> pass = {}) const noexcept;
+        // Supply one slot per planned pass in plan order. Only use the bodies on success.
+        [[nodiscard]] std::variant<rhi::TimestampDelta, rhi::TimestampError>
+        MeasureAll(std::span<rhi::TimestampDelta> bodies) const noexcept;
     };
 
     struct TimingBudget

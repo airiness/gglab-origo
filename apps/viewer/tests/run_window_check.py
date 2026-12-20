@@ -646,7 +646,7 @@ class Driver:
                 "unexpected timing request, color pairing or incomplete collection")
 
     def check_measurement(self, backend, cwd, output):
-        from run_measurement import verify
+        from run_measurement import verify, window_negatives
 
         self.wait("Viewer window", self.window.find)
         require(self.wait("device", lambda: self.event("device"))["backend"] == backend,
@@ -689,7 +689,7 @@ class Driver:
             header, summary = doc["header"], doc["summary"]
             doc["members"].reverse()
             verify(doc)
-            require(summary["stop"] == stop and header["host"] == "viewer"
+            require(header["schema"] == "origo.measurement/3" and summary["stop"] == stop and header["host"] == "viewer"
                     and header["workload"]["event"] == "viewer-window"
                     and header["device"]["backend"] == backend
                     and int(header["run"]) == receipt["run"]
@@ -816,6 +816,7 @@ class Driver:
         warmup = self.event("window-profile", match=lambda e: e["operation"] == receipt["firstWarmup"])
         require(warmup and warmup["sequence"] == request["sequence"] + 1,
                 "first warm-up was not the next complete operation")
+        window_negatives(doc)
 
     def check_profiler(self, backend):
         self.wait("Viewer window", self.window.find)

@@ -71,8 +71,10 @@ namespace
         gpu.page = 1;
         gpu.generation = 4;
         gpu.domain = 9;
+        gpu.stage = p::TimestampStage::AllCommands;
         gpu.validBits = 8;
         gpu.nanosecondsPerTick = 2;
+        gpu.ticksPerSecond = 1; // Inactive, would put one tick outside the host bound.
         gpu.upperBoundNs = 400;
         gpu.graph = {100, 190, 180};
         gpu.count = 2;
@@ -124,6 +126,13 @@ namespace
         Require(AnalyzeQueue(gpu, false).value().ticks == 0, "Lost a zero interval");
         gpu.nanosecondsPerTick = 0;
         Require(!AnalyzeQueue(gpu, false), "Invalid clock was accepted");
+        gpu.stage = p::TimestampStage::EndOfPipe;
+        gpu.ticksPerSecond = 1'000'000'000;
+        gpu.nanosecondsPerTick = 1000;
+        gpu.graph.end = kLarge + 2;
+        Require(AnalyzeQueue(gpu, false).value().ticks == 2, "Ignored the end-of-pipe stage");
+        gpu.stage = p::TimestampStage::Unknown;
+        Require(!AnalyzeQueue(gpu, false), "Guessed a missing timestamp stage");
     }
 
     void CheckPins()

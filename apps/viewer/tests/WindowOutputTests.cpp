@@ -8,6 +8,7 @@
 #if ORIGO_VIEWER_PROFILING
 #include "../ViewerProfile.h"
 #include "../WindowTiming.h"
+#include <origo/app/GraphProfile.h>
 #endif
 
 #include <origo/core/Bytes.h>
@@ -926,6 +927,7 @@ namespace origo::viewer
                 {
                     run.fixture.Complete(*first.output.point);
                 }
+                run.profile->BeforeWindowPoll();
                 static_cast<void>(timing.Poll(
                     [&]
                     {
@@ -966,7 +968,28 @@ namespace origo::viewer
                         host.eventWait.calls == 3 && host.eventWait.nanoseconds == 33,
                     "Host time lost a retry, counted a query as a wait or moved the start");
 
+            Require(run.session->Close().canDestroy, "Host timing left a submission outstanding");
+            const auto visits = [&](const profiling::Sample& sample)
+            {
+                for (const auto& counter : std::span(sample.counters).first(sample.counterCount))
+                {
+                    const auto& definition = records.Definitions()[counter.definition].metadata;
+                    if (definition.key == "work.releaseReferenceVisits")
+                    {
+                        return std::get<uint64_t>(counter.value);
+                    }
+                }
+                throw std::runtime_error("Missing reference visits");
+            };
+            // The first publication replaces nothing. The second retires the first use
+            // during Poll and replaces its publication during Submit.
+            Require(visits(*records.Find(selected)) == 0 && visits(row) == 2 * kCourtyardInstances,
+                    "Repeated blocked polls lost or repeated the previous submission's releases");
+            run.profile->BeforeWindowPoll();
             run.profile->Select("off");
+            run.profile->BeforeWindowPoll();
+            Require(run.scene.GetScene().BeginWorkCounts() && run.scene.GetScene().EndWorkCounts(),
+                    "Stopping between poll and submission left scene counters active");
             timing.Enable(run.profile->Enabled());
             const auto reads = clock.reads;
             size_t polls = 0, retries = 0, checks = 0, events = 0;
@@ -981,8 +1004,83 @@ namespace origo::viewer
             const auto resumed = timing.Start();
             Require(resumed && !resumed->intervalNs && !resumed->frameCheck.calls &&
                         !resumed->poll.calls && !resumed->eventWait.calls &&
-                        !resumed->presentRetry.calls && run.session->Close().canDestroy,
+                        !resumed->presentRetry.calls,
                     "Host time crossed a disabled interval");
+        }
+
+        void CheckTimingDelivery(const render::SceneShaderArtifacts& shaders)
+        {
+            namespace p = profiling;
+            namespace rg = rendergraph;
+            ObservationSequence run(shaders);
+            const auto frame = run.Submit(CourtyardShot::Overview, Status::Submitted);
+            run.fixture.Complete(*frame.output.point);
+            run.Poll();
+            constexpr size_t kBytes = 1024 * 1024;
+            p::History history(1, 1, {1, 1, 1, 4, kBytes, kBytes, 16});
+            p::Sample sample;
+            sample.key = {1, 1, 1};
+            auto& graph = sample.sceneGraph;
+            graph.id = {2, 3, frame.receipt.point.GetValue(), 1, 1};
+            graph.state = p::Availability::Pending;
+            graph.requested = graph.actual = p::TimingDetail::All;
+            graph.domain = graph.page = graph.generation = graph.count = 1;
+            rg::GpuTimingResult result;
+            result.key = {1, 1, 2, 3};
+            result.point = frame.receipt.point;
+            result.recording = {1, 1, 1, 4};
+            result.clock = {rhi::TimestampStage::EndOfPipe, 8, 2, 1'000'000'000, 1};
+            result.upperBoundNs = 100;
+            result.plan.decision = {rg::TimingMode::All, rg::TimingMode::All};
+            result.plan.graph = {0, 3};
+            result.plan.passes.push_back({0, "body", 0, rg::PassKind::Graphics, {1, 2}, 1});
+            result.ticks = {250, 251, 6, 5};
+            const auto deliver = [&]() -> const p::GpuRecord&
+            {
+                const auto handle = history.Append(sample).value();
+                Require(app::DeliverTiming(history, handle, run.queue, result, 1, 100) &&
+                            !history.Pending(),
+                        "Failed to settle a timing");
+                return history.Find(handle)->sceneGraph;
+            };
+            const auto& invalid = deliver();
+            Require(invalid.state == p::Availability::ReadFailed &&
+                        invalid.failure == p::GpuFailure::DecodeInvalidRange &&
+                        !invalid.graph.nanoseconds && !invalid.passes.front().body.nanoseconds,
+                    "Out-of-graph body reached history as a measurement");
+            ++sample.key.operation;
+            ++result.key.operation;
+            result.ticks[2] = 5;
+            const auto& valid = deliver();
+            Require(valid.state == p::Availability::Available &&
+                        valid.stage == p::TimestampStage::EndOfPipe &&
+                        valid.graph.nanoseconds == 11,
+                    "Lost the recorded clock stage");
+            ++sample.key.operation;
+            ++result.key.operation;
+            result.plan.decision.requested = rg::TimingMode::Selected;
+            const auto& wrong = deliver();
+            Require(wrong.state == p::Availability::InvalidIdentity &&
+                        wrong.failure == p::GpuFailure::None && !wrong.graph.nanoseconds,
+                    "Delivered a timing for another admission decision");
+            ++sample.key.operation;
+            ++result.key.operation;
+            graph.requested = p::TimingDetail::Selected;
+            graph.actual = p::TimingDetail::Graph;
+            graph.count = 0;
+            graph.issue = static_cast<uint32_t>(rg::TimingIssue::MissingPass);
+            result.plan.decision = {rg::TimingMode::Selected, rg::TimingMode::Graph,
+                                    rg::TimingIssue::MissingPass};
+            result.plan.passes.clear();
+            result.plan.graph.end = 1;
+            result.recording.count = 2;
+            result.ticks.clear();
+            result.error = rhi::RhiErrorKind::Backend;
+            const auto& failed = deliver();
+            Require(failed.state == p::Availability::ReadFailed && failed.issue == graph.issue &&
+                        failed.failure == p::GpuFailure::ReadBackend &&
+                        run.session->Close().canDestroy,
+                    "Read failure overwrote the fallback decision");
         }
 
         void CheckReaderIsolation(const render::SceneShaderArtifacts& shaders)
@@ -1242,6 +1340,10 @@ namespace origo::viewer
             const auto& records = run.profile->Records();
             const auto& item = *records.Find(records.At(0));
             Require(!records.Pending() && item.work.state == profiling::Availability::ReadFailed &&
+                        item.sceneGraph.state == profiling::Availability::ReadFailed &&
+                        item.sceneGraph.failure == profiling::GpuFailure::ReadDeviceLost &&
+                        !item.sceneGraph.issue && item.sceneGraph.generation &&
+                        item.sceneGraph.stage == profiling::TimestampStage::AllCommands &&
                         item.attempt == profiling::Attempt::Submitted &&
                         item.outputGraph.id.point == frame.output.point->GetValue(),
                     "Terminal observation failure revoked a queued submission");
@@ -1592,6 +1694,7 @@ try
     origo::viewer::CheckFailedPresentRetry(shaders.GetArtifacts());
     origo::viewer::CheckHostTiming(shaders.GetArtifacts());
     origo::viewer::CheckReaderIsolation(shaders.GetArtifacts());
+    origo::viewer::CheckTimingDelivery(shaders.GetArtifacts());
     origo::viewer::CheckIndependentBudgets(shaders.GetArtifacts());
 #endif
     origo::viewer::CheckPresentOnClose(shaders.GetArtifacts());

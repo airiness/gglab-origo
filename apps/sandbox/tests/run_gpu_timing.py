@@ -31,17 +31,16 @@ def check_timing(sample, names, backend):
         period = 1e9 / sample["ticksPerSecond"]
     require(period > 0 and 0 <= sample["upperBoundNs"] < period * (1 << bits), "ambiguous clock")
 
-    def duration(first, last):
-        return ((ticks[last] - ticks[first]) % (1 << bits)) * period
-
-    graph = duration(0, -1)
+    offsets = [(tick - ticks[0]) % (1 << bits) for tick in ticks]
+    require(all(a <= b for a, b in zip(offsets, offsets[1:])), "misordered GPU intervals")
+    graph = offsets[-1] * period
     require(math.isclose(sample["graphNanoseconds"], graph)
             and graph <= sample["upperBoundNs"] + period, "incorrect graph interval")
     require([item["name"] for item in sample["passes"]] == names, "unexpected pass selection")
     for i, item in enumerate(sample["passes"]):
         first = 1 + 2 * i
         require((item["pass"], item["begin"], item["end"]) == (i, first, first + 1)
-                and math.isclose(item["nanoseconds"], duration(first, first + 1))
+                and math.isclose(item["nanoseconds"], (offsets[first + 1] - offsets[first]) * period)
                 and item["nanoseconds"] <= graph, "incorrect pass interval")
 
 

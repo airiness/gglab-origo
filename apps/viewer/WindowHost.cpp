@@ -63,6 +63,42 @@ namespace origo::viewer
             return "unknown";
         }
 
+#if ORIGO_VIEWER_PROFILING
+        const char* TimingStatus(const profiling::GpuRecord& graph)
+        {
+            using State = profiling::Availability;
+            switch (graph.state)
+            {
+            case State::Pending:
+                return "pending";
+            case State::Available:
+                return "timed";
+            case State::InvalidIdentity:
+                return "invalid identity";
+            case State::ReadFailed:
+                return profiling::GpuFailureName(graph.failure);
+            case State::Unsupported:
+                return "unsupported";
+            case State::BudgetFull:
+                return "budget full";
+            case State::Rejected:
+                switch (static_cast<rg::TimingIssue>(graph.issue))
+                {
+                case rg::TimingIssue::MissingPass:
+                    return "missing pass";
+                case rg::TimingIssue::LimitExceeded:
+                    return "limit exceeded";
+                case rg::TimingIssue::AllocationFailed:
+                    return "allocation failed";
+                default:
+                    return "unavailable";
+                }
+            default:
+                return "not timed";
+            }
+        }
+#endif
+
         ViewerScene CreateWindowScene(const ViewOptions& options)
         {
             if (!options.courtyard)
@@ -319,6 +355,10 @@ namespace origo::viewer
                     m_PendingRecording.reset();
                 }
                 m_Timing.Enable(m_Profile && m_Profile->Enabled());
+                if (!defer && m_Profile)
+                {
+                    m_Profile->BeforeWindowPoll();
+                }
                 const auto pending =
                     defer ? render::SceneSettlement{} : m_Timing.Poll([this] { return Poll(); });
 #else
@@ -870,17 +910,7 @@ namespace origo::viewer
                         const auto describe =
                             [](const char* label, const profiling::GpuRecord& graph)
                         {
-                            using Issue = rg::TimingIssue;
-                            const auto issue = static_cast<Issue>(graph.issue);
-                            ImGui::Text("%s: %s, %zu passes", label,
-                                        issue == Issue::MissingPass        ? "missing pass"
-                                        : issue == Issue::Unsupported      ? "unsupported"
-                                        : issue == Issue::Busy             ? "budget full"
-                                        : issue == Issue::LimitExceeded    ? "limit exceeded"
-                                        : issue == Issue::AllocationFailed ? "allocation failed"
-                                        : issue != Issue::None             ? "unavailable"
-                                        : graph.generation                 ? "timed"
-                                                                           : "not timed",
+                            ImGui::Text("%s: %s, %zu passes", label, TimingStatus(graph),
                                         graph.count);
                         };
                         describe("Scene", latest.sceneGraph);

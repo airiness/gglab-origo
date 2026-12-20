@@ -148,6 +148,8 @@ namespace origo::viewer
 
         // Version 2 counts visits at the actual loop or RHI call, including partial work.
         constexpr uint32_t kObservedWorkVersion = 2;
+        // Include reclamation by polls preceding a window operation.
+        constexpr uint32_t kPollWorkVersion = 2;
 
         // One fixed projection per fact. Never walk geometry or graph snapshots to fill a counter.
         constexpr Metric kMetrics[]{
@@ -163,7 +165,8 @@ namespace origo::viewer
             {"work.rasterSections", "work", "raster section visits",
              Work<&WorkCounts::rasterSections>, Measure::Items, "render", kObservedWorkVersion},
             {"work.findVisits", "work", "find visits", Work<&WorkCounts::findVisits>},
-            {"work.mergeVisits", "work", "merge visits", Work<&WorkCounts::mergeVisits>},
+            {"work.mergeVisits", "work", "merge visits including poll",
+             Work<&WorkCounts::mergeVisits>, Measure::Items, "render", kPollWorkVersion},
             {"work.statsVisits", "work", "stats visits", Work<&WorkCounts::statsVisits>},
             {"work.sectionVisits", "work", "section visits", Work<&WorkCounts::sectionVisits>},
             {"work.overrideChecks", "work", "override checks", Work<&WorkCounts::overrideChecks>},
@@ -173,10 +176,10 @@ namespace origo::viewer
             {"work.resizes", "work", "resizes", Work<&WorkCounts::resizes>},
             {"work.releases", "work", "releases", Work<&WorkCounts::releases>},
             {"work.retiredEntries", "work", "retired entries", Work<&WorkCounts::retiredEntries>},
-            {"work.reclaimedEntries", "work", "reclaimed entries",
-             Work<&WorkCounts::reclaimedEntries>},
-            {"work.releaseReferenceVisits", "work", "release reference visits",
-             Work<&WorkCounts::releaseReferenceVisits>},
+            {"work.reclaimedEntries", "work", "reclaimed entries including poll",
+             Work<&WorkCounts::reclaimedEntries>, Measure::Items, "render", kPollWorkVersion},
+            {"work.releaseReferenceVisits", "work", "release reference visits including poll",
+             Work<&WorkCounts::releaseReferenceVisits>, Measure::Items, "render", kPollWorkVersion},
             {"work.editAttempts", "work", "edit attempts", Work<&WorkCounts::editAttempts>},
             {"work.failedEdits", "work", "failed edits", Work<&WorkCounts::failedEdits>},
             {"work.requestedEntries", "work", "requested entries",
@@ -282,6 +285,19 @@ namespace origo::viewer
         }
 
         prof::Session session;
+        render::RenderScene* pollScene = nullptr;
+
+        void DiscardPollWork() noexcept
+        {
+            if (pollScene)
+            {
+                static_cast<void>(pollScene->EndWorkCounts());
+                pollScene = nullptr;
+            }
+        }
+
+        ~Measurements() { DiscardPollWork(); }
+
         rg::CommandCounts graphCommands;
         rg::CommandCounts outputCommands;
         prof::Dictionary& definitions = session.Definitions();
@@ -392,7 +408,15 @@ namespace origo::viewer
             }
             if (cpu.CountersEnabled())
             {
-                core::Require(scene.BeginWorkCounts(), "scene counts already active");
+                if (ids.pollScene)
+                {
+                    core::Require(ids.pollScene == &scene, "Poll counts belong to another scene");
+                    m_Measurements->pollScene = nullptr;
+                }
+                else
+                {
+                    core::Require(scene.BeginWorkCounts(), "scene counts already active");
+                }
                 m_Scene->graph.commands = &m_Measurements->graphCommands;
                 m_Output->commands = &m_Measurements->outputCommands;
             }
@@ -403,7 +427,19 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
     void OffscreenProfile::SelectCpu(profiling::Sampling sampling)
     {
+        m_Measurements->DiscardPollWork();
         m_Measurements->session.Select(sampling);
+    }
+
+    void OffscreenProfile::CountPollWork(render::RenderScene& scene)
+    {
+        auto& pending = m_Measurements->pollScene;
+        if (!pending)
+        {
+            core::Require(scene.BeginWorkCounts(), "scene counts already active");
+            pending = &scene;
+        }
+        core::Require(pending == &scene, "Poll counts belong to another scene");
     }
 
     std::span<const profiling::Entry> OffscreenProfile::Definitions() const

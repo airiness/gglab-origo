@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <format>
 #include <iostream>
 #include <utility>
@@ -367,7 +368,8 @@ namespace origo::sandbox
         rendergraph::TransientPool pool(device);
         rendergraph::ImportedResource readbackState(buffer);
         using rendergraph::TimingMode;
-        constexpr uint32_t kTriangleMarkers = 2 * (1 + 2); // Graph, draw and readback.
+        constexpr uint32_t kTrianglePasses = 2; // Draw and readback.
+        constexpr uint32_t kTriangleMarkers = 2 * (1 + kTrianglePasses);
         rendergraph::GpuTimings timings(
             device, {1, kTriangleMarkers, kTriangleMarkers * sizeof(uint64_t), 1});
         const std::array targets{rendergraph::TimingTarget{"DrawTriangle"}};
@@ -426,7 +428,14 @@ namespace origo::sandbox
                     ReportCaptureError({"collect GPU timings", "missing submission result"}, i);
                     return ExitCode::Failure;
                 }
-                const auto graph = sample->Measure();
+                std::array<rhi::TimestampDelta, kTrianglePasses> bodies;
+                const auto count = sample->plan.passes.size();
+                if (count > bodies.size())
+                {
+                    ReportCaptureError({"measure graph", "unexpected pass count"}, i);
+                    return ExitCode::Failure;
+                }
+                const auto graph = sample->MeasureAll(std::span(bodies).first(count));
                 const auto* delta = std::get_if<rhi::TimestampDelta>(&graph);
                 if (!delta)
                 {
@@ -434,20 +443,14 @@ namespace origo::sandbox
                     return ExitCode::Failure;
                 }
                 Json passes = Json::array();
-                for (const auto& pass : sample->plan.passes)
+                for (size_t j = 0; j < count; ++j)
                 {
-                    const auto body = sample->Measure(pass.pass);
-                    const auto* duration = std::get_if<rhi::TimestampDelta>(&body);
-                    if (!duration)
-                    {
-                        ReportCaptureError({"measure pass", "invalid interval"}, i);
-                        return ExitCode::Failure;
-                    }
+                    const auto& pass = sample->plan.passes[j];
                     passes.push_back({{"pass", pass.pass},
                                       {"name", pass.name},
                                       {"begin", pass.body.begin},
                                       {"end", pass.body.end},
-                                      {"nanoseconds", duration->nanoseconds}});
+                                      {"nanoseconds", bodies[j].nanoseconds}});
                 }
                 PrintCaptureRecord(
                     {{"type", "gpuTiming"},

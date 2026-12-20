@@ -145,9 +145,13 @@ original operation, including across case changes and presentation retries.
 Use **Measure** to collect up to 300 members by operation, independent graph or output.
 Switching cases seals a partial report. Clear's automatic red-to-cyan transition
 stays in the same case. Select a percentile to inspect the frozen member and use
-**Export JSON** to write a new `origo.measurement/2` file. In Sandbox reports
+**Export JSON** to write a new `origo.measurement/3` file. In Sandbox reports
 `sceneGraph` and `sceneNs` describe the independent graph. There is no scene
-sequence or geometry work sample.
+sequence or geometry work sample. Each timed graph records its clock stage and
+keeps admission (`issue`) separate from read or decode errors (`failure`).
+Use `python -B apps/viewer/tests/run_measurement.py --report <file.json>` to
+check the frozen members and ranks offline. The reader also accepts v2 reports.
+A valid partial report returns a nonzero exit status.
 
 Run the automated desktop check with a new output directory per run. Repeat with
 `--backend d3d12` and use `--adapter` to select a specific device.

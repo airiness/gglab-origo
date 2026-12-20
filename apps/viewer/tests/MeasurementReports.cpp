@@ -3,6 +3,7 @@
 #include <origo/profiling/MeasurementSummary.h>
 
 #include <iostream>
+#include <limits>
 #include <nlohmann/json.hpp>
 
 namespace
@@ -28,8 +29,10 @@ namespace
         result.page = 1;
         result.domain = 1;
         result.generation = step;
+        result.stage = TimestampStage::AllCommands;
         result.validBits = 8;
         result.nanosecondsPerTick = 1;
+        result.ticksPerSecond = 1;
         result.upperBoundNs = 128;
         result.graph = {251, (251 + ticks) % 256, static_cast<double>(ticks)};
         return result;
@@ -57,14 +60,87 @@ namespace
         sample.presentation = presentation;
     }
 
-    void Write(const std::filesystem::path& file, const MeasurementWindow& window, bool expected)
+    void Write(const std::filesystem::path& file, const MeasurementWindow& window, bool expected,
+               std::string_view mode = "graph")
     {
         const nlohmann::json device{{"backend", "controlled"}};
         const nlohmann::json workload{{"event", "controlled"}};
-        const origo::app::MeasurementSource source{"fixture", "graph",    device,
+        const origo::app::MeasurementSource source{"fixture", mode,       device,
                                                    workload,  kBytes * 2, 10};
         Require(origo::app::WriteMeasurementReport(file, window, source) == expected,
                 "Unexpected export verdict");
+    }
+
+    void CheckPayload(const std::filesystem::path& directory)
+    {
+        constexpr Entry entries[]{{{"fixture", "operation", 1, Kind::Scope, "tick", "Operation",
+                                    "operation", "clock", Aggregation::Distribution, "sampled"},
+                                   ValueType::Ticks},
+                                  {{"fixture", "items", 1, Kind::Count, "items", "Count",
+                                    "operation", "fixture", Aggregation::Sum, "sampled"},
+                                   ValueType::Unsigned},
+                                  {{"fixture", "delta", 1, Kind::Gauge, "items", "Change",
+                                    "operation", "fixture", Aggregation::Last, "sampled"},
+                                   ValueType::Signed},
+                                  {{"fixture", "ratio", 1, Kind::Gauge, "ratio", "Ratio",
+                                    "operation", "fixture", Aggregation::Peak, "sampled"},
+                                   ValueType::Real},
+                                  {{"fixture", "ready", 1, Kind::Flag, "bool", "Ready", "operation",
+                                    "fixture", Aggregation::Raw, "sampled"},
+                                   ValueType::Boolean}};
+        History history(kRun, 1, kBudget, entries);
+        MeasurementWindow window(history, {2, 0, 2, 10});
+        auto sample = Member(1);
+        sample.sampling = {true, true};
+        sample.ticksPerSecond = 1'000'000'000;
+        sample.scopeCount = 3;
+        sample.diagnostics.clockReads = 6;
+        sample.scopes[0] = {0, kNoScope, 101, 150, 25};
+        sample.scopes[1] = {0, 0, 105, 115};
+        sample.scopes[2] = {0, 0, 120, 135};
+        sample.counterCount = 7;
+        sample.counters[0] = {1, kNoScope, UINT64_MAX};
+        sample.counters[1] = {2, 0, int64_t{-7}};
+        sample.counters[2] = {3, 0, 1.25};
+        sample.counters[3] = {4, 0, true};
+        sample.counters[4] = {1, 1, Unavailable::Overflow};
+        sample.counters[5] = {3, 1, Unavailable::Missing};
+        sample.counters[6] = {2, 2, INT64_MIN};
+        sample.host = HostTiming{100, 50, {2, 10}, {1, 4}, {2, 3}, 1, {1, 12}, {2, 5}};
+        sample.reuseWaitPoint = 17;
+        sample.sceneGraph.barriers = GpuRecord::BarrierTotals{4, 5, 5};
+        sample.sceneGraph.stage = TimestampStage::EndOfPipe;
+        sample.sceneGraph.nanosecondsPerTick = 2;
+        sample.sceneGraph.ticksPerSecond = 1'000'000'000;
+        window.Observe(history.Append(sample).value());
+        auto failed = Member(2);
+        failed.sceneGraph.state = Availability::ReadFailed;
+        failed.sceneGraph.failure = GpuFailure::ReadBackend;
+        failed.valid = false;
+        failed.sampling = {true, true};
+        failed.ticksPerSecond = sample.ticksPerSecond;
+        failed.diagnostics = {2, 1, 2, 1, 0, true};
+        window.Observe(history.Append(failed).value());
+        Require(window.Collect(2), "Payload window did not settle");
+        Write(directory / "payload.json", window, false);
+
+        // A JSON library may silently encode a non-finite double as null.
+        MeasurementWindow invalid(history, {1, 0, 1, 10});
+        sample.key.operation = Member(3).key.operation;
+        sample.counters[2].value = std::numeric_limits<double>::infinity();
+        invalid.Observe(history.Append(sample).value());
+        Require(invalid.Collect(3), "Invalid counter window did not settle");
+        const auto path = directory / "nonfinite.json";
+        try
+        {
+            Write(path, invalid, true);
+        }
+        catch (const std::runtime_error&)
+        {
+            Require(!std::filesystem::exists(path), "Published an invalid measurement");
+            return;
+        }
+        throw std::runtime_error("Non-finite counter was serialized");
     }
 
     void CheckCoverage(const std::filesystem::path& directory)
@@ -76,7 +152,11 @@ namespace
             auto sample = Member(step);
             if (step == 2 || step == 3)
             {
+                sample.sceneGraph.page = sample.sceneGraph.generation = sample.sceneGraph.domain =
+                    0;
+                sample.sceneGraph.collected = sample.sceneGraph.collectedNs = 0;
                 sample.sceneGraph.state = Availability::Unsupported;
+                sample.sceneGraph.issue = 1;
                 sample.sceneGraph.actual = TimingDetail::Off;
             }
             if (step >= 3 && step <= 7)
@@ -102,6 +182,8 @@ namespace
         MeasurementWindow window(history, {2, 0, 3, 10, Anchor::Output, false, true});
         window.Observe(history.Append(Member(1)).value());
         auto first = Member(2);
+        first.sceneGraph.page = first.sceneGraph.generation = first.sceneGraph.domain = 0;
+        first.sceneGraph.collected = first.sceneGraph.collectedNs = 0;
         first.sceneGraph.state = Availability::NotSelected;
         first.sceneGraph.requested = first.sceneGraph.actual = TimingDetail::Off;
         AddOutput(first, Presentation::Suboptimal);
@@ -132,7 +214,7 @@ namespace
         graph.passes[0] = {{'A'}, 7, 1, 0, {252, 2, 6}, 2};
         window.Observe(history.Append(sample).value());
         Require(window.Collect(2), "Independent submission did not seal");
-        Write(directory / "independent.json", window, true);
+        Write(directory / "independent.json", window, true, "selected");
     }
 
     // Export the same members at two cutoffs. Both windows consume the original handles.
@@ -163,21 +245,26 @@ namespace
         tb.page = b.sceneGraph.page = 3;
         ta.collected = tb.collected = 5;
         a.sceneGraph.state = b.sceneGraph.state = Availability::Pending;
+        a.sceneGraph.collected = a.sceneGraph.collectedNs = 0;
+        b.sceneGraph.collected = b.sceneGraph.collectedNs = 0;
         a.work.state = b.work.state = Availability::Pending;
         const auto first = publish(a);
         const auto second = publish(b);
 
         auto c = Member(3);
+        c.sceneGraph.page = 4; // Both earlier pages are still pending.
         c.revision = a.revision;
         c.work.state = Availability::BudgetFull;
         AddOutput(c, Presentation::OutOfDate);
         publish(c);
         auto cancelled = Member(4);
+        cancelled.sceneGraph.page = c.sceneGraph.page;
         cancelled.outputGraph.attempt = Attempt::Rejected;
         cancelled.outputGraph.state = Availability::Rejected;
         cancelled.valid = false;
         publish(cancelled);
         auto invalid = Member(5);
+        invalid.sceneGraph.page = c.sceneGraph.page;
         invalid.detailed = true;
         invalid.work = {Availability::FailedValidation, 5, 9, 9, 25, 8, 17, 1, true};
         invalid.work.collectedNs = 110;
@@ -227,6 +314,7 @@ try
 {
     Require(argc == 2, "Expected a fresh output directory");
     const std::filesystem::path directory(argv[1]);
+    CheckPayload(directory);
     CheckCoverage(directory);
     CheckOutput(directory);
     CheckIndependent(directory);

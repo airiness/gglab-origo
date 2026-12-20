@@ -34,6 +34,7 @@ namespace origo::viewer
         [[nodiscard]] const ViewerRecording& Recording() const { return m_Recording; }
         [[nodiscard]] uint64_t Version() const { return m_Version; }
         [[nodiscard]] bool Enabled() const noexcept { return m_Enabled; }
+        void BeforeWindowPoll();
         void Begin(std::optional<profiling::HostTiming> host = {});
         void Submitted(const render::SceneViewReceipt& frame, const render::SceneViewDesc& view,
                        const std::optional<render::GeometryWorkRequest>& request);

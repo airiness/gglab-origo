@@ -90,13 +90,14 @@ namespace
         const auto& expected = doc.at("summary");
         auto& members = doc.at("members");
         const auto count = members.size();
-        Require(h.at("schema") == "origo.measurement/2" &&
-                    h.at("workload").at("event") == "courtyard-benchmark" &&
-                    h.at("anchor") == "scene-submission" && h.at("target") == count && count &&
-                    count <= 300 && h.at("requireSceneTime") == true &&
-                    h.at("requireOutputTime") == true && h.at("requireWork") == true &&
-                    expected.at("success") == true,
-                "Expected a complete timed courtyard report with work");
+        Require(
+            (h.at("schema") == "origo.measurement/2" || h.at("schema") == "origo.measurement/3") &&
+                h.at("workload").at("event") == "courtyard-benchmark" &&
+                h.at("anchor") == "scene-submission" && h.at("target") == count && count &&
+                count <= 300 && h.at("requireSceneTime") == true &&
+                h.at("requireOutputTime") == true && h.at("requireWork") == true &&
+                expected.at("success") == true,
+            "Expected a complete timed courtyard report with work");
         std::sort(members.begin(), members.end(), [](const Json& a, const Json& b)
                   { return Number(a.at("operation")) < Number(b.at("operation")); });
         const p::Cursor cutoff{Number(h.at("run")), Number(h.at("dictionary")),

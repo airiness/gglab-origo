@@ -3,8 +3,11 @@
 #include <origo/core/Require.h>
 #include <origo/profiling/MeasurementSummary.h>
 
+#include <cmath>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <type_traits>
+#include <variant>
 
 namespace origo::app
 {
@@ -164,14 +167,143 @@ namespace origo::app
             std::terminate();
         }
 
+        const char* Name(p::Kind kind)
+        {
+            using enum p::Kind;
+            switch (kind)
+            {
+            case Scope:
+                return "scope";
+            case Count:
+                return "count";
+            case Gauge:
+                return "gauge";
+            case Flag:
+                return "flag";
+            }
+            std::terminate();
+        }
+
+        const char* Name(p::ValueType type)
+        {
+            using enum p::ValueType;
+            switch (type)
+            {
+            case Ticks:
+                return "ticks";
+            case Unsigned:
+                return "uint64";
+            case Signed:
+                return "int64";
+            case Real:
+                return "double";
+            case Boolean:
+                return "bool";
+            }
+            std::terminate();
+        }
+
+        const char* Name(p::Aggregation aggregation)
+        {
+            using enum p::Aggregation;
+            switch (aggregation)
+            {
+            case Distribution:
+                return "distribution";
+            case Sum:
+                return "sum";
+            case Last:
+                return "last";
+            case Peak:
+                return "peak";
+            case Raw:
+                return "raw";
+            }
+            std::terminate();
+        }
+
+        const char* Name(p::TimestampStage stage)
+        {
+            using enum p::TimestampStage;
+            switch (stage)
+            {
+            case Unknown:
+                return "unknown";
+            case AllCommands:
+                return "all-commands";
+            case EndOfPipe:
+                return "end-of-pipe";
+            }
+            std::terminate();
+        }
+
+        Json Counter(const p::CounterRecord& counter)
+        {
+            Json record{{"definition", counter.definition}, {"scope", counter.scope}};
+            std::visit(
+                [&](auto value)
+                {
+                    using T = decltype(value);
+                    if constexpr (std::is_same_v<T, p::Unavailable>)
+                    {
+                        record["unavailable"] =
+                            value == p::Unavailable::Overflow ? "overflow" : "missing";
+                    }
+                    else if constexpr (std::is_same_v<T, int64_t> || std::is_same_v<T, uint64_t>)
+                    {
+                        record["value"] = std::to_string(value);
+                    }
+                    else
+                    {
+                        if constexpr (std::is_same_v<T, double>)
+                        {
+                            core::Require(std::isfinite(value), "Non-finite measurement counter");
+                        }
+                        record["value"] = value;
+                    }
+                },
+                counter.value);
+            return record;
+        }
+
         Json Graph(const p::GpuRecord& graph)
         {
             const auto& id = graph.id;
-            Json record{{"device", Number(id.device)},    {"queue", id.queue},
-                        {"graph", Number(id.graph)},      {"submission", Number(id.submission)},
-                        {"point", Number(id.point)},      {"state", Status(graph.state)},
-                        {"attempt", Name(graph.attempt)}, {"requested", Name(graph.requested)},
-                        {"actual", Name(graph.actual)},   {"issue", graph.issue}};
+            Json record{{"device", Number(id.device)},
+                        {"queue", id.queue},
+                        {"graph", Number(id.graph)},
+                        {"submission", Number(id.submission)},
+                        {"point", Number(id.point)},
+                        {"state", Status(graph.state)},
+                        {"attempt", Name(graph.attempt)},
+                        {"requested", Name(graph.requested)},
+                        {"actual", Name(graph.actual)},
+                        {"issue", graph.issue},
+                        {"failure", p::GpuFailureName(graph.failure)},
+                        {"collected", Number(graph.collected)},
+                        {"collectedNs", Number(graph.collectedNs)}};
+            if (graph.barriers)
+            {
+                const auto& b = *graph.barriers;
+                record["barriers"] = {{"base", Number(b.base)},
+                                      {"resolved", Number(b.resolved)},
+                                      {"recorded", Number(b.recorded)}};
+            }
+            if (graph.generation)
+            {
+                record.update({{"page", Number(graph.page)},
+                               {"generation", Number(graph.generation)},
+                               {"domain", Number(graph.domain)},
+                               {"passCount", graph.count}});
+            }
+            if (graph.state == State::Available || graph.state == State::ReadFailed)
+            {
+                record.update({{"stage", Name(graph.stage)},
+                               {"validBits", graph.validBits},
+                               {"ticksPerSecond", Number(graph.ticksPerSecond)},
+                               {"nanosecondsPerTick", graph.nanosecondsPerTick},
+                               {"upperBoundNs", Number(graph.upperBoundNs)}});
+            }
             if (graph.requested == p::TimingDetail::Selected)
             {
                 record["target"] = graph.target.data();
@@ -201,28 +333,28 @@ namespace origo::app
                 ticks.push_back(Number(pass.body.end));
             }
             ticks.push_back(Number(graph.graph.end));
-            record.update({{"page", Number(graph.page)},
-                           {"generation", Number(graph.generation)},
-                           {"domain", Number(graph.domain)},
-                           {"collected", Number(graph.collected)},
-                           {"collectedNs", Number(graph.collectedNs)},
-                           {"validBits", graph.validBits},
-                           {"ticksPerSecond", Number(graph.ticksPerSecond)},
-                           {"nanosecondsPerTick", graph.nanosecondsPerTick},
-                           {"upperBoundNs", Number(graph.upperBoundNs)},
-                           {"ticks", std::move(ticks)},
+            record.update({{"ticks", std::move(ticks)},
                            {"ns", graph.graph.nanoseconds},
                            {"passes", std::move(passes)}});
             return record;
         }
 
+        Json Span(const p::HostSpan& span)
+        {
+            return {{"calls", Number(span.calls)}, {"ns", Number(span.nanoseconds)}};
+        }
+
         Json Member(const p::Sample& sample)
         {
             const auto& w = sample.work;
-            Json work{{"state", Status(w.state)},
-                      {"collected", Number(w.collected)},
-                      {"evidence", w.evidence},
-                      {"collectedNs", Number(w.collectedNs)}};
+            Json work{
+                {"state", Status(w.state)},
+                {"detailed", sample.detailed},
+                {"frustumCulling", sample.frustumCulling},
+                {"capacity", sample.workCapacity ? Json(*sample.workCapacity) : Json(nullptr)},
+                {"collected", Number(w.collected)},
+                {"evidence", w.evidence},
+                {"collectedNs", Number(w.collectedNs)}};
             if (w.state == State::Available || w.evidence)
             {
                 work.update({{"tested", w.tested},
@@ -251,56 +383,70 @@ namespace origo::app
             Json counters = Json::array();
             for (size_t i = 0; i < sample.counterCount; ++i)
             {
-                const auto& counter = sample.counters[i];
-                const auto* value = std::get_if<uint64_t>(&counter.value);
-                counters.push_back({{"definition", counter.definition},
-                                    {"scope", counter.scope},
-                                    {"value", value ? Json(Number(*value)) : Json(nullptr)}});
+                counters.push_back(Counter(sample.counters[i]));
             }
             Json uploads = Json::array();
             for (auto count : sample.uploads)
             {
                 uploads.push_back(Number(count));
             }
-            Json member{{"run", Number(sample.key.run)},
-                        {"dictionary", Number(sample.key.dictionary)},
-                        {"operation", Number(sample.key.operation)},
-                        {"configuration", Number(sample.configuration)},
-                        {"step", Number(sample.step)},
-                        {"scene", Number(sample.scene)},
-                        {"sequence", Number(sample.sequence)},
-                        {"revision", Number(sample.revision)},
-                        {"color", Number(sample.color)},
-                        {"producerPoint", Number(sample.producerPoint)},
-                        {"producerColor", Number(sample.producerColor)},
-                        {"worldToView", sample.worldToView},
-                        {"extent", {sample.width, sample.height}},
-                        {"verticalFovRadians", sample.verticalFovRadians},
-                        {"nearPlaneMeters", sample.nearPlaneMeters},
-                        {"sceneGraph", Graph(sample.sceneGraph)},
-                        {"outputGraph", Graph(sample.outputGraph)},
-                        {"attempt", Name(sample.attempt)},
-                        {"acquireSkip", Name(sample.acquireSkip)},
-                        {"presentation", Name(sample.presentation)},
-                        {"tableBytes", Number(sample.uploadBytes)},
-                        {"tableCounts", std::move(uploads)},
-                        {"draws", Number(sample.draws)},
-                        {"triangles", Number(sample.triangles)},
-                        {"valid", sample.valid},
-                        {"work", std::move(work)},
-                        {"ticksPerSecond", Number(sample.ticksPerSecond)},
-                        {"scopes", std::move(scopes)},
-                        {"counters", std::move(counters)}};
+            const auto& d = sample.diagnostics;
+            Json member{
+                {"run", Number(sample.key.run)},
+                {"dictionary", Number(sample.key.dictionary)},
+                {"operation", Number(sample.key.operation)},
+                {"configuration", Number(sample.configuration)},
+                {"step", Number(sample.step)},
+                {"scene", Number(sample.scene)},
+                {"sequence", Number(sample.sequence)},
+                {"revision", Number(sample.revision)},
+                {"color", Number(sample.color)},
+                {"producerPoint", Number(sample.producerPoint)},
+                {"producerColor", Number(sample.producerColor)},
+                {"worldToView", sample.worldToView},
+                {"extent", {sample.width, sample.height}},
+                {"verticalFovRadians", sample.verticalFovRadians},
+                {"nearPlaneMeters", sample.nearPlaneMeters},
+                {"sceneGraph", Graph(sample.sceneGraph)},
+                {"outputGraph", Graph(sample.outputGraph)},
+                {"attempt", Name(sample.attempt)},
+                {"acquireSkip", Name(sample.acquireSkip)},
+                {"presentation", Name(sample.presentation)},
+                {"tableBytes", Number(sample.uploadBytes)},
+                {"tableCounts", std::move(uploads)},
+                {"draws", Number(sample.draws)},
+                {"triangles", Number(sample.triangles)},
+                {"valid", sample.valid},
+                {"reuseWaitPoint", Number(sample.reuseWaitPoint)},
+                {"sampling",
+                 {{"scopes", sample.sampling.scopes}, {"counters", sample.sampling.counters}}},
+                {"diagnostics",
+                 {{"clockReads", Number(d.clockReads)},
+                  {"droppedScopes", Number(d.droppedScopes)},
+                  {"droppedCounters", Number(d.droppedCounters)},
+                  {"invalidDefinitions", Number(d.invalidDefinitions)},
+                  {"invalidTimes", Number(d.invalidTimes)},
+                  {"invalidNesting", d.invalidNesting}}},
+                {"work", std::move(work)},
+                {"ticksPerSecond", Number(sample.ticksPerSecond)},
+                {"scopes", std::move(scopes)},
+                {"counters", std::move(counters)}};
             if (sample.workload.front())
             {
                 member["workload"] = sample.Workload();
             }
             if (sample.host)
             {
-                member["hostStartNs"] = Number(sample.host->startNs);
-                member["hostIntervalNs"] = sample.host->intervalNs
-                                               ? Json(Number(*sample.host->intervalNs))
-                                               : Json(nullptr);
+                const auto& host = *sample.host;
+                member["hostStartNs"] = Number(host.startNs);
+                member["hostIntervalNs"] =
+                    host.intervalNs ? Json(Number(*host.intervalNs)) : Json(nullptr);
+                member["hostTiming"] = {{"poll", Span(host.poll)},
+                                        {"profileDelivery", Span(host.profileDelivery)},
+                                        {"presentRetry", Span(host.presentRetry)},
+                                        {"frameCheck", Span(host.frameCheck)},
+                                        {"frameNotReady", Number(host.frameNotReady)},
+                                        {"eventWait", Span(host.eventWait)}};
             }
             return member;
         }
@@ -370,13 +516,16 @@ namespace origo::app
             definitions.push_back({{"producer", m.producer},
                                    {"key", m.key},
                                    {"version", m.version},
+                                   {"kind", Name(m.kind)},
+                                   {"type", Name(entry.type)},
+                                   {"aggregation", Name(m.aggregation)},
                                    {"domain", m.domain},
                                    {"unit", m.unit},
                                    {"source", m.source},
                                    {"meaning", m.meaning},
                                    {"availability", m.availability}});
         }
-        Json header{{"schema", "origo.measurement/2"},
+        Json header{{"schema", "origo.measurement/3"},
                     {"host", source.host},
                     {"uint64", "decimal-string in members and identities"},
                     {"run", Number(snapshot.cutoff.run)},
