@@ -236,6 +236,9 @@ namespace
         missing.fallback = TimingFallback::Graph;
         auto fallback = std::get<ExecutionBatch>(f.Record(missing));
         const auto point = std::get<SubmittedGraph>(fallback.Submit()).point;
+        Require(std::holds_alternative<rhi::RhiError>(f.Record(missing)) &&
+                    missing.decision.issue == TimingIssue::Busy && !missing.decision.missingTarget,
+                "Busy fallback retained a missing-target index");
         f.fixture.Complete(point);
         auto result = f.pool.Poll();
         Require(result && result->plan.missingName == "Clear" &&
@@ -262,6 +265,15 @@ namespace
                     std::holds_alternative<rhi::RhiError>(broken.Submit()) && !broken.Cancel() &&
                     !f.pool.Pending(),
                 "a partial page must require cancellation");
+        for (size_t marker : {1u, 2u})
+        {
+            f.fixture.FailNextTimestampWrite(marker);
+            auto body = f.Batch();
+            const auto& failure = body.GetRecordingFailure();
+            Require(failure && failure->stage == RecordingStage::Timestamps && failure->pass == 0 &&
+                        !body.Cancel() && !f.pool.Pending(),
+                    "Body marker failure lost its pass or stage");
+        }
         auto measured = f.Batch(true);
         auto sent = std::get<SubmittedGraph>(measured.Submit());
         f.fixture.Complete(sent.point);

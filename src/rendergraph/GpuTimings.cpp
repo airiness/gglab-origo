@@ -194,6 +194,10 @@ namespace origo::rendergraph
         {
             decision.actual = TimingMode::Off;
             decision.issue = issue;
+            if (issue != TimingIssue::MissingPass)
+            {
+                decision.missingTarget.reset();
+            }
             if (request.fallback == TimingFallback::Skip)
             {
                 return nullptr;
@@ -219,9 +223,13 @@ namespace origo::rendergraph
             auto probe = queue.GetTimestampCapabilities();
             if (auto* error = std::get_if<rhi::RhiError>(&probe))
             {
-                decision.issue = TimingIssue::Backend;
-                return IsTerminal(error->kind) ? Reservation(std::move(*error))
-                                               : reject(TimingIssue::Backend);
+                if (IsTerminal(error->kind))
+                {
+                    m_Fault = error->kind;
+                    decision.issue = TimingIssue::Backend;
+                    return std::move(*error);
+                }
+                return reject(TimingIssue::Backend);
             }
             const auto clock = std::get<rhi::TimestampCapabilities>(probe);
             if (clock.Support() != rhi::TimestampSupport::Supported)
@@ -259,8 +267,12 @@ namespace origo::rendergraph
                 if (auto* error = std::get_if<rhi::RhiError>(&page))
                 {
                     decision = {request.mode, TimingMode::Off, TimingIssue::Backend};
-                    return IsTerminal(error->kind) ? Reservation(std::move(*error))
-                                                   : reject(TimingIssue::Backend);
+                    if (IsTerminal(error->kind))
+                    {
+                        m_Fault = error->kind;
+                        return std::move(*error);
+                    }
+                    return reject(TimingIssue::Backend);
                 }
                 m_Pages.push_back(std::make_unique<detail::TimingSlot>(
                     *this, std::get<rhi::TimestampPage>(std::move(page))));
@@ -331,6 +343,10 @@ namespace origo::rendergraph
         auto& result = *slot->result;
         if (!m_Fault)
         {
+            m_Fault = m_Device.GetFaultKind();
+        }
+        if (!m_Fault)
+        {
             auto status = queue.Query(*result.point);
             if (const auto* error = std::get_if<rhi::RhiError>(&status))
             {
@@ -355,15 +371,27 @@ namespace origo::rendergraph
         {
             const auto elapsed = steady_clock::now() - slot->started;
             result.upperBoundNs = static_cast<uint64_t>(ceil<nanoseconds>(elapsed).count());
-            auto read =
-                queue.TryReadTimestamps(slot->page, result.recording, *result.point, result.ticks);
-            if (const auto* error = std::get_if<rhi::RhiError>(&read))
+            try
             {
-                result.error = error->kind;
-                if (IsTerminal(error->kind))
+                auto read = queue.TryReadTimestamps(slot->page, result.recording, *result.point,
+                                                    result.ticks);
+                if (const auto* error = std::get_if<rhi::RhiError>(&read))
                 {
-                    m_Fault = error->kind;
+                    result.error = error->kind;
+                    if (IsTerminal(error->kind))
+                    {
+                        m_Fault = error->kind;
+                    }
                 }
+                else if (std::get<rhi::CompletionStatus>(read) != rhi::CompletionStatus::Completed)
+                {
+                    return {};
+                }
+            }
+            catch (const std::bad_alloc&)
+            {
+                m_Fault = m_Device.GetFaultKind();
+                result.error = m_Fault.value_or(rhi::RhiErrorKind::Backend);
             }
         }
         if (result.error)

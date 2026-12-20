@@ -1166,6 +1166,18 @@ namespace origo::rendergraph::detail
                 }
                 timed = timing->result->plan.passes;
             }
+            const auto writeBodyMarker = [&](uint32_t index)
+            {
+                m_Stage = RecordingStage::Timestamps;
+                m_TimestampPass = m_Pass;
+                if (Fail(List().WriteTimestamp(timing->result->recording, index)))
+                {
+                    return false;
+                }
+                m_TimestampPass.reset();
+                m_Stage = RecordingStage::Pass;
+                return true;
+            };
             m_Stage = RecordingStage::Pass;
             size_t nextCapture = 0;
             for (m_Pass = 0; m_Pass < passes.size(); ++m_Pass)
@@ -1187,8 +1199,7 @@ namespace origo::rendergraph::detail
                 m_Read.assign(pass.accesses.size(), false);
                 const auto* callback = m_Callbacks[m_Pass];
                 const bool measureBody = !timed.empty() && timed.front().pass == m_Pass;
-                if (measureBody && Fail(List().WriteTimestamp(timing->result->recording,
-                                                              timed.front().body.begin)))
+                if (measureBody && !writeBodyMarker(timed.front().body.begin))
                 {
                     return;
                 }
@@ -1248,8 +1259,7 @@ namespace origo::rendergraph::detail
                 }
                 if (measureBody && !m_Batch->m_Failure)
                 {
-                    if (Fail(List().WriteTimestamp(timing->result->recording,
-                                                   timed.front().body.end)))
+                    if (!writeBodyMarker(timed.front().body.end))
                     {
                         return;
                     }
@@ -1543,7 +1553,7 @@ namespace origo::rendergraph::detail
         {
             m_Batch->m_CancelOnly = true;
             m_Batch->m_Failure = RecordingFailure{
-                m_Stage, m_Stage == RecordingStage::Pass ? std::optional{m_Pass} : std::nullopt,
+                m_Stage, m_Stage == RecordingStage::Pass ? std::optional{m_Pass} : m_TimestampPass,
                 kind};
             m_Batch->m_Recording->fallback->kind = kind;
         }
@@ -1618,6 +1628,7 @@ namespace origo::rendergraph::detail
         static constexpr CommandCounts* m_Counts = nullptr;
 #endif
         RecordingStage m_Stage = RecordingStage::Preamble;
+        std::optional<PassIndex> m_TimestampPass;
         PassIndex m_Pass = 0;
         std::vector<ReadView> m_ReadViews;
         std::vector<std::vector<rhi::BufferRange>> m_Written;

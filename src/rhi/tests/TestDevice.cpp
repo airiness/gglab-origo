@@ -148,11 +148,11 @@ namespace origo::rhi::test
                  RhiError{"fake timestamps", "read failed"});
     }
 
-    void TestDevice::FailNextTimestampWrite()
+    void TestDevice::FailNextTimestampWrite(size_t skip)
     {
         auto& gpu = m_Impl->gpu;
         gpu.Plan(fake::Operation::WriteTimestamp,
-                 gpu.CountCalls(fake::Operation::WriteTimestamp) + 1,
+                 gpu.CountCalls(fake::Operation::WriteTimestamp) + skip + 1,
                  RhiError{"fake timestamps", "write failed"});
     }
 

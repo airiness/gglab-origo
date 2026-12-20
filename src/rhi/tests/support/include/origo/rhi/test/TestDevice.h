@@ -66,7 +66,7 @@ namespace origo::rhi::test
         void FailNextBegin();
         void FailNextEnd();
         void FailNextTimestampRead();
-        void FailNextTimestampWrite();
+        void FailNextTimestampWrite(size_t skip = 0);
         void SetTimestampProbe(std::function<void()> probe);
         void SetTimestampValidBits(uint32_t bits);
         void SetAfterSubmit(void (*callback)());
