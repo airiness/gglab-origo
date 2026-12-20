@@ -146,6 +146,10 @@ namespace origo::render
         if (execution)
         {
             execution->graph.Reset();
+            if (execution->timing)
+            {
+                execution->timing->decision = {execution->timing->mode};
+            }
         }
         auto result = m_Impl->Publish(probes, includeGraphDiagnostics, {}, execution);
         if (auto* error = std::get_if<SceneSessionError>(&result))
@@ -161,6 +165,10 @@ namespace origo::render
         if (execution)
         {
             execution->graph.Reset();
+            if (execution->timing)
+            {
+                execution->timing->decision = {execution->timing->mode};
+            }
         }
         if (!request.geometryWork)
         {
@@ -418,10 +426,12 @@ namespace origo::render
         gpu->QuarantinePublication();
         // A latched device fault consumes the pending list through the graph's fault path.
         static_cast<void>(gpu->AdvancePublishCancellation());
+        // No observation can be read after quarantine. A live color lease can
+        // defer GPU teardown, but must not keep logical deliveries pending.
+        probes.clear();
+        geometryWork.Abandon();
         if (!gpu->Close())
         {
-            probes.clear();
-            geometryWork.Abandon();
             closed = true;
         }
     }

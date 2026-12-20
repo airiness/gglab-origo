@@ -121,19 +121,30 @@ namespace origo::render::test
                 return ids;
             }
 
-            void CheckMixedDelivery(size_t failures, bool terminal)
+            void CheckMixedDelivery(size_t failures, bool terminal, bool retainColor = false)
             {
                 auto buffer = session->CreatePollBuffer();
                 const auto first = SubmitMixed().publication;
                 Script(first, 0, true);
                 const auto before = backend.GetReadbackIds().size();
                 request.geometryWork->inspection = GeometryWorkInspection::Statistics;
-                const auto second = SubmitMixed().publication;
+                std::optional<SceneViewReceipt> held{SubmitMixed()};
+                const auto second = held->publication;
+                if (!retainColor)
+                {
+                    held.reset();
+                }
                 const auto ids = Script(second, before, true);
                 if (terminal)
                 {
                     backend.FailReadback(ids.diagnostics, rhi::RhiErrorKind::ExecutionUnknown,
-                                         [] { throw std::bad_alloc{}; });
+                                         []
+                                         {
+#if ORIGO_PLATFORM(WINDOWS)
+                                             rhi::test::AllocationCounter::FailNextAllocation();
+#endif
+                                             throw std::bad_alloc{};
+                                         });
                 }
                 backend.Complete(second.point);
 #if ORIGO_PLATFORM(WINDOWS)
@@ -152,6 +163,12 @@ namespace origo::render::test
                 {
                     session->PollInto(buffer);
                 }
+#if ORIGO_PLATFORM(WINDOWS)
+                if (terminal)
+                {
+                    static_cast<void>(rhi::test::AllocationCounter::ClearPendingFailure());
+                }
+#endif
                 Require(buffer.probes.size() == 2 &&
                             Take(buffer.probes[0].value).material == material &&
                             Take(buffer.probes[1].value).material == material &&
@@ -176,8 +193,19 @@ namespace origo::render::test
                     Require(buffer.settlement.diagnostic &&
                                 buffer.settlement.diagnostic->kind ==
                                     SceneSessionErrorKind::Terminal &&
-                                backend.RetainsNativeDevice(),
+                                backend.RetainsNativeDevice() && !buffer.settlement.probesPending &&
+                                !buffer.settlement.geometryWorkPending,
                             "Map diagnostic failure escaped quarantine");
+                    if (retainColor)
+                    {
+                        const auto blocked = session->Close();
+                        Require(!blocked.canDestroy &&
+                                    blocked.status == SceneCloseStatus::Faulted &&
+                                    !blocked.settlement.probesPending &&
+                                    !blocked.settlement.geometryWorkPending,
+                                "A color lease must block destruction only");
+                        held.reset();
+                    }
                 }
                 else
                 {
@@ -493,6 +521,38 @@ namespace origo::render::test
 
     void CheckDetailedSettlement(const SceneShaderArtifacts& shaders)
     {
+        MixedSubmission(shaders, GeometryWorkInspection::Detailed)
+            .CheckMixedDelivery(0, true, true);
+        {
+            MixedSubmission sample(shaders, GeometryWorkInspection::Detailed);
+            rendergraph::GpuTimings timings(sample.backend.GetDevice(), {1, 2, 16, 1});
+            rendergraph::TimingRequest timing{timings, rendergraph::TimingMode::Graph};
+            rendergraph::ExecutionIds ids{7};
+            SceneExecution execution{{ids, ids.Next()}};
+            execution.timing = &timing;
+            const auto stale = [&]
+            {
+                timing.decision.actual = rendergraph::TimingMode::Graph;
+                timing.decision.recording.generation = 42;
+            };
+            const auto cleared = [&]
+            {
+                return timing.decision.actual == rendergraph::TimingMode::Off &&
+                       !timing.decision.recording.generation;
+            };
+            std::array<SceneProbeRequest, 5> tooMany{};
+            stale();
+            Require(std::holds_alternative<SceneSessionError>(
+                        sample.session->Publish(tooMany, false, &execution)) &&
+                        cleared(),
+                    "Publish preflight retained prior timing");
+            sample.request.probes = tooMany;
+            stale();
+            Require(std::holds_alternative<SceneSessionError>(
+                        sample.session->SubmitView(sample.request, &execution)) &&
+                        cleared(),
+                    "View preflight retained prior timing");
+        }
         MixedSubmission(shaders, GeometryWorkInspection::Detailed).CheckMixedDelivery(0, true);
 #if ORIGO_PLATFORM(WINDOWS)
         MixedSubmission(shaders, GeometryWorkInspection::Detailed).CheckMixedDelivery(1, false);

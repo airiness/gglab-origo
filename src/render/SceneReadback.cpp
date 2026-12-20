@@ -12,6 +12,7 @@ namespace origo::render::detail
     std::variant<rhi::ReadbackBufferMapping, SceneSessionError>
     MapSceneObservation(rhi::Device& device, const SceneReadback& read, uint64_t expectedBytes,
                         std::string_view workResource)
+    try
     {
         const auto invalid = [](std::string_view field)
         {
@@ -48,6 +49,22 @@ namespace origo::render::detail
             return invalid("readbackSize");
         }
         return std::move(mapping);
+    }
+    catch (const std::bad_alloc&)
+    {
+        // The owning diagnostic may itself need storage in a debug runtime.
+        const auto fault = device.GetFaultKind();
+        if (fault)
+        {
+            return SceneSessionError{
+                SceneSessionErrorKind::Terminal,
+                SceneError{SceneErrorKind::ExecutionUnknown, "read scene observation",
+                           *fault == rhi::RhiErrorKind::DeviceLost ? "deviceLost"
+                                                                   : "executionUnknown"}};
+        }
+        return SceneSessionError{
+            SceneSessionErrorKind::InvalidWork,
+            SceneError{SceneErrorKind::OutOfMemory, "read scene observation", "map"}};
     }
 
     std::optional<SceneError>
