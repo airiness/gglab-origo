@@ -18,6 +18,8 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("origo_profiling", "origo_rendergraph", False),
             ("origo_render", "origo_rendergraph", False),
             ("origo_render", "$<LINK_ONLY:origo_rendergraph>", True),
+            ("origo_app_pacing", "origo::rhi", False),
+            ("origo_app_pacing", "$<LINK_ONLY:origo::profiling>", False),
             ("origo-viewer-runtime", "$<LINK_ONLY:origo_profiler_panel>", False),
             ("origo-viewer-runtime", "$<LINK_ONLY:origo_rhi_test_support>", False),
             ("origo-hub-launch", "origo-viewer-runtime", False),
@@ -34,7 +36,7 @@ class TestHeaderBoundaries(unittest.TestCase):
                 "cmake_minimum_required(VERSION 3.24)\n"
                 "project(CheckDependencies NONE)\n"
                 "set(ORIGO_ENABLE_PROFILING ON)\n"
-                "foreach(target IN ITEMS render rendergraph rhi profiling_api profiling)\n"
+                "foreach(target IN ITEMS render rendergraph rhi profiling_api profiling app_pacing)\n"
                 "    add_library(origo_${target} INTERFACE)\n"
                 "    add_library(origo::${target} ALIAS origo_${target})\n"
                 "endforeach()\n"
@@ -91,6 +93,8 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("devtools/ProfilerPanel.cpp", "origo/devtools/ProfileInspection.h", None),
             ("app/GraphProfile.cpp", "origo/devtools/ProfilerPanel.h", "graph_profile -> devtools"),
             ("app/MeasurementReport.cpp", "origo/rhi/Device.h", "measurement_report -> rhi"),
+            ("app/FramePacer.cpp", "origo/app/Window.h", "app_pacing -> app"),
+            ("app/include/origo/app/FramePacer.h", "origo/profiling/History.h", "app_pacing -> profiling"),
             ("app/Window.cpp", "origo/devtools/ProfilerPanel.h", None),
         )
         with TemporaryDirectory() as directory:

@@ -39,6 +39,8 @@ origo_check_links(origo_render_session PUBLIC origo_render origo_rhi origo_rende
 origo_check_links(origo_profile_inspection PUBLIC origo_profiling origo_rendergraph)
 origo_check_links(origo_profiler_panel PUBLIC origo_profile_inspection origo_imgui
     PRIVATE origo_graph_inspector)
+origo_check_links(origo_app_pacing)
+origo_check_links(origo_app PUBLIC origo_platform origo_rhi origo_app_pacing)
 origo_check_links(origo_graph_profile PUBLIC origo_profiling origo_rendergraph PRIVATE origo_core)
 origo_check_links(origo_measurement_report PUBLIC origo_profiling nlohmann_json
     nlohmann_json::nlohmann_json PRIVATE origo_core)

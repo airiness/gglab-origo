@@ -54,6 +54,7 @@ Also run the affected checks outside CTest:
 | Change | Checks |
 |---|---|
 | C++ or module boundaries | `python tools/check_format.py`, `python tools/check_module_boundaries.py` |
+| Frame scheduling and event timeouts | [Frame pacing](#frame-pacing) |
 | Python checks and runners | Run `python -B -m unittest discover -s <directory>` separately for `tools/tests`, `src/rhi/tests` and `src/app/tests/graphs`. Check the number discovered in each directory. |
 | Dependencies, options or public headers | [Consumer builds](.github/workflows/consumer-builds.yml), including `python tools/check_reader_only.py` on Linux; check the affected backend and feature combinations |
 | Bindings, queues or presentation | [RHI validation and traces](src/rhi/tests/README.md#validation-evidence) |
@@ -64,6 +65,19 @@ Also run the affected checks outside CTest:
 | Window resizing, image return, graph cancellation or shutdown deadlines | [Win32 lifecycle and settlement](src/rhi/tests/README.md#win32-lifecycle-and-settlement), including the Viewer cancellation timeout when the shutdown policy changes |
 | Desktop input, presentation or deployment | [RHI windows](src/rhi/tests/README.md#win32-lifecycle-and-settlement), [Viewer](apps/viewer/README.md#verification), [Hub handoff and console](apps/hub/README.md#verification) |
 | Courtyard, work delivery, drawing or capture | [Full three-shot matrix for the affected modes](apps/viewer/README.md#offscreen-courtyard-regression) |
+
+## Frame pacing
+
+Windowed Viewer builds include `origo::app_pacing`. To exercise the scheduler
+on its own, use a fresh directory with both backends disabled. The tests pass
+explicit clock values and never open a window or sleep.
+
+```powershell
+cmake -S . -B build/pacing -DBUILD_TESTING=ON -DORIGO_BUILD_APP_PACING=ON `
+    -DORIGO_ENABLE_VULKAN=OFF -DORIGO_ENABLE_D3D12=OFF
+cmake --build build/pacing --config Debug --target origo-app-pacing-tests all_verify_interface_header_sets
+ctest --test-dir build/pacing -C Debug -R '^origo-app-pacing$' --no-tests=error --output-on-failure
+```
 
 ## Replacing Sandbox commands
 

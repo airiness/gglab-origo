@@ -1,3 +1,16 @@
+add_executable(origo-app-pacing-tests FramePacerTests.cpp)
+target_link_libraries(origo-app-pacing-tests PRIVATE origo::app_pacing origo::core)
+origo_set_msvc_options(origo-app-pacing-tests)
+set_property(TARGET origo-app-pacing-tests PROPERTY FOLDER "Tests/App")
+origo_source_tree(origo-app-pacing-tests .)
+add_test(NAME origo-app-pacing COMMAND origo-app-pacing-tests)
+set_tests_properties(origo-app-pacing PROPERTIES LABELS "core;app" TIMEOUT 15)
+
+if(NOT ORIGO_BUILD_VIEWER_WINDOW)
+    origo_exclude_sources(RunTests.cpp)
+    return()
+endif()
+
 add_executable(origo-app-entry-tests RunTests.cpp)
 target_link_libraries(origo-app-entry-tests PRIVATE origo::viewer)
 if(ORIGO_ENABLE_D3D12)

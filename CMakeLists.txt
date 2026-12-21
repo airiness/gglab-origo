@@ -145,7 +145,8 @@ if(ORIGO_BUILD_COMPOSITION_TESTS AND NOT origoGraphChecks)
         "Use a native top-level build with BUILD_TESTING, ORIGO_BUILD_RENDERGRAPH, an enabled RHI "
         "backend with a matching shader profile, and ORIGO_BUILD_SHADERC or ORIGO_SHADERC_EXECUTABLE.")
 endif()
-if(ORIGO_BUILD_VIEWER OR origoGraphChecks)
+option(ORIGO_BUILD_APP_PACING "Build the frame pacer without a windowed Viewer" OFF)
+if(ORIGO_BUILD_VIEWER OR origoGraphChecks OR ORIGO_BUILD_APP_PACING)
     add_subdirectory(src/app)
 endif()
 
@@ -192,11 +193,10 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND WIN32 AND NOT CMAKE_CROSSCOMPILING
     origo_source_tree(origo-win32-window-tests tools/tests)
 endif()
 
-if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND WIN32 AND NOT CMAKE_CROSSCOMPILING
-    AND ORIGO_BUILD_VIEWER_WINDOW)
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND TARGET origo_app_pacing)
     add_subdirectory(src/app/tests)
 else()
-    origo_exclude_sources(src/app/tests/RunTests.cpp)
+    origo_exclude_sources(src/app/tests/FramePacerTests.cpp src/app/tests/RunTests.cpp)
 endif()
 
 add_subdirectory(src/app/tests/graphs)
